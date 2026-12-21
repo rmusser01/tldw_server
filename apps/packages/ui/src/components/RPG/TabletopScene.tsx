@@ -83,130 +83,233 @@ function coordinate(x: number, y: number) {
   return String.fromCharCode(65 + x) + (y + 1)
 }
 
+const elevation = { ".": 4, "~": 1, "^": 12, "#": 16 }
+const preserveDepth: React.CSSProperties = { transformStyle: "preserve-3d" }
+
 function Grid({
   board,
   current,
   choose,
-  selected
+  selected,
+  allowDepth = false
 }: {
   board: SceneBoard
   current: string | null
   choose?: (x: number, y: number) => void
   selected?: string
+  allowDepth?: boolean
 }) {
   const { width, height } = board
+  const [supported, setSupported] = useState(false)
+  const [raised, setRaised] = useState(false)
+  const [angle, setAngle] = useState(35)
+  const small = width <= 12 && height <= 12
+  React.useEffect(() => {
+    setSupported(
+      typeof CSS !== "undefined" &&
+        !!CSS.supports?.("transform-style", "preserve-3d") &&
+        CSS.supports("transform", "perspective(2400px) rotateX(35deg)")
+    )
+  }, [])
+  const available = allowDepth && small && supported
+  const depth = available && raised
   const grid = useRef<HTMLDivElement>(null)
   const [focus, setFocus] = useState(0)
   const tabStop = Math.min(focus, width * height - 1)
   return (
-    <div
-      className="mx-auto overflow-auto rounded-lg border-2 border-slate-700 bg-slate-700"
-      style={{ maxWidth: width * 66 + 4 }}
-    >
+    <>
+      {available ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            size="sm"
+            aria-pressed={depth}
+            variant={depth ? "primary" : "outline"}
+            onClick={() => setRaised(!raised)}
+          >
+            3D view
+          </Button>
+          {depth && (
+            <label className="flex items-center gap-2 text-xs">
+              Viewing angle
+              <input
+                type="range"
+                aria-label="Viewing angle"
+                min={20}
+                max={50}
+                step={5}
+                value={angle}
+                aria-valuetext={angle + " degrees"}
+                onChange={(e) => setAngle(e.target.valueAsNumber)}
+              />
+              <span aria-hidden>{angle}°</span>
+            </label>
+          )}
+        </div>
+      ) : allowDepth && !small ? (
+        <p className="text-xs text-text-muted">
+          3D view is available on maps up to 12 × 12. This map uses 2D.
+        </p>
+      ) : null}
       <div
-        role="grid"
-        aria-label={board.name || "Map draft"}
-        aria-readonly={!choose}
-        ref={grid}
-        className="space-y-px"
-        style={{ minWidth: width * 30 }}
+        className="mx-auto overflow-auto rounded-lg border-2 border-slate-700 bg-slate-700"
+        style={{
+          maxWidth: width * 66 + 4,
+          ...(depth && {
+            padding: "22px 6% 12px",
+            background: "radial-gradient(ellipse at center, #475569, #0f172a)"
+          })
+        }}
       >
-        {board.terrain.map((row, y) => (
-          <div key={y} role="row" className="flex gap-px">
-            {Array.from(row, (code, x) => {
-              const index = y * width + x
-              const {
-                name,
-                icon: Icon,
-                color
-              } = tiles[code as keyof typeof tiles]
-              const stack = board.tokens.filter((t) => t.x === x && t.y === y)
-              const active = stack.find((t) => t.actor_id === current)
-              const moving = stack.find((t) => t.actor_id === selected)
-              const top = moving ?? active ?? stack[0]
-              const label = [
-                coordinate(x, y),
-                name,
-                ...stack.map(
-                  (t) =>
-                    t.label +
-                    (t.hidden ? " (hidden)" : "") +
-                    (t === active ? " (current turn)" : "")
-                )
-              ].join(", ")
-              return (
-                <button
-                  key={x}
-                  type="button"
-                  role="gridcell"
-                  title={label}
-                  aria-label={label}
-                  aria-selected={!!moving}
-                  tabIndex={tabStop === index ? 0 : -1}
-                  onFocus={() => setFocus(index)}
-                  onClick={() => choose?.(x, y)}
-                  onKeyDown={(e) => {
-                    const targets: Record<string, number> = {
-                      ArrowDown: y === height - 1 ? index : index + width,
-                      ArrowUp: y === 0 ? index : index - width,
-                      ArrowLeft: x === 0 ? index : index - 1,
-                      ArrowRight: x === width - 1 ? index : index + 1,
-                      Home: index - x,
-                      End: index - x + width - 1
+        <div
+          role="grid"
+          aria-label={board.name || "Map draft"}
+          aria-readonly={!choose}
+          ref={grid}
+          className="space-y-px"
+          style={{
+            minWidth: width * (depth ? 42 : 30),
+            ...(depth && {
+              ...preserveDepth,
+              transform: "perspective(2400px) rotateX(" + angle + "deg)",
+              boxShadow: "0 18px 26px rgb(0 0 0 / 35%)"
+            })
+          }}
+        >
+          {board.terrain.map((row, y) => (
+            <div
+              key={y}
+              role="row"
+              className="flex gap-px"
+              style={depth ? preserveDepth : undefined}
+            >
+              {Array.from(row, (code, x) => {
+                const index = y * width + x
+                const {
+                  name,
+                  icon: Icon,
+                  color
+                } = tiles[code as keyof typeof tiles]
+                const rise = elevation[code as keyof typeof elevation]
+                const stack = board.tokens.filter((t) => t.x === x && t.y === y)
+                const active = stack.find((t) => t.actor_id === current)
+                const moving = stack.find((t) => t.actor_id === selected)
+                const top = moving ?? active ?? stack[0]
+                const label = [
+                  coordinate(x, y),
+                  name,
+                  ...stack.map(
+                    (t) =>
+                      t.label +
+                      (t.hidden ? " (hidden)" : "") +
+                      (t === active ? " (current turn)" : "")
+                  )
+                ].join(", ")
+                return (
+                  <button
+                    key={x}
+                    type="button"
+                    role="gridcell"
+                    title={label}
+                    aria-label={label}
+                    aria-selected={!!moving}
+                    tabIndex={tabStop === index ? 0 : -1}
+                    onFocus={() => setFocus(index)}
+                    onClick={() => choose?.(x, y)}
+                    onKeyDown={(e) => {
+                      const targets: Record<string, number> = {
+                        ArrowDown: y === height - 1 ? index : index + width,
+                        ArrowUp: y === 0 ? index : index - width,
+                        ArrowLeft: x === 0 ? index : index - 1,
+                        ArrowRight: x === width - 1 ? index : index + 1,
+                        Home: index - x,
+                        End: index - x + width - 1
+                      }
+                      if (!Object.hasOwn(targets, e.key)) return
+                      e.preventDefault()
+                      const cells = grid.current?.querySelectorAll("button")
+                      cells?.[targets[e.key]]?.focus()
+                    }}
+                    style={
+                      depth
+                        ? {
+                            ...preserveDepth,
+                            transform: "translateZ(" + rise + "px)"
+                          }
+                        : undefined
                     }
-                    if (!Object.hasOwn(targets, e.key)) return
-                    e.preventDefault()
-                    const cells = grid.current?.querySelectorAll("button")
-                    cells?.[targets[e.key]]?.focus()
-                  }}
-                  className={
-                    "relative grid aspect-square min-w-0 flex-1 place-items-center overflow-hidden bg-gradient-to-br from-white/20 to-black/10 focus-visible:z-10 focus-visible:outline focus-visible:-outline-offset-4 focus-visible:outline-indigo-600 " +
-                    color +
-                    (choose
-                      ? " cursor-pointer hover:brightness-110"
-                      : " cursor-default")
-                  }
-                >
-                  <Icon
-                    aria-hidden
                     className={
-                      code === "."
-                        ? "absolute h-1/3 w-1/3 opacity-30"
-                        : "absolute h-3/5 w-3/5 opacity-75"
+                      "relative grid aspect-square min-w-0 flex-1 place-items-center bg-gradient-to-br from-white/20 to-black/10 focus-visible:z-10 focus-visible:outline focus-visible:-outline-offset-4 focus-visible:outline-indigo-600 " +
+                      color +
+                      (depth
+                        ? " overflow-visible hover:ring-2 hover:ring-inset hover:ring-indigo-600"
+                        : " overflow-hidden") +
+                      (choose ? " cursor-pointer" : " cursor-default") +
+                      (choose && !depth ? " hover:brightness-110" : "")
                     }
-                  />
-                  {top && (
-                    <span
+                  >
+                    {depth && (
+                      <span
+                        aria-hidden
+                        className={
+                          "pointer-events-none absolute inset-x-0 top-full origin-top brightness-50 " +
+                          color
+                        }
+                        style={{ height: rise, transform: "rotateX(-90deg)" }}
+                      />
+                    )}
+                    <Icon
                       aria-hidden
                       className={
-                        "absolute inset-[12%] grid place-items-center rounded-full border-2 text-xs font-bold text-white shadow-md " +
-                        (active
-                          ? "border-amber-300 bg-amber-950"
-                          : "border-white bg-slate-800") +
-                        (moving ? " ring-2 ring-indigo-500" : "")
+                        code === "."
+                          ? "absolute h-1/3 w-1/3 opacity-30"
+                          : "absolute h-3/5 w-3/5 opacity-75"
                       }
-                    >
-                      {Array.from(top.label)[0]?.toUpperCase()}
-                      {top.hidden && (
-                        <EyeOff
-                          size={13}
-                          className="absolute -bottom-1 -left-1 rounded-full bg-slate-800"
-                        />
-                      )}
-                      {stack.length > 1 && (
-                        <span className="absolute -right-1 -top-1 rounded-full bg-indigo-700 px-1 text-[10px] leading-3">
-                          {stack.length}
-                        </span>
-                      )}
-                    </span>
-                  )}
-                </button>
-              )
-            })}
-          </div>
-        ))}
+                    />
+                    {top && (
+                      <span
+                        aria-hidden
+                        style={
+                          depth
+                            ? {
+                                transform:
+                                  "translateZ(10px) rotateX(-" +
+                                  angle / 2 +
+                                  "deg)",
+                                boxShadow:
+                                  "0 3px 0 #475569, 0 6px 0 #1e293b, 0 10px 6px rgb(0 0 0 / 40%)"
+                              }
+                            : undefined
+                        }
+                        className={
+                          "absolute inset-[12%] grid place-items-center rounded-full border-2 text-xs font-bold text-white shadow-md " +
+                          (active
+                            ? "border-amber-300 bg-amber-950"
+                            : "border-white bg-slate-800") +
+                          (moving ? " ring-2 ring-indigo-500" : "")
+                        }
+                      >
+                        {Array.from(top.label)[0]?.toUpperCase()}
+                        {top.hidden && (
+                          <EyeOff
+                            size={13}
+                            className="absolute -bottom-1 -left-1 rounded-full bg-slate-800"
+                          />
+                        )}
+                        {stack.length > 1 && (
+                          <span className="absolute -right-1 -top-1 rounded-full bg-indigo-700 px-1 text-[10px] leading-3">
+                            {stack.length}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          ))}
+        </div>
       </div>
-    </div>
+    </>
   )
 }
 
@@ -393,6 +496,8 @@ function Scene({ access, board, current }: SceneProps) {
             </p>
           )}
           <Grid
+            key={board.board_id}
+            allowDepth
             board={{ ...board, tokens }}
             current={current}
             selected={selected?.actor_id}
