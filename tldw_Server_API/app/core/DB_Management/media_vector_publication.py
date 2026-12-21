@@ -10,8 +10,10 @@ import stat
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar, cast
+from uuid import uuid4
 
 from .chroma_storage_errors import ChromaStorageError
 from .db_path_utils import DatabasePaths
@@ -20,6 +22,7 @@ from .media_vector_proof import (
     VectorProof,
     VectorProvenance,
     VectorSearchUnavailable,
+    VectorSpace,
     page_size,
     validate_candidate,
     verify_generation,
@@ -409,7 +412,9 @@ def _publish(
         verified = verify_generation(candidate, collection)
         if verified.valid:
             row = db.execute("SELECT data FROM media_vector_proof WHERE media=?", (media_id,)).fetchone()
-            receipt = VectorProof(**json.loads(row[0])) if row else None
+            receipt, uncertain = _decode_receipt(row[0]) if row else (None, False)
+            if uncertain:
+                raise ValueError("vector_proof_uncertain")
             if receipt is None or receipt != replace(verified, verified_at=receipt.verified_at):
                 raise ChromaStorageError("media_vector_proof_invalidated", retryable=False)
             return receipt
@@ -531,6 +536,217 @@ def _journal_exists(journal: Path) -> bool:
     return True
 
 
+def _decode_receipt(data: str) -> tuple[VectorProof, bool]:
+    """Keep uncertainty separate from the last verified result, including confirmed damage."""
+    fields = json.loads(data)
+    uncertain = fields.pop("uncertain", False)
+    return VectorProof(**fields), uncertain is not False
+
+
+def _journal_state(
+    db: sqlite3.Connection, ids: list[int], *, fencing: bool = False
+) -> tuple[dict[int, tuple[int, bool]], dict[int, VectorProof], set[int]]:
+    """Read one consistent head and optional independent workspace receipt per ID."""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (1, 2, 3):
+        raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
+    # A pending replacement can still roll back to this receipt. It may be
+    # fenced, but never read as ready or certified until recovery completes.
+    if not fencing and (db.execute("SELECT 1 FROM pending").fetchone() or db.execute("SELECT 1 FROM prior").fetchone()):
+        raise ChromaStorageError("media_vector_recovery_required", retryable=True)
+    heads = {}
+    evidence = {}
+    uncertain = set()
+    for batch in _pages(ids, _BATCH):
+        keys = json.dumps(batch)
+        if version == 1:
+            for mid, generation in db.execute(
+                "SELECT media, generation FROM published WHERE media IN (SELECT value FROM json_each(?))",
+                (keys,),
+            ):
+                heads[mid] = (generation, False)
+            continue
+        rows = db.execute(
+            "SELECT p.media, p.generation, p.tombstone, p.chunks, v.data, c.job, c.authority "
+            "FROM published p LEFT JOIN media_vector_proof v ON v.media=p.media "
+            "LEFT JOIN committed c ON c.generation=p.generation AND c.media=p.media AND c.chunks=p.chunks "
+            "WHERE p.media IN (SELECT value FROM json_each(?))",
+            (keys,),
+        )
+        for mid, generation, tombstone, chunks, data, job, authority in rows:
+            heads[mid] = (generation, bool(tombstone))
+            if tombstone or not data or not job:
+                continue
+            proof, pending_check = _decode_receipt(data)
+            if (
+                type(proof.valid) is bool
+                and type(proof.media_id) is int
+                and proof.media_id == mid
+                and type(proof.generation) is int
+                and proof.generation == generation > 0
+                and type(proof.chunks) is int
+                and proof.chunks == chunks > 0
+                and type(proof.resource_authority) is int
+                and proof.resource_authority == authority > 0
+                and proof.job_uuid == job
+                and type(proof.dimensions) is int
+                and 1 <= proof.dimensions <= 4096
+                and all(
+                    isinstance(value, str) and value.strip()
+                    for value in (
+                        proof.collection_id,
+                        proof.media_uuid,
+                        proof.input_revision,
+                        proof.space_fingerprint,
+                        proof.provider,
+                        proof.model,
+                        proof.verified_at,
+                    )
+                )
+            ):
+                evidence[mid] = proof
+                if pending_check:
+                    uncertain.add(mid)
+    return heads, evidence, uncertain
+
+
+def read_publication_state(
+    owner: str, media_ids: list[int], *, base: str
+) -> tuple[dict[int, tuple[int, bool]], dict[int, VectorProof], set[int]]:
+    """Batch read journal heads even for deleted, absent and legacy Chroma stores."""
+    path = DatabasePaths.resolve_user_chroma_directory(owner, base_dir_override=base)
+    return _read_journal_state(path, media_ids)
+
+
+def _read_journal_state(
+    chroma_path: Path, media_ids: list[int]
+) -> tuple[dict[int, tuple[int, bool]], dict[int, VectorProof], set[int]]:
+    """Read a single journal snapshot without provisioning or migrating it."""
+    ids = list(dict.fromkeys(media_ids))
+    path = journal_path(chroma_path)
+    if not ids or not _journal_exists(path):
+        return {}, {}, set()
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
+        return _journal_state(db, ids)
+
+
+class StaleVectorProof(ValueError):
+    """The source or journal no longer describes the offered generation."""
+
+
+def _matches_documents(collection: Any, snapshot: VectorSnapshot, proof: VectorProof) -> bool:
+    """Compare the independent media filter with every canonical document and typed field."""
+    from .chroma_read_validation import existing_sqlite
+
+    # ExistingCollection.get exposes vectors only. Use its validated metadata
+    # segment, including buffered collections that must never open a writer.
+    catalog = collection._guard._snapshot
+    state = catalog.collections[collection.name]
+    if state.dimension != proof.dimensions:
+        return False
+    expected: dict[tuple[str, str], str | int] = {}
+    for i, chunk in enumerate(snapshot.chunks):
+        key = f"media_{proof.media_id}_chunk_{i}"
+        fields: dict[str, str | int] = {
+            "chroma:document": chunk.text,
+            "media_id": str(proof.media_id),
+            "kind": "chunk",
+            "chunk_index": i,
+            "chunk_id": chunk.id,
+            "embedding_provider": proof.provider,
+            "embedding_model": proof.model,
+        }
+        expected.update({(key, name): value for name, value in fields.items()})
+    with existing_sqlite(catalog.path, catalog.budget) as db:
+        rows = db.execute(
+            "SELECT e.embedding_id, m.key, m.string_value, m.int_value, m.float_value, m.bool_value "
+            "FROM embeddings e JOIN embedding_metadata target ON e.id=target.id "
+            "JOIN embedding_metadata m ON e.id=m.id "
+            "WHERE e.segment_id=? AND target.key='media_id' AND target.string_value=? LIMIT ?",
+            (state.metadata_segment, str(proof.media_id), len(expected) + 1),
+        )
+        while page := rows.fetchmany(_BATCH):
+            for key, name, text, number, real, flag in page:
+                value = expected.pop((key, name), None)
+                if value is None or real is not None or flag is not None:
+                    return False
+                if (text, number) != ((value, None) if isinstance(value, str) else (None, value)):
+                    return False
+    return not expected
+
+
+def _matches_vectors(collection: Any, proof: VectorProof) -> bool:
+    """Check exact canonical IDs, width and native vector validity in bounded pages."""
+    space = VectorSpace(proof.provider, proof.model, proof.dimensions, proof.space_fingerprint)
+    ids = [f"media_{proof.media_id}_chunk_{i}" for i in range(proof.chunks)]
+    for page in _pages(ids, page_size(collection)):
+        rows = collection.get(ids=page, include=["embeddings"])
+        if sorted(rows["ids"]) != sorted(page):
+            return False
+        for _, values in zip(rows["ids"], rows["embeddings"], strict=True):
+            try:
+                space.query_vector(values)
+            except VectorSearchUnavailable:
+                return False
+    return True
+
+
+def recheck_publication(manager: Any, snapshot: VectorSnapshot, proof: VectorProof, check_id: str) -> VectorProof:
+    """Under existing-only storage and Media guards, update only the exact observed receipt."""
+    owner = str(manager.user_id)
+    mid = snapshot.media_id
+    base = manager.user_embedding_config["USER_DB_BASE_DIR"]
+    if not manager.existing_only or read_publication_state(owner, [mid], base=base)[1].get(mid) != proof:
+        raise StaleVectorProof()
+    name = media_embedding_collection(owner)
+    if manager.client.validate(name) != proof.collection_id:
+        raise StaleVectorProof()
+    collection = manager.get_existing_collection_strict(name)
+    valid = _matches_documents(collection, snapshot, proof) and _matches_vectors(collection, proof)
+    if manager.client.validate(name) != proof.collection_id:
+        raise StaleVectorProof()
+    updated = replace(
+        proof, valid=valid, verified_at=datetime.now(timezone.utc).isoformat() if valid else proof.verified_at
+    )
+    _record_check(manager.user_chroma_path, proof, check_id, updated)
+    return updated
+
+
+def _record_check(chroma_path: Path, proof: VectorProof, check_id: str, result: VectorProof | None) -> None:
+    """Fence the exact receipt, or settle it only if no later check has started."""
+    mid = proof.media_id
+    path = journal_path(chroma_path)
+    if not _journal_exists(path):
+        raise StaleVectorProof()
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if _journal_state(db, [mid], fencing=result is None)[1].get(mid) != proof:
+            raise StaleVectorProof()
+        if result is None:
+            # Older boolean markers and new per-check tokens both fail closed.
+            db.execute(
+                "UPDATE media_vector_proof SET data=json_set(data, '$.uncertain', ?) WHERE media=?", (check_id, mid)
+            )
+        elif not db.execute(
+            "UPDATE media_vector_proof SET data=? WHERE media=? AND json_extract(data, '$.uncertain')=?",
+            (json.dumps(asdict(result)), mid, check_id),
+        ).rowcount:
+            raise StaleVectorProof()
+
+
+def begin_recheck(owner: str, base: str, proof: VectorProof) -> str | None:
+    """Persist uncertainty before native access; never create an absent journal."""
+    _require_projection_owner(owner)
+    path = DatabasePaths.resolve_user_chroma_directory(owner, base_dir_override=base)
+    if not _journal_exists(journal_path(path)):
+        return None
+    check_id = uuid4().hex
+    _record_check(path, proof, check_id, None)
+    _invalidate(owner, proof.media_id)
+    return check_id
+
+
 def read_proofs(
     owner: str,
     media_ids: Iterable[int],
@@ -569,32 +785,15 @@ def read_session_proofs(manager: Any, identity: str | None, ids: list[int]) -> d
     return {mid: proof for mid, proof in evidence.items() if proof.valid is True}
 
 
-def _read_session_evidence(manager: Any, identity: str | None, ids: list[int]) -> dict[int, VectorProof]:
-    """Keep confirmed damage only for the current head and guarded collection identity."""
-    journal = journal_path(manager.user_chroma_path)
-    if not identity or not _journal_exists(journal):
-        return {}
-    result = {}
-    with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] not in (2, 3):
-            return {}
-        for batch in _pages(ids, _BATCH):
-            placeholders = ",".join("?" for _ in batch)
-            for mid, generation, chunks, data in db.execute(
-                "SELECT p.media, p.generation, p.chunks, v.data FROM published p JOIN media_vector_proof v "
-                f"ON p.media=v.media WHERE p.media IN ({placeholders}) AND p.tombstone=0",  # nosec B608
-                batch,
-            ):
-                proof = VectorProof(**json.loads(data))
-                if (
-                    type(proof.valid) is bool
-                    and proof.collection_id == identity
-                    and proof.media_id == mid
-                    and proof.generation == generation
-                    and proof.chunks == chunks > 0
-                ):
-                    result[mid] = proof
-    return result
+def _read_session_evidence(
+    manager: Any, identity: str | None, ids: list[int], *, admission: bool = False
+) -> dict[int, VectorProof]:
+    """Omit uncertain search results, but never admit paid work on apparent absence."""
+    _, evidence, uncertain = _read_journal_state(manager.user_chroma_path, ids)
+    uncertain.update(mid for mid, proof in evidence.items() if proof.collection_id != identity)
+    if admission and uncertain:
+        raise ValueError("vector_proof_uncertain")
+    return {mid: proof for mid, proof in evidence.items() if mid not in uncertain}
 
 
 def _delete(
@@ -640,6 +839,13 @@ def _existing_collection(manager: Any, owner: str) -> Any:
         return None
 
 
+@dataclass(frozen=True)
+class _AbsentStore:
+    """Retain the guarded journal path for per-media admission when Chroma is absent."""
+
+    user_chroma_path: Path
+
+
 @contextmanager
 def existing_publication_session(owner: str, config: dict[str, Any]) -> Iterator[Any]:
     """Hold the owner guard even for an absent store; never create an index to inspect it."""
@@ -649,7 +855,7 @@ def existing_publication_session(owner: str, config: dict[str, Any]) -> Iterator
         if manager is None:
             path = DatabasePaths.resolve_user_chroma_directory(owner, base_dir_override=config["USER_DB_BASE_DIR"])
             recover_media_publication(path)
-            yield None
+            yield _AbsentStore(path) if _journal_exists(journal_path(path)) else None
         else:
             if not manager.is_persistent:
                 raise ChromaStorageError("vector_unsupported_client", retryable=False)
@@ -659,6 +865,8 @@ def existing_publication_session(owner: str, config: dict[str, Any]) -> Iterator
 
 def current_publication(manager: Any, media_id: int) -> VectorProof | None:
     """Check live collection identity under the recovery guard, without rescanning vectors."""
+    if isinstance(manager, _AbsentStore):
+        return None
     collection = _existing_collection(manager, str(manager.user_id))
     if collection is None:
         return None
@@ -669,8 +877,9 @@ def inspect_publication(manager: Any, media_id: int, chunks: int, dimensions: in
     """Check capacity and ID ownership; return evidence including invalid receipts for rebuild."""
     if manager is None:
         return None
-    owner = str(manager.user_id)
-    collection = _existing_collection(manager, owner)
+    collection = None if isinstance(manager, _AbsentStore) else _existing_collection(manager, str(manager.user_id))
+    identity = str(collection.id) if collection is not None else None
+    evidence = _read_session_evidence(manager, identity, [media_id], admission=True)
     if collection is None:
         return None
     from .chroma_existing_state import preflight_existing_chroma
@@ -690,7 +899,7 @@ def inspect_publication(manager: Any, media_id: int, chunks: int, dimensions: in
     for page in _pages(ids, page_size(collection)):
         if not previous.issuperset(collection.get(ids=page, include=[])["ids"]):
             raise ChromaStorageError("media_vector_id_collision", retryable=False)
-    return _read_session_evidence(manager, state.collection_id, [media_id]).get(media_id)
+    return evidence.get(media_id)
 
 
 def _check_generation(db: sqlite3.Connection, media: int, generation: int) -> None:
@@ -706,7 +915,11 @@ def _check_generation(db: sqlite3.Connection, media: int, generation: int) -> No
 
 def record_preparation(manager: Any, attempt: PublicationAttempt, command: str, revision: str, space: str) -> None:
     """Record an immutable dispatch target under the owner's existing publication guard."""
-    database = manager.media_publication_database() if manager else _absent_database(attempt.owner, attempt.config)
+    database = (
+        _absent_database(attempt.owner, attempt.config)
+        if manager is None or isinstance(manager, _AbsentStore)
+        else manager.media_publication_database()
+    )
     with database as db, db:
         db.execute("BEGIN IMMEDIATE")
         _check_generation(db, attempt.media_id, attempt.generation)
@@ -751,16 +964,22 @@ def prepared_target(
         return PublicationAttempt(owner, config, row[0], generation, job, authority), row[1], row[2]
 
 
-@contextmanager
-def locked_projection(owner: str, media_id: int) -> Iterator[tuple[Any, Callable[[], VectorSnapshot]]]:
-    """Lock the exact owned input through journal commit and the Media status transaction."""
-    from .media_db import api as media
-    from .media_db.repositories.chunks_repository import ChunksRepository
+def _require_projection_owner(owner: str) -> None:
+    """Check owner scope before any journal or Media projection write."""
     from .scope_context import get_scope
 
     scope = get_scope()
     if scope is None or scope.is_admin or str(scope.user_id) != owner:
         raise ValueError("media_vector_owner_mismatch")
+
+
+@contextmanager
+def locked_projection(owner: str, media_id: int) -> Iterator[tuple[Any, Callable[[], VectorSnapshot]]]:
+    """Lock the exact owned input through journal commit and the Media status transaction."""
+    from .media_db import api as media
+    from .media_db.repositories.chunks_repository import ChunksRepository
+
+    _require_projection_owner(owner)
     with (
         media.managed_media_database(
             owner, db_path=str(DatabasePaths.get_media_db_path(owner)), initialize=False

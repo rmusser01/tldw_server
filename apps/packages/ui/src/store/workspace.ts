@@ -70,7 +70,8 @@ import type {
 import {
   DEFAULT_AUDIO_SETTINGS,
   DEFAULT_WORKSPACE_BANNER,
-  DEFAULT_WORKSPACE_NOTE
+  DEFAULT_WORKSPACE_NOTE,
+  workspaceVectorEvidence
 } from "@/types/workspace"
 import { normalizeWorkspaceAssistantDefaults } from "@/types/workspace-assistant-defaults"
 import {
@@ -3651,12 +3652,22 @@ export const reviveDateOrUndefined = (
   return revived ?? undefined
 }
 
+const snapshotSource = (source: WorkspaceSource): WorkspaceSource => {
+  const details = source.statusDetails
+  if (!details?.vectorIndex) return { ...source }
+  return {
+    ...source,
+    statusDetails: { ...details, vectorIndex: workspaceVectorEvidence(details.vectorIndex) }
+  }
+}
+
 const reviveSourceStatusDetails = (
   details: WorkspaceSourceStatusDetails | undefined
 ): WorkspaceSourceStatusDetails | undefined =>
   details
     ? {
         ...details,
+        vectorIndex: details.vectorIndex && workspaceVectorEvidence(details.vectorIndex),
         updatedAt: reviveDateOrUndefined(
           details.updatedAt as Date | string | null | undefined
         )
@@ -4398,7 +4409,7 @@ export const applyWorkspaceSnapshot = (
   effectiveAssistantDefault: null,
   workspaceCreatedAt: snapshot.workspaceCreatedAt,
   workspaceChatReferenceId: snapshot.workspaceChatReferenceId,
-  sources: snapshot.sources.map((source) => ({ ...source })),
+  sources: snapshot.sources.map(snapshotSource),
   selectedSourceIds: [...snapshot.selectedSourceIds],
   sourceFolders: snapshot.sourceFolders.map((folder) => ({ ...folder })),
   sourceFolderMemberships: snapshot.sourceFolderMemberships.map((membership) => ({
@@ -4426,7 +4437,7 @@ export const buildWorkspaceSnapshot = (state: WorkspaceState): WorkspaceSnapshot
   assistantDefaults: state.assistantDefaults ?? null,
   workspaceCreatedAt: state.workspaceCreatedAt,
   workspaceChatReferenceId: state.workspaceChatReferenceId || state.workspaceId,
-  sources: state.sources.map((source) => ({ ...source })),
+  sources: state.sources.map(snapshotSource),
   selectedSourceIds: [...state.selectedSourceIds],
   sourceFolders: state.sourceFolders.map((folder) => ({ ...folder })),
   sourceFolderMemberships: state.sourceFolderMemberships.map((membership) => ({
@@ -4453,7 +4464,7 @@ export const buildWorkspaceBundleSnapshot = (
   workspaceTag: snapshot.workspaceTag,
   studyMaterialsPolicy: snapshot.studyMaterialsPolicy ?? null,
   workspaceCreatedAt: snapshot.workspaceCreatedAt,
-  sources: snapshot.sources.map((source) => ({ ...source })),
+  sources: snapshot.sources.map(snapshotSource),
   selectedSourceIds: [...snapshot.selectedSourceIds],
   sourceFolders: snapshot.sourceFolders.map((folder) => ({ ...folder })),
   sourceFolderMemberships: snapshot.sourceFolderMemberships.map((membership) => ({
@@ -4560,7 +4571,7 @@ export const buildWorkspaceUndoSnapshot = (
     workspaceCreatedAt: state.workspaceCreatedAt,
     workspaceChatReferenceId:
       state.workspaceChatReferenceId || state.workspaceId,
-    sources: state.sources,
+    sources: state.sources.map(snapshotSource),
     selectedSourceIds: state.selectedSourceIds,
     sourceFolders: state.sourceFolders,
     sourceFolderMemberships: state.sourceFolderMemberships,
@@ -4887,12 +4898,10 @@ export const useWorkspaceStore = createWithEqualityFn<WorkspaceState>()(
       // Only persist essential state, not transient UI state
       partialize: (state): PersistedWorkspaceState => {
         const nextSnapshots = { ...state.workspaceSnapshots }
-        if (
-          state.workspaceId &&
-          state.activeWorkspaceOrigin.kind === "legacy-local"
-        ) {
-          nextSnapshots[state.workspaceId] = buildWorkspaceSnapshot(state)
-        }
+        const activeSnapshot = state.workspaceId && state.activeWorkspaceOrigin.kind === "legacy-local"
+          ? buildWorkspaceSnapshot(state)
+          : null
+        if (activeSnapshot) nextSnapshots[state.workspaceId] = activeSnapshot
 
         // WP-16: unchanged workspaces keep their raw snapshot reference
         // between passes, so reuse the previous sanitized persist output
@@ -4909,6 +4918,7 @@ export const useWorkspaceStore = createWithEqualityFn<WorkspaceState>()(
           }
           const persisted: WorkspaceSnapshot = {
             ...snapshot,
+            sources: snapshot === activeSnapshot ? snapshot.sources : snapshot.sources.map(snapshotSource),
             generatedArtifacts: sanitizeArtifactsForPersistence(
               snapshot.generatedArtifacts
             )

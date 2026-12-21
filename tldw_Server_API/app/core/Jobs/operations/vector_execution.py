@@ -167,12 +167,15 @@ def advance_vector_attempt(
         identity = (attempt.job_id, attempt.job_uuid, attempt.worker_id, attempt.lease_id)
         if settle:
             # ResourceMutation.finish mirrors the terminal state, counter and event before commit.
+            # Both protected phases follow dispatch; missing proof cannot rule out a charge.
+            error_code = "workspace_vector_dispatch_uncertain" if target == "failed" else None
             changed = store.execute(
-                f"UPDATE jobs SET status={p},completed_at={now},leased_until=NULL,worker_id=NULL,lease_id=NULL "  # nosec B608 - fixed backend syntax only.
+                f"UPDATE jobs SET status={p},error_code={p},completed_at={now},"  # nosec B608 - fixed backend syntax only.
+                "leased_until=NULL,worker_id=NULL,lease_id=NULL "
                 f"WHERE id={p} AND uuid={p} AND worker_id={p} AND lease_id={p} AND status='processing' AND {live} "
                 "AND EXISTS (SELECT 1 FROM workspace_vector_attempts v WHERE v.job_uuid=jobs.uuid "
                 f"AND v.media_generation={p} AND v.phase IN ('publishing','reconciling'))",
-                (target, *identity, payload["media_generation"]),
+                (target, error_code, *identity, payload["media_generation"]),
             )
             return bool(changed.rowcount == 1)
 

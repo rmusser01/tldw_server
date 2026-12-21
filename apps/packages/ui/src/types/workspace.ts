@@ -1,3 +1,4 @@
+import { z } from "zod"
 import type {
   KnowledgeNoteHead,
   KnowledgeNoteEvidence,
@@ -59,6 +60,19 @@ export interface WorkspaceSourceJobStatus {
   errorMessage: string | null
 }
 
+const offer_revision = z.string().regex(/^[0-9a-f]{64}$/)
+const predecessor_uuid = z.string().regex(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
+const generation = z.int().positive()
+
+export const vectorIndexCommandSchema = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("initial"), offer_revision }),
+  z.strictObject({ action: z.literal("retry"), offer_revision, predecessor_uuid }),
+  z.strictObject({ action: z.literal("rebuild"), offer_revision, predecessor_uuid, generation }),
+  z.strictObject({ action: z.literal("recheck"), offer_revision, generation })
+])
+
+export type VectorIndexCommand = z.infer<typeof vectorIndexCommandSchema>
+
 export interface WorkspaceVectorIndex {
   availability:
     | "not_configured"
@@ -69,8 +83,21 @@ export interface WorkspaceVectorIndex {
     | "repair_required"
   activity: "idle" | "queued" | "processing" | "verifying" | "failed" | "cancelled" | "unknown"
   reason: string
+  blocked_reason?: string | null
   verified_at?: string | null
+  action?: VectorIndexCommand["action"] | null
+  offer_revision?: string | null
+  provider?: string | null
+  model?: string | null
+  destination?: "local" | "remote" | null
+  predecessor_uuid?: string | null
+  generation?: number | null
 }
+
+/** Only presentation evidence can survive the live source and account binding. */
+export const workspaceVectorEvidence = ({
+  availability, activity, reason, verified_at
+}: WorkspaceVectorIndex) => ({ availability, activity, reason, verified_at })
 
 export interface WorkspaceVectorSummary {
   availability: WorkspaceVectorIndex["availability"]

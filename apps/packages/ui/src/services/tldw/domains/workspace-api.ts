@@ -2,9 +2,11 @@ import { bgRequest } from "@/services/background-proxy"
 import { buildQuery } from "../client-utils"
 import { appendPathQuery } from "../path-utils"
 import type { ScopedRequestOptions } from "../TldwApiClient"
+import { createServicePromptScopeChangedError } from "../request-scope-change"
 import { requestScopeFields } from "./service-prompts"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
 import type { OffsetPaginationMeta } from "@/services/response-envelope"
+import { vectorIndexCommandSchema, type VectorIndexCommand } from "@/types/workspace"
 import type {
   SkillBulkDeleteItem,
   SkillBulkDeleteResponse,
@@ -164,6 +166,7 @@ export interface WorkspaceListApiResponse {
 }
 
 export interface WorkspaceSourceApiResponse {
+  vector_index?: WorkspaceVectorIndex | null
   id: string
   workspace_id: string
   media_id: number
@@ -237,6 +240,12 @@ export interface WorkspaceSourceStatusApiResponse {
   retry_eligible?: boolean
   stale?: boolean
   updated_at: string | null
+}
+
+export interface WorkspaceVectorCommandResult {
+  outcome: "accepted" | "replayed" | "checked"
+  job_uuid: string | null
+  source: WorkspaceSourceStatusApiResponse
 }
 
 export interface WorkspaceSourceStatusSummary {
@@ -422,7 +431,6 @@ export interface WorkspaceSourcePreviewSummary {
 }
 
 export interface WorkspaceContextSource extends WorkspaceSourceApiResponse {
-  vector_index?: WorkspaceVectorIndex | null
   next_action?: string | null
   retry_eligible?: boolean
   stale?: boolean
@@ -928,6 +936,14 @@ const workspacePath = (workspaceId: string, suffix = ""): AllowedPath =>
     workspaceId,
     "workspaceId"
   )}${suffix}` as AllowedPath
+
+const workspaceStatusScopeFields = (options?: ScopedRequestOptions) => {
+  const fields = requestScopeFields(options?.requestScope)
+  if (fields.servicePromptConfig) {
+    fields.servicePromptConfig = { ...fields.servicePromptConfig, preserveServerBase: true }
+  }
+  return { ...fields, abortSignal: options?.signal }
+}
 
 const trimmedOptionalString = (value: string | undefined): string | undefined => {
   if (typeof value !== "string") {
@@ -1787,20 +1803,50 @@ export const workspaceApiMethods = {
   },
 
   async getWorkspaceSourcesStatus(
-    workspaceId: string
+    workspaceId: string,
+    options?: ScopedRequestOptions
   ): Promise<WorkspaceSourceStatusListResponse> {
     return await bgRequest<WorkspaceSourceStatusListResponse>({
       path: workspacePath(workspaceId, "/sources/status"),
-      method: "GET"
+      method: "GET",
+      ...workspaceStatusScopeFields(options)
+    })
+  },
+
+  async submitWorkspaceVectorCommand(
+    workspaceId: string,
+    sourceId: string,
+    command: VectorIndexCommand,
+    expectedUserId: string | number,
+    options?: ScopedRequestOptions
+  ): Promise<WorkspaceVectorCommandResult> {
+    if (typeof expectedUserId === "string" ? !expectedUserId.trim() : !Number.isSafeInteger(expectedUserId)) {
+      throw new Error("Workspace vector commands require an expected user")
+    }
+    if (options?.requestScope && String(options.requestScope.userId) !== String(expectedUserId)) {
+      throw createServicePromptScopeChangedError()
+    }
+    const encodedSourceId = encodeWorkspacePathSegment(sourceId, "sourceId")
+    return await bgRequest<WorkspaceVectorCommandResult>({
+      path: workspacePath(workspaceId, `/sources/${encodedSourceId}/vector-index`),
+      method: "POST",
+      ...workspaceStatusScopeFields(options),
+      headers: {
+        "Content-Type": "application/json",
+        "X-TLDW-Expected-User-ID": String(expectedUserId)
+      },
+      body: vectorIndexCommandSchema.parse(command)
     })
   },
 
   async getWorkspaceCapabilities(
-    workspaceId: string
+    workspaceId: string,
+    options?: ScopedRequestOptions
   ): Promise<WorkspaceCapabilitiesResponse> {
     return await bgRequest<WorkspaceCapabilitiesResponse>({
       path: workspacePath(workspaceId, "/capabilities"),
-      method: "GET"
+      method: "GET",
+      ...workspaceStatusScopeFields(options)
     })
   },
 
@@ -1811,8 +1857,7 @@ export const workspaceApiMethods = {
     return await bgRequest<WorkspaceContextResponse>({
       path: workspacePath(workspaceId, "/context"),
       method: "GET",
-      ...requestScopeFields(options?.requestScope),
-      abortSignal: options?.signal
+      ...workspaceStatusScopeFields(options)
     })
   },
 

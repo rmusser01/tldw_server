@@ -5409,6 +5409,18 @@ class JobManager:
         with self._vector_store() as store:
             return vector_worker_available(store, queue=queue, deployment_id=deployment_id)
 
+    def find_vector_replay(
+        self, *, owner_user_id: str, workspace_id: str, source_id: str, offer_revision: str
+    ) -> dict[str, Any] | None:
+        """Resolve a retained vector command without admission, routing or quota checks."""
+        from .operations.workspace_vector import find_vector_replay
+
+        with self._vector_store() as store:
+            return find_vector_replay(
+                store, owner_user_id=owner_user_id, workspace_id=workspace_id, source_id=source_id,
+                offer_revision=offer_revision, now=self._clock.now_utc(),
+            )
+
     def read_vector_attempts(
         self, *, owner_user_id: str, workspace_id: str, source_ids: list[str]
     ) -> dict[str, dict[str, Any]]:

@@ -11,6 +11,7 @@ import type {
   WorkspaceSourceStatusDetails,
   WorkspaceVectorSummary
 } from "@/types/workspace"
+import { workspaceVectorEvidence } from "@/types/workspace"
 import { hasWorkspaceSourceWork } from "@/store/workspace-source-status"
 import type {
   ACPWorkspaceContextContract,
@@ -37,12 +38,16 @@ const parseWorkspaceSourceStatusUpdatedAt = (
 const buildWorkspaceSourceStatusDetails = (
   source: WorkspaceSourceStatusApiResponse
 ): WorkspaceSourceStatusDetails => ({
-  // Only cache presentation fields, never future server-side offers.
   vectorIndex: source.vector_index ? {
-    availability: source.vector_index.availability,
-    activity: source.vector_index.activity,
-    reason: source.vector_index.reason,
-    verified_at: source.vector_index.verified_at
+    ...workspaceVectorEvidence(source.vector_index),
+    action: source.vector_index.action,
+    blocked_reason: source.vector_index.blocked_reason,
+    offer_revision: source.vector_index.offer_revision,
+    provider: source.vector_index.provider,
+    model: source.vector_index.model,
+    destination: source.vector_index.destination,
+    predecessor_uuid: source.vector_index.predecessor_uuid,
+    generation: source.vector_index.generation
   } : undefined,
   lifecycleState: source.state,
   statusReason: source.status_reason || undefined,
@@ -99,6 +104,13 @@ export const normalizeWorkspaceSourceStatus = (source: WorkspaceSourceStatusApiR
   }
 }
 
+/** Restored snapshots and local aliases cannot carry a live source's authorization. */
+export const withoutWorkspaceVectorOffer = (
+  source: WorkspaceSourceStatusApiResponse
+): WorkspaceSourceStatusApiResponse => source.vector_index
+  ? { ...source, vector_index: workspaceVectorEvidence(source.vector_index) }
+  : source
+
 /** Local references can predate a server-assigned ID. Never guess between aliases. */
 export const matchWorkspaceSourceStatuses = (
   projection: WorkspaceSourceStatusListResponse,
@@ -122,7 +134,9 @@ export const matchWorkspaceSourceStatuses = (
     let row = byId.get(id)
     if (row === undefined && allowLocalAliases && localCounts.get(mediaId) === 1) {
       const alias = byMedia.get(mediaId)
-      if (alias && !localIds.has(alias.id) && byId.get(alias.id) === alias) row = alias
+      if (alias && !localIds.has(alias.id) && byId.get(alias.id) === alias) {
+        row = withoutWorkspaceVectorOffer(alias)
+      }
     }
     if (row?.media_id === mediaId) matches.set(id, row)
   }
@@ -133,7 +147,8 @@ export const matchWorkspaceSourceStatuses = (
 export const selectedWorkspaceVectorSummary = (
   summary: WorkspaceVectorSummary | null | undefined,
   matches: ReadonlyMap<string, WorkspaceSourceStatusApiResponse>,
-  selection: WorkspaceSource[]
+  selection: WorkspaceSource[],
+  trustSummary = true
 ): WorkspaceVectorSummary | undefined => {
   if (!summary) return undefined
   const selected = selection.length
@@ -143,7 +158,7 @@ export const selectedWorkspaceVectorSummary = (
     const row = matches.get(source.id)
     return row?.media_id === source.mediaId ? row : undefined
   })
-  if (summary.selected === selected && rows.every(row => row?.selected) &&
+  if (trustSummary && summary.selected === selected && rows.every(row => row?.selected) &&
     (summary.availability !== "ready" || summary.verified === selected)) return summary
 
   // Individual verification cannot prove compatibility across a new selection.

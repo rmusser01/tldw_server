@@ -233,7 +233,9 @@ vi.mock("@/store/workspace-migration", async (importOriginal) => ({
 vi.mock("@/services/service-prompts", () => ({
   loadServicePromptSnapshot: async (_ids: unknown, options: { signal: AbortSignal } = { signal: new AbortController().signal }) => ({
     scopeKey: "workspace-alice",
-    requestScope: { config: { serverUrl: "https://workspace.test", authMode: "multi-user" }, userId: "alice" },
+    requestScope: testState.activeWorkspaceOrigin.kind === "server-owned"
+      ? { config: { serverUrl: "https://research.example", authMode: "multi-user" }, userId: 3 }
+      : { config: { serverUrl: "https://workspace.test", authMode: "multi-user" }, userId: "alice" },
     scopeSignal: options.signal,
     scopeInvalidatedSignal: realWorkspace.enabled ? realWorkspace.invalidated.signal : options.signal,
     release: vi.fn()
@@ -833,7 +835,9 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
       const page = <ResearchWorkspace />
       render(strict ? <React.StrictMode>{page}</React.StrictMode> : page)
       await waitFor(() =>
-        expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledWith("workspace-1")
+        expect(mockGetWorkspaceSourcesStatus).toHaveBeenCalledWith("workspace-1", expect.objectContaining({
+          requestScope: { config: { serverUrl: "https://research.example", authMode: "multi-user" }, userId: 3 }
+        }))
       )
       expect(mockUpsertWorkspace).not.toHaveBeenCalled()
       expect(mockAddWorkspaceSource).not.toHaveBeenCalled()

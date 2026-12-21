@@ -50,9 +50,10 @@
       "textSearch": { "ready": "Text search ready.", "unavailable": "Text search unavailable." },
       "citations": { "ready": "Citations ready.", "unavailable": "Citations unavailable." },
       "vectorSearch": {
-        "ready": "Vector search ready.",
-        "needs_indexing": "Vector search needs indexing.",
-        "not_configured": "Vector search is not configured."
+        "ready": "Vector search at copy time: ready.",
+        "needs_indexing": "Vector search at copy time: not indexed.",
+        "not_configured": "Vector search at copy time: not configured.",
+        "currentStatus": "Open the copy for current status."
       },
       "warnings": {
         "source_copy_failed": "Sources could not be copied ({{count}}).",

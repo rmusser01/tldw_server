@@ -5,6 +5,8 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import os
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
@@ -23,6 +25,7 @@ from fastapi import (
     WebSocketException,
     status,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from loguru import logger
 from pydantic import BaseModel, Field
@@ -35,9 +38,13 @@ import tldw_Server_API.app.core.Sharing.workspace_deletion_hook as _workspace_de
 import tldw_Server_API.app.core.Workspaces.service_capabilities as _service_capabilities
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     User,
+    get_auth_principal,
     get_request_user,
+    rbac_rate_limit,
+    require_api_key_scope,
     require_expected_user,
     require_expected_user_if_present,
+    require_permissions,
 )
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
@@ -52,6 +59,9 @@ from tldw_Server_API.app.api.v1.schemas.research_workspace_outputs import (
 )
 from tldw_Server_API.app.api.v1.schemas.workspace_schemas import (
     StatusResponse,
+    VectorIndexCommand,
+    VectorIndexCommandResponse,
+    VectorIndexErrorResponse,
     WorkspaceArtifactCreateRequest,
     WorkspaceArtifactExportRequest,
     WorkspaceArtifactExportResponse,
@@ -109,6 +119,8 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
     WORKSPACES_READ_RATE_LIMIT,
     WORKSPACES_WRITE_RATE_LIMIT,
 )
+from tldw_Server_API.app.core.AuthNZ.permissions import WORKSPACES_SOURCES_INDEX
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
 from tldw_Server_API.app.core.DB_Management import research_studio_exchange, research_studio_history
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -135,6 +147,7 @@ from tldw_Server_API.app.core.Research_Workspace.output_jobs import (
 from tldw_Server_API.app.core.Sandbox.store import get_store as get_sandbox_store
 from tldw_Server_API.app.core.Sandbox.workspace_volumes import SandboxWorkspaceVolumeService
 from tldw_Server_API.app.core.Sync_Contracts.research_studio_files import MAX_FILE_BYTES
+from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Workspaces.activity_index import WorkspaceActivityIndexService
 from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
     WorkspacePersonaProfileCache,
@@ -1779,10 +1792,197 @@ async def list_sources(
     return [_src_to_response(s) for s in sources]
 
 
+class _VectorCommandRoute(NotesPublicationRoute):
+    """Keep invalid input, including unknown field names and discriminators, out of errors."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                raise HTTPException(422, detail={"code": "vector_invalid_command"}) from None
+            except HTTPException as exc:
+                if isinstance(exc.detail, dict) and "code" in exc.detail:
+                    raise
+                reason = {
+                    400: "vector_invalid_command",
+                    401: "authentication_required",
+                    403: "vector_permission_denied",
+                    404: "vector_source_unavailable",
+                    429: "vector_rate_limited",
+                }.get(exc.status_code, "vector_unavailable")
+                raise HTTPException(exc.status_code, detail={"code": reason}, headers=exc.headers) from None
+
+        return handle
+
+
+async def _require_vector_user(
+    expected_user_id: str = Header(alias="X-TLDW-Expected-User-ID"),
+    principal: AuthPrincipal = Depends(get_auth_principal),
+) -> None:
+    """Unlike legacy reads, commands require the caller's account assertion."""
+    await require_expected_user(expected_user_id, principal)
+
+
+def _has_vector_grant(principal: AuthPrincipal) -> bool:
+    """Match the explicit, reproducible user authority required by vector policy."""
+    return (
+        principal.kind == "user" and not principal.impersonation and principal.api_key_id is None
+        and principal.user_id is not None and principal.user_id > 0
+        and WORKSPACES_SOURCES_INDEX in principal.permissions
+    )
+
+
+def _active_vector_owner(
+    principal: AuthPrincipal, db: CharactersRAGDB, workspace: dict[str, Any],
+) -> bool:
+    """Only the open, active owner namespace can authorize source commands."""
+    return (
+        str(principal.user_id) == db.owner_user_id
+        and workspace.get("access_level", "owner") == "owner"
+        and not workspace.get("archived")
+        and not workspace.get("native_chat_admission_closed")
+    )
+
+
+async def _workspace_source_projection(
+    principal: AuthPrincipal | None,
+    workspace_id: str,
+    workspace: dict[str, Any],
+    sources: list[dict[str, Any]],
+    *,
+    db: CharactersRAGDB,
+    current_user: User,
+    media_db: Any,
+    jm: JobManager | None,
+    allow_paid: bool = True,
+    complete_selection: bool = True,
+) -> dict[str, Any]:
+    """Enrich the existing selection once, without requiring indexing rights for coverage."""
+    from tldw_Server_API.app.core.Workspaces import vector_status
+
+    # Legacy implicit-all workspaces can have no stored selection flags.
+    # Missing mode metadata and an explicit empty selection must stay empty.
+    mode = workspace.get("source_selection_explicit")
+    if mode is not None and not mode and not any(source.get("selected") for source in sources):
+        # A command only projects its target. Check the other flags before inferring all.
+        if complete_selection or not any(
+            item.get("selected") for item in db.workspace_store.list_workspace_sources(workspace_id)
+        ):
+            sources = [{**source, "selected": True} for source in sources]
+    projection = build_source_status_projection(
+        workspace_id=workspace_id,
+        sources=sources,
+        media_db=media_db,
+        jobs=read_workspace_ingest_snapshot(jm, owner_user_id=current_user.id),
+    )
+    # Direct calls outside FastAPI may not have resolved the dependency.
+    if not isinstance(principal, AuthPrincipal):
+        principal = None
+    enriched = await vector_status.enrich_vector_status(
+        principal, workspace_id, sources, projection,
+        media_db=media_db, jm=jm, workspace=workspace, allow_paid=allow_paid,
+    )
+    may_offer = (
+        is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED"))
+        and principal is not None
+        and _has_vector_grant(principal)
+        and str(principal.user_id) == str(current_user.id)
+        and _active_vector_owner(principal, db, workspace)
+    )
+    if not may_offer:
+        for source in enriched["sources"]:
+            vector = source.get("vector_index")
+            if vector:
+                source["vector_index"] = {
+                    key: vector[key] for key in ("availability", "activity", "reason", "verified_at") if key in vector
+                }
+    return enriched
+
+
+def _require_vector_source(
+    db: CharactersRAGDB, principal: AuthPrincipal, workspace_id: str, source_id: str,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Resolve the exact visible binding before submission and again for the response."""
+    workspace = _require_workspace(db, workspace_id)
+    if not _active_vector_owner(principal, db, workspace):
+        raise HTTPException(404, detail={"code": "vector_source_unavailable"})
+    source = db.workspace_store.get_workspace_source(workspace_id, source_id)
+    if not source or source.get("workspace_id") != workspace_id or source.get("id") != source_id:
+        raise HTTPException(404, detail={"code": "vector_source_unavailable"})
+    return workspace, source
+
+
+async def index_workspace_source(
+    workspace_id: str,
+    source_id: str,
+    body: VectorIndexCommand,
+    response: Response,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+    current_user: User = Depends(get_request_user),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    media_db: Any | None = Depends(try_get_media_db_for_user),
+    jm: JobManager | None = Depends(try_get_workspace_job_manager),
+) -> VectorIndexCommandResponse:
+    """Submit an explicit source command and return current status, even on receipt replay."""
+    from tldw_Server_API.app.core.Workspaces import vector_commands
+
+    if not _has_vector_grant(principal):
+        raise HTTPException(403, detail={"code": "vector_permission_denied"})
+    if str(principal.user_id) != str(current_user.id):
+        raise HTTPException(404, detail={"code": "vector_source_unavailable"})
+    if not is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED")):
+        raise HTTPException(503, detail={"code": "vector_disabled"})
+    try:
+        _require_vector_source(db, principal, workspace_id, source_id)
+        result = await vector_commands.submit_vector_command(
+            principal, workspace_id, source_id, body.model_dump(),
+        )
+        workspace, source = _require_vector_source(db, principal, workspace_id, source_id)
+        projection = await _workspace_source_projection(
+            principal, workspace_id, workspace, [source],
+            db=db, current_user=current_user, media_db=media_db, jm=jm,
+            allow_paid=result.outcome != "replayed" and body.root.action != "recheck",
+            complete_selection=False,
+        )
+        response.status_code = status.HTTP_202_ACCEPTED if result.active else status.HTTP_200_OK
+        response.headers["Cache-Control"] = "no-store"
+        return VectorIndexCommandResponse(
+            outcome=result.outcome, job_uuid=result.job_uuid, source=projection["sources"][0],
+        )
+    except vector_commands.VectorCommandError as exc:
+        raise HTTPException(exc.status_code, detail={"code": exc.code}) from None
+    except (CharactersRAGDBError, ConflictError, InputError, RuntimeError, OSError, ValueError):
+        raise HTTPException(503, detail={"code": "vector_unavailable"}) from None
+
+
+router.add_api_route(
+    "/{workspace_id}/sources/{source_id}/vector-index",
+    index_workspace_source,
+    methods=["POST"],
+    dependencies=[
+        Depends(_require_vector_user),
+        Depends(require_permissions(WORKSPACES_SOURCES_INDEX)),
+        Depends(require_api_key_scope("write", allow_admin_bypass=False)),
+        Depends(WORKSPACES_WRITE_RATE_LIMIT),
+        Depends(rbac_rate_limit("embeddings.create")),
+    ],
+    response_model=VectorIndexCommandResponse,
+    responses={
+        202: {"model": VectorIndexCommandResponse, "description": "Active admission or replay"},
+        **{code: {"model": VectorIndexErrorResponse} for code in (401, 403, 404, 409, 412, 413, 422, 429, 503)},
+    },
+    route_class_override=_VectorCommandRoute,
+    summary="Index or check an owned workspace source",
+)
+
+
 @router.get(
     "/{workspace_id}/sources/status",
     response_model=WorkspaceSourceStatusListResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="Get workspace source ingestion and indexing status",
 )
 async def get_sources_status(
@@ -1791,22 +1991,17 @@ async def get_sources_status(
     media_db: Any | None = Depends(try_get_media_db_for_user),
     jm: JobManager | None = Depends(try_get_workspace_job_manager),
     current_user: User = Depends(get_request_user),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> WorkspaceSourceStatusListResponse:
     """Return read-computed ingestion, extraction, chunking, and indexing status."""
-    _require_workspace(db, workspace_id)
+    workspace = _require_workspace(db, workspace_id)
     try:
         sources = db.workspace_store.list_workspace_sources(workspace_id)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace source status") from exc
-    jobs = read_workspace_ingest_snapshot(
-        jm,
-        owner_user_id=current_user.id,
-    )
-    payload = build_source_status_projection(
-        workspace_id=workspace_id,
-        sources=sources,
-        media_db=media_db,
-        jobs=jobs,
+    payload = await _workspace_source_projection(
+        principal, workspace_id, workspace, sources,
+        db=db, current_user=current_user, media_db=media_db, jm=jm,
     )
     return WorkspaceSourceStatusListResponse(**payload)
 
@@ -1814,7 +2009,7 @@ async def get_sources_status(
 @router.get(
     "/{workspace_id}/capabilities",
     response_model=WorkspaceCapabilitiesResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="Get workspace capability gates",
 )
 async def get_workspace_capabilities(
@@ -1863,6 +2058,7 @@ async def get_workspace_context(
     media_db: Any | None = Depends(try_get_media_db_for_user),
     jm: JobManager | None = Depends(try_get_workspace_job_manager),
     current_user: User = Depends(get_request_user),
+    principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> WorkspaceContextResponse:
     """Return the canonical read model for the workspace page shell."""
     workspace = _require_workspace(db, workspace_id)
@@ -1876,15 +2072,9 @@ async def get_workspace_context(
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace context") from exc
 
-    jobs = read_workspace_ingest_snapshot(
-        jm,
-        owner_user_id=current_user.id,
-    )
-    status_payload = build_source_status_projection(
-        workspace_id=workspace_id,
-        sources=sources,
-        media_db=media_db,
-        jobs=jobs,
+    status_payload = await _workspace_source_projection(
+        principal, workspace_id, workspace, sources,
+        db=db, current_user=current_user, media_db=media_db, jm=jm,
     )
     capability_payload = build_workspace_capability_projection(
         workspace=workspace_projection,

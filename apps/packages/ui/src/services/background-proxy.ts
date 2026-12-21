@@ -15,6 +15,7 @@ import {
   tldwRequest
 } from "@/services/tldw/request-core"
 import { createTokenRefreshError } from "@/services/tldw/auth-refresh-error"
+import { normalizeHttpBase } from "@/services/tldw/recipe-request-snapshot"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import {
   isCookieSessionBrowserTransport,
@@ -622,14 +623,26 @@ const pruneRateLimitedGetResults = () => {
 // persisting a dead one.
 const scopedWebRefreshes = new Map<string, { promise: Promise<void>; controller: AbortController }>()
 
+// Validate relative API paths before adding the deployment prefix. Advanced
+// browser routing otherwise resolves them against only the server origin.
+const scopedDirectPath = (path: PathOrUrl, config?: ServicePromptTargetConfig): PathOrUrl => {
+  if (!config?.preserveServerBase || resolveBrowserRequestTransport({ config, path }).kind !== "absolute") {
+    return path
+  }
+  const base = normalizeHttpBase(config.serverUrl)
+  return base === new URL(base).origin ? path : `${base}${path}` as PathOrUrl
+}
+
 const scopedRefreshKey = (
   checked: ServicePromptTargetConfig,
-  refreshToken: string
+  refreshToken: string,
+  refreshPath: PathOrUrl
 ): string => JSON.stringify([
   checked.serverUrl ?? null,
   checked.authMode ?? null,
   checked.authSource ?? null,
   checked.orgId ?? null,
+  refreshPath,
   refreshToken
 ])
 
@@ -674,7 +687,8 @@ const refreshAuthDirect = async (
     if (String(current.refreshToken || "").trim() !== refreshToken) {
       throw createServicePromptScopeChangedError()
     }
-    const key = scopedRefreshKey(checked, refreshToken)
+    const refreshPath = scopedDirectPath("/api/v1/auth/refresh", checked)
+    const key = scopedRefreshKey(checked, refreshToken, refreshPath)
     let flight = scopedWebRefreshes.get(key)
     if (flight?.controller.signal.aborted) flight = undefined
     if (!flight) {
@@ -683,7 +697,7 @@ const refreshAuthDirect = async (
           assertCurrent()
           const resp = await tldwRequest(
             {
-              path: "/api/v1/auth/refresh",
+              path: refreshPath,
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: { refresh_token: refreshToken },
@@ -1476,7 +1490,7 @@ async function bgRequestImpl<
   }
   const resp = await tldwRequest(
     {
-      path,
+      path: scopedDirectPath(path, servicePromptConfig),
       method,
       headers: resolvedHeaders,
       body,

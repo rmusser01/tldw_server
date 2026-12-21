@@ -18,8 +18,8 @@ Do not change ADR-022 or activate ADR-060.
 
 ## Global Constraints
 
-- TASK-12020.45. Stages 1-3 **Complete**; later stages **Not Started**.
-  Tasks 1 through 5 are authorized. Update using backlog-py and record each checkpoint,
+- TASK-12020.45. Stages 1-4 **Complete**; Stage 5 **Not Started**.
+  Tasks 1 through 6 are authorized. Update using backlog-py and record each checkpoint,
   changed files, review disposition, skips and evidence. Keep AC 2-5 open
   until their evidence exists. Keep processing disabled until rollout gates.
 - Paths below: A = `tldw_Server_API/app`, T = `tldw_Server_API/tests`,
@@ -283,11 +283,11 @@ U/services/tldw/domains/workspace-api.ts, U/services/tldw/TldwApiClient.ts,
 new R/SourcesPane/VectorIndexAction.tsx, U/components/Option/SharedWorkspaceCloneStatus.tsx,
 U/assets/locale/en/{common,playground}.json and generated API artifacts.
 
-- [ ] Add T/Workspaces/test_workspace_vector_commands.py and
+- [x] Add T/Workspaces/test_workspace_vector_commands.py and
   R/__tests__/VectorIndexAction.test.tsx. Run red for all four request
   variants, forbidden fields, no-permission, duplicate/lost response,
   status/context parity, stale dialogs, keyboard use and free recheck.
-- [ ] Add a strict discriminated `VectorIndexCommand`, authenticated
+- [x] Add a strict discriminated `VectorIndexCommand`, authenticated
   POST `/api/v1/workspaces/{workspace_id}/sources/{source_id}/vector-index`
   with expected-user, explicit permission, write, rate and quota controls.
   Implement `submit_vector_command(principal, workspace_id, source_id, command)
@@ -297,17 +297,23 @@ U/assets/locale/en/{common,playground}.json and generated API artifacts.
   predecessor UUID/generation only here. Expose the spec's 200/202
   responses and safe errors. Batch-read current attempts and proofs in
   both status routes; never scan Chroma in normal status reads.
-- [ ] Add the typed client method and action to owned source details only.
+- [x] Add the typed client method and action to owned source details only.
   Confirm the destination, model, cost and same-account effect for each
   paid action; no provider on recheck. Wire status refresh, stale-response
   suppression, focus return, localization, disabled reasons and selected
   counts. Keep the original receipt historical, without a new banner.
-- [ ] Run green with Task 1 suites, Vitest filters SharedWithMe,
+- [x] Run green with Task 1 suites, Vitest filters SharedWithMe,
   workspace-api.status-capabilities and ResearchWorkspaceRouteGate.
   Exercise unsupported servers, unavailable worker, tab resume, account
   change, restored legacy proof and transient storage failures.
-- [ ] Regenerate and check OpenAPI. Commit:
+- [x] Regenerate and check OpenAPI. Commit:
   `Expose confirmed indexing and recovery on owned workspace sources`.
+
+Independent review approved the recipient workflow after fixes to account
+binding, selection, recovery, and the separation of charge warnings from
+action blockers. SQLite and PostgreSQL delivery used a mock embedding
+transport; live retrieval and rollout remain gated on Task 7. See
+TASK-12020.45 for the verification record.
 
 ## Stage 5: Evidence and rollout
 

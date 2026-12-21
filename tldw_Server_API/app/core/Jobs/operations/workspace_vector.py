@@ -153,7 +153,12 @@ def _authorized_successor(current: dict[str, Any] | None, payload: dict[str, Any
     old = json.loads(current["resource_settings_json"])
     same = all(old[key] == payload[key] for key in ("media_uuid", "binding_revision"))
     if action == "initial":
-        return not same
+        # A newer journal head (e.g. an intentional deletion) retires the
+        # prior successful publication without changing its source binding.
+        return not same or (
+            current["status"] == "completed" and payload["generation"] is not None
+            and current["media_generation"] < payload["generation"] < payload["media_generation"]
+        )
     if not same:
         return False
     if action == "retry":
@@ -201,6 +206,7 @@ def lookup_vector_admission(
     command: CreateJobCommand,
     request: ResourceAdmissionRequest,
     now: datetime,
+    replay_only: bool = False,
 ) -> ResourceAdmission | None:
     """Resolve immutable replays before allowing generic owner arbitration or creation."""
     payload = vector.validate_vector_payload(command.payload)
@@ -248,9 +254,66 @@ def lookup_vector_admission(
         return ResourceAdmission("request_replayed", historical, None)
     if current and current["resource_settings_json"] == encoded:
         return ResourceAdmission("request_replayed", current, None)
+    if replay_only:
+        return None
     if not _authorized_successor(current, payload):
         return ResourceAdmission("request_conflict", None, None)
     return _creation_gate(store, command.queue, payload["deployment_id"])
+
+
+def find_vector_replay(
+    store: ResourceAdmissionStore, *, owner_user_id: str, workspace_id: str, source_id: str,
+    offer_revision: str, now: datetime,
+) -> dict[str, Any] | None:
+    """Recover the private canonical settings behind a public revision, never creating work."""
+    scope = contracts.ResourceScope(vector.DOMAIN, owner_user_id, vector.RESOURCE)
+    lock = " FOR UPDATE" if store.postgres else ""
+    head = store.execute(
+        f"SELECT * FROM job_resource_heads WHERE {store.scope_where}{lock}",  # nosec B608
+        store.scope_values(scope),
+    ).fetchone()
+    if head is None:
+        return None
+    current = read_vector_attempts(
+        store, owner_user_id=owner_user_id, workspace_id=workspace_id, source_ids=[source_id],
+    ).get(source_id)
+    if current is None:
+        return None
+    settings = json.loads(current["settings_json"])
+    if settings["offer_revision"] != offer_revision:
+        # The wire command intentionally omits the route and predecessor epoch
+        # needed to derive the private request key. Search only retained aliases
+        # for this owner/resource, then verify the full key and target below.
+        p = store.marker
+        revision = (
+            "settings_json::jsonb->>'offer_revision'" if store.postgres
+            else "json_extract(settings_json,'$.offer_revision')"
+        )
+        rows = store.execute(
+            f"SELECT settings_json FROM job_resource_request_receipts WHERE {store.scope_where} "  # nosec B608
+            f"AND expires_at>{p} AND {revision}={p} LIMIT 2",
+            (*store.scope_values(scope), store.timestamp(now), offer_revision),
+        ).fetchall()
+        if not rows:
+            return None
+        if len(rows) != 1:
+            raise RuntimeError("ambiguous workspace vector receipt")
+        settings = json.loads(rows[0]["settings_json"])
+    if (settings["owner_user_id"], settings["workspace_id"], settings["source_id"]) != (
+        owner_user_id, workspace_id, source_id,
+    ):
+        return None
+    # Reservation and queue do not participate in consent. The lookup validates
+    # the actual winning payload (including its reservation) against Jobs.
+    payload = {**settings, "media_generation": current["media_generation"]}
+    command = CreateJobCommand(vector.DOMAIN, current["queue"], vector.JOB_TYPE, payload, owner_user_id)
+    request = ResourceAdmissionRequest(scope, settings, vector.vector_request_key(payload))
+    result = lookup_vector_admission(
+        store, head=dict(head), command=command, request=request, now=now, replay_only=True,
+    )
+    if result is None or result.kind != "request_replayed" or not result.job:
+        raise RuntimeError("unverifiable workspace vector receipt")
+    return {"uuid": result.job["uuid"], "status": result.job["status"], "settings": settings}
 
 
 def read_vector_attempts(
@@ -262,9 +325,13 @@ def read_vector_attempts(
     attempts: dict[str, dict[str, Any]] = {}
     while page := tuple(islice(sources, 128)):
         rows = store.execute(
-            f"SELECT * FROM workspace_vector_attempts WHERE owner_user_id={p} "  # nosec B608 - bound values only.
-            f"AND workspace_id={p} AND source_id IN ({','.join([p] * len(page))}) AND removed_at IS NULL",
-            (owner_user_id, workspace_id, *page),
+            "SELECT v.*, j.status AS live_status, j.error_code, j.progress_percent "  # nosec B608 - bound values only.
+            "FROM workspace_vector_attempts v LEFT JOIN jobs j ON j.uuid=v.job_uuid "
+            "AND j.owner_user_id=v.owner_user_id AND j.resource_authority_uuid=v.authority_uuid "
+            "AND j.resource_generation=v.resource_generation AND j.resource_settings_fingerprint=v.settings_fingerprint "
+            f"AND j.domain={p} AND j.job_type={p} WHERE v.owner_user_id={p} "
+            f"AND v.workspace_id={p} AND v.source_id IN ({','.join([p] * len(page))}) AND v.removed_at IS NULL",
+            (vector.DOMAIN, vector.JOB_TYPE, owner_user_id, workspace_id, *page),
         ).fetchall()
         attempts.update((row["source_id"], dict(row)) for row in rows)
     return attempts

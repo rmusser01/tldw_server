@@ -12,10 +12,12 @@ from tldw_Server_API.tests.Jobs.workspace_vector_helpers import (
     DEPLOYMENT,
     acquire,
     admit,
-    vector_manager,
 )
 
-pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_isolated_fixtures"]
+pytest_plugins = [
+    "tldw_Server_API.tests._plugins.authnz_isolated_fixtures",
+    "tldw_Server_API.tests.Jobs.workspace_vector_helpers",
+]
 USE_SHARED_JOBS_POSTGRES = True
 
 
@@ -83,6 +85,28 @@ def test_reserved_expiry_redelivers_only_once(vector_manager):
     assert manager.recover_expired_lease(second.job_id, second.lease_id)
     failed = manager.get_job(first.job_id)
     assert (failed["status"], failed["retry_count"]) == ("failed", 1)
+
+
+@pytest.mark.parametrize("publishing,published", [(False, False), (True, False), (True, True)])
+def test_expired_dispatch_settlement_preserves_charge_warning(vector_manager, publishing, published):
+    """A missing publication cannot prove that an expired worker did not spend provider quota."""
+    manager = vector_manager
+    admit(manager)
+    original = acquire(manager)
+    assert manager.mark_vector_dispatched(original)
+    if publishing:
+        assert manager.begin_vector_publication(original)
+    _expire(manager, original)
+
+    recovery = _recover(manager)
+    assert recovery["uuid"] == original.job_uuid and recovery["vector_phase"] == "reconciling"
+    current = replace(original, lease_id=recovery["lease_id"])
+    assert manager.settle_vector_attempt(current, published=published)
+
+    attempt = manager.read_vector_attempts(owner_user_id="1", workspace_id="w1", source_ids=["s1"])["s1"]
+    assert (attempt["job_uuid"], attempt["phase"]) == (original.job_uuid, "settled")
+    assert attempt["status"] == ("completed" if published else "failed")
+    assert attempt["error_code"] == (None if published else "workspace_vector_dispatch_uncertain")
 
 
 @pytest.mark.parametrize("publishing", [False, True])

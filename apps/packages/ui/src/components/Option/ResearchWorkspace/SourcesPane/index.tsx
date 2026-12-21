@@ -47,6 +47,7 @@ import {
 } from "@/store/workspace-source-status"
 import { useWorkspaceStore } from "@/store/workspace"
 import type {
+  VectorIndexCommand,
   WorkspaceSource,
   WorkspaceSourceReadiness,
   WorkspaceSourceReviewState,
@@ -73,6 +74,7 @@ import {
   getSourceSelectionOrigin
 } from "@/store/workspace-organization"
 import { AddSourceModal } from "./AddSourceModal"
+import VectorIndexAction from "./VectorIndexAction"
 import { WorkspaceSourcePreview } from "./WorkspaceSourcePreview"
 import type { ResearchWorkspaceCapabilitiesResponse } from "../research-workspace-capabilities"
 import {
@@ -401,6 +403,11 @@ const SourcesPanePreview = (
 }
 
 interface SourcesPaneProps {
+  vectorCommands?: {
+    scopeKey: string
+    isCurrent: (source: WorkspaceSource) => boolean
+    submit: (source: WorkspaceSource, command: VectorIndexCommand) => Promise<void>
+  }
   onCaptureArticle?: (source: WorkspaceSource) => void
   citationPreviewRequest?: { sourceId: string; excerpt?: string } | null
   onCitationPreviewOpened?: () => void
@@ -434,6 +441,7 @@ interface SourcesPaneProps {
  * SourcesPane - Left pane for managing research sources
  */
 export const SourcesPane: React.FC<SourcesPaneProps> = ({
+  vectorCommands,
   onCaptureArticle,
   citationPreviewRequest,
   onCitationPreviewOpened,
@@ -2596,8 +2604,14 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                       {vector.activity !== "idle" && (
                         <> · {t(`playground:sources.activity.${vector.activity}`, humanizeStatusToken(vector.activity) ?? "Unknown")}</>
                       )}
-                      {vector.reason && <div>{humanizeStatusToken(vector.reason)}</div>}
-                      {vector.verified_at && (
+                      {vectorCommands?.isCurrent(statusDetailsSource) ? (
+                        <VectorIndexAction
+                          key={JSON.stringify([vectorCommands.scopeKey, statusDetailsSource.id])}
+                          scopeKey={vectorCommands.scopeKey}
+                          source={statusDetailsSource}
+                          onSubmit={command => vectorCommands.submit(statusDetailsSource, command)}
+                        />
+                      ) : vector.verified_at && (
                         <div>
                           {t("playground:sources.verifiedAt", "Last verified")}:{" "}
                           {formatStatusDateTime(new Date(vector.verified_at))}

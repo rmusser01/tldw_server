@@ -287,16 +287,71 @@ async def _resolve(
         if proof.valid is not False:
             raise ValueError("vector_already_indexed")
 
-    binding = settings_fingerprint({
+    current = None if admitted is not None else await asyncio.to_thread(_current_attempt, owner, workspace_id, source_id)
+    observed = proof.generation if proof else await asyncio.to_thread(_published_generation, owner, snapshot.media_id)
+    return await asyncio.to_thread(
+        build_vector_offer, principal, workspace_id, source_id, snapshot, added_at, deployment, route,
+        proof, current, observed, admitted=admitted,
+    )
+
+
+def _published_generation(owner: str, media_id: int) -> int | None:
+    """Even an empty replacement fences previously offered work."""
+    from .vector_recheck import read_vector_heads
+
+    head = read_vector_heads(owner, [media_id]).get(media_id)
+    return head[0] if head else None
+
+
+def source_binding(owner: str, workspace_id: str, source_id: str, snapshot: VectorSnapshot, added_at: str) -> str:
+    """Source epoch tag independently verifiable even after provider rotation or publication."""
+    return settings_fingerprint({
         "owner": owner, "workspace": workspace_id, "source": source_id, "added_at": added_at,
-        "media_uuid": snapshot.media_uuid, "chunks": await asyncio.to_thread(_chunk_revision, snapshot),
+        "media_uuid": snapshot.media_uuid, "chunks": _chunk_revision(snapshot),
+    })[:32]
+
+
+def matches_source_binding(
+    binding: str, owner: str, workspace_id: str, source_id: str, snapshot: VectorSnapshot, added_at: str,
+) -> bool:
+    """Only use this partial match for read-only history, never for admission or dispatch."""
+    return len(binding) == 64 and binding[:32] == source_binding(owner, workspace_id, source_id, snapshot, added_at)
+
+
+def recheck_revision(
+    owner: str, workspace_id: str, source_id: str, snapshot: VectorSnapshot, added_at: str, proof: VectorProof,
+) -> str:
+    """Bind a free verification to one owner's exact publication, independent of paid availability."""
+    return settings_fingerprint({
+        "check": source_binding(owner, workspace_id, source_id, snapshot, added_at),
+        "input": snapshot.input_revision, "proof": asdict(proof),
+    })
+
+
+def build_vector_offer(
+    principal: AuthPrincipal, workspace_id: str, source_id: str, snapshot: VectorSnapshot, added_at: str,
+    deployment: str, route: ApprovedRoute, proof: VectorProof | None, current: dict[str, Any] | None,
+    observed_generation: int | None, *, admitted: dict[str, Any] | None = None,
+) -> VectorOffer:
+    """Share canonical consent calculation between batched status and authoritative preflight."""
+    owner = str(principal.user_id)
+    policy_revision = settings_fingerprint({
         "orgs": principal.org_ids, "teams": principal.team_ids,
         "active_org": principal.active_org_id, "active_team": principal.active_team_id,
         "deployment": deployment, "space": asdict(route.space), "route": route.revision,
     })
+    binding = source_binding(owner, workspace_id, source_id, snapshot, added_at) + policy_revision[32:]
+    generation: int | None
     if admitted is None:
-        current = await asyncio.to_thread(_current_attempt, owner, workspace_id, source_id)
-        action, previous, generation = _precondition(current, binding, proof)
+        if (
+            current and current["phase"] == "settled" and current["status"] == "completed"
+            and observed_generation is not None and observed_generation > current["media_generation"]
+        ):
+            action, previous, generation = "initial", current["job_uuid"], observed_generation
+        else:
+            action, previous, generation = _precondition(current, binding, proof)
+            if action == "initial":
+                generation = observed_generation or generation
     else:
         # Jobs checked and replaced the predecessor under its head lock. Its current
         # pointer is now this attempt, never a new precondition for the same consent.
@@ -306,6 +361,7 @@ async def _resolve(
         ):
             raise ValueError("vector_refresh_required")
     revision = settings_fingerprint({
+        "observed": observed_generation,
         "input": snapshot.input_revision,
         "binding": binding, "action": action, "previous": previous, "generation": generation,
         "proof": asdict(proof) if proof else None,
@@ -315,7 +371,7 @@ async def _resolve(
     )
 
 
-async def resolve_vector_offer(principal: AuthPrincipal, workspace_id: str, source_id: str) -> VectorOffer:
+async def authorized_vector_owner(principal: AuthPrincipal) -> AuthPrincipal:
     """Require authenticated and live grants and a scope the worker can reproduce."""
     if (
         not isinstance(principal, AuthPrincipal) or principal.kind != "user"
@@ -334,6 +390,23 @@ async def resolve_vector_offer(principal: AuthPrincipal, workspace_id: str, sour
             or principal.active_org_id != live.active_org_id or principal.active_team_id != live.active_team_id
         ):
             raise PermissionError("vector_permission_denied")
+        return live
+
+
+async def authorized_vector_source(
+    principal: AuthPrincipal, workspace_id: str, source_id: str,
+) -> tuple[VectorSnapshot, str]:
+    """Require current membership before a free check or replay, independent of provider settings."""
+    live = await authorized_vector_owner(principal)
+    if live.user_id is None:
+        raise PermissionError("vector_permission_denied")
+    return await _source(live.user_id, workspace_id, source_id)
+
+
+async def resolve_vector_offer(principal: AuthPrincipal, workspace_id: str, source_id: str) -> VectorOffer:
+    """Validate a paid offer against the current owner and native storage before admission."""
+    live = await authorized_vector_owner(principal)
+    with scoped_context(user_id=live.user_id, is_admin=False):
         return await _resolve(live, workspace_id, source_id)
 
 

@@ -294,7 +294,14 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
         {vectorSearch && (
           <span role="status" className="truncate">
             {t("playground:statusBar.vectorSearch", "Vector search for selected sources")}:{" "}
-            {vectorSearch.verified}/{vectorSearch.selected}{" "}
+            <span aria-hidden="true">{vectorSearch.verified}/{vectorSearch.selected}</span>{" "}
+            <span className="sr-only">
+              {t("playground:sources.vectorSelectedCounts", {
+                defaultValue: "{{verified}} of {{selected}} verified",
+                verified: vectorSearch.verified,
+                selected: vectorSearch.selected
+              })}
+            </span>{" "}
             {vectorSearch.selected === 0
               ? t("playground:statusBar.emptySelection", "No sources selected")
               : t(`playground:sources.vector.${vectorSearch.availability}`, {

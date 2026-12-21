@@ -2,11 +2,16 @@
 
 from contextlib import nullcontext
 from functools import partial
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
 from tldw_Server_API.app.api.v1.API_Deps import DB_Deps
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
+from tldw_Server_API.app.api.v1.endpoints import workspaces as api
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.Character_Chat import chacha_db_provider
@@ -16,12 +21,12 @@ from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db import api as media
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
+from tldw_Server_API.app.core.Workspaces import vector_commands
 from tldw_Server_API.app.core.Workspaces import vector_policy as policy
 from tldw_Server_API.app.core.workspace_vector_contract import vector_queue
 from tldw_Server_API.app.services.workspace_vector_worker import VectorRoute, dispatch
 from tldw_Server_API.tests.Jobs.conftest import jobs_pg_dsn as jobs_pg_dsn
 from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import sql
-from tldw_Server_API.tests.Jobs.workspace_vector_helpers import admit
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import vector_manager as vector_manager
 from tldw_Server_API.tests.Workspaces.test_workspace_vector_provider import deployment as deployment
 from tldw_Server_API.tests.Workspaces.test_workspace_vector_provider import local_settings as local_settings
@@ -30,6 +35,27 @@ from tldw_Server_API.tests.Workspaces.test_workspace_vector_publication import s
 
 pytest_plugins = ["tldw_Server_API.tests._plugins.authnz_isolated_fixtures"]
 USE_SHARED_JOBS_POSTGRES = True
+
+
+def _workspace_client(principal, db, content, manager):
+    """Isolate auth and per-owner handles, retaining the real router and command boundaries."""
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/v1/workspaces")
+    app.dependency_overrides[get_auth_principal] = lambda: principal
+    app.dependency_overrides[api.get_request_user] = lambda: SimpleNamespace(id=principal.user_id)
+    app.dependency_overrides[api.get_chacha_db_for_user] = lambda: db
+    app.dependency_overrides[api.try_get_media_db_for_user] = lambda: content
+    app.dependency_overrides[api.try_get_workspace_job_manager] = lambda: manager
+    for route in api.router.routes:
+        if route.path.endswith("/vector-index"):
+            for dep in route.dependant.dependencies:
+                if hasattr(dep.call, "_tldw_rate_limit_resource"):
+                    app.dependency_overrides[dep.call] = lambda: None
+    app.dependency_overrides[api.WORKSPACES_READ_RATE_LIMIT] = lambda: None
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test/api/v1/workspaces/ws/",
+        headers={"X-TLDW-Expected-User-ID": str(principal.user_id)},
+    )
 
 
 @pytest.mark.asyncio
@@ -69,16 +95,33 @@ async def test_paid_delivery_and_proof_only_recovery(
             db.workspace_store.add_workspace_source("ws", {"id": "s", "media_id": mid, "selected": False})
             monkeypatch.setattr(chacha_db_provider, "get_chacha_db_for_owner", AsyncMock(return_value=db))
             monkeypatch.setattr(DB_Deps, "managed_media_db_for_owner", lambda user: nullcontext(content))
-            offer = await policy.resolve_vector_offer(principal, "ws", "s")
+            monkeypatch.setattr(vector_commands, "JobManager", lambda: manager)
+            monkeypatch.setattr(api._service_capabilities, "collect_workspace_service_capabilities", AsyncMock(return_value={}))
+            path = "sources/s/vector-index"
+            async with _workspace_client(principal, db, content, manager) as client:
+                status = (await client.get("sources/status")).raise_for_status().json()
+                context = (await client.get("context")).raise_for_status().json()
+                index = status["sources"][0]["vector_index"]
+                assert index == context["sources"]["items"][0]["vector_index"]
+                assert index["action"] == "initial" and index["destination"] == "remote"
+                assert deployment["embedding_api_url"] not in str(index)
+                command = {"action": "initial", "offer_revision": index["offer_revision"]}
+                accepted = await client.post(path, json=command)
+                assert accepted.status_code == 202, accepted.text
+                assert accepted.json()["source"]["vector_index"]["activity"] == "queued"
+                replayed = await client.post(path, json=command)
+                assert replayed.status_code == 202 and replayed.json()["outcome"] == "replayed"
+                assert accepted.json()["job_uuid"] == replayed.json()["job_uuid"]
             post.assert_not_awaited()
-            generation = journal.reserve_media_generation(str(owner), storage)
-            assert admit(manager, **offer.payload(generation)).kind == "created"
             job = manager.acquire_vector_job(**claim)
+            generation = job["payload"]["media_generation"]
+            assert job["uuid"] == accepted.json()["job_uuid"]
             with monkeypatch.context() as crash:
                 crash.setattr(manager, "settle_vector_attempt", lambda *args, **kwargs: False)
                 await dispatch(job, manager, route, reconciliation=False)
+            interrupted = manager.get_job(job["id"])
+            assert interrupted["status"] == "processing", interrupted.get("error_code")
             post.assert_awaited_once()
-            assert manager.get_job(job["id"])["status"] == "processing"
             proof = journal.read_proofs(str(owner), [mid], config=storage)[mid]
             assert proof.job_uuid == job["uuid"] and proof.generation == generation
             assert proof.input_revision == media.read_vector_snapshot(content, mid).input_revision
@@ -102,6 +145,18 @@ async def test_paid_delivery_and_proof_only_recovery(
                 await dispatch(recovered, manager, route, reconciliation=False)
             await dispatch(recovered, manager, route, reconciliation=True)
             assert manager.get_job(job["id"])["status"] == "completed"
+            async with _workspace_client(principal, db, content, manager) as client:
+                replayed = await client.post(path, json=command)
+                assert replayed.status_code == 200 and replayed.json()["outcome"] == "replayed"
+                row = (await client.get("sources/status")).raise_for_status().json()["sources"][0]
+                assert row["readiness"]["vector_ready"]
+                index = row["vector_index"]
+                assert index["action"] == "recheck" and index["generation"] == generation
+                checked = await client.post(path, json={
+                    "action": "recheck", "generation": generation, "offer_revision": index["offer_revision"],
+                })
+                assert checked.status_code == 200 and checked.json()["outcome"] == "checked"
+                assert checked.json()["source"]["vector_index"]["availability"] == "ready"
             post.assert_awaited_once()
     finally:
         db.close_connection()

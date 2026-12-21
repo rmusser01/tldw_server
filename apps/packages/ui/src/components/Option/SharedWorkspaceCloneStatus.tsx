@@ -156,10 +156,14 @@ export function SharedWorkspaceCloneStatus({
             {t(
               `sharedWithMe.clone.vectorSearch.${result.readiness.vector_search}`,
               result.readiness.vector_search === "ready"
-                ? "Vector search ready."
+                ? "Vector search at copy time: ready."
                 : result.readiness.vector_search === "needs_indexing"
-                  ? "Vector search needs indexing."
-                  : "Vector search is not configured."
+                  ? "Vector search at copy time: not indexed."
+                  : "Vector search at copy time: not configured."
+            )}{" "}
+            {t(
+              "sharedWithMe.clone.vectorSearch.currentStatus",
+              "Open the copy for current status."
             )}
           </p>
           {result.warnings.length > 0 && (

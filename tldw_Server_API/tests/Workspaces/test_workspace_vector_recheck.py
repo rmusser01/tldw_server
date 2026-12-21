@@ -1,0 +1,404 @@
+"""Free readback of existing, journal-bound workspace vectors."""
+
+from dataclasses import replace
+from shutil import copyfile
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
+
+import pytest
+
+from tldw_Server_API.app.core.DB_Management import media_vector_publication as journal
+from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.media_db import api as media
+from tldw_Server_API.app.core.Embeddings.chroma_storage import ExistingCollection
+from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+from tldw_Server_API.app.core.Embeddings.Embeddings_Server import Embeddings_Create
+from tldw_Server_API.app.core.Workspaces import vector_publication as worker
+from tldw_Server_API.tests.Workspaces.test_workspace_vector_publication import (
+    OWNER,
+    VALUES,
+)
+from tldw_Server_API.tests.Workspaces.test_workspace_vector_publication import (
+    source as source,
+)
+from tldw_Server_API.tests.Workspaces.test_workspace_vector_publication import (
+    space as space,
+)
+from tldw_Server_API.tests.Workspaces.test_workspace_vector_publication import (
+    storage as storage,
+)
+
+
+@pytest.fixture
+def published(source, space):
+    """Use actual projected Media revisions and a closed persistent writer."""
+    db, snapshot, attempt, payload = source
+    worker.prepare_publication(attempt, payload, snapshot, space)
+    worker.publish_vectors(attempt, payload, snapshot, space, VALUES)
+    current = media.read_vector_snapshot(db, snapshot.media_id)
+    return current, worker.preflight_vectors(OWNER, current, space)
+
+
+def test_absent_journal_and_tombstone_do_not_open_chroma(storage, monkeypatch):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    path = DatabasePaths.resolve_user_chroma_directory(OWNER)
+    monkeypatch.setattr(ChromaDBManager, "__init__", lambda *a, **kw: pytest.fail("native lookup"))
+    assert checks.read_vector_state(OWNER, [11]) == ({}, {})
+    assert not path.parent.exists()
+    journal.fence_absent_media(OWNER, storage, 11)
+    assert checks.read_vector_heads(OWNER, [11, 11]) == {11: (1, True)}
+    assert checks.read_vector_evidence(OWNER, [11]) == {}
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("source", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+def test_free_check_refresh_damage_and_restore(published, storage, monkeypatch):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    mid = current.media_id
+    key = f"media_{mid}_chunk_0"
+    with monkeypatch.context() as guard:
+        guard.setattr(ChromaDBManager, "publish_media_vectors", lambda *a, **kw: pytest.fail("write"))
+        guard.setattr(journal, "reserve_media_generation", lambda *a: pytest.fail("reserve"))
+        refreshed = checks.recheck_vectors(OWNER, current, proof)
+    assert refreshed.verified_at > proof.verified_at
+    assert refreshed == replace(proof, verified_at=refreshed.verified_at)
+    with ChromaDBManager(OWNER, storage) as manager, manager.storage_access():
+        collection = manager.get_existing_collection_strict(journal.media_embedding_collection(OWNER))
+        row = collection.get(ids=[key])
+        collection.delete(ids=[key])
+    damaged = checks.recheck_vectors(OWNER, current, refreshed)
+    assert damaged == replace(refreshed, valid=False)
+    assert journal.read_proofs(OWNER, [mid], config=storage) == {}
+    with monkeypatch.context() as guard:
+        guard.setattr(ChromaDBManager, "__init__", lambda *a, **kw: pytest.fail("native lookup"))
+        assert checks.read_vector_state(OWNER, list(range(1, 300)) + [mid], verify_collection=False) == (
+            {mid: (proof.generation, False)},
+            {mid: damaged},
+        )
+    with ChromaDBManager(OWNER, storage) as manager, manager.storage_access():
+        collection = manager.get_existing_collection_strict(journal.media_embedding_collection(OWNER))
+        collection.upsert(ids=[key], documents=row["documents"], metadatas=row["metadatas"], embeddings=VALUES[:1])
+    restored = checks.recheck_vectors(OWNER, current, damaged)
+    assert restored.valid and restored.generation == proof.generation
+    assert journal.read_proofs(OWNER, [mid], config=storage)[mid] == restored
+    assert journal.reserve_media_generation(OWNER, storage) == proof.generation + 1
+
+
+@pytest.mark.parametrize("fault", ["document", "mapping", "vector", "tail"])
+def test_confirmed_damage_is_durable(published, storage, fault):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    mid = current.media_id
+    key = f"media_{mid}_chunk_0"
+    with ChromaDBManager(OWNER, storage) as manager, manager.storage_access():
+        collection = manager.get_existing_collection_strict(journal.media_embedding_collection(OWNER))
+        if fault == "tail":
+            collection.upsert(ids=["extra"], metadatas=[{"media_id": str(mid)}], embeddings=VALUES[:1])
+        elif fault == "mapping":
+            collection.update(ids=[key], metadatas=[{"chunk_index": 8}])
+        elif fault == "document":
+            collection.update(ids=[key], documents=["changed"], embeddings=VALUES[:1])
+        else:
+            collection.update(ids=[key], embeddings=[[0.0, 0.0]])
+    assert not checks.recheck_vectors(OWNER, current, proof).valid
+    assert checks.read_vector_evidence(OWNER, [mid]) == {mid: replace(proof, valid=False)}
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_transient_error_is_safe_and_preserves_evidence(published, storage, space, monkeypatch, damaged):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    mid = current.media_id
+    key = f"media_{mid}_chunk_0"
+    if damaged:
+        with ChromaDBManager(OWNER, storage) as manager, manager.storage_access():
+            collection = manager.get_existing_collection_strict(journal.media_embedding_collection(OWNER))
+            collection.update(ids=[key], embeddings=[[0.0, 0.0]])
+        proof = checks.recheck_vectors(OWNER, current, proof)
+        assert not proof.valid
+
+    def unavailable(*args, **kwargs):
+        raise ValueError("private storage details")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(ExistingCollection, "get", unavailable)
+        with pytest.raises(RuntimeError, match="^vector_recheck_unavailable$"):
+            checks.recheck_vectors(OWNER, current, proof)
+    assert checks.read_vector_evidence(OWNER, [mid]) == {mid: proof}
+    assert journal.read_proofs(OWNER, [mid], config=storage) == {}
+    with pytest.raises(ValueError, match="vector_proof_uncertain"):
+        worker.preflight_vectors(OWNER, current, space)
+    assert checks.read_vector_status_state(OWNER, [mid]) == ({mid: (proof.generation, False)}, {mid: proof}, {mid})
+    checked = checks.recheck_vectors(OWNER, current, proof)
+    assert checked.valid is not damaged
+    assert checks.read_vector_status_state(OWNER, [mid])[2] == set()
+    assert worker.preflight_vectors(OWNER, current, space) == checked
+
+
+@pytest.mark.parametrize("source", ["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)], indirect=True)
+def test_storage_resolution_failure_fences_before_lookup(published, storage, monkeypatch, space):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    mid = current.media_id
+    observed = []
+
+    def unavailable():
+        observed.append(journal.read_proofs(OWNER, [mid], config=storage))
+        raise ChromaStorageError("vector_unsupported_client", retryable=False)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(worker, "_storage", unavailable)
+        with pytest.raises(RuntimeError, match="^vector_recheck_unavailable$"):
+            checks.recheck_vectors(OWNER, current, proof)
+    assert observed == [{}]
+    assert checks.read_vector_status_state(OWNER, [mid])[1:] == ({mid: proof}, {mid})
+    with pytest.raises(ValueError, match="vector_proof_uncertain"):
+        worker.preflight_vectors(OWNER, current, space)
+    assert checks.recheck_vectors(OWNER, current, proof).valid
+    assert checks.read_vector_status_state(OWNER, [mid])[2] == set()
+
+
+def test_pending_writer_after_failed_read_cannot_lose_fence(published, storage, monkeypatch):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    path = DatabasePaths.resolve_user_chroma_directory(OWNER)
+    close = ChromaDBManager.__exit__
+
+    def release_then_publish(manager, *args):
+        close(manager, *args)
+        with journal.publication_database(path, None) as db, db:
+            db.execute(
+                "INSERT INTO pending(name, media, collection_id, generation, attempted, prior_count) "
+                "VALUES (?, ?, ?, ?, 0, 0)",
+                (journal.media_embedding_collection(OWNER), proof.media_id, proof.collection_id, proof.generation + 1),
+            )
+
+    def unavailable(*args, **kwargs):
+        raise OSError("native read failed")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(ChromaDBManager, "__exit__", release_then_publish)
+        fault.setattr(ExistingCollection, "get", unavailable)
+        with pytest.raises(RuntimeError, match="^vector_recheck_unavailable$"):
+            checks.recheck_vectors(OWNER, current, proof)
+    with journal.publication_database(path, None) as db, db:
+        assert db.execute("DELETE FROM pending").rowcount == 1
+    assert journal.read_proofs(OWNER, [proof.media_id], config=storage) == {}
+    assert checks.read_vector_status_state(OWNER, [proof.media_id])[1:] == ({proof.media_id: proof}, {proof.media_id})
+
+
+def test_older_read_cannot_clear_a_later_failed_check(published, monkeypatch):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    verify = journal._matches_vectors
+
+    def unavailable():
+        raise OSError("offline")
+
+    def overlap(collection, receipt):
+        with monkeypatch.context() as fault:
+            fault.setattr(worker, "_storage", unavailable)
+            with pytest.raises(RuntimeError):
+                checks.recheck_vectors(OWNER, current, proof)
+        return verify(collection, receipt)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(journal, "_matches_vectors", overlap)
+        with pytest.raises(ValueError, match="vector_refresh_required"):
+            checks.recheck_vectors(OWNER, current, proof)
+    assert checks.read_vector_status_state(OWNER, [proof.media_id])[1:] == ({proof.media_id: proof}, {proof.media_id})
+    assert checks.recheck_vectors(OWNER, current, proof).valid
+
+
+def test_stale_check_cannot_hide_newer_receipt(published, storage, monkeypatch):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    refreshed = checks.recheck_vectors(OWNER, current, proof)
+    with monkeypatch.context() as fault:
+        fault.setattr(ChromaDBManager, "__init__", lambda *a, **kw: pytest.fail("stale native lookup"))
+        with pytest.raises(ValueError, match="vector_refresh_required"):
+            checks.recheck_vectors(OWNER, current, proof)
+    assert checks.read_vector_status_state(OWNER, [current.media_id])[2] == set()
+    assert journal.read_proofs(OWNER, [current.media_id], config=storage) == {current.media_id: refreshed}
+
+
+def test_stale_snapshot_space_and_tombstone_never_certify(published, source, storage, monkeypatch):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    mid = current.media_id
+    with pytest.raises(ValueError):
+        checks.recheck_vectors(OWNER, source[1], proof)
+    with pytest.raises(ValueError):
+        checks.recheck_vectors(OWNER, current, replace(proof, generation=proof.generation + 1))
+    with monkeypatch.context() as guard:
+        models = Embeddings_Create.get_embedding_config()["embedding_config"]["models"]
+        guard.setitem(models["local_api:test"], "revision", "other")
+        with pytest.raises(ValueError):
+            checks.recheck_vectors(OWNER, current, proof)
+    assert checks.read_vector_evidence(OWNER, [mid]) == {mid: proof}
+    with ChromaDBManager(OWNER, storage) as manager:
+        journal.delete_media_generation(manager, mid)
+    with pytest.raises(ValueError):
+        checks.recheck_vectors(OWNER, current, proof)
+    assert checks.read_vector_state(OWNER, [mid]) == ({mid: (proof.generation + 1, True)}, {})
+
+
+def test_missing_proof_cannot_be_recreated_from_vectors(published, storage):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    mid = current.media_id
+    with ChromaDBManager(OWNER, storage) as manager:
+        journal.invalidate_media_proofs(manager, {mid})
+    assert checks.read_vector_state(OWNER, [mid]) == ({mid: (proof.generation, False)}, {})
+    with pytest.raises(ValueError):
+        checks.recheck_vectors(OWNER, current, proof)
+    assert checks.read_vector_evidence(OWNER, [mid]) == {}
+
+
+def test_status_checks_identity_without_reading_vectors(published, storage, monkeypatch, space):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    mid = current.media_id
+    monkeypatch.setattr(ExistingCollection, "get", lambda *a, **kw: pytest.fail("vector scan"))
+    assert checks.read_vector_state(OWNER, [mid]) == ({mid: (proof.generation, False)}, {mid: proof})
+    with ChromaDBManager(OWNER, storage) as manager, manager.storage_access():
+        name = journal.media_embedding_collection(OWNER)
+        manager.client.delete_collection(name=name)
+        manager.get_or_create_collection(name)
+        sibling = mid + 1
+        healthy = manager.publish_media_vectors(
+            sibling,
+            journal.reserve_media_generation(OWNER, storage),
+            texts=["other"],
+            embeddings=VALUES[:1],
+            model=space.model,
+            metadatas=[
+                {
+                    "media_id": str(sibling),
+                    "chunk_id": 33,
+                    "chunk_index": 0,
+                    "kind": "chunk",
+                    "embedding_provider": space.provider,
+                    "embedding_model": space.model,
+                }
+            ],
+            provenance=journal.VectorProvenance(
+                str(uuid4()),
+                "revision",
+                space.space_fingerprint,
+                str(uuid4()),
+                2,
+                ("33",),
+                space.provider,
+            ),
+        )
+    heads, evidence, uncertain = checks.read_vector_status_state(OWNER, [mid, sibling])
+    assert heads == {mid: (proof.generation, False), sibling: (healthy.generation, False)}
+    assert evidence == {mid: proof, sibling: healthy}
+    assert uncertain == {mid}
+    assert journal.read_proofs(OWNER, [mid, sibling], config=storage) == {sibling: healthy}
+    with pytest.raises(ValueError, match="vector_proof_uncertain"):
+        worker.preflight_vectors(OWNER, current, space)
+    with pytest.raises(RuntimeError):
+        checks.read_vector_state(OWNER, [mid])
+    assert checks.read_vector_evidence(OWNER, [mid]) == {mid: proof}
+    with pytest.raises(ValueError, match="vector_refresh_required"):
+        checks.recheck_vectors(OWNER, current, proof)
+
+
+def test_status_uses_publication_root_and_preserves_unavailable_candidate(
+    published, storage, monkeypatch, tmp_path, space
+):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    mid = current.media_id
+    path = DatabasePaths.resolve_user_chroma_directory(OWNER)
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(other))
+    monkeypatch.setattr(worker, "_storage", lambda: storage)
+    assert checks.read_vector_heads(OWNER, [mid]) == {mid: (proof.generation, False)}
+    path.rename(path.with_name("offline"))
+    with pytest.raises(RuntimeError):
+        checks.read_vector_status_state(OWNER, [mid])
+    assert checks.read_vector_evidence(OWNER, [mid]) == {mid: proof}
+    with pytest.raises(RuntimeError):
+        checks.recheck_vectors(OWNER, current, proof)
+    with pytest.raises(ValueError, match="vector_proof_uncertain"):
+        worker.preflight_vectors(OWNER, current, space)
+    assert not path.exists()
+    path.with_name("offline").rename(path)
+    assert checks.read_vector_status_state(OWNER, [mid])[2] == {mid}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("default_copy", [False, True], ids=["override-only", "matching-default"])
+async def test_command_recheck_fences_observed_override_and_recovers(
+    published, storage, tmp_path, monkeypatch, default_copy
+):
+    """Lose storage configuration between consent and readback, then retry the same free command."""
+    from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+    from tldw_Server_API.app.core.Workspaces import vector_commands as commands
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    current, proof = published
+    mid = current.media_id
+    principal = AuthPrincipal(kind="user", user_id=int(OWNER))
+    added = "2026-12-20"
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", "true")
+    monkeypatch.setattr(commands.policy, "authorized_vector_source", AsyncMock(return_value=(current, added)))
+    command = {
+        "action": "recheck",
+        "generation": proof.generation,
+        "offer_revision": commands.policy.recheck_revision(OWNER, "ws", "s", current, added, proof),
+    }
+    override = {**storage, "USER_DB_BASE_DIR": str(tmp_path / "override")}
+    default = DatabasePaths.resolve_user_chroma_directory(OWNER)
+    target = DatabasePaths.resolve_user_chroma_directory(OWNER, base_dir_override=override["USER_DB_BASE_DIR"])
+    target.parent.mkdir(parents=True)
+    default.rename(target)
+    journal.journal_path(default).rename(journal.journal_path(target))
+    if default_copy:
+        copyfile(journal.journal_path(target), journal.journal_path(default))
+
+    resolve = Mock(side_effect=[override, OSError(str(target))])
+    monkeypatch.setattr(worker, "_storage", resolve)
+    with pytest.raises(commands.VectorCommandError) as failure:
+        await commands.submit_vector_command(principal, "ws", "s", command)
+    assert (failure.value.status_code, failure.value.code) == (503, "vector_unavailable")
+    assert resolve.call_count == 2
+    assert journal.read_publication_state(OWNER, [mid], base=storage["USER_DB_BASE_DIR"])[2] == set()
+    assert journal.journal_path(default).exists() is default_copy
+    assert not default.exists()
+
+    monkeypatch.setattr(worker, "_storage", lambda: override)
+    assert checks.read_vector_status_state(OWNER, [mid])[1:] == ({mid: proof}, {mid})
+    assert journal.read_proofs(OWNER, [mid], config=override) == {}
+    result = await commands.submit_vector_command(principal, "ws", "s", command)
+    assert result == commands.VectorCommandResult("checked", None, False)
+    _, evidence, uncertain = checks.read_vector_status_state(OWNER, [mid])
+    assert not uncertain and evidence[mid].verified_at > proof.verified_at
+    assert evidence[mid] == replace(proof, verified_at=evidence[mid].verified_at)
+
+
+def test_unconfigured_first_admission_does_not_create_root(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
+
+    base = tmp_path / "unconfigured"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    assert checks.read_vector_state(OWNER, [1]) == ({}, {})
+    assert not base.exists()

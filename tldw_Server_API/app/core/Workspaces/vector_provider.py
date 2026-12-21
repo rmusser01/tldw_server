@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import ipaddress
 import json
 import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from httpx import HTTPError
@@ -59,6 +61,7 @@ class ApprovedRoute:
     timeout_seconds: float
     _owner: int = field(repr=False)
     _max_text_bytes: int = field(repr=False)
+    destination: str
 
     def validate_text(self, text: str) -> None:
         """Use a conservative byte bound, never download a tokenizer or estimate by averaging."""
@@ -144,7 +147,17 @@ def _deployment(owner: int, signing_key: bytes) -> tuple[ApprovedRoute, str, str
         limits._asdict(),
     )
     revision = hmac.digest(signing_key, json.dumps(identity, separators=(",", ":")).encode(), "sha256").hex()
-    route = ApprovedRoute(space, revision, chunks, batch_bytes, timeout, owner, min(tokens, limits.max_chunk_bytes))
+    host = urlsplit(endpoint).hostname
+    if not host:
+        raise ValueError(_UNAVAILABLE)
+    try:
+        local = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local = host.lower() == "localhost"
+    route = ApprovedRoute(
+        space, revision, chunks, batch_bytes, timeout, owner, min(tokens, limits.max_chunk_bytes),
+        "local" if local else "remote",
+    )
     return route, endpoint, key
 
 

@@ -100,8 +100,10 @@ describe("Shared With Me durable copy UI", () => {
     render(<SharedWithMe />)
     expect(screen.getByText("Copy ready.")).toBeInTheDocument()
     expect(
-      screen.getByText("Vector search needs indexing.")
+      screen.getByText(/Vector search at copy time: not indexed\./)
     ).toBeInTheDocument()
+    expect(screen.getByText(/Open the copy for current status\./)).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Index for vector search/ })).toBeNull()
     expect(mocks.navigate).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Open copy of Research" }))
     expect(mocks.navigate).toHaveBeenCalledWith(

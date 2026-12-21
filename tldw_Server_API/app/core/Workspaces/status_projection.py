@@ -450,7 +450,7 @@ def _retry_eligible_for_status(*, state: str, reason: str) -> bool:
     return state in {"failed", "missing_media", "blocked_by_permissions"}
 
 
-def _summarize_sources(statuses: list[dict[str, Any]]) -> dict[str, Any]:
+def _summarize_sources(statuses: list[dict[str, Any]], *, compatible: bool = True) -> dict[str, Any]:
     summary = {
         "total": len(statuses),
         "selected": 0,
@@ -475,16 +475,22 @@ def _summarize_sources(statuses: list[dict[str, Any]]) -> dict[str, Any]:
             summary["failed"] += 1
         if state == "missing_media":
             summary["missing"] += 1
-    selected = {row["vector_index"]["availability"] for row in statuses if row["selected"]}
-    # No proof reader yet. Even a selection of flagged Media rows is unverified.
+    selected = [row["vector_index"]["availability"] for row in statuses if row["selected"]]
     availability = "unknown"
     if "unsupported" in selected:
         availability = "unsupported"
-    elif selected == {"not_configured"}:
+    elif selected and all(state == "not_configured" for state in selected):
         availability = "not_configured"
+    elif selected and not {"unknown", "not_configured"}.intersection(selected):
+        availability = next(
+            (state for state in ("repair_required", "needs_indexing") if state in selected),
+            "ready" if compatible else "unknown",
+        )
     return {
         **summary,
-        "vector_search": {"availability": availability, "selected": summary["selected"], "verified": 0},
+        "vector_search": {
+            "availability": availability, "selected": summary["selected"], "verified": selected.count("ready"),
+        },
     }
 
 

@@ -151,12 +151,17 @@ describe("migrated Research Workspace restoration", () => {
     Object.assign(response.sources.items[0], {
       state: "partially_queryable",
       readiness: { text_extracted: true, fts_ready: true, citation_ready: true, tool_accessible: true, vector_ready: false },
-      vector_index: vectorIndex, stale: true, retry_eligible: false, job: null,
+      vector_index: { ...vectorIndex, action: "retry", offer_revision: "a".repeat(64),
+        predecessor_uuid: "bd09beef-7597-48fb-acaf-15d1a135ff97",
+        provider: "example", model: "model-1", destination: "remote" },
+      stale: true, retry_eligible: false, job: null,
     });
     const original = boundary.request.getMockImplementation()!;
     boundary.request.mockImplementation((request: { path: string }) =>
       request.path.endsWith("/context") ? response : original(request));
     await expect(path === "restore" ? restore() : reenter()).resolves.toBe(true);
+    expect(useWorkspaceStore.getState().getSelectedSources()[0].statusDetails?.vectorIndex)
+      .toEqual(vectorIndex);
     expect(useWorkspaceStore.getState().getSelectedSources()).toMatchObject([{
       status: "ready",
       statusDetails: { vectorIndex, stale: true, retryEligible: false, job: null },

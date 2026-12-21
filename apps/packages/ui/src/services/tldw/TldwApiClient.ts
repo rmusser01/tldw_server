@@ -195,6 +195,8 @@ export type ServicePromptTargetConfig = Readonly<
     expectedUserId?: string | number | null
     expectedRefreshToken?: string
     expectedSingleUserApiKeyScope?: string
+    /** Keep a verified deployment prefix on direct requests and their auth refresh. */
+    preserveServerBase?: boolean
   }
 >
 

@@ -6,6 +6,8 @@ import { tldwClient } from "@/services/tldw/TldwApiClient"
 import type { WorkspaceSourceStatusApiResponse, WorkspaceSourceStatusSummary } from "@/services/tldw/domains/workspace-api"
 import { ResearchWorkspace } from "../index"
 
+type PaneProps = React.ComponentProps<typeof import("../SourcesPane").SourcesPane>
+
 // WP-42: the workspace's two 5 s pollers (server status projection and
 // per-source readiness checks) collapse into one scheduler that only ticks
 // while sources are processing and the page is visible.
@@ -31,6 +33,9 @@ const {
   mockRunResearchWorkspaceMigration,
   mockChatPaneProps,
   mockStatusBarProps,
+  mockSourcesProps,
+  mockSubmitVector,
+  mockStatusScope,
   mockBgRequest,
   mockReadResearchWebCaptures
 } = vi.hoisted(() => ({
@@ -49,6 +54,9 @@ const {
   mockRunResearchWorkspaceMigration: vi.fn(),
   mockChatPaneProps: [] as any[],
   mockStatusBarProps: [] as any[],
+  mockSourcesProps: [] as PaneProps[],
+  mockSubmitVector: vi.fn(),
+  mockStatusScope: vi.fn(),
   mockBgRequest: vi.fn(),
   mockReadResearchWebCaptures: vi.fn()
 }))
@@ -66,6 +74,8 @@ const testState = {
   leftPaneCollapsed: false,
   rightPaneCollapsed: false,
   workspaceId: "workspace-1",
+  activeWorkspaceOrigin: undefined as { kind: string; scope: { serverBase: string; principalId: string } } | undefined,
+  ownedWorkspaceBundle: undefined as { workspace: { id: string }; notes: never[] } | undefined,
   workspaceName: "New Research",
   workspaceTag: "workspace:test",
   initializeWorkspace: vi.fn(),
@@ -146,6 +156,7 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
     addWorkspaceSource: mockAddWorkspaceSource,
     updateWorkspaceSourceSelection: mockUpdateWorkspaceSourceSelection,
     getWorkspaceContext: undefined,
+    submitWorkspaceVectorCommand: mockSubmitVector,
     getWorkspaceSourcesStatus: mockGetWorkspaceSourcesStatus,
     getWorkspaceCapabilities: mockGetWorkspaceCapabilities,
     createWorkspaceMigration: mockCreateWorkspaceMigration,
@@ -168,7 +179,7 @@ vi.mock("@/store/workspace-migration", async original => ({
 vi.mock("@/services/service-prompts", () => ({
   loadServicePromptSnapshot: async (_ids: unknown, options: { signal: AbortSignal }) => ({
     scopeKey: "workspace-alice",
-    requestScope: { config: { serverUrl: "https://workspace.test", authMode: "multi-user" }, userId: "alice" },
+    requestScope: mockStatusScope(),
     scopeSignal: options.signal,
     scopeInvalidatedSignal: options.signal,
     release: vi.fn()
@@ -202,7 +213,10 @@ vi.mock("../WorkspaceHeader", () => ({
 }))
 
 vi.mock("../SourcesPane", () => ({
-  SourcesPane: () => <div data-testid="workspace-sources-pane">Sources</div>
+  SourcesPane: (props: PaneProps) => {
+    mockSourcesProps.push(props)
+    return <div data-testid="workspace-sources-pane">Sources</div>
+  }
 }))
 
 vi.mock("../ChatPane", () => ({
@@ -374,6 +388,13 @@ describe("ResearchWorkspace source status polling (WP-42)", () => {
     )
     testState.storeHydrated = true
     testState.workspaceId = "workspace-1"
+    testState.activeWorkspaceOrigin = undefined
+    testState.ownedWorkspaceBundle = undefined
+    mockSourcesProps.length = 0
+    mockSubmitVector.mockReset()
+    mockStatusScope.mockReset().mockReturnValue({
+      config: { serverUrl: "https://workspace.test", authMode: "multi-user" }, userId: 7
+    })
     testState.workspaceName = "New Research"
     testState.selectedSourceIds = []
     testState.isGeneratingOutput = false
@@ -657,6 +678,197 @@ describe("ResearchWorkspace source status polling (WP-42)", () => {
     })
     expect(testState.setSourceStatusById).not.toHaveBeenCalled()
     expect(mockStatusBarProps.at(-1).vectorSearch).toBeUndefined()
+  })
+
+  describe("owned vector commands", () => {
+    const command = { action: "initial", offer_revision: "a".repeat(64) } as const
+    const offered = makeStatusSource({
+      vector_index: { ...command, availability: "needs_indexing", activity: "idle",
+        provider: "Provider", model: "Model", destination: "remote" }
+    })
+    const ready = makeStatusSource({ vector_index: { availability: "ready", activity: "idle" } })
+    const context = (row = offered, verified = 0) => ({
+      workspace_id: "workspace-1",
+      workspace: { id: "workspace-1", source_selection_explicit: false },
+      sources: {
+        items: [row],
+        summary: { ...sourceStatusSummary, vector_search: {
+          selected: 1, verified, availability: verified ? "ready" : "needs_indexing"
+        } }
+      },
+      capabilities: makeCapabilitiesPayload()
+    })
+    const commands = () => mockSourcesProps.at(-1)?.vectorCommands
+    const coverage = () => mockStatusBarProps.at(-1).vectorSearch
+    const mount = async (legacy = false) => {
+      testState.activeWorkspaceOrigin = {
+        kind: "server-owned", scope: { serverBase: "https://workspace.test", principalId: "7" }
+      }
+      testState.ownedWorkspaceBundle = { workspace: { id: "workspace-1" }, notes: [] }
+      testState.sources = [{ id: "source-1", mediaId: 808, title: "Source", type: "pdf", addedAt: new Date() }]
+      const read = vi.fn().mockResolvedValue(context())
+      if (legacy) {
+        mockGetWorkspaceSourcesStatus.mockResolvedValue(makeStatusPayload({
+          sources: [offered], summary: context().sources.summary
+        }))
+      } else {
+        Object.assign(tldwClient, { getWorkspaceContext: read })
+      }
+      const view = render(<ResearchWorkspace />)
+      await settle()
+      expect(commands()?.scopeKey).toContain("https://workspace.test")
+      expect(commands().scopeKey).toContain("workspace-1")
+      expect(commands().scopeKey).toContain("7")
+      const projected = { ...testState.sources[0], statusDetails: testState.setSourceStatusById.mock.lastCall?.[4] }
+      expect(commands().isCurrent(projected)).toBe(true)
+      expect(commands().isCurrent({ ...projected, mediaId: 809 })).toBe(false)
+      expect(commands().isCurrent(testState.sources[0])).toBe(false)
+      return { read, view }
+    }
+
+    const changed = { status: 412, details: { detail: { code: "request_config_scope_changed" } } }
+
+    it("retires on expected-user rejection before recovering same IDs from another account", async () => {
+      const { read } = await mount()
+      read.mockResolvedValue(context(ready, 1))
+      mockSubmitVector.mockRejectedValue(changed)
+      await act(async () => {
+        await expect(commands().submit(testState.sources[0], command)).rejects.toThrow("refresh_failed")
+      })
+      act(() => { window.dispatchEvent(new Event("online")) })
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(testState.setSourceStatusById).toHaveBeenCalledTimes(1)
+      expect(commands()).toBeUndefined()
+      expect(coverage()).toBeUndefined()
+    })
+
+    it.each(["account", "server"])("refuses an initial %s mismatch despite identical IDs", async kind => {
+      testState.activeWorkspaceOrigin = {
+        kind: "server-owned", scope: { serverBase: "https://workspace.test", principalId: "7" }
+      }
+      testState.ownedWorkspaceBundle = { workspace: { id: "workspace-1" }, notes: [] }
+      testState.sources = [{ id: "source-1", mediaId: 808, title: "Source", type: "pdf", addedAt: new Date() }]
+      mockStatusScope.mockReturnValue({
+        config: { serverUrl: kind === "server" ? "https://elsewhere.test" : "https://workspace.test", authMode: "multi-user" },
+        userId: kind === "account" ? 8 : 7
+      })
+      const read = vi.fn().mockResolvedValue(context(ready, 1))
+      Object.assign(tldwClient, { getWorkspaceContext: read })
+      render(<ResearchWorkspace />)
+      await settle()
+      expect(read).not.toHaveBeenCalled()
+      expect(testState.setSourceStatusById).not.toHaveBeenCalled()
+      expect(commands()).toBeUndefined()
+    })
+
+    it.each([false, true])("pins recovery to the original scope and rejects foreign rows (legacy=%s)", async legacy => {
+      const { read } = await mount(legacy)
+      const scope = { config: { serverUrl: "https://workspace.test", authMode: "multi-user" }, userId: 7 }
+      const options = expect.objectContaining({ requestScope: scope, signal: expect.any(AbortSignal) })
+      mockStatusScope.mockReturnValue({ config: { ...scope.config, serverUrl: "https://elsewhere.test" }, userId: 7 })
+      mockSubmitVector.mockRejectedValue(new Error("lost"))
+      read.mockRejectedValueOnce(changed)
+      mockGetWorkspaceSourcesStatus.mockResolvedValueOnce(makeStatusPayload({
+        sources: [ready], summary: context(ready, 1).sources.summary
+      }))
+      mockGetWorkspaceCapabilities.mockRejectedValueOnce(changed)
+      await act(async () => {
+        await expect(commands().submit(testState.sources[0], command)).rejects.toThrow("refresh_failed")
+      })
+      expect(mockSubmitVector).toHaveBeenCalledWith("workspace-1", "source-1", command, "7", options)
+      for (const fetch of legacy ? [mockGetWorkspaceSourcesStatus, mockGetWorkspaceCapabilities] : [read]) {
+        expect(fetch).toHaveBeenNthCalledWith(1, "workspace-1", options)
+        expect(fetch).toHaveBeenNthCalledWith(2, "workspace-1", options)
+      }
+      expect(testState.setSourceStatusById).toHaveBeenCalledTimes(1)
+      expect(commands()).toBeUndefined()
+      expect(coverage()).toBeUndefined()
+    })
+
+    it("projects immediately, supersedes earlier reads and keeps implicit coverage on refresh failure", async () => {
+      const { read } = await mount()
+      let stale!: () => void
+      let fail!: () => void
+      read.mockImplementationOnce(() => new Promise(resolve => { stale = () => resolve(context()) }))
+        .mockImplementationOnce(() => new Promise((_, reject) => { fail = () => reject(new Error("offline")) }))
+      act(() => { window.dispatchEvent(new Event("online")) })
+      mockSubmitVector.mockResolvedValue({ outcome: "replayed", source: ready })
+      await act(async () => { await commands().submit(testState.sources[0], command) })
+      expect(mockSubmitVector).toHaveBeenCalledWith("workspace-1", "source-1", command, "7", read.mock.calls[0][1])
+      expect(read).toHaveBeenCalledTimes(3)
+      expect(coverage()).toMatchObject({ selected: 1, verified: 1 })
+      await act(async () => { stale(); fail() })
+      expect(coverage()).toMatchObject({ selected: 1, verified: 1 })
+      expect(testState.setSourceStatusById.mock.lastCall?.[4].vectorIndex.availability).toBe("ready")
+      read.mockResolvedValue(context(ready, 1))
+      await act(async () => { setVisibility("hidden"); setVisibility("visible") })
+      expect(coverage()).toEqual({ selected: 1, verified: 1, availability: "ready" })
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+      expect(read).toHaveBeenCalledTimes(4)
+    })
+
+    it.each([true, false])("waits for recovery after loss (refresh succeeds: %s)", async success => {
+      const { read, view } = await mount()
+      testState.selectedSourceIds = ["source-1"]
+      view.rerender(<ResearchWorkspace />)
+      await settle()
+      mockSubmitVector.mockRejectedValue(new Error("lost"))
+      let finish!: () => void
+      read.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => success ? resolve(context(ready, 1)) : reject(new Error("offline"))
+      }))
+      const rejected = vi.fn()
+      await act(async () => { void commands().submit(testState.sources[0], command).catch(rejected) })
+      expect(rejected).not.toHaveBeenCalled()
+      await act(async () => { finish() })
+      expect(rejected.mock.calls[0][0].message).toBe(success ? "lost" : "refresh_failed")
+      expect(coverage()).toMatchObject({ selected: 1, verified: success ? 1 : 0 })
+      if (!success) {
+        expect(mockSourcesProps.at(-1).statusProjectionError).not.toContain("offline")
+        await expect(commands().submit(testState.sources[0], command)).rejects.toThrow("refresh_failed")
+      }
+      testState.selectedSourceIds = []
+      view.rerender(<ResearchWorkspace />)
+      await settle()
+      expect(coverage()).toMatchObject({ selected: 0, verified: 0 })
+      expect(mockSubmitVector).toHaveBeenCalledTimes(1)
+    })
+
+    it("counts missing explicit IDs as blockers without restoring implicit-all", async () => {
+      const { view } = await mount()
+      testState.selectedSourceIds = ["missing", "source-1", "missing"]
+      view.rerender(<ResearchWorkspace />)
+      await settle()
+      expect(coverage()).toEqual({ selected: 2, verified: 0, availability: "unsupported" })
+      testState.selectedSourceIds = ["missing"]
+      view.rerender(<ResearchWorkspace />)
+      expect(coverage()).toEqual({ selected: 1, verified: 0, availability: "unsupported" })
+    })
+
+    it.each(["account", "server", "workspace"])("discards commands after switching %s", async kind => {
+      const { view, read } = await mount()
+      let finish!: () => void
+      mockSubmitVector.mockImplementation(() => new Promise(resolve => {
+        finish = () => resolve({ outcome: "accepted", source: ready })
+      }))
+      const submit = commands().submit
+      const pending = submit(testState.sources[0], command).catch(() => {})
+      if (kind === "workspace") {
+        testState.workspaceId = "workspace-2"
+        view.rerender(<ResearchWorkspace />)
+      } else {
+        act(() => { window.dispatchEvent(kind === "account"
+          ? new Event("tldw:auth-principal-changed")
+          : new CustomEvent("tldw:config-updated", { detail: { authorityChanged: true } })) })
+      }
+      await act(async () => { finish(); await pending })
+      expect(commands()).toBeUndefined()
+      expect(coverage()).toBeUndefined()
+      expect(testState.setSourceStatusById).toHaveBeenCalledTimes(1)
+      expect(read).toHaveBeenCalledTimes(1)
+      await expect(submit(testState.sources[0], command)).rejects.toThrow()
+      expect(mockSubmitVector).toHaveBeenCalledTimes(1)
+    })
   })
 
   it("polls during migration even with no active sources", async () => {

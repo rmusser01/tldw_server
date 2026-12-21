@@ -2318,6 +2318,7 @@ export type ApiPath =
   | "/api/v1/workspaces/{workspace_id}/sources/status"
   | "/api/v1/workspaces/{workspace_id}/sources/{source_id}"
   | "/api/v1/workspaces/{workspace_id}/sources/{source_id}/preview"
+  | "/api/v1/workspaces/{workspace_id}/sources/{source_id}/vector-index"
   | "/api/v1/workspaces/{workspace_id}/study-outputs"
   | "/api/v1/workspaces/{workspace_id}/study-outputs/{kind}/{owner_id}"
   | "/api/v1/workspaces/{workspace_id}/terminals"

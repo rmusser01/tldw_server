@@ -19,7 +19,7 @@ import {
   useWorkspaceStore,
 } from "@/store/workspace";
 import { RESEARCH_WORKSPACE_MIGRATION_TOMBSTONE_PREFIX } from "@/store/workspace-migration";
-import { normalizeWorkspaceSourceStatus } from "@/services/workspace-context/normalizers";
+import { normalizeWorkspaceSourceStatus, withoutWorkspaceVectorOffer } from "@/services/workspace-context/normalizers";
 
 const INFORMATIONAL_CONTEXT_ERRORS = new Set([
   "jobs_unavailable",
@@ -263,7 +263,7 @@ export const restoreMigratedResearchWorkspace = async (options: {
     assertCurrent();
     local.sources = local.sources.map((source, index) => {
       const authoritative = context.sources.items[index];
-      return { ...source, ...normalizeWorkspaceSourceStatus(authoritative) };
+      return { ...source, ...normalizeWorkspaceSourceStatus(withoutWorkspaceVectorOffer(authoritative)) };
     });
     await hydrateCanonicalWorkspaceCapturePins(local, scope, assertCurrent);
     await hydrateCanonicalWorkspaceNote(
