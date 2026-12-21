@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from loguru import logger
 from starlette.requests import Request
 
 from tldw_Server_API.app.api.v1.API_Deps import auth_deps
@@ -16,6 +17,7 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
     CHAT_WORKFLOWS_WRITE,
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthContext, AuthPrincipal
+from tldw_Server_API.app.core.Chat_Workflows.question_renderer import ChatWorkflowQuestionRenderer
 from tldw_Server_API.app.core.Chat_Workflows.service import ChatWorkflowService
 from tldw_Server_API.app.core.DB_Management.ChatWorkflows_DB import ChatWorkflowsDatabase
 
@@ -186,6 +188,73 @@ async def test_chat_workflow_transcript_returns_structured_messages(tmp_path):
         messages = transcript_body["messages"]
         assert messages[0]["role"] == "assistant"
         assert messages[1]["role"] == "user"
+
+
+@pytest.mark.parametrize(
+    ("mode", "reason"),
+    [
+        ("stock", None),
+        ("llm_phrased", "renderer_unavailable"),
+        ("llm_phrased", "renderer_error"),
+    ],
+)
+def test_workflow_question_fallback_survives_answer_without_private_details(
+    tmp_path, monkeypatch, mode: str, reason: str | None
+) -> None:
+    """Exercise the production service, saved render event, and public answer."""
+    db = ChatWorkflowsDatabase(db_path=tmp_path / "workflow.db", client_id="test-client")
+    perms = [CHAT_WORKFLOWS_READ, CHAT_WORKFLOWS_RUN]
+    app = _build_app(db, principal_permissions=perms, user_permissions=perms)
+    private = "synthetic-private-provider-detail"
+
+    async def fail_render(self: ChatWorkflowQuestionRenderer, **kwargs: Any) -> None:
+        raise sqlite3.OperationalError(f"Provider cache failed: {private}")
+
+    if reason == "renderer_error":
+        monkeypatch.setattr(ChatWorkflowQuestionRenderer, "render_question", fail_render)
+
+    step = {
+        "id": "goal",
+        "step_index": 0,
+        "base_question": "What is your goal?",
+        "question_mode": mode,
+        "phrasing_instructions": "Use plain language.",
+    }
+    logs: list[str] = []
+    sink = logger.add(logs.append, format="{message}")
+    try:
+        with TestClient(app) as client:
+            start = client.post(
+                "/api/v1/chat-workflows/runs",
+                json={
+                    "question_renderer_model": "chosen-model",
+                    "template_draft": {"title": "Goals", "steps": [step]},
+                },
+            ).raise_for_status()
+            run_id = start.json()["run_id"]
+            answer = client.post(
+                f"/api/v1/chat-workflows/runs/{run_id}/answer",
+                json={"step_index": 0, "answer_text": "Finish the report."},
+            ).raise_for_status()
+    finally:
+        logger.remove(sink)
+
+    assert start.json()["current_question"] == "What is your goal?"
+    events = db.list_events(run_id)
+    [render] = [json.loads(row["payload_json"]) for row in events if row["event_type"] == "question_rendered"]
+    assert render["fallback_used"] is (reason is not None)
+    meta = answer.json()["answers"][0]["question_generation_meta"]
+    assert meta == render["question_generation_meta"]
+    assert meta == json.loads(db.list_answers(run_id)[0]["question_generation_meta_json"])
+    if reason is None:
+        assert meta == {"mode": "stock"}
+    else:
+        assert meta["mode"] == "fallback"
+        assert meta["model"] == "chosen-model"
+        assert meta["reason"] == reason
+    if reason == "renderer_error":
+        assert "OperationalError" in "".join(logs)
+    assert private not in start.text + answer.text + str(events) + "".join(logs)
 
 
 @pytest.mark.asyncio
