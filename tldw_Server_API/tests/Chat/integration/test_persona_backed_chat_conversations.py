@@ -16,7 +16,7 @@ from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint_module
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.Chat.prompt_template_manager import DEFAULT_RAW_PASSTHROUGH_TEMPLATE, PromptTemplate
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.main import app
@@ -539,6 +539,62 @@ def test_failed_retry_handles_legacy_metadata_reads(persona_chat_client, persona
     users = [row for row in persona_chat_db.get_messages_for_conversation(conversation_id) if row["sender"] == "user"]
     assert [row["id"] for row in users] == [message_id]
     assert response.json()["tldw_user_message_id"] == message_id
+
+
+@pytest.mark.parametrize("case", [
+    "outside-window", "changed", "answered", "tool-json", "ordinary", "other-history",
+    "document", "empty-image", "mime-only", "different-id",
+])
+def test_retry_corrupt_extra_is_limited_to_matching_unanswered_text(persona_chat_client, persona_chat_db, case):
+    client, headers, provider = persona_chat_client
+    db = persona_chat_db
+    cid = db.add_conversation({"title": "Scoped legacy retry", "client_id": "1"})
+    body = _chat_completion_body(cid)
+    text = body["messages"][-1]["content"]
+    if case == "outside-window":
+        db.add_message({"conversation_id": cid, "sender": "assistant", "content": "Earlier context"})
+        body.update(history_message_limit=1, history_message_order="asc")
+    if case != "ordinary":
+        body["metadata"] = {"tldw_retry_failed_turn": True, "tldw_client_message_id": "retry-local"}
+    message = {"conversation_id": cid, "sender": "user", "content": text}
+    if case == "document":
+        message["original_files"] = [{"display_name": "notes.pdf", "mime_type": "application/pdf", "data": b"%PDF"}]
+    mid = db.add_message(message)
+    db.add_message_metadata(mid, extra={"client_message_id": "different"})
+    with db.transaction() as conn:
+        if case == "tool-json":
+            conn.execute("UPDATE message_metadata SET tool_calls_json = ? WHERE message_id = ?", ("{broken", mid))
+        elif case != "different-id":
+            conn.execute("UPDATE message_metadata SET extra_json = ? WHERE message_id = ?", ("{broken", mid))
+        if case == "empty-image":
+            conn.execute("UPDATE messages SET image_data = ? WHERE id = ?", (b"", mid))
+        elif case == "mime-only":
+            conn.execute("UPDATE messages SET image_mime_type = ? WHERE id = ?", ("image/png", mid))
+    if case == "changed":
+        body["messages"][-1]["content"] = "Different text"
+    if case in {"answered", "other-history"}:
+        db.add_message({"conversation_id": cid, "sender": "assistant", "content": "Answered."})
+    if case == "other-history":
+        db.add_message({"conversation_id": cid, "sender": "user", "content": text})
+    before = db.get_messages_for_conversation(cid)
+
+    response = client.post("/api/v1/chat/completions", json=body, headers=headers)
+
+    if case == "outside-window":
+        assert response.status_code == 200, response.text  # nosec B101 -- pytest retry contract.
+        assert response.json()["tldw_user_message_id"] == mid  # nosec B101 -- pytest retry contract.
+        provider.assert_called_once()
+    else:
+        assert response.status_code == (500 if case in {"ordinary", "tool-json"} else 409), response.text  # nosec B101 -- pytest retry contract.
+        assert db.get_messages_for_conversation(cid) == before  # nosec B101 -- pytest retry contract.
+        provider.assert_not_called()
+    if case == "different-id":
+        assert db.get_message_metadata(mid)["extra"]["client_message_id"] == "different"  # nosec B101 -- pytest identity.
+    else:
+        with pytest.raises(CharactersRAGDBError):
+            db.get_message_metadata(mid)
+        with pytest.raises(CharactersRAGDBError):
+            db.get_message_metadata_map([mid])
 
 
 @pytest.mark.asyncio

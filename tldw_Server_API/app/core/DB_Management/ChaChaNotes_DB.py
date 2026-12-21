@@ -295,6 +295,14 @@ class CharactersRAGDBError(Exception):
     pass
 
 
+class MalformedMessageExtraError(CharactersRAGDBError):
+    """Invalid extra JSON on a message without tool data, distinct from a failed query."""
+
+    def __init__(self, message_id: str) -> None:
+        super().__init__("Message metadata could not be read completely.")
+        self.message_id = message_id
+
+
 class SchemaError(CharactersRAGDBError):
     """Exception for schema version mismatches or migration failures."""
     pass

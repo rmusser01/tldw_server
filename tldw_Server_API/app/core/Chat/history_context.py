@@ -704,6 +704,89 @@ def _apply_versioned_history_to_request(
     return overlap_cut, assistant_parent_message_id
 
 
+async def _retry_metadata(
+    chat_db: Any, rows: list[dict[str, Any]], retry_text: Any, *, tail: bool,
+) -> tuple[dict[str, dict[str, Any]], str | None]:
+    """Allow an unreadable optional extra only for the pending plain-text user.
+
+    History can be truncated or oldest-first. The caller must match any provisional
+    omission to the independently loaded, newest-first conversation tail.
+    """
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import MalformedMessageExtraError
+
+    ids = [row["id"] for row in rows if row.get("id")]
+    try:
+        return await _message_metadata_map(chat_db, ids), None
+    except MalformedMessageExtraError as exc:
+        candidates = rows[:1] if tail else rows
+        row = next((item for item in candidates if item.get("id") == exc.message_id), None)
+        if (
+            not row or str(row.get("sender", "")).lower() != "user"
+            or row.get("images") or row.get("image_data") is not None or row.get("image_mime_type") is not None
+            or not isinstance(retry_text, str) or not retry_text or row.get("content") != retry_text
+            or (tail and not await asyncio.to_thread(
+                chat_db.message_store.is_unattached_user_text, row["conversation_id"], exc.message_id, retry_text,
+            ))
+        ):
+            raise _fastapi.HTTPException(409, detail="The failed turn changed. Reload before retrying.") from exc
+        # A second malformed row or database error must still fail the request.
+        remaining = [mid for mid in ids if mid != exc.message_id]
+        return await _message_metadata_map(chat_db, remaining), exc.message_id
+
+
+def _match_failed_retry_user(
+    tail_rows: list[dict[str, Any]], tail_metadata: dict[str, dict[str, Any]],
+    requested_user: dict[str, Any], client_message_id: str | None,
+) -> str | None:
+    """Identify the pending user, rejecting conflicting content or an answered retry."""
+    retry_user_message_id = None
+
+    def matches_saved_user(row: dict[str, Any]) -> bool:
+        if str(row.get("sender", "")).lower() != "user":
+            return False
+        stored_metadata = tail_metadata.get(row["id"]) or {}
+        parts = _saved_user_content_parts(row, stored_metadata.get("extra"))
+        return _retry_content_components(requested_user.get("content")) == _retry_content_components(parts)
+
+    if tail_rows:
+        tail = tail_rows[0]
+        if str(tail.get("sender", "")).lower() == "user":
+            if not matches_saved_user(tail):
+                raise _fastapi.HTTPException(status_code=409, detail="The unanswered turn changed. Reload the conversation before retrying.")
+            retry_user_message_id = str(tail["id"])
+        elif len(tail_rows) > 1 and matches_saved_user(tail_rows[1]):
+            if _is_saved_chat_error_envelope({"role": "assistant", "content": tail.get("content", "")}):
+                retry_user_message_id = str(tail_rows[1]["id"])
+            else:
+                saved_extra = (tail_metadata.get(tail_rows[1]["id"]) or {}).get("extra")
+                saved_client_id = saved_extra.get("client_message_id") if isinstance(saved_extra, dict) else None
+                saved_identity_is_valid = (
+                    isinstance(saved_client_id, str)
+                    and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", saved_client_id)
+                )
+                if not (client_message_id and saved_identity_is_valid and saved_client_id != client_message_id):
+                    raise _fastapi.HTTPException(status_code=409, detail="This turn already has an answer. Reload the conversation before retrying.")
+    return retry_user_message_id
+
+
+async def _check_retry_correlation(
+    chat_db: Any, message_id: str, client_id: str, legacy_id: str | None,
+) -> None:
+    """Recheck current correlation, accepting only the same malformed legacy extra."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import MalformedMessageExtraError
+
+    try:
+        saved_metadata = await asyncio.to_thread(chat_db.get_message_metadata, message_id)
+    except MalformedMessageExtraError as exc:
+        if legacy_id == message_id == exc.message_id:
+            return
+        raise
+    saved_extra = (saved_metadata or {}).get("extra")
+    saved_client_id = saved_extra.get("client_message_id") if isinstance(saved_extra, dict) else None
+    if saved_client_id and saved_client_id != client_id:
+        raise _fastapi.HTTPException(status_code=409, detail="The failed turn identity changed. Reload the conversation before retrying.")
+
+
 async def build_context_and_messages(
     chat_db: Any,
     request_data: Any,
@@ -921,6 +1004,11 @@ async def build_context_and_messages(
     historical_ids: list[str | None] = []
     retry_history_content: dict[int, Any] = {}
     raw_hist: list[dict[str, Any]] = []
+    legacy_history_id = legacy_tail_id = None
+    legacy_retry = (explicit_failed_retry and should_persist and not conversation_created
+                    and not versioned and turn_spec is None and not continuation_spec
+                    and existing_conversation is not None and client_id_from_db is not None
+                    and existing_conversation.get("client_id") == client_id_from_db)
     if conv_id and (not conversation_created) and not versioned:
         if turn_spec is not None:
             from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError, NotFoundError
@@ -960,7 +1048,11 @@ async def build_context_and_messages(
             )
         metadata_map: dict[str, dict[str, Any]] = {}
         history_message_ids = [m.get("id") for m in raw_hist if m.get("id")]
-        if history_message_ids:
+        if history_message_ids and legacy_retry and request_data.messages and request_data.messages[-1].role == "user":
+            metadata_map, legacy_history_id = await _retry_metadata(
+                chat_db, raw_hist, request_data.messages[-1].content, tail=False,
+            )
+        elif history_message_ids:
             try:
                 metadata_map = await _message_metadata_map(chat_db, history_message_ids)
             except _CHAT_NONCRITICAL_EXCEPTIONS as meta_err:
@@ -1146,36 +1238,16 @@ async def build_context_and_messages(
                          for message_id in tail_ids]
             if any(row is None for row in tail_rows):
                 raise _fastapi.HTTPException(status_code=409, detail="The failed turn changed. Reload before retrying.")
-        tail_metadata = await _message_metadata_map(chat_db, [row["id"] for row in tail_rows if row.get("id")])
         requested_user = request_messages[-1]
+        tail_metadata, legacy_tail_id = await _retry_metadata(
+            chat_db, tail_rows, requested_user.get("content") if legacy_retry else None, tail=True,
+        )
+        if legacy_history_id != legacy_tail_id and (legacy_history_id or legacy_tail_id in historical_ids):
+            raise _fastapi.HTTPException(409, detail="The failed turn changed. Reload before retrying.")
         if requested_user.get("role") != "user":
             raise _fastapi.HTTPException(status_code=409, detail="The failed turn changed. Reload the conversation before retrying.")
 
-        def matches_saved_user(row: dict[str, Any]) -> bool:
-            if str(row.get("sender", "")).lower() != "user":
-                return False
-            stored_metadata = tail_metadata.get(row["id"]) or {}
-            parts = _saved_user_content_parts(row, stored_metadata.get("extra"))
-            return _retry_content_components(requested_user.get("content")) == _retry_content_components(parts)
-
-        if tail_rows:
-            tail = tail_rows[0]
-            if str(tail.get("sender", "")).lower() == "user":
-                if not matches_saved_user(tail):
-                    raise _fastapi.HTTPException(status_code=409, detail="The unanswered turn changed. Reload the conversation before retrying.")
-                retry_user_message_id = str(tail["id"])
-            elif len(tail_rows) > 1 and matches_saved_user(tail_rows[1]):
-                if _is_saved_chat_error_envelope({"role": "assistant", "content": tail.get("content", "")}):
-                    retry_user_message_id = str(tail_rows[1]["id"])
-                else:
-                    saved_extra = (tail_metadata.get(tail_rows[1]["id"]) or {}).get("extra")
-                    saved_client_id = saved_extra.get("client_message_id") if isinstance(saved_extra, dict) else None
-                    saved_identity_is_valid = (
-                        isinstance(saved_client_id, str)
-                        and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", saved_client_id)
-                    )
-                    if not (client_message_id and saved_identity_is_valid and saved_client_id != client_message_id):
-                        raise _fastapi.HTTPException(status_code=409, detail="This turn already has an answer. Reload the conversation before retrying.")
+        retry_user_message_id = _match_failed_retry_user(tail_rows, tail_metadata, requested_user, client_message_id)
 
     retry_system_messages: list[dict[str, Any]] = []
     if explicit_failed_retry and retry_user_message_id:
@@ -1290,11 +1362,7 @@ async def build_context_and_messages(
     if retry_user_message_id and any(message.get("role") == "user" for message in request_messages[overlap_cut:-1]):
         raise _fastapi.HTTPException(status_code=409, detail="This retry contains extra unsaved user messages. Resolve the local conversation before retrying.")
     if retry_user_message_id and client_message_id:
-        saved_metadata = await asyncio.to_thread(chat_db.get_message_metadata, retry_user_message_id)
-        saved_extra = (saved_metadata or {}).get("extra")
-        saved_client_id = saved_extra.get("client_message_id") if isinstance(saved_extra, dict) else None
-        if saved_client_id and saved_client_id != client_message_id:
-            raise _fastapi.HTTPException(status_code=409, detail="The failed turn identity changed. Reload the conversation before retrying.")
+        await _check_retry_correlation(chat_db, retry_user_message_id, client_message_id, legacy_tail_id)
 
     if legacy_regenerated_reply is not None:
         from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError

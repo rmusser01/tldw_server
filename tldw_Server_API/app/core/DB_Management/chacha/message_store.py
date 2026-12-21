@@ -39,6 +39,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     FTSQueryTranslator,
     InputError,
+    MalformedMessageExtraError,
     OwnerScope,
     logger,
 )
@@ -2863,6 +2864,22 @@ class MessageStore:
     # Message listing / querying
     # ------------------------------------------------------------------
 
+    def is_unattached_user_text(self, conversation_id: str, message_id: str, text: str) -> bool:
+        """Confirm a live, owned text turn without loading native file or image bytes."""
+        owner_filter, owner_params = self._ctx.owner_filter(self._ctx.owner_user_id, "c", table="conversations")
+        query = """
+            SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE c.id = ? AND m.id = ? AND m.sender = 'user' AND m.content = ?
+              AND c.deleted = FALSE AND m.deleted = FALSE
+              AND m.image_data IS NULL AND m.image_mime_type IS NULL
+              AND NOT EXISTS (SELECT 1 FROM message_images mi WHERE mi.message_id = m.id)
+              AND NOT EXISTS (SELECT 1 FROM message_files mf WHERE mf.message_id = m.id)
+        """
+        return self._ctx.execute_query(
+            query + owner_filter, (conversation_id, message_id, text, *owner_params),
+            read_only=True, log_params=False,
+        ).fetchone() is not None
+
     def get_recent_conversation_text(self, conversation_id: str, limit: int) -> list[dict[str, Any]]:
         """Read recent active messages for a text prompt without fetching attachment bytes."""
         if limit <= 0:
@@ -3820,11 +3837,20 @@ class MessageStore:
         self._ctx.db.ensure_message_metadata_table(force=True)
         return True
 
-    def _message_metadata_from_row(self, row: Any) -> dict[str, Any]:
-        """Decode the same three metadata columns on both backends."""
+    def _message_metadata_from_row(self, row: Any, message_id: str) -> dict[str, Any]:
+        """Decode strictly, distinguishing malformed extras from tool or storage errors."""
+        raw_tools = self._row_value(row, "tool_calls_json")
+        tools = self._metadata_json_value(raw_tools)
+        raw_extra = self._row_value(row, "extra_json", 1)
+        try:
+            extra = self._metadata_json_value(raw_extra)
+        except json.JSONDecodeError as exc:
+            if raw_tools is not None:
+                raise
+            raise MalformedMessageExtraError(message_id) from exc
         return {
-            "tool_calls": self._metadata_json_value(self._row_value(row, "tool_calls_json")),
-            "extra": self._metadata_json_value(self._row_value(row, "extra_json", 1)),
+            "tool_calls": tools,
+            "extra": extra,
             "last_modified": self._row_value(row, "last_modified", 2),
         }
 
@@ -3855,7 +3881,11 @@ class MessageStore:
                     raise
                 cursor = _fetch()
             row = cursor.fetchone()
-            return self._message_metadata_from_row(row) if row is not None else None
+            return self._message_metadata_from_row(row, message_id) if row is not None else None
+        except MalformedMessageExtraError:
+            if strict:
+                raise
+            return None
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             if strict:
                 raise CharactersRAGDBError("Message metadata could not be read completely.") from exc
@@ -3893,10 +3923,13 @@ class MessageStore:
                 if not self._heal_message_metadata_table_if_missing(fetch_exc):
                     raise
                 cursor = _fetch()
-            return {
-                str(self._row_value(row, "message_id", 3)): self._message_metadata_from_row(row)
-                for row in cursor.fetchall()
-            }
+            metadata = {}
+            for row in cursor.fetchall():
+                message_id = str(self._row_value(row, "message_id", 3))
+                metadata[message_id] = self._message_metadata_from_row(row, message_id)
+            return metadata
+        except MalformedMessageExtraError:
+            raise
         except _CHACHA_NONCRITICAL_EXCEPTIONS as exc:
             raise CharactersRAGDBError("Message metadata could not be read completely.") from exc
 
@@ -3921,7 +3954,7 @@ class MessageStore:
         if row is None:
             # The conversation lock serializes first writes on both backends.
             return {}
-        return self._message_metadata_from_row(row)
+        return self._message_metadata_from_row(row, message_id)
 
     def set_message_metadata_extra(
         self,
