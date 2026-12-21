@@ -100,6 +100,7 @@ def test_unconfirmed_cancel_keeps_owner_and_does_not_mark_cancelled(
 
 
 @pytest.mark.parametrize("runtime", [RuntimeType.seatbelt, RuntimeType.worktree])
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_live_group_cannot_finish_or_remove_workspace(
     runtime: RuntimeType,
     monkeypatch: pytest.MonkeyPatch,
@@ -117,8 +118,10 @@ def test_live_group_cannot_finish_or_remove_workspace(
     monkeypatch.setattr(module.tempfile, "mkdtemp", lambda **kwargs: str(run_dir))
     monkeypatch.setattr(module.subprocess, "Popen", lambda *args, **kwargs: process)
     monkeypatch.setattr(runner, "_terminate_process_group", classmethod(lambda cls, proc: False))
-    monkeypatch.setattr(os, "killpg", lambda *args: None)
+    monkeypatch.setattr(module.os, "killpg", lambda *args: None)
     if runtime == RuntimeType.worktree:
+        # The process double cannot run the separate unshare --help probe.
+        monkeypatch.setattr(worktree_runner, "_check_unshare_available", lambda: True)
         monkeypatch.setattr(WorktreeRunner, "_is_git_repo", staticmethod(lambda path: True))
         monkeypatch.setattr(WorktreeRunner, "create_worktree", staticmethod(lambda *args, **kwargs: str(worktree)))
         monkeypatch.setattr(WorktreeRunner, "destroy_worktree", staticmethod(lambda *args: shutil.rmtree(worktree)))

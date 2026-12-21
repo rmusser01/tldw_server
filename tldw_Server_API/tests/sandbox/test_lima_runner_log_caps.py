@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,18 +40,24 @@ def test_lima_entry_script_bounds_stored_output_and_preserves_failure(
 ) -> None:
     monkeypatch.setenv("SANDBOX_MAX_LOG_BYTES", "5")
     LimaRunner._write_entry_script(
-        str(tmp_path), ["/bin/sh", "-c", "head -c 1048576 /dev/zero; head -c 1048576 /dev/zero >&2; exit 7"]
+        str(tmp_path), ["/bin/sh", "-c", "head -c 1048576 /dev/zero && head -c 1048576 /dev/zero >&2 && exit 7"]
     )
     entry = tmp_path / "entry.sh"
-    script = entry.read_text().replace("/workspace", str(tmp_path))
-    script = script.replace("date +%s%3N 2>/dev/null || date +%s", "date +%s")
-    entry.write_text(script)
+    # Run the generated guest code in its workspace without interpolating host paths.
+    script = entry.read_text(encoding="utf-8").replace("/workspace", ".")
+    entry.write_bytes(script.encode("utf-8"))
+    shell = "/bin/sh"
+    if sys.platform == "win32":
+        git = shutil.which("git")
+        if not git:
+            pytest.fail("Git for Windows is required to exercise the guest script")
+        shell = str(Path(git).parent.parent / "bin" / "sh.exe")
 
-    result = subprocess.run(["/bin/sh", str(entry)], capture_output=True, timeout=10)
+    result = subprocess.run([shell, entry.name], cwd=tmp_path, capture_output=True, timeout=10)
 
     assert result.returncode == 7
     # The extra byte records truncation without retaining further guest output.
-    assert (tmp_path / "run.log").stat().st_size == 6
+    assert (tmp_path / "run.log").read_bytes() == b"\x00" * 6
 
 
 def test_lima_real_run_replays_logs_with_configured_cap(

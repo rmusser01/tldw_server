@@ -328,6 +328,7 @@ def test_runner_startup_timeout_after_container_create_clears_tracking(monkeypat
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_seatbelt_cancel_run_kills_active_process_group_and_removes_run_dir(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     rid = "run_seatbelt_cancel_1"
     run_dir = tmp_path / "seatbelt-run-dir"
@@ -351,7 +352,9 @@ def test_seatbelt_cancel_run_kills_active_process_group_and_removes_run_dir(monk
             raise ProcessLookupError
         killpg_calls.append((pid, sig))
 
-    monkeypatch.setattr("os.killpg", _killpg, raising=False)
+    from tldw_Server_API.app.core.Sandbox.runners import seatbelt_runner
+
+    monkeypatch.setattr(seatbelt_runner.os, "killpg", _killpg)
     monkeypatch.setattr(SeatbeltRunner, "_cancel_grace_seconds", classmethod(lambda cls: 0))
 
     try:

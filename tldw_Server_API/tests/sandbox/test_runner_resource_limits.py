@@ -44,8 +44,13 @@ def test_process_logs_publish_short_output_before_child_exit() -> None:
         [
             sys.executable,
             "-c",
-            "import os, select, sys; os.write(1, b'ready'); "
-            "sys.exit(0 if select.select([0], [], [], 2)[0] else 2)",
+            # Windows select() accepts sockets only. Keep the same two-second
+            # deadline and require the exact reply on the real stdin pipe.
+            "import os, threading; "
+            "deadline = threading.Timer(2, os._exit, args=(2,)); "
+            "deadline.daemon = True; "
+            "os.write(1, b'ready'); deadline.start(); "
+            "os._exit(0 if os.read(0, 1) == b'x' else 1)",
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

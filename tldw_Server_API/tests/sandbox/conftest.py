@@ -240,6 +240,24 @@ def sandbox_ws_signed_defaults(monkeypatch: pytest.MonkeyPatch, request: pytest.
 
 
 @pytest.fixture
+def fake_host_process_groups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give Popen doubles private POSIX APIs so synthetic PIDs never reach the host."""
+    from tldw_Server_API.app.core.Sandbox.runners import seatbelt_runner, worktree_runner
+
+    def gone(pid: int, sig: int) -> None:
+        if sig != 0:
+            pytest.fail("unexpected signal to a completed test process")
+        raise ProcessLookupError(pid)
+
+    for runner in (seatbelt_runner, worktree_runner):
+        api = types.SimpleNamespace(**vars(runner.os))
+        api.killpg = gone
+        monkeypatch.setattr(runner, "os", api)
+        signals = types.SimpleNamespace(SIGTERM=runner.signal.SIGTERM, SIGKILL=getattr(runner.signal, "SIGKILL", 9))
+        monkeypatch.setattr(runner, "signal", signals)
+
+
+@pytest.fixture
 def patch_sandbox_heartbeat_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
     """Speed up endpoint heartbeats without changing other asyncio clocks."""
     from tldw_Server_API.app.api.v1.endpoints import sandbox as sb

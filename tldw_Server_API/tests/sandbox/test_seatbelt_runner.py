@@ -86,6 +86,7 @@ def test_seatbelt_fake_run_completes(monkeypatch) -> None:
     assert status.exit_code == 0
 
 
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_seatbelt_start_run_executes_real_subprocess_and_collects_artifacts(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.delenv("TLDW_SANDBOX_SEATBELT_FAKE_EXEC", raising=False)
     monkeypatch.setattr(seatbelt_module, "_sandbox_exec_exists", lambda: True)
@@ -161,6 +162,7 @@ def test_seatbelt_start_run_executes_real_subprocess_and_collects_artifacts(monk
     assert not run_root.exists()
 
 
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_seatbelt_start_run_applies_artifact_and_log_caps(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -243,6 +245,7 @@ def test_seatbelt_start_run_applies_artifact_and_log_caps(
     assert status.resource_usage["log_truncated"] == 1
 
 
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_seatbelt_cancelled_run_drops_artifact_counters(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -303,6 +306,7 @@ def test_seatbelt_cancelled_run_drops_artifact_counters(
     assert any(frame.get("type") == "stdout" and frame.get("data") == "ok" for frame in frames)
 
 
+@pytest.mark.usefixtures("fake_host_process_groups")
 def test_seatbelt_start_run_times_out_and_cleans_up(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.delenv("TLDW_SANDBOX_SEATBELT_FAKE_EXEC", raising=False)
     monkeypatch.setattr(seatbelt_module, "_sandbox_exec_exists", lambda: True)
