@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import TYPE_CHECKING
 
+import anyio
+from fastapi import HTTPException
+
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management import vector_store_tuning
+from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores import factory
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import (
     VectorStoreAdapter,
@@ -37,4 +43,16 @@ async def get_adapter_for_user(user: User, embedding_dim: int) -> VectorStoreAda
             collection_prefix=getattr(config, "collection_prefix", "unified"),
             user_id=uid,
         )
-    return factory.VectorStoreFactory.create_adapter(requested, initialize=False)
+    adapter = factory.VectorStoreFactory.create_adapter(requested, initialize=False)
+    config = getattr(adapter, "config", None)
+    if isinstance(config, VectorStoreConfig) and config.store_type == VectorStoreType.PGVECTOR:
+        try:
+            override = await anyio.to_thread.run_sync(vector_store_tuning.get_ef_search, config)
+        except (ImportError, OSError, sqlite3.Error, StoragePathValidationError, ValueError):
+            raise HTTPException(status_code=503, detail="Vector search settings are unavailable.") from None
+        if override is not None:
+            apply_override = getattr(adapter, "set_ef_search", None)
+            if not callable(apply_override):
+                raise HTTPException(status_code=503, detail="The pgvector adapter cannot apply search settings.")
+            apply_override(override)
+    return adapter

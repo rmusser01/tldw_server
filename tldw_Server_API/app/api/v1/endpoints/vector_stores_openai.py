@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import pathlib
 import re
+import sqlite3
 import time
 import uuid
 from functools import partial
@@ -36,6 +37,7 @@ from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Chunking.base import ChunkerConfig, ChunkingMethod
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management import vector_store_tuning
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_import_selection import (
     MediaImportSelection,
@@ -53,8 +55,15 @@ from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import (
 from tldw_Server_API.app.core.Embeddings.vector_store_meta_db import (
     rename_store as meta_rename_store,
 )
-from tldw_Server_API.app.core.exceptions import InvalidMetadataOrderKeyError
-from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreAdapter
+from tldw_Server_API.app.core.exceptions import (
+    InvalidMetadataOrderKeyError,
+    StoragePathValidationError,
+)
+from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import (
+    VectorStoreAdapter,
+    VectorStoreConfig,
+    VectorStoreType,
+)
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
@@ -913,7 +922,12 @@ async def _copy_vector_pages(
 
 
 class HNSWEfSearchRequest(BaseModel):
-    ef_search: int = Field(..., gt=0, description="hnsw.ef_search value to set for this session")
+    ef_search: int = Field(
+        ...,
+        ge=1,
+        le=1000,
+        description="Owner-scoped pgvector HNSW search breadth. Send the configured default to reset.",
+    )
 
 
 @router.get(
@@ -956,12 +970,21 @@ async def set_hnsw_ef_search(
     current_user: User = Depends(get_request_user),
 ):
     adapter = await vector_store_deps.get_adapter_for_user(current_user, 1536)
-    await adapter.initialize()
-    set_fn = getattr(adapter, 'set_ef_search', None)
-    if callable(set_fn):
-        value = set_fn(payload.ef_search)  # type: ignore[misc]
-        return { 'ef_search': value, 'note': 'applies to current session/adapter only' }
-    return { 'ef_search': payload.ef_search, 'note': 'no-op for this backend' }
+    config = getattr(adapter, "config", None)
+    if (
+        not isinstance(config, VectorStoreConfig)
+        or config.store_type != VectorStoreType.PGVECTOR
+        or not callable(getattr(adapter, "set_ef_search", None))
+    ):
+        raise HTTPException(status_code=400, detail="HNSW ef_search tuning is supported only for pgvector.")
+    try:
+        await anyio.to_thread.run_sync(vector_store_tuning.set_ef_search, config, payload.ef_search)
+    except (ImportError, OSError, sqlite3.Error, StoragePathValidationError, ValueError):
+        raise HTTPException(status_code=503, detail="Could not save vector search settings.") from None
+    return {
+        "ef_search": payload.ef_search,
+        "note": "Applies to this owner's subsequent queries on this pgvector target.",
+    }
 
 
 class RebuildIndexRequest(BaseModel):
