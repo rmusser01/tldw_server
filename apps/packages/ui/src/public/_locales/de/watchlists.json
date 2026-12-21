@@ -7453,5 +7453,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "Führt diesen Monitor jetzt aus und sendet konfigurierte Zustellungen."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "Jetzt ausführen & zustellen"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "Führt diesen Monitor jetzt aus, um ein neues Briefing zu erstellen."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "Neuer Briefing-Monitor"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "Gehostete Anbieter erhalten beim Erstellen von Zusammenfassungen oder Audio möglicherweise Textauszüge. Führen Sie unten einen Test aus, um den konfigurierten Anbieter zu prüfen."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "Aktivieren Sie E-Mail- oder Chatbook-Zustellung in Schritt 4, um eine Testzustellung zu senden."
   }
 }

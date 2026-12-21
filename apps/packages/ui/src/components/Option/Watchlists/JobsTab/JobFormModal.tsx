@@ -30,6 +30,8 @@ import type {
   WatchlistJob,
   WatchlistJobCreate
 } from "@/types/watchlists"
+import { Badge } from "@/components/ui/primitives/Badge"
+import { tagColorToBadgeVariant } from "../shared/StatusTag"
 import {
   buildWatchlistsModalChrome,
   CronDisplay,
@@ -1774,7 +1776,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         key: "tracked_topics",
         label: (
           <span className="font-medium">
-            Tracked Topics (Claim Clusters)
+            {t("watchlists:settings.clusters.trackedTopicsTitle", "Tracked topics")}
             {subscribedClusterIds.length > 0 && (
               <span className="ml-2 text-text-muted">({subscribedClusterIds.length})</span>
             )}
@@ -1784,13 +1786,16 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
           <div className="space-y-3" data-testid="job-form-tracked-topics">
             <div className="text-xs text-text-muted">
               {t(
-                "watchlists:help.topics.clusters.description",
-                "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
+                "watchlists:settings.clusters.help",
+                "A tracked topic groups similar statements found across your feeds. Turn a tracked topic on for a monitor to include it in that monitor's briefings."
               )}
             </div>
             {availableClaimClusters.length === 0 ? (
               <div className="rounded-md border border-dashed border-border p-3 text-xs text-text-muted">
-                No claim clusters available yet. Clusters appear automatically as overlapping claims are extracted.
+                {t(
+                  "watchlists:settings.clusters.empty",
+                  "No tracked topics yet. They appear as your monitors collect updates."
+                )}
               </div>
             ) : (
               <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
@@ -1798,9 +1803,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                   const isSubscribed = subscribedClusterIds.includes(cluster.id)
                   const busy = clusterMutatingIds.includes(cluster.id)
                   const label =
-                    cluster.canonical_claim_text?.trim() ||
                     cluster.summary?.trim() ||
-                    `Cluster #${cluster.id}`
+                    cluster.canonical_claim_text?.trim() ||
+                    `#${cluster.id}`
                   return (
                     <div
                       key={cluster.id}
@@ -1811,14 +1816,14 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                         <div className="text-xs text-text-muted">
                           {typeof cluster.member_count === "number"
                             ? `${cluster.member_count} related claims`
-                            : `Cluster #${cluster.id}`}
+                            : `Topic #${cluster.id}`}
                         </div>
                       </div>
                       <Switch
                         size="small"
                         checked={isSubscribed}
                         loading={busy}
-                        aria-label={`Track topic cluster: ${label}`}
+                        aria-label={`Track topic: ${label}`}
                         onChange={(checked) => void handleToggleClusterSubscription(cluster.id, checked)}
                       />
                     </div>
@@ -1846,6 +1851,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
             <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr]">
               <Select
                 allowClear
+                aria-label={t("watchlists:jobs.form.savedOutputPresets", "Saved output presets")}
                 value={selectedSavedOutputPreset?.id}
                 loading={savedOutputPresetsLoading}
                 onChange={(value) =>
@@ -1861,6 +1867,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                 data-testid="job-form-output-preset-select"
               />
               <Input
+                aria-label={t("watchlists:jobs.form.outputPresetName", "Preset name")}
                 value={outputPresetName}
                 onChange={(event) => setOutputPresetName(event.target.value)}
                 placeholder={t("watchlists:jobs.form.outputPresetName", "Preset name")}
@@ -1921,6 +1928,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
             </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_auto]">
               <Select
+                aria-label={t("watchlists:jobs.form.guidedPresets", "Guided presets")}
                 value={outputPreset}
                 onChange={(value) => setOutputPreset(value as OutputPresetId)}
                 options={[
@@ -1993,6 +2001,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                 <Select
                   allowClear
                   showSearch
+                  aria-label={t("watchlists:jobs.form.defaultTemplateName", "Template name")}
                   value={outputTemplateName}
                   options={templateOptions}
                   optionFilterProp="label"
@@ -2012,6 +2021,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                 </div>
                 <Select
                   allowClear
+                  aria-label={t("watchlists:jobs.form.defaultTemplateFormat", "Default output format")}
                   value={outputTemplateFormat}
                   onChange={(value) => setOutputTemplateFormat(value as OutputFormat | undefined)}
                   placeholder={t("watchlists:jobs.form.defaultTemplateFormatAuto", "Template/default")}
@@ -2040,6 +2050,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                   <InputNumber
                     min={0}
                     precision={0}
+                    aria-label={t("watchlists:jobs.form.retentionDefault", "Default retention")}
                     value={retentionDefaultDuration.value}
                     onChange={(value) =>
                       setRetentionDefaultDuration((prev) => ({
@@ -2051,6 +2062,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                     placeholder={t("watchlists:jobs.form.retentionDefaultPlaceholder", "Server default")}
                   />
                   <Select
+                    aria-label={t("watchlists:jobs.form.retentionDefaultUnit", "Default retention unit")}
                     value={retentionDefaultDuration.unit}
                     onChange={(unit: DurationUnit) =>
                       setRetentionDefaultDuration((prev) => ({ ...prev, unit }))
@@ -2076,6 +2088,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                   <InputNumber
                     min={0}
                     precision={0}
+                    aria-label={t("watchlists:jobs.form.retentionTemporary", "Temporary retention")}
                     value={retentionTemporaryDuration.value}
                     onChange={(value) =>
                       setRetentionTemporaryDuration((prev) => ({
@@ -2090,6 +2103,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                     )}
                   />
                   <Select
+                    aria-label={t("watchlists:jobs.form.retentionTemporaryUnit", "Temporary retention unit")}
                     value={retentionTemporaryDuration.unit}
                     onChange={(unit: DurationUnit) =>
                       setRetentionTemporaryDuration((prev) => ({ ...prev, unit }))
@@ -2140,6 +2154,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                 </div>
                 <Select
                   mode="tags"
+                  aria-label={t("watchlists:jobs.form.emailRecipients", "Recipients")}
                   value={deliveryEmailRecipients}
                   onChange={setDeliveryEmailRecipients}
                   placeholder={t("watchlists:jobs.form.emailRecipientsPlaceholder", "Enter email addresses")}
@@ -2162,6 +2177,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                   {t("watchlists:jobs.form.emailSubject", "Default subject")}
                 </div>
                 <Input
+                  aria-label={t("watchlists:jobs.form.emailSubject", "Default subject")}
                   value={deliveryEmailSubject}
                   onChange={(event) => setDeliveryEmailSubject(event.target.value)}
                   placeholder={t(
@@ -2175,6 +2191,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                   {t("watchlists:jobs.form.emailBodyFormat", "Body format")}
                 </div>
                 <Select
+                  aria-label={t("watchlists:jobs.form.emailBodyFormat", "Body format")}
                   value={deliveryEmailBodyFormat}
                   onChange={(value: EmailBodyFormat) => setDeliveryEmailBodyFormat(value)}
                   options={[
@@ -2214,6 +2231,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
             </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <Input
+                aria-label={t("watchlists:jobs.form.chatbookTitle", "Document title (optional)")}
                 value={deliveryChatbookTitle}
                 onChange={(event) => setDeliveryChatbookTitle(event.target.value)}
                 placeholder={t("watchlists:jobs.form.chatbookTitle", "Document title (optional)")}
@@ -2221,6 +2239,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
               <InputNumber
                 min={1}
                 precision={0}
+                aria-label={t("watchlists:jobs.form.chatbookConversationId", "Conversation ID (optional)")}
                 value={deliveryChatbookConversationId}
                 onChange={(value) =>
                   setDeliveryChatbookConversationId(
@@ -2232,6 +2251,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
               />
             </div>
             <Input.TextArea
+              aria-label={t("watchlists:jobs.form.chatbookDescription", "Description (optional)")}
               value={deliveryChatbookDescription}
               onChange={(event) => setDeliveryChatbookDescription(event.target.value)}
               rows={2}
@@ -2262,6 +2282,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                   {t("watchlists:jobs.form.audioVoice", "Voice")}
                 </div>
                 <Select
+                  aria-label={t("watchlists:jobs.form.audioVoice", "Voice")}
                   value={audioVoice}
                   onChange={(value) => setAudioVoice(String(value || DEFAULT_AUDIO_VOICE))}
                   disabled={!audioBriefingEnabled}
@@ -2284,6 +2305,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                   min={AUDIO_SPEED_MIN}
                   max={AUDIO_SPEED_MAX}
                   step={0.05}
+                  aria-label={t("watchlists:jobs.form.audioSpeed", "Speed")}
                   value={audioSpeed}
                   onChange={(value) => setAudioSpeed(normalizeAudioSpeed(value))}
                   disabled={!audioBriefingEnabled}
@@ -2299,6 +2321,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                   min={AUDIO_TARGET_MINUTES_MIN}
                   max={AUDIO_TARGET_MINUTES_MAX}
                   precision={0}
+                  aria-label={t("watchlists:jobs.form.audioTargetMinutes", "Target duration (minutes)")}
                   value={audioTargetMinutes}
                   onChange={(value) => setAudioTargetMinutes(normalizeAudioTargetMinutes(value))}
                   disabled={!audioBriefingEnabled}
@@ -2385,6 +2408,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                         {t("watchlists:jobs.form.audioBackgroundTrack", "Background track URI")}
                       </div>
                       <Input
+                        aria-label={t("watchlists:jobs.form.audioBackgroundTrack", "Background track URI")}
                         value={audioBackgroundUri}
                         onChange={(event) => setAudioBackgroundUri(event.target.value)}
                         disabled={!audioBriefingEnabled}
@@ -2400,6 +2424,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
                       </div>
                       <Input.TextArea
                         rows={3}
+                        aria-label={t("watchlists:jobs.form.audioVoiceMap", "Voice map (JSON)")}
                         value={audioVoiceMapText}
                         onChange={(event) => setAudioVoiceMapText(event.target.value)}
                         disabled={!audioBriefingEnabled}
@@ -2641,9 +2666,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
           <div className="text-sm font-medium">
             {t("watchlists:jobs.form.confidenceTitle", "Configuration confidence")}
           </div>
-          <Tag color={confidenceStatusColor} data-testid="job-form-confidence-status">
+          <Badge variant={tagColorToBadgeVariant(confidenceStatusColor)} size="sm" data-testid="job-form-confidence-status">
             {confidenceStatusLabel}
-          </Tag>
+          </Badge>
         </div>
         <div className="text-xs text-text-muted" data-testid="job-form-confidence-checks">
           {t(

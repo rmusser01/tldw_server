@@ -159,7 +159,7 @@ describe("PipelineWizard", () => {
     })
     expect(dialog()).toHaveTextContent("No automatic checks")
     expect(dialog()).toHaveTextContent("Template rendering")
-    expect(dialog()).toHaveTextContent("Cost and memory use are unknown")
+    expect(dialog()).toHaveTextContent("Hosted providers may receive source excerpts")
     fireEvent.click(await readyActionButton("Save for manual use"))
     await waitFor(() => expect(props.onActivate).toHaveBeenCalledTimes(1))
   })

@@ -25,7 +25,7 @@ import {
   Rss,
   Search,
   Shield,
-  Sparkles,
+  Compass,
   type LucideIcon
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -73,7 +73,7 @@ const PACK_ICON_MAP: Record<string, LucideIcon> = {
   newspaper: Newspaper,
   rss: Rss,
   "book-open": BookOpen,
-  sparkles: Sparkles,
+  sparkles: Compass,
   radio: RadioIcon
 }
 
@@ -699,21 +699,44 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                   >
                     {t("watchlists:starterLists.timezoneLabel", "Timezone")}
                   </label>
-                  <Input
+                  <select
                     id={timezoneId}
                     disabled={applying}
                     value={timezone}
                     onChange={(event) => setTimezone(event.target.value)}
-                    placeholder={t(
-                      "watchlists:starterLists.timezonePlaceholder",
-                      "UTC"
-                    )}
                     aria-label={t(
                       "watchlists:starterLists.timezoneLabel",
                       "Timezone"
                     )}
                     data-testid="starter-pack-timezone"
-                  />
+                    className="h-8 w-full rounded-md border border-border bg-surface px-2.5 text-sm text-text focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {Array.from(
+                      new Set([
+                        timezone || "UTC",
+                        "UTC",
+                        ...((typeof Intl !== "undefined" &&
+                        typeof (Intl as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf === "function")
+                          ? (Intl as { supportedValuesOf: (key: string) => string[] }).supportedValuesOf("timeZone")
+                          : [
+                              "America/New_York",
+                              "America/Chicago",
+                              "America/Denver",
+                              "America/Los_Angeles",
+                              "Europe/London",
+                              "Europe/Berlin",
+                              "Europe/Paris",
+                              "Asia/Tokyo",
+                              "Asia/Singapore",
+                              "Australia/Sydney"
+                            ])
+                      ])
+                    ).map((tz) => (
+                      <option key={tz} value={tz}>
+                        {tz}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
             )}
@@ -954,7 +977,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                 <Button
                   type="primary"
                   size="small"
-                  icon={<Sparkles className="h-3.5 w-3.5" aria-hidden />}
+                  icon={<Compass className="h-3.5 w-3.5" aria-hidden />}
                   onClick={onOpenDiscoveryChat}
                   data-testid="starter-lists-empty-discover-ai"
                 >
@@ -1036,7 +1059,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
               <Button
                 type="link"
                 size="small"
-                icon={<Sparkles className="h-3.5 w-3.5" aria-hidden />}
+                icon={<Compass className="h-3.5 w-3.5" aria-hidden />}
                 onClick={onOpenDiscoveryChat}
                 data-testid="starter-lists-footer-discover-ai"
               >

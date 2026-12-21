@@ -277,6 +277,8 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     WatchlistFiltersPayload,
     WatchlistItemSavedView,
     WatchlistItemSavedViewCreate,
+    WatchlistContentAlertMarkAllReadRequest,
+    WatchlistContentAlertMarkAllReadResponse,
     WatchlistItemSavedViewsList,
     WatchlistItemSavedViewUpdate,
     WatchlistOutputPreset,
@@ -2307,6 +2309,10 @@ async def list_sources(
     groups: list[int] | None = Query(None, description="Filter by group IDs (OR semantics)"),
     source_type: str | None = Query(None, description="Filter by source type (e.g. rss, site, forum)"),
     type_: str | None = Query(None, alias="type", description="Alias for source_type"),
+    health_status: Literal["healthy", "paused", "error", "inactive"] | None = Query(
+        None,
+        description="Filter sources by server-side health bucket",
+    ),
     watchlist_id: int | None = Query(None, ge=1),
     target_user_id: int | None = Query(
         None,
@@ -2335,6 +2341,14 @@ async def list_sources(
         group_ids=groups,
         watchlist_id=watchlist_id,
         source_type=effective_source_type,
+        health_status=health_status,
+    )
+    paused_count = target_db.count_paused_sources(
+        q=q,
+        tag_names=tags,
+        group_ids=groups,
+        watchlist_id=watchlist_id,
+        source_type=effective_source_type,
     )
     # Batch-fetch group IDs to avoid N+1
     source_ids = [int(r.id) for r in rows]
@@ -2348,6 +2362,7 @@ async def list_sources(
     return SourcesListResponse(
         items=items,
         total=total,
+        paused_count=paused_count,
         pagination=build_offset_pagination_meta(
             total=total,
             offset=offset,
@@ -3252,6 +3267,7 @@ async def create_group(
 @router.get("/groups", response_model=GroupsListResponse, summary="List groups")
 async def list_groups(
     q: str | None = Query(None),
+    watchlist_id: int | None = Query(None, ge=1),
     page: int = Query(1, ge=1),
     size: int = Query(50, ge=1, le=200),
     current_user: User = Depends(get_request_user),
@@ -3259,8 +3275,19 @@ async def list_groups(
 ):
     limit = size
     offset = (page - 1) * limit
+    _ensure_watchlist_exists(db, watchlist_id)
     rows, total = db.list_groups(q=q, limit=limit, offset=offset)
-    items = [Group(id=r.id, name=r.name, description=r.description, parent_group_id=r.parent_group_id) for r in rows]
+    counts_by_group = db.count_sources_by_group_ids([int(r.id) for r in rows], watchlist_id=watchlist_id)
+    items = [
+        Group(
+            id=r.id,
+            name=r.name,
+            description=r.description,
+            parent_group_id=r.parent_group_id,
+            source_count=counts_by_group.get(int(r.id), 0),
+        )
+        for r in rows
+    ]
     return GroupsListResponse(
         items=items,
         total=total,
@@ -4248,7 +4275,66 @@ async def update_job(
     )
 
 
-@router.get("/{watchlist_id}/clusters", summary="List claim clusters for a watchlist")
+@router.get("/jobs/{job_id}/clusters", summary="List claim clusters subscribed to a monitor job")
+async def list_job_clusters(
+    job_id: int = Path(..., ge=1),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    _ = current_user
+    try:
+        db.get_job(job_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="job_not_found") from None
+    rows = db.list_watchlist_clusters(job_id)
+    return {"job_id": int(job_id), "watchlist_id": int(job_id), "clusters": rows}
+
+
+@router.post("/jobs/{job_id}/clusters", summary="Subscribe monitor job to a claim cluster")
+async def add_job_cluster(
+    job_id: int = Path(..., ge=1),
+    cluster_id: int = Body(..., embed=True, ge=1),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    _ = current_user
+    try:
+        db.get_job(job_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="job_not_found") from None
+    db.add_watchlist_cluster(job_id, cluster_id)
+    return {
+        "status": "added",
+        "job_id": int(job_id),
+        "watchlist_id": int(job_id),
+        "cluster_id": int(cluster_id),
+    }
+
+
+@router.delete("/jobs/{job_id}/clusters/{cluster_id}", summary="Unsubscribe monitor job from a claim cluster")
+async def remove_job_cluster(
+    job_id: int = Path(..., ge=1),
+    cluster_id: int = Path(..., ge=1),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    _ = current_user
+    try:
+        db.get_job(job_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="job_not_found") from None
+    removed = db.remove_watchlist_cluster(job_id, cluster_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="cluster_subscription_not_found")
+    return {
+        "status": "removed",
+        "job_id": int(job_id),
+        "watchlist_id": int(job_id),
+        "cluster_id": int(cluster_id),
+    }
+
+
+@router.get("/{watchlist_id}/clusters", summary="List claim clusters for a watchlist (legacy alias for /jobs/{job_id}/clusters)")
 async def list_watchlist_clusters(
     watchlist_id: int = Path(..., ge=1),
     current_user: User = Depends(get_request_user),
@@ -6473,6 +6559,8 @@ async def get_scraped_item_smart_counts(
     ),
     alert_rule_id: int | None = Query(None, ge=1, description="Filter counts by linked content alert rule ID"),
     queue_run_id: int | None = Query(None, description="Optional queued-count run filter"),
+    today_since: str | None = Query(None, description="Optional client-local start-of-day ISO timestamp for today counts"),
+    include_noise: bool | None = Query(None, description="Set false to exclude filtered/duplicate noise items from counts"),
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
 ):
@@ -6482,7 +6570,16 @@ async def get_scraped_item_smart_counts(
         target_user_id=target_user_id,
     )
     _ensure_watchlist_exists(target_db, watchlist_id)
-    today_since = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+    if today_since:
+        try:
+            parsed_today = datetime.fromisoformat(today_since.replace("Z", "+00:00"))
+            if parsed_today.tzinfo is None:
+                parsed_today = parsed_today.replace(tzinfo=timezone.utc)
+            effective_today_since = parsed_today.astimezone(timezone.utc).isoformat()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid_today_since") from None
+    else:
+        effective_today_since = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
     try:
         counts = target_db.get_item_smart_counts(
             run_id=run_id,
@@ -6499,7 +6596,8 @@ async def get_scraped_item_smart_counts(
             alert_severity=alert_severity,
             alert_rule_id=alert_rule_id,
             queue_run_id=queue_run_id,
-            today_since=today_since,
+            today_since=effective_today_since,
+            include_noise=include_noise,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -6526,6 +6624,7 @@ async def list_scraped_items(
     ),
     alert_rule_id: int | None = Query(None, ge=1, description="Filter items by linked content alert rule ID"),
     include_alert_summary: bool = Query(False, description="Include compact content-alert summary per item"),
+    include_noise: bool | None = Query(None, description="Set false to exclude filtered/duplicate noise items"),
     target_user_id: int | None = Query(
         None,
         ge=1,
@@ -6566,6 +6665,7 @@ async def list_scraped_items(
             alert_severity=alert_severity,
             alert_rule_id=alert_rule_id,
             include_alert_summary=include_alert_summary,
+            include_noise=include_noise,
             limit=limit,
             offset=offset,
         )
@@ -8129,6 +8229,8 @@ async def list_templates(
             composer_schema_version=rec.composer_schema_version,
             composer_sync_hash=rec.composer_sync_hash,
             composer_sync_status=rec.composer_sync_status,
+            is_published=bool(getattr(rec, "is_published", False)),
+            read_only=bool(getattr(rec, "read_only", False)),
         )
         for rec in records
     ]
@@ -8454,6 +8556,8 @@ async def get_template(
         composer_schema_version=record.composer_schema_version,
         composer_sync_hash=record.composer_sync_hash,
         composer_sync_status=record.composer_sync_status,
+        is_published=bool(getattr(record, "is_published", False)),
+        read_only=bool(getattr(record, "read_only", False)),
     )
 
 
@@ -8502,6 +8606,8 @@ async def create_template(
         composer_schema_version=record.composer_schema_version,
         composer_sync_hash=record.composer_sync_hash,
         composer_sync_status=record.composer_sync_status,
+        is_published=bool(getattr(record, "is_published", False)),
+        read_only=bool(getattr(record, "read_only", False)),
     )
 
 
@@ -8522,6 +8628,60 @@ async def delete_template(
 
 
 @router.get(
+    "/alerts",
+    response_model=WatchlistContentAlertList,
+    summary="List content alerts across all Watchlists",
+)
+async def list_all_content_alerts(
+    watchlist_id: int | None = Query(None, ge=1),
+    status_filter: str | None = Query(None, alias="status"),
+    severity: str | None = Query(None),
+    rule_id: int | None = Query(None, ge=1),
+    source_id: int | None = Query(None, ge=1),
+    item_id: int | None = Query(None, ge=1, description="Filter alerts by scraped item ID"),
+    q: str | None = Query(
+        None,
+        min_length=1,
+        max_length=200,
+        description="Search alert title, snippet, matched text, or evidence",
+    ),
+    page: int = Query(1, ge=1),
+    size: int = Query(50, ge=1, le=200),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    _ = current_user
+    try:
+        limit = size
+        offset = (page - 1) * limit
+        rows, total = db.list_content_alerts(
+            watchlist_id,
+            status=status_filter,
+            severity=severity,
+            rule_id=rule_id,
+            source_id=source_id,
+            item_id=item_id,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="watchlist_not_found") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return WatchlistContentAlertList(
+        items=[_content_alert_response_from_row(row) for row in rows],
+        total=total,
+        pagination=build_offset_pagination_meta(
+            total=total,
+            offset=offset,
+            limit=limit,
+            count=len(rows),
+        ),
+    )
+
+
+@router.get(
     "/{watchlist_id}/content-alert-rules",
     response_model=WatchlistContentAlertRuleList,
     summary="List content alert rules for a Watchlist",
@@ -8529,6 +8689,9 @@ async def delete_template(
 async def list_content_alert_rules(
     watchlist_id: int = Path(..., ge=1),
     enabled: bool | None = Query(None),
+    kind: str | None = Query(None, description="Filter rules by rule_kind"),
+    severity: str | None = Query(None, description="Filter rules by severity"),
+    q: str | None = Query(None, min_length=1, max_length=200, description="Search rules by name or pattern"),
     page: int = Query(1, ge=1),
     size: int = Query(50, ge=1, le=200),
     current_user: User = Depends(get_request_user),
@@ -8541,6 +8704,9 @@ async def list_content_alert_rules(
         rows, total = db.list_content_alert_rules(
             watchlist_id,
             enabled=enabled,
+            rule_kind=kind,
+            severity=severity,
+            q=q,
             limit=limit,
             offset=offset,
         )
@@ -8718,6 +8884,34 @@ async def list_content_alerts(
             count=len(rows),
         ),
     )
+
+
+@router.post(
+    "/{watchlist_id}/alerts/mark-all-read",
+    response_model=WatchlistContentAlertMarkAllReadResponse,
+    summary="Mark all matching unread content alerts in a Watchlist as read",
+)
+async def mark_all_content_alerts_read(
+    watchlist_id: int = Path(..., ge=1),
+    payload: WatchlistContentAlertMarkAllReadRequest | None = Body(default=None),
+    current_user: User = Depends(get_request_user),
+    db=Depends(get_watchlists_db_for_user),
+):
+    _ = current_user
+    req = payload or WatchlistContentAlertMarkAllReadRequest()
+    try:
+        updated = db.mark_all_content_alerts_read(
+            watchlist_id,
+            severity=req.severity,
+            rule_id=req.rule_id,
+            source_id=req.source_id,
+            q=req.q,
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="watchlist_not_found") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return WatchlistContentAlertMarkAllReadResponse(updated=updated)
 
 
 @router.get(

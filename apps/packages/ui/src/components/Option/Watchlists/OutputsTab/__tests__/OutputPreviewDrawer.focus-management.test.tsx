@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { screen, waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
 import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { describe, expect, it, vi } from "vitest"
 import { OutputPreviewDrawer } from "../OutputPreviewDrawer"
@@ -351,6 +351,8 @@ describe("OutputPreviewDrawer focus management", () => {
     )
 
     await screen.findByRole("heading", { name: "Morning brief" })
+    expect(screen.queryByText("Evidence snapshot")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("output-preview-tab-evidence"))
     expect(await screen.findByText("Evidence snapshot")).toBeInTheDocument()
     expect(await screen.findByText("Vendor advisory")).toBeInTheDocument()
     expect(serviceMocks.getWatchlistOutputEvidence).toHaveBeenCalledWith(77, expect.any(AbortSignal))

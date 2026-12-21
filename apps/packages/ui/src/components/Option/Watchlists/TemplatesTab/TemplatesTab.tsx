@@ -27,6 +27,7 @@ import { findActiveTemplateUsage, findAllTemplateUsage } from "./template-usage"
 import { getTemplateDisplay } from "./template-display"
 import { TemplateEditor } from "./TemplateEditor"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
+import { useRestoreFocusOnClose } from "../shared/focus-management"
 
 const TEMPLATE_USAGE_CHECK_PAGE_SIZE = 200
 const TEMPLATE_USAGE_CHECK_MAX_PAGES = 10
@@ -110,6 +111,7 @@ export const TemplatesTab: React.FC = () => {
   const [editingTemplate, setEditingTemplate] = useState<WatchlistTemplate | null>(null)
   const [checkingTemplateDeleteName, setCheckingTemplateDeleteName] = useState<string | null>(null)
   const [assignTemplate, setAssignTemplate] = useState<WatchlistTemplate | null>(null)
+  useRestoreFocusOnClose(Boolean(assignTemplate))
   const [assignJobId, setAssignJobId] = useState<number | undefined>(undefined)
   const [assignLoading, setAssignLoading] = useState(false)
 
@@ -307,7 +309,17 @@ export const TemplatesTab: React.FC = () => {
       key: "name",
       ellipsis: true,
       render: (_: string, record) => (
-        <span className="font-medium" title={record.name}>{getTemplateDisplay(record, t).name}</span>
+        <span className="inline-flex flex-wrap items-center gap-1.5" title={record.name}>
+          <span className="font-medium">{getTemplateDisplay(record, t).name}</span>
+          {record.read_only && (
+            <span
+              className="rounded border border-border bg-surface2 px-1.5 py-0.5 text-[11px] font-medium text-text-muted"
+              data-testid={`template-readonly-badge-${record.name}`}
+            >
+              {t("watchlists:templates.readOnlyDefaultBadge", "Read-only default — Save as copy")}
+            </span>
+          )}
+        </span>
       )
     },
     {
@@ -367,7 +379,13 @@ export const TemplatesTab: React.FC = () => {
               onClick={() => handleOpenAssign(record)}
             />
           </Tooltip>
-          <Tooltip title={t("watchlists:templates.edit", "Edit")}>
+          <Tooltip
+            title={
+              record.read_only
+                ? t("watchlists:templates.viewOrCopy", "View / Save as copy")
+                : t("watchlists:templates.edit", "Edit")
+            }
+          >
             <Button
               type="text"
               size="small"
@@ -376,11 +394,21 @@ export const TemplatesTab: React.FC = () => {
               onClick={() => handleEdit(record)}
             />
           </Tooltip>
-          <Tooltip title={t("watchlists:templates.delete", "Delete")}>
+          <Tooltip
+            title={
+              record.read_only
+                ? t(
+                    "watchlists:templates.readOnlyCannotDelete",
+                    "Published default templates are read-only"
+                  )
+                : t("watchlists:templates.delete", "Delete")
+            }
+          >
             <Button
               type="text"
               size="small"
               danger
+              disabled={Boolean(record.read_only)}
               aria-label={t("watchlists:templates.delete", "Delete")}
               icon={<Trash2 className="h-4 w-4" />}
               loading={checkingTemplateDeleteName === record.name}
@@ -405,7 +433,17 @@ export const TemplatesTab: React.FC = () => {
           >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 space-y-1">
-                <div className="font-medium text-text" title={template.name}>{getTemplateDisplay(template, t).name}</div>
+                <div className="flex flex-wrap items-center gap-1.5 font-medium text-text" title={template.name}>
+                  <span>{getTemplateDisplay(template, t).name}</span>
+                  {template.read_only && (
+                    <span
+                      className="rounded border border-border bg-surface2 px-1.5 py-0.5 text-[11px] font-medium text-text-muted"
+                      data-testid={`template-readonly-badge-${template.name}`}
+                    >
+                      {t("watchlists:templates.readOnlyDefaultBadge", "Read-only default — Save as copy")}
+                    </span>
+                  )}
+                </div>
                 <div className="text-sm text-text-muted">
                   {getTemplateDisplay(template, t).description || t("watchlists:templates.noDescription", "No description")}
                 </div>
@@ -471,6 +509,7 @@ export const TemplatesTab: React.FC = () => {
                 type="text"
                 size="small"
                 danger
+                disabled={Boolean(template.read_only)}
                 className="min-h-11 min-w-11"
                 aria-label={t("watchlists:templates.delete", "Delete")}
                 icon={<Trash2 className="h-4 w-4" />}
@@ -579,6 +618,7 @@ export const TemplatesTab: React.FC = () => {
             </p>
             <Select
               className="w-full"
+              aria-label={t("watchlists:templates.assignMonitorPlaceholder", "Select a monitor")}
               placeholder={t("watchlists:templates.assignMonitorPlaceholder", "Select a monitor")}
               value={assignJobId}
               onChange={(value) => setAssignJobId(value != null ? Number(value) : undefined)}

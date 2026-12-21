@@ -7855,5 +7855,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "Запускає цей монітор зараз і надсилає налаштовані доставки."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "Запустити й доставити зараз"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "Запускає цей монітор зараз для створення нового огляду."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "Новий монітор оглядів"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "Хмарні постачальники можуть отримувати фрагменти джерел під час створення підсумків або аудіо. Запустіть тест нижче, щоб перевірити налаштованого постачальника."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "Увімкніть доставку електронною поштою або Chatbook на кроці 4, щоб надіслати тестову доставку."
   }
 }

@@ -655,7 +655,8 @@
         },
         "turnOffAudio": "Вимкнути аудіо",
         "manualReady": "Тест завершено. Збережіть для ручного запуску та виберіть «Запустити» в Моніторах.",
-        "manualReview": "Збереження не запускає перевірку. Команда «Запустити» в Моніторах створить звіт із вибраною доставкою."
+        "manualReview": "Збереження не запускає перевірку. Команда «Запустити» в Моніторах створить звіт із вибраною доставкою.",
+        "sendDisabledHint": "Увімкніть доставку електронною поштою або Chatbook на кроці 4, щоб надіслати тестову доставку."
       },
       "activate": {
         "ready": "Розклад активовано.",
@@ -689,9 +690,11 @@
         "audio": "Сервіс мовлення {{provider}} · Модель {{model}} · Зразок до 60 с. Для тексту вимкніть звук у зведенні.",
         "default": "Типове значення сервера",
         "noSpeech": "Текстові тести не використовують синтез мовлення.",
-        "unknown": "Вартість і обсяг пам’яті невідомі. Доступність і локальну обробку не перевірено. Зовнішні сервіси можуть отримати вміст джерел."
+        "unknown": "Вартість і обсяг пам’яті невідомі. Доступність і локальну обробку не перевірено. Зовнішні сервіси можуть отримати вміст джерел.",
+        "guidance": "Хмарні постачальники можуть отримувати фрагменти джерел під час створення підсумків або аудіо. Запустіть тест нижче, щоб перевірити налаштованого постачальника."
       },
-      "manualSave": "Зберегти для ручного запуску"
+      "manualSave": "Зберегти для ручного запуску",
+      "newMonitor": "Новий монітор оглядів"
     },
     "setupComplete": {
       "title": "Налаштування завершено",
@@ -821,7 +824,10 @@
         "downloadAudioAria": "Завантажити аудіо: {{name}}",
         "retryExactAria": "Повторити {{stage}}: {{name}}",
         "reviewScript": "Перевірити аудіо звіт",
-        "reviewScriptAria": "Перевірити аудіо звіт: {{name}}"
+        "reviewScriptAria": "Перевірити аудіо звіт: {{name}}",
+        "runDeliverHint": "Запускає цей монітор зараз і надсилає налаштовані доставки.",
+        "runDeliverNow": "Запустити й доставити зараз",
+        "runNowHint": "Запускає цей монітор зараз для створення нового огляду."
       },
       "announcements": {
         "blockingFailure": "{{name}}: помилка. Перевірте запуск {{runId}}, щоб виправити її.",
@@ -896,7 +902,8 @@
     },
     "allClear": {
       "scheduled": "Проблем не знайдено. {{nextRun}}.",
-      "manual": "Проблем не знайдено. Запланованих моніторів немає."
+      "manual": "Проблем не знайдено. Запланованих моніторів немає.",
+      "healthy": "All feeds and monitors are healthy."
     },
     "stats": {
       "feedProblems": "З проблемами: {{count}}",
@@ -922,6 +929,11 @@
       "retry": "Retry requested · {{stage}} · Run #{{id}}",
       "run": "Run #{{id}} · {{status}}",
       "accepted": "Accepted"
+    },
+    "noMonitorBanner": {
+      "cta": "Create daily monitor for these feeds",
+      "description": "Set a daily schedule and report format in one guided step.",
+      "title": "You have {{count}} feeds ready — create a monitor to start collecting updates"
     }
   },
   "guide": {
@@ -1029,7 +1041,8 @@
       "delete": "видалення",
       "cancel": "скасування",
       "update": "оновлення",
-      "apply": "застосування"
+      "apply": "застосування",
+      "validate": "validate"
     },
     "title": "Помилка ({{operation}}): {{context}}.",
     "details": "Подробиці: {{message}}",
@@ -1043,7 +1056,8 @@
       "network": "Перевірте з’єднання із сервером і спробуйте ще раз.",
       "server": "Спробуйте ще раз трохи згодом. Якщо помилка не зникає, перевірте журнали сервера.",
       "notFound": "Оновіть список і переконайтеся, що потрібні записи ще існують.",
-      "generic": "Повторіть запит. Якщо проблема не зникає, перегляньте діагностику сервера."
+      "generic": "Повторіть запит. Якщо проблема не зникає, перегляньте діагностику сервера.",
+      "publishedTemplateReadOnly": "Published default templates are read-only. Use Save as copy to create an editable template."
     }
   },
   "commandPalette": {
@@ -1162,7 +1176,8 @@
       "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
       "invalidRegexBadge": "Invalid regex",
       "sampleMatched": "Matches: {{match}}",
-      "sampleNoMatch": "No match"
+      "sampleNoMatch": "No match",
+      "advancedOptions": "Advanced scope, testing & lifecycle"
     },
     "filters": {
       "status": "Статус сповіщення",
@@ -1207,7 +1222,8 @@
       "entity": "Entity",
       "ioc": "IOC",
       "cve": "CVE",
-      "regex": "Regex"
+      "regex": "Regex",
+      "phrase": "Phrase"
     },
     "ruleGuidance": {
       "keywordPlaceholder": "e.g., supply chain compromise",
@@ -1223,7 +1239,8 @@
       "cvePlaceholder": "e.g., CVE-2026-12345",
       "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
       "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
-      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+      "regexHelper": "Matches using a regular expression (always uses regex match mode).",
+      "phrasePlaceholder": "e.g., supply chain compromise"
     },
     "matchModes": {
       "contains": "Contains",
@@ -1310,7 +1327,13 @@
     "showAllAlerts": "Show all alerts",
     "noRecordedAlerts": "No alerts recorded for this Watchlist.",
     "finishDraft": "Finish or cancel your current rule before starting one from an update.",
-    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.",
+    "allWatchlistsInboxTitle": "All Watchlists alert inbox",
+    "editRuleTitle": "Edit alert rule",
+    "exactHintWord": "Whole word / exact token (ignores case)",
+    "inboxZeroCalm": "All clear — rules check new updates automatically as your monitors run.",
+    "invalidExpiryLocal": "Choose a future local date/time or clear the end date.",
+    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions."
   },
   "healthBar": {
     "toggleLabel": "Показати або сховати панель стану",
@@ -1405,7 +1428,8 @@
       "clusters": {
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
-    }
+    },
+    "shortLabel": "Guide"
   },
   "sources": {
     "title": "Стрічки",
@@ -1768,7 +1792,11 @@
     "checkNowSelectedTooltip_one": "Перевірити зараз {{count}} вибрану стрічку",
     "checkNowSelectedTooltip_few": "Перевірити зараз {{count}} вибрані стрічки",
     "checkNowSelectedTooltip_many": "Перевірити зараз {{count}} вибраних стрічок",
-    "checkNowSelectedTooltip_other": "Перевірити зараз {{count}} вибраної стрічки"
+    "checkNowSelectedTooltip_other": "Перевірити зараз {{count}} вибраної стрічки",
+    "addFeed": "Add Feed",
+    "feedTools": "Feed tools",
+    "importFailedTableAria": "Failed OPML imports table",
+    "importPreviewTableAria": "OPML preflight feeds table"
   },
   "groups": {
     "title": "Групи",
@@ -2025,7 +2053,9 @@
         "outputs": "Шаблон звітів"
       },
       "updateOutputPreset": "Оновити вибраний",
-      "templateResolution": "Заплановані звіти завантажують шаблон за назвою. Зміни шаблону впливають на майбутні звіти, навіть якщо версію було збережено раніше."
+      "templateResolution": "Заплановані звіти завантажують шаблон за назвою. Зміни шаблону впливають на майбутні звіти, навіть якщо версію було збережено раніше.",
+      "retentionDefaultUnit": "Default retention unit",
+      "retentionTemporaryUnit": "Temporary retention unit"
     },
     "noFeeds": "Стрічки не вибрано",
     "scope": {
@@ -2066,7 +2096,8 @@
         "source": "Джерело",
         "reason": "Причина"
       },
-      "loadError": "Не вдалося завантажити попередній перегляд монітора."
+      "loadError": "Не вдалося завантажити попередній перегляд монітора.",
+      "tableAria": "Monitor preview items table"
     },
     "outputLinkage": {
       "label": "Результат",
@@ -2248,7 +2279,11 @@
     "intervalValue": "Кожні",
     "intervalValueA11y": "Значення інтервалу",
     "minuteA11y": "Хвилина",
-    "weekdayA11y": "День тижня"
+    "weekdayA11y": "День тижня",
+    "intervalUnitOption": {
+      "hours": "hours",
+      "minutes": "minutes"
+    }
   },
   "runs": {
     "title": "Активність",
@@ -2458,7 +2493,23 @@
       "talliesExportError": "Не вдалося експортувати статистику в CSV",
       "talliesExported": "Статистику експортовано в CSV",
       "cancelledTitle": "Cancelled by user",
-      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available.",
+      "briefingPipelineSubtitle": "Inspect or retry individual report, audio, and delivery stages without re-running feed collection.",
+      "briefingPipelineTitle": "Briefing pipeline stages",
+      "retryStageAction": "Retry {{stage}}",
+      "stageRetryError": "Failed to retry briefing stage",
+      "stageRetrySkipped": "Stage retry was not started.",
+      "stageRetryStarted": "Retry started for {{stage}}.",
+      "stages": {
+        "composeAudioScript": "Compose audio script",
+        "deliverChatbook": "Chatbook delivery",
+        "deliverEmail": "Email delivery",
+        "generateAudio": "Generate audio",
+        "persistAudio": "Save audio",
+        "persistAudioScript": "Save audio script",
+        "persistText": "Save report",
+        "renderText": "Generate report"
+      }
     },
     "sources": {
       "title": "Стрічки в цьому запуску",
@@ -2664,7 +2715,8 @@
       "importPartialError_one": "Не вдалося імпортувати {{count}} збережене подання. Можна повторити.",
       "importPartialError_few": "Не вдалося імпортувати {{count}} збережені подання. Можна повторити.",
       "importPartialError_many": "Не вдалося імпортувати {{count}} збережених подань. Можна повторити.",
-      "importPartialError_other": "Не вдалося імпортувати {{count}} збереженого подання. Можна повторити."
+      "importPartialError_other": "Не вдалося імпортувати {{count}} збереженого подання. Можна повторити.",
+      "nameAria": "Saved view name"
     },
     "shortcuts": {
       "button": "Клавіші",
@@ -2690,7 +2742,11 @@
     },
     "live": {
       "selectionChanged": "Вибрано: {{title}} з {{source}} ({{state}}).",
-      "selectionCleared": "Оновлення не вибрано."
+      "selectionCleared": "Оновлення не вибрано.",
+      "markedReviewed": "Marked {{title}} as read.",
+      "markedUnreviewed": "Marked {{title}} as unread.",
+      "queuedForReport": "Added {{title}} to the report queue.",
+      "removedFromReport": "Removed {{title}} from the report queue."
     },
     "alertSummary": {
       "openAlerts": "Відкрити «Сповіщення»",
@@ -2758,7 +2814,19 @@
     "removeFromReportQueue": "Вилучити з черги звіту",
     "addToReportQueue": "Додати до черги звіту",
     "seedAlert": "Створити сповіщення зі статті",
-    "descriptionRows": "Рядки опису"
+    "descriptionRows": "Рядки опису",
+    "openNotes": "Open Notes",
+    "openReadingList": "Open Reading List",
+    "queueForReport": "Queue for report",
+    "queueForReportHint": "Queue for report (s)",
+    "removeFromReportQueueHint": "Remove from report queue (s)",
+    "saveToNotes": "Save to Notes",
+    "saveToNotesError": "Failed to save to Notes.",
+    "saveToNotesHint": "Save article to Notes",
+    "savedToNotes": "Saved to Notes.",
+    "savedToNotesButton": "Saved to Notes",
+    "showHidden": "Show hidden",
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed"
   },
   "reports": {
     "builder": {
@@ -3030,7 +3098,28 @@
     "untitledReplacement": "Untitled report",
     "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
     "cancelReplacement": "Cancel replacement",
-    "createReplacement": "New report from {{count}}"
+    "createReplacement": "New report from {{count}}",
+    "audioSkipBack": "Back 15 seconds",
+    "audioSkipForward": "Forward 15 seconds",
+    "audioSpeedAria": "Playback speed",
+    "audioSpeedLabel": "Speed",
+    "inlineAudioError": "Could not play audio inline. Open preview for details.",
+    "searchAria": "Search reports",
+    "searchPlaceholder": "Search reports...",
+    "stageRecoveryAvailable": "Stage recovery available",
+    "tabs": {
+      "aria": "Report sections",
+      "audio": "Audio",
+      "deliveryStages": "Delivery & Stages",
+      "evidence": "Evidence",
+      "report": "Report"
+    },
+    "typeFilter": {
+      "all": "All",
+      "audio": "Audio",
+      "written": "Written"
+    },
+    "typeFilterAria": "Filter by report type"
   },
   "templates": {
     "title": "Шаблони",
@@ -3137,7 +3226,9 @@
       "liveEmpty": "Перегляду поки немає. Шаблон відобразиться за кілька секунд.",
       "sampleDataOption": "Sample briefing data (built-in)",
       "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
-      "useSampleData": "Preview with sample data"
+      "useSampleData": "Preview with sample data",
+      "runAria": "Preview run or sample data",
+      "runLabel": "Monitor"
     },
     "docs": {
       "tab": "Змінні",
@@ -3218,7 +3309,7 @@
       "title": "Visual block composer",
       "addBlock": "Add {{label}}",
       "addRawCode": "Add Raw Code",
-      "sectionGeneration": "Manual section generation",
+      "sectionGeneration": "Run-backed section draft (deterministic)",
       "selectRunPlaceholder": "Select run for section generation",
       "emptyTitle": "No visual blocks yet",
       "emptyDescription": "Add blocks above to start building this template.",
@@ -3236,7 +3327,20 @@
         "long": "Long"
       },
       "sourcePlaceholder": "Block content/Jinja source",
-      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+      "generateDisabledHint": "Select a completed run above to generate this section with AI.",
+      "blocks": {
+        "CtaFooterBlock": "CTA Footer",
+        "FinalFlowCheckBlock": "Final Flow Check",
+        "GroupSectionBlock": "Group Section",
+        "HeaderBlock": "Header",
+        "IntroSummaryBlock": "Intro Summary",
+        "ItemLoopBlock": "Item Loop",
+        "RawCodeBlock": "Raw Code"
+      },
+      "lengthAria": "{{label}} length",
+      "promptAria": "{{label}} prompt",
+      "sourceAria": "{{label}} content source",
+      "styleAria": "{{label}} style hint"
     },
     "flowCheck": {
       "title": "Final flow-check",
@@ -3250,19 +3354,34 @@
       "reject": "Reject",
       "revert": "Revert",
       "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
-      "run": "Run flow-check"
+      "run": "Run flow-check",
+      "selectCompletedRunTooltip": "Select a completed run to run structural lint"
     },
     "hideReferencePanel": "Hide variables & snippets",
     "showReferencePanel": "Show variables & snippets",
     "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
     "snippets": {
       "searchPlaceholder": "Search snippets…",
-      "empty": "No matching snippets found."
+      "empty": "No matching snippets found.",
+      "categories": {
+        "basic": "Basic",
+        "conditional": "Conditional",
+        "groups": "Groups",
+        "summary": "Summary"
+      }
     },
     "insert": "Insert",
     "variables": {
       "searchPlaceholder": "Search variables…",
-      "empty": "No matching variables found."
+      "empty": "No matching variables found.",
+      "categories": {
+        "conditional": "Conditional / Summary",
+        "groups": "Groups",
+        "item": "Item (inside loop)",
+        "job": "Job",
+        "run": "Run",
+        "top_level": "Top-level"
+      }
     },
     "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
     "assignError": "Failed to assign template to monitor.",
@@ -3272,7 +3391,20 @@
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
     "assignModalDescription": "Choose a monitor to use \\",
-    "assignMonitorPlaceholder": "Select a monitor"
+    "assignMonitorPlaceholder": "Select a monitor",
+    "context": "template",
+    "readOnlyCannotDelete": "Published default templates are read-only",
+    "readOnlyDefaultBadge": "Read-only default — Save as copy",
+    "readOnlyDefaultDescription": "Published default templates cannot be overwritten in place. Save a copy to customize this template.",
+    "readOnlySaveError": "Published default templates are read-only. Click \"Save as copy\" to save your changes under a new name.",
+    "saveAsCopy": "Save as copy",
+    "saveAsCopyNotice": "Saving as a new editable copy ({{name}}). You can customize the name before saving.",
+    "saveCopyAction": "Save copy",
+    "validationContext": "template syntax",
+    "validationUnavailable": "Template syntax check could not reach the server.",
+    "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
+    "validationWarningTitle": "Syntax verification unavailable",
+    "viewOrCopy": "View / Save as copy"
   },
   "settings": {
     "title": "Налаштування",
@@ -3314,7 +3446,9 @@
         "subscribed": "Включено",
         "topic": "Tracked topic"
       },
-      "trackedTopicsTitle": "Tracked topics"
+      "trackedTopicsTitle": "Tracked topics",
+      "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
+      "openInAlerts": "Open Tracked topics in Alerts"
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3370,7 +3504,11 @@
   "audioProvider": {
     "title": "Немає готового постачальника синтезу мовлення",
     "action": "Відкрити налаштування мовлення",
-    "description": "Аудіо не створюватиметься, доки на цьому сервері не з’явиться робочий постачальник синтезу мовлення. На текстові зведення це не впливає."
+    "description": "Аудіо не створюватиметься, доки на цьому сервері не з’явиться робочий постачальник синтезу мовлення. На текстові зведення це не впливає.",
+    "noVoicesDescription": "The speech service is reachable, but no voices are configured for audio briefings. Written briefings are not affected.",
+    "noVoicesTitle": "No speech voices available",
+    "unknownDescription": "Audio briefings may fail if a speech provider is not configured on this server. Written briefings are not affected.",
+    "unknownTitle": "Speech provider status could not be verified"
   },
   "setupRequired": "Щоб відстежувати стрічки, виконувати завдання за розкладом і зберігати результати, спискам спостереження потрібен під’єднаний сервер tldw.",
   "catalog": {
@@ -3501,7 +3639,8 @@
     "appliedSummaryWithExisting_few": "Додано {{count}} нові стрічки ({{existing}} вже відстежується) до {{name}}.",
     "appliedSummaryWithExisting_many": "Додано {{count}} нових стрічок ({{existing}} вже відстежується) до {{name}}.",
     "appliedSummaryWithExisting_other": "Додано {{count}} нових стрічок ({{existing}} вже відстежується) до {{name}}.",
-    "discoverMoreWithAi": "Знайти більше з ШІ"
+    "discoverMoreWithAi": "Знайти більше з ШІ",
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
   },
   "setup": {
     "scheduledSuccess": "Огляд заплановано. Змінити стрічки, фільтри або доставку можна в розділі «Монітори».",

@@ -213,6 +213,7 @@ export const JobPreviewModal: React.FC<JobPreviewModalProps> = ({
         dataSource={items}
         columns={columns}
         rowKey={(item, idx) => `${item.source_id}-${item.url ?? idx ?? ""}`}
+        aria-label={t("watchlists:jobs.preview.tableAria", "Monitor preview items table")}
         pagination={false}
         scroll={{ x: "max-content" }}
         size="small"

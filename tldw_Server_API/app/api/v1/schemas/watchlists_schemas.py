@@ -13,7 +13,7 @@ SourceType = Literal["rss", "site", "forum"]  # forums are feature-flagged for P
 WatchlistDomain = Literal["cti_osint", "news", "sports", "culture", "creator", "general"]
 WatchlistStatus = Literal["active", "paused", "archived"]
 WatchlistPriority = Literal["low", "medium", "high", "critical"]
-WatchlistContentAlertRuleKind = Literal["keyword", "regex", "descriptor", "classification", "entity", "ioc", "cve"]
+WatchlistContentAlertRuleKind = Literal["keyword", "phrase", "regex", "descriptor", "classification", "entity", "ioc", "cve"]
 WatchlistContentAlertMatchMode = Literal["contains", "exact", "regex"]
 WatchlistContentAlertSeverity = Literal["info", "low", "medium", "high", "critical"]
 WatchlistContentAlertStatus = Literal["unread", "read", "dismissed"]
@@ -364,6 +364,17 @@ class WatchlistContentAlertList(BaseModel):
         return _default_offset_pagination_aliases(self)
 
 
+class WatchlistContentAlertMarkAllReadRequest(BaseModel):
+    severity: WatchlistContentAlertSeverity | None = None
+    rule_id: int | None = Field(default=None, ge=1)
+    source_id: int | None = Field(default=None, ge=1)
+    q: str | None = Field(default=None, max_length=200)
+
+
+class WatchlistContentAlertMarkAllReadResponse(BaseModel):
+    updated: int = Field(..., ge=0)
+
+
 class SourceCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     url: AnyUrl
@@ -422,6 +433,7 @@ class SourceCreateResponse(Source):
 class SourcesListResponse(BaseModel):
     items: list[Source]
     total: int
+    paused_count: int = Field(default=0, ge=0, description="Total auto-paused feeds in the current scope across all pages")
     pagination: OffsetPaginationMeta
     has_more: bool | None = Field(default=None, description="Alias for pagination.has_more")
     next_offset: int | None = Field(default=None, ge=0, description="Alias for pagination.next_offset")
@@ -542,6 +554,7 @@ class Group(BaseModel):
     name: str
     description: str | None = None
     parent_group_id: int | None = None
+    source_count: int = Field(default=0, ge=0)
 
 
 class GroupsListResponse(BaseModel):
@@ -1515,6 +1528,8 @@ class WatchlistTemplateSummary(BaseModel):
     composer_schema_version: str | None = None
     composer_sync_hash: str | None = None
     composer_sync_status: Literal["in_sync", "needs_repair", "recovered_from_code"] | None = None
+    is_published: bool = False
+    read_only: bool = False
 
 
 class WatchlistTemplateDetail(WatchlistTemplateSummary):

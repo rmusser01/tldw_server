@@ -1087,7 +1087,10 @@ describe("ItemsTab batch throughput controls", () => {
     await waitFor(() => {
       expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(103, { queued_for_briefing: true })
     })
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Added to the report queue.")
+    expect(screen.getByTestId("watchlists-items-live-region")).toHaveTextContent(
+      "Added Item Three to the report queue."
+    )
+    expect(uiMocks.messageSuccess).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByText("Create alert from article"))
     expect(useWatchlistsStore.getState().alertSeed).toEqual({ title: "Item Three", sourceId: 1 })
@@ -1132,8 +1135,9 @@ describe("ItemsTab batch throughput controls", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open update: Item One" }))
     expect(screen.getByTestId("watchlists-item-include-briefing")).toHaveTextContent(
-      "Add to report queue"
+      "Queue for report"
     )
+    expect(screen.queryByTestId("watchlists-item-star")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Open update: Item Three" }))
     const includeButton = screen.getByTestId("watchlists-item-include-briefing")
@@ -1142,7 +1146,9 @@ describe("ItemsTab batch throughput controls", () => {
     await waitFor(() => {
       expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(103, { queued_for_briefing: true })
     })
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Added to the report queue.")
+    expect(screen.getByTestId("watchlists-items-live-region")).toHaveTextContent(
+      "Added Item Three to the report queue."
+    )
     await waitFor(() => {
       expect(screen.getByTestId("watchlists-item-include-briefing")).toHaveTextContent(
         "Remove from report queue"
@@ -1153,7 +1159,10 @@ describe("ItemsTab batch throughput controls", () => {
     await waitFor(() => {
       expect(serviceMocks.updateScrapedItem).toHaveBeenCalledWith(103, { queued_for_briefing: false })
     })
-    expect(uiMocks.messageSuccess).toHaveBeenCalledWith("Removed from the report queue.")
+    expect(screen.getByTestId("watchlists-items-live-region")).toHaveTextContent(
+      "Removed Item Three from the report queue."
+    )
+    expect(uiMocks.messageSuccess).not.toHaveBeenCalled()
   })
 
   it("returns from Reports to the page with the checked articles", async () => {

@@ -3,6 +3,7 @@ import { Button, Input, Modal, Select } from "antd"
 import { useTranslation } from "react-i18next"
 import { useAssertCurrentWatchlistsAccount } from "@/hooks/useWatchlistsQuery"
 import { Alert } from "@/components/ui/primitives"
+import { useRestoreFocusOnClose } from "../shared/focus-management"
 import {
   getWatchlistRunBriefing,
   previewWatchlistSchedule,
@@ -112,6 +113,7 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
   onComplete
 }) => {
   const { t } = useTranslation("watchlists")
+  useRestoreFocusOnClose(open)
   const assertCurrentAccount = useAssertCurrentWatchlistsAccount()
   const [values, setValues] = useState<WatchlistSetupValues>(() => initialValues(initialPreset, initialIncludeAudio))
   const [wizardStartView, setWizardStartView] = useState<"custom" | "starter_pack">("custom")

@@ -649,7 +649,8 @@
         },
         "turnOffAudio": "Audio ausschalten",
         "manualReady": "Test abgeschlossen. Für manuelle Nutzung speichern, dann unter Monitore „Jetzt ausführen“ wählen.",
-        "manualReview": "Kein automatischer Start beim Speichern. „Jetzt ausführen“ unter Monitore erstellt den Bericht mit den gewählten Zustelloptionen."
+        "manualReview": "Kein automatischer Start beim Speichern. „Jetzt ausführen“ unter Monitore erstellt den Bericht mit den gewählten Zustelloptionen.",
+        "sendDisabledHint": "Aktivieren Sie E-Mail- oder Chatbook-Zustellung in Schritt 4, um eine Testzustellung zu senden."
       },
       "activate": {
         "ready": "Zeitplan aktiviert.",
@@ -683,9 +684,11 @@
         "audio": "Sprachanbieter {{provider}} · Modell {{model}} · Probe bis 60 s. Für reinen Text Audio im Überblick ausschalten.",
         "default": "Serverstandard",
         "noSpeech": "Texttests verwenden keine Sprachsynthese.",
-        "unknown": "Kosten und Speicherbedarf unbekannt. Verfügbarkeit und lokale Verarbeitung ungeprüft. Externe Anbieter können Quellinhalte erhalten."
+        "unknown": "Kosten und Speicherbedarf unbekannt. Verfügbarkeit und lokale Verarbeitung ungeprüft. Externe Anbieter können Quellinhalte erhalten.",
+        "guidance": "Gehostete Anbieter erhalten beim Erstellen von Zusammenfassungen oder Audio möglicherweise Textauszüge. Führen Sie unten einen Test aus, um den konfigurierten Anbieter zu prüfen."
       },
-      "manualSave": "Für manuelle Nutzung speichern"
+      "manualSave": "Für manuelle Nutzung speichern",
+      "newMonitor": "Neuer Briefing-Monitor"
     },
     "setupComplete": {
       "title": "Einrichtung abgeschlossen",
@@ -815,7 +818,10 @@
         "downloadAudioAria": "Audio herunterladen: {{name}}",
         "retryExactAria": "Erneut versuchen: {{stage}} ({{name}})",
         "reviewScript": "Skript prüfen",
-        "reviewScriptAria": "Skript prüfen: {{name}}"
+        "reviewScriptAria": "Skript prüfen: {{name}}",
+        "runDeliverHint": "Führt diesen Monitor jetzt aus und sendet konfigurierte Zustellungen.",
+        "runDeliverNow": "Jetzt ausführen & zustellen",
+        "runNowHint": "Führt diesen Monitor jetzt aus, um ein neues Briefing zu erstellen."
       },
       "announcements": {
         "blockingFailure": "{{name}} ist fehlgeschlagen. Prüfen Sie Lauf {{runId}}, um das Problem zu beheben.",
@@ -890,7 +896,8 @@
     },
     "allClear": {
       "scheduled": "Keine Probleme gefunden. {{nextRun}}.",
-      "manual": "Keine Probleme gefunden. Kein Monitor ist zur Ausführung geplant."
+      "manual": "Keine Probleme gefunden. Kein Monitor ist zur Ausführung geplant.",
+      "healthy": "All feeds and monitors are healthy."
     },
     "stats": {
       "feedProblems": "{{count}} mit Problemen",
@@ -916,6 +923,11 @@
       "retry": "Retry requested · {{stage}} · Run #{{id}}",
       "run": "Run #{{id}} · {{status}}",
       "accepted": "Accepted"
+    },
+    "noMonitorBanner": {
+      "cta": "Create daily monitor for these feeds",
+      "description": "Set a daily schedule and report format in one guided step.",
+      "title": "You have {{count}} feeds ready — create a monitor to start collecting updates"
     }
   },
   "guide": {
@@ -1015,7 +1027,8 @@
       "delete": "Löschen",
       "cancel": "Abbrechen",
       "update": "Aktualisieren",
-      "apply": "Anwenden"
+      "apply": "Anwenden",
+      "validate": "validate"
     },
     "title": "{{context}}: {{operation}} fehlgeschlagen.",
     "details": "Details: {{message}}",
@@ -1029,7 +1042,8 @@
       "network": "Prüfen Sie die Serververbindung und versuchen Sie es erneut.",
       "server": "Versuchen Sie es gleich noch einmal. Wenn der Fehler bleibt, prüfen Sie die Serverprotokolle.",
       "notFound": "Aktualisieren Sie die Liste und prüfen Sie, ob die angeforderten Einträge noch vorhanden sind.",
-      "generic": "Wiederholen Sie die Anfrage. Wenn das Problem bleibt, prüfen Sie die Serverdiagnose."
+      "generic": "Wiederholen Sie die Anfrage. Wenn das Problem bleibt, prüfen Sie die Serverdiagnose.",
+      "publishedTemplateReadOnly": "Published default templates are read-only. Use Save as copy to create an editable template."
     }
   },
   "commandPalette": {
@@ -1148,7 +1162,8 @@
       "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
       "invalidRegexBadge": "Invalid regex",
       "sampleMatched": "Matches: {{match}}",
-      "sampleNoMatch": "No match"
+      "sampleNoMatch": "No match",
+      "advancedOptions": "Advanced scope, testing & lifecycle"
     },
     "filters": {
       "status": "Warnungsstatus",
@@ -1191,7 +1206,8 @@
       "entity": "Entity",
       "ioc": "IOC",
       "cve": "CVE",
-      "regex": "Regex"
+      "regex": "Regex",
+      "phrase": "Phrase"
     },
     "ruleGuidance": {
       "keywordPlaceholder": "e.g., supply chain compromise",
@@ -1207,7 +1223,8 @@
       "cvePlaceholder": "e.g., CVE-2026-12345",
       "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
       "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
-      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+      "regexHelper": "Matches using a regular expression (always uses regex match mode).",
+      "phrasePlaceholder": "e.g., supply chain compromise"
     },
     "matchModes": {
       "contains": "Contains",
@@ -1294,7 +1311,13 @@
     "showAllAlerts": "Show all alerts",
     "noRecordedAlerts": "No alerts recorded for this Watchlist.",
     "finishDraft": "Finish or cancel your current rule before starting one from an update.",
-    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.",
+    "allWatchlistsInboxTitle": "All Watchlists alert inbox",
+    "editRuleTitle": "Edit alert rule",
+    "exactHintWord": "Whole word / exact token (ignores case)",
+    "inboxZeroCalm": "All clear — rules check new updates automatically as your monitors run.",
+    "invalidExpiryLocal": "Choose a future local date/time or clear the end date.",
+    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions."
   },
   "healthBar": {
     "toggleLabel": "Statusleiste ein-/ausblenden",
@@ -1377,7 +1400,8 @@
       "clusters": {
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
-    }
+    },
+    "shortLabel": "Guide"
   },
   "sources": {
     "title": "Feeds",
@@ -1692,7 +1716,11 @@
     "checkNowMultiConfirmTitle_one": "{{count}} Feed jetzt prüfen?",
     "checkNowMultiConfirmTitle_other": "{{count}} Feeds jetzt prüfen?",
     "checkNowSelectedTooltip_one": "{{count}} ausgewählten Feed jetzt prüfen",
-    "checkNowSelectedTooltip_other": "{{count}} ausgewählte Feeds jetzt prüfen"
+    "checkNowSelectedTooltip_other": "{{count}} ausgewählte Feeds jetzt prüfen",
+    "addFeed": "Add Feed",
+    "feedTools": "Feed tools",
+    "importFailedTableAria": "Failed OPML imports table",
+    "importPreviewTableAria": "OPML preflight feeds table"
   },
   "groups": {
     "title": "Gruppen",
@@ -1945,7 +1973,9 @@
         "outputs": "Berichtsvorlage"
       },
       "updateOutputPreset": "Auswahl aktualisieren",
-      "templateResolution": "Geplante Berichte laden die Vorlage anhand ihres Namens. Änderungen daran wirken sich auch dann auf künftige Berichte aus, wenn zuvor eine Version gespeichert wurde."
+      "templateResolution": "Geplante Berichte laden die Vorlage anhand ihres Namens. Änderungen daran wirken sich auch dann auf künftige Berichte aus, wenn zuvor eine Version gespeichert wurde.",
+      "retentionDefaultUnit": "Default retention unit",
+      "retentionTemporaryUnit": "Temporary retention unit"
     },
     "noFeeds": "Keine Feeds ausgewählt",
     "scope": {
@@ -1980,7 +2010,8 @@
         "source": "Quelle",
         "reason": "Grund"
       },
-      "loadError": "Die Monitor-Vorschau konnte nicht geladen werden."
+      "loadError": "Die Monitor-Vorschau konnte nicht geladen werden.",
+      "tableAria": "Monitor preview items table"
     },
     "outputLinkage": {
       "label": "Ausgabe",
@@ -2158,7 +2189,11 @@
     "intervalValue": "Alle",
     "intervalValueA11y": "Intervallwert",
     "minuteA11y": "Minute",
-    "weekdayA11y": "Wochentag"
+    "weekdayA11y": "Wochentag",
+    "intervalUnitOption": {
+      "hours": "hours",
+      "minutes": "minutes"
+    }
   },
   "runs": {
     "title": "Aktivität",
@@ -2362,7 +2397,23 @@
       "talliesExportError": "Zählungen konnten nicht als CSV exportiert werden",
       "talliesExported": "Zählungen als CSV exportiert",
       "cancelledTitle": "Cancelled by user",
-      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available.",
+      "briefingPipelineSubtitle": "Inspect or retry individual report, audio, and delivery stages without re-running feed collection.",
+      "briefingPipelineTitle": "Briefing pipeline stages",
+      "retryStageAction": "Retry {{stage}}",
+      "stageRetryError": "Failed to retry briefing stage",
+      "stageRetrySkipped": "Stage retry was not started.",
+      "stageRetryStarted": "Retry started for {{stage}}.",
+      "stages": {
+        "composeAudioScript": "Compose audio script",
+        "deliverChatbook": "Chatbook delivery",
+        "deliverEmail": "Email delivery",
+        "generateAudio": "Generate audio",
+        "persistAudio": "Save audio",
+        "persistAudioScript": "Save audio script",
+        "persistText": "Save report",
+        "renderText": "Generate report"
+      }
     },
     "sources": {
       "title": "Feeds in diesem Lauf",
@@ -2556,7 +2607,8 @@
       "imported_one": "{{count}} gespeicherte Ansicht importiert.",
       "imported_other": "{{count}} gespeicherte Ansichten importiert.",
       "importPartialError_one": "Import für {{count}} gespeicherte Ansicht fehlgeschlagen; ein erneuter Versuch ist möglich.",
-      "importPartialError_other": "Import für {{count}} gespeicherte Ansichten fehlgeschlagen; ein erneuter Versuch ist möglich."
+      "importPartialError_other": "Import für {{count}} gespeicherte Ansichten fehlgeschlagen; ein erneuter Versuch ist möglich.",
+      "nameAria": "Saved view name"
     },
     "shortcuts": {
       "button": "Tastenkürzel",
@@ -2582,7 +2634,11 @@
     },
     "live": {
       "selectionChanged": "{{title}} aus {{source}} ausgewählt ({{state}}).",
-      "selectionCleared": "Keine Aktualisierung ausgewählt."
+      "selectionCleared": "Keine Aktualisierung ausgewählt.",
+      "markedReviewed": "Marked {{title}} as read.",
+      "markedUnreviewed": "Marked {{title}} as unread.",
+      "queuedForReport": "Added {{title}} to the report queue.",
+      "removedFromReport": "Removed {{title}} from the report queue."
     },
     "alertSummary": {
       "openAlerts": "Warnungen öffnen",
@@ -2646,7 +2702,19 @@
     "removeFromReportQueue": "Aus Berichtswarteschlange entfernen",
     "addToReportQueue": "Zur Berichtswarteschlange hinzufügen",
     "seedAlert": "Alarm aus Artikel erstellen",
-    "descriptionRows": "Beschreibungszeilen"
+    "descriptionRows": "Beschreibungszeilen",
+    "openNotes": "Open Notes",
+    "openReadingList": "Open Reading List",
+    "queueForReport": "Queue for report",
+    "queueForReportHint": "Queue for report (s)",
+    "removeFromReportQueueHint": "Remove from report queue (s)",
+    "saveToNotes": "Save to Notes",
+    "saveToNotesError": "Failed to save to Notes.",
+    "saveToNotesHint": "Save article to Notes",
+    "savedToNotes": "Saved to Notes.",
+    "savedToNotesButton": "Saved to Notes",
+    "showHidden": "Show hidden",
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed"
   },
   "reports": {
     "builder": {
@@ -2904,7 +2972,28 @@
     "untitledReplacement": "Untitled report",
     "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
     "cancelReplacement": "Cancel replacement",
-    "createReplacement": "New report from {{count}}"
+    "createReplacement": "New report from {{count}}",
+    "audioSkipBack": "Back 15 seconds",
+    "audioSkipForward": "Forward 15 seconds",
+    "audioSpeedAria": "Playback speed",
+    "audioSpeedLabel": "Speed",
+    "inlineAudioError": "Could not play audio inline. Open preview for details.",
+    "searchAria": "Search reports",
+    "searchPlaceholder": "Search reports...",
+    "stageRecoveryAvailable": "Stage recovery available",
+    "tabs": {
+      "aria": "Report sections",
+      "audio": "Audio",
+      "deliveryStages": "Delivery & Stages",
+      "evidence": "Evidence",
+      "report": "Report"
+    },
+    "typeFilter": {
+      "all": "All",
+      "audio": "Audio",
+      "written": "Written"
+    },
+    "typeFilterAria": "Filter by report type"
   },
   "templates": {
     "title": "Vorlagen",
@@ -3011,7 +3100,9 @@
       "liveEmpty": "Noch kein Vorschauinhalt. Die Vorlage wird nach kurzer Verzögerung gerendert.",
       "sampleDataOption": "Sample briefing data (built-in)",
       "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
-      "useSampleData": "Preview with sample data"
+      "useSampleData": "Preview with sample data",
+      "runAria": "Preview run or sample data",
+      "runLabel": "Monitor"
     },
     "docs": {
       "tab": "Variablen",
@@ -3086,7 +3177,7 @@
       "title": "Visual block composer",
       "addBlock": "Add {{label}}",
       "addRawCode": "Add Raw Code",
-      "sectionGeneration": "Manual section generation",
+      "sectionGeneration": "Run-backed section draft (deterministic)",
       "selectRunPlaceholder": "Select run for section generation",
       "emptyTitle": "No visual blocks yet",
       "emptyDescription": "Add blocks above to start building this template.",
@@ -3104,7 +3195,20 @@
         "long": "Long"
       },
       "sourcePlaceholder": "Block content/Jinja source",
-      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+      "generateDisabledHint": "Select a completed run above to generate this section with AI.",
+      "blocks": {
+        "CtaFooterBlock": "CTA Footer",
+        "FinalFlowCheckBlock": "Final Flow Check",
+        "GroupSectionBlock": "Group Section",
+        "HeaderBlock": "Header",
+        "IntroSummaryBlock": "Intro Summary",
+        "ItemLoopBlock": "Item Loop",
+        "RawCodeBlock": "Raw Code"
+      },
+      "lengthAria": "{{label}} length",
+      "promptAria": "{{label}} prompt",
+      "sourceAria": "{{label}} content source",
+      "styleAria": "{{label}} style hint"
     },
     "flowCheck": {
       "title": "Final flow-check",
@@ -3118,19 +3222,34 @@
       "reject": "Reject",
       "revert": "Revert",
       "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
-      "run": "Run flow-check"
+      "run": "Run flow-check",
+      "selectCompletedRunTooltip": "Select a completed run to run structural lint"
     },
     "hideReferencePanel": "Hide variables & snippets",
     "showReferencePanel": "Show variables & snippets",
     "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
     "snippets": {
       "searchPlaceholder": "Search snippets…",
-      "empty": "No matching snippets found."
+      "empty": "No matching snippets found.",
+      "categories": {
+        "basic": "Basic",
+        "conditional": "Conditional",
+        "groups": "Groups",
+        "summary": "Summary"
+      }
     },
     "insert": "Insert",
     "variables": {
       "searchPlaceholder": "Search variables…",
-      "empty": "No matching variables found."
+      "empty": "No matching variables found.",
+      "categories": {
+        "conditional": "Conditional / Summary",
+        "groups": "Groups",
+        "item": "Item (inside loop)",
+        "job": "Job",
+        "run": "Run",
+        "top_level": "Top-level"
+      }
     },
     "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
     "assignError": "Failed to assign template to monitor.",
@@ -3140,7 +3259,20 @@
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
     "assignModalDescription": "Choose a monitor to use \\",
-    "assignMonitorPlaceholder": "Select a monitor"
+    "assignMonitorPlaceholder": "Select a monitor",
+    "context": "template",
+    "readOnlyCannotDelete": "Published default templates are read-only",
+    "readOnlyDefaultBadge": "Read-only default — Save as copy",
+    "readOnlyDefaultDescription": "Published default templates cannot be overwritten in place. Save a copy to customize this template.",
+    "readOnlySaveError": "Published default templates are read-only. Click \"Save as copy\" to save your changes under a new name.",
+    "saveAsCopy": "Save as copy",
+    "saveAsCopyNotice": "Saving as a new editable copy ({{name}}). You can customize the name before saving.",
+    "saveCopyAction": "Save copy",
+    "validationContext": "template syntax",
+    "validationUnavailable": "Template syntax check could not reach the server.",
+    "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
+    "validationWarningTitle": "Syntax verification unavailable",
+    "viewOrCopy": "View / Save as copy"
   },
   "settings": {
     "title": "Einstellungen",
@@ -3182,7 +3314,9 @@
         "subscribed": "Enthalten",
         "topic": "Tracked topic"
       },
-      "trackedTopicsTitle": "Tracked topics"
+      "trackedTopicsTitle": "Tracked topics",
+      "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
+      "openInAlerts": "Open Tracked topics in Alerts"
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3236,7 +3370,11 @@
   "audioProvider": {
     "title": "Kein Sprachsyntheseanbieter bereit",
     "action": "Sprachsynthese-Einstellungen öffnen",
-    "description": "Audio schlägt fehl, bis dieser Server einen funktionierenden Sprachsyntheseanbieter hat. Schriftliche Briefings sind nicht betroffen."
+    "description": "Audio schlägt fehl, bis dieser Server einen funktionierenden Sprachsyntheseanbieter hat. Schriftliche Briefings sind nicht betroffen.",
+    "noVoicesDescription": "The speech service is reachable, but no voices are configured for audio briefings. Written briefings are not affected.",
+    "noVoicesTitle": "No speech voices available",
+    "unknownDescription": "Audio briefings may fail if a speech provider is not configured on this server. Written briefings are not affected.",
+    "unknownTitle": "Speech provider status could not be verified"
   },
   "setupRequired": "Watchlists benötigt Ihren verbundenen tldw-Server, um Feeds zu überwachen, geplante Aufgaben auszuführen und Ausgaben zu speichern.",
   "catalog": {
@@ -3359,7 +3497,8 @@
     "appliedSummary_other": "{{count}} Feeds zu {{name}} hinzugefügt.",
     "appliedSummaryWithExisting_one": "{{count}} neuen Feed ({{existing}} bereits erfasst) zu {{name}} hinzugefügt.",
     "appliedSummaryWithExisting_other": "{{count}} neue Feeds ({{existing}} bereits erfasst) zu {{name}} hinzugefügt.",
-    "discoverMoreWithAi": "Mehr mit KI entdecken"
+    "discoverMoreWithAi": "Mehr mit KI entdecken",
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
   },
   "setup": {
     "scheduledSuccess": "Briefing geplant. Feeds, Filter und Zustellung kannst du unter „Monitore“ bearbeiten.",

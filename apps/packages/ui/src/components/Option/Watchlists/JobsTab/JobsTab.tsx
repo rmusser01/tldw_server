@@ -13,7 +13,8 @@ import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { ColumnsType } from "antd/es/table"
 import { Copy, Edit2, ExternalLink, Eye, Play, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { Alert } from "@/components/ui/primitives/Alert"
+import { useNavigate } from "react-router-dom"
+import { Alert, Badge } from "@/components/ui/primitives"
 import { useUndoNotification } from "@/hooks/useUndoNotification"
 import { useFetchWatchlistsQuery, useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
@@ -82,7 +83,16 @@ const isAudioBriefingEnabled = (outputPrefs: unknown): boolean => {
   return value === true
 }
 
+const useSafeNavigate = () => {
+  try {
+    return useNavigate()
+  } catch {
+    return null
+  }
+}
+
 export const JobsTab: React.FC = () => {
+  const navigate = useSafeNavigate()
   const { t } = useTranslation(["watchlists", "common"])
   const message = useAntdMessage()
   const { showUndoNotification } = useUndoNotification()
@@ -395,9 +405,9 @@ export const JobsTab: React.FC = () => {
           <span className="inline-flex items-center gap-2">
             <span className="font-medium">{name}</span>
             {isAudioBriefingEnabled(record.output_prefs) && (
-              <Tag color="purple" data-testid={`job-audio-enabled-chip-${record.id}`}>
+              <Badge variant="info" size="sm" data-testid={`job-audio-enabled-chip-${record.id}`}>
                 {t("watchlists:jobs.audioEnabledChip", "Audio on")}
-              </Tag>
+              </Badge>
             )}
           </span>
           {record.description && (
@@ -671,9 +681,9 @@ export const JobsTab: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-medium text-text">{job.name}</span>
                   {isAudioBriefingEnabled(job.output_prefs) && (
-                    <Tag color="purple" data-testid={`job-audio-enabled-chip-${job.id}`}>
+                    <Badge variant="info" size="sm" data-testid={`job-audio-enabled-chip-${job.id}`}>
                       {t("watchlists:jobs.audioEnabledChip", "Audio on")}
-                    </Tag>
+                    </Badge>
                   )}
                 </div>
                 {job.description ? (
@@ -825,7 +835,13 @@ export const JobsTab: React.FC = () => {
             {t("watchlists:jobs.description", "Create monitors that automatically fetch and process updates from your feeds.")}
           </div>
           <a
-            href="/scheduled-tasks"
+            href="#/scheduled-tasks"
+            onClick={(event) => {
+              if (navigate) {
+                event.preventDefault()
+                navigate("/scheduled-tasks")
+              }
+            }}
             className="inline-flex items-center gap-1 text-xs text-text-muted hover:text-primary hover:underline"
             data-testid="watchlists-jobs-scheduled-tasks-link"
           >

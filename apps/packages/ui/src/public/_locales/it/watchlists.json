@@ -7462,5 +7462,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "Esegue ora questo monitor e invia i recapiti configurati."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "Esegui e invia ora"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "Esegue ora questo monitor per generare un nuovo briefing."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "Nuovo monitor di briefing"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "I provider ospitati possono ricevere estratti delle fonti durante la generazione di riepiloghi o audio. Esegui un test qui sotto per verificare il provider configurato sul server."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "Abilita il recapito via email o Chatbook nel passaggio 4 per inviare un test."
   }
 }

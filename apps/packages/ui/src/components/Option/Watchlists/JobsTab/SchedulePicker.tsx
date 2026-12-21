@@ -313,13 +313,11 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
   }
 
   const updatePresetState = (updater: (previous: PresetScheduleState) => PresetScheduleState) => {
-    setPresetState((previous) => {
-      const next = updater(previous)
-      if (!advancedMode) {
-        applyPreset(next)
-      }
-      return next
-    })
+    const next = updater(presetState)
+    setPresetState(next)
+    if (!advancedMode) {
+      applyPreset(next)
+    }
   }
 
   const handlePresetChange = (preset: ScheduleSelectorKey) => {
@@ -465,6 +463,7 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
           {t("watchlists:schedule.presets", "Schedule presets")}
         </div>
         <Select
+          aria-label={t("watchlists:schedule.presets", "Schedule presets")}
           value={activeSelectorValue}
           onChange={(selected) => handlePresetChange(selected as ScheduleSelectorKey)}
           options={presetOptions}
@@ -591,7 +590,11 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
             )}
           </div>
         </div>
-        <Switch checked={advancedMode} onChange={handleAdvancedToggle} />
+        <Switch
+          aria-label={t("watchlists:schedule.advancedLabel", "Use custom cron (advanced)")}
+          checked={advancedMode}
+          onChange={handleAdvancedToggle}
+        />
       </div>
 
       {advancedMode && (
@@ -601,6 +604,7 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
           </div>
           <div className="flex gap-2">
             <Input
+              aria-label={t("watchlists:schedule.custom", "Custom schedule")}
               placeholder={t(
                 "watchlists:schedule.cronPlaceholder",
                 "Cron expression (advanced), e.g., 0 9 * * MON"
@@ -680,6 +684,7 @@ export const SchedulePicker: React.FC<SchedulePickerProps> = ({
             {t("watchlists:schedule.timezone", "Timezone")}
           </div>
           <Select
+            aria-label={t("watchlists:schedule.timezone", "Timezone")}
             value={resolvedTimezone}
             onChange={onTimezoneChange}
             className="w-72 max-w-full"

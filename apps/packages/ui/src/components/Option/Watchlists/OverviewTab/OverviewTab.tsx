@@ -11,8 +11,7 @@ import {
   BellRing,
   CalendarClock,
   CheckCircle2,
-  Newspaper,
-  Sparkles
+  Newspaper
 } from "lucide-react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
@@ -550,7 +549,13 @@ export const OverviewTab: React.FC = () => {
 
   useEffect(() => {
     if (typeof window === "undefined") return
+    const win = window as { __tldwWatchlistsOpenBriefingSetup?: boolean }
+    if (win.__tldwWatchlistsOpenBriefingSetup) {
+      delete win.__tldwWatchlistsOpenBriefingSetup
+      openPipelineSetup()
+    }
     const handleOpenEvent = () => {
+      delete win.__tldwWatchlistsOpenBriefingSetup
       openPipelineSetup()
     }
     window.addEventListener("tldw-watchlists-open-briefing-setup", handleOpenEvent)
@@ -806,7 +811,7 @@ export const OverviewTab: React.FC = () => {
       update: updateWatchlistSource,
       savePartial: (partial) => { pipelineSourceBindingRef.current = partial }
     })
-    if (wizardDraft.sourceMode === "new") void invalidate("overview", "sources")
+    if (binding.ids.length > 0) void invalidate("overview", "sources")
     pipelineSourceBindingRef.current = binding
     const sourceIds = binding.ids
 
@@ -926,6 +931,13 @@ export const OverviewTab: React.FC = () => {
     setActiveTab("sources")
     openSourceForm()
   }
+  const handleImportFeeds = () => {
+    if (typeof window !== "undefined") {
+      ;(window as { __tldwWatchlistsOpenOpmlImport?: boolean }).__tldwWatchlistsOpenOpmlImport = true
+      window.dispatchEvent(new Event("tldw-watchlists-open-opml-import"))
+    }
+    setActiveTab("sources")
+  }
 
   if (!hasSelectedWatchlist) {
     return (
@@ -1030,7 +1042,6 @@ export const OverviewTab: React.FC = () => {
           emptyJobId={data.jobs.nextActiveJob?.id}
           nextRunAt={data.jobs.nextActiveJob?.nextRunAt}
           timezone={data.jobs.nextActiveJob?.timezone}
-          unreadCount={data.items.unread}
           onPlay={() => undefined}
           onOpenReport={handleOpenBriefingReport}
           onInspectRun={handleOpenRun}
@@ -1041,6 +1052,7 @@ export const OverviewTab: React.FC = () => {
           onTestNow={handleTestLatest}
           onViewReports={handleOpenAttentionOutputs}
           onReviewDeliverySettings={handleReviewDeliverySettings}
+          onSetupBriefing={(data.jobs.nextActiveJob || data.latestBriefing) ? openPipelineSetup : undefined}
         />
       )}
 
@@ -1066,8 +1078,39 @@ export const OverviewTab: React.FC = () => {
           <Button onClick={handleAddFirstFeed}>
             {t("watchlists:overview.firstRun.addFeed", "Add a feed")}
           </Button>
-          <Button onClick={handleOpenSources}>
+          <Button onClick={handleImportFeeds} data-testid="watchlists-overview-import-feeds">
             {t("watchlists:overview.firstRun.importFeeds", "Import feeds")}
+          </Button>
+        </section>
+      )}
+
+      {data && !isNewWatchlist && data.sources.total > 0 && data.jobs.total === 0 && (
+        <section
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/5 p-4"
+          data-testid="watchlists-overview-create-monitor-banner"
+        >
+          <div className="space-y-0.5">
+            <p className="m-0 text-sm font-semibold text-text">
+              {t(
+                "watchlists:overview.noMonitorBanner.title",
+                "You have {{count}} feeds ready — create a monitor to start collecting updates",
+                { count: data.sources.total }
+              )}
+            </p>
+            <p className="m-0 text-xs text-text-muted">
+              {t(
+                "watchlists:overview.noMonitorBanner.description",
+                "Set a daily schedule and report format in one guided step."
+              )}
+            </p>
+          </div>
+          <Button
+            type="primary"
+            icon={<CalendarClock className="h-4 w-4" aria-hidden />}
+            onClick={openPipelineSetup}
+            data-testid="watchlists-overview-create-monitor-cta"
+          >
+            {t("watchlists:overview.noMonitorBanner.cta", "Create daily monitor for these feeds")}
           </Button>
         </section>
       )}
@@ -1201,9 +1244,7 @@ export const OverviewTab: React.FC = () => {
             >
               <CheckCircle2 className="h-4 w-4 text-success" aria-hidden />
               {data.jobs.nextRunAt
-                ? t("watchlists:overview.allClear.scheduled", "No problems found. {{nextRun}}.", {
-                    nextRun: describeNextRun(data.jobs.nextRunAt, t)
-                  })
+                ? t("watchlists:overview.allClear.healthy", "All feeds and monitors are healthy.")
                 : t("watchlists:overview.allClear.manual", "No problems found. No monitor is scheduled to run.")}
             </p>
           )}
@@ -1235,19 +1276,6 @@ export const OverviewTab: React.FC = () => {
               onClick={handleOpenJobs}
             />
           </div>
-
-          {(data.jobs.nextActiveJob || data.latestBriefing) && (
-            <div className="flex justify-end">
-              <Button
-                className="min-h-11"
-                icon={<Sparkles className="h-4 w-4" aria-hidden />}
-                onClick={openPipelineSetup}
-                data-testid="watchlists-overview-setup-briefing"
-              >
-                {t("watchlists:overview.pipelineSetup.open", "Set up briefing")}
-              </Button>
-            </div>
-          )}
         </>
       )}
 

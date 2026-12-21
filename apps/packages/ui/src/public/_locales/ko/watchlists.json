@@ -7453,5 +7453,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "지금 이 모니터를 실행하고 설정된 전달을 전송합니다."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "지금 실행 및 전달"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "지금 이 모니터를 실행하여 새 브리핑을 생성합니다."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "새 브리핑 모니터"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "요약이나 오디오를 생성할 때 호스팅 공급자가 출처 발췌본을 수신할 수 있습니다. 아래에서 테스트를 실행해 서버에 설정된 공급자를 확인하세요."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "테스트 전달을 보내려면 4단계에서 이메일 또는 Chatbook 전달을 활성화하세요."
   }
 }

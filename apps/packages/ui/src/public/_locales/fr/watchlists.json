@@ -7462,5 +7462,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "Exécute ce moniteur maintenant et envoie les diffusions configurées."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "Exécuter et diffuser maintenant"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "Exécute ce moniteur maintenant pour générer un nouveau briefing."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "Nouveau moniteur de briefing"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "Les fournisseurs hébergés peuvent recevoir des extraits de sources lors de la génération des résumés ou de l'audio. Lancez un test ci-dessous pour vérifier le fournisseur configuré."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "Activez la diffusion par e-mail ou Chatbook à l'étape 4 pour envoyer un test."
   }
 }

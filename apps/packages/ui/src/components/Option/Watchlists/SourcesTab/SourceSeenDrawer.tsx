@@ -23,6 +23,7 @@ import { useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQu
 import type { WatchlistSource, WebSubStatus } from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
+import { useRestoreFocusOnClose } from "../shared/focus-management"
 import { SourceHealthSummary } from "./SourceHealthSummary"
 
 interface SourceSeenDrawerProps {
@@ -69,6 +70,7 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
   const { t } = useTranslation(["watchlists", "common"])
   const message = useAntdMessage()
   const { isConstrained } = useWatchlistsViewport()
+  useRestoreFocusOnClose(open)
   const [resetting, setResetting] = useState(false)
   const [webSubMutating, setWebSubMutating] = useState(false)
   const [targetUserId, setTargetUserId] = useState<number | null>(null)
@@ -394,6 +396,7 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
               </div>
               <Space>
                 <InputNumber
+                  aria-label={t("watchlists:sources.seen.targetUserId", "User ID")}
                   placeholder={t("watchlists:sources.seen.targetUserId", "User ID")}
                   value={targetUserId}
                   onChange={(val) => setTargetUserId(val)}

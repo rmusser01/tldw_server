@@ -120,6 +120,7 @@ export const TemplateSnippetPalette: React.FC<TemplateSnippetPaletteProps> = ({ 
   return (
     <div className="space-y-3" data-testid="template-snippet-palette">
       <Input
+        aria-label={t("watchlists:templates.snippets.searchPlaceholder", "Search snippets…")}
         placeholder={t("watchlists:templates.snippets.searchPlaceholder", "Search snippets…")}
         value={search}
         onChange={(e) => setSearch(e.target.value)}

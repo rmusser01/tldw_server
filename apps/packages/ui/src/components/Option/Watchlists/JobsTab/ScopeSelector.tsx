@@ -144,6 +144,7 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
       children: (
         <Select
           mode="multiple"
+          aria-label={t("watchlists:jobs.scope.selectGroups", "Select groups to include")}
           placeholder={t("watchlists:jobs.scope.selectGroups", "Select groups to include")}
           value={value.groups || []}
           onChange={handleGroupsChange}
@@ -184,6 +185,7 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
       children: (
         <Select
           mode="multiple"
+          aria-label={t("watchlists:jobs.scope.selectTags", "Select tags to include")}
           placeholder={t("watchlists:jobs.scope.selectTags", "Select tags to include")}
           value={value.tags || []}
           onChange={handleTagsChange}

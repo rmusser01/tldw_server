@@ -223,6 +223,13 @@ const setupFetchScrapedItemsMock = (listItems = makeItems()) => {
           return false
         }
         if (
+          params?.include_noise === false &&
+          !params?.status &&
+          (item.status === "filtered" || item.status === "duplicate")
+        ) {
+          return false
+        }
+        if (
           typeof params?.queued_for_briefing === "boolean" &&
           Boolean(item.queued_for_briefing) !== params.queued_for_briefing
         ) {
@@ -461,7 +468,7 @@ describe("ItemsTab chat handoff", () => {
 
     const setSettingCall = settingsMocks.setSetting.mock.calls[0]
     const payload = setSettingCall[1]
-    expect(payload.returnPath).toBe("/watchlists?tab=updates")
+    expect(payload.returnPath).toBe("/watchlists?tab=updates&item_id=101")
     expect(payload.articles[0].content).toBe("Hello analyst")
     expect(payload.articles[0].content).not.toContain("<p>")
     expect(payload.articles[0].content).not.toContain("<script>")
@@ -490,15 +497,34 @@ describe("ItemsTab chat handoff", () => {
     })
   })
 
-  it("excludes filtered and duplicate noise items from the default readable stream", async () => {
+  it("requests server-side noise exclusion by default and includes hidden items when Show hidden is checked", async () => {
     render(<ItemsTab />)
 
     await waitFor(() => {
       expect(screen.getByTestId("watchlists-item-row-101")).toBeInTheDocument()
     })
 
+    expect(serviceMocks.fetchScrapedItems).toHaveBeenCalledWith(
+      expect.objectContaining({ include_noise: false }),
+      expect.any(AbortSignal)
+    )
+    expect(serviceMocks.fetchScrapedItemSmartCounts).toHaveBeenCalledWith(
+      expect.objectContaining({ include_noise: false, today_since: expect.any(String) }),
+      expect.any(AbortSignal)
+    )
     expect(screen.queryByTestId("watchlists-item-row-104")).not.toBeInTheDocument()
     expect(screen.queryByTestId("watchlists-item-row-105")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("watchlists-items-show-hidden"))
+
+    await waitFor(() => {
+      expect(serviceMocks.fetchScrapedItems).toHaveBeenCalledWith(
+        expect.objectContaining({ include_noise: true }),
+        expect.any(AbortSignal)
+      )
+    })
+    expect(await screen.findByTestId("watchlists-item-row-104")).toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-item-row-105")).toBeInTheDocument()
   })
 
   it("saves the selected article to Reading List and shows a confirmation toast", async () => {

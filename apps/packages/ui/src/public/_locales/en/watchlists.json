@@ -7576,5 +7576,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "Runs this monitor now and sends configured deliveries."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "Run & deliver now"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "Runs this monitor now to generate a fresh briefing."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "New briefing monitor"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "Hosted providers may receive source excerpts when generating summaries or audio. Run a test below to verify your server's configured provider."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "Enable Email or Chatbook delivery in Step 4 to send a test delivery."
   }
 }

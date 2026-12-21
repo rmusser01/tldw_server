@@ -7453,5 +7453,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "Kører denne overvågning nu og sender konfigurerede leveringer."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "Kør og lever nu"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "Kører denne overvågning nu for at oprette en ny briefing."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "Ny briefing-overvågning"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "Hostede udbydere kan modtage kildeuddrag ved oprettelse af resuméer eller lyd. Kør en test nedenfor for at bekræfte serverens konfigurerede udbyder."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "Aktivér e-mail- eller Chatbook-levering i trin 4 for at sende en testlevering."
   }
 }

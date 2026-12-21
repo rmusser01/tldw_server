@@ -7453,5 +7453,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "このモニターを今すぐ実行し、設定済みの配信を送信します。"
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "今すぐ実行して配信"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "このモニターを今すぐ実行して新しいブリーフィングを作成します。"
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "新しいブリーフィングモニター"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "要約や音声の生成時に、ホスト型プロバイダーへソース抜粋が送信される場合があります。下でテストを実行してサーバー設定を確認してください。"
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "テスト配信を送るには、ステップ4でメールまたはChatbook配信を有効にしてください。"
   }
 }

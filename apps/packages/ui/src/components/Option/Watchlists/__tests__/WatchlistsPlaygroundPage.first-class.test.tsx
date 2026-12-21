@@ -260,9 +260,6 @@ vi.mock("../ItemsTab/ItemsTab", () => ({
 vi.mock("../AlertsTab/AlertsTab", () => ({
   AlertsTab: () => <div>Alerts tab</div>
 }))
-vi.mock("../shared/WatchlistsHealthBar", () => ({
-  WatchlistsHealthBar: () => <div data-testid="watchlists-health-bar" />
-}))
 
 describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
   beforeEach(() => {

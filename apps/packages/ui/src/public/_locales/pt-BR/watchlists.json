@@ -7462,5 +7462,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "Executa este monitor agora e envia as entregas configuradas."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "Executar e entregar agora"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "Executa este monitor agora para gerar um novo resumo."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "Novo monitor de resumo"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "Provedores hospedados podem receber trechos das fontes ao gerar resumos ou áudio. Execute um teste abaixo para verificar o provedor configurado no servidor."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "Ative a entrega por e-mail ou Chatbook na Etapa 4 para enviar um teste."
   }
 }

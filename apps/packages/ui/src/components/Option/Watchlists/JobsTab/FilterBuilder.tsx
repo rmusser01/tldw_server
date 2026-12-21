@@ -5,6 +5,7 @@ import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { ArrowDown, ArrowUp, Code2, Plus, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/primitives/Badge"
+import { tagColorToBadgeVariant } from "../shared/StatusTag"
 import type { FilterAction, FilterType, WatchlistFilter } from "@/types/watchlists"
 import {
   evaluatePreviewItems,
@@ -386,6 +387,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
           <div className="flex-1 space-y-2">
             <Select
               mode="tags"
+              aria-label={`Filter ${index + 1} keywords`}
               placeholder={t("watchlists:filters.keywordsPlaceholder", "Enter keywords")}
               value={(filterValue.keywords as string[]) || []}
               onChange={(keywords) =>
@@ -397,6 +399,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
               tokenSeparators={[","]}
             />
             <Select
+              aria-label={`Filter ${index + 1} keyword match mode`}
               value={(filterValue.match as string) || (filterValue.mode as string) || "any"}
               onChange={(match) =>
                 handleUpdateFilter(index, {
@@ -417,6 +420,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
         return (
           <Select
             mode="tags"
+            aria-label={`Filter ${index + 1} authors`}
             placeholder={t("watchlists:filters.authorsPlaceholder", "Enter author names")}
             value={(filterValue.names as string[]) || (filterValue.authors as string[]) || []}
             onChange={(names) =>
@@ -435,6 +439,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
           <div className="flex-1 space-y-2">
             <div className="flex gap-2">
               <Input
+                aria-label={`Filter ${index + 1} regex pattern`}
                 placeholder={t("watchlists:filters.regexPlaceholder", "Regular expression pattern")}
                 value={(filterValue.pattern as string) || ""}
                 onChange={(e) =>
@@ -445,6 +450,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                 className="flex-1"
               />
               <Select
+                aria-label={`Filter ${index + 1} regex field`}
                 value={(filterValue.field as string) || "title"}
                 onChange={(field) =>
                   handleUpdateFilter(index, {
@@ -460,6 +466,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                 ]}
               />
               <Input
+                aria-label={`Filter ${index + 1} regex flags`}
                 placeholder={t("watchlists:filters.regexFlags", "Flags")}
                 value={(filterValue.flags as string) || ""}
                 onChange={(e) =>
@@ -492,6 +499,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
           <div className="flex-1 flex gap-2 items-center">
             <Input
               type="date"
+              aria-label={`Filter ${index + 1} start date`}
               placeholder={t("watchlists:filters.startDate", "Start date")}
               value={(filterValue.since as string) || (filterValue.start as string) || ""}
               onChange={(e) =>
@@ -504,6 +512,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
             <span className="text-text-subtle">to</span>
             <Input
               type="date"
+              aria-label={`Filter ${index + 1} end date`}
               placeholder={t("watchlists:filters.endDate", "End date")}
               value={(filterValue.until as string) || (filterValue.end as string) || ""}
               onChange={(e) =>
@@ -534,6 +543,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
             </div>
             <Switch
               size="small"
+              aria-label={t("watchlists:filters.advancedMode", "Advanced JSON")}
               checked={advancedMode}
               onChange={(checked) => {
                 setAdvancedMode(checked)
@@ -548,6 +558,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <Select
             className="min-w-56 flex-1"
+            aria-label={t("watchlists:filters.selectPreset", "Select a preset")}
             value={selectedPresetId}
             onChange={setSelectedPresetId}
             allowClear
@@ -627,6 +638,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
             {t("watchlists:filters.advancedHelp", "Edit filters as raw JSON")}
           </div>
           <Input.TextArea
+            aria-label={t("watchlists:filters.advancedHelp", "Edit filters as raw JSON")}
             value={advancedJson}
             onChange={(e) => {
               setAdvancedJson(e.target.value)
@@ -691,9 +703,9 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                 options={FILTER_ACTIONS.map((a) => ({
                   ...a,
                   label: (
-                    <Tag color={a.color} className="m-0">
+                    <Badge variant={tagColorToBadgeVariant(a.color)} size="sm">
                       {a.label}
-                    </Tag>
+                    </Badge>
                   )
                 }))}
               />
@@ -882,9 +894,9 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                           {item.title || item.url || t("watchlists:runs.detail.itemsUntitled", "Untitled")}
                         </div>
                         <div className="shrink-0 flex items-center gap-1">
-                          <Tag color={item.preview_decision === "depends" ? "gold" : item.preview_decision === "ingest" ? "green" : "red"} className="m-0">
+                          <Badge variant={item.preview_decision === "depends" ? "warning" : item.preview_decision === "ingest" ? "success" : "danger"} size="sm">
                             {item.preview_decision}
-                          </Tag>
+                          </Badge>
                           <span className="text-text-subtle">{reason}</span>
                         </div>
                       </div>

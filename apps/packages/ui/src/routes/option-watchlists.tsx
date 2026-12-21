@@ -100,6 +100,7 @@ const OptionWatchlists = () => {
   const setSelectedWatchlistId = useWatchlistsStore((s) => s.setSelectedWatchlistId)
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const setItemsSelectedSourceId = useWatchlistsStore((s) => s.setItemsSelectedSourceId)
+  const setItemsSelectedItemId = useWatchlistsStore((s) => s.setItemsSelectedItemId)
   const setItemsSmartFilter = useWatchlistsStore((s) => s.setItemsSmartFilter)
   const setItemsStatusFilter = useWatchlistsStore((s) => s.setItemsStatusFilter)
   const setItemsSearchQuery = useWatchlistsStore((s) => s.setItemsSearchQuery)
@@ -128,6 +129,11 @@ const OptionWatchlists = () => {
     const sourceId = parsePositiveIntegerParam(params, ["source_id", "sourceId"])
     if (sourceId !== undefined) {
       setItemsSelectedSourceId(sourceId)
+    }
+
+    const itemId = parsePositiveIntegerParam(params, ["item_id", "itemId"])
+    if (itemId !== undefined) {
+      setItemsSelectedItemId?.(itemId)
     }
 
     const itemSmartFilter = parseStringParam(params, ["item_smart", "itemSmart"])
@@ -174,6 +180,7 @@ const OptionWatchlists = () => {
     openRunDetail,
     setActiveTab,
     setItemsSearchQuery,
+    setItemsSelectedItemId,
     setItemsSelectedSourceId,
     setItemsSmartFilter,
     setItemsStatusFilter,

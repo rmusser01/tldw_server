@@ -15,7 +15,7 @@ import {
   Link2,
   LoaderCircle,
   Send,
-  Sparkles,
+  Compass,
   Square,
   Trash2,
   X
@@ -618,7 +618,7 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
       title={
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="inline-flex items-center gap-1.5 font-semibold text-text">
-            <Sparkles className="h-4 w-4 text-primary" aria-hidden />
+            <Compass className="h-4 w-4 text-accent" aria-hidden />
             <span>{t("watchlists:discoveryChat.title", "Discover Feeds")}</span>
           </span>
           {renderTargetWatchlistControl()}

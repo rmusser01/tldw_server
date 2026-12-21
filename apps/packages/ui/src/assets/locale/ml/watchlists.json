@@ -649,7 +649,8 @@
         },
         "turnOffAudio": "ഓഡിയോ ഓഫാക്കുക",
         "manualReady": "പരിശോധന പൂർത്തിയായി. മാനുവലായി സംരക്ഷിച്ച് മോണിറ്ററുകളിൽ ഇപ്പോൾ പ്രവർത്തിപ്പിക്കുക തിരഞ്ഞെടുക്കുക.",
-        "manualReview": "സംരക്ഷിക്കുമ്പോൾ പരിശോധന തുടങ്ങില്ല. മോണിറ്ററുകളിൽ ഇപ്പോൾ പ്രവർത്തിപ്പിക്കുക തിരഞ്ഞെടുത്താൽ നിശ്ചിത വിതരണക്രമത്തിൽ റിപ്പോർട്ട് സൃഷ്ടിക്കും."
+        "manualReview": "സംരക്ഷിക്കുമ്പോൾ പരിശോധന തുടങ്ങില്ല. മോണിറ്ററുകളിൽ ഇപ്പോൾ പ്രവർത്തിപ്പിക്കുക തിരഞ്ഞെടുത്താൽ നിശ്ചിത വിതരണക്രമത്തിൽ റിപ്പോർട്ട് സൃഷ്ടിക്കും.",
+        "sendDisabledHint": "ടെസ്റ്റ് വിതരണം അയയ്ക്കാൻ ഘട്ടം 4-ൽ ഇമെയിൽ അല്ലെങ്കിൽ Chatbook വിതരണം പ്രവർത്തനക്ഷമമാക്കുക."
       },
       "activate": {
         "ready": "സമയക്രമം സജീവമാക്കി.",
@@ -683,9 +684,11 @@
         "audio": "ശബ്ദ സേവനം {{provider}} · മോഡൽ {{model}} · സാമ്പിൾ 60 സെക്കൻഡ് വരെ. എഴുത്തിന് മാത്രം ഓഡിയോ ഓഫാക്കുക.",
         "default": "സെർവർ ഡിഫോൾട്ട്",
         "noSpeech": "ടെക്സ്റ്റ് പരിശോധന ശബ്ദം സൃഷ്ടിക്കില്ല.",
-        "unknown": "ചെലവും മെമ്മറിയും അറിയില്ല. ലഭ്യതയും പ്രാദേശിക പ്രോസസ്സിങ്ങും സ്ഥിരീകരിച്ചിട്ടില്ല. ബാഹ്യ സേവനങ്ങൾക്ക് ഉറവിട ഉള്ളടക്കം ലഭിച്ചേക്കാം."
+        "unknown": "ചെലവും മെമ്മറിയും അറിയില്ല. ലഭ്യതയും പ്രാദേശിക പ്രോസസ്സിങ്ങും സ്ഥിരീകരിച്ചിട്ടില്ല. ബാഹ്യ സേവനങ്ങൾക്ക് ഉറവിട ഉള്ളടക്കം ലഭിച്ചേക്കാം.",
+        "guidance": "സംഗ്രഹങ്ങളോ ഓഡിയോയോ സൃഷ്ടിക്കുമ്പോൾ ഹോസ്റ്റഡ് ദാതാക്കൾക്ക് ഉറവിട ഭാഗങ്ങൾ ലഭിച്ചേക്കാം. സെർവറിലെ ദാതാവിനെ പരിശോധിക്കാൻ താഴെ ടെസ്റ്റ് നടത്തുക."
       },
-      "manualSave": "മാനുവലായി സംരക്ഷിക്കുക"
+      "manualSave": "മാനുവലായി സംരക്ഷിക്കുക",
+      "newMonitor": "പുതിയ ബ്രീഫിംഗ് മോണിറ്റർ"
     },
     "setupComplete": {
       "title": "സജ്ജീകരണം പൂർത്തിയായി",
@@ -815,7 +818,10 @@
         "downloadAudioAria": "ഡൗൺലോഡ് ഓഡിയോ: {{name}}",
         "retryExactAria": "വീണ്ടും ശ്രമിക്കുക {{stage}}: {{name}}",
         "reviewScript": "തിരക്കഥ പരിശോധിക്കുക",
-        "reviewScriptAria": "തിരക്കഥ പരിശോധിക്കുക: {{name}}"
+        "reviewScriptAria": "തിരക്കഥ പരിശോധിക്കുക: {{name}}",
+        "runDeliverHint": "ഈ മോണിറ്റർ ഇപ്പോൾ പ്രവർത്തിപ്പിച്ച് ക്രമീകരിച്ച വിതരണങ്ങൾ അയയ്ക്കും.",
+        "runDeliverNow": "ഇപ്പോൾ പ്രവർത്തിപ്പിച്ച് അയയ്ക്കുക",
+        "runNowHint": "പുതിയ ബ്രീഫിംഗ് സൃഷ്ടിക്കാൻ ഈ മോണിറ്റർ ഇപ്പോൾ പ്രവർത്തിപ്പിക്കും."
       },
       "announcements": {
         "blockingFailure": "{{name}} പരാജയപ്പെട്ടു. വീണ്ടെടുക്കാൻ റൺ {{runId}} പരിശോധിക്കുക.",
@@ -890,7 +896,8 @@
     },
     "allClear": {
       "scheduled": "പ്രശ്നങ്ങളൊന്നും കണ്ടെത്തിയില്ല. {{nextRun}}.",
-      "manual": "പ്രശ്നങ്ങളൊന്നും കണ്ടെത്തിയില്ല. ഒരു മോണിറ്ററും പ്രവർത്തിക്കാൻ ക്രമീകരിച്ചിട്ടില്ല."
+      "manual": "പ്രശ്നങ്ങളൊന്നും കണ്ടെത്തിയില്ല. ഒരു മോണിറ്ററും പ്രവർത്തിക്കാൻ ക്രമീകരിച്ചിട്ടില്ല.",
+      "healthy": "All feeds and monitors are healthy."
     },
     "stats": {
       "feedProblems": "പ്രശ്നമുള്ളവ {{count}}",
@@ -916,6 +923,11 @@
       "retry": "Retry requested · {{stage}} · Run #{{id}}",
       "run": "Run #{{id}} · {{status}}",
       "accepted": "Accepted"
+    },
+    "noMonitorBanner": {
+      "cta": "Create daily monitor for these feeds",
+      "description": "Set a daily schedule and report format in one guided step.",
+      "title": "You have {{count}} feeds ready — create a monitor to start collecting updates"
     }
   },
   "guide": {
@@ -1015,7 +1027,8 @@
       "delete": "ഇല്ലാതാക്കാൻ",
       "cancel": "റദ്ദാക്കാൻ",
       "update": "പുതുക്കാൻ",
-      "apply": "പ്രയോഗിക്കാൻ"
+      "apply": "പ്രയോഗിക്കാൻ",
+      "validate": "validate"
     },
     "title": "{{context}} {{operation}} കഴിഞ്ഞില്ല.",
     "details": "വിശദാംശങ്ങൾ: {{message}}",
@@ -1029,7 +1042,8 @@
       "network": "സെർവർ കണക്ഷൻ പരിശോധിച്ച് വീണ്ടും ശ്രമിക്കുക.",
       "server": "അൽപ്പസമയത്തിന് ശേഷം വീണ്ടും ശ്രമിക്കുക. ഇത് തുടർന്നും പരാജയപ്പെട്ടാൽ സെർവർ ലോഗുകൾ പരിശോധിക്കുക.",
       "notFound": "പട്ടിക പുതുക്കി, ആവശ്യപ്പെട്ട രേഖകൾ ഇപ്പോഴും നിലവിലുണ്ടെന്ന് ഉറപ്പാക്കുക.",
-      "generic": "അഭ്യർത്ഥന വീണ്ടും ശ്രമിക്കുക. പ്രശ്നം തുടർന്നാൽ സെർവർ ഡയഗ്നോസ്റ്റിക്സ് പരിശോധിക്കുക."
+      "generic": "അഭ്യർത്ഥന വീണ്ടും ശ്രമിക്കുക. പ്രശ്നം തുടർന്നാൽ സെർവർ ഡയഗ്നോസ്റ്റിക്സ് പരിശോധിക്കുക.",
+      "publishedTemplateReadOnly": "Published default templates are read-only. Use Save as copy to create an editable template."
     }
   },
   "commandPalette": {
@@ -1148,7 +1162,8 @@
       "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
       "invalidRegexBadge": "Invalid regex",
       "sampleMatched": "Matches: {{match}}",
-      "sampleNoMatch": "No match"
+      "sampleNoMatch": "No match",
+      "advancedOptions": "Advanced scope, testing & lifecycle"
     },
     "filters": {
       "status": "അറിയിപ്പിന്റെ നില",
@@ -1191,7 +1206,8 @@
       "entity": "Entity",
       "ioc": "IOC",
       "cve": "CVE",
-      "regex": "Regex"
+      "regex": "Regex",
+      "phrase": "Phrase"
     },
     "ruleGuidance": {
       "keywordPlaceholder": "e.g., supply chain compromise",
@@ -1207,7 +1223,8 @@
       "cvePlaceholder": "e.g., CVE-2026-12345",
       "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
       "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
-      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+      "regexHelper": "Matches using a regular expression (always uses regex match mode).",
+      "phrasePlaceholder": "e.g., supply chain compromise"
     },
     "matchModes": {
       "contains": "Contains",
@@ -1294,7 +1311,13 @@
     "showAllAlerts": "Show all alerts",
     "noRecordedAlerts": "No alerts recorded for this Watchlist.",
     "finishDraft": "Finish or cancel your current rule before starting one from an update.",
-    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.",
+    "allWatchlistsInboxTitle": "All Watchlists alert inbox",
+    "editRuleTitle": "Edit alert rule",
+    "exactHintWord": "Whole word / exact token (ignores case)",
+    "inboxZeroCalm": "All clear — rules check new updates automatically as your monitors run.",
+    "invalidExpiryLocal": "Choose a future local date/time or clear the end date.",
+    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions."
   },
   "healthBar": {
     "toggleLabel": "നില ബാർ കാണിക്കുക/മറയ്ക്കുക",
@@ -1377,7 +1400,8 @@
       "clusters": {
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
-    }
+    },
+    "shortLabel": "Guide"
   },
   "sources": {
     "title": "ഫീഡുകൾ",
@@ -1692,7 +1716,11 @@
     "checkNowMultiConfirmTitle_one": "{{count}} ഫീഡ് ഇപ്പോൾ പരിശോധിക്കണോ?",
     "checkNowMultiConfirmTitle_other": "{{count}} ഫീഡുകൾ ഇപ്പോൾ പരിശോധിക്കണോ?",
     "checkNowSelectedTooltip_one": "തിരഞ്ഞെടുത്ത {{count}} ഫീഡ് ഇപ്പോൾ പരിശോധിക്കുക",
-    "checkNowSelectedTooltip_other": "തിരഞ്ഞെടുത്ത {{count}} ഫീഡുകൾ ഇപ്പോൾ പരിശോധിക്കുക"
+    "checkNowSelectedTooltip_other": "തിരഞ്ഞെടുത്ത {{count}} ഫീഡുകൾ ഇപ്പോൾ പരിശോധിക്കുക",
+    "addFeed": "Add Feed",
+    "feedTools": "Feed tools",
+    "importFailedTableAria": "Failed OPML imports table",
+    "importPreviewTableAria": "OPML preflight feeds table"
   },
   "groups": {
     "title": "ഗ്രൂപ്പുകൾ",
@@ -1945,7 +1973,9 @@
         "outputs": "റിപ്പോർട്ട് ടെംപ്ലേറ്റ്"
       },
       "updateOutputPreset": "തിരഞ്ഞെടുത്തത് പുതുക്കുക",
-      "templateResolution": "സമയക്രമമുള്ള റിപ്പോർട്ടുകൾ പേര് ഉപയോഗിച്ചാണ് ടെംപ്ലേറ്റ് എടുക്കുന്നത്. പതിപ്പ് സൂക്ഷിച്ചിട്ടുണ്ടെങ്കിലും ടെംപ്ലേറ്റിലെ മാറ്റം തുടർന്നുള്ള റിപ്പോർട്ടുകളെ ബാധിക്കും."
+      "templateResolution": "സമയക്രമമുള്ള റിപ്പോർട്ടുകൾ പേര് ഉപയോഗിച്ചാണ് ടെംപ്ലേറ്റ് എടുക്കുന്നത്. പതിപ്പ് സൂക്ഷിച്ചിട്ടുണ്ടെങ്കിലും ടെംപ്ലേറ്റിലെ മാറ്റം തുടർന്നുള്ള റിപ്പോർട്ടുകളെ ബാധിക്കും.",
+      "retentionDefaultUnit": "Default retention unit",
+      "retentionTemporaryUnit": "Temporary retention unit"
     },
     "noFeeds": "ഫീഡുകളൊന്നും തിരഞ്ഞെടുത്തിട്ടില്ല",
     "scope": {
@@ -1980,7 +2010,8 @@
         "source": "ഉറവിടം",
         "reason": "കാരണം"
       },
-      "loadError": "മോണിറ്റർ പ്രിവ്യൂ ലോഡ് ചെയ്യാനായില്ല."
+      "loadError": "മോണിറ്റർ പ്രിവ്യൂ ലോഡ് ചെയ്യാനായില്ല.",
+      "tableAria": "Monitor preview items table"
     },
     "outputLinkage": {
       "label": "ഔട്ട്പുട്ട്",
@@ -2158,7 +2189,11 @@
     "intervalValue": "ഓരോ",
     "intervalValueA11y": "ഇടവേളയുടെ മൂല്യം",
     "minuteA11y": "മിനിറ്റ്",
-    "weekdayA11y": "ആഴ്ചയിലെ ദിവസം"
+    "weekdayA11y": "ആഴ്ചയിലെ ദിവസം",
+    "intervalUnitOption": {
+      "hours": "hours",
+      "minutes": "minutes"
+    }
   },
   "runs": {
     "title": "പ്രവർത്തനങ്ങൾ",
@@ -2362,7 +2397,23 @@
       "talliesExportError": "കണക്കുകൾ CSV ആയി കയറ്റുമതി ചെയ്യാനായില്ല",
       "talliesExported": "കണക്കുകൾ CSV ആയി കയറ്റുമതി ചെയ്തു",
       "cancelledTitle": "Cancelled by user",
-      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available.",
+      "briefingPipelineSubtitle": "Inspect or retry individual report, audio, and delivery stages without re-running feed collection.",
+      "briefingPipelineTitle": "Briefing pipeline stages",
+      "retryStageAction": "Retry {{stage}}",
+      "stageRetryError": "Failed to retry briefing stage",
+      "stageRetrySkipped": "Stage retry was not started.",
+      "stageRetryStarted": "Retry started for {{stage}}.",
+      "stages": {
+        "composeAudioScript": "Compose audio script",
+        "deliverChatbook": "Chatbook delivery",
+        "deliverEmail": "Email delivery",
+        "generateAudio": "Generate audio",
+        "persistAudio": "Save audio",
+        "persistAudioScript": "Save audio script",
+        "persistText": "Save report",
+        "renderText": "Generate report"
+      }
     },
     "sources": {
       "title": "ഈ റണ്ണിലെ ഫീഡുകൾ",
@@ -2556,7 +2607,8 @@
       "imported_one": "{{count}} സംരക്ഷിച്ച കാഴ്ച ഇറക്കുമതി ചെയ്തു.",
       "imported_other": "{{count}} സംരക്ഷിച്ച കാഴ്ചകൾ ഇറക്കുമതി ചെയ്തു.",
       "importPartialError_one": "{{count}} സംരക്ഷിച്ച കാഴ്ച ഇറക്കുമതി ചെയ്യാനായില്ല; വീണ്ടും ശ്രമിക്കാം.",
-      "importPartialError_other": "{{count}} സംരക്ഷിച്ച കാഴ്ചകൾ ഇറക്കുമതി ചെയ്യാനായില്ല; വീണ്ടും ശ്രമിക്കാം."
+      "importPartialError_other": "{{count}} സംരക്ഷിച്ച കാഴ്ചകൾ ഇറക്കുമതി ചെയ്യാനായില്ല; വീണ്ടും ശ്രമിക്കാം.",
+      "nameAria": "Saved view name"
     },
     "shortcuts": {
       "button": "കുറുക്കുവഴികൾ",
@@ -2582,7 +2634,11 @@
     },
     "live": {
       "selectionChanged": "{{source}} എന്നതിൽ നിന്നുള്ള {{title}} തിരഞ്ഞെടുത്തു ({{state}}).",
-      "selectionCleared": "അപ്‌ഡേറ്റൊന്നും തിരഞ്ഞെടുത്തിട്ടില്ല."
+      "selectionCleared": "അപ്‌ഡേറ്റൊന്നും തിരഞ്ഞെടുത്തിട്ടില്ല.",
+      "markedReviewed": "Marked {{title}} as read.",
+      "markedUnreviewed": "Marked {{title}} as unread.",
+      "queuedForReport": "Added {{title}} to the report queue.",
+      "removedFromReport": "Removed {{title}} from the report queue."
     },
     "alertSummary": {
       "openAlerts": "അറിയിപ്പുകൾ തുറക്കുക",
@@ -2646,7 +2702,19 @@
     "removeFromReportQueue": "റിപ്പോർട്ട് നിരയിൽ നിന്ന് നീക്കുക",
     "addToReportQueue": "റിപ്പോർട്ട് നിരയിൽ ചേർക്കുക",
     "seedAlert": "ലേഖനത്തിൽ നിന്ന് അലർട്ട് സൃഷ്ടിക്കുക",
-    "descriptionRows": "വിവരണ വരികൾ"
+    "descriptionRows": "വിവരണ വരികൾ",
+    "openNotes": "Open Notes",
+    "openReadingList": "Open Reading List",
+    "queueForReport": "Queue for report",
+    "queueForReportHint": "Queue for report (s)",
+    "removeFromReportQueueHint": "Remove from report queue (s)",
+    "saveToNotes": "Save to Notes",
+    "saveToNotesError": "Failed to save to Notes.",
+    "saveToNotesHint": "Save article to Notes",
+    "savedToNotes": "Saved to Notes.",
+    "savedToNotesButton": "Saved to Notes",
+    "showHidden": "Show hidden",
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed"
   },
   "reports": {
     "builder": {
@@ -2904,7 +2972,28 @@
     "untitledReplacement": "Untitled report",
     "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
     "cancelReplacement": "Cancel replacement",
-    "createReplacement": "New report from {{count}}"
+    "createReplacement": "New report from {{count}}",
+    "audioSkipBack": "Back 15 seconds",
+    "audioSkipForward": "Forward 15 seconds",
+    "audioSpeedAria": "Playback speed",
+    "audioSpeedLabel": "Speed",
+    "inlineAudioError": "Could not play audio inline. Open preview for details.",
+    "searchAria": "Search reports",
+    "searchPlaceholder": "Search reports...",
+    "stageRecoveryAvailable": "Stage recovery available",
+    "tabs": {
+      "aria": "Report sections",
+      "audio": "Audio",
+      "deliveryStages": "Delivery & Stages",
+      "evidence": "Evidence",
+      "report": "Report"
+    },
+    "typeFilter": {
+      "all": "All",
+      "audio": "Audio",
+      "written": "Written"
+    },
+    "typeFilterAria": "Filter by report type"
   },
   "templates": {
     "title": "ടെംപ്ലേറ്റുകൾ",
@@ -3011,7 +3100,9 @@
       "liveEmpty": "ഇതുവരെ പ്രിവ്യൂ ഉള്ളടക്കമില്ല. അൽപ്പസമയത്തിനകം ടെംപ്ലേറ്റ് തയ്യാറാകും.",
       "sampleDataOption": "Sample briefing data (built-in)",
       "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
-      "useSampleData": "Preview with sample data"
+      "useSampleData": "Preview with sample data",
+      "runAria": "Preview run or sample data",
+      "runLabel": "Monitor"
     },
     "docs": {
       "tab": "വേരിയബിളുകൾ",
@@ -3086,7 +3177,7 @@
       "title": "Visual block composer",
       "addBlock": "Add {{label}}",
       "addRawCode": "Add Raw Code",
-      "sectionGeneration": "Manual section generation",
+      "sectionGeneration": "Run-backed section draft (deterministic)",
       "selectRunPlaceholder": "Select run for section generation",
       "emptyTitle": "No visual blocks yet",
       "emptyDescription": "Add blocks above to start building this template.",
@@ -3104,7 +3195,20 @@
         "long": "Long"
       },
       "sourcePlaceholder": "Block content/Jinja source",
-      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+      "generateDisabledHint": "Select a completed run above to generate this section with AI.",
+      "blocks": {
+        "CtaFooterBlock": "CTA Footer",
+        "FinalFlowCheckBlock": "Final Flow Check",
+        "GroupSectionBlock": "Group Section",
+        "HeaderBlock": "Header",
+        "IntroSummaryBlock": "Intro Summary",
+        "ItemLoopBlock": "Item Loop",
+        "RawCodeBlock": "Raw Code"
+      },
+      "lengthAria": "{{label}} length",
+      "promptAria": "{{label}} prompt",
+      "sourceAria": "{{label}} content source",
+      "styleAria": "{{label}} style hint"
     },
     "flowCheck": {
       "title": "Final flow-check",
@@ -3118,19 +3222,34 @@
       "reject": "Reject",
       "revert": "Revert",
       "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
-      "run": "Run flow-check"
+      "run": "Run flow-check",
+      "selectCompletedRunTooltip": "Select a completed run to run structural lint"
     },
     "hideReferencePanel": "Hide variables & snippets",
     "showReferencePanel": "Show variables & snippets",
     "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
     "snippets": {
       "searchPlaceholder": "Search snippets…",
-      "empty": "No matching snippets found."
+      "empty": "No matching snippets found.",
+      "categories": {
+        "basic": "Basic",
+        "conditional": "Conditional",
+        "groups": "Groups",
+        "summary": "Summary"
+      }
     },
     "insert": "Insert",
     "variables": {
       "searchPlaceholder": "Search variables…",
-      "empty": "No matching variables found."
+      "empty": "No matching variables found.",
+      "categories": {
+        "conditional": "Conditional / Summary",
+        "groups": "Groups",
+        "item": "Item (inside loop)",
+        "job": "Job",
+        "run": "Run",
+        "top_level": "Top-level"
+      }
     },
     "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
     "assignError": "Failed to assign template to monitor.",
@@ -3140,7 +3259,20 @@
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
     "assignModalDescription": "Choose a monitor to use \\",
-    "assignMonitorPlaceholder": "Select a monitor"
+    "assignMonitorPlaceholder": "Select a monitor",
+    "context": "template",
+    "readOnlyCannotDelete": "Published default templates are read-only",
+    "readOnlyDefaultBadge": "Read-only default — Save as copy",
+    "readOnlyDefaultDescription": "Published default templates cannot be overwritten in place. Save a copy to customize this template.",
+    "readOnlySaveError": "Published default templates are read-only. Click \"Save as copy\" to save your changes under a new name.",
+    "saveAsCopy": "Save as copy",
+    "saveAsCopyNotice": "Saving as a new editable copy ({{name}}). You can customize the name before saving.",
+    "saveCopyAction": "Save copy",
+    "validationContext": "template syntax",
+    "validationUnavailable": "Template syntax check could not reach the server.",
+    "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
+    "validationWarningTitle": "Syntax verification unavailable",
+    "viewOrCopy": "View / Save as copy"
   },
   "settings": {
     "title": "ക്രമീകരണങ്ങൾ",
@@ -3182,7 +3314,9 @@
         "subscribed": "ഉൾപ്പെടുത്തി",
         "topic": "Tracked topic"
       },
-      "trackedTopicsTitle": "Tracked topics"
+      "trackedTopicsTitle": "Tracked topics",
+      "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
+      "openInAlerts": "Open Tracked topics in Alerts"
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3236,7 +3370,11 @@
   "audioProvider": {
     "title": "തയ്യാറായ സംഭാഷണ ദാതാവ് ഇല്ല",
     "action": "സംഭാഷണ ക്രമീകരണങ്ങൾ തുറക്കുക",
-    "description": "പ്രവർത്തിക്കുന്ന ഒരു സംഭാഷണ ദാതാവ് ഈ സെർവറിൽ ഉണ്ടാകുന്നതുവരെ ഓഡിയോ പരാജയപ്പെടും. എഴുത്ത് സംക്ഷിപ്തങ്ങളെ ഇത് ബാധിക്കില്ല."
+    "description": "പ്രവർത്തിക്കുന്ന ഒരു സംഭാഷണ ദാതാവ് ഈ സെർവറിൽ ഉണ്ടാകുന്നതുവരെ ഓഡിയോ പരാജയപ്പെടും. എഴുത്ത് സംക്ഷിപ്തങ്ങളെ ഇത് ബാധിക്കില്ല.",
+    "noVoicesDescription": "The speech service is reachable, but no voices are configured for audio briefings. Written briefings are not affected.",
+    "noVoicesTitle": "No speech voices available",
+    "unknownDescription": "Audio briefings may fail if a speech provider is not configured on this server. Written briefings are not affected.",
+    "unknownTitle": "Speech provider status could not be verified"
   },
   "setupRequired": "ഫീഡുകൾ നിരീക്ഷിക്കാനും ഷെഡ്യൂൾ ചെയ്ത ജോലികൾ പ്രവർത്തിപ്പിക്കാനും ഔട്ട്പുട്ടുകൾ സംരക്ഷിക്കാനും നിരീക്ഷണപ്പട്ടികകൾക്ക് ബന്ധിപ്പിച്ച tldw സെർവർ ആവശ്യമാണ്.",
   "catalog": {
@@ -3359,7 +3497,8 @@
     "appliedSummary_other": "{{name}}-ലേക്ക് {{count}} ഫീഡുകൾ ചേർത്തു.",
     "appliedSummaryWithExisting_one": "{{name}}-ലേക്ക് {{count}} പുതിയ ഫീഡ് ചേർത്തു ({{existing}} എണ്ണം ഇതിനകം ട്രാക്ക് ചെയ്യുന്നു).",
     "appliedSummaryWithExisting_other": "{{name}}-ലേക്ക് {{count}} പുതിയ ഫീഡുകൾ ചേർത്തു ({{existing}} എണ്ണം ഇതിനകം ട്രാക്ക് ചെയ്യുന്നു).",
-    "discoverMoreWithAi": "AI ഉപയോഗിച്ച് കൂടുതൽ കണ്ടെത്തുക"
+    "discoverMoreWithAi": "AI ഉപയോഗിച്ച് കൂടുതൽ കണ്ടെത്തുക",
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
   },
   "setup": {
     "scheduledSuccess": "ബ്രീഫിങ്ങിന് സമയം നിശ്ചയിച്ചു. മോണിറ്ററുകളിൽ ഫീഡുകളോ ഫിൽട്ടറുകളോ വിതരണമോ തിരുത്തുക.",

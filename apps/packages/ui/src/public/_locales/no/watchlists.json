@@ -7453,5 +7453,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "Kjører denne overvåkningen nå og sender konfigurerte leveringer."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "Kjør og lever nå"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "Kjører denne overvåkningen nå for å lage en ny oppdatering."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "Ny oppdateringsovervåking"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "Eksterne leverandører kan motta kildeutdrag ved generering av sammendrag eller lyd. Kjør en test nedenfor for å bekrefte serverens konfigurerte leverandør."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "Aktiver e-post- eller Chatbook-levering i trinn 4 for å sende en testlevering."
   }
 }

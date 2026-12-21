@@ -7453,5 +7453,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "立即執行此監控並傳送已設定的發佈。"
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "立即執行並發佈"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "立即執行此監控以產生新的簡報。"
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "新增簡報監控"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "產生摘要或音訊時，託管供應商可能會收到來源摘錄。請在下方執行測試以驗證伺服器設定的供應商。"
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "請在步驟 4 啟用電子郵件或 Chatbook 發佈以傳送測試發佈。"
   }
 }

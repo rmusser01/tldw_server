@@ -120,7 +120,10 @@ export interface WatchlistGroup {
   name: string
   description?: string | null
   parent_group_id?: number | null
+  source_count?: number
 }
+
+export type WatchlistSourceHealthFilter = "healthy" | "paused" | "error" | "inactive"
 
 export interface WatchlistGroupCreate {
   name: string
@@ -779,6 +782,7 @@ export interface WatchlistItemSavedView {
 
 export type WatchlistContentAlertRuleKind =
   | "keyword"
+  | "phrase"
   | "regex"
   | "descriptor"
   | "classification"
@@ -1078,6 +1082,8 @@ export interface WatchlistTemplate {
   composer_schema_version?: string | null
   composer_sync_hash?: string | null
   composer_sync_status?: "in_sync" | "needs_repair" | "recovered_from_code" | null
+  is_published?: boolean
+  read_only?: boolean
 }
 
 export interface WatchlistTemplateCreate {
@@ -1090,6 +1096,8 @@ export interface WatchlistTemplateCreate {
   composer_schema_version?: string | null
   composer_sync_hash?: string | null
   composer_sync_status?: "in_sync" | "needs_repair" | "recovered_from_code" | null
+  is_published?: boolean
+  read_only?: boolean
 }
 
 export interface WatchlistTemplateVersionSummary {
@@ -1227,6 +1235,21 @@ export interface PaginatedResponse<T> {
   page?: number
   size?: number
   has_more?: boolean
+}
+
+export interface WatchlistSourcesListResponse extends PaginatedResponse<WatchlistSource> {
+  paused_count?: number
+}
+
+export interface WatchlistContentAlertMarkAllReadRequest {
+  severity?: WatchlistContentAlertSeverity
+  rule_id?: number
+  source_id?: number
+  q?: string
+}
+
+export interface WatchlistContentAlertMarkAllReadResponse {
+  updated: number
 }
 
 export interface SourceCheckNowItem {

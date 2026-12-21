@@ -8257,5 +8257,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "يشغّل هذا المراقب الآن ويرسل التسليمات المكوّنة."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "تشغيل وإرسال الآن"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "يشغّل هذا المراقب الآن لإنشاء موجز جديد."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "مراقب موجز جديد"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "قد يتلقى المزودون المستضافون مقتطفات من المصادر عند إنشاء الملخصات أو الصوت. شغّل اختباراً أدناه للتحقق من المزود المكوّن على الخادم."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "فعّل التسليم عبر البريد الإلكتروني أو Chatbook في الخطوة 4 لإرسال تسليم تجريبي."
   }
 }

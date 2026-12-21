@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react"
-import { Button, Checkbox, Modal, Popover } from "antd"
+import { Button, Checkbox, Modal, Popover, Tooltip } from "antd"
 import {
   AlertCircle,
   ChevronRight,
@@ -67,6 +67,7 @@ export interface LatestBriefingProps {
   onTestNow: (jobId?: number) => void
   onViewReports: () => void
   onReviewDeliverySettings: (jobId: number) => void
+  onSetupBriefing?: () => void
 }
 
 const ACTION_CLASS = "min-h-11 whitespace-normal text-start"
@@ -275,7 +276,8 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
   pendingStage = null,
   onTestNow,
   onViewReports,
-  onReviewDeliverySettings
+  onReviewDeliverySettings,
+  onSetupBriefing
 }) => {
   const { t, i18n } = useTranslation(["watchlists", "common"])
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -441,6 +443,16 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 ? t("watchlists:overview.latest.actions.testNow", "Run now")
                 : t("watchlists:overview.pipelineSetup.open", "Set up briefing")}
             </Button>
+            {emptyJobId && onSetupBriefing && (
+              <Button
+                type="text"
+                className={ACTION_CLASS}
+                onClick={onSetupBriefing}
+                data-testid="watchlists-overview-setup-briefing"
+              >
+                {t("watchlists:overview.pipelineSetup.newMonitor", "New briefing monitor")}
+              </Button>
+            )}
           </div>
         </div>
       </section>
@@ -1045,16 +1057,32 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             </Button>
           ))}
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Button
-              className={`flex-1 ${ACTION_CLASS}`}
-              aria-label={`${t("watchlists:overview.latest.actions.testNow", "Run now")}: ${objectName}`}
-              loading={startingRun}
-              disabled={startingRun || !!pendingStage}
-              aria-busy={startingRun}
-              onClick={() => onTestNow(projection.job_id)}
+            <Tooltip
+              title={
+                deliveryRows.length > 0
+                  ? t(
+                      "watchlists:overview.latest.actions.runDeliverHint",
+                      "Runs this monitor now and sends configured deliveries."
+                    )
+                  : t(
+                      "watchlists:overview.latest.actions.runNowHint",
+                      "Runs this monitor now to generate a fresh briefing."
+                    )
+              }
             >
-              {t("watchlists:overview.latest.actions.testNow", "Run now")}
-            </Button>
+              <Button
+                className={`flex-1 ${ACTION_CLASS}`}
+                aria-label={`${t("watchlists:overview.latest.actions.testNow", "Run now")}: ${objectName}`}
+                loading={startingRun}
+                disabled={startingRun || !!pendingStage}
+                aria-busy={startingRun}
+                onClick={() => onTestNow(projection.job_id)}
+              >
+                {deliveryRows.length > 0
+                  ? t("watchlists:overview.latest.actions.runDeliverNow", "Run & deliver now")
+                  : t("watchlists:overview.latest.actions.testNow", "Run now")}
+              </Button>
+            </Tooltip>
             <Popover
               trigger="click"
               placement="bottomRight"
@@ -1073,6 +1101,18 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           <Button block type="text" className={`${ACTION_CLASS} !text-primaryStrong dark:!text-primary hover:underline`} onClick={onViewReports}>
             {t("watchlists:overview.latest.actions.viewReports", "View all reports")}
           </Button>
+          {onSetupBriefing && (
+            <Button
+              block
+              type="text"
+              size="small"
+              className="whitespace-normal text-start text-text-muted hover:text-text"
+              onClick={onSetupBriefing}
+              data-testid="watchlists-overview-setup-briefing"
+            >
+              {t("watchlists:overview.pipelineSetup.newMonitor", "New briefing monitor")}
+            </Button>
+          )}
         </aside>
       </div>
     </section>

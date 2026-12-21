@@ -649,7 +649,8 @@
         },
         "turnOffAudio": "Slå lyd fra",
         "manualReady": "Test fuldført. Gem til manuel brug og vælg Kør nu under Overvågninger.",
-        "manualReview": "Ingen automatiske tjek ved lagring. Kør nu under Overvågninger opretter rapporten med den valgte levering."
+        "manualReview": "Ingen automatiske tjek ved lagring. Kør nu under Overvågninger opretter rapporten med den valgte levering.",
+        "sendDisabledHint": "Aktivér e-mail- eller Chatbook-levering i trin 4 for at sende en testlevering."
       },
       "activate": {
         "ready": "Tidsplan aktiveret.",
@@ -683,9 +684,11 @@
         "audio": "Taletjeneste {{provider}} · Model {{model}} · Prøve op til 60 s. Slå lyd fra for kun at få tekst.",
         "default": "Serverens standard",
         "noSpeech": "Teksttest bruger ikke talesyntese.",
-        "unknown": "Pris og hukommelse ukendt. Tilgængelighed og lokal behandling er ikke bekræftet. Eksterne tjenester kan modtage kildetekst."
+        "unknown": "Pris og hukommelse ukendt. Tilgængelighed og lokal behandling er ikke bekræftet. Eksterne tjenester kan modtage kildetekst.",
+        "guidance": "Hostede udbydere kan modtage kildeuddrag ved oprettelse af resuméer eller lyd. Kør en test nedenfor for at bekræfte serverens konfigurerede udbyder."
       },
-      "manualSave": "Gem til manuel brug"
+      "manualSave": "Gem til manuel brug",
+      "newMonitor": "Ny briefing-overvågning"
     },
     "setupComplete": {
       "title": "Opsætningen er fuldført",
@@ -815,7 +818,10 @@
         "downloadAudioAria": "Download lyd: {{name}}",
         "retryExactAria": "Prøv igen: {{stage}} ({{name}})",
         "reviewScript": "Gennemgå manuskript",
-        "reviewScriptAria": "Gennemgå manuskript: {{name}}"
+        "reviewScriptAria": "Gennemgå manuskript: {{name}}",
+        "runDeliverHint": "Kører denne overvågning nu og sender konfigurerede leveringer.",
+        "runDeliverNow": "Kør og lever nu",
+        "runNowHint": "Kører denne overvågning nu for at oprette en ny briefing."
       },
       "announcements": {
         "blockingFailure": "{{name}} mislykkedes. Undersøg kørsel {{runId}} for at løse problemet.",
@@ -890,7 +896,8 @@
     },
     "allClear": {
       "scheduled": "Ingen problemer fundet. {{nextRun}}.",
-      "manual": "Ingen problemer fundet. Ingen overvågning er planlagt til at køre."
+      "manual": "Ingen problemer fundet. Ingen overvågning er planlagt til at køre.",
+      "healthy": "All feeds and monitors are healthy."
     },
     "stats": {
       "feedProblems": "{{count}} med problemer",
@@ -916,6 +923,11 @@
       "retry": "Retry requested · {{stage}} · Run #{{id}}",
       "run": "Run #{{id}} · {{status}}",
       "accepted": "Accepted"
+    },
+    "noMonitorBanner": {
+      "cta": "Create daily monitor for these feeds",
+      "description": "Set a daily schedule and report format in one guided step.",
+      "title": "You have {{count}} feeds ready — create a monitor to start collecting updates"
     }
   },
   "guide": {
@@ -1015,7 +1027,8 @@
       "delete": "sletning",
       "cancel": "annullering",
       "update": "opdatering",
-      "apply": "anvendelse"
+      "apply": "anvendelse",
+      "validate": "validate"
     },
     "title": "{{context}}: {{operation}} mislykkedes.",
     "details": "Detaljer: {{message}}",
@@ -1029,7 +1042,8 @@
       "network": "Kontrollér serverforbindelsen, og prøv igen.",
       "server": "Prøv igen om et øjeblik. Hvis det bliver ved med at mislykkes, så tjek serverens logge.",
       "notFound": "Opdater listen, og kontrollér, at de anmodede poster stadig findes.",
-      "generic": "Prøv anmodningen igen. Hvis problemet fortsætter, så gennemgå serverens diagnostik."
+      "generic": "Prøv anmodningen igen. Hvis problemet fortsætter, så gennemgå serverens diagnostik.",
+      "publishedTemplateReadOnly": "Published default templates are read-only. Use Save as copy to create an editable template."
     }
   },
   "commandPalette": {
@@ -1148,7 +1162,8 @@
       "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
       "invalidRegexBadge": "Invalid regex",
       "sampleMatched": "Matches: {{match}}",
-      "sampleNoMatch": "No match"
+      "sampleNoMatch": "No match",
+      "advancedOptions": "Advanced scope, testing & lifecycle"
     },
     "filters": {
       "status": "Advarselsstatus",
@@ -1191,7 +1206,8 @@
       "entity": "Entity",
       "ioc": "IOC",
       "cve": "CVE",
-      "regex": "Regex"
+      "regex": "Regex",
+      "phrase": "Phrase"
     },
     "ruleGuidance": {
       "keywordPlaceholder": "e.g., supply chain compromise",
@@ -1207,7 +1223,8 @@
       "cvePlaceholder": "e.g., CVE-2026-12345",
       "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
       "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
-      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+      "regexHelper": "Matches using a regular expression (always uses regex match mode).",
+      "phrasePlaceholder": "e.g., supply chain compromise"
     },
     "matchModes": {
       "contains": "Contains",
@@ -1294,7 +1311,13 @@
     "showAllAlerts": "Show all alerts",
     "noRecordedAlerts": "No alerts recorded for this Watchlist.",
     "finishDraft": "Finish or cancel your current rule before starting one from an update.",
-    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.",
+    "allWatchlistsInboxTitle": "All Watchlists alert inbox",
+    "editRuleTitle": "Edit alert rule",
+    "exactHintWord": "Whole word / exact token (ignores case)",
+    "inboxZeroCalm": "All clear — rules check new updates automatically as your monitors run.",
+    "invalidExpiryLocal": "Choose a future local date/time or clear the end date.",
+    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions."
   },
   "healthBar": {
     "toggleLabel": "Vis/skjul statuslinjen",
@@ -1377,7 +1400,8 @@
       "clusters": {
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
-    }
+    },
+    "shortLabel": "Guide"
   },
   "sources": {
     "title": "Feeds",
@@ -1692,7 +1716,11 @@
     "checkNowMultiConfirmTitle_one": "Kontrollér {{count}} feed nu?",
     "checkNowMultiConfirmTitle_other": "Kontrollér {{count}} feeds nu?",
     "checkNowSelectedTooltip_one": "Kontrollér {{count}} valgt feed nu",
-    "checkNowSelectedTooltip_other": "Kontrollér {{count}} valgte feeds nu"
+    "checkNowSelectedTooltip_other": "Kontrollér {{count}} valgte feeds nu",
+    "addFeed": "Add Feed",
+    "feedTools": "Feed tools",
+    "importFailedTableAria": "Failed OPML imports table",
+    "importPreviewTableAria": "OPML preflight feeds table"
   },
   "groups": {
     "title": "Grupper",
@@ -1945,7 +1973,9 @@
         "outputs": "Rapportskabelon"
       },
       "updateOutputPreset": "Opdater valgte",
-      "templateResolution": "Planlagte rapporter henter skabelonen efter navn. Ændringer i skabelonen påvirker kommende rapporter, selv hvis en version tidligere er gemt."
+      "templateResolution": "Planlagte rapporter henter skabelonen efter navn. Ændringer i skabelonen påvirker kommende rapporter, selv hvis en version tidligere er gemt.",
+      "retentionDefaultUnit": "Default retention unit",
+      "retentionTemporaryUnit": "Temporary retention unit"
     },
     "noFeeds": "Ingen feeds valgt",
     "scope": {
@@ -1980,7 +2010,8 @@
         "source": "Kilde",
         "reason": "Årsag"
       },
-      "loadError": "Forhåndsvisningen af overvågningen kunne ikke indlæses."
+      "loadError": "Forhåndsvisningen af overvågningen kunne ikke indlæses.",
+      "tableAria": "Monitor preview items table"
     },
     "outputLinkage": {
       "label": "Output",
@@ -2158,7 +2189,11 @@
     "intervalValue": "Hver",
     "intervalValueA11y": "Intervalværdi",
     "minuteA11y": "Minut",
-    "weekdayA11y": "Ugedag"
+    "weekdayA11y": "Ugedag",
+    "intervalUnitOption": {
+      "hours": "hours",
+      "minutes": "minutes"
+    }
   },
   "runs": {
     "title": "Aktivitet",
@@ -2362,7 +2397,23 @@
       "talliesExportError": "Tællinger kunne ikke eksporteres som CSV",
       "talliesExported": "Tællinger eksporteret som CSV",
       "cancelledTitle": "Cancelled by user",
-      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available.",
+      "briefingPipelineSubtitle": "Inspect or retry individual report, audio, and delivery stages without re-running feed collection.",
+      "briefingPipelineTitle": "Briefing pipeline stages",
+      "retryStageAction": "Retry {{stage}}",
+      "stageRetryError": "Failed to retry briefing stage",
+      "stageRetrySkipped": "Stage retry was not started.",
+      "stageRetryStarted": "Retry started for {{stage}}.",
+      "stages": {
+        "composeAudioScript": "Compose audio script",
+        "deliverChatbook": "Chatbook delivery",
+        "deliverEmail": "Email delivery",
+        "generateAudio": "Generate audio",
+        "persistAudio": "Save audio",
+        "persistAudioScript": "Save audio script",
+        "persistText": "Save report",
+        "renderText": "Generate report"
+      }
     },
     "sources": {
       "title": "Feeds i denne kørsel",
@@ -2556,7 +2607,8 @@
       "imported_one": "{{count}} gemt visning importeret.",
       "imported_other": "{{count}} gemte visninger importeret.",
       "importPartialError_one": "{{count}} gemt visning kunne ikke importeres og kan prøves igen.",
-      "importPartialError_other": "{{count}} gemte visninger kunne ikke importeres og kan prøves igen."
+      "importPartialError_other": "{{count}} gemte visninger kunne ikke importeres og kan prøves igen.",
+      "nameAria": "Saved view name"
     },
     "shortcuts": {
       "button": "Genveje",
@@ -2582,7 +2634,11 @@
     },
     "live": {
       "selectionChanged": "Valgte {{title}} fra {{source}} ({{state}}).",
-      "selectionCleared": "Ingen opdatering valgt."
+      "selectionCleared": "Ingen opdatering valgt.",
+      "markedReviewed": "Marked {{title}} as read.",
+      "markedUnreviewed": "Marked {{title}} as unread.",
+      "queuedForReport": "Added {{title}} to the report queue.",
+      "removedFromReport": "Removed {{title}} from the report queue."
     },
     "alertSummary": {
       "openAlerts": "Åbn Advarsler",
@@ -2646,7 +2702,19 @@
     "removeFromReportQueue": "Fjern fra rapportkø",
     "addToReportQueue": "Føj til rapportkø",
     "seedAlert": "Opret advarsel fra artikel",
-    "descriptionRows": "Beskrivelseslinjer"
+    "descriptionRows": "Beskrivelseslinjer",
+    "openNotes": "Open Notes",
+    "openReadingList": "Open Reading List",
+    "queueForReport": "Queue for report",
+    "queueForReportHint": "Queue for report (s)",
+    "removeFromReportQueueHint": "Remove from report queue (s)",
+    "saveToNotes": "Save to Notes",
+    "saveToNotesError": "Failed to save to Notes.",
+    "saveToNotesHint": "Save article to Notes",
+    "savedToNotes": "Saved to Notes.",
+    "savedToNotesButton": "Saved to Notes",
+    "showHidden": "Show hidden",
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed"
   },
   "reports": {
     "builder": {
@@ -2904,7 +2972,28 @@
     "untitledReplacement": "Untitled report",
     "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
     "cancelReplacement": "Cancel replacement",
-    "createReplacement": "New report from {{count}}"
+    "createReplacement": "New report from {{count}}",
+    "audioSkipBack": "Back 15 seconds",
+    "audioSkipForward": "Forward 15 seconds",
+    "audioSpeedAria": "Playback speed",
+    "audioSpeedLabel": "Speed",
+    "inlineAudioError": "Could not play audio inline. Open preview for details.",
+    "searchAria": "Search reports",
+    "searchPlaceholder": "Search reports...",
+    "stageRecoveryAvailable": "Stage recovery available",
+    "tabs": {
+      "aria": "Report sections",
+      "audio": "Audio",
+      "deliveryStages": "Delivery & Stages",
+      "evidence": "Evidence",
+      "report": "Report"
+    },
+    "typeFilter": {
+      "all": "All",
+      "audio": "Audio",
+      "written": "Written"
+    },
+    "typeFilterAria": "Filter by report type"
   },
   "templates": {
     "title": "Skabeloner",
@@ -3011,7 +3100,9 @@
       "liveEmpty": "Intet indhold til forhåndsvisning endnu. Skabelonen gengives efter et øjeblik.",
       "sampleDataOption": "Sample briefing data (built-in)",
       "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
-      "useSampleData": "Preview with sample data"
+      "useSampleData": "Preview with sample data",
+      "runAria": "Preview run or sample data",
+      "runLabel": "Monitor"
     },
     "docs": {
       "tab": "Variabler",
@@ -3086,7 +3177,7 @@
       "title": "Visual block composer",
       "addBlock": "Add {{label}}",
       "addRawCode": "Add Raw Code",
-      "sectionGeneration": "Manual section generation",
+      "sectionGeneration": "Run-backed section draft (deterministic)",
       "selectRunPlaceholder": "Select run for section generation",
       "emptyTitle": "No visual blocks yet",
       "emptyDescription": "Add blocks above to start building this template.",
@@ -3104,7 +3195,20 @@
         "long": "Long"
       },
       "sourcePlaceholder": "Block content/Jinja source",
-      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+      "generateDisabledHint": "Select a completed run above to generate this section with AI.",
+      "blocks": {
+        "CtaFooterBlock": "CTA Footer",
+        "FinalFlowCheckBlock": "Final Flow Check",
+        "GroupSectionBlock": "Group Section",
+        "HeaderBlock": "Header",
+        "IntroSummaryBlock": "Intro Summary",
+        "ItemLoopBlock": "Item Loop",
+        "RawCodeBlock": "Raw Code"
+      },
+      "lengthAria": "{{label}} length",
+      "promptAria": "{{label}} prompt",
+      "sourceAria": "{{label}} content source",
+      "styleAria": "{{label}} style hint"
     },
     "flowCheck": {
       "title": "Final flow-check",
@@ -3118,19 +3222,34 @@
       "reject": "Reject",
       "revert": "Revert",
       "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
-      "run": "Run flow-check"
+      "run": "Run flow-check",
+      "selectCompletedRunTooltip": "Select a completed run to run structural lint"
     },
     "hideReferencePanel": "Hide variables & snippets",
     "showReferencePanel": "Show variables & snippets",
     "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
     "snippets": {
       "searchPlaceholder": "Search snippets…",
-      "empty": "No matching snippets found."
+      "empty": "No matching snippets found.",
+      "categories": {
+        "basic": "Basic",
+        "conditional": "Conditional",
+        "groups": "Groups",
+        "summary": "Summary"
+      }
     },
     "insert": "Insert",
     "variables": {
       "searchPlaceholder": "Search variables…",
-      "empty": "No matching variables found."
+      "empty": "No matching variables found.",
+      "categories": {
+        "conditional": "Conditional / Summary",
+        "groups": "Groups",
+        "item": "Item (inside loop)",
+        "job": "Job",
+        "run": "Run",
+        "top_level": "Top-level"
+      }
     },
     "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
     "assignError": "Failed to assign template to monitor.",
@@ -3140,7 +3259,20 @@
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
     "assignModalDescription": "Choose a monitor to use \\",
-    "assignMonitorPlaceholder": "Select a monitor"
+    "assignMonitorPlaceholder": "Select a monitor",
+    "context": "template",
+    "readOnlyCannotDelete": "Published default templates are read-only",
+    "readOnlyDefaultBadge": "Read-only default — Save as copy",
+    "readOnlyDefaultDescription": "Published default templates cannot be overwritten in place. Save a copy to customize this template.",
+    "readOnlySaveError": "Published default templates are read-only. Click \"Save as copy\" to save your changes under a new name.",
+    "saveAsCopy": "Save as copy",
+    "saveAsCopyNotice": "Saving as a new editable copy ({{name}}). You can customize the name before saving.",
+    "saveCopyAction": "Save copy",
+    "validationContext": "template syntax",
+    "validationUnavailable": "Template syntax check could not reach the server.",
+    "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
+    "validationWarningTitle": "Syntax verification unavailable",
+    "viewOrCopy": "View / Save as copy"
   },
   "settings": {
     "title": "Indstillinger",
@@ -3182,7 +3314,9 @@
         "subscribed": "Inkluderet",
         "topic": "Tracked topic"
       },
-      "trackedTopicsTitle": "Tracked topics"
+      "trackedTopicsTitle": "Tracked topics",
+      "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
+      "openInAlerts": "Open Tracked topics in Alerts"
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3236,7 +3370,11 @@
   "audioProvider": {
     "title": "Ingen udbyder af talesyntese er klar",
     "action": "Åbn indstillinger for talesyntese",
-    "description": "Lyd mislykkes, indtil denne server har en fungerende udbyder af talesyntese. Skriftlige briefinger påvirkes ikke."
+    "description": "Lyd mislykkes, indtil denne server har en fungerende udbyder af talesyntese. Skriftlige briefinger påvirkes ikke.",
+    "noVoicesDescription": "The speech service is reachable, but no voices are configured for audio briefings. Written briefings are not affected.",
+    "noVoicesTitle": "No speech voices available",
+    "unknownDescription": "Audio briefings may fail if a speech provider is not configured on this server. Written briefings are not affected.",
+    "unknownTitle": "Speech provider status could not be verified"
   },
   "setupRequired": "Overvågningslister kræver din tilsluttede tldw-server for at overvåge feeds, køre planlagte job og gemme output.",
   "catalog": {
@@ -3359,7 +3497,8 @@
     "appliedSummary_other": "Tilføjede {{count}} feeds til {{name}}.",
     "appliedSummaryWithExisting_one": "Tilføjede {{count}} nyt feed ({{existing}} allerede sporet) til {{name}}.",
     "appliedSummaryWithExisting_other": "Tilføjede {{count}} nye feeds ({{existing}} allerede sporet) til {{name}}.",
-    "discoverMoreWithAi": "Opdag mere med AI"
+    "discoverMoreWithAi": "Opdag mere med AI",
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
   },
   "setup": {
     "scheduledSuccess": "Briefingen er planlagt. Rediger feeds, filtre eller levering i Overvågninger.",

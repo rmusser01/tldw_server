@@ -37,6 +37,7 @@ export const TemplateVariablesPanel: React.FC<TemplateVariablesPanelProps> = ({ 
   return (
     <div className="space-y-3" data-testid="template-variables-panel">
       <Input
+        aria-label={t("watchlists:templates.variables.searchPlaceholder", "Search variables…")}
         placeholder={t("watchlists:templates.variables.searchPlaceholder", "Search variables…")}
         value={search}
         onChange={(e) => setSearch(e.target.value)}

@@ -1186,19 +1186,35 @@ body {
   .watchlists-pipeline-wizard .ant-radio-wrapper,
   .watchlists-pipeline-wizard .ant-checkbox-wrapper,
   .watchlists-pipeline-wizard .ant-switch,
-  .watchlists-pipeline-wizard .ant-btn {
+  .watchlists-pipeline-wizard .ant-btn,
+  .watchlists-root .ant-input,
+  .watchlists-root .ant-input-number,
+  .watchlists-root .ant-input-number-input-wrap,
+  .watchlists-root .ant-input-number-input,
+  .watchlists-root .ant-select-selector,
+  .watchlists-root .ant-select-selection-search-input,
+  .watchlists-root .ant-radio-wrapper,
+  .watchlists-root .ant-checkbox-wrapper,
+  .watchlists-root .ant-switch,
+  .watchlists-root .ant-btn {
     min-height: 44px !important;
   }
 
   .watchlists-pipeline-wizard .ant-radio-wrapper,
   .watchlists-pipeline-wizard .ant-checkbox-wrapper,
   .watchlists-pipeline-wizard .ant-switch,
-  .watchlists-pipeline-wizard .ant-btn {
+  .watchlists-pipeline-wizard .ant-btn,
+  .watchlists-root .ant-radio-wrapper,
+  .watchlists-root .ant-checkbox-wrapper,
+  .watchlists-root .ant-switch,
+  .watchlists-root .ant-btn {
     min-width: 44px !important;
   }
 
   .watchlists-pipeline-wizard .ant-radio-wrapper,
-  .watchlists-pipeline-wizard .ant-checkbox-wrapper {
+  .watchlists-pipeline-wizard .ant-checkbox-wrapper,
+  .watchlists-root .ant-radio-wrapper,
+  .watchlists-root .ant-checkbox-wrapper {
     display: inline-flex;
     align-items: center;
   }

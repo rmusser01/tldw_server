@@ -11,6 +11,7 @@ import {
   CalendarClock,
   CheckCircle2,
   Command,
+  Compass,
   ExternalLink,
   FileOutput,
   FileText,
@@ -25,10 +26,10 @@ import {
   Rss,
   Settings,
   ShieldAlert,
-  Sparkles,
   Upload,
   Wrench
 } from "lucide-react"
+import { useLocation } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import { useServerOnline } from "@/hooks/useServerOnline"
@@ -328,8 +329,17 @@ export const WatchlistsPlaygroundPage: React.FC = () => (
   <WatchlistsPage key={useWatchlistsAccountGeneration()} />
 )
 
+const useSafeLocationSearch = (): string => {
+  try {
+    return useLocation().search
+  } catch {
+    return typeof window !== "undefined" ? window.location.search : ""
+  }
+}
+
 const WatchlistsPage: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
+  const routerSearch = useSafeLocationSearch()
   const isOnline = useServerOnline()
   const notification = useAntdNotification()
 
@@ -973,10 +983,12 @@ const WatchlistsPage: React.FC = () => {
     }
   }, [])
 
-  // Handle URL params for progressive disclosure features
+  // Handle URL params for progressive disclosure features (works under HashRouter and BrowserRouter)
   useEffect(() => {
-    if (typeof window === "undefined") return
-    const params = new URLSearchParams(window.location.search)
+    const searchSource =
+      routerSearch || (typeof window !== "undefined" ? window.location.search : "")
+    if (!searchSource) return
+    const params = new URLSearchParams(searchSource)
 
     // ?view=all → force show all views
     if (params.get("view") === "all") {
@@ -984,12 +996,15 @@ const WatchlistsPage: React.FC = () => {
       writeShowAllViews(true)
     }
 
-    // ?settings=open → open settings drawer
+    // ?settings=open → open settings drawer (or inline tab on mobile)
     if (params.get("settings") === "open") {
-      setSettingsDrawerOpen(true)
+      if (isConstrained) {
+        setActiveTab("settings")
+      } else {
+        setSettingsDrawerOpen(true)
+      }
     }
-
-  }, []) // Run once on mount
+  }, [isConstrained, routerSearch, setActiveTab])
 
   const switcherWatchlists = useMemo(
     () =>
@@ -1639,7 +1654,7 @@ const WatchlistsPage: React.FC = () => {
     views: Array<{ key: WatchlistsTabKey; label: string; badge?: React.ReactNode }>
   ): React.ReactNode => (
     <>
-      {!isConstrained && <WatchlistSubViews label={label} active={activeTab} views={views} onSelect={navigateToTab} />}
+      <WatchlistSubViews label={label} active={activeTab} views={views} onSelect={navigateToTab} />
       {renderWatchlistsTab(views.some((view) => view.key === activeTab) ? (activeTab as WatchlistsTabKey) : views[0].key)}
     </>
   )
@@ -1891,35 +1906,45 @@ const WatchlistsPage: React.FC = () => {
         title: string
         description: string
         icon: React.ReactNode
-        config: SetupWizardLaunchConfig
+        onClick: () => void
       }> = [
+        {
+          key: "packs",
+          title: t("watchlists:starterLists.toolbarButton", "Starter Packs"),
+          description: t(
+            "watchlists:starterLists.emptyCardDescription",
+            "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+          ),
+          icon: <Compass className="h-5 w-5 text-primary" aria-hidden />,
+          onClick: () => openStarterLists()
+        },
         {
           key: "news",
           title: "Daily News Digest",
           description: "Track developing news with a scheduled written briefing and optional spoken audio.",
           icon: <Newspaper className="h-5 w-5 text-primary" aria-hidden />,
-          config: { preset: "news", includeAudio: false }
+          onClick: () => openCreateWatchlistForm({ preset: "news", includeAudio: false })
         },
         {
           key: "cti",
           title: "CTI / Advisory Watch",
           description: "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules.",
           icon: <ShieldAlert className="h-5 w-5 text-warn" aria-hidden />,
-          config: { preset: "cti_osint", includeAudio: false }
+          onClick: () => openCreateWatchlistForm({ preset: "cti_osint", includeAudio: false })
         },
         {
           key: "research",
           title: "Research & Release Tracker",
           description: "Follow releases, papers, or blogs and turn new updates into a clean written digest.",
           icon: <BookOpen className="h-5 w-5 text-success" aria-hidden />,
-          config: { preset: "general", includeAudio: false }
+          onClick: () => openCreateWatchlistForm({ preset: "general", includeAudio: false })
         },
         {
           key: "opml",
           title: "Import OPML",
           description: "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions.",
           icon: <Upload className="h-5 w-5 text-text-muted" aria-hidden />,
-          config: { preset: "general", importOpml: true }
+          onClick: () => openCreateWatchlistForm({ preset: "general", importOpml: true })
         }
       ]
       return (
@@ -1949,13 +1974,13 @@ const WatchlistsPage: React.FC = () => {
               {t("watchlists:containers.create", "Create Watchlist")}
             </Button>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" data-testid="watchlists-starter-intents">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5" data-testid="watchlists-starter-intents">
             {intentCards.map((card) => (
               <button
                 key={card.key}
                 type="button"
                 data-testid={`watchlists-starter-intent-${card.key}`}
-                onClick={() => openCreateWatchlistForm(card.config)}
+                onClick={card.onClick}
                 className="flex min-h-28 cursor-pointer flex-col items-start gap-2 rounded-lg border border-border bg-bg/50 p-4 text-start transition-colors hover:border-primary/50 hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
                 <span>{card.icon}</span>
@@ -1968,44 +1993,21 @@ const WatchlistsPage: React.FC = () => {
       )
     }
 
-    const details = [
-      selectedWatchlist.domain !== "general" &&
-        (WATCHLIST_DOMAIN_LABELS[selectedWatchlist.domain] || selectedWatchlist.domain),
-      selectedWatchlist.priority !== "medium" &&
-        (WATCHLIST_PRIORITY_LABELS[selectedWatchlist.priority] || selectedWatchlist.priority),
-      selectedWatchlist.status !== "active" &&
-        (WATCHLIST_STATUS_LABELS[selectedWatchlist.status] || selectedWatchlist.status),
-      ...(Array.isArray(selectedWatchlist.tags) ? selectedWatchlist.tags.slice(0, 6) : [])
-    ].filter((detail): detail is string => Boolean(detail))
     const summary = selectedWatchlist.objective || selectedWatchlist.description
+    if (showingAll || (!summary && !(catalog.pagination.page > 1 && catalog.query.isError))) {
+      return null
+    }
 
     return (
-      <section
-        className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2"
-        data-testid="watchlists-container-shell"
-        aria-label={t("watchlists:containers.shellAria", "Selected Watchlist")}
-      >
-        {/* The selector shows the name; the heading keeps it in the page outline. */}
-        {!showingAll && <h2 className="sr-only">{selectedWatchlist.name}</h2>}
-        <WatchlistSwitcher
-          watchlists={switcherWatchlists}
-          hasOtherPages={catalog.pagination.pages > 1}
-          value={showingAll ? "all" : selectedWatchlistId}
-          onSelect={selectWatchlist}
-          onOpen={() => void catalog.query.refetch()}
-        />
-        <WatchlistsCatalogPagination label={t("watchlists:catalog.workspacePages", "Watchlist pages")} {...catalog.pagination} />
+      <div className="mb-2 space-y-1.5">
         {catalog.pagination.page > 1 && catalog.query.isError && (
           <DesignSystemAlert variant="error" title={t("watchlists:containers.fetchError", "Failed to load Watchlists")}
             action={{ label: t("watchlists:errors.retry", "Retry"), onClick: () => void catalog.query.refetch() }} />
         )}
-        {!showingAll && details.length > 0 && (
-          <div className="flex flex-wrap gap-1">
-            {details.map((detail) => <Tag key={detail} className="m-0">{detail}</Tag>)}
-          </div>
+        {!showingAll && summary && (
+          <p className="m-0 min-w-0 max-w-4xl text-sm text-text-muted">{summary}</p>
         )}
-        {!showingAll && summary && <p className="m-0 min-w-0 max-w-4xl text-sm text-text-muted">{summary}</p>}
-      </section>
+      </div>
     )
   }
 
@@ -2173,7 +2175,11 @@ const WatchlistsPage: React.FC = () => {
           data-testid="watchlists-open-settings"
           onClick={() => {
             setMoreActionsOpen(false)
-            setSettingsDrawerOpen(true)
+            if (isConstrained) {
+              navigateToTab("settings")
+            } else {
+              setSettingsDrawerOpen(true)
+            }
           }}
         >
           {t("watchlists:tabs.settings", "Settings")}
@@ -2206,12 +2212,45 @@ const WatchlistsPage: React.FC = () => {
       )}
       maxWidthClassName="max-w-[1920px]"
     >
-      <PageShell className="min-w-0 w-full max-w-full overflow-x-hidden py-6" maxWidthClassName="max-w-[1920px]">
+      <PageShell className="watchlists-root min-w-0 w-full max-w-full overflow-x-hidden py-5" maxWidthClassName="max-w-[1920px]">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-2.5"
+          role={selectedWatchlist ? "region" : undefined}
+          aria-label={selectedWatchlist ? t("watchlists:containers.shellAria", "Selected Watchlist") : undefined}
+          data-testid={selectedWatchlist ? "watchlists-container-shell" : undefined}
+        >
           <h1 className="m-0 text-2xl font-semibold text-text">
             {t("watchlists:title", "Watchlists")}
           </h1>
+          {selectedWatchlist && (
+            <>
+              {!showingAll && <h2 className="sr-only">{selectedWatchlist.name}</h2>}
+              <WatchlistSwitcher
+                watchlists={switcherWatchlists}
+                hasOtherPages={catalog.pagination.pages > 1}
+                value={showingAll ? "all" : selectedWatchlistId}
+                onSelect={selectWatchlist}
+                onOpen={() => void catalog.query.refetch()}
+              />
+              <WatchlistsCatalogPagination label={t("watchlists:catalog.workspacePages", "Watchlist pages")} {...catalog.pagination} />
+              {!showingAll && selectedWatchlist.domain !== "general" && (
+                <Badge variant="secondary" size="sm">
+                  {WATCHLIST_DOMAIN_LABELS[selectedWatchlist.domain] || selectedWatchlist.domain}
+                </Badge>
+              )}
+              {!showingAll && selectedWatchlist.priority !== "medium" && (
+                <Badge variant={selectedWatchlist.priority === "critical" || selectedWatchlist.priority === "high" ? "warning" : "secondary"} size="sm">
+                  {WATCHLIST_PRIORITY_LABELS[selectedWatchlist.priority] || selectedWatchlist.priority}
+                </Badge>
+              )}
+              {!showingAll && selectedWatchlist.status !== "active" && (
+                <Badge variant="secondary" size="sm">
+                  {WATCHLIST_STATUS_LABELS[selectedWatchlist.status] || selectedWatchlist.status}
+                </Badge>
+              )}
+            </>
+          )}
           {watchlistViewsAvailable && (
             <Popover
               trigger="click"
@@ -2247,8 +2286,8 @@ const WatchlistsPage: React.FC = () => {
             </Popover>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-1">
-          {selectedWatchlist && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {selectedWatchlist && !showingAll && (
             <>
               <Button
                 className="min-h-11"
@@ -2260,7 +2299,7 @@ const WatchlistsPage: React.FC = () => {
               </Button>
               <Button
                 className="min-h-11"
-                icon={<Sparkles className="h-4 w-4" aria-hidden />}
+                icon={<Compass className="h-4 w-4" aria-hidden />}
                 data-testid="watchlists-open-discovery-chat"
                 onClick={openDiscoveryChat}
               >
@@ -2288,12 +2327,14 @@ const WatchlistsPage: React.FC = () => {
             <Button
               id={HELP_TRIGGER_ID}
               type="text"
-              className="min-h-11 min-w-11"
-              icon={<HelpCircle className="h-5 w-5" aria-hidden />}
+              className="min-h-11"
+              icon={<BookOpen className="h-4 w-4" aria-hidden />}
               aria-label={t("watchlists:accessibilityHardening.help.open", "Open Watchlists help")}
               onClick={() => setShortcutsHelpOpen(true)}
               data-testid="watchlists-help-icon"
-            />
+            >
+              <span className="hidden sm:inline">{t("watchlists:help.shortLabel", "Guide")}</span>
+            </Button>
           </Tooltip>
         </div>
       </div>
@@ -2317,6 +2358,7 @@ const WatchlistsPage: React.FC = () => {
       {watchlistViewsAvailable && isConstrained && (
         <WatchlistsMobileNavigation
           activeKey={activeTab}
+          attentionCount={workspaceAttentionTotal}
           fallbackLabel={t("watchlists:mobileNav.fallbackLabel", "Manage Watchlist")}
           groups={constrainedNavigationGroups}
           navigationLabel={t("watchlists:mobileNav.navigationLabel", "Watchlist management destinations")}
@@ -2327,7 +2369,7 @@ const WatchlistsPage: React.FC = () => {
 
       {watchlistViewsAvailable && (
         <div
-          className="min-w-0 max-w-full overflow-x-auto"
+          className="min-w-0 max-w-full w-full"
           data-testid="watchlists-tab-content-shell"
         >
           <Tabs
@@ -2339,18 +2381,23 @@ const WatchlistsPage: React.FC = () => {
               ...item,
               destroyOnHidden: item.key !== "alerts" || !dirtyAlert
             }))}
-            className="watchlists-tabs"
+            className={
+              showAllViews
+                ? "watchlists-tabs watchlists-tabs-flat w-full min-w-0 [&_.ant-tabs-nav-list]:gap-0.5 xl:[&_.ant-tabs-nav-list]:gap-1 [&_.ant-tabs-tab]:!mx-0 [&_.ant-tabs-tab]:!px-1.5 xl:[&_.ant-tabs-tab]:!px-2.5 [&_.ant-tabs-tab-btn]:text-xs xl:[&_.ant-tabs-tab-btn]:text-sm"
+                : "watchlists-tabs w-full min-w-0 [&_.ant-tabs-nav-list]:gap-1 [&_.ant-tabs-tab]:!mx-0 [&_.ant-tabs-tab]:!px-2.5"
+            }
           />
         </div>
       )}
 
       </div>
 
-      {/* Settings drawer (accessible from workspace menu or ?settings=open) */}
+      {/* Settings drawer (desktop only; mobile renders inline tab to avoid dual containers) */}
       <Drawer
         title={t("watchlists:tabs.settings", "Settings")}
-        open={settingsDrawerOpen}
+        open={settingsDrawerOpen && !isConstrained}
         onClose={closeSettingsDrawer}
+        keyboard
         size={isConstrained ? "100%" : 520}
         data-testid="watchlists-settings-drawer"
       >

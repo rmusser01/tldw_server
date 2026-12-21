@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Button,
   Empty,
@@ -19,16 +19,17 @@ import {
   BookOpen,
   CheckCircle2,
   Circle,
+  Compass,
   Copy,
   Download,
   Edit2,
   ExternalLink,
   Eye,
   LoaderCircle,
+  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
-  Sparkles,
   Trash2,
   UploadCloud,
   XCircle
@@ -84,6 +85,7 @@ import {
 } from "./source-undo"
 import { Alert } from "@/components/ui/primitives/Alert"
 import { Badge } from "@/components/ui/primitives/Badge"
+import { tagColorToBadgeVariant } from "../shared/StatusTag"
 import {
   SOURCE_STATUS_BADGE,
   getSourceHealthCategory,
@@ -195,6 +197,26 @@ export const SourcesTab: React.FC = () => {
   const [checkingSourceIds, setCheckingSourceIds] = useState<number[]>([])
   const [importOpen, setImportOpen] = useState(false)
   const [seenDrawerSourceId, setSeenDrawerSourceId] = useState<number | null>(null)
+  const [feedToolsOpen, setFeedToolsOpen] = useState(false)
+  const feedToolsRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!feedToolsOpen) return
+    const handlePointerDown = (event: MouseEvent) => {
+      if (feedToolsRef.current && !feedToolsRef.current.contains(event.target as Node)) {
+        setFeedToolsOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setFeedToolsOpen(false)
+    }
+    document.addEventListener("mousedown", handlePointerDown)
+    document.addEventListener("keydown", handleKeyDown)
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown)
+      document.removeEventListener("keydown", handleKeyDown)
+    }
+  }, [feedToolsOpen])
   const [showAdvancedColumns, setShowAdvancedColumns] = useState<boolean>(() => {
     const stored = readStoredDisclosureState(SOURCES_ADVANCED_COLUMNS_STORAGE_KEY)
     return stored ?? false
@@ -211,7 +233,8 @@ export const SourcesTab: React.FC = () => {
     q: sourcesSearch || undefined,
     tags: selectedTagName ? [selectedTagName] : undefined,
     groups: selectedGroupId != null ? [selectedGroupId] : undefined,
-    source_type: selectedTypeFilter || undefined
+    source_type: selectedTypeFilter || undefined,
+    health_status: selectedHealthFilter || undefined
   }
   const sourceParams = { ...sourceFilters, page: sourcesPage, size: sourcesPageSize }
   const sourcesQuery = useWatchlistsQuery(
@@ -226,6 +249,10 @@ export const SourcesTab: React.FC = () => {
     () => allFetchedSources.filter(isSourcePaused),
     [allFetchedSources]
   )
+  const serverPausedCount =
+    typeof sourcesQuery.data?.paused_count === "number"
+      ? sourcesQuery.data.paused_count
+      : pausedSources.length
   const sources = useMemo(
     () =>
       selectedHealthFilter
@@ -239,16 +266,6 @@ export const SourcesTab: React.FC = () => {
   const serverSourcesTotal = sourcesQuery.data?.total ?? allFetchedSources.length
   const sourcesTotal = serverSourcesTotal
   const hasCompleteSourceCatalog = serverSourcesTotal <= allFetchedSources.length
-  const sourceCountsByGroupId = useMemo(() => {
-    if (!hasCompleteSourceCatalog) return undefined
-    const counts: Record<number, number> = {}
-    allFetchedSources.forEach((source) => {
-      toNormalizedGroupIds(source).forEach((groupId) => {
-        counts[groupId] = (counts[groupId] ?? 0) + 1
-      })
-    })
-    return counts
-  }, [allFetchedSources, hasCompleteSourceCatalog])
 
   useEffect(() => {
     if (typeof window === "undefined") return
@@ -275,9 +292,32 @@ export const SourcesTab: React.FC = () => {
     : null
   const refreshSources = () => void invalidateWatchlists("sources", "source-seen")
 
-  const groupsQuery = useWatchlistsQuery("groups", CATALOG_PARAMS, ({ signal }) => fetchWatchlistGroups(CATALOG_PARAMS, signal))
+  const groupsParams = {
+    ...CATALOG_PARAMS,
+    watchlist_id: selectedWatchlistId ?? undefined
+  }
+  const groupsQuery = useWatchlistsQuery("groups", groupsParams, ({ signal }) => fetchWatchlistGroups(groupsParams, signal))
   const groups = Array.isArray(groupsQuery.data?.items) ? groupsQuery.data.items : EMPTY_GROUPS
   const groupsLoading = groupsQuery.isFetching
+  const sourceCountsByGroupId = useMemo(() => {
+    const serverCounts: Record<number, number> = {}
+    let hasServerCounts = false
+    groups.forEach((group) => {
+      if (typeof group.source_count === "number") {
+        serverCounts[group.id] = group.source_count
+        hasServerCounts = true
+      }
+    })
+    if (hasServerCounts) return serverCounts
+    if (!hasCompleteSourceCatalog) return undefined
+    const counts: Record<number, number> = {}
+    allFetchedSources.forEach((source) => {
+      toNormalizedGroupIds(source).forEach((groupId) => {
+        counts[groupId] = (counts[groupId] ?? 0) + 1
+      })
+    })
+    return counts
+  }, [allFetchedSources, groups, hasCompleteSourceCatalog])
   const { data: tagsPage } = useWatchlistsQuery("tags", CATALOG_PARAMS, ({ signal }) => fetchWatchlistTags(CATALOG_PARAMS, signal))
   const tags = Array.isArray(tagsPage?.items) ? tagsPage.items : EMPTY_TAGS
   const { data: settings } = useWatchlistsQuery("settings", {}, ({ signal }) => getWatchlistSettings(signal))
@@ -1030,15 +1070,15 @@ export const SourcesTab: React.FC = () => {
   }, [closeSourceForm])
 
   const handleResumeAllPaused = async () => {
-    if (!isCurrentAccount() || pausedSources.length === 0 || resumingPaused) return
+    if (!isCurrentAccount() || serverPausedCount === 0 || resumingPaused) return
     setResumingPaused(true)
     try {
       let targets = [...pausedSources]
-      if (!hasCompleteSourceCatalog) {
+      if (!hasCompleteSourceCatalog || targets.length < serverPausedCount) {
         const seen = new Set(targets.map((s) => s.id))
-        const total = serverSourcesTotal
+        const pausedFilters = { ...sourceFilters, health_status: "paused" as const }
         for (let page = 1; page <= 5; page += 1) {
-          const batch = await fetchWatchlistSources({ ...sourceFilters, page, size: 200 })
+          const batch = await fetchWatchlistSources({ ...pausedFilters, page, size: 200 })
           const items = Array.isArray(batch?.items) ? batch.items : []
           items.filter(isSourcePaused).forEach((src) => {
             if (!seen.has(src.id)) {
@@ -1046,7 +1086,8 @@ export const SourcesTab: React.FC = () => {
               targets.push(src)
             }
           })
-          if (items.length < 200 || page * 200 >= total) break
+          const batchTotal = typeof batch?.total === "number" ? batch.total : items.length
+          if (items.length < 200 || page * 200 >= batchTotal) break
         }
       }
       const results = await Promise.allSettled(
@@ -1241,9 +1282,9 @@ export const SourcesTab: React.FC = () => {
       key: "source_type",
       width: 80,
       render: (type: SourceType) => (
-        <Tag color={SOURCE_TYPE_COLORS[type] || "default"}>
+        <Badge variant={tagColorToBadgeVariant(SOURCE_TYPE_COLORS[type])} size="sm">
           {type.toUpperCase()}
-        </Tag>
+        </Badge>
       )
     },
     {
@@ -1392,11 +1433,13 @@ export const SourcesTab: React.FC = () => {
         )}
         {hasBackoff && (
           <Tooltip title={new Date(deferUntil).toLocaleString()}>
-            <Tag color="gold">
-              {t("watchlists:sources.nextCheck", "Next check {{time}}", {
-                time: formatRelativeTime(deferUntil, t, { compact: true })
-              })}
-            </Tag>
+            <span className="inline-flex">
+              <Badge variant="warning" size="sm">
+                {t("watchlists:sources.nextCheck", "Next check {{time}}", {
+                  time: formatRelativeTime(deferUntil, t, { compact: true })
+                })}
+              </Badge>
+            </span>
           </Tooltip>
         )}
         {isSourcePaused(source) && (
@@ -1449,9 +1492,13 @@ export const SourcesTab: React.FC = () => {
                   <span className="block truncate font-medium text-text">{source.name}</span>
                 </span>
               </label>
-              <Tag color={SOURCE_TYPE_COLORS[source.source_type] || "default"} className="shrink-0">
+              <Badge
+                variant={tagColorToBadgeVariant(SOURCE_TYPE_COLORS[source.source_type])}
+                size="sm"
+                className="shrink-0"
+              >
                 {source.source_type.toUpperCase()}
-              </Tag>
+              </Badge>
             </div>
             {sourceSafeUrl ? (
               <a
@@ -1629,37 +1676,29 @@ export const SourcesTab: React.FC = () => {
           />
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {pausedSources.length > 0 && (
+          {serverPausedCount > 0 && (
             <Button
               icon={<Play className="h-4 w-4" />}
               loading={resumingPaused}
               onClick={() => void handleResumeAllPaused()}
               data-testid="watchlists-sources-resume-paused"
             >
-              {`Resume paused (${pausedSources.length})`}
+              {`Resume paused (${serverPausedCount})`}
             </Button>
           )}
           <Button
-            type={showAdvancedColumns ? "default" : "dashed"}
-            data-testid="watchlists-sources-advanced-toggle"
-            onClick={() => setShowAdvancedColumns((previous) => !previous)}
+            icon={<BookOpen className="h-4 w-4" />}
+            onClick={openStarterLists}
+            data-testid="watchlists-sources-starter-lists"
           >
-            {showAdvancedColumns
-              ? t("watchlists:sources.hideAdvancedDetails", "Hide advanced details")
-              : t("watchlists:sources.showAdvancedDetails", "Show advanced details")}
+            {t("watchlists:starterLists.toolbarButton", "Starter Lists")}
           </Button>
           <Button
-            icon={<RefreshCw className="h-4 w-4" />}
-            onClick={refreshSources}
-            loading={sourcesLoading}
+            icon={<Compass className="h-4 w-4" />}
+            onClick={openDiscoveryChat}
+            data-testid="watchlists-sources-discover-ai"
           >
-            {t("common:refresh", "Refresh")}
-          </Button>
-          <Button
-            icon={<Download className="h-4 w-4" />}
-            onClick={handleExport}
-          >
-            {t("watchlists:sources.export", "Export OPML")}
+            {t("watchlists:discoveryChat.discoverWithAi", "Discover with AI")}
           </Button>
           <Tooltip title={t("watchlists:sources.importTooltip", "Import feeds from an OPML file (standard RSS reader export format)")}>
             <Button
@@ -1669,26 +1708,72 @@ export const SourcesTab: React.FC = () => {
               {t("watchlists:sources.import", "Import OPML")}
             </Button>
           </Tooltip>
-          <Button
-            icon={<BookOpen className="h-4 w-4" />}
-            onClick={openStarterLists}
-            data-testid="watchlists-sources-starter-lists"
-          >
-            {t("watchlists:starterLists.toolbarButton", "Starter Lists")}
-          </Button>
-          <Button
-            icon={<Sparkles className="h-4 w-4" />}
-            onClick={openDiscoveryChat}
-            data-testid="watchlists-sources-discover-ai"
-          >
-            {t("watchlists:discoveryChat.discoverWithAi", "Discover with AI")}
-          </Button>
+          <div ref={feedToolsRef} className="relative">
+            <Button
+              icon={<MoreHorizontal className="h-4 w-4" aria-hidden />}
+              aria-label={t("watchlists:sources.feedTools", "Feed tools")}
+              aria-haspopup="menu"
+              aria-expanded={feedToolsOpen}
+              data-testid="watchlists-sources-tools-menu"
+              onClick={() => setFeedToolsOpen((open) => !open)}
+            >
+              {t("watchlists:sources.feedTools", "Feed tools")}
+            </Button>
+            {feedToolsOpen && (
+              <div
+                role="menu"
+                aria-label={t("watchlists:sources.feedTools", "Feed tools")}
+                data-testid="watchlists-sources-tools-popover"
+                className="absolute right-0 top-full z-30 mt-1 flex w-56 flex-col gap-1 rounded-lg border border-border bg-surface p-1.5 shadow-lg"
+              >
+                <Button
+                  type="text"
+                  block
+                  className="justify-start"
+                  icon={<RefreshCw className="h-4 w-4" />}
+                  onClick={() => {
+                    setFeedToolsOpen(false)
+                    refreshSources()
+                  }}
+                  loading={sourcesLoading}
+                >
+                  {t("common:refresh", "Refresh")}
+                </Button>
+                <Button
+                  type="text"
+                  block
+                  className="justify-start"
+                  icon={<Download className="h-4 w-4" />}
+                  onClick={() => {
+                    setFeedToolsOpen(false)
+                    void handleExport()
+                  }}
+                >
+                  {t("watchlists:sources.export", "Export OPML")}
+                </Button>
+                <Button
+                  type="text"
+                  block
+                  className="justify-start"
+                  data-testid="watchlists-sources-advanced-toggle"
+                  onClick={() => {
+                    setShowAdvancedColumns((previous) => !previous)
+                    setFeedToolsOpen(false)
+                  }}
+                >
+                  {showAdvancedColumns
+                    ? t("watchlists:sources.hideAdvancedDetails", "Hide advanced details")
+                    : t("watchlists:sources.showAdvancedDetails", "Show advanced details")}
+                </Button>
+              </div>
+            )}
+          </div>
           <Button
             type="primary"
             icon={<Plus className="h-4 w-4" />}
             onClick={handleOpenNewSourceForm}
           >
-            {t("watchlists:sources.addSource", "Add Source")}
+            {t("watchlists:sources.addFeed", "Add Feed")}
           </Button>
         </div>
       </div>
@@ -1816,7 +1901,7 @@ export const SourcesTab: React.FC = () => {
                   icon={<Plus className="h-4 w-4" />}
                   onClick={handleOpenNewSourceForm}
                 >
-                  {t("watchlists:sources.addSource", "Add Source")}
+                  {t("watchlists:sources.addFeed", "Add Feed")}
                 </Button>
                 <Button
                   size="large"
@@ -1828,7 +1913,7 @@ export const SourcesTab: React.FC = () => {
                 </Button>
                 <Button
                   size="large"
-                  icon={<Sparkles className="h-4 w-4" />}
+                  icon={<Compass className="h-4 w-4" />}
                   onClick={openDiscoveryChat}
                   data-testid="watchlists-sources-empty-discover-ai"
                 >
@@ -1844,7 +1929,16 @@ export const SourcesTab: React.FC = () => {
                   </Button>
                 </Tooltip>
               </Space>
-              <Button type="link" onClick={() => setActiveTab("overview")}>
+              <Button
+                type="link"
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    ;(window as { __tldwWatchlistsOpenBriefingSetup?: boolean }).__tldwWatchlistsOpenBriefingSetup = true
+                    window.dispatchEvent(new Event("tldw-watchlists-open-briefing-setup"))
+                  }
+                  setActiveTab("overview")
+                }}
+              >
                 {t("watchlists:sources.setUpBriefingCta", "Or set up a briefing in one go")}
               </Button>
             </Space>

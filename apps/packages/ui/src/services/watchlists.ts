@@ -44,8 +44,11 @@ import type {
   WatchlistsRcTelemetrySummaryResponse,
   WatchlistContainer,
   WatchlistContentAlert,
+  WatchlistContentAlertMarkAllReadRequest,
+  WatchlistContentAlertMarkAllReadResponse,
   WatchlistContentAlertRule,
   WatchlistContentAlertRuleCreate,
+  WatchlistContentAlertRuleKind,
   WatchlistContentAlertRuleUpdate,
   WatchlistContentAlertSeverity,
   WatchlistContentAlertStatus,
@@ -76,6 +79,8 @@ import type {
   WatchlistSchedulePreviewResponse,
   WatchlistSettings,
   WatchlistSource,
+  WatchlistSourceHealthFilter,
+  WatchlistSourcesListResponse,
   WatchlistSourceWriteResult,
   WatchlistSourceCreate,
   WatchlistSourceUpdate,
@@ -186,6 +191,7 @@ export interface FetchSourcesParams {
   groups?: number[]
   source_type?: string
   type?: string
+  health_status?: WatchlistSourceHealthFilter
   watchlist_id?: number
   page?: number
   size?: number
@@ -262,6 +268,9 @@ export const applyWatchlistStarterList = async (
 
 export interface FetchContentAlertRulesParams {
   enabled?: boolean
+  kind?: WatchlistContentAlertRuleKind
+  severity?: WatchlistContentAlertSeverity
+  q?: string
   page?: number
   size?: number
 }
@@ -340,6 +349,29 @@ export const fetchWatchlistContentAlerts = async (
   })
 }
 
+export const fetchAllWatchlistContentAlerts = async (
+  params?: FetchContentAlertsParams & { watchlist_id?: number },
+  signal?: AbortSignal
+): Promise<PaginatedResponse<WatchlistContentAlert>> => {
+  const qs = buildQuery(params || {})
+  return bgRequest<PaginatedResponse<WatchlistContentAlert>>({
+    path: `/api/v1/watchlists/alerts${qs}` as ClientPathRuntimeWithQuery,
+    ...(signal && { abortSignal: signal }),
+    method: "GET"
+  })
+}
+
+export const markAllWatchlistContentAlertsRead = async (
+  watchlistId: number,
+  payload?: WatchlistContentAlertMarkAllReadRequest
+): Promise<WatchlistContentAlertMarkAllReadResponse> => {
+  return bgRequest<WatchlistContentAlertMarkAllReadResponse>({
+    path: `/api/v1/watchlists/${watchlistId}/alerts/mark-all-read` as ClientPathRuntimeWithQuery,
+    method: "POST",
+    body: payload || {}
+  })
+}
+
 export const getWatchlistContentAlert = async (
   watchlistId: number,
   alertId: number
@@ -369,14 +401,14 @@ export const updateWatchlistContentAlert = async (
 export const fetchWatchlistSources = async (
   params?: FetchSourcesParams,
   signal?: AbortSignal
-): Promise<PaginatedResponse<WatchlistSource>> => {
+): Promise<WatchlistSourcesListResponse> => {
   const queryParams: Record<string, unknown> = { ...(params || {}) }
   if (queryParams.source_type == null && queryParams.type != null) {
     queryParams.source_type = queryParams.type
   }
   delete queryParams.type
   const qs = buildQuery(queryParams)
-  return bgRequest<PaginatedResponse<WatchlistSource>>({
+  return bgRequest<WatchlistSourcesListResponse>({
     path: `/api/v1/watchlists/sources${qs}` as any,
     ...(signal && { abortSignal: signal }),
     method: "GET"
@@ -558,7 +590,7 @@ export const testWatchlistSourceDraft = async (
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const fetchWatchlistGroups = async (
-  params?: { q?: string; page?: number; size?: number },
+  params?: { q?: string; watchlist_id?: number; page?: number; size?: number },
   signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistGroup>> => {
   const qs = buildQuery(params || {})
@@ -993,6 +1025,7 @@ export interface FetchItemsParams extends ScrapedItemAlertFilterParams {
   queued_for_briefing?: boolean
   sort?: ScrapedItemSortMode
   include_alert_summary?: boolean
+  include_noise?: boolean
   q?: string
   since?: string
   until?: string
@@ -1035,6 +1068,8 @@ export interface FetchItemSmartCountsParams extends ScrapedItemAlertFilterParams
   since?: string
   until?: string
   queue_run_id?: number
+  today_since?: string
+  include_noise?: boolean
 }
 
 export const fetchScrapedItemSmartCounts = async (
@@ -1218,6 +1253,9 @@ export const createWatchlistOutput = async (
     body: output
   })
 }
+
+export const getWatchlistOutputDownloadPath = (outputId: number): ClientPathRuntimeWithQuery =>
+  `/api/v1/watchlists/outputs/${outputId}/download` as ClientPathRuntimeWithQuery
 
 export const downloadWatchlistOutput = async (outputId: number, signal?: AbortSignal): Promise<string> => {
   return bgRequest<string>({
@@ -1415,7 +1453,7 @@ export const fetchJobClaimClusters = async (
   signal?: AbortSignal
 ): Promise<WatchlistClusterSubscription[]> => {
   const response = await bgRequest<{ clusters: WatchlistClusterSubscription[] }>({
-    path: `/api/v1/watchlists/${jobId}/clusters` as any,
+    path: `/api/v1/watchlists/jobs/${jobId}/clusters` as ClientPathRuntimeWithQuery,
     ...(signal && { abortSignal: signal }),
     method: "GET"
   })
@@ -1427,7 +1465,7 @@ export const subscribeJobToCluster = async (
   clusterId: number
 ): Promise<void> => {
   return bgRequest<void>({
-    path: `/api/v1/watchlists/${jobId}/clusters` as any,
+    path: `/api/v1/watchlists/jobs/${jobId}/clusters` as ClientPathRuntimeWithQuery,
     method: "POST",
     body: { cluster_id: clusterId }
   })
@@ -1438,7 +1476,7 @@ export const unsubscribeJobFromCluster = async (
   clusterId: number
 ): Promise<void> => {
   return bgRequest<void>({
-    path: `/api/v1/watchlists/${jobId}/clusters/${clusterId}` as any,
+    path: `/api/v1/watchlists/jobs/${jobId}/clusters/${clusterId}` as ClientPathRuntimeWithQuery,
     method: "DELETE"
   })
 }

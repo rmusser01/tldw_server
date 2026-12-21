@@ -7453,5 +7453,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "ഈ മോണിറ്റർ ഇപ്പോൾ പ്രവർത്തിപ്പിച്ച് ക്രമീകരിച്ച വിതരണങ്ങൾ അയയ്ക്കും."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "ഇപ്പോൾ പ്രവർത്തിപ്പിച്ച് അയയ്ക്കുക"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "പുതിയ ബ്രീഫിംഗ് സൃഷ്ടിക്കാൻ ഈ മോണിറ്റർ ഇപ്പോൾ പ്രവർത്തിപ്പിക്കും."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "പുതിയ ബ്രീഫിംഗ് മോണിറ്റർ"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "സംഗ്രഹങ്ങളോ ഓഡിയോയോ സൃഷ്ടിക്കുമ്പോൾ ഹോസ്റ്റഡ് ദാതാക്കൾക്ക് ഉറവിട ഭാഗങ്ങൾ ലഭിച്ചേക്കാം. സെർവറിലെ ദാതാവിനെ പരിശോധിക്കാൻ താഴെ ടെസ്റ്റ് നടത്തുക."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "ടെസ്റ്റ് വിതരണം അയയ്ക്കാൻ ഘട്ടം 4-ൽ ഇമെയിൽ അല്ലെങ്കിൽ Chatbook വിതരണം പ്രവർത്തനക്ഷമമാക്കുക."
   }
 }

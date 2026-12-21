@@ -7453,5 +7453,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "Kör denna bevakning nu och skickar konfigurerade leveranser."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "Kör och leverera nu"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "Kör denna bevakning nu för att skapa en ny sammanfattning."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "Ny sammanfattningsbevakning"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "Värdbaserade leverantörer kan ta emot källutdrag när sammanfattningar eller ljud skapas. Kör ett test nedan för att kontrollera serverns konfigurerade leverantör."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "Aktivera e-post- eller Chatbook-leverans i steg 4 för att skicka en testleverans."
   }
 }

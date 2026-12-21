@@ -7855,5 +7855,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "Запускает этот монитор сейчас и отправляет настроенные доставки."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "Запустить и доставить сейчас"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "Запускает этот монитор сейчас для создания новой сводки."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "Новый монитор сводок"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "Облачные провайдеры могут получать фрагменты источников при создании сводок или аудио. Запустите тест ниже, чтобы проверить настроенного на сервере провайдера."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "Включите доставку по электронной почте или Chatbook на шаге 4, чтобы отправить тестовую доставку."
   }
 }

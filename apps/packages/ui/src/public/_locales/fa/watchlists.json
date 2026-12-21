@@ -7453,5 +7453,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "این پایشگر را اکنون اجرا می‌کند و ارسال‌های پیکربندی‌شده را می‌فرستد."
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "اجرا و ارسال اکنون"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "این پایشگر را اکنون برای تولید گزارش تازه اجرا می‌کند."
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "پایشگر گزارش جدید"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "ارائه‌دهندگان میزبانی‌شده ممکن است هنگام تولید خلاصه یا صدا بخش‌هایی از منابع را دریافت کنند. برای بررسی ارائه‌دهنده پیکربندی‌شده سرور، آزمون زیر را اجرا کنید."
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "برای ارسال آزمایشی، ارسال از طریق ایمیل یا Chatbook را در مرحله ۴ فعال کنید."
   }
 }

@@ -7453,5 +7453,23 @@
   },
   "filters_policyUnknown": {
     "message": "Depends on inherited policy"
+  },
+  "overview_latest_actions_runDeliverHint": {
+    "message": "立即运行此监控并发送已配置的推送。"
+  },
+  "overview_latest_actions_runDeliverNow": {
+    "message": "立即运行并推送"
+  },
+  "overview_latest_actions_runNowHint": {
+    "message": "立即运行此监控以生成新的简报。"
+  },
+  "overview_pipelineSetup_newMonitor": {
+    "message": "新建简报监控"
+  },
+  "overview_pipelineSetup_processing_guidance": {
+    "message": "生成摘要或音频时，托管服务商可能会收到来源摘录。请在下方运行测试以验证服务器已配置的服务商。"
+  },
+  "overview_pipelineSetup_test_sendDisabledHint": {
+    "message": "请在第 4 步启用电子邮件或 Chatbook 推送以发送测试推送。"
   }
 }

@@ -4,7 +4,7 @@ import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { RcFile } from "antd/es/upload/interface"
 import { UploadCloud } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { Alert } from "@/components/ui/primitives"
+import { Alert, Badge } from "@/components/ui/primitives"
 import { useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import {
   createWatchlistGroup,
@@ -18,6 +18,8 @@ import {
   useWatchlistsViewport,
   WatchlistsHelpTooltip
 } from "../shared"
+import { useRestoreFocusOnClose } from "../shared/focus-management"
+import { tagColorToBadgeVariant } from "../shared/StatusTag"
 import { buildOpmlPreflightSummary, type OpmlPreflightItem, type OpmlPreflightStatus } from "./opml-preflight"
 
 const EXISTING_URL_LOOKUP_PAGE_SIZE = 200
@@ -148,6 +150,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
   const [result, setResult] = useState<SourcesImportResponse | null>(null)
   const [retryingFailedOnly, setRetryingFailedOnly] = useState(false)
   const { isConstrained } = useWatchlistsViewport()
+  useRestoreFocusOnClose(open)
   const modalChrome = buildWatchlistsModalChrome(isConstrained, 900)
   const previewGeneration = useRef(0)
   const isCurrentAccount = useIsCurrentWatchlistsAccount()
@@ -458,12 +461,12 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
   }
 
   const renderPreflightStatus = (status: OpmlPreflightStatus) => (
-    <Tag color={PREVIEW_STATUS_COLOR[status]}>
+    <Badge variant={tagColorToBadgeVariant(PREVIEW_STATUS_COLOR[status])} size="sm">
       {t(
         `watchlists:sources.importPreviewStatus.${status}`,
         status.replace(/_/g, " ")
       )}
-    </Tag>
+    </Badge>
   )
 
   const renderPreflightPreview = () => {
@@ -504,6 +507,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
       <Table<OpmlPreflightItem>
         dataSource={items}
         rowKey={(item, idx) => `${item.url}-${idx}`}
+        aria-label={t("watchlists:sources.importPreviewTableAria", "OPML preflight feeds table")}
         pagination={false}
         size="small"
         scroll={{ x: "max-content" }}
@@ -599,9 +603,9 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
                       </div>
                     ) : null}
                   </div>
-                  <Tag color={isRetryableFailure(item.reasonCode) ? "orange" : "default"}>
+                  <Badge variant={isRetryableFailure(item.reasonCode) ? "warning" : "secondary"} size="sm">
                     {item.reasonCode}
-                  </Tag>
+                  </Badge>
                 </div>
               </div>
             ))}
@@ -610,6 +614,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
           <Table
             dataSource={failedItems}
             rowKey={(item, idx) => `${item.url}-${idx}`}
+            aria-label={t("watchlists:sources.importFailedTableAria", "Failed OPML imports table")}
             pagination={false}
             size="small"
             scroll={{ x: "max-content" }}
@@ -636,9 +641,9 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
                 dataIndex: "reasonCode",
                 key: "reasonCode",
                 render: (reasonCode: ImportFailureReasonCode) => (
-                  <Tag color={isRetryableFailure(reasonCode) ? "orange" : "default"}>
+                  <Badge variant={isRetryableFailure(reasonCode) ? "warning" : "secondary"} size="sm">
                     {reasonCode}
-                  </Tag>
+                  </Badge>
                 )
               },
               {
@@ -716,6 +721,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
               {t("watchlists:sources.importGroup", "Assign Group")}
             </div>
             <Select
+              aria-label={t("watchlists:sources.importGroup", "Assign Group")}
               value={selectedGroupId ?? undefined}
               onChange={(value) => setSelectedGroupId(value ?? null)}
               allowClear
@@ -733,6 +739,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
             </div>
             <Select
               mode="multiple"
+              aria-label={t("watchlists:sources.importTags", "Apply Tags")}
               value={selectedTags}
               onChange={setSelectedTags}
               placeholder={t("watchlists:sources.importTagsPlaceholder", "Select tags")}
@@ -744,7 +751,11 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
             <div className="text-xs font-medium text-text-muted mb-1">
               {t("watchlists:sources.importActive", "Set Active")}
             </div>
-            <Switch checked={active} onChange={setActive} />
+            <Switch
+              aria-label={t("watchlists:sources.importActive", "Set Active")}
+              checked={active}
+              onChange={setActive}
+            />
           </div>
         </div>
 
