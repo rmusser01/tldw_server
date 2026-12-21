@@ -94,7 +94,8 @@ async def test_stdio_adapter_disconnect():
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_factory_round_trip_with_project_stub() -> None:
+@pytest.mark.parametrize("rpc_timeout", [5.0, None])
+async def test_factory_round_trip_with_project_stub(rpc_timeout: float | None) -> None:
     """The repository's ordinary ACP agent speaks only session methods."""
     from tldw_Server_API.tests.Agent_Client_Protocol.test_acp_e2e_smoke import STUB_AGENT_PATH
 
@@ -108,6 +109,7 @@ async def test_factory_round_trip_with_project_stub() -> None:
         await client.call("initialize", {})
         opened = await client.call("session/new", {})
         session = opened.result["sessionId"]
+        client.rpc_timeout_sec = rpc_timeout
         await adapter.connect(AdapterConfig(events.put, session, {"client": client}))
         await adapter.send_prompt([{"role": "user", "content": "Hello"}])
         message = await asyncio.wait_for(events.get(), 2)

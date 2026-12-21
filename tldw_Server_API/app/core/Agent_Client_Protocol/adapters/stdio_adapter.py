@@ -80,7 +80,7 @@ class StdioAdapter(ProtocolAdapter):
         # A timed-out caller can leave an actual reply or error to be drained.
         operation.task.add_done_callback(operation.observe_reply)
         try:
-            async with asyncio.timeout(timeout if timeout > 0 else None):
+            async with asyncio.timeout(timeout if timeout is not None and timeout > 0 else None):
                 await asyncio.shield(operation.task)
         except (TimeoutError, asyncio.CancelledError):
             if self._active is operation and self._client is not None:
