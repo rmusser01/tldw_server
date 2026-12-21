@@ -939,7 +939,7 @@ def test_current_postgres_ordinary_runtime_still_rejects_writable_migration_vers
         "note_semantic_chunks", "note_semantic_work", "note_semantic_obsolete_vectors",
         "note_semantic_operation_receipts", "chat_dictionaries", "dictionary_entries",
         "dictionary_transform_activity", "dictionary_version_history", "persona_sessions",
-        "persona_session_transcripts", "skill_registry",
+        "persona_session_transcripts", "skill_registry", "message_metadata", "ingestion_sink_receipts",
     )
     try:
         with backend.transaction() as conn:
@@ -959,12 +959,26 @@ def test_current_postgres_ordinary_runtime_still_rejects_writable_migration_vers
                 authority = backend.execute(
                     "SELECT pg_has_role(current_user,c.relowner,'USAGE') AS owner_authority, "
                     "has_table_privilege(current_user,'db_schema_version','UPDATE') AS writable_version, "
+                    "has_table_privilege(current_user,'message_metadata','SELECT') AS metadata_read, "
+                    "has_table_privilege(current_user,'message_metadata','INSERT,UPDATE,DELETE,TRUNCATE') "
+                    "OR has_any_column_privilege(current_user,'message_metadata','INSERT,UPDATE') AS metadata_write, "
+                    "has_table_privilege(current_user,'ingestion_sink_receipts','SELECT') AS receipt_read, "
+                    "has_table_privilege(current_user,'ingestion_sink_receipts','INSERT,UPDATE,DELETE,TRUNCATE') "
+                    "OR has_any_column_privilege(current_user,'ingestion_sink_receipts','INSERT,UPDATE') AS receipt_write, "
                     "has_table_privilege(current_user,c.oid,'SELECT') AS journal_read "
                     "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
                     "WHERE n.nspname=current_schema() AND c.relname='chacha_schema_migration_progress'",
                     connection=conn,
                 ).rows
-                assert authority == [{"owner_authority": False, "writable_version": writable, "journal_read": False}]  # nosec B101 -- real nonowner privileges and private-journal denial.
+                assert authority == [{  # nosec B101 -- real nonowner privileges and private-journal denial.
+                    "owner_authority": False,
+                    "writable_version": writable,
+                    "metadata_read": True,
+                    "metadata_write": False,
+                    "receipt_read": True,
+                    "receipt_write": False,
+                    "journal_read": False,
+                }]
                 if writable:
                     with pytest.raises(SchemaError, match="runtime migration-version authority is unsafe"):
                         schema_bootstrap._postgres_schema_is_current(db.ctx, conn)
