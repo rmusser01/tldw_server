@@ -8,6 +8,7 @@ import {
   Routes,
   useLocation
 } from "react-router-dom"
+import { ROUTE_DEFINITIONS } from "../../extension/routes/route-registry"
 
 const routeMocks = vi.hoisted(() => ({
   standaloneMcpHub: vi.fn(() =>
@@ -61,9 +62,6 @@ describe("extension route registry MCP Hub parity", () => {
   })
 
   it("renders the standalone MCP Hub route from the extension registry", async () => {
-    const { ROUTE_DEFINITIONS } = await import(
-      "../../extension/routes/route-registry"
-    )
     const route = ROUTE_DEFINITIONS.find((candidate) => candidate.path === "/mcp-hub")
 
     expect(route).toBeDefined()
@@ -74,9 +72,6 @@ describe("extension route registry MCP Hub parity", () => {
   }, 15_000)
 
   it("renders the settings MCP Hub route from the extension registry", async () => {
-    const { ROUTE_DEFINITIONS } = await import(
-      "../../extension/routes/route-registry"
-    )
     const route = ROUTE_DEFINITIONS.find(
       (candidate) => candidate.path === "/settings/mcp-hub"
     )
@@ -93,9 +88,6 @@ describe("extension route registry MCP Hub parity", () => {
   }, 15_000)
 
   it("uses react-router redirects for legacy extension routes", async () => {
-    const { ROUTE_DEFINITIONS } = await import(
-      "../../extension/routes/route-registry"
-    )
     const route = ROUTE_DEFINITIONS.find(
       (candidate) => candidate.path === "/prompt-studio"
     )

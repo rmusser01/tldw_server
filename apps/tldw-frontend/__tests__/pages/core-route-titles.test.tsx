@@ -5,6 +5,11 @@ import Head from "next/head"
 import initHeadManager from "next/dist/client/head-manager"
 import { HeadManagerContext } from "next/dist/shared/lib/head-manager-context.shared-runtime"
 
+vi.mock("next/router", () => ({
+  useRouter: () => ({ asPath: "/media-multi", replace: vi.fn().mockResolvedValue(true) })
+}))
+vi.mock("@/utils/route-alias-telemetry", () => ({ trackRouteAliasRedirect: vi.fn() }))
+
 vi.mock("next/dynamic", () => ({
   default: (_load: unknown, options: { ssr?: boolean }) => {
     if (options.ssr !== false) throw new Error("Shared routes require browser-only loading")
@@ -16,7 +21,7 @@ import Home from "@web/pages/index"
 import Setup from "@web/pages/setup"
 import Media from "@web/pages/media"
 import MediaTrash from "@web/pages/media-trash"
-import Analysis from "@web/pages/media-multi"
+import MediaMultiRedirect from "@web/pages/media-multi"
 import Knowledge from "@web/pages/knowledge"
 import Flashcards from "@web/pages/flashcards"
 import ServerSettings from "@web/pages/settings/tldw"
@@ -37,7 +42,7 @@ describe("core route title ownership", () => {
     [Setup, "Setup | tldw"],
     [Media, "Media | tldw"],
     [MediaTrash, "Trash | tldw"],
-    [Analysis, "Media Analysis | tldw"],
+    [MediaMultiRedirect, "Redirecting | tldw"],
     [Knowledge, "Knowledge | tldw"],
     [Flashcards, "Flashcards | tldw"],
     [ServerSettings, "Server Settings | tldw"],

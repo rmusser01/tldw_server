@@ -21,7 +21,13 @@ describe("release collection profile", () => {
       PLAYWRIGHT_JSON_OUTPUT_NAME: "/private/report.json", NODE_OPTIONS: "--require side-effects.cjs",
     } })
     expect(command.env.PATH).toBe("/local/bin")
-    expect(JSON.stringify(command.env)).not.toMatch(/private|real\.example|side-effects/)
+    expect(command.env).not.toHaveProperty("OPENAI_API_KEY")
+    expect(command.env).not.toHaveProperty("PLAYWRIGHT_JSON_OUTPUT_NAME")
+    expect(command.env).not.toHaveProperty("NODE_OPTIONS")
+    expect(command.env.TLDW_E2E_API_KEY).toBe("collection-only-placeholder")
+    expect(command.env.TLDW_SERVER_URL).toBe("http://127.0.0.1:1")
+    expect(command.env.TLDW_WEB_AUTOSTART).toBe("false")
+    expect(Object.values(command.env)).not.toContain("private")
     expect(command.env).not.toHaveProperty("AUTH_MODE")
   })
   it("selects the workflow directory across projects without dropping root or browser variants", () => {
