@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import Mock
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -9,7 +10,6 @@ from jose.utils import base64url_encode
 
 from tldw_Server_API.app.core.AuthNZ.federation import oidc_service as oidc_module
 from tldw_Server_API.app.core.AuthNZ.federation.oidc_service import OIDCFederationService
-
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -265,6 +265,10 @@ async def test_exchange_authorization_code_uses_discovery_and_jwks_to_verify_sig
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     private_pem, jwk = _rsa_signing_material()
+    # Discovery supports multiple key families and this key has no explicit algorithm.
+    jwk.pop("alg")
+    decode = Mock(wraps=jwt.decode)
+    monkeypatch.setattr(oidc_module.jwt, "decode", decode)
     discovery_url = "https://issuer.example.com/.well-known/openid-configuration"
     token_url = "https://issuer.example.com/oauth2/token"
     jwks_url = "https://issuer.example.com/.well-known/jwks.json"
@@ -289,6 +293,7 @@ async def test_exchange_authorization_code_uses_discovery_and_jwks_to_verify_sig
                 "authorization_endpoint": "https://issuer.example.com/oauth2/authorize",
                 "token_endpoint": token_url,
                 "jwks_uri": jwks_url,
+                "id_token_signing_alg_values_supported": ["RS256", "RS512", "HS256"],
             },
             ("POST", token_url): {"id_token": id_token},
             ("GET", jwks_url): {"keys": [jwk]},
@@ -307,6 +312,7 @@ async def test_exchange_authorization_code_uses_discovery_and_jwks_to_verify_sig
         nonce="nonce-123",
     )
 
+    assert decode.call_args.kwargs["algorithms"] == ["RS256"]
     assert claims["sub"] == "external-user-123"
     assert claims["email"] == "alice@example.com"
 
@@ -573,3 +579,30 @@ async def test_inspect_provider_configuration_rejects_missing_byok_org_client_se
                 "client_secret_ref": "byok-org:123:idp:corp-oidc",
             }
         )
+
+
+@pytest.mark.parametrize(
+    ("jwk", "configured", "expected"),
+    [
+        ({"kty": "RSA"}, ["RS256", "HS256", "ES256"], {"RS256"}),
+        ({"kty": "RSA", "alg": "RS256"}, ["RS256", "RS512"], {"RS256"}),
+        ({"kty": "EC", "alg": "ES256"}, [], {"ES256"}),
+        ({"kty": "RSA", "alg": "HS256"}, [], set()),
+        ({"kty": "EC", "alg": "ES256"}, ["ES384"], set()),
+        ({"kty": "oct"}, ["HS256"], set()),
+        ({"alg": "RS256"}, ["RS256"], set()),
+    ],
+)
+async def test_oidc_verification_policy_is_bound_to_public_key(
+    jwk: dict[str, str],
+    configured: list[str],
+    expected: set[str],
+) -> None:
+    """Discovery or provider policy may only narrow the selected key's algorithms."""
+    resolve = OIDCFederationService._resolve_allowed_signing_algorithms
+    config = {"signing_algorithms": configured}
+    if expected:
+        assert resolve(provider_runtime_config=config, jwk=jwk) == expected
+    else:
+        with pytest.raises(ValueError, match="signing algorithm"):
+            resolve(provider_runtime_config=config, jwk=jwk)

@@ -355,19 +355,17 @@ class OIDCFederationService:
         provider_runtime_config: dict[str, Any],
         jwk: dict[str, Any],
     ) -> set[str]:
+        """Restrict provider or discovery policy to the selected public signing key."""
+        key_type = _coerce_nonempty_string(jwk.get("kty"))
+        allowed = _ASYMMETRIC_JWT_ALGS_BY_KTY.get(key_type or "", set())
         configured = _coerce_string_set(provider_runtime_config.get("signing_algorithms"))
         if configured:
-            return configured
-
-        jwk_alg = _coerce_nonempty_string(jwk.get("alg")) if isinstance(jwk, dict) else None
-        if jwk_alg:
-            return {jwk_alg}
-
-        key_type = _coerce_nonempty_string(jwk.get("kty")) if isinstance(jwk, dict) else None
-        allowed = _ASYMMETRIC_JWT_ALGS_BY_KTY.get(str(key_type or "").upper())
-        if allowed:
-            return set(allowed)
-        raise ValueError("OIDC JWKS key type does not define a supported signing algorithm policy")
+            allowed = allowed.intersection(configured)
+        if "alg" in jwk:
+            allowed = allowed.intersection({_coerce_nonempty_string(jwk["alg"])})
+        if not allowed:
+            raise ValueError("OIDC JWKS key has no compatible signing algorithm")
+        return set(allowed)
 
     async def build_authorization_request(
         self,
@@ -468,7 +466,7 @@ class OIDCFederationService:
             claims = jwt.decode(
                 id_token,
                 jwk,
-                algorithms=sorted(allowed_algorithms),
+                algorithms=[algorithm],
                 audience=client_id,
                 issuer=issuer,
             )
