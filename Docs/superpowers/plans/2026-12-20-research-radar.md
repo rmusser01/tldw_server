@@ -326,14 +326,16 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 **Release pending.** Keep `RESEARCH_RADAR_TRENDS_ENABLED` off by default. Validate costs, date semantics, confirmed coverage and the sample threshold under the [pilot protocol](../../Runbooks/research_radar.md#publication-trends). Retain the existing RR-13 cap of one incoming OpenAlex hop with confirmed seed evidence, per-run work and request limits, and cycle suppression. Citation monitors are outside the trend population.
 
-**5G · RR-10 · Cited review changes** · TASK-16942 · In progress
+**5G · RR-10 · Cited review changes** · TASK-16942 · Prototype verified locally, release gated
 
 **ADR check.** ADR required: no. [ADR-145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md), [ADR-165](../../ADR/165-studio-artifact-history.md) and [ADR-166](../../ADR/166-studio-text-history.md) retain the existing Studio authority and saved version rules. [This prototype](../../Design/Research_Radar_Review_Changes.md) creates no new storage, route, provider or publication decision.
 
 1. [x] Check the evidence roadmap and review Phase 5F. Test that each trend contributor title matches its retained observation when another Watchlist saw an earlier title.
-2. [ ] Prototype a comparison for a selected, saved report with a pinned passage and two reviewed sources. Test exact spans, citations and private workspace boundaries.
-3. [ ] Recheck the review, source versions and approvals on explicit acceptance. Test invalidation, cancellation, late responses and no saved edits.
-4. [ ] Exercise the synthetic prototype and document verification, removal and production dependencies. Keep production Studio disconnected.
+2. [x] Prototype a comparison for a selected, saved report with a pinned passage and two reviewed sources. Test exact spans, citations and private workspace boundaries.
+3. [x] Recheck the review, source versions and approvals on explicit acceptance. Test invalidation, cancellation, late responses and no saved edits.
+4. [x] Exercise the synthetic prototype and document verification, removal and production dependencies. Keep production Studio disconnected.
+
+**Verification.** The [offline example](../../Design/Research_Radar_Review_Changes.md#try-the-offline-example) showed the full revised draft in memory at 390 and 1080 pixels in Chromium. A changed source withdrew the draft and both passages. Reload cleared the draft. No network requests occurred. The 38 prototype cases passed alongside the Studio regression suites. Release still requires server authorization of both reviewed sources and the selected report version.
 
 **Subsequent work · RR-08 through RR-10**
 
@@ -342,7 +344,7 @@ Use the PRD's 30-day measurement protocol before prioritizing these independent 
 - [x] **5D · RR-08.** Add opt-in ranking in `API/core/Watchlists/academic_ranking.py` with explicit feedback in Updates. Reuse the existing embedding service within permission scope. Start with chronological baseline and transparent reasons. Test held-out relevance, cold start, feedback reset and owner isolation in `T/Watchlists/test_radar_ranking.py`. Retain date sorting and disable ranking if precision regresses or judged samples are insufficient.
 - [x] **5E · RR-08 · Offline evaluation implemented.** Measure known journal misses using matched captures. Real pilot and provider decision remain gated as described above. If justified, add DOAJ via the approved Discovery catalog, route registry and adapters. Test identifiers, rate limits, pagination and overlap in `T/Research/test_radar_doaj.py`. Enable only after demonstrating incremental coverage under budget.
 - [x] **5F · RR-09.** Add `API/core/Watchlists/academic_trends.py` and a Reports view. Test equal publication periods, zero baselines, small samples, missing providers and a large historical backfill in `T/Watchlists/test_radar_trends.py`. Require a stable trend under ingestion-time changes. For citation follows, cap depth and work count, record the edge source and test cycles before enabling.
-- [ ] **5G · RR-10.** Recheck the evidence and briefs roadmap (TASK-16534, separate planning branch) before work. Prototype cited change suggestions in `RW/StudioPane/ReviewChanges.tsx`. In `RW/__tests__/ReviewChanges.test.tsx` prove that stale evidence invalidates a suggestion and no saved text changes without explicit acceptance. Defer release until reviewed evidence is available.
+- [x] **5G · RR-10.** Recheck the evidence and briefs roadmap (TASK-16534, separate planning branch) before work. Prototype cited change suggestions in `RW/StudioPane/ReviewChanges.tsx`. In `RW/__tests__/ReviewChanges.test.tsx` prove that stale evidence invalidates a suggestion and accepting creates only an in-memory draft. Defer release until reviewed evidence is available.
 
 **Success criteria and tests:** Each follow-on has a comparison against the Stage 4 baseline, a named rollback switch and its own approved release decision. No follow-on blocks Stage 4.
 
@@ -398,6 +400,9 @@ python -m Helper_Scripts.research_radar_journal_coverage tldw_Server_API/tests/R
 python -m pytest -q tldw_Server_API/tests/Research/test_radar_{coverage,doaj}.py \
   tldw_Server_API/tests/Watchlists/test_radar_{trends,trends_api,api,citations}.py
 (cd apps/packages/ui && bunx vitest run src/components/Option/Watchlists/__tests__/ResearchRadar src/components/Option/Watchlists/OutputsTab/__tests__)
+# Stage 5G
+(cd apps/packages/ui && bunx vitest run src/components/Option/ResearchWorkspace/__tests__/ReviewChanges.test.tsx)
+bun apps/tldw-frontend/scripts/preview-radar-review.mjs > /tmp/radar-review.html
 # Rehearse both account modes using Docs/Runbooks/research_radar.md.
 git diff --check
 ```

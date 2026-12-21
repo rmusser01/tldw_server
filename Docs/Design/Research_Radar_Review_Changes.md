@@ -20,6 +20,23 @@ Only a completed native report draft with the current runtime account and worksp
 
 The prototype uses synthetic responses at the future reader boundary. It checks shape and consistency locally. A same-text version change, changed approval, changed run, changed source revision, changed selection, missing permission or unavailable recheck invalidates acceptance. The author must see a fresh proposal before retrying. Never append quotes, decisions or private review history to saved artifact metadata, local storage, Sync, shared views or exports.
 
+## Try the offline example
+
+With Bun and the frontend dependencies installed, run this from the repository root.
+
+```sh
+bun apps/tldw-frontend/scripts/preview-radar-review.mjs > /tmp/radar-review.html
+```
+
+Open the HTML file in a browser. The example supplies one selected report and two fictional studies. It makes no network requests.
+
+1. Compare the saved claim with the proposed revision. Match each numbered citation to its quote and location.
+2. Choose **Accept into draft**. The example rechecks both sources and shows the full revised report, including the unchanged paragraphs before and after the claim. **Discard draft** clears the in-memory copy.
+3. Choose **Reset example**, accept again and select **Simulate a source change**. The suggestion, source passages and draft disappear. Reset to start a fresh comparison.
+4. Choose **Dismiss** to leave the original untouched. Reloading also clears the draft.
+
+To retire the example, remove the local HTML file. The production client has no entry point or feature flag to disable.
+
 ## Release gate
 
 Do not register a production entry point until server-owned comparisons can rehydrate both live sources, recheck access, approval and the selected report version together, and invalidate on account, workspace, source or review changes. A future save must revalidate at commit, reject concurrent changes and create a new version through Studio history only after a separate explicit save. Verify revocation, deletion, restore, replay, cross-owner isolation and conflict recovery on that integrated branch. Publication and systematic-review completeness remain outside this feature.
