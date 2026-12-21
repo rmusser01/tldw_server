@@ -707,16 +707,21 @@ class VNPlayRepository:
                 branch_node_id=branch_node_id,
             )
 
-        event = self.get_event(event_id)
+        event = self.get_event(event_id, session_id=session_id, owner_user_id=owner_user_id)
         if event is None:
             raise RuntimeError("created_event_not_found")
         return event
 
-    def get_event(self, event_id: int) -> dict[str, Any] | None:
+    def get_event(self, event_id: int, *, session_id: int, owner_user_id: int) -> dict[str, Any] | None:
+        """Resolve retry or branch input only within its live owned session."""
         self._ensure_schema_initialized()
         cursor = self.db.execute_query(
-            "SELECT * FROM vn_play_events WHERE id = ?",
-            (event_id,),
+            """
+            SELECT e.* FROM vn_play_events e
+            JOIN vn_play_sessions s ON s.id = e.session_id AND s.owner_user_id = e.owner_user_id
+            WHERE e.id = ? AND e.session_id = ? AND e.owner_user_id = ? AND s.deleted = 0
+            """,
+            (event_id, session_id, owner_user_id),
         )
         row = cursor.fetchone()
         return _decode_event(row) if row is not None else None
@@ -2477,26 +2482,15 @@ class VNPlayRepository:
             bounded_branch_label = _bounded_branch_label(branch_label)
             bounded_branch_path = _bounded_branch_path(branch_path)
 
-            branch_cursor = conn.execute(
-                """
-                INSERT INTO vn_play_branches (
-                    session_id,
-                    owner_user_id,
-                    parent_event_id,
-                    branch_label,
-                    branch_path_json
-                )
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    owner_user_id,
-                    parent_event_id,
-                    bounded_branch_label,
-                    _json_dump(bounded_branch_path),
-                ),
+            branch_id = _insert_branch(
+                conn,
+                session_id=session_id,
+                owner_user_id=owner_user_id,
+                parent_event_id=parent_event_id,
+                branch_label=bounded_branch_label,
+                branch_path=bounded_branch_path,
+                status="active",
             )
-            branch_id = int(branch_cursor.lastrowid)
             turn_started_event_id = _insert_event(
                 conn,
                 session_id=session_id,
@@ -2740,39 +2734,27 @@ class VNPlayRepository:
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
-            cursor = conn.execute(
-                """
-                INSERT INTO vn_play_branches (
-                    session_id,
-                    owner_user_id,
-                    parent_event_id,
-                    branch_label,
-                    branch_path_json,
-                    status
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    owner_user_id,
-                    parent_event_id,
-                    branch_label,
-                    _json_dump(list(branch_path or [])),
-                    status,
-                ),
+            branch_id = _insert_branch(
+                conn,
+                session_id=session_id,
+                owner_user_id=owner_user_id,
+                parent_event_id=parent_event_id,
+                branch_label=branch_label,
+                branch_path=branch_path,
+                status=status,
             )
-            branch_id = int(cursor.lastrowid)
 
-        branch = self.get_branch(branch_id)
+        branch = self.get_branch(branch_id, session_id=session_id, owner_user_id=owner_user_id)
         if branch is None:
             raise RuntimeError("created_branch_not_found")
         return branch
 
-    def get_branch(self, branch_id: int) -> dict[str, Any] | None:
+    def get_branch(self, branch_id: int, *, session_id: int, owner_user_id: int) -> dict[str, Any] | None:
+        """Read a branch only within the requested session and account."""
         self._ensure_schema_initialized()
         cursor = self.db.execute_query(
-            "SELECT * FROM vn_play_branches WHERE id = ?",
-            (branch_id,),
+            "SELECT * FROM vn_play_branches WHERE id = ? AND session_id = ? AND owner_user_id = ?",
+            (branch_id, session_id, owner_user_id),
         )
         row = cursor.fetchone()
         return _decode_branch(row) if row is not None else None
@@ -3512,6 +3494,38 @@ def _table_column_names(conn: Any, table_name: str) -> set[str]:
     return {row["name"] for row in conn.execute(f"PRAGMA table_info({table_name})").fetchall()}  # nosec B608
 
 
+def _insert_branch(
+    conn: Any,
+    *,
+    session_id: int,
+    owner_user_id: int,
+    parent_event_id: int | None,
+    branch_label: str | None,
+    branch_path: Sequence[Any] | None,
+    status: str,
+) -> int:
+    """Only attach a branch to an event within its live owned session."""
+    cursor = conn.execute(
+        """
+        INSERT INTO vn_play_branches (
+            session_id, owner_user_id, parent_event_id, branch_label, branch_path_json, status
+        )
+        SELECT s.id, s.owner_user_id, ?, ?, ?, ?
+        FROM vn_play_sessions s
+        WHERE s.id = ? AND s.owner_user_id = ? AND s.deleted = 0
+          AND (? IS NULL OR EXISTS (
+              SELECT 1 FROM vn_play_events e
+              WHERE e.id = ? AND e.session_id = s.id AND e.owner_user_id = s.owner_user_id
+          ))
+        """,
+        (parent_event_id, branch_label, _json_dump(list(branch_path or [])), status,
+         session_id, owner_user_id, parent_event_id, parent_event_id),
+    )
+    if cursor.rowcount != 1:
+        raise RuntimeError("branch_source_not_found")
+    return int(cursor.lastrowid)
+
+
 def _insert_checkpoint(
     conn: Any,
     *,
@@ -3578,11 +3592,11 @@ def _insert_event(
             model_name,
             branch_node_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        SELECT id, owner_user_id, ?, ?, ?, ?, ?, ?, ?
+        FROM vn_play_sessions
+        WHERE id = ? AND owner_user_id = ? AND deleted = 0
         """,
         (
-            session_id,
-            owner_user_id,
             sequence_number,
             event_type,
             _json_dump(dict(event_payload or {})),
@@ -3590,8 +3604,12 @@ def _insert_event(
             model_provider,
             model_name,
             branch_node_id,
+            session_id,
+            owner_user_id,
         ),
     )
+    if cursor.rowcount != 1:
+        raise RuntimeError("event_session_not_found")
     return int(cursor.lastrowid)
 
 

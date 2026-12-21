@@ -393,3 +393,27 @@ def test_restore_rejects_legacy_checkpoint_with_foreign_owner(service, chacha_db
             session.id, slot["id"], client_scene_version=0, idempotency_key="restore-original"
         )
     assert service.get_session(session.id).scene_version == 0
+
+
+def test_event_cannot_attach_to_another_owners_session(service):
+    session = _ready_session(service)
+    with pytest.raises(RuntimeError, match="event_session_not_found"):
+        service.repo.append_event(session_id=session.id, owner_user_id=43, event_type="scene_changed")
+
+
+def test_event_lookup_requires_session_and_owner(service):
+    session = _ready_session(service)
+    other = _ready_session(service)
+    event = service.repo.append_event(session_id=session.id, owner_user_id=42, event_type="scene_changed")
+    assert service.repo.get_event(event["id"], session_id=other.id, owner_user_id=42) is None
+    assert service.repo.get_event(event["id"], session_id=session.id, owner_user_id=43) is None
+    assert service.repo.get_event(event["id"], session_id=session.id, owner_user_id=42) == event
+
+
+def test_branch_cannot_reference_another_sessions_event(service):
+    session = _ready_session(service)
+    other = _ready_session(service)
+    event = service.repo.append_event(session_id=other.id, owner_user_id=42, event_type="scene_changed")
+    with pytest.raises(RuntimeError, match="branch_source_not_found"):
+        service.repo.create_branch(session_id=session.id, owner_user_id=42, parent_event_id=event["id"])
+    assert service.repo.list_branches(session.id, owner_user_id=42) == []
