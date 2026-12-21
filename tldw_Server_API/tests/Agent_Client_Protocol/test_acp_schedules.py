@@ -233,173 +233,87 @@ def test_delete_acp_schedule(scheduler):
 # 5. _load_all() routes ACP schedules to _add_acp_job
 # ---------------------------------------------------------------------------
 
-def test_list_registered_schedules_falls_back_to_list_schedules(monkeypatch):
-    """Older/test scheduler DB handles may not expose list_all_schedules."""
+@pytest.fixture
+async def routing_scheduler(monkeypatch, tmp_path):
+    """Read through the scheduler's existing-store path, isolated from other owners."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import reset_managed_sqlite_backends
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.delenv("WORKFLOWS_SCHEDULER_DATABASE_URL", raising=False)
+    monkeypatch.setenv("WORKFLOWS_SCHEDULER_SQLITE_PATH", str(tmp_path / "routing.db"))
     svc = workflows_scheduler_mod._WFRecurringScheduler()
-    acp_schedule = WorkflowSchedule(
-        id="legacy-acp-1",
-        tenant_id="default",
-        user_id="7",
-        workflow_id=None,
-        name="legacy acp schedule",
+    # Exercise real job registration without dispatching cron or running recovery.
+    svc._aps = workflows_scheduler_mod.AsyncIOScheduler(timezone="UTC")
+    try:
+        svc._aps.start(paused=True)
+        yield svc
+    finally:
+        try:
+            svc._aps.shutdown(wait=False)
+        finally:
+            reset_managed_sqlite_backends(backends=[svc._db.backend])
+
+
+def _store_schedule(svc, schedule_id, *, acp, owner="1", tenant="default"):
+    svc._db.create_schedule(
+        id=schedule_id,
+        tenant_id=tenant,
+        user_id=owner,
+        workflow_id=None if acp else 42,
+        name=schedule_id,
         cron="0 9 * * *",
         timezone="UTC",
-        inputs_json="{}",
-        run_mode="async",
-        validation_mode="block",
-        enabled=True,
-        require_online=False,
-        concurrency_mode="skip",
-        misfire_grace_sec=0,
-        coalesce=True,
-        jitter_sec=0,
-        acp_config_json='{"prompt": "legacy"}',
-        last_run_at=None,
-        next_run_at=None,
-        last_status=None,
-        created_at="2026-01-01T00:00:00Z",
-        updated_at="2026-01-01T00:00:00Z",
+        inputs={},
+        acp_config_json='{"prompt":"summarize"}' if acp else None,
     )
 
-    class FakeDB:
-        def __init__(self):
-            self.calls: list[dict[str, Any]] = []
 
-        def list_schedules(self, **kwargs):
-            self.calls.append(kwargs)
-            return [acp_schedule]
+@pytest.mark.asyncio
+async def test_list_registered_schedules_reads_existing_store_across_tenants(routing_scheduler, monkeypatch):
+    svc = routing_scheduler
+    _store_schedule(svc, "legacy-acp-1", acp=True, owner="7")
+    _store_schedule(svc, "other-acp", acp=True, owner="8", tenant="other")
+    calls = []
+    read_page = WorkflowsSchedulerDB.list_all_schedules
 
-    fake_db = FakeDB()
-    monkeypatch.setattr(svc, "_get_db", lambda _uid: fake_db)
+    def record_page(db, **kwargs):
+        calls.append(kwargs)
+        return read_page(db, **kwargs)
 
+    monkeypatch.setattr(WorkflowsSchedulerDB, "list_all_schedules", record_page)
     schedules = svc._list_registered_schedules(7)
 
-    assert schedules == [acp_schedule]
-    assert fake_db.calls == [
-        {"tenant_id": "default", "user_id": None, "limit": 1000, "offset": 0}
+    assert sorted((s.id, s.user_id, s.tenant_id) for s in schedules) == [
+        ("legacy-acp-1", "7", "default"), ("other-acp", "8", "other"),
     ]
+    assert calls == [{"user_id": None, "limit": 1000, "offset": 0}]
 
 
 @pytest.mark.asyncio
-async def test_load_all_routes_acp_to_add_acp_job(monkeypatch, tmp_path):
-    """When _load_all encounters a schedule with acp_config_json, it must
-    call _add_acp_job instead of _add_job."""
-    svc = workflows_scheduler_mod._WFRecurringScheduler()
-    await svc.start()
+@pytest.mark.parametrize("rescan", [False, True], ids=["load", "rescan"])
+@pytest.mark.parametrize("acp", [False, True], ids=["workflow", "acp"])
+async def test_schedule_store_routes_by_kind_and_recorded_owner(routing_scheduler, monkeypatch, rescan, acp):
+    from unittest.mock import Mock
 
-    acp_schedule = WorkflowSchedule(
-        id="acp-1",
-        tenant_id="default",
-        user_id="1",
-        workflow_id=None,
-        name="acp schedule",
-        cron="0 9 * * *",
-        timezone="UTC",
-        inputs_json="{}",
-        run_mode="async",
-        validation_mode="block",
-        enabled=True,
-        require_online=False,
-        concurrency_mode="skip",
-        misfire_grace_sec=0,
-        coalesce=True,
-        jitter_sec=0,
-        acp_config_json='{"prompt": "hello"}',
-        last_run_at=None,
-        next_run_at=None,
-        last_status=None,
-        created_at="2026-01-01T00:00:00Z",
-        updated_at="2026-01-01T00:00:00Z",
-    )
+    svc = routing_scheduler
+    _store_schedule(svc, "schedule-1", acp=acp, owner="7")
+    add_job = Mock(wraps=svc._add_job)
+    add_acp_job = Mock(wraps=svc._add_acp_job)
+    monkeypatch.setattr(svc, "_add_job", add_job)
+    monkeypatch.setattr(svc, "_add_acp_job", add_acp_job)
 
-    class FakeDB:
-        def list_schedules(self, **kwargs):
-            return [acp_schedule]
+    if rescan:
+        await svc._rescan_once()
+    else:
+        await svc._load_all()
 
-    monkeypatch.setattr(svc, "_get_db", lambda uid: FakeDB())
-    monkeypatch.setattr(
-        workflows_scheduler_mod.DatabasePaths,
-        "get_user_db_base_dir",
-        lambda: tmp_path,
-    )
-    (tmp_path / "1").mkdir()
-
-    add_job_calls = []
-    add_acp_job_calls = []
-    monkeypatch.setattr(svc, "_add_job", lambda s, uid: add_job_calls.append((s.id, uid)))
-    monkeypatch.setattr(svc, "_add_acp_job", lambda s, uid: add_acp_job_calls.append((s.id, uid)))
-
-    await svc._load_all()
-
-    assert len(add_acp_job_calls) >= 1, "Expected _add_acp_job to be called for ACP schedule"
-    assert any(call[0] == "acp-1" for call in add_acp_job_calls)
-    assert not any(call[0] == "acp-1" for call in add_job_calls), \
-        "_add_job should NOT be called for ACP schedules"
-
-    await svc.stop()
-
-
-# ---------------------------------------------------------------------------
-# 6. _load_all() still routes workflow schedules to _add_job
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_load_all_routes_workflow_to_add_job(monkeypatch, tmp_path):
-    """When _load_all encounters a schedule without acp_config_json, it must
-    call _add_job (not _add_acp_job)."""
-    svc = workflows_scheduler_mod._WFRecurringScheduler()
-    await svc.start()
-
-    workflow_schedule = WorkflowSchedule(
-        id="wf-1",
-        tenant_id="default",
-        user_id="1",
-        workflow_id=42,
-        name="workflow schedule",
-        cron="*/5 * * * *",
-        timezone="UTC",
-        inputs_json='{"step": 1}',
-        run_mode="async",
-        validation_mode="block",
-        enabled=True,
-        require_online=False,
-        concurrency_mode="skip",
-        misfire_grace_sec=300,
-        coalesce=True,
-        jitter_sec=0,
-        acp_config_json=None,
-        last_run_at=None,
-        next_run_at=None,
-        last_status=None,
-        created_at="2026-01-01T00:00:00Z",
-        updated_at="2026-01-01T00:00:00Z",
-    )
-
-    class FakeDB:
-        def list_schedules(self, **kwargs):
-            return [workflow_schedule]
-
-    monkeypatch.setattr(svc, "_get_db", lambda uid: FakeDB())
-    monkeypatch.setattr(
-        workflows_scheduler_mod.DatabasePaths,
-        "get_user_db_base_dir",
-        lambda: tmp_path,
-    )
-    (tmp_path / "1").mkdir()
-
-    add_job_calls = []
-    add_acp_job_calls = []
-    monkeypatch.setattr(svc, "_add_job", lambda s, uid: add_job_calls.append((s.id, uid)))
-    monkeypatch.setattr(svc, "_add_acp_job", lambda s, uid: add_acp_job_calls.append((s.id, uid)))
-
-    await svc._load_all()
-
-    assert len(add_job_calls) >= 1, "Expected _add_job to be called for workflow schedule"
-    assert any(call[0] == "wf-1" for call in add_job_calls)
-    assert not any(call[0] == "wf-1" for call in add_acp_job_calls), \
-        "_add_acp_job should NOT be called for workflow schedules"
-
-    await svc.stop()
+    expected, other = (add_acp_job, add_job) if acp else (add_job, add_acp_job)
+    expected.assert_called_once()
+    other.assert_not_called()
+    job = svc._aps.get_job("schedule-1")
+    assert job is not None
+    assert job.args == ("schedule-1", 7)
+    assert job.func == (svc._run_acp_schedule if acp else svc._run_schedule)
 
 
 # ---------------------------------------------------------------------------
@@ -720,64 +634,6 @@ async def test_run_acp_schedule_records_error_on_submit_failure(monkeypatch):
 
     assert history_updates[0]["last_status"] == "pending"
     assert history_updates[-1] == {"last_status": "error"}
-
-
-@pytest.mark.asyncio
-async def test_rescan_routes_acp_schedules(monkeypatch, tmp_path):
-    """_rescan_once should also route ACP schedules to _add_acp_job."""
-    svc = workflows_scheduler_mod._WFRecurringScheduler()
-    await svc.start()
-
-    acp_schedule = WorkflowSchedule(
-        id="acp-rescan-1",
-        tenant_id="default",
-        user_id="1",
-        workflow_id=None,
-        name="acp rescan",
-        cron="0 9 * * *",
-        timezone="UTC",
-        inputs_json="{}",
-        run_mode="async",
-        validation_mode="block",
-        enabled=True,
-        require_online=False,
-        concurrency_mode="skip",
-        misfire_grace_sec=300,
-        coalesce=True,
-        jitter_sec=0,
-        acp_config_json='{"prompt": "rescan test"}',
-        last_run_at=None,
-        next_run_at=None,
-        last_status=None,
-        created_at="2026-01-01T00:00:00Z",
-        updated_at="2026-01-01T00:00:00Z",
-    )
-
-    class FakeDB:
-        def list_schedules(self, **kwargs):
-            return [acp_schedule]
-
-    monkeypatch.setattr(svc, "_get_db", lambda uid: FakeDB())
-    monkeypatch.setattr(
-        workflows_scheduler_mod.DatabasePaths,
-        "get_user_db_base_dir",
-        lambda: tmp_path,
-    )
-    (tmp_path / "1").mkdir()
-
-    add_job_calls = []
-    add_acp_job_calls = []
-    monkeypatch.setattr(svc, "_add_job", lambda s, uid: add_job_calls.append((s.id, uid)))
-    monkeypatch.setattr(svc, "_add_acp_job", lambda s, uid: add_acp_job_calls.append((s.id, uid)))
-
-    await svc._rescan_once()
-
-    assert any(call[0] == "acp-rescan-1" for call in add_acp_job_calls), \
-        "Expected _add_acp_job to be called during rescan for ACP schedule"
-    assert not any(call[0] == "acp-rescan-1" for call in add_job_calls), \
-        "_add_job should NOT be called during rescan for ACP schedule"
-
-    await svc.stop()
 
 
 def test_acp_config_json_in_update_schedule_db(scheduler):

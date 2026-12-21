@@ -1,7 +1,9 @@
 """Real owner-scoped eligibility and resource lifetime for public output purges."""
 
 import asyncio
+from configparser import ConfigParser
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -258,11 +260,12 @@ def test_watchlists_read_time_purge_observes_the_same_offsets_and_policy(owner_d
 @pytest.mark.asyncio
 async def test_owned_sqlite_handles_are_balanced_on_empty_failed_and_cancelled_sweeps(monkeypatch, tmp_path, request):
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
-    monkeypatch.setattr(collections, "load_comprehensive_config", lambda: None)
+    monkeypatch.setattr(collections, "load_comprehensive_config", ConfigParser)
     monkeypatch.setattr(DatabasePaths, "get_media_db_path", lambda uid: tmp_path / f"{uid}.db")
     acquire = CollectionsDatabase.for_user
     release = collections.release_managed_backend
     acquired = []
+    owners = []
     released = []
     pending = {}
     request.addfinalizer(lambda: reset_managed_sqlite_backends(backends=[db.backend for db in acquired]))
@@ -270,6 +273,7 @@ async def test_owned_sqlite_handles_are_balanced_on_empty_failed_and_cancelled_s
     def record_acquire(user_id):
         db = acquire(user_id)
         acquired.append(db)
+        owners.append(user_id)
         if user_id in pending:
             execute = db.backend.execute
 
@@ -291,14 +295,22 @@ async def test_owned_sqlite_handles_are_balanced_on_empty_failed_and_cancelled_s
     monkeypatch.setenv("OUTPUTS_PURGE_ENABLED", "true")
     monkeypatch.setattr(scheduler, "_enumerate_user_ids", lambda: [41, 42, 43])
 
+    # Count scheduler ticks independently of successful opens. A setup error
+    # must fail the assertion instead of leaving an unbounded retry loop.
+    waits = 0
+
     async def stop_after_two_sweeps(_interval):
-        if len(acquired) == 6:
+        nonlocal waits
+        waits += 1
+        if waits == 3:  # initial delay, then one wait after each sweep
             raise asyncio.CancelledError
 
-    monkeypatch.setattr(scheduler.asyncio, "sleep", stop_after_two_sweeps)
+    clock = SimpleNamespace(create_task=asyncio.create_task, sleep=stop_after_two_sweeps)
+    monkeypatch.setattr(scheduler, "asyncio", clock)
     task = await scheduler.start_outputs_purge_scheduler()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert owners == [41, 42, 43] * 2  # nosec B101 - pytest assertion
     pending[44] = asyncio.CancelledError()
     with pytest.raises(asyncio.CancelledError):
         await scheduler._purge_for_user(44, False, 30)
@@ -309,6 +321,7 @@ async def test_owned_sqlite_handles_are_balanced_on_empty_failed_and_cancelled_s
     pending[45] = UnexpectedStoreFailure()
     with pytest.raises(UnexpectedStoreFailure):
         await scheduler._purge_for_user(45, False, 30)
+    assert owners[-2:] == [44, 45]  # nosec B101 - pytest assertion
     assert released == [db.backend for db in acquired]  # nosec B101
     assert all(not db._owns_backend for db in acquired)  # nosec B101
 

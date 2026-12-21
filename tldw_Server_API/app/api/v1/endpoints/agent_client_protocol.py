@@ -87,6 +87,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import (
     get_runner_client,
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.stdio_client import ACPResponseError
+from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
 from tldw_Server_API.app.core.AuthNZ.exceptions import InvalidTokenError, TokenExpiredError
 from tldw_Server_API.app.core.AuthNZ.websocket_principal import (
     DEPRECATED_WS_CHANNEL,
@@ -1556,23 +1557,29 @@ async def acp_session_stream(
     except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
         logger.exception("WebSocket error for ACP session {}", session_id)
     finally:
-        if delivery_watch is not None:
-            delivery_watch.cancel()
-            await asyncio.gather(delivery_watch, return_exceptions=True)
-        if send_callback is not None:
-            with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                await client.unregister_websocket(session_id, send_callback)
-        # D5: Closing a browser socket detaches an observer only. Never cancel an
-        # accepted server-owned prompt on disconnect; it settles in _DETACHED_PROMPT_TASKS.
-        if reconnect_broadcaster is not None:
-            from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.ws_broadcaster import (
-                stop_reconnect_replay,
-            )
+        async def detach_observer() -> None:
+            if delivery_watch is not None:
+                delivery_watch.cancel()
+                await asyncio.gather(delivery_watch, return_exceptions=True)
+            if send_callback is not None:
+                with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                    await client.unregister_websocket(session_id, send_callback)
+            # D5: Closing a browser socket detaches an observer only. Never cancel an
+            # accepted server-owned prompt on disconnect; it settles in _DETACHED_PROMPT_TASKS.
+            if reconnect_broadcaster is not None:
+                from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.ws_broadcaster import (
+                    stop_reconnect_replay,
+                )
 
-            # logs (never silently suppresses) cleanup failures
-            await stop_reconnect_replay(reconnect_broadcaster, reconnect_conn_id)
-        await stream.stop()
-        _acp_ws_release_quota(ws_quota_token)
+                # logs (never silently suppresses) cleanup failures
+                await stop_reconnect_replay(reconnect_broadcaster, reconnect_conn_id)
+            await stream.stop()
+
+        try:
+            # Finish detaching the observer before making its quota slot available.
+            await await_cancellation_safe_cleanup(detach_observer())
+        finally:
+            _acp_ws_release_quota(ws_quota_token)
 
 
 @router.websocket("/sessions/{session_id}/ssh")
