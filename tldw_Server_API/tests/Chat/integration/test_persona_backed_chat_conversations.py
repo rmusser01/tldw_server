@@ -524,7 +524,7 @@ async def test_client_correlation_failure_rolls_back_the_owned_user(persona_chat
 
 @pytest.mark.parametrize("metadata_kind", ["missing", "null", "invalid-json"])
 def test_failed_retry_handles_legacy_metadata_reads(persona_chat_client, persona_chat_db, metadata_kind):
-    client, headers, _provider = persona_chat_client
+    client, headers, provider_call = persona_chat_client
     conversation_id = persona_chat_db.add_conversation({"title": "Legacy retry", "client_id": "1"})
     body = _chat_completion_body(conversation_id)
     message_id = persona_chat_db.add_message({"conversation_id": conversation_id, "sender": "user", "content": body["messages"][-1]["content"]})
@@ -534,8 +534,22 @@ def test_failed_retry_handles_legacy_metadata_reads(persona_chat_client, persona
             with persona_chat_db.transaction() as conn:
                 conn.execute("UPDATE message_metadata SET extra_json = ? WHERE message_id = ?", ("{invalid", message_id))
     body["metadata"] = {"tldw_client_message_id": "local-user", "tldw_retry_failed_turn": True}
+    before = persona_chat_db.get_messages_for_conversation(conversation_id)
     response = client.post("/api/v1/chat/completions", json=body, headers=headers)
+    if metadata_kind == "invalid-json":
+        # A strict read must fail before dispatch or replacement of the damaged row.
+        assert response.status_code == 500
+        provider_call.assert_not_called()
+        assert persona_chat_db.get_messages_for_conversation(conversation_id) == before
+        with persona_chat_db.transaction() as conn:
+            stored = conn.execute(
+                "SELECT extra_json FROM message_metadata WHERE message_id = ?", (message_id,)
+            ).fetchone()
+        assert stored[0] == "{invalid"
+        return
+
     assert response.status_code == 200
+    provider_call.assert_called_once()
     users = [row for row in persona_chat_db.get_messages_for_conversation(conversation_id) if row["sender"] == "user"]
     assert [row["id"] for row in users] == [message_id]
     assert response.json()["tldw_user_message_id"] == message_id
