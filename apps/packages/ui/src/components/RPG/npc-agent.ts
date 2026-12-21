@@ -84,7 +84,6 @@ export async function generateIntent(
         stream: false,
         save_to_db: false,
         max_tokens,
-        tool_choice: "none",
         messages: [
           {
             role: "system",
