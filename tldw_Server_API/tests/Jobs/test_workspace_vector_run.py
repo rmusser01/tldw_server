@@ -70,6 +70,8 @@ def runtime(vector_manager, monkeypatch):
     monkeypatch.setattr(run, "validate_vector_attempt", state.validate)
     monkeypatch.setattr(run, "embed_approved_batch", state.embed)
     monkeypatch.setattr(run, "prepare_publication", state.prepare)
+    state.check_generation = Mock()
+    monkeypatch.setattr(run, "check_prepared_generation", state.check_generation)
     monkeypatch.setattr(run, "publish_vectors", state.publish)
     monkeypatch.setattr(run, "recover_publication", state.recover)
     monkeypatch.setattr(run, "vector_deployment_id", lambda: DEPLOYMENT)
@@ -127,12 +129,43 @@ async def test_no_later_disclosure_or_publication(runtime, reason, monkeypatch):
     assert r.embed.await_count == 1
     r.publish.assert_not_called()
     job = manager.get_job(attempt.job_id)
-    assert job["status"] == {"cancel": "cancelled", "lease": "processing"}.get(reason, "failed")
+    assert job["status"] == {"cancel": "cancelled", "lease": "processing", "withdraw": "processing"}.get(reason, "failed")
     assert "private info" not in str(job)
     if reason in ("ambiguous", "invalid", "timeout"):
         assert job["error_code"] == "workspace_vector_dispatch_uncertain"
     if reason == "membership":
         assert job["error_code"] == "workspace_vector_permission_denied"
+
+
+async def test_presence_loss_before_dispatch_leaves_reservation_recoverable(runtime):
+    r = runtime
+    r.manager.withdraw_vector_worker(worker_id="indexer", queue=vector_queue("default"))
+    await r.run.execute_vector_attempt(r.attempt, manager=r.manager)
+    r.embed.assert_not_called()
+    job = r.manager.get_job(r.attempt.job_id)
+    assert job["status"] == "processing"
+    sql(r.manager, "UPDATE jobs SET leased_until='2000-01-01' WHERE uuid=?", (r.attempt.job_uuid,))
+    assert r.manager.recover_expired_lease(r.attempt.job_id, r.attempt.lease_id)
+    assert r.manager.get_job(r.attempt.job_id)["status"] == "queued"
+
+
+@pytest.mark.parametrize("batch_size", [2, 32])
+async def test_generation_superseded_during_first_call_stops_next_call_or_cutoff(runtime, batch_size):
+    r = runtime
+    r.route.max_batch_chunks = batch_size
+    calls = []
+
+    async def supersede(route, texts, *, before_send):
+        await before_send()
+        calls.append(texts)
+        r.check_generation.side_effect = ValueError("superseded")
+        return [[1, 2]] * len(texts)
+
+    r.embed.side_effect = supersede
+    await r.run.execute_vector_attempt(r.attempt, manager=r.manager)
+    assert len(calls) == 1
+    r.publish.assert_not_called()
+    assert r.manager.get_job(r.attempt.job_id)["status"] == "failed"
 
 
 async def test_expired_original_budget_denies_first_call(runtime):

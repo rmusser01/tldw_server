@@ -254,6 +254,31 @@ async def test_concurrent_batches_share_deployment_quota(owner, deployment, post
     post.assert_awaited_once()
 
 
+async def test_deployment_revision_requires_compatible_transport(deployment, post):
+    """Worker presence cannot advertise a different destination or credential."""
+    original = vp.embedding_deployment_revision()
+    deployment["embedding_api_url"] = "https://another.invalid/embed"
+    changed = vp.embedding_deployment_revision()
+    assert changed != original
+    deployment["embedding_api_key"] = "rotated"
+    assert vp.embedding_deployment_revision() != changed
+    deployment["embedding_provider"] = "openai"
+    with pytest.raises(RuntimeError, match="vector_route_unavailable"):
+        vp.embedding_deployment_revision()
+    post.assert_not_awaited()
+
+
+async def test_rotation_during_last_authority_check_never_sends_old_key(owner, deployment, post):
+    route = await vp.resolve_approved_route(owner)
+
+    async def rotate():
+        deployment["embedding_api_key"] = "replacement-credential"
+
+    with pytest.raises(RuntimeError, match="vector_route_changed"):
+        await vp.embed_approved_batch(route, ["sample"], before_send=rotate)
+    post.assert_not_awaited()
+
+
 async def test_last_authority_check_after_quota_and_resolution(owner, deployment, post, monkeypatch):
     """Controller failures are not ambiguous provider failures."""
     monkeypatch.setattr(rate_limiter, "_rg_embeddings_enabled", lambda: True)

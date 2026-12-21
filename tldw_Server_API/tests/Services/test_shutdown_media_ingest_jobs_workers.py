@@ -6,7 +6,6 @@ import sys
 
 import pytest
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -41,19 +40,29 @@ async def test_vector_consumer_withdraws_before_ordinary_ingest_finishes_drainin
     withdrawn = asyncio.Event()
     loop = asyncio.get_running_loop()
     manager = Mock()
-    manager.register_vector_worker.side_effect = lambda **kw: loop.call_soon_threadsafe(stop.set)
     manager.withdraw_vector_worker.side_effect = lambda **kw: loop.call_soon_threadsafe(withdrawn.set)
     manager.acquire_vector_reconciliation.return_value = None
-    manager.acquire_vector_job.return_value = None
+
+    def idle_claim(**kwargs):
+        loop.call_soon_threadsafe(stop.set)
+        return None
+
+    manager.acquire_vector_job.side_effect = idle_claim
     monkeypatch.setattr(worker, "_jobs_manager", lambda: manager)
+    run_sdk = worker.WorkerSDK.run
 
     async def normal(self, **kwargs):
+        if self.cfg.queue != "default":
+            return await run_sdk(self, **kwargs)
         await asyncio.wait_for(withdrawn.wait(), timeout=2)
 
     monkeypatch.setattr(worker.WorkerSDK, "run", normal)
     await worker.run_media_ingest_jobs_worker(stop)
     registered = manager.register_vector_worker.call_args.kwargs
     assert registered["queue"] == "workspace-vector-v1-default"
+    manager.acquire_vector_reconciliation.assert_called_once()
+    manager.acquire_vector_job.assert_called_once()
+    manager.acquire_next_job.assert_not_called()
     manager.withdraw_vector_worker.assert_called_once_with(worker_id=registered["worker_id"], queue=registered["queue"])
 
 
@@ -106,7 +115,11 @@ async def test_standalone_vector_consumer_requires_fresh_override_store(monkeypa
             raise RuntimeError("vector_policy_unavailable")
         return "a" * 64
 
+    run_sdk = worker.WorkerSDK.run
+
     async def normal(self, **kwargs):
+        if self.cfg.queue != "default":
+            return await run_sdk(self, **kwargs)
         await asyncio.wait_for(registered.wait(), timeout=2)
         with pytest.raises(store.LLMProviderOverridesRefreshError):
             await store.refresh_llm_provider_overrides(force=True)

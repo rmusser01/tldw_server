@@ -102,7 +102,9 @@ def read_vector_execution(
         if phase != "reconciling" and not vector_worker_available(
             store, queue=row["queue"], deployment_id=payload["deployment_id"], worker_id=attempt.worker_id,
         ):
-            raise ValueError("vector_worker_unavailable")
+            # Lost presence is not a failed job. Lease recovery owns redelivery
+            # before dispatch and proof-only reconciliation thereafter.
+            return None
 
         if store.postgres:
             query = (

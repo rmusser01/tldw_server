@@ -1,6 +1,7 @@
 """Verified workspace publication against real persistent owner storage."""
 
-from dataclasses import replace
+import json
+from dataclasses import asdict, replace
 from functools import partial
 from uuid import uuid4
 
@@ -57,6 +58,7 @@ def source(request, storage, monkeypatch):
         mid, _, _ = db.add_media_with_keywords(
             title="Index target", media_type="document", content="first last", owner_user_id=int(OWNER)
         )
+        assert mid is not None
         db.process_unvectorized_chunks(
             mid,
             [
@@ -117,6 +119,87 @@ def test_publication_matches_projected_revision_and_survives_deletion(source, st
     assert db.soft_delete_media(mid)
     assert worker.recover_publication(replace(attempt, lease_id="next"), payload) == result
     assert journal.read_proofs(OWNER, [mid], config=storage) == {}
+
+
+def test_persisted_invalid_proof_authorizes_only_exact_rebuild(source, storage, space):
+    """Confirmed damage survives preflight without becoming search or projection authority."""
+    from tldw_Server_API.app.core.Workspaces import vector_policy
+    from tldw_Server_API.app.core.Workspaces import vector_publication as worker
+
+    db, snapshot, attempt, payload = source
+    mid = snapshot.media_id
+    worker.prepare_publication(attempt, payload, snapshot, space)
+    outcome = worker.publish_vectors(attempt, payload, snapshot, space, VALUES)
+    current = media.read_vector_snapshot(db, mid)
+    invalid = replace(journal.read_proofs(OWNER, [mid], config=storage)[mid], valid=False)
+    with ChromaDBManager(OWNER, storage) as manager, manager.storage_access():
+        with manager.media_publication_database() as receipts, receipts:
+            receipts.execute("UPDATE media_vector_proof SET data=? WHERE media=?", (json.dumps(asdict(invalid)), mid))
+        assert journal.current_publication(manager, mid) is None
+    assert journal.read_proofs(OWNER, [mid], config=storage) == {}
+    proof = worker.preflight_vectors(OWNER, current, space)
+    assert proof == invalid
+    with pytest.raises(VectorSearchUnavailable):
+        VectorSpace.from_proof(proof)
+    assert worker.preflight_vectors(OWNER, snapshot, space) is None
+    pointer = {
+        "phase": "settled",
+        "status": "completed",
+        "job_uuid": attempt.job_uuid,
+        "binding_revision": payload["binding_revision"],
+        "media_generation": outcome.generation,
+        "resource_generation": attempt.binding.generation,
+    }
+    assert vector_policy._precondition(pointer, payload["binding_revision"], proof) == (
+        "rebuild",
+        attempt.job_uuid,
+        outcome.generation,
+    )
+    with pytest.raises(ValueError, match="vector_proof_uncertain"):
+        vector_policy._precondition(dict(pointer, job_uuid=str(uuid4())), payload["binding_revision"], proof)
+    assert worker.recover_publication(attempt, payload) == outcome
+    assert journal.read_proofs(OWNER, [mid], config=storage) == {}
+    runtime = Embeddings_Create.get_embedding_config()
+    runtime["embedding_config"]["models"]["local_api:test"]["revision"] = "changed"
+    changed = resolve_vector_space(runtime, space.provider, space.model, space.dimensions)
+    assert worker.preflight_vectors(OWNER, current, changed) is None
+
+
+@pytest.mark.parametrize("fence", ["publication", "deletion", "abandonment"])
+def test_prepared_generation_rechecks_persistent_fences(source, storage, space, fence):
+    """Later dispatch and cutoff checks must observe intervening owner journal changes."""
+    from tldw_Server_API.app.core.Workspaces import vector_publication as worker
+
+    db, snapshot, attempt, payload = source
+    worker.prepare_publication(attempt, payload, snapshot, space)
+    worker.check_prepared_generation(replace(attempt, lease_id="renewed"), payload)
+    assert not DatabasePaths.resolve_user_chroma_directory(OWNER).exists()
+    with pytest.raises(ChromaStorageError, match="media_vector_receipt_mismatch"):
+        worker.check_prepared_generation(attempt, dict(payload, source_id="different"))
+    with pytest.raises(ChromaStorageError, match="media_vector_receipt_mismatch"):
+        worker.check_prepared_generation(replace(attempt, job_uuid=str(uuid4())), payload)
+    if fence == "publication":
+        successor = replace(attempt, job_uuid=str(uuid4()))
+        newer = dict(payload, media_generation=journal.reserve_media_generation(OWNER, storage))
+        worker.prepare_publication(successor, newer, snapshot, space)
+        worker.publish_vectors(successor, newer, snapshot, space, VALUES)
+    elif fence == "deletion":
+        with ChromaDBManager(OWNER, storage) as manager:
+            journal.delete_media_generation(manager, snapshot.media_id)
+    else:
+        assert not worker.recover_publication(attempt, payload).committed
+    before = media.read_vector_snapshot(db, snapshot.media_id)
+    with pytest.raises(journal.MediaGenerationSuperseded):
+        worker.check_prepared_generation(attempt, payload)
+    with pytest.raises(journal.MediaGenerationSuperseded):
+        worker.publish_vectors(attempt, payload, snapshot, space, VALUES)
+    assert not worker.recover_publication(attempt, payload).committed
+    assert media.read_vector_snapshot(db, snapshot.media_id) == before
+    proof = worker.preflight_vectors(OWNER, before, space)
+    if fence == "publication":
+        assert proof is not None and proof.job_uuid == successor.job_uuid
+    else:
+        assert proof is None
 
 
 def test_abandoned_after_deletion_cannot_be_resurrected(source, space):

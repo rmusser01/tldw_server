@@ -14,7 +14,7 @@ from loguru import logger
 from tldw_Server_API.app.core import workspace_vector_contract as vector
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAttempt, ResourceBinding, ResourceScope
-from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerLeaseLost
+from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK
 
 _HEARTBEAT_SECONDS = 15
 _POLL_SECONDS = 2
@@ -96,29 +96,32 @@ async def _wait(stop: asyncio.Event, seconds: float) -> None:
 Handler = Callable[[dict[str, Any], VectorRoute, bool], Awaitable[None]]
 
 
-async def _consume(manager: JobManager, route: VectorRoute, stop: asyncio.Event, handler: Handler) -> None:
-    """Alternate recovery and ordinary claims without generic SDK retry or settlement."""
-    recovery_first = True
-    while not stop.is_set() and not JobManager._ACQUIRE_GATE_ENABLED:
-        try:
-            for reconciliation in (recovery_first, not recovery_first):
-                if stop.is_set() or JobManager._ACQUIRE_GATE_ENABLED:
-                    return
-                claim = manager.acquire_vector_reconciliation if reconciliation else manager.acquire_vector_job
-                with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=vector.DOMAIN, owner_user_id=None):
-                    job = await asyncio.to_thread(
-                        claim, worker_id=route.worker_id, queue=route.queue,
-                        deployment_id=route.deployment_id, lease_seconds=route.lease_seconds,
-                    )
-                if job is not None:
-                    recovery_first = not reconciliation
-                    await handler(job, route, reconciliation)
-                    break
-            else:
-                await _wait(stop, _POLL_SECONDS)
-        except Exception:  # noqa: BLE001 - never feed provider errors to generic retry or logs
-            logger.warning("Workspace vector delivery interrupted; leaving recovery to Jobs")
-            await _wait(stop, _POLL_SECONDS)
+async def _consume(sdk: WorkerSDK, route: VectorRoute, stop: asyncio.Event, handler: Handler) -> None:
+    """Alternate exact claims; the SDK dispatches one at a time."""
+    last_was_recovery = False
+
+    async def claim() -> dict[str, Any] | None:
+        nonlocal last_was_recovery
+        for reconciliation in (not last_was_recovery, last_was_recovery):
+            if stop.is_set() or JobManager._ACQUIRE_GATE_ENABLED:
+                sdk.stop()
+                return None
+            acquire = sdk.jm.acquire_vector_reconciliation if reconciliation else sdk.jm.acquire_vector_job
+            with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=vector.DOMAIN, owner_user_id=None):
+                job: dict[str, Any] | None = await asyncio.to_thread(
+                    acquire, worker_id=route.worker_id, queue=route.queue,
+                    deployment_id=route.deployment_id, lease_seconds=route.lease_seconds,
+                )
+            if job is not None:
+                last_was_recovery = reconciliation
+                return job
+        return None
+
+    async def deliver(job: dict[str, Any]) -> None:
+        # Trust the claim path, not a phase asserted by the delivered row.
+        await handler(job, route, last_was_recovery)
+
+    await sdk.run(handler=deliver, managed_claim=claim)
 
 
 async def _heartbeat(manager: JobManager, route: VectorRoute) -> None:
@@ -151,10 +154,15 @@ async def run(
         if stop.is_set() or JobManager._ACQUIRE_GATE_ENABLED:
             return
         route = VectorRoute(queue, uuid4().hex, deployment, max(1, lease_seconds))
+        sdk = WorkerSDK(manager, WorkerConfig(
+            domain=vector.DOMAIN, queue=route.queue, worker_id=route.worker_id,
+            lease_seconds=route.lease_seconds, retry_on_exception=False,
+            backoff_base_seconds=_POLL_SECONDS, backoff_max_seconds=_POLL_SECONDS,
+        ))
         async with asyncio.TaskGroup() as group:
             try:
                 await _heartbeat(manager, route)
-                consumer = group.create_task(_consume(manager, route, stop, handler))
+                consumer = group.create_task(_consume(sdk, route, stop, handler))
                 consumer.add_done_callback(lambda _: stop.set())
                 while not stop.is_set():
                     await _wait(stop, _HEARTBEAT_SECONDS)
@@ -167,6 +175,7 @@ async def run(
                         await _heartbeat(manager, route)
             finally:
                 stop.set()
+                sdk.stop()
                 with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=vector.DOMAIN, owner_user_id=None):
                     await asyncio.to_thread(manager.withdraw_vector_worker, worker_id=route.worker_id, queue=route.queue)
     except Exception:  # noqa: BLE001 - optional consumer startup and drain isolation

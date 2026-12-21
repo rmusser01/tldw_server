@@ -35,7 +35,7 @@ from ..Jobs.resource_contracts import ResourceAttempt, ResourceScope, settings_f
 from ..Provider_Credentials import llm_provider_overrides as overrides
 from ..testing import is_truthy
 from .vector_limits import plan_batches
-from .vector_provider import ApprovedRoute, resolve_approved_route
+from .vector_provider import ApprovedRoute, embedding_deployment_revision, resolve_approved_route
 from .vector_publication import preflight_vectors, vector_storage_id
 
 
@@ -99,6 +99,7 @@ def vector_deployment_id() -> str:
     storage = vector_storage_id()
     if not isinstance(storage, str) or not storage.strip():
         raise RuntimeError("vector_storage_unavailable")
+    identity["embedding"] = embedding_deployment_revision()
     digest = settings_fingerprint({**identity, "storage": storage})
     return hmac.digest(derive_hmac_key(), b"workspace-vector-v1:" + digest.encode(), "sha256").hex()
 

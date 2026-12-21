@@ -126,6 +126,7 @@ def _deployment(owner: int, signing_key: bytes) -> tuple[ApprovedRoute, str, str
         "workspace-deployment-v1",
         owner,
         space.space_fingerprint,
+        endpoint,
         key,
         policy,
         providers,
@@ -139,11 +140,28 @@ def _deployment(owner: int, signing_key: bytes) -> tuple[ApprovedRoute, str, str
     return ApprovedRoute(space, revision, chunks, batch_bytes, timeout, owner, tokens), endpoint, key
 
 
-async def _resolve(owner: int) -> tuple[ApprovedRoute, str, str | None]:
-    """Do not accept stale cached policy on a standalone worker."""
+def embedding_deployment_revision() -> str:
+    """Bind worker presence to the deployment, never to a recipient or a transport."""
+    try:
+        # Zero is outside the valid owner domain and only used for this fingerprint.
+        return _deployment(0, derive_hmac_key())[0].revision
+    except _BOUNDARY_ERRORS:
+        raise_detached_error(RuntimeError(_UNAVAILABLE))
+
+
+async def _refresh_policy() -> bytes:
+    """Refresh standalone worker policy and derive the key off the event loop."""
     try:
         signing_key = await asyncio.to_thread(derive_hmac_key)
         await overrides.refresh_llm_provider_overrides(force=True)
+        return signing_key
+    except _BOUNDARY_ERRORS:
+        raise_detached_error(RuntimeError(_UNAVAILABLE))
+
+
+def _checked_deployment(owner: int, signing_key: bytes) -> tuple[ApprovedRoute, str, str | None]:
+    """Resolve synchronously so no credential snapshot crosses a dispatch wait."""
+    try:
         return _deployment(owner, signing_key)
     except _BOUNDARY_ERRORS:
         raise_detached_error(RuntimeError(_UNAVAILABLE))
@@ -158,7 +176,7 @@ async def resolve_approved_route(principal: AuthPrincipal) -> ApprovedRoute:
         or principal.user_id <= 0
     ):
         raise RuntimeError(_UNAVAILABLE)
-    route, _, _ = await _resolve(principal.user_id)
+    route, _, _ = _checked_deployment(principal.user_id, await _refresh_policy())
     return route
 
 
@@ -213,11 +231,14 @@ async def embed_approved_batch(
         raise ValueError("vector_input_limit")
     _check_dispatch_context(route._owner)
     await _charge_quota(route._owner, size + 2 * len(batch))
-    current, endpoint, key = await _resolve(route._owner)
-    if current != route:
+    signing_key = await _refresh_policy()
+    if _checked_deployment(route._owner, signing_key)[0] != route:
         raise RuntimeError("vector_route_changed")
     await before_send()
     _check_dispatch_context(route._owner)
+    current, endpoint, key = _checked_deployment(route._owner, signing_key)
+    if current != route:
+        raise RuntimeError("vector_route_changed")
     try:
         async with asyncio.timeout(route.timeout_seconds):
             return await provider_runtime.embed_pinned_local_batch(

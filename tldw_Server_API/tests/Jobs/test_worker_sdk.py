@@ -5,6 +5,7 @@ import sys
 import time
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -36,6 +37,27 @@ async def test_vector_consumer_only_executes_under_owner_and_never_auto_settles(
 
     jm = vector_manager
     route = vector_queue("default")
+    sdk_runs = {}
+    sdk_deliveries = []
+    sdk_stops = []
+    run_sdk = WorkerSDK.run
+    stop_sdk = WorkerSDK.stop
+
+    async def observe_run(self, *, handler, **kwargs):
+        sdk_runs[self.cfg.queue] = self
+
+        async def observe_delivery(job):
+            sdk_deliveries.append((self, job["uuid"]))
+            return await handler(job)
+
+        await run_sdk(self, handler=observe_delivery, **kwargs)
+
+    def observe_stop(self):
+        sdk_stops.append(self)
+        stop_sdk(self)
+
+    monkeypatch.setattr(WorkerSDK, "run", observe_run)
+    monkeypatch.setattr(WorkerSDK, "stop", observe_stop)
     admit(jm)
     if reconcile:
         previous = acquire(jm)
@@ -52,6 +74,11 @@ async def test_vector_consumer_only_executes_under_owner_and_never_auto_settles(
         jm = JobManager(backend="postgres", db_url=restricted, enforce_leases=True)
 
     assert jm.should_enforce_leases()
+    generic_operations = []
+    for method in ("renew_job_lease", "complete_job", "fail_job", "finalize_cancelled", "release_job"):
+        spy = Mock(wraps=getattr(jm, method))
+        monkeypatch.setattr(jm, method, spy)
+        generic_operations.append(spy)
     stop = asyncio.Event()
     seen = []
     renewed = []
@@ -120,6 +147,14 @@ async def test_vector_consumer_only_executes_under_owner_and_never_auto_settles(
             watchdog.cancel()
         assert len(seen) == 1
         attempt = seen[0][0]
+        assert set(sdk_runs) == {"default", route}
+        reserved = sdk_runs[route]
+        assert reserved is not sdk_runs["default"]
+        assert reserved.cfg.worker_id == attempt.worker_id
+        assert sdk_deliveries == [(reserved, attempt.job_uuid)]
+        assert reserved in sdk_stops
+        for operation in generic_operations:
+            operation.assert_not_called()
         assert seen[0][1:] == (reconcile, True, True, False, "1", 1, False, 1)
         assert refreshed.is_set() and len(renewed) >= 2
         for job_id, lease_id, deadline in renewed:

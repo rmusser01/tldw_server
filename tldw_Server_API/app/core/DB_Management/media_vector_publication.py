@@ -564,7 +564,13 @@ def read_proofs(
 
 
 def read_session_proofs(manager: Any, identity: str | None, ids: list[int]) -> dict[int, VectorProof]:
-    """Read the journal for the collection resolved under the caller's storage_access."""
+    """Only valid receipts authorize retrieval or recovery of the Media projection."""
+    evidence = _read_session_evidence(manager, identity, ids)
+    return {mid: proof for mid, proof in evidence.items() if proof.valid is True}
+
+
+def _read_session_evidence(manager: Any, identity: str | None, ids: list[int]) -> dict[int, VectorProof]:
+    """Keep confirmed damage only for the current head and guarded collection identity."""
     journal = journal_path(manager.user_chroma_path)
     if not identity or not _journal_exists(journal):
         return {}
@@ -581,7 +587,7 @@ def read_session_proofs(manager: Any, identity: str | None, ids: list[int]) -> d
             ):
                 proof = VectorProof(**json.loads(data))
                 if (
-                    proof.valid is True
+                    type(proof.valid) is bool
                     and proof.collection_id == identity
                     and proof.media_id == mid
                     and proof.generation == generation
@@ -660,7 +666,7 @@ def current_publication(manager: Any, media_id: int) -> VectorProof | None:
 
 
 def inspect_publication(manager: Any, media_id: int, chunks: int, dimensions: int) -> VectorProof | None:
-    """Check native width, undo budget and ID ownership under existing_publication_session."""
+    """Check capacity and ID ownership; return evidence including invalid receipts for rebuild."""
     if manager is None:
         return None
     owner = str(manager.user_id)
@@ -684,7 +690,7 @@ def inspect_publication(manager: Any, media_id: int, chunks: int, dimensions: in
     for page in _pages(ids, page_size(collection)):
         if not previous.issuperset(collection.get(ids=page, include=[])["ids"]):
             raise ChromaStorageError("media_vector_id_collision", retryable=False)
-    return read_session_proofs(manager, state.collection_id, [media_id]).get(media_id)
+    return _read_session_evidence(manager, state.collection_id, [media_id]).get(media_id)
 
 
 def _check_generation(db: sqlite3.Connection, media: int, generation: int) -> None:

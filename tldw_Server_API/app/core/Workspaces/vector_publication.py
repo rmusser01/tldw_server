@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
@@ -98,14 +99,24 @@ def preflight_vectors(owner: str, snapshot: VectorSnapshot, space: VectorSpace) 
     with journal.existing_publication_session(owner, _storage()) as manager:
         proof = journal.inspect_publication(manager, snapshot.media_id, len(snapshot.chunks), space.dimensions)
     if (
-        proof
-        and proof.media_uuid == snapshot.media_uuid
-        and proof.input_revision == snapshot.input_revision
-        and proof.chunks == len(snapshot.chunks)
-        and VectorSpace.from_proof(proof) == space
+        proof is None
+        or proof.media_uuid != snapshot.media_uuid
+        or proof.input_revision != snapshot.input_revision
+        or proof.chunks != len(snapshot.chunks)
     ):
+        return None
+    # Damage is evidence for consent, never a searchable VectorSpace.
+    if proof.valid is False:
+        if (
+            type(proof.dimensions) is not int
+            or proof.dimensions != space.dimensions
+            or proof.provider != space.provider
+            or proof.model != space.model
+            or proof.space_fingerprint != space.space_fingerprint
+        ):
+            return None
         return proof
-    return None
+    return proof if VectorSpace.from_proof(proof) == space else None
 
 
 def _identity(attempt: ResourceAttempt, payload: dict[str, Any]) -> tuple[str, str]:
@@ -143,15 +154,22 @@ def _target(
 ) -> tuple[PublicationAttempt, str, str]:
     """Never rediscover a dispatched target from a potentially deleted source."""
     owner, command = _identity(attempt, payload)
-    return journal.prepared_target(
-        owner,
-        _storage(),
-        attempt.job_uuid,
-        payload["media_generation"],
-        attempt.binding.generation,
-        command,
-        for_write=for_write,
-    )
+    storage = _storage()
+    with journal.existing_publication_session(owner, storage) if for_write else nullcontext():
+        return journal.prepared_target(
+            owner,
+            storage,
+            attempt.job_uuid,
+            payload["media_generation"],
+            attempt.binding.generation,
+            command,
+            for_write=for_write,
+        )
+
+
+def check_prepared_generation(attempt: ResourceAttempt, payload: dict[str, Any]) -> None:
+    """Recheck the exact prepared command and Media fences before dispatch or cutoff."""
+    _target(attempt, payload, for_write=True)
 
 
 def publish_vectors(

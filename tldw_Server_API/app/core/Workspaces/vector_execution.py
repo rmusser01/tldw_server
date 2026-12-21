@@ -18,7 +18,12 @@ from ..workspace_vector_contract import DOMAIN, RESOURCE
 from .vector_limits import call_seconds, execution_seconds, plan_batches
 from .vector_policy import load_vector_snapshot, validate_vector_attempt, vector_deployment_id
 from .vector_provider import embed_approved_batch
-from .vector_publication import prepare_publication, publish_vectors, recover_publication
+from .vector_publication import (
+    check_prepared_generation,
+    prepare_publication,
+    publish_vectors,
+    recover_publication,
+)
 
 
 class _DispatchUncertain(Exception):
@@ -74,6 +79,7 @@ async def _run(manager: JobManager, attempt: ResourceAttempt, reconciliation: bo
             current = await validate_vector_attempt(attempt, snapshot, payload=payload)
             if current.revision != route.revision or current.space != route.space:
                 raise ValueError("vector_route_changed")
+            await asyncio.to_thread(check_prepared_generation, attempt, payload)
             if sending and not dispatched:
                 if not await asyncio.to_thread(manager.mark_vector_dispatched, attempt):
                     raise _LostAttempt
