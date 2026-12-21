@@ -1,5 +1,5 @@
 ---
-id: TASK-16953
+id: TASK-16956
 title: "Remediate Watchlists UX and backend parity \u2014 Horizon 2 (Unified Monitor\
   \ Drawer, Ecosystem Parity, Virtualization, Monolith Split)"
 status: Done
@@ -10,7 +10,7 @@ labels:
 - backend
 - horizon-2
 dependencies:
-- TASK-16951
+- TASK-16955
 ---
 
 ## Description
