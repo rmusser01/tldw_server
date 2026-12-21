@@ -28,22 +28,31 @@ PHASES = ("claim", "recovery", "completion", "release")
 PAYLOAD = {"idempotency_key": "thread-receipt"}
 
 
+async def lose_receipt_acknowledgement(
+    case: ApiCase, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, operation: str,
+) -> list[tuple[threading.Thread, sqlite3.Connection]]:
+    """Interrupt acknowledgement on the owning thread, then restore it for replay."""
+    observed: list[tuple[threading.Thread, sqlite3.Connection]] = []
+
+    def lose_acknowledgement(*args: Any, **kwargs: Any) -> None:
+        """Fail before completing the linked committed receipt on its owning thread."""
+        observed.append((threading.current_thread(), case.service.repo.db.get_connection()))
+        raise RuntimeError("lost HTTP acknowledgement")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vn_assets, "_record_idempotency_response", lose_acknowledgement)
+        with pytest.raises(RuntimeError, match="lost HTTP acknowledgement"):
+            await client.post(case.route(operation), json=PAYLOAD)
+    return observed
+
+
 async def prepare_phase(
     case: ApiCase, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch,
     operation: str, phase: str,
 ) -> None:
     """Prepare an actual pending linked receipt or a side-effect failure for release."""
     if phase == "recovery":
-        original = vn_assets._record_idempotency_response
-
-        def lost_response(*args: Any, **kwargs: Any) -> None:
-            """Retain the supported lost-ack seam before receipt completion."""
-            raise RuntimeError("receipt acknowledgement lost")
-
-        monkeypatch.setattr(vn_assets, "_record_idempotency_response", lost_response)
-        with pytest.raises(RuntimeError, match="receipt acknowledgement lost"):
-            await client.post(case.route(operation), json=PAYLOAD)
-        monkeypatch.setattr(vn_assets, "_record_idempotency_response", original)
+        await lose_receipt_acknowledgement(case, client, monkeypatch, operation)
         assert case.receipt(operation)["status"] == "in_progress"
         assert case.receipt(operation)["batch_id"] is not None
     elif phase == "release":
@@ -215,24 +224,13 @@ async def test_receipt_acknowledgement_callback_failure_stays_pending_and_recove
     api_case: ApiCase, monkeypatch: pytest.MonkeyPatch, operation: str,
 ) -> None:
     """The existing HTTP acknowledgement seam remains meaningful on each public route."""
-    observed: list[tuple[threading.Thread, sqlite3.Connection]] = []
     owner = api_case.service.repo.db.get_connection()
-    original = vn_assets._record_idempotency_response
-
-    def lose_acknowledgement(*args: Any, **kwargs: Any) -> None:
-        """Fail before completing the linked committed receipt on its owning thread."""
-        observed.append((threading.current_thread(), api_case.service.repo.db.get_connection()))
-        raise RuntimeError("lost HTTP acknowledgement")
-
-    monkeypatch.setattr(vn_assets, "_record_idempotency_response", lose_acknowledgement)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api_case.app), base_url="http://test") as client:
-        with pytest.raises(RuntimeError, match="lost HTTP acknowledgement"):
-            await client.post(api_case.route(operation), json=PAYLOAD)
+        observed = await lose_receipt_acknowledgement(api_case, client, monkeypatch, operation)
         assert_owned_close(observed, owner)
         pending = api_case.receipt(operation)
         assert pending["status"] == "in_progress"
         assert pending["batch_id"] is not None
-        monkeypatch.setattr(vn_assets, "_record_idempotency_response", original)
         response = await client.post(api_case.route(operation), json=PAYLOAD)
         assert response.status_code == 202
         assert response.json()["batch_id"] == pending["batch_id"]

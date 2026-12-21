@@ -152,8 +152,8 @@ class SyntheticEvalGenerationService:
                 sample_id=sample_id,
                 recipe_kind=example.get("recipe_kind") or recipe_kind,
                 sample_payload=sample_payload,
-                provenance=provenance,
-                review_state=example.get("review_state") or SyntheticEvalReviewState.DRAFT.value,
+                provenance=SyntheticEvalProvenance(provenance),
+                review_state=SyntheticEvalReviewState(example.get("review_state") or SyntheticEvalReviewState.DRAFT.value),
                 sample_metadata=self._build_sample_metadata(
                     example=example,
                     recipe_kind=recipe_kind,

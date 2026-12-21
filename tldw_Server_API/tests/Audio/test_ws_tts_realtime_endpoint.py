@@ -556,7 +556,9 @@ def test_a_cancelled_cleanup_reraises_the_hosts_own_cancellation(monkeypatch: py
     async def _finish_stream_stub(_user_id):  # returns without suspending, as a fast quota store does
         return None
 
-    owned_worker = audio_streaming_module.await_owned_worker
+    from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
+
+    owned_worker = await_owned_worker
     cancelled_in_cleanup: list[bool] = []
 
     async def _slow_owned_worker(awaitable, **kwargs):

@@ -87,11 +87,17 @@ def _parse_float_env(name: str, default: float, *, min_value: float | None = Non
         value = min(max_value, value)
     return value
 
-_EVENT_QUEUE: Queue[tuple[str, dict[str, Any] | None, dict[str, Any] | None]] = Queue()
-_WORKER_THREAD: threading.Thread | None = None
+_WORKER_THREAD: _AuditWorker | None = None
 _WORKER_LOCK = threading.Lock()
-_WORKER_READY = threading.Event()
-_SHUTDOWN_SENTINEL = ("__shutdown__", None, None)
+
+_JOB_FIELDS = (
+    "id", "uuid", "owner_user_id", "request_id", "trace_id", "domain", "queue", "job_type",
+    "worker_id", "lease_id", "status",
+)
+_ATTR_FIELDS = (
+    "request_id", "trace_id", "worker_id", "owner_user_id", "retry_count", "seconds", "kind",
+    "value", "threshold", "origin", "reason_code", "error_code", "reason", "terminal", "idempotency_key",
+)
 
 _AUDIT_EVENT_MAP: dict[str, tuple[AuditEventType, AuditEventCategory, AuditSeverity, str]] = {}
 if UnifiedAuditService is not None:
@@ -107,115 +113,116 @@ if UnifiedAuditService is not None:
     }
 
 
+def _snapshot(source: dict[str, Any] | None, fields: tuple[str, ...]) -> dict[str, Any]:
+    """Copy only scalar lifecycle metadata, never nested payloads or results."""
+    if not source:
+        return {}
+    return {
+        key: source[key] for key in fields
+        if key in source and isinstance(source[key], (str, int, float, bool, type(None)))
+    }
+
+
+class _AuditWorker(threading.Thread):
+    """Own one FIFO until shutdown finishes draining it, even if the queue is full."""
+
+    def __init__(self) -> None:
+        super().__init__(name="jobs-audit-worker", daemon=True)
+        capacity = _parse_int_env("JOBS_AUDIT_BUFFER_SIZE", 100, min_value=1, max_value=100000)
+        self.events: Queue[tuple[str, dict[str, Any], dict[str, Any]]] = Queue(maxsize=capacity)
+        self.stopping = threading.Event()
+        self.dropped = 0
+
+    def run(self) -> None:
+        """Create and close an event loop in the consumer thread."""
+        try:
+            asyncio.run(self._consume())
+        except _AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS as exc:
+            logger.warning("Jobs audit worker stopped (error_type={})", type(exc).__name__)
+        finally:
+            with _WORKER_LOCK:
+                self.stopping.set()
+                abandoned = self.events.qsize()
+                self.dropped += abandoned
+            # No producer can enqueue after admission closes. Release queued
+            # snapshots even if initialization failed before the first read.
+            for _ in range(abandoned):
+                self.events.get_nowait()
+            if self.dropped:
+                logger.warning("Jobs audit worker stopped with dropped={}", self.dropped)
+
+    async def _consume(self) -> None:
+        """Initialize the sink off the producer path and flush accepted events in order."""
+        service = UnifiedAuditService(
+            db_path=os.getenv("JOBS_AUDIT_DB_PATH", "Databases/jobs_audit.db"),
+            retention_days=_parse_int_env("JOBS_AUDIT_RETENTION_DAYS", 30, min_value=1, max_value=3650),
+            enable_pii_detection=False,
+            enable_risk_scoring=False,
+            buffer_size=self.events.maxsize,
+            flush_interval=_parse_float_env("JOBS_AUDIT_FLUSH_SECONDS", 10.0, min_value=0.1, max_value=3600.0),
+        )
+        try:
+            await service.initialize()
+            while not self.stopping.is_set() or not self.events.empty():
+                try:
+                    event, job, attrs = await asyncio.to_thread(self.events.get, timeout=0.1)
+                except Empty:
+                    continue
+                try:
+                    await _log_audit_event(service, event, job, attrs)
+                except _AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.warning("Jobs audit delivery failed (event={}, error_type={})", event, type(exc).__name__)
+        finally:
+            with contextlib.suppress(_AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS):
+                await service.flush()
+            with contextlib.suppress(_AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS):
+                await service.stop()
+
+
 def submit_job_audit_event(event: str, *, job: dict[str, Any] | None, attrs: dict[str, Any] | None) -> None:
-    """Queue a job lifecycle event for audit logging (best-effort)."""
-    if not _audit_enabled():
+    """Offer one small snapshot without waiting for sink startup, space or shutdown."""
+    global _WORKER_THREAD
+    if event not in _AUDIT_EVENT_MAP or not _audit_enabled():
         return
-    if event not in _AUDIT_EVENT_MAP:
-        return
-    if not _ensure_worker_started():
-        return
-    try:
-        _EVENT_QUEUE.put_nowait((event, job, attrs))
-    except Full as exc:  # pragma: no cover - queue failure unlikely
-        logger.debug(f"Jobs audit queue enqueue failed: {exc}")
+    item = (event, _snapshot(job, _JOB_FIELDS), _snapshot(attrs, _ATTR_FIELDS))
+    with _WORKER_LOCK:
+        worker = _WORKER_THREAD
+        if worker is None or not worker.is_alive():
+            worker = _AuditWorker()
+            worker.events.put_nowait(item)
+            try:
+                worker.start()
+            except _AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS as exc:
+                logger.warning("Jobs audit startup failed (error_type={})", type(exc).__name__)
+                return
+            _WORKER_THREAD = worker
+            return
+        if not worker.stopping.is_set():
+            try:
+                worker.events.put_nowait(item)
+                return
+            except Full:
+                pass
+        worker.dropped += 1
+        dropped = worker.dropped
+    # Log powers of two so sustained overload does not create a second backlog.
+    if dropped & (dropped - 1) == 0:
+        logger.warning("Jobs audit queue unavailable, dropped={}", dropped)
 
 
 def shutdown_jobs_audit_bridge() -> None:
-    """Signal the audit worker to stop (used in tests/shutdown).
-
-    Safe to call even if audit is disabled - will attempt cleanup regardless.
-    """
+    """Close admission, then drain outside the producer lock. Retain a slow worker until it exits."""
     global _WORKER_THREAD
     with _WORKER_LOCK:
-        if _WORKER_THREAD and _WORKER_THREAD.is_alive():
-            with contextlib.suppress(Full):
-                _EVENT_QUEUE.put_nowait(_SHUTDOWN_SENTINEL)
-            _WORKER_THREAD.join(timeout=5)
-        _WORKER_THREAD = None
-    # Clear any remaining items in queue
-    while True:
-        try:
-            _EVENT_QUEUE.get_nowait()
-        except Empty:
-            break
-
-
-def _ensure_worker_started() -> bool:
-    if not _audit_enabled():
-        return False
-    global _WORKER_THREAD
+        worker = _WORKER_THREAD
+        if worker is None:
+            return
+        worker.stopping.set()
+    if worker is not threading.current_thread():
+        worker.join(timeout=5)
     with _WORKER_LOCK:
-        # If thread exists but is dead, clean it up first
-        if _WORKER_THREAD and not _WORKER_THREAD.is_alive():
+        if _WORKER_THREAD is worker and not worker.is_alive():
             _WORKER_THREAD = None
-            _WORKER_READY.clear()
-
-        if _WORKER_THREAD and _WORKER_THREAD.is_alive():
-            return True
-
-        try:
-            # Reset readiness signal before starting
-            _WORKER_READY.clear()
-            _WORKER_THREAD = threading.Thread(target=_audit_worker_loop, name="jobs-audit-worker", daemon=True)
-            _WORKER_THREAD.start()
-            # Block briefly until the worker initializes the audit service and schema.
-            # This avoids a race where the DB file exists but tables are not yet created,
-            # causing tests that probe the file immediately to fail.
-            ready = _WORKER_READY.wait(timeout=2.0)
-            if not ready:
-                # Worker failed to initialize within timeout
-                logger.warning("Jobs audit worker failed to initialize within timeout")
-                return False
-            return True
-        except _AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS as exc:
-            logger.warning(f"Failed to start Jobs audit worker: {exc}")
-            _WORKER_THREAD = None
-            return False
-
-
-def _audit_worker_loop() -> None:
-    if UnifiedAuditService is None:
-        return
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    db_path = os.getenv("JOBS_AUDIT_DB_PATH", "Databases/jobs_audit.db")
-    retention_days = _parse_int_env("JOBS_AUDIT_RETENTION_DAYS", 30, min_value=1, max_value=3650)
-    buffer_size = _parse_int_env("JOBS_AUDIT_BUFFER_SIZE", 100, min_value=1, max_value=100000)
-    flush_interval = _parse_float_env("JOBS_AUDIT_FLUSH_SECONDS", 10.0, min_value=0.1, max_value=3600.0)
-    service = UnifiedAuditService(
-        db_path=db_path,
-        retention_days=retention_days,
-        enable_pii_detection=False,
-        enable_risk_scoring=False,
-        buffer_size=buffer_size,
-        flush_interval=flush_interval,
-    )
-    try:
-        loop.run_until_complete(service.initialize())
-    except _AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS as exc:  # pragma: no cover - init failure
-        logger.warning(f"Jobs audit worker failed to initialize service: {exc}")
-        return
-    with contextlib.suppress(_AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS):
-        _WORKER_READY.set()
-    try:
-        while True:
-            try:
-                event, job, attrs = _EVENT_QUEUE.get(timeout=0.5)
-            except Empty:
-                continue
-            if (event, job, attrs) == _SHUTDOWN_SENTINEL:
-                break
-            try:
-                loop.run_until_complete(_log_audit_event(service, event, job or {}, attrs or {}))
-            except _AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS as exc:  # pragma: no cover - best effort
-                logger.warning(f"Jobs audit worker failed to log event {event}: {exc}")
-    finally:
-        with contextlib.suppress(_AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS):
-            loop.run_until_complete(service.flush())
-        with contextlib.suppress(_AUDIT_BRIDGE_NONCRITICAL_EXCEPTIONS):
-            loop.run_until_complete(service.stop())
-        loop.close()
 
 
 async def _log_audit_event(
@@ -224,8 +231,6 @@ async def _log_audit_event(
     job: dict[str, Any],
     attrs: dict[str, Any],
 ) -> None:
-    meta = dict(job)
-    meta.update(attrs)
     labels = _AUDIT_EVENT_MAP.get(event)
     if not labels:
         return

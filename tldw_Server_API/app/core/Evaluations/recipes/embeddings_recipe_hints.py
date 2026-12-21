@@ -6,7 +6,7 @@ import os
 from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime
 from importlib import import_module
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from loguru import logger
 
@@ -15,6 +15,9 @@ from tldw_Server_API.app.core.Evaluations.evaluation_recipe_schemas import (
     EMBEDDING_APPLY_AUDIT_KEY as APPLY_AUDIT_METADATA_KEY,
 )
 from tldw_Server_API.app.core.Evaluations.run_state import RunStatus
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Evaluations.recipe_runs_service import RecipeRunsService
 
 RECIPE_ID = "embeddings_model_selection"
 ConfigUpdater = Callable[..., object]
@@ -178,7 +181,7 @@ def build_embedding_recipe_candidate_hints(*, user: object | None) -> dict[str, 
 
 
 def build_embedding_recipe_apply_preview(
-    service: object,
+    service: RecipeRunsService,
     run_id: str,
     slot_name: str,
     candidate_run_id: str | None = None,
@@ -281,7 +284,7 @@ def build_embedding_recipe_apply_preview(
 
 
 def apply_embedding_recipe_recommendation(
-    service: object,
+    service: RecipeRunsService,
     *,
     run_id: str,
     slot_name: str,

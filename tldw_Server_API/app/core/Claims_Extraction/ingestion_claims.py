@@ -634,7 +634,7 @@ def store_claims(
                         "review_group": row.get("review_group"),
                     }
                 )
-        inserted = db.upsert_claims(rows)
+        inserted: int = db.upsert_claims(rows)
         if assignments:
             from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
                 record_review_assignment_notifications,
@@ -666,7 +666,7 @@ def store_claims(
                     owner_user_id=str(owner_user_id),
                     assignments=assignments,
                 )
-            except (DatabaseError, BackendDatabaseError, *_CLAIMS_STORE_EXCEPTIONS) as exc:
+            except ((DatabaseError, BackendDatabaseError) + _CLAIMS_STORE_EXCEPTIONS) as exc:
                 logger.warning("Claims stored but review notification batch failed ({})", type(exc).__name__)
                 return inserted
             if notification_ids:

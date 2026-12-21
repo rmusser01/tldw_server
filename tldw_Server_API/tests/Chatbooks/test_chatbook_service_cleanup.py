@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -78,8 +79,8 @@ def test_cleanup_expired_exports_breaks_on_repeated_no_progress(service, mock_db
     expired_rows = [{"job_id": "job-stuck", "output_path": None}]
     call_counts = {"select": 0, "update": 0}
 
-    def _execute_query(sql, params=None, commit=False):
-        if sql.startswith("SELECT * FROM export_jobs"):
+    def _execute_query(sql, params=None, commit=False, **_options):
+        if sql.startswith("SELECT job_id, output_path FROM export_jobs"):
             call_counts["select"] += 1
             return expired_rows
         if sql.startswith("UPDATE export_jobs"):
@@ -109,8 +110,8 @@ def test_cleanup_expired_exports_mixed_progress_exits_cleanly(service, mock_db):
     ]
     update_attempts: list[str] = []
 
-    def _execute_query(sql, params=None, commit=False):
-        if sql.startswith("SELECT * FROM export_jobs"):
+    def _execute_query(sql, params=None, commit=False, **_options):
+        if sql.startswith("SELECT job_id, output_path FROM export_jobs"):
             if select_batches:
                 return select_batches.pop(0)
             return []
@@ -119,7 +120,7 @@ def test_cleanup_expired_exports_mixed_progress_exits_cleanly(service, mock_db):
             update_attempts.append(job_id)
             if job_id == "job-fail":
                 raise RuntimeError("update failed")
-            return None
+            return SimpleNamespace(rowcount=1)
         return []
 
     mock_db.execute_query.side_effect = _execute_query

@@ -19,15 +19,16 @@ from configparser import ConfigParser
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.api.v1.endpoints.audio import audio_health
 from tldw_Server_API.app.core.config import load_and_log_configs
-from tldw_Server_API.app.core.Setup import audio_profile_service
+from tldw_Server_API.app.core.Setup import audio_profile_service, model_asset_publication
 from tldw_Server_API.app.core.Setup import audio_readiness_store
-from tldw_Server_API.app.core.Setup import setup_manager
+from tldw_Server_API.app.core.Setup import readiness_store, setup_manager
 from tldw_Server_API.app.core.Setup.audio_bundle_catalog import (
     AUDIO_BUNDLE_CATALOG_VERSION,
     AudioBundle,
@@ -38,9 +39,12 @@ from tldw_Server_API.app.core.Setup.audio_bundle_catalog import (
     build_audio_selection_key,
     get_audio_bundle_catalog,
 )
+from tldw_Server_API.app.core.Setup.cuda_probe import probe_cuda
 from tldw_Server_API.app.core.Setup.install_schema import DEFAULT_WHISPER_MODELS, InstallPlan
-from tldw_Server_API.app.core.exceptions import SetupSubprocessError
+from tldw_Server_API.app.core.exceptions import SetupLockTimeoutError, SetupSubprocessError
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
+
+from .state_directory import probe_state_directory
 
 CONFIG_ROOT = setup_manager.CONFIG_RELATIVE_PATH.parent
 STATUS_FILENAME = 'setup_install_status.json'
@@ -53,6 +57,7 @@ _VCS_COMMIT_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$", re.IGNORECASE)
 
 
 _LATEST_STATUS_DATA: dict[str, Any] | None = None
+_STATUS_LOCK = RLock()
 _INSTALLED_DEPENDENCIES: set[str] = set()
 
 
@@ -79,12 +84,7 @@ def _resolve_status_file() -> Path | None:
         if not root:
             continue
         try:
-            root.mkdir(parents=True, exist_ok=True)
-            probe = root / '.write_test'
-            with probe.open('w', encoding='utf-8') as handle:
-                handle.write('ok')
-            with contextlib.suppress(FileNotFoundError):
-                probe.unlink()
+            probe_state_directory(root)
             return root / STATUS_FILENAME
         except Exception:  # noqa: BLE001
             logger.debug('Install status directory not writable')
@@ -107,10 +107,10 @@ def _write_json_file_atomically(path: Path, data: dict[str, Any]) -> None:
             suffix='.tmp',
             delete=False,
         ) as handle:
+            tmp_path = handle.name
             json.dump(data, handle, indent=2)
             handle.flush()
             os.fsync(handle.fileno())
-            tmp_path = handle.name
         os.replace(tmp_path, path)
     except Exception:
         if tmp_path:
@@ -288,8 +288,13 @@ def _ensure_requirement(requirement: PipRequirement) -> None:
             last_err = None
             break
         except Exception as exc:  # noqa: BLE001
-            last_err = exc
-            logger.warning('Installer command failed: {}', exc)
+            if '--index-url' in cmd:
+                # Keep raw argv and any chained platform errors out of diagnostic tracebacks.
+                detail = str(exc) if isinstance(exc, SetupSubprocessError) else type(exc).__name__
+                last_err = SetupSubprocessError(f'Failed to install {package_name}: {detail}')
+            else:
+                last_err = exc
+            logger.warning('Installer command failed: {}', last_err)
     if last_err is not None:
         raise last_err
     _INSTALLED_DEPENDENCIES.add(package_name)
@@ -356,34 +361,8 @@ def _cuda_available() -> bool:
     if _truthy(os.getenv("TLDW_SETUP_FORCE_GPU")):
         return True
 
-    nvidia_smi = shutil.which("nvidia-smi")
-    if not nvidia_smi:
-        return False
-
-    try:
-        probe = subprocess.run(  # nosec B603 - vetted command list, no shell
-            [nvidia_smi, "-L"],
-            capture_output=True,
-            check=False,
-            text=True,
-            timeout=3,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.debug("CUDA probe via nvidia-smi failed: {}", exc)
-        return False
-
-    if probe.returncode != 0:
-        logger.debug(
-            "CUDA probe via nvidia-smi returned non-zero exit code {}",
-            probe.returncode,
-        )
-        return False
-
-    stdout = (probe.stdout or "").strip()
-    if not stdout or "GPU" not in stdout:
-        logger.debug("CUDA probe via nvidia-smi did not report any GPUs")
-        return False
-    return True
+    # Unknown hardware must not opt a minimal installation into GPU packages.
+    return probe_cuda() is True
 
 
 def cuda_available() -> bool:
@@ -467,9 +446,8 @@ def _tts_provider_usable(
 class InstallationStatus:
     """Persist installation progress to a status file."""
 
-    def __init__(self, plan: InstallPlan) -> None:
+    def __init__(self, plan: InstallPlan, *, operation_id: str | None = None) -> None:
         self.path = _resolve_status_file()
-        self._persist_failed = False
         self.data: dict[str, Any] = {
             'plan': model_dump_compat(plan),
             'status': 'in_progress',
@@ -478,6 +456,8 @@ class InstallationStatus:
             'steps': [],
             'errors': [],
         }
+        if operation_id is not None:
+            self.data["operation_id"] = operation_id
         self._save()
 
     def step(self, name: str, status: str, detail: str | None = None) -> None:
@@ -504,21 +484,9 @@ class InstallationStatus:
         self._save()
 
     def _save(self) -> None:
-        if not self.path:
-            return
-
-        try:
-            _write_json_file_atomically(self.path, self.data)
-        except Exception:  # noqa: BLE001
-            if not self._persist_failed:
-                logger.warning(
-                    'Failed to persist setup install status to {}; continuing in-memory.',
-                    self.path,
-                    exc_info=True,
-                )
-            self._persist_failed = True
-            self.path = None
-        _record_latest_status(self.data)
+        snapshot = _publish_install_snapshot(self.data, self.path)
+        if snapshot.get("operation_id"):
+            readiness_store.get_setup_readiness_store().apply_install_progress(snapshot)
 
 
 class DownloadBlockedError(RuntimeError):
@@ -556,21 +524,54 @@ def _pip_allowed() -> bool:
     return flag.strip().lower() not in {'1', 'true', 'yes', 'y', 'on'}
 
 
-def _record_latest_status(data: dict[str, Any]) -> None:
+def _snapshot_order(data: dict[str, Any]) -> tuple[str, bool, int, str]:
+    """Prefer the newest install and monotonic progress within it, including pre-upgrade JSON."""
+    updated = data.get("updated_at") or data.get("completed_at")
+    updated = updated if isinstance(updated, str) else ""
+    started = data.get("started_at")
+    steps = data.get("steps")
+    return (
+        started if isinstance(started, str) else updated,
+        data.get("status") in {"failed", "completed"},
+        len(steps) if isinstance(steps, list) else 0,
+        updated,
+    )
+
+
+def _read_install_snapshot(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        logger.warning("Failed to read install status from {}", path)
+    return None
+
+
+def _publish_install_snapshot(data: dict[str, Any], path: Path | None) -> dict[str, Any]:
+    """Publish each transition, keeping the latest-started install in the legacy view."""
     global _LATEST_STATUS_DATA
-    _LATEST_STATUS_DATA = json.loads(json.dumps(data))
+    snapshot = json.loads(json.dumps(data))
+    snapshot["updated_at"] = _utc_now()
+    with _STATUS_LOCK:
+        if _LATEST_STATUS_DATA is None or _snapshot_order(snapshot) >= _snapshot_order(_LATEST_STATUS_DATA):
+            _LATEST_STATUS_DATA = snapshot
+        if path is not None:
+            try:
+                with readiness_store._readiness_file_lock(path):
+                    current = _read_install_snapshot(path)
+                    if current is None or _snapshot_order(snapshot) >= _snapshot_order(current):
+                        _write_json_file_atomically(path, snapshot)
+            except (OSError, SetupLockTimeoutError):
+                logger.warning("Failed to persist setup install status to {}; continuing in memory", path)
+    return snapshot
 
 
 def _persist_install_status_snapshot(data: dict[str, Any]) -> None:
-    """Persist an install status snapshot with the same shape used by InstallationStatus."""
-
-    path = _resolve_status_file()
-    if path:
-        try:
-            _write_json_file_atomically(path, data)
-        except Exception:  # noqa: BLE001
-            logger.warning('Failed to persist qualified setup install status to {}', path, exc_info=True)
-    _record_latest_status(data)
+    """Publish qualified audio bundle steps through the same status writer."""
+    _publish_install_snapshot(data, _resolve_status_file())
 
 
 # --- HTTPX network error detection -------------------------------------------
@@ -603,26 +604,18 @@ def _is_requests_network_error(exc: Exception) -> bool:
 def get_install_status_snapshot() -> dict[str, Any] | None:
     """Return the most recent install status if available."""
 
+    latest = _LATEST_STATUS_DATA
     for root in _candidate_status_dirs():
-        path = root / STATUS_FILENAME if root else None
-        if not path or not path.is_file():
-            continue
-        try:
-            data = json.loads(path.read_text(encoding='utf-8'))
-            _record_latest_status(data)
-            return json.loads(json.dumps(data))
-        except Exception:  # noqa: BLE001
-            logger.exception('Failed to read install status from {}', path)
+        data = _read_install_snapshot(root / STATUS_FILENAME)
+        if data is not None and (latest is None or _snapshot_order(data) > _snapshot_order(latest)):
+            latest = data
+    return json.loads(json.dumps(latest)) if latest is not None else None
 
-    if _LATEST_STATUS_DATA is not None:
-        return json.loads(json.dumps(_LATEST_STATUS_DATA))
-
-    return None
 
 def _utc_now() -> str:
     return datetime.utcnow().isoformat() + 'Z'
 
-def execute_install_plan(plan_payload: dict[str, Any]) -> dict[str, Any] | None:
+def execute_install_plan(plan_payload: dict[str, Any], *, operation_id: str | None = None) -> dict[str, Any] | None:
     """Background entry point to execute an installation plan."""
     try:
         validate = getattr(InstallPlan, 'model_validate', None) or getattr(InstallPlan, 'parse_obj', None)
@@ -638,16 +631,11 @@ def execute_install_plan(plan_payload: dict[str, Any]) -> dict[str, Any] | None:
         return
 
     readiness = audio_readiness_store.get_audio_readiness_store()
-    readiness.update(
-        status='provisioning',
-        remediation_items=[],
-        last_verification=None,
-    )
-
-    status = InstallationStatus(plan)
+    status = InstallationStatus(plan, operation_id=operation_id)
     errors: list[str] = []
 
     try:
+        readiness.update(status="provisioning", remediation_items=[], last_verification=None)
         _install_dependencies(plan, status, errors)
         _install_stt(plan, status, errors)
         _install_tts(plan, status, errors)
@@ -1330,10 +1318,6 @@ def _install_kokoro(variants: list[str]) -> None:
     default_voices_dir = model_path.parent.parent / 'voices'
     voices_dir = Path(config.get('TTS-Settings', {}).get('kokoro_voices_json', str(default_voices_dir)))
 
-    # Ensure destination directories exist
-    model_path.parent.mkdir(parents=True, exist_ok=True)
-    voices_dir.mkdir(parents=True, exist_ok=True)
-
     # Source repo for v1.0 ONNX
     onnx_repo = 'onnx-community/Kokoro-82M-v1.0-ONNX-timestamped'
 
@@ -1489,20 +1473,17 @@ def _download_hf_file(repo_id: str, filename: str, destination: Path) -> None:
         raise RuntimeError('huggingface_hub package is required for model downloads.') from exc
 
     force = _force_downloads()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists() and not force:
-        logger.info('Skip existing file {}', destination)
-        return
+    revision = _resolve_hf_revision(repo_id)
+
+    def download(_work: Path) -> Path:
+        return Path(hf_hub_download(  # nosec B615 - pass the configured Hub revision
+            repo_id=repo_id, filename=filename, revision=revision, force_download=force,
+        ))
+
     try:
-        # Download into cache, then copy to the exact destination path
-        repo_revision = _resolve_hf_revision(repo_id)
-        src_fp = hf_hub_download(
-            repo_id=repo_id,
-            filename=filename,
-            revision=repo_revision,
-            force_download=force,
-        )  # nosec B615
-        shutil.copy2(src_fp, destination)
+        model_asset_publication.publish_setup_asset(
+            destination, "file", repo_id=repo_id, name=filename, revision=revision, force=force, download=download,
+        )
     except Exception as exc:  # noqa: BLE001
         if _is_httpx_network_error(exc) or _is_requests_network_error(exc):
             raise DownloadBlockedError(f'Network unavailable while downloading {repo_id}/{filename}.') from exc
@@ -1518,34 +1499,22 @@ def _download_hf_dir(repo_id: str, subdir: str, destination: Path) -> None:
         raise RuntimeError('huggingface_hub package is required for model downloads.') from exc
 
     force = _force_downloads()
-    if destination.exists() and any(destination.iterdir()) and not force:
-        logger.info('Skip existing directory {}', destination)
-        return
+    revision = _resolve_hf_revision(repo_id)
+
+    def download(work: Path) -> Path:
+        snapshot = snapshot_download(  # nosec B615 - pass the configured Hub revision
+            repo_id=repo_id,
+            local_dir=str(work / "snapshot"),
+            revision=revision,
+            allow_patterns=[subdir, f"{subdir}/*", f"{subdir}/**"],
+            force_download=force,
+        )
+        return Path(snapshot) / subdir
 
     try:
-        # Download snapshot into a temporary folder then copy requested subdir
-        repo_revision = _resolve_hf_revision(repo_id)
-        import tempfile
-        with tempfile.TemporaryDirectory(prefix="tldw_hf_") as _td:
-            snapshot_path = Path(snapshot_download(
-                repo_id=repo_id,
-                local_dir=str(_td),
-                revision=repo_revision,
-                allow_patterns=[f"{subdir}", f"{subdir}/*", f"{subdir}/**"],
-                force_download=force,
-            ))  # nosec B615
-            src = snapshot_path / subdir
-            if not src.exists():
-                raise FileNotFoundError(f'Subdirectory {subdir!r} not found in snapshot of {repo_id}')
-            # Prepare destination directory
-            if destination.exists() and force:
-                if destination.is_dir():
-                    shutil.rmtree(destination)
-                else:
-                    destination.unlink()
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            # Copy directory tree while tempdir is alive
-            shutil.copytree(src, destination, dirs_exist_ok=True)
+        model_asset_publication.publish_setup_asset(
+            destination, "tree", repo_id=repo_id, name=subdir, revision=revision, force=force, download=download,
+        )
     except Exception as exc:  # noqa: BLE001
         if _is_httpx_network_error(exc) or _is_requests_network_error(exc):
             raise DownloadBlockedError(f'Network unavailable while downloading {repo_id}/{subdir}.') from exc
@@ -1610,15 +1579,15 @@ def _redact_command(command: list[str]) -> list[str]:
     redact_next = False
     for part in command:
         if redact_next:
-            redacted.append(_redact_secret_text(part))
+            redacted.append(_REDACTED)
             redact_next = False
             continue
-        option, separator, value = part.partition('=')
+        option, separator, _ = part.partition('=')
         if part in _SECRET_OPTION_NAMES:
             redacted.append(part)
             redact_next = True
         elif separator and option in _SECRET_OPTION_NAMES:
-            redacted.append(f'{option}={_redact_secret_text(value)}')
+            redacted.append(f'{option}={_REDACTED}')
         else:
             redacted.append(_redact_secret_text(part))
     return redacted
@@ -1663,7 +1632,9 @@ def _read_bounded_output(handle: Any) -> str:
 
 def _run_subprocess(command: list[str], *, timeout_seconds: float | None = None) -> None:
     timeout = _subprocess_timeout_seconds() if timeout_seconds is None else timeout_seconds
-    logger.info('Running command: {}', ' '.join(_redact_command(command)))
+    summary = ' '.join(_redact_command(command))
+    logger.info('Running command: {}', summary)
+    private_index = any(arg.partition('=')[0] in _SECRET_OPTION_NAMES for arg in command)
     try:
         with tempfile.TemporaryFile('w+b') as stdout_handle, tempfile.TemporaryFile('w+b') as stderr_handle:
             result = subprocess.run(  # nosec B603 - command argv is assembled from trusted setup requirement mappings
@@ -1674,10 +1645,16 @@ def _run_subprocess(command: list[str], *, timeout_seconds: float | None = None)
                 text=False,
                 timeout=timeout,
             )
-            stderr_output = _read_bounded_output(stderr_handle)
-            stdout_output = _read_bounded_output(stdout_handle)
-    except subprocess.TimeoutExpired as exc:
-        raise SetupSubprocessError(f'Command timed out after {_format_timeout(timeout)} seconds') from exc
+            # pip and uv may echo a partial URL or individual credentials. Even a
+            # bounded snippet can split userinfo before the terminating @ sign.
+            stderr_output = '' if private_index else _read_bounded_output(stderr_handle)
+            stdout_output = '' if private_index else _read_bounded_output(stdout_handle)
+    except subprocess.TimeoutExpired:
+        raise SetupSubprocessError(f'Command timed out after {_format_timeout(timeout)} seconds') from None
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        if not private_index:
+            raise
+        raise SetupSubprocessError(f'Cannot launch installer ({type(exc).__name__})') from None
     if result.returncode != 0:
         raise SetupSubprocessError(stderr_output.strip() or f'Command failed with exit code {result.returncode}')
     if stdout_output:
