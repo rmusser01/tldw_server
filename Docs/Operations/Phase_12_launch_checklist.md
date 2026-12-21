@@ -44,6 +44,38 @@ An expired or malformed deadline drops effective limits to free defaults even if
 
 These are fresh default resolutions from `pyproject.toml`. Installed images, optional extras and OS packages can differ. Two duplicate IDs per resolution were counted once each.
 
+### Phase 13 deployment review of the ten advisories
+
+TASK-16944 used the Python 3.12 Linux x86-64 profiles in [Dockerfile.prod](../../Dockerfiles/Dockerfile.prod) with `TTS_kitten_tts` (297 dependencies) and [Dockerfile.worker](../../Dockerfiles/Dockerfile.worker) with `multiplayer` (286). The worker is a separate build. Both resolutions contained all ten IDs above. Neither audit listed fixed releases. The [reference Compose file](../../Dockerfiles/docker-compose.production.yml) takes an external `TLDW_APP_IMAGE`. A fresh resolution cannot establish the contents of a running image.
+
+| PYSEC-2026 advisory | Applicability to these profiles |
+| --- | --- |
+| [311](https://github.com/advisories/GHSA-f4j7-r4q5-qw2c) and [3814](https://github.com/advisories/GHSA-36p7-vc44-83pf) | The affected Chroma HTTP collection creation and update handlers are absent from this topology. The app uses local SDK calls. Reassess any separately exposed Chroma service or client-supplied embedding configuration. |
+| [3813](https://github.com/advisories/GHSA-2wm9-hf6c-p5cr) and [3815](https://github.com/advisories/GHSA-xph7-9rjv-w5fr) | Neither a shared Chroma HTTP authorization service nor its SimpleRBAC provider is configured here. Application ownership checks and filesystem separation still matter. |
+| [4404](https://github.com/advisories/GHSA-gxwc-9pfr-x84p) and [4406](https://github.com/advisories/GHSA-x24x-6cph-g679) | Chroma depends on `orjson`. Its HTTP serializers can handle arrays. No application use of those serializers or FastAPI's optional ORJSONResponse was identified on the reviewed local paths. |
+| [4403](https://github.com/advisories/GHSA-8w9h-qcf8-jg86) and [4405](https://github.com/advisories/GHSA-xx49-6mph-j9xm) | No application path was found decoding untrusted JSON keys or passing released memory views to `orjson.loads`. A local write, reopen and read observed zero calls to either orjson entry point. This sample cannot cover plugins or all request paths. |
+| [1325](https://github.com/advisories/GHSA-wj6h-64fc-37mp) | `python-jose` installs `ecdsa`. With the resolved JOSE stack, EC operations selected the [cryptography backend](https://pypi.org/project/python-jose/3.5.0/). No direct use of the affected fallback was found. |
+| [4298](https://github.com/advisories/GHSA-3qf3-8w2g-rqmx) | Local token verifiers already constrain algorithms. OIDC allowed provider or discovery policy to override the selected key's restrictions. The verifier now intersects those policies and passes only the validated algorithm to JOSE. No successful token bypass was demonstrated. |
+
+**Behavior changes.** [Embedded Chroma settings](../../tldw_Server_API/app/core/Embeddings/chroma_settings.py) reject HTTP and unknown backends before any of the six built-in persistent client factories open. Both local Rust and Segment drivers remain supported. Previously, `CHROMA_API_IMPL` could redirect a directory-scoped client. [OIDC](../../tldw_Server_API/app/core/AuthNZ/federation/oidc_service.py) requires a recognized asymmetric key type and rejects conflicting algorithm declarations. Providers relying on symmetric keys in a public JWKS need reconfiguration. The mitigations leave all ten package alerts open.
+
+**Verify on each deployed app and worker.** Run the following inside each trusted container using its normal Python environment. It prints package versions, the selected EC backend and whether the resolved Chroma settings select a local implementation. It opens no database or network client.
+
+```python
+from importlib.metadata import version
+from chromadb.config import Settings
+from jose.backends import ECKey
+
+for package in ("chromadb", "orjson", "python-jose", "ecdsa", "cryptography"):
+    print(package, version(package))
+print("EC backend", ECKey.__module__)
+print("Embedded Chroma", Settings().chroma_api_impl in {
+    "chromadb.api.rust.RustBindingsAPI", "chromadb.api.segment.SegmentAPI",
+})
+```
+
+Expect `jose.backends.cryptography_backend` and `Embedded Chroma True`. Investigate missing packages, unexpected versions or a different backend before relying on this assessment. Confirm no standalone Chroma API is reachable, review plugins for direct orjson use and exercise a normal sign-in for each enabled identity provider. Record the image digest, rerun the audit against its SBOM and track vendor fixes.
+
 ## Steps I need to take myself
 
 Record the date, environment, owner and result of each check. Use synthetic accounts and sandbox payment events. Keep secrets and personal data out of screenshots.
@@ -91,7 +123,7 @@ Record the date, environment, owner and result of each check. Use synthetic acco
 
 ### Release gate (19–20)
 
-- [ ] Audit the actual release image, extras and installed dependency versions. Assess the four packages above against deployed features, apply available fixes or remove unused components, document residual risk and rerun before release.
+- [ ] Audit the actual release image, extras and installed dependency versions. Follow the [Phase 13 image checks](#phase-13-deployment-review-of-the-ten-advisories) for the four packages, apply available fixes or remove unused components, document residual risk and rerun before release.
 - [ ] Run the [production preflight](../../Helper_Scripts/Deployment/production_preflight.py) for the deployed configuration, check production flags on every process, disable debug and reload, and confirm errors reveal no stack traces.
 - [ ] Inventory test accounts, records, credentials and fixtures. Back up first, confirm ownership and remove only confirmed test material.
 

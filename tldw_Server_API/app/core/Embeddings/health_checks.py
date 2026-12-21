@@ -326,12 +326,13 @@ class HealthChecker:
         try:
             # Try to connect to ChromaDB
             import chromadb
-            from chromadb.config import Settings
+
+            from tldw_Server_API.app.core.Embeddings.chroma_settings import embedded_chroma_settings
 
             start = time.time()
             client = chromadb.PersistentClient(
                 path="./Databases/ChromaDB_v2",
-                settings=Settings(anonymized_telemetry=False)
+                settings=embedded_chroma_settings(anonymized_telemetry=False)
             )
 
             # Try to list collections

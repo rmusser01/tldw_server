@@ -23,14 +23,7 @@ from chromadb.api.models.Collection import Collection
 from chromadb.api.types import QueryResult
 from chromadb.errors import ChromaError, NotFoundError
 
-_CHROMA_IMPORT_EXCEPTIONS = (ImportError, AttributeError, RuntimeError)
 _CHROMA_EMBEDDINGS_IMPORT_EXCEPTIONS = (ImportError, OSError, RuntimeError)
-
-try:
-    # Prefer the modern Settings from chromadb.config (works in 0.4.x and 1.x)
-    from chromadb.config import Settings as ChromaSettings  # type: ignore
-except _CHROMA_IMPORT_EXCEPTIONS:  # pragma: no cover - fallback for older versions
-    from chromadb import Settings as ChromaSettings  # type: ignore
 
 _CHROMA_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -58,6 +51,7 @@ from tldw_Server_API.app.core.Chunking import Chunker, chunk_for_embedding  # Us
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.Embeddings.chroma_settings import embedded_chroma_settings
 from tldw_Server_API.app.core.Embeddings.chroma_storage import (
     ChromaStorageError,
     ExistingClient,
@@ -413,7 +407,7 @@ class ChromaDBManager:
                 logger.warning(f"User '{self.user_id}': Using internal in-memory Chroma client (config backend=stub).")
             else:
                 # Build robust Settings with explicit persist_directory for Chroma 0.4.x/1.x compatibility
-                client_settings = ChromaSettings(
+                client_settings = embedded_chroma_settings(
                     persist_directory=str(self.user_chroma_path),
                     anonymized_telemetry=chroma_client_settings_config.get("anonymized_telemetry", False),
                     allow_reset=chroma_client_settings_config.get("allow_reset", True),
