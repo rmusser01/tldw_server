@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.config import config_without_storage_initialization, settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.Kanban_DB import KanbanDB
 from tldw_Server_API.app.services import kanban_activity_cleanup_service as cleanup
@@ -23,8 +23,11 @@ pytestmark = pytest.mark.asyncio
 def worker(request, tmp_path, monkeypatch):
     base = tmp_path / "owners"
     monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
-    monkeypatch.setitem(settings, "USER_DB_BASE_DIR", str(base))
-    monkeypatch.setitem(settings, "SINGLE_USER_FIXED_ID", 21)
+    # setitem first reads the lazy mapping. It must not provision the root
+    # before the worker under test gets a chance to discover it.
+    with config_without_storage_initialization():
+        monkeypatch.setitem(settings, "USER_DB_BASE_DIR", str(base))
+        monkeypatch.setitem(settings, "SINGLE_USER_FIXED_ID", 21)
     is_cleanup = request.param == "cleanup"
     flag = "KANBAN_ACTIVITY_CLEANUP" if is_cleanup else "KANBAN_PURGE"
     monkeypatch.setenv(flag + "_ENABLED", "true")
@@ -125,6 +128,7 @@ async def test_retain_only_existing_stores_and_retry_a_damaged_owner(worker, mon
 
 
 async def test_missing_root_stays_absent(worker):
+    assert not worker.base.exists()  # nosec B101 -- pytest fixture precondition.
     stop = asyncio.Event()
     owner = asyncio.create_task(worker.spec.factory(None, stop))
     try:

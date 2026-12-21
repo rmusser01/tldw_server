@@ -458,10 +458,10 @@ class DatabasePaths:
         This mirrors ``get_user_db_base_dir`` path selection, including isolated
         test fallbacks, for read-only checks that must not create storage.
         """
-        env_user_db_base = os.getenv("USER_DB_BASE_DIR")
-        settings_user_db_base = settings.get("USER_DB_BASE_DIR")
-        if env_user_db_base is not None:
-            env_user_db_base = env_user_db_base.strip() or None
+        env_user_db_base = (os.getenv("USER_DB_BASE_DIR") or "").strip() or None
+        # Loading the lazy settings provisions directories. An explicit root
+        # takes precedence, so read-only discovery needs no settings lookup.
+        settings_user_db_base = None if env_user_db_base else settings.get("USER_DB_BASE_DIR")
         if isinstance(settings_user_db_base, str):
             settings_user_db_base = settings_user_db_base.strip() or None
         project_root = Path(get_project_root())

@@ -250,6 +250,18 @@ def test_user_db_base_dir_test_fallback_is_not_repo_local(monkeypatch):
     )
 
 
+def test_cold_owner_discovery_does_not_provision_explicit_root(monkeypatch, tmp_path):
+    from tldw_Server_API.app.core.config import clear_config_cache
+
+    base = tmp_path / "owners"
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    clear_config_cache()
+    _expect_equal(DatabasePaths.resolve_user_db_base_dir(), base, "resolve the configured root")
+    _expect_true(not base.exists(), "cold discovery must not provision owner storage")
+    _expect_equal(DatabasePaths.get_user_db_base_dir(), base, "explicit provisioning uses the same root")
+    _expect_true(base.is_dir(), "the creating accessor must still provision storage")
+
+
 def test_resolve_user_db_base_dir_matches_test_fallback_without_creating(monkeypatch, tmp_path):
     """Read-only base resolution should match DB creation fallback without creating storage."""
     monkeypatch.delenv("USER_DB_BASE_DIR", raising=False)

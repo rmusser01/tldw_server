@@ -1,10 +1,12 @@
 """Non-provisioning access to Watchlists on caller-owned Media storage."""
 
 import importlib
+from configparser import ConfigParser
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.backends.factory import reset_managed_sqlite_backends
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
 
@@ -157,10 +159,14 @@ def test_access_errors_are_not_schema_absence(existing_media, monkeypatch, error
 
 def test_legacy_for_user_still_initializes_storage(tmp_path, monkeypatch):
     module = importlib.import_module(WatchlistsDatabase.__module__)
-    path = tmp_path / "legacy" / "media.db"
+    base = tmp_path / "legacy"
+    path = base / "42" / module.DatabasePaths.MEDIA_DB_NAME
     monkeypatch.setenv("TLDW_CONTENT_DB_BACKEND", "sqlite")
-    monkeypatch.setattr(module, "load_comprehensive_config", lambda: None)
-    monkeypatch.setattr(module.DatabasePaths, "get_media_db_path", lambda owner: path)
-    db = WatchlistsDatabase.for_user("42")
-    assert path.exists()
-    assert db.backend.table_exists("watchlist_clusters")
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(base))
+    monkeypatch.setattr(module, "load_comprehensive_config", ConfigParser)
+    try:
+        db = WatchlistsDatabase.for_user("42")
+        assert path.exists()
+        assert db.backend.table_exists("watchlist_clusters")
+    finally:
+        reset_managed_sqlite_backends(sqlite_targets=[str(path)])
