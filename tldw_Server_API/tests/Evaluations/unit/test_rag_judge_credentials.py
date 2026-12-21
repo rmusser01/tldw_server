@@ -92,6 +92,7 @@ async def test_direct_missing_embedding_configuration_falls_back_without_key_reu
     assert providers.judge.call_args.args[3] == JUDGE
 
 
+@pytest.mark.usefixtures("offline_token_encodings")
 async def test_rag_endpoint_keeps_resolved_credential_on_judge_only(providers, monkeypatch, tmp_path):
     from tldw_Server_API.app.api.v1.API_Deps import usage_quota_deps
     from tldw_Server_API.app.api.v1.endpoints.evaluations import evaluations_unified as api

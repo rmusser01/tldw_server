@@ -1141,6 +1141,7 @@ def _search_params(engine: str, subqueries: bool = False) -> dict[str, Any]:
         ("invalid_response", "private-payload", 0),
     ],
 )
+@pytest.mark.usefixtures("offline_token_encodings")
 async def test_web_search_logs_only_metadata(monkeypatch, search_messages, fallback, status, payload, count):
     """All subqueries share an opaque identifier, including failed requests."""
     import re

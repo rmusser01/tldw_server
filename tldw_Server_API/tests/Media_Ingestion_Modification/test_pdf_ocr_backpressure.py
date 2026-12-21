@@ -156,6 +156,7 @@ def evaluation_app(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("offline_token_encodings")
 async def test_multipart_evaluation_allows_a_text_request_while_ocr_is_blocked(
     monkeypatch, pages, evaluation_app
 ):

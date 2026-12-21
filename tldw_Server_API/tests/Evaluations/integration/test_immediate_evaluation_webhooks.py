@@ -19,7 +19,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @pytest.fixture
-async def evaluation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+async def evaluation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, offline_token_encodings):
     """Keep both managers and real subscription lookups, replacing the network only."""
     db = str(tmp_path / "eval.db")
     monkeypatch.setenv("EVALUATIONS_TEST_DB_PATH", db)

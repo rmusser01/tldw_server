@@ -172,6 +172,7 @@ async def test_committed_renewal_invalidates_cache_when_caller_is_cancelled(limi
         ("custom", "legacy_local", None),
     ],
 )
+@pytest.mark.usefixtures("offline_token_encodings")
 async def test_mounted_admission_reports_effective_source_and_honors_daily_cap(
     limiter, transport, monkeypatch, mode, source, reason
 ):
