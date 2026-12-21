@@ -550,6 +550,7 @@ def test_role_controls_keep_evidence_fixed_and_change_only_the_claim(runner_modu
     ("compound_dollars", "b264b874238b353bd473ac6300b84f076c4280da6c755d3b52f492e0746fcb0e", 4, 0),
     ("policy_choices", "d8dd7dda73aed68c995894513adf11ff5f64470b0e7bd2999c900a1e08f18e39", 12, 0),
     ("policy_objects", "500b88986effebe3259b35cb71ec64d168f069f4213468d2b7235b09dd92e257", 6, 0),
+    ("program_purpose", "a0ba6a8f80f17016108b71314e688ece16a41a444345d45bc65501ae3e99c924", 4, 0),
 ])
 def test_paired_controls_keep_evidence_and_occurrences(
     runner_module, fixture, digest, count, repeated_count,

@@ -6,6 +6,35 @@ from collections.abc import Sequence
 _PROGRAM = r"\b(programs?|initiatives?|projects?|campaigns?|measures?)\s+"
 _GOAL = re.compile(_PROGRAM + r"(?:aimed at|with the (?:goal|aim) of)\s+([a-z]{3,}ing)\b", re.I)
 _RESULT = re.compile(_PROGRAM + r"([a-z]{3,}ing)\b", re.I)
+_RELATIVE_RESULT = re.compile(_PROGRAM + r"(?:that|which)\s+([a-z]{3,})\b", re.I)
+
+
+def _goal_as_result(claim: str, passages: Sequence[str], *, relative_only: bool = False) -> bool:
+    """Match the same action in a stated purpose and an unqualified result clause."""
+    direct = set() if relative_only else set(_RESULT.findall(claim.lower()))
+    relative = set(_RELATIVE_RESULT.findall(claim.lower()))
+    if not (direct or relative):
+        return False
+    for source in passages:
+        for noun, verb in _GOAL.findall(source.lower()):
+            # embedding → embed, reducing → reduce. Match whole verbs only. A
+            # modal or purpose verb between "that" and the action changes its force.
+            stem = verb[:-3]
+            root = stem[:-1] if stem[-1] == stem[-2] else stem
+            if (noun, verb) not in direct and not any(
+                (noun, form) in relative for form in (root, root + "s", root + "e", root + "es", stem + "ed")
+            ):
+                continue
+            # Other mentions can independently supply the result. Leave them to the judge.
+            action = re.compile(r"\b" + re.escape(root) + r"\w*\b", re.I)
+            if sum(len(action.findall(p)) for p in passages) == 1:
+                return True
+    return False
+
+
+def revised_program_scope(claim: str, passages: Sequence[str]) -> bool:
+    """Only relative clauses gained a new result check in v42."""
+    return _goal_as_result(claim, passages, relative_only=True)
 
 
 _OFFICE = re.compile(r"\bOffice of (?:the )?([A-Z][a-z]+(?: (?:and )?(?!Director\b)[A-Z][a-z]+){1,4})\b")
@@ -105,22 +134,8 @@ def scope_conflict(claim: str, passages: Sequence[str]) -> str | None:
     if (_BLANKET_RESTRICTION.search(claim) and any(_CAPACITY.search(p) for p in passages)
             and not any(_BLANKET_RESTRICTION.search(p) for p in passages)):
         return "Cite the wider restriction. Limited capacity does not prohibit all assessments"
-    results = {(noun.lower(), verb.lower()) for noun, verb in _RESULT.findall(claim)}
-    if not results:
-        return None
-    for passage in passages:
-        for match in _GOAL.finditer(passage):
-            noun, verb = match[1].lower(), match[2].lower()
-            if (noun, verb) not in results:
-                continue
-            # Another occurrence of the action could supply independent evidence.
-            # Leave those cases to semantic review, including inflected past tense.
-            stem = verb[:-3]
-            if stem[-1] == stem[-2]:
-                stem = stem[:-1]
-            action = re.compile(r"\b" + re.escape(stem) + r"\w*\b", re.I)
-            if sum(len(action.findall(source)) for source in passages) == 1:
-                return "Retain the stated goal. Cite a result before describing the program as achieving it"
+    if _goal_as_result(claim, passages):
+        return "Retain the stated goal. Cite a result before describing the program as achieving it"
     return None
 
 

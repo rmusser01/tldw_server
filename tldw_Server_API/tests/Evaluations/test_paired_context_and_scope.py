@@ -48,6 +48,10 @@ async def _approve_everything(claim, *passages):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("claim", "status"), [
     ("The council expanded programs reducing pollution.", "unsupported"),
+    ("The council expanded programs that reduce pollution.", "unsupported"),
+    ("The council expanded programs which reduced pollution.", "unsupported"),
+    ("The council expanded programs that aim to reduce pollution.", "supported"),
+    ("The council expanded programs that could reduce pollution.", "supported"),
     ("The council expanded programs aimed at reducing pollution.", "supported"),
     ("The council expanded programs to reduce pollution.", "supported"),
 ])
@@ -57,8 +61,11 @@ async def test_a_program_goal_cannot_establish_an_effect(claim, status):
 
 
 @pytest.mark.asyncio
-async def test_achieved_result_can_have_its_own_evidence():
-    claim = "The council expanded programs reducing pollution."
+@pytest.mark.parametrize("claim", [
+    "The council expanded programs reducing pollution.",
+    "The council expanded programs that reduce pollution.",
+])
+async def test_achieved_result_can_have_its_own_evidence(claim):
     result = await _approve_everything(claim, "The council expanded programs aimed at reducing pollution.",
                                       "Those programs reduced pollution last year.")
     assert result["verdict"] == "supported"
@@ -70,6 +77,24 @@ def test_reuse_skips_only_affected_receipts():
     evidence = {"P1": {"text": "New programs aimed at reducing pollution."}}
     assert not compatible_finding("propositions-v34", "Programs reducing pollution. [P1]", evidence)
     assert compatible_finding("propositions-v34", "The council meets on Friday. [P1]", evidence)
+
+
+def test_program_relative_clause_rechecks_only_an_unsubstantiated_outcome():
+    from tldw_Server_API.app.core.Claims_Extraction.citation_protocol import compatible_finding
+    from tldw_Server_API.app.core.Claims_Extraction.citation_scope_checks import scope_conflict
+
+    aim = "The report describes programs aimed at embedding exporters in supply chains."
+    actual = "These programs have embedded local exporters in supply chains."
+    outcome = "The report describes programs that embed exporters in supply chains."
+    evidence = {"P1": {"text": aim}}
+    assert scope_conflict(outcome, [aim])
+    assert not compatible_finding("propositions-v41", outcome, evidence)
+    assert compatible_finding("propositions-v41", aim, evidence)
+    assert compatible_finding("propositions-v41", "Programs that monitor exporters.", evidence)
+    assert not scope_conflict("Programs that monitor exporters.", [aim])
+    assert not scope_conflict(outcome, [aim, actual])
+    assert compatible_finding("propositions-v41", outcome, {**evidence, "P2": {"text": actual}})
+    assert compatible_finding("propositions-v42", outcome, evidence)
 
 
 def test_organization_comparison_collects_distinct_cues_from_the_cited_excerpts():
