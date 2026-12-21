@@ -245,7 +245,10 @@ async def resolve_workspace_tool_preview(
         if await read_workspace_preview_revision(db, read_state, can_read=can_read) != observed:
             return None
         # The final database read yields to other tasks; verify publication again afterward.
-        definitions = await protocol.module_registry.snapshot_workspace_tool_definition_revisions()
+        snapshot = getattr(protocol.module_registry, "snapshot_workspace_tool_definition_revisions", None)
+        if not callable(snapshot):
+            return None
+        definitions = await snapshot()
         if any(name not in _TOOL_MODULES or definitions.get((_TOOL_MODULES[name], name)) != revision
                for name, revision in visible.items()):
             return None

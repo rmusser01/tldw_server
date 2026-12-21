@@ -22,6 +22,7 @@ from ..vendors.kittentts_compat import (
     normalize_repo_id,
     resolve_model_revision,
 )
+from ..waveform_streamer import stream_audio_chunks
 from .base import AudioFormat, TTSAdapter, TTSCapabilities, TTSRequest, TTSResponse, VoiceInfo
 
 
@@ -237,11 +238,9 @@ class KittenTTSAdapter(TTSAdapter):
         )
         try:
             normalized = self._audio_normalizer.normalize(audio, target_dtype=np.int16)
-            chunk = writer.write_chunk(normalized)
-            if chunk:
+            async for chunk in stream_audio_chunks(writer, normalized):
                 yield chunk
-            final_chunk = writer.write_chunk(finalize=True)
-            if final_chunk:
+            async for final_chunk in stream_audio_chunks(writer, finalize=True):
                 yield final_chunk
         finally:
             writer.close()

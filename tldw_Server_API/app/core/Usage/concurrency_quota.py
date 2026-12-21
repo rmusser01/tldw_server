@@ -34,7 +34,7 @@ else:
 LEASE_TTL_SEC = 120
 RENEW_EVERY_SEC = 30.0
 
-_NONCRITICAL = (
+_NONCRITICAL: tuple[type[BaseException], ...] = (
     AttributeError,
     ConnectionError,
     KeyError,
@@ -128,7 +128,7 @@ class ConcurrencySlot:
     async def release(self) -> None:
         """Give the slot back. Completes even inside a cancelled request scope."""
         handle_id, self._handle_id = self._handle_id, None
-        if handle_id is None:
+        if handle_id is None or self._governor is None:
             return
         if self._keepalive is not None:
             self._keepalive.cancel()

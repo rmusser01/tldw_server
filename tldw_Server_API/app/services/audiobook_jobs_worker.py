@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 from functools import partial
 from operator import attrgetter
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from loguru import logger
 from pydantic import ValidationError
@@ -77,6 +77,7 @@ from tldw_Server_API.app.core.TTS.tts_exceptions import (
     TTSProviderNotConfiguredError,
     TTSValidationError,
 )
+from tldw_Server_API.app.core.TTS.tts_job_output import AudioSpool, SpeechWriteError
 from tldw_Server_API.app.core.TTS.tts_request_resolution import normalize_tts_provider as normalize_tts_provider_name
 from tldw_Server_API.app.core.TTS.tts_service_v2 import get_tts_service_v2
 from tldw_Server_API.app.core.TTS.tts_validation import TTSInputValidator
@@ -960,7 +961,9 @@ async def _generate_tts_audio(
     speed: float | None,
     response_format: str,
     user_id: int | None,
+    spool: AudioSpool | None = None,
 ) -> tuple[bytes, dict | None, dict[str, Any]]:
+    """Send chapters directly to their spool. Preserve bytes for direct callers without one."""
     if backend:
         provider_hint = None
         resolved_model = str(model or "")
@@ -991,9 +994,13 @@ async def _generate_tts_audio(
         fallback=not bool(backend),
         user_id=user_id,
     )
-    chunks = b""
-    async for chunk in audio_iter:
-        chunks += chunk
+    chunks: list[bytes] = []
+    async with contextlib.aclosing(audio_iter):
+        async for chunk in audio_iter:
+            if spool is None:
+                chunks.append(chunk)
+            else:
+                await spool.write(chunk)
     metadata = getattr(request, "_tts_metadata", None)
     alignment = metadata.get("alignment") if isinstance(metadata, dict) else None
     route = gateway_route_provenance(
@@ -1001,7 +1008,28 @@ async def _generate_tts_audio(
         requested_model=resolved_model,
         metadata=metadata,
     )
-    return chunks, alignment, route
+    return b"".join(chunks), alignment, route
+
+
+async def _write_tts_segment(segment_path: Path, **options: Any) -> tuple[dict | None, dict[str, Any]]:
+    """Publish a complete segment only after all audio and final metadata have arrived."""
+    try:
+        async with AudioSpool(segment_path.parent) as spool:
+            generated = await _generate_tts_audio(spool=spool, **options)
+            # Older synthesizers return complete audio, sometimes without routing metadata.
+            if len(generated) == 3:
+                data, alignment, route = generated
+            else:
+                data, alignment = generated
+                route = {}
+            if data:
+                await spool.write(data)
+            if not spool.size:
+                raise AudiobookJobError("empty_audio", retryable=True)
+            await spool.publish_segment(segment_path)
+            return alignment, route
+    except SpeechWriteError as exc:
+        raise AudiobookJobError("write_failed", retryable=True) from exc
 
 
 def _merge_route_metadata(current: dict[str, Any], update: dict[str, Any]) -> None:
@@ -1146,10 +1174,19 @@ async def process_audiobook_job(
         await asyncio.gather(render, heartbeat, return_exceptions=True)
 
 
+class _AudiobookAck(TypedDict):
+    worker_id: str
+    lease_id: str
+    completion_token: str
+    expected_uuid: str
+    enforce: bool
+    require_live_lease: bool
+
+
 async def _process_owned_job(job: dict[str, Any], delivery: _AudiobookDelivery) -> None:
     jm = delivery.jm
     worker_id = delivery.worker_id
-    ack = {
+    ack: _AudiobookAck = {
         "worker_id": worker_id, "lease_id": delivery.lease_id, "completion_token": delivery.lease_id,
         "expected_uuid": delivery.job_uuid, "enforce": True, "require_live_lease": True,
     }
@@ -1191,7 +1228,10 @@ async def _process_owned_job(job: dict[str, Any], delivery: _AudiobookDelivery) 
         if terminal:
             try:
                 project = db.find_audiobook_job_project(project_id, delivery.job_id, delivery.job_uuid)
-                db.update_audiobook_project_status(project.id, status="completed")
+                if project is not None:
+                    db.update_audiobook_project_status(project.id, status="completed")
+                else:
+                    logger.warning("Audiobook project missing after Jobs recorded completion")
             except (DatabaseError, *_AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS):
                 logger.warning("Audiobook completion stored in Jobs; project status will be read from its receipt")
         else:
@@ -1231,7 +1271,7 @@ async def _process_owned_job(job: dict[str, Any], delivery: _AudiobookDelivery) 
         else:
             terminal = delivery.settle_lost_delivery()
     finally:
-        if acquired_slot:
+        if acquired_slot and user_id is not None:
             try:
                 await finish_job(user_id)
             except _AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS as exc:
@@ -1252,6 +1292,808 @@ async def _run_file_operation(operation, *args, **kwargs):
         raise
 
 
+@dataclass
+class _AudiobookRender:
+    """Job-owned resources and progress retained across the ordered items."""
+
+    delivery: _AudiobookDelivery
+    collections_db: CollectionsDatabase
+    user_id: int
+    project_id: str
+    project_db_id: int
+    project_title: str
+    language: str | None
+    custom_pattern: str | None
+    total_items: int
+    publish_dir: Path
+    outputs_dir: Path
+    temp_outputs_dir: Path
+    checkpoints: Path
+    publish_output: partial[CollectionsDatabase.OutputArtifactRow]
+    quota_tracker: AudiobookArtifactQuota | None
+    outputs: list[dict[str, Any]]
+    job_route: dict[str, Any]
+    global_chapter_index: int = 0
+    job_had_unrouted_route: bool = False
+
+
+@dataclass(frozen=True)
+class _AudiobookItemOutput:
+    """Shared naming, provider and format choices for chapter and merged outputs."""
+
+    item_index: int
+    item_tag: str
+    item_title: str | None
+    item_display_title: str
+    download_prefix: str
+    item_prefix: str
+    item_tts_provider: str | None
+    item_tts_model: str | None
+    source_metadata: dict[str, Any]
+    item_subtitle_cfg: dict[str, Any]
+    subtitle_formats: list[str]
+    output_formats: list[str]
+    base_format: str
+    effective_per_chapter: bool
+    wants_m4b: bool
+    total_chapters: int
+
+
+async def _render_chapter_audio(
+    render: _AudiobookRender, output: _AudiobookItemOutput, chapter: ChapterPlanItem,
+    chapter_prefix: str, base_path: Path, checkpoint: Path, *,
+    chapter_backend: str | None, chapter_allow_fallback: bool | None, chapter_voice: str | None,
+    tts_speed: float | None, alignment_supported: bool,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Restore a durable chapter or synthesize and checkpoint its unscaled audio and timing."""
+    chapter_route: dict[str, Any]
+    alignment_payload = None
+    if checkpoint.exists():
+        saved = json.loads((checkpoint / "metadata.json").read_text(encoding="utf-8"))
+        await _run_file_operation(shutil.copyfile, checkpoint / "audio", base_path)
+        chapter_route = saved["route"]
+        alignment_payload = saved["alignment"]
+    else:
+        max_chars = _get_chapter_chunk_max_chars()
+        segments = (
+            _split_text_by_max_chars(chapter.text, max_chars)
+            if max_chars is not None
+            else [ChapterSegment(text=chapter.text, start_offset=0, end_offset=len(chapter.text))]
+        )
+        segment_paths: list[Path] = []
+        segment_alignments: list[dict | None] = []
+        segment_durations: list[int] = []
+        segment_offsets: list[int] = []
+        chapter_route = {}
+        for seg_idx, segment in enumerate(segments):
+            if output.base_format not in SUPPORTED_TTS_FORMATS:
+                raise AudiobookJobError("unsupported_base_format", retryable=False)
+            render.delivery.check()
+            if len(segments) == 1:
+                segment_path = base_path
+            else:
+                segment_filename = f"{chapter_prefix}_seg{seg_idx + 1}.{output.base_format}"
+                segment_path = render.temp_outputs_dir / segment_filename
+            seg_alignment, segment_route = await _write_tts_segment(
+                segment_path,
+                text=segment.text,
+                model=output.item_tts_model,
+                provider=output.item_tts_provider,
+                backend=chapter_backend,
+                allow_fallback=chapter_allow_fallback,
+                voice=chapter_voice,
+                speed=tts_speed,
+                response_format=output.base_format,
+                user_id=render.user_id,
+            )
+            if segment_route:
+                _merge_route_metadata(chapter_route, segment_route)
+            if not alignment_supported:
+                seg_alignment = None
+            segment_paths.append(segment_path)
+            segment_offsets.append(segment.start_offset)
+            segment_alignments.append(seg_alignment)
+            segment_durations.append(await _resolve_segment_duration_ms(seg_alignment, segment_path))
+
+        if len(segment_paths) > 1:
+            ok_concat = await AudioConverter.concat_audio_files(segment_paths, base_path, output.base_format)
+            if not ok_concat:
+                raise AudiobookJobError("merge_failed", retryable=True)
+            for path in segment_paths:
+                if path == base_path:
+                    continue
+                with contextlib.suppress(*_AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS):
+                    path.unlink(missing_ok=True)
+
+        if segment_alignments and all(segment_alignments):
+            payloads = [AlignmentPayload(**payload) for payload in segment_alignments if payload]
+            offsets_ms = _build_segment_offsets_ms(segment_durations)
+            if len(payloads) == len(segment_alignments):
+                alignment_payload = stitch_alignment_payloads(
+                    payloads,
+                    segment_offsets_ms=offsets_ms,
+                    segment_offsets_chars=segment_offsets,
+                ).model_dump()
+        elif len(segment_alignments) == 1 and segment_alignments[0]:
+            alignment_payload = segment_alignments[0]
+        elif segment_alignments and not all(segment_alignments):
+            logger.warning(
+                'audiobook worker: missing alignment for one or more segments in {}',
+                chapter.chapter_id,
+            )
+
+        if alignment_payload and chapter.alignment_anchors:
+            alignment_model = AlignmentPayload(**alignment_payload)
+            alignment_model = apply_alignment_anchors_to_payload(
+                alignment_model,
+                chapter.alignment_anchors,
+            )
+            alignment_payload = alignment_model.model_dump()
+        if not alignment_supported:
+            alignment_payload = None
+        await _run_file_operation(render.delivery.save_chapter, checkpoint, base_path, render.temp_outputs_dir, chapter_route, alignment_payload)
+    return chapter_route, alignment_payload
+
+
+async def _publish_audiobook_chapter(
+    render: _AudiobookRender, output: _AudiobookItemOutput, chapter: ChapterPlanItem,
+    chapter_global_index: int, chapter_prefix: str, chapter_route: dict[str, Any],
+    base_filename: str, base_path: Path, alignment_payload: dict[str, Any] | None,
+) -> None:
+    """Publish chapter audio, alignment and subtitles in the requested formats."""
+    if output.effective_per_chapter:
+        if output.base_format not in SUPPORTED_TTS_FORMATS:
+            raise AudiobookJobError("unsupported_base_format", retryable=False)
+        base_meta = {
+            "project_id": render.project_id,
+            "chapter_id": chapter.chapter_id,
+            "chapter_index": chapter_global_index,
+            "scope": "chapter",
+            "artifact_type": "audio",
+            "source": output.source_metadata,
+            "format": output.base_format,
+            "item_index": output.item_index,
+            "item_tag": output.item_tag,
+            "item_title": output.item_title,
+            "tts_provider": output.item_tts_provider,
+            "tts_model": output.item_tts_model,
+            **chapter_route,
+        }
+        base_row = await _run_file_operation(
+            render.publish_output,
+            render.collections_db,
+            output_type=OUTPUT_TYPE_AUDIO,
+            title=f"{output.item_display_title} {chapter.chapter_id}",
+            format_=output.base_format,
+            storage_path=base_filename,
+            download_filename=_build_filename(output.download_prefix, f"{chapter.chapter_id}_audio", output.base_format),
+            metadata_json=json.dumps(base_meta),
+            job_id=render.delivery.job_id,
+            project_db_id=render.project_db_id,
+            outputs_dir=render.outputs_dir,
+            quota_tracker=render.quota_tracker,
+        )
+        original_audio = render.publish_dir / base_row.storage_path
+        if not base_path.samefile(original_audio):
+            await _run_file_operation(shutil.copyfile, original_audio, base_path)
+        render.outputs.append(
+            {
+                "output_id": base_row.id,
+                "type": OUTPUT_TYPE_AUDIO,
+                "format": output.base_format,
+                "item_index": output.item_index,
+                **chapter_route,
+            }
+        )
+
+        for fmt in output.output_formats:
+            if fmt == output.base_format:
+                continue
+            if fmt not in SUPPORTED_TTS_FORMATS:
+                logger.warning(f"audiobook worker: unsupported tts format {fmt}; skipping")
+                continue
+            target_filename = f"{chapter_prefix}_audio.{fmt}"
+            target_path = render.outputs_dir / target_filename
+            conv_labels = {
+                "from_format": output.base_format,
+                "to_format": fmt,
+                "chapter_id": chapter.chapter_id,
+            }
+            log_counter("audiobook_audio_convert_attempt", labels=conv_labels)
+            start_convert = time.perf_counter()
+            ok_convert = await AudioConverter.convert_format(base_path, target_path, fmt)
+            duration = time.perf_counter() - start_convert
+            log_histogram("audiobook_audio_convert_duration_seconds", duration, labels=conv_labels)
+            if not ok_convert:
+                log_counter(
+                    "audiobook_audio_convert_error",
+                    labels={**conv_labels, "error": "conversion_failed"},
+                )
+                logger.warning(
+                    f"audiobook worker: conversion failed for {output.base_format} -> {fmt} ({chapter.chapter_id})"
+                )
+                continue
+            log_counter("audiobook_audio_convert_success", labels=conv_labels)
+            try:
+                size_bytes = target_path.stat().st_size
+                log_histogram("audiobook_audio_convert_bytes", size_bytes, labels=conv_labels)
+            except _AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS:
+                pass
+            meta = {
+                "project_id": render.project_id,
+                "chapter_id": chapter.chapter_id,
+                "chapter_index": chapter_global_index,
+                "scope": "chapter",
+                "artifact_type": "audio",
+                "source": output.source_metadata,
+                "format": fmt,
+                "converted_from": output.base_format,
+                "item_index": output.item_index,
+                "item_tag": output.item_tag,
+                "item_title": output.item_title,
+                "tts_provider": output.item_tts_provider,
+                "tts_model": output.item_tts_model,
+                **chapter_route,
+            }
+            row = await _run_file_operation(
+                render.publish_output,
+                render.collections_db,
+                output_type=OUTPUT_TYPE_AUDIO,
+                title=f"{output.item_display_title} {chapter.chapter_id}",
+                format_=fmt,
+                storage_path=target_filename,
+                download_filename=_build_filename(output.download_prefix, f"{chapter.chapter_id}_audio", fmt),
+                metadata_json=json.dumps(meta),
+                job_id=render.delivery.job_id,
+                project_db_id=render.project_db_id,
+                outputs_dir=render.outputs_dir,
+                quota_tracker=render.quota_tracker,
+            )
+            render.outputs.append(
+                {
+                    "output_id": row.id,
+                    "type": OUTPUT_TYPE_AUDIO,
+                    "format": fmt,
+                    "item_index": output.item_index,
+                    **chapter_route,
+                }
+            )
+
+    if alignment_payload:
+        render.delivery.progress(
+            progress_message=_progress_message(
+                "audiobook_alignment",
+                chapter_index=chapter.index,
+                chapters_total=output.total_chapters,
+                item_index=output.item_index,
+                items_total=render.total_items,
+            ),
+            progress_percent=_progress_percent(
+                output.item_index,
+                render.total_items,
+                chapter.index,
+                output.total_chapters,
+                0.5,
+            ),
+        )
+        alignment_filename = f"{chapter_prefix}_alignment.json"
+        alignment_path = render.outputs_dir / alignment_filename
+        await _run_file_operation(
+            alignment_path.write_text,
+            json.dumps(alignment_payload),
+            "utf-8",
+        )
+        align_meta = {
+            "project_id": render.project_id,
+            "chapter_id": chapter.chapter_id,
+            "chapter_index": chapter_global_index,
+            "scope": "chapter",
+            "artifact_type": "alignment",
+            "format": "json",
+            "item_index": output.item_index,
+            "item_tag": output.item_tag,
+            "item_title": output.item_title,
+            "tts_provider": output.item_tts_provider,
+            "tts_model": output.item_tts_model,
+            **chapter_route,
+        }
+        align_row = await _run_file_operation(
+            render.publish_output,
+            render.collections_db,
+            output_type=OUTPUT_TYPE_ALIGNMENT,
+            title=f"{output.item_display_title} {chapter.chapter_id} alignment",
+            format_="json",
+            storage_path=alignment_filename,
+            download_filename=_build_filename(output.download_prefix, f"{chapter.chapter_id}_alignment", "json"),
+            metadata_json=json.dumps(align_meta),
+            job_id=render.delivery.job_id,
+            project_db_id=render.project_db_id,
+            outputs_dir=render.outputs_dir,
+            quota_tracker=render.quota_tracker,
+        )
+        render.outputs.append(
+            {
+                "output_id": align_row.id,
+                "type": OUTPUT_TYPE_ALIGNMENT,
+                "format": "json",
+                "item_index": output.item_index,
+                **chapter_route,
+            }
+        )
+
+        if output.subtitle_formats:
+            render.delivery.progress(
+                progress_message=_progress_message(
+                    "audiobook_subtitles",
+                    chapter_index=chapter.index,
+                    chapters_total=output.total_chapters,
+                    item_index=output.item_index,
+                    items_total=render.total_items,
+                ),
+                progress_percent=_progress_percent(
+                    output.item_index,
+                    render.total_items,
+                    chapter.index,
+                    output.total_chapters,
+                    0.75,
+                ),
+            )
+            alignment_model = AlignmentPayload(**alignment_payload)
+            for fmt in output.subtitle_formats:
+                subtitle_text = generate_subtitles(
+                    alignment_model,
+                    format=fmt,
+                    mode=output.item_subtitle_cfg.get("mode", "sentence"),
+                    variant=output.item_subtitle_cfg.get("variant", "wide"),
+                    source_text=chapter.text,
+                    words_per_cue=output.item_subtitle_cfg.get("words_per_cue"),
+                    max_chars=output.item_subtitle_cfg.get("max_chars"),
+                    max_lines=output.item_subtitle_cfg.get("max_lines"),
+                )
+                subtitle_filename = f"{chapter_prefix}_subtitle.{fmt}"
+                subtitle_path = render.outputs_dir / subtitle_filename
+                await _run_file_operation(subtitle_path.write_text, subtitle_text, "utf-8")
+                subtitle_meta = {
+                    "project_id": render.project_id,
+                    "chapter_id": chapter.chapter_id,
+                    "chapter_index": chapter_global_index,
+                    "scope": "chapter",
+                    "artifact_type": "subtitle",
+                    "format": fmt,
+                    "item_index": output.item_index,
+                    "item_tag": output.item_tag,
+                    "item_title": output.item_title,
+                    "tts_provider": output.item_tts_provider,
+                    "tts_model": output.item_tts_model,
+                    **chapter_route,
+                }
+                subtitle_row = await _run_file_operation(
+                    render.publish_output,
+                    render.collections_db,
+                    output_type=OUTPUT_TYPE_SUBTITLE,
+                    title=f"{output.item_display_title} {chapter.chapter_id} subtitle",
+                    format_=fmt,
+                    storage_path=subtitle_filename,
+                    download_filename=_build_filename(output.download_prefix, f"{chapter.chapter_id}_subtitle", fmt),
+                    metadata_json=json.dumps(subtitle_meta),
+                    job_id=render.delivery.job_id,
+                    project_db_id=render.project_db_id,
+                    outputs_dir=render.outputs_dir,
+                    quota_tracker=render.quota_tracker,
+                )
+                render.outputs.append(
+                    {
+                        "output_id": subtitle_row.id,
+                        "type": OUTPUT_TYPE_SUBTITLE,
+                        "format": fmt,
+                        "item_index": output.item_index,
+                        **chapter_route,
+                    }
+                )
+
+
+async def _publish_merged_audiobook(
+    render: _AudiobookRender, output: _AudiobookItemOutput, item_route: dict[str, Any],
+    chapter_audio_paths: list[Path], chapter_titles: list[str],
+) -> None:
+    """Merge the item, package any M4B and remove merge-only chapter audio."""
+    merged_base_path: Path | None = None
+    merged_base_filename: str | None = None
+    if output.output_formats:
+        merged_base_filename = f"{output.item_prefix}_merged_audio.{output.base_format}"
+        merged_base_path = render.outputs_dir / merged_base_filename
+        ok_merge = await AudioConverter.concat_audio_files(
+            chapter_audio_paths,
+            merged_base_path,
+            output.base_format,
+        )
+        if not ok_merge:
+            raise AudiobookJobError("merge_failed", retryable=True)
+
+        merged_meta = {
+            "project_id": render.project_id,
+            "scope": "merged",
+            "artifact_type": "audio",
+            "format": output.base_format,
+            "item_index": output.item_index,
+            "item_tag": output.item_tag,
+            "item_title": output.item_title,
+            "tts_provider": output.item_tts_provider,
+            "tts_model": output.item_tts_model,
+            **item_route,
+        }
+        merged_row = await _run_file_operation(
+            render.publish_output,
+            render.collections_db,
+            output_type=OUTPUT_TYPE_AUDIO,
+            title=f"{output.item_display_title} merged audio",
+            format_=output.base_format,
+            storage_path=merged_base_filename,
+            download_filename=_build_filename(output.download_prefix, "merged_audio", output.base_format),
+            metadata_json=json.dumps(merged_meta),
+            job_id=render.delivery.job_id,
+            project_db_id=render.project_db_id,
+            outputs_dir=render.outputs_dir,
+            quota_tracker=render.quota_tracker,
+        )
+        render.outputs.append(
+            {
+                "output_id": merged_row.id,
+                "type": OUTPUT_TYPE_AUDIO,
+                "format": output.base_format,
+                "item_index": output.item_index,
+                **item_route,
+            }
+        )
+
+        for fmt in output.output_formats:
+            if fmt == output.base_format:
+                continue
+            if fmt not in SUPPORTED_TTS_FORMATS:
+                logger.warning("audiobook worker: unsupported merged format {}; skipping", fmt)
+                continue
+            merged_filename = f"{output.item_prefix}_merged_audio.{fmt}"
+            merged_path = render.outputs_dir / merged_filename
+            ok_convert = await AudioConverter.convert_format(merged_base_path, merged_path, fmt)
+            if not ok_convert:
+                logger.warning("audiobook worker: merge conversion failed for {} -> {}", output.base_format, fmt)
+                continue
+            merged_meta = {
+                "project_id": render.project_id,
+                "scope": "merged",
+                "artifact_type": "audio",
+                "format": fmt,
+                "converted_from": output.base_format,
+                "item_index": output.item_index,
+                "item_tag": output.item_tag,
+                "item_title": output.item_title,
+                "tts_provider": output.item_tts_provider,
+                "tts_model": output.item_tts_model,
+                **item_route,
+            }
+            merged_row = await _run_file_operation(
+                render.publish_output,
+                render.collections_db,
+                output_type=OUTPUT_TYPE_AUDIO,
+                title=f"{output.item_display_title} merged audio",
+                format_=fmt,
+                storage_path=merged_filename,
+                download_filename=_build_filename(output.download_prefix, "merged_audio", fmt),
+                metadata_json=json.dumps(merged_meta),
+                job_id=render.delivery.job_id,
+                project_db_id=render.project_db_id,
+                outputs_dir=render.outputs_dir,
+                quota_tracker=render.quota_tracker,
+            )
+            render.outputs.append(
+                {
+                    "output_id": merged_row.id,
+                    "type": OUTPUT_TYPE_AUDIO,
+                    "format": fmt,
+                    "item_index": output.item_index,
+                    **item_route,
+                }
+            )
+
+    if output.wants_m4b:
+        m4b_filename = f"{output.item_prefix}_merged_audio.m4b"
+        m4b_path = render.outputs_dir / m4b_filename
+        m4b_metadata = {
+            "title": output.item_title or render.project_title,
+            "artist": output.source_metadata.get("author"),
+        }
+        ok_m4b = await AudioConverter.package_m4b_with_chapters(
+            chapter_audio_paths,
+            m4b_path,
+            chapter_titles,
+            metadata=m4b_metadata,
+        )
+        if not ok_m4b:
+            raise AudiobookJobError("m4b_packaging_failed", retryable=False)
+        else:
+            m4b_meta = {
+                "project_id": render.project_id,
+                "scope": "merged",
+                "artifact_type": "package",
+                "format": "m4b",
+                "item_index": output.item_index,
+                "item_tag": output.item_tag,
+                "item_title": output.item_title,
+                "tts_provider": output.item_tts_provider,
+                "tts_model": output.item_tts_model,
+                **item_route,
+            }
+            m4b_row = await _run_file_operation(
+                render.publish_output,
+                render.collections_db,
+                output_type=OUTPUT_TYPE_PACKAGE,
+                title=f"{output.item_display_title} m4b",
+                format_="m4b",
+                storage_path=m4b_filename,
+                download_filename=_build_filename(output.download_prefix, "merged_audio", "m4b"),
+                metadata_json=json.dumps(m4b_meta),
+                job_id=render.delivery.job_id,
+                project_db_id=render.project_db_id,
+                outputs_dir=render.outputs_dir,
+                quota_tracker=render.quota_tracker,
+            )
+            render.outputs.append(
+                {
+                    "output_id": m4b_row.id,
+                    "type": OUTPUT_TYPE_PACKAGE,
+                    "format": "m4b",
+                    "item_index": output.item_index,
+                    **item_route,
+                }
+            )
+
+    if not output.effective_per_chapter:
+        for path in chapter_audio_paths:
+            try:
+                if path.exists():
+                    path.unlink()
+            except _AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS:
+                pass
+
+
+async def _render_audiobook_item(render: _AudiobookRender, item_pos: int, item: dict[str, Any]) -> None:
+    """Build or resume this item's plan and publish chapters before any merged artifacts."""
+    item_index = int(item.get("item_index", item_pos))
+    item_source = item.get("source") or {}
+    item_output_cfg = item.get("output") or {}
+    item_subtitle_cfg_raw = item.get("subtitles")
+    item_subtitle_cfg = item_subtitle_cfg_raw or {}
+    item_chapter_specs = item.get("chapters")
+    item_voice_profile_id = item.get("voice_profile_id")
+    item_metadata = item.get("metadata") or {}
+    item_tts_backend = item.get("tts_backend")
+    item_tts_allow_fallback = item.get("tts_allow_fallback")
+    item_tts_voice = item.get("tts_voice")
+    item_tts_provider = None if item_tts_backend else _normalize_tts_provider(
+        item.get("tts_provider") or item_metadata.get("tts_provider")
+    )
+    item_tts_model = item.get("tts_model") or item_metadata.get("tts_model")
+    item_route: dict[str, Any] = {}
+    item_had_unrouted_route = False
+
+    render.delivery.progress(
+        progress_message=_progress_message(
+            "audiobook_parse",
+            item_index=item_index,
+            items_total=render.total_items,
+        ),
+        progress_percent=_progress_percent(item_index, render.total_items, 0, 1, 0.0),
+    )
+    saved_plan = render.checkpoints / f"item-{item_pos}.json"
+    if saved_plan.exists():
+        plan = json.loads(saved_plan.read_text(encoding="utf-8"))
+        source_metadata = plan["source"]
+        chapter_plan = []
+        for spec in plan["chapters"]:
+            spec["alignment_anchors"] = [AlignmentAnchor(**anchor) for anchor in spec["alignment_anchors"]]
+            chapter_plan.append(ChapterPlanItem(**spec))
+    else:
+        text, source_metadata, tag_result = await _run_file_operation(_load_source_text, item_source, render.user_id)
+        normalized_text = _validate_text(
+            text,
+            provider=item_tts_provider,
+            model=item_tts_model,
+            backend=_explicit_text_validation_backend(
+                item_tts_backend,
+                item_chapter_specs,
+            ),
+        )
+        voice_profile = _load_voice_profile(render.collections_db, item_voice_profile_id)
+        chapter_plan = _build_chapter_plan(
+            normalized_text,
+            item_chapter_specs,
+            language=render.language,
+            custom_pattern=render.custom_pattern,
+            tag_result=tag_result,
+            voice_profile=voice_profile,
+        )
+        _refresh_tag_marker_metadata(source_metadata, tag_result)
+        pending_plan = render.temp_outputs_dir / saved_plan.name
+        await _run_file_operation(
+            pending_plan.write_text,
+            json.dumps({"source": source_metadata, "chapters": [asdict(chapter) for chapter in chapter_plan]}),
+            "utf-8",
+        )
+        with render.delivery.lock():
+            pending_plan.replace(saved_plan)
+
+    item_title = _resolve_item_title(item_metadata, source_metadata)
+    item_tag = _build_item_tag(item_index, item_title)
+    # Database-allocated IDs isolate submissions and retries. Ordinals
+    # keep paths distinct even when user-supplied labels normalize alike.
+    item_prefix = f"abk_j{render.delivery.job_id}_p{render.project_db_id}_i{item_pos}"
+    download_prefix = f"{render.project_title}_{item_tag}"
+    item_display_title = f"{render.project_title} {item_tag}"
+
+    per_chapter = bool(item_output_cfg.get("per_chapter", True))
+    output_formats, wants_m4b = _resolve_output_formats(item_output_cfg)
+    merge = bool(item_output_cfg.get("merge", False) or wants_m4b)
+    effective_per_chapter = bool(per_chapter and output_formats)
+    if not output_formats and not wants_m4b:
+        raise AudiobookJobError("no_output_formats", retryable=False)
+    if not effective_per_chapter and not merge:
+        raise AudiobookJobError("no_output_targets", retryable=False)
+    if output_formats:
+        if len(output_formats) > 1 and "wav" in output_formats:
+            base_format = "wav"
+        else:
+            base_format = next((fmt for fmt in output_formats if fmt in SUPPORTED_TTS_FORMATS), None)
+    else:
+        base_format = "wav"
+    if base_format is None or base_format not in SUPPORTED_TTS_FORMATS:
+        raise AudiobookJobError("no_supported_output_formats", retryable=False)
+
+    subtitle_formats = [str(fmt).lower() for fmt in (item_subtitle_cfg.get("formats") or [])]
+    alignment_supported = not item_tts_backend and _is_kokoro_request(
+        item_tts_provider,
+        item_tts_model,
+    )
+    if subtitle_formats and not alignment_supported:
+        raise AudiobookJobError("subtitles_not_supported_for_provider", retryable=False)
+    chapter_audio_paths: list[Path] = []
+    chapter_titles: list[str] = []
+
+    total_chapters = len(chapter_plan)
+    output = _AudiobookItemOutput(
+        item_index=item_index, item_tag=item_tag, item_title=item_title,
+        item_display_title=item_display_title, download_prefix=download_prefix, item_prefix=item_prefix,
+        item_tts_provider=item_tts_provider, item_tts_model=item_tts_model, source_metadata=source_metadata,
+        item_subtitle_cfg=item_subtitle_cfg, subtitle_formats=subtitle_formats, output_formats=output_formats,
+        base_format=base_format, effective_per_chapter=effective_per_chapter, wants_m4b=wants_m4b,
+        total_chapters=total_chapters,
+    )
+    for chapter in chapter_plan:
+        chapter_global_index = render.global_chapter_index
+        chapter_prefix = f"{item_prefix}_c{chapter.index}"
+        render.global_chapter_index += 1
+        chapter_backend = chapter.tts_backend or item_tts_backend
+        chapter_allow_fallback = chapter.tts_allow_fallback
+        if chapter_allow_fallback is None:
+            chapter_allow_fallback = item_tts_allow_fallback
+        chapter_voice = chapter.voice or item_tts_voice
+        chapter_metadata = {
+            "chapter_id": chapter.chapter_id,
+            "chapter_index": chapter_global_index,
+            "item_index": item_index,
+            "item_tag": item_tag,
+            "item_title": item_title,
+            "voice": chapter_voice,
+            "speed": chapter.speed,
+            "voice_profile_id": chapter.voice_profile_id,
+            "tts_provider": item_tts_provider,
+            "tts_model": item_tts_model,
+        }
+        if chapter_backend:
+            chapter_metadata["requested_backend"] = chapter_backend
+        render.delivery.progress(
+            progress_message=_progress_message(
+                "audiobook_tts",
+                chapter_index=chapter.index,
+                chapters_total=total_chapters,
+                item_index=item_index,
+                items_total=render.total_items,
+            ),
+            progress_percent=_progress_percent(
+                item_index,
+                render.total_items,
+                chapter.index,
+                total_chapters,
+                0.0,
+            ),
+        )
+        requested_speed = chapter.speed
+        time_stretch_ratio = _resolve_time_stretch_ratio(requested_speed)
+        tts_speed = 1.0 if time_stretch_ratio else requested_speed
+        chapter_title = chapter.title or f"Chapter {chapter.index + 1}"
+        chapter_titles.append(chapter_title)
+
+        base_filename = f"{chapter_prefix}_audio{'' if effective_per_chapter else '_tmp'}.{base_format}"
+        base_path = (render.outputs_dir if effective_per_chapter else render.temp_outputs_dir) / base_filename
+
+        chapter_route, alignment_payload = await _render_chapter_audio(
+            render, output, chapter, chapter_prefix, base_path, render.checkpoints / str(chapter_global_index),
+            chapter_backend=chapter_backend, chapter_allow_fallback=chapter_allow_fallback,
+            chapter_voice=chapter_voice, tts_speed=tts_speed, alignment_supported=alignment_supported,
+        )
+
+        if chapter_route:
+            chapter_metadata.update(chapter_route)
+            _merge_route_metadata(item_route, chapter_route)
+            _merge_route_metadata(render.job_route, chapter_route)
+            if item_had_unrouted_route:
+                _mark_route_metadata_mixed(item_route)
+            if render.job_had_unrouted_route:
+                _mark_route_metadata_mixed(render.job_route)
+            with contextlib.suppress(*_AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS):
+                emit_job_event(
+                    "audiobook.tts.route",
+                    job={"id": render.delivery.job_id},
+                    attrs={
+                        "chapter_id": chapter.chapter_id,
+                        "item_index": item_index,
+                        **chapter_route,
+                    },
+                )
+        elif not chapter_backend:
+            item_had_unrouted_route = True
+            render.job_had_unrouted_route = True
+            _mark_route_metadata_mixed(item_route)
+            _mark_route_metadata_mixed(render.job_route)
+        with render.delivery.lock():
+            render.collections_db.create_audiobook_chapter(
+                project_id=render.project_db_id, chapter_index=chapter_global_index, title=chapter.title,
+                start_offset=chapter.start_offset, end_offset=chapter.end_offset,
+                voice_profile_id=chapter.voice_profile_id, speed=chapter.speed,
+                metadata_json=json.dumps(chapter_metadata), reuse_existing=True,
+            )
+
+        chapter_audio_paths.append(base_path)
+
+        if time_stretch_ratio:
+            if not await _time_stretch_chapter(base_path, time_stretch_ratio):
+                logger.warning(
+                    'audiobook worker: keeping original audio and timing for {} (stretch ratio={})',
+                    chapter.chapter_id,
+                    time_stretch_ratio,
+                )
+            elif alignment_payload:
+                alignment_model = AlignmentPayload(**alignment_payload)
+                alignment_model = scale_alignment_payload(alignment_model, time_stretch_ratio)
+                alignment_payload = alignment_model.model_dump()
+
+        await _publish_audiobook_chapter(
+            render, output, chapter, chapter_global_index, chapter_prefix,
+            chapter_route, base_filename, base_path, alignment_payload,
+        )
+        render.delivery.progress(
+            progress_message=_progress_message(
+                "audiobook_chapter_complete",
+                chapter_index=chapter.index,
+                chapters_total=total_chapters,
+                item_index=item_index,
+                items_total=render.total_items,
+            ),
+            progress_percent=_progress_percent(
+                item_index,
+                render.total_items,
+                chapter.index,
+                total_chapters,
+                1.0,
+            ),
+        )
+
+    if merge and not per_chapter:
+        logger.info("audiobook worker: merge-only output requested for {}", item_tag)
+
+    if merge:
+        await _publish_merged_audiobook(render, output, item_route, chapter_audio_paths, chapter_titles)
+
+
 async def _render_audiobook(
     job: dict[str, Any], delivery: _AudiobookDelivery, collections_db: CollectionsDatabase,
     user_id: int, project_id: str, item_requests: list[dict[str, Any]], publish_dir: Path,
@@ -1265,7 +2107,6 @@ async def _render_audiobook(
     quota_tracker = audiobook_quota(collections_db)
     outputs: list[dict[str, Any]] = []
     job_route: dict[str, Any] = {}
-    job_had_unrouted_route = False
     checkpoints = delivery.checkpoints(user_id)
     with delivery.render_directories(publish_dir, checkpoints) as (outputs_dir, temp_outputs_dir):
         project_source_ref = _build_project_source_ref(item_requests)
@@ -1316,7 +2157,10 @@ async def _render_audiobook(
             else:
                 previous_settings = json.loads(project_row.settings_json or "{}")
                 if "worker_result" in previous_settings:
-                    return previous_settings["worker_result"]
+                    saved_result = previous_settings["worker_result"]
+                    if not isinstance(saved_result, dict):
+                        raise AudiobookJobError("invalid saved audiobook result", retryable=False)
+                    return saved_result
                 prior_outputs = collections_db.audiobook_job_output_ids(project_row.id, job_id)
                 project_settings["worker_job_uuid"] = delivery.job_uuid
                 collections_db.update_audiobook_project_status(
@@ -1326,727 +2170,20 @@ async def _render_audiobook(
         publish_output = partial(
             _create_output_and_link, publish_dir=publish_dir, claim=delivery.lock, prior_outputs=prior_outputs, resuming=resumed,
         )
-        global_chapter_index = 0
+        render = _AudiobookRender(
+            delivery=delivery, collections_db=collections_db, user_id=user_id, project_id=project_id,
+            project_db_id=project_db_id, project_title=project_title, language=language,
+            custom_pattern=custom_pattern, total_items=total_items, publish_dir=publish_dir,
+            outputs_dir=outputs_dir, temp_outputs_dir=temp_outputs_dir, checkpoints=checkpoints,
+            publish_output=publish_output, quota_tracker=quota_tracker, outputs=outputs, job_route=job_route,
+        )
 
         delivery.progress(
             progress_message=_progress_message("audiobook_parse"),
             progress_percent=0,
         )
         for item_pos, item in enumerate(item_requests):
-            item_index = int(item.get("item_index", item_pos))
-            item_source = item.get("source") or {}
-            item_output_cfg = item.get("output") or {}
-            item_subtitle_cfg_raw = item.get("subtitles")
-            item_subtitle_cfg = item_subtitle_cfg_raw or {}
-            item_chapter_specs = item.get("chapters")
-            item_voice_profile_id = item.get("voice_profile_id")
-            item_metadata = item.get("metadata") or {}
-            item_tts_backend = item.get("tts_backend")
-            item_tts_allow_fallback = item.get("tts_allow_fallback")
-            item_tts_voice = item.get("tts_voice")
-            item_tts_provider = None if item_tts_backend else _normalize_tts_provider(
-                item.get("tts_provider") or item_metadata.get("tts_provider")
-            )
-            item_tts_model = item.get("tts_model") or item_metadata.get("tts_model")
-            item_route: dict[str, Any] = {}
-            item_had_unrouted_route = False
-
-            delivery.progress(
-                progress_message=_progress_message(
-                    "audiobook_parse",
-                    item_index=item_index,
-                    items_total=total_items,
-                ),
-                progress_percent=_progress_percent(item_index, total_items, 0, 1, 0.0),
-            )
-            saved_plan = checkpoints / f"item-{item_pos}.json"
-            if saved_plan.exists():
-                plan = json.loads(saved_plan.read_text(encoding="utf-8"))
-                source_metadata = plan["source"]
-                chapter_plan = []
-                for spec in plan["chapters"]:
-                    spec["alignment_anchors"] = [AlignmentAnchor(**anchor) for anchor in spec["alignment_anchors"]]
-                    chapter_plan.append(ChapterPlanItem(**spec))
-            else:
-                text, source_metadata, tag_result = await _run_file_operation(_load_source_text, item_source, user_id)
-                normalized_text = _validate_text(
-                    text,
-                    provider=item_tts_provider,
-                    model=item_tts_model,
-                    backend=_explicit_text_validation_backend(
-                        item_tts_backend,
-                        item_chapter_specs,
-                    ),
-                )
-                voice_profile = _load_voice_profile(collections_db, item_voice_profile_id)
-                chapter_plan = _build_chapter_plan(
-                    normalized_text,
-                    item_chapter_specs,
-                    language=language,
-                    custom_pattern=custom_pattern,
-                    tag_result=tag_result,
-                    voice_profile=voice_profile,
-                )
-                _refresh_tag_marker_metadata(source_metadata, tag_result)
-                pending_plan = temp_outputs_dir / saved_plan.name
-                await _run_file_operation(
-                    pending_plan.write_text,
-                    json.dumps({"source": source_metadata, "chapters": [asdict(chapter) for chapter in chapter_plan]}),
-                    "utf-8",
-                )
-                with delivery.lock():
-                    pending_plan.replace(saved_plan)
-
-            item_title = _resolve_item_title(item_metadata, source_metadata)
-            item_tag = _build_item_tag(item_index, item_title)
-            # Database-allocated IDs isolate submissions and retries. Ordinals
-            # keep paths distinct even when user-supplied labels normalize alike.
-            item_prefix = f"abk_j{job_id}_p{project_db_id}_i{item_pos}"
-            download_prefix = f"{project_title}_{item_tag}"
-            item_display_title = f"{project_title} {item_tag}"
-
-            per_chapter = bool(item_output_cfg.get("per_chapter", True))
-            output_formats, wants_m4b = _resolve_output_formats(item_output_cfg)
-            merge = bool(item_output_cfg.get("merge", False) or wants_m4b)
-            effective_per_chapter = bool(per_chapter and output_formats)
-            if not output_formats and not wants_m4b:
-                raise AudiobookJobError("no_output_formats", retryable=False)
-            if not effective_per_chapter and not merge:
-                raise AudiobookJobError("no_output_targets", retryable=False)
-            if output_formats:
-                if len(output_formats) > 1 and "wav" in output_formats:
-                    base_format = "wav"
-                else:
-                    base_format = next((fmt for fmt in output_formats if fmt in SUPPORTED_TTS_FORMATS), None)
-            else:
-                base_format = "wav"
-            if base_format is None or base_format not in SUPPORTED_TTS_FORMATS:
-                raise AudiobookJobError("no_supported_output_formats", retryable=False)
-
-            subtitle_formats = [str(fmt).lower() for fmt in (item_subtitle_cfg.get("formats") or [])]
-            alignment_supported = not item_tts_backend and _is_kokoro_request(
-                item_tts_provider,
-                item_tts_model,
-            )
-            if subtitle_formats and not alignment_supported:
-                raise AudiobookJobError("subtitles_not_supported_for_provider", retryable=False)
-            chapter_audio_paths: list[Path] = []
-            chapter_titles: list[str] = []
-
-            total_chapters = len(chapter_plan)
-            for chapter in chapter_plan:
-                chapter_global_index = global_chapter_index
-                chapter_prefix = f"{item_prefix}_c{chapter.index}"
-                global_chapter_index += 1
-                chapter_backend = chapter.tts_backend or item_tts_backend
-                chapter_allow_fallback = chapter.tts_allow_fallback
-                if chapter_allow_fallback is None:
-                    chapter_allow_fallback = item_tts_allow_fallback
-                chapter_voice = chapter.voice or item_tts_voice
-                chapter_metadata = {
-                    "chapter_id": chapter.chapter_id,
-                    "chapter_index": chapter_global_index,
-                    "item_index": item_index,
-                    "item_tag": item_tag,
-                    "item_title": item_title,
-                    "voice": chapter_voice,
-                    "speed": chapter.speed,
-                    "voice_profile_id": chapter.voice_profile_id,
-                    "tts_provider": item_tts_provider,
-                    "tts_model": item_tts_model,
-                }
-                if chapter_backend:
-                    chapter_metadata["requested_backend"] = chapter_backend
-                delivery.progress(
-                    progress_message=_progress_message(
-                        "audiobook_tts",
-                        chapter_index=chapter.index,
-                        chapters_total=total_chapters,
-                        item_index=item_index,
-                        items_total=total_items,
-                    ),
-                    progress_percent=_progress_percent(
-                        item_index,
-                        total_items,
-                        chapter.index,
-                        total_chapters,
-                        0.0,
-                    ),
-                )
-                requested_speed = chapter.speed
-                time_stretch_ratio = _resolve_time_stretch_ratio(requested_speed)
-                tts_speed = 1.0 if time_stretch_ratio else requested_speed
-                alignment_payload = None
-                chapter_title = chapter.title or f"Chapter {chapter.index + 1}"
-                chapter_titles.append(chapter_title)
-
-                base_filename = f"{chapter_prefix}_audio{'' if effective_per_chapter else '_tmp'}.{base_format}"
-                base_path = (outputs_dir if effective_per_chapter else temp_outputs_dir) / base_filename
-
-                checkpoint = checkpoints / str(chapter_global_index)
-                if checkpoint.exists():
-                    saved = json.loads((checkpoint / "metadata.json").read_text(encoding="utf-8"))
-                    await _run_file_operation(shutil.copyfile, checkpoint / "audio", base_path)
-                    chapter_route = saved["route"]
-                    alignment_payload = saved["alignment"]
-                else:
-                    max_chars = _get_chapter_chunk_max_chars()
-                    segments = (
-                        _split_text_by_max_chars(chapter.text, max_chars)
-                        if max_chars is not None
-                        else [ChapterSegment(text=chapter.text, start_offset=0, end_offset=len(chapter.text))]
-                    )
-                    segment_paths: list[Path] = []
-                    segment_alignments: list[dict | None] = []
-                    segment_durations: list[int] = []
-                    segment_offsets: list[int] = []
-                    chapter_route: dict[str, Any] = {}
-                    for seg_idx, segment in enumerate(segments):
-                        if base_format not in SUPPORTED_TTS_FORMATS:
-                            raise AudiobookJobError("unsupported_base_format", retryable=False)
-                        delivery.check()
-                        generated = await _generate_tts_audio(
-                            text=segment.text,
-                            model=item_tts_model,
-                            provider=item_tts_provider,
-                            backend=chapter_backend,
-                            allow_fallback=chapter_allow_fallback,
-                            voice=chapter_voice,
-                            speed=tts_speed,
-                            response_format=base_format,
-                            user_id=user_id,
-                        )
-                        if len(generated) == 3:
-                            seg_audio_bytes, seg_alignment, segment_route = generated
-                        else:
-                            seg_audio_bytes, seg_alignment = generated
-                            segment_route = {}
-                        if segment_route:
-                            _merge_route_metadata(chapter_route, segment_route)
-                        if not alignment_supported:
-                            seg_alignment = None
-                        if len(segments) == 1:
-                            segment_path = base_path
-                        else:
-                            segment_filename = f"{chapter_prefix}_seg{seg_idx + 1}.{base_format}"
-                            segment_path = temp_outputs_dir / segment_filename
-                        await _run_file_operation(segment_path.write_bytes, seg_audio_bytes)
-                        segment_paths.append(segment_path)
-                        segment_offsets.append(segment.start_offset)
-                        segment_alignments.append(seg_alignment)
-                        segment_durations.append(await _resolve_segment_duration_ms(seg_alignment, segment_path))
-
-                    if len(segment_paths) > 1:
-                        ok_concat = await AudioConverter.concat_audio_files(segment_paths, base_path, base_format)
-                        if not ok_concat:
-                            raise AudiobookJobError("merge_failed", retryable=True)
-                        for path in segment_paths:
-                            if path == base_path:
-                                continue
-                            with contextlib.suppress(_AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS):
-                                path.unlink(missing_ok=True)
-
-                    if segment_alignments and all(segment_alignments):
-                        payloads = [AlignmentPayload(**payload) for payload in segment_alignments if payload]
-                        offsets_ms = _build_segment_offsets_ms(segment_durations)
-                        if len(payloads) == len(segment_alignments):
-                            alignment_payload = stitch_alignment_payloads(
-                                payloads,
-                                segment_offsets_ms=offsets_ms,
-                                segment_offsets_chars=segment_offsets,
-                            ).model_dump()
-                    elif len(segment_alignments) == 1 and segment_alignments[0]:
-                        alignment_payload = segment_alignments[0]
-                    elif segment_alignments and not all(segment_alignments):
-                        logger.warning(
-                            'audiobook worker: missing alignment for one or more segments in {}',
-                            chapter.chapter_id,
-                        )
-
-                    if alignment_payload and chapter.alignment_anchors:
-                        alignment_model = AlignmentPayload(**alignment_payload)
-                        alignment_model = apply_alignment_anchors_to_payload(
-                            alignment_model,
-                            chapter.alignment_anchors,
-                        )
-                        alignment_payload = alignment_model.model_dump()
-                    if not alignment_supported:
-                        alignment_payload = None
-                    await _run_file_operation(delivery.save_chapter, checkpoint, base_path, temp_outputs_dir, chapter_route, alignment_payload)
-
-                if chapter_route:
-                    chapter_metadata.update(chapter_route)
-                    _merge_route_metadata(item_route, chapter_route)
-                    _merge_route_metadata(job_route, chapter_route)
-                    if item_had_unrouted_route:
-                        _mark_route_metadata_mixed(item_route)
-                    if job_had_unrouted_route:
-                        _mark_route_metadata_mixed(job_route)
-                    with contextlib.suppress(_AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS):
-                        emit_job_event(
-                            "audiobook.tts.route",
-                            job={"id": job_id},
-                            attrs={
-                                "chapter_id": chapter.chapter_id,
-                                "item_index": item_index,
-                                **chapter_route,
-                            },
-                        )
-                elif not chapter_backend:
-                    item_had_unrouted_route = True
-                    job_had_unrouted_route = True
-                    _mark_route_metadata_mixed(item_route)
-                    _mark_route_metadata_mixed(job_route)
-                with delivery.lock():
-                    collections_db.create_audiobook_chapter(
-                        project_id=project_db_id, chapter_index=chapter_global_index, title=chapter.title,
-                        start_offset=chapter.start_offset, end_offset=chapter.end_offset,
-                        voice_profile_id=chapter.voice_profile_id, speed=chapter.speed,
-                        metadata_json=json.dumps(chapter_metadata), reuse_existing=True,
-                    )
-
-                chapter_audio_paths.append(base_path)
-
-                if time_stretch_ratio:
-                    if not await _time_stretch_chapter(base_path, time_stretch_ratio):
-                        logger.warning(
-                            'audiobook worker: keeping original audio and timing for {} (stretch ratio={})',
-                            chapter.chapter_id,
-                            time_stretch_ratio,
-                        )
-                    elif alignment_payload:
-                        alignment_model = AlignmentPayload(**alignment_payload)
-                        alignment_model = scale_alignment_payload(alignment_model, time_stretch_ratio)
-                        alignment_payload = alignment_model.model_dump()
-
-                if effective_per_chapter:
-                    if base_format not in SUPPORTED_TTS_FORMATS:
-                        raise AudiobookJobError("unsupported_base_format", retryable=False)
-                    base_meta = {
-                        "project_id": project_id,
-                        "chapter_id": chapter.chapter_id,
-                        "chapter_index": chapter_global_index,
-                        "scope": "chapter",
-                        "artifact_type": "audio",
-                        "source": source_metadata,
-                        "format": base_format,
-                        "item_index": item_index,
-                        "item_tag": item_tag,
-                        "item_title": item_title,
-                        "tts_provider": item_tts_provider,
-                        "tts_model": item_tts_model,
-                        **chapter_route,
-                    }
-                    base_row = await _run_file_operation(
-                        publish_output,
-                        collections_db,
-                        output_type=OUTPUT_TYPE_AUDIO,
-                        title=f"{item_display_title} {chapter.chapter_id}",
-                        format_=base_format,
-                        storage_path=base_filename,
-                        download_filename=_build_filename(download_prefix, f"{chapter.chapter_id}_audio", base_format),
-                        metadata_json=json.dumps(base_meta),
-                        job_id=job_id,
-                        project_db_id=project_db_id,
-                        outputs_dir=outputs_dir,
-                        quota_tracker=quota_tracker,
-                    )
-                    original_audio = publish_dir / base_row.storage_path
-                    if not base_path.samefile(original_audio):
-                        await _run_file_operation(shutil.copyfile, original_audio, base_path)
-                    outputs.append(
-                        {
-                            "output_id": base_row.id,
-                            "type": OUTPUT_TYPE_AUDIO,
-                            "format": base_format,
-                            "item_index": item_index,
-                            **chapter_route,
-                        }
-                    )
-
-                    for fmt in output_formats:
-                        if fmt == base_format:
-                            continue
-                        if fmt not in SUPPORTED_TTS_FORMATS:
-                            logger.warning(f"audiobook worker: unsupported tts format {fmt}; skipping")
-                            continue
-                        target_filename = f"{chapter_prefix}_audio.{fmt}"
-                        target_path = outputs_dir / target_filename
-                        conv_labels = {
-                            "from_format": base_format,
-                            "to_format": fmt,
-                            "chapter_id": chapter.chapter_id,
-                        }
-                        log_counter("audiobook_audio_convert_attempt", labels=conv_labels)
-                        start_convert = time.perf_counter()
-                        ok_convert = await AudioConverter.convert_format(base_path, target_path, fmt)
-                        duration = time.perf_counter() - start_convert
-                        log_histogram("audiobook_audio_convert_duration_seconds", duration, labels=conv_labels)
-                        if not ok_convert:
-                            log_counter(
-                                "audiobook_audio_convert_error",
-                                labels={**conv_labels, "error": "conversion_failed"},
-                            )
-                            logger.warning(
-                                f"audiobook worker: conversion failed for {base_format} -> {fmt} ({chapter.chapter_id})"
-                            )
-                            continue
-                        log_counter("audiobook_audio_convert_success", labels=conv_labels)
-                        try:
-                            size_bytes = target_path.stat().st_size
-                            log_histogram("audiobook_audio_convert_bytes", size_bytes, labels=conv_labels)
-                        except _AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS:
-                            pass
-                        meta = {
-                            "project_id": project_id,
-                            "chapter_id": chapter.chapter_id,
-                            "chapter_index": chapter_global_index,
-                            "scope": "chapter",
-                            "artifact_type": "audio",
-                            "source": source_metadata,
-                            "format": fmt,
-                            "converted_from": base_format,
-                            "item_index": item_index,
-                            "item_tag": item_tag,
-                            "item_title": item_title,
-                            "tts_provider": item_tts_provider,
-                            "tts_model": item_tts_model,
-                            **chapter_route,
-                        }
-                        row = await _run_file_operation(
-                            publish_output,
-                            collections_db,
-                            output_type=OUTPUT_TYPE_AUDIO,
-                            title=f"{item_display_title} {chapter.chapter_id}",
-                            format_=fmt,
-                            storage_path=target_filename,
-                            download_filename=_build_filename(download_prefix, f"{chapter.chapter_id}_audio", fmt),
-                            metadata_json=json.dumps(meta),
-                            job_id=job_id,
-                            project_db_id=project_db_id,
-                            outputs_dir=outputs_dir,
-                            quota_tracker=quota_tracker,
-                        )
-                        outputs.append(
-                            {
-                                "output_id": row.id,
-                                "type": OUTPUT_TYPE_AUDIO,
-                                "format": fmt,
-                                "item_index": item_index,
-                                **chapter_route,
-                            }
-                        )
-
-                if alignment_payload:
-                    delivery.progress(
-                        progress_message=_progress_message(
-                            "audiobook_alignment",
-                            chapter_index=chapter.index,
-                            chapters_total=total_chapters,
-                            item_index=item_index,
-                            items_total=total_items,
-                        ),
-                        progress_percent=_progress_percent(
-                            item_index,
-                            total_items,
-                            chapter.index,
-                            total_chapters,
-                            0.5,
-                        ),
-                    )
-                    alignment_filename = f"{chapter_prefix}_alignment.json"
-                    alignment_path = outputs_dir / alignment_filename
-                    await _run_file_operation(
-                        alignment_path.write_text,
-                        json.dumps(alignment_payload),
-                        "utf-8",
-                    )
-                    align_meta = {
-                        "project_id": project_id,
-                        "chapter_id": chapter.chapter_id,
-                        "chapter_index": chapter_global_index,
-                        "scope": "chapter",
-                        "artifact_type": "alignment",
-                        "format": "json",
-                        "item_index": item_index,
-                        "item_tag": item_tag,
-                        "item_title": item_title,
-                        "tts_provider": item_tts_provider,
-                        "tts_model": item_tts_model,
-                        **chapter_route,
-                    }
-                    align_row = await _run_file_operation(
-                        publish_output,
-                        collections_db,
-                        output_type=OUTPUT_TYPE_ALIGNMENT,
-                        title=f"{item_display_title} {chapter.chapter_id} alignment",
-                        format_="json",
-                        storage_path=alignment_filename,
-                        download_filename=_build_filename(download_prefix, f"{chapter.chapter_id}_alignment", "json"),
-                        metadata_json=json.dumps(align_meta),
-                        job_id=job_id,
-                        project_db_id=project_db_id,
-                        outputs_dir=outputs_dir,
-                        quota_tracker=quota_tracker,
-                    )
-                    outputs.append(
-                        {
-                            "output_id": align_row.id,
-                            "type": OUTPUT_TYPE_ALIGNMENT,
-                            "format": "json",
-                            "item_index": item_index,
-                            **chapter_route,
-                        }
-                    )
-
-                    if subtitle_formats:
-                        delivery.progress(
-                            progress_message=_progress_message(
-                                "audiobook_subtitles",
-                                chapter_index=chapter.index,
-                                chapters_total=total_chapters,
-                                item_index=item_index,
-                                items_total=total_items,
-                            ),
-                            progress_percent=_progress_percent(
-                                item_index,
-                                total_items,
-                                chapter.index,
-                                total_chapters,
-                                0.75,
-                            ),
-                        )
-                        alignment_model = AlignmentPayload(**alignment_payload)
-                        for fmt in subtitle_formats:
-                            subtitle_text = generate_subtitles(
-                                alignment_model,
-                                format=fmt,
-                                mode=item_subtitle_cfg.get("mode", "sentence"),
-                                variant=item_subtitle_cfg.get("variant", "wide"),
-                                source_text=chapter.text,
-                                words_per_cue=item_subtitle_cfg.get("words_per_cue"),
-                                max_chars=item_subtitle_cfg.get("max_chars"),
-                                max_lines=item_subtitle_cfg.get("max_lines"),
-                            )
-                            subtitle_filename = f"{chapter_prefix}_subtitle.{fmt}"
-                            subtitle_path = outputs_dir / subtitle_filename
-                            await _run_file_operation(subtitle_path.write_text, subtitle_text, "utf-8")
-                            subtitle_meta = {
-                                "project_id": project_id,
-                                "chapter_id": chapter.chapter_id,
-                                "chapter_index": chapter_global_index,
-                                "scope": "chapter",
-                                "artifact_type": "subtitle",
-                                "format": fmt,
-                                "item_index": item_index,
-                                "item_tag": item_tag,
-                                "item_title": item_title,
-                                "tts_provider": item_tts_provider,
-                                "tts_model": item_tts_model,
-                                **chapter_route,
-                            }
-                            subtitle_row = await _run_file_operation(
-                                publish_output,
-                                collections_db,
-                                output_type=OUTPUT_TYPE_SUBTITLE,
-                                title=f"{item_display_title} {chapter.chapter_id} subtitle",
-                                format_=fmt,
-                                storage_path=subtitle_filename,
-                                download_filename=_build_filename(download_prefix, f"{chapter.chapter_id}_subtitle", fmt),
-                                metadata_json=json.dumps(subtitle_meta),
-                                job_id=job_id,
-                                project_db_id=project_db_id,
-                                outputs_dir=outputs_dir,
-                                quota_tracker=quota_tracker,
-                            )
-                            outputs.append(
-                                {
-                                    "output_id": subtitle_row.id,
-                                    "type": OUTPUT_TYPE_SUBTITLE,
-                                    "format": fmt,
-                                    "item_index": item_index,
-                                    **chapter_route,
-                                }
-                            )
-
-                delivery.progress(
-                    progress_message=_progress_message(
-                        "audiobook_chapter_complete",
-                        chapter_index=chapter.index,
-                        chapters_total=total_chapters,
-                        item_index=item_index,
-                        items_total=total_items,
-                    ),
-                    progress_percent=_progress_percent(
-                        item_index,
-                        total_items,
-                        chapter.index,
-                        total_chapters,
-                        1.0,
-                    ),
-                )
-
-            if merge and not per_chapter:
-                logger.info("audiobook worker: merge-only output requested for {}", item_tag)
-
-            if merge:
-                merged_base_path: Path | None = None
-                merged_base_filename: str | None = None
-                if output_formats:
-                    merged_base_filename = f"{item_prefix}_merged_audio.{base_format}"
-                    merged_base_path = outputs_dir / merged_base_filename
-                    ok_merge = await AudioConverter.concat_audio_files(
-                        chapter_audio_paths,
-                        merged_base_path,
-                        base_format,
-                    )
-                    if not ok_merge:
-                        raise AudiobookJobError("merge_failed", retryable=True)
-
-                    merged_meta = {
-                        "project_id": project_id,
-                        "scope": "merged",
-                        "artifact_type": "audio",
-                        "format": base_format,
-                        "item_index": item_index,
-                        "item_tag": item_tag,
-                        "item_title": item_title,
-                        "tts_provider": item_tts_provider,
-                        "tts_model": item_tts_model,
-                        **item_route,
-                    }
-                    merged_row = await _run_file_operation(
-                        publish_output,
-                        collections_db,
-                        output_type=OUTPUT_TYPE_AUDIO,
-                        title=f"{item_display_title} merged audio",
-                        format_=base_format,
-                        storage_path=merged_base_filename,
-                        download_filename=_build_filename(download_prefix, "merged_audio", base_format),
-                        metadata_json=json.dumps(merged_meta),
-                        job_id=job_id,
-                        project_db_id=project_db_id,
-                        outputs_dir=outputs_dir,
-                        quota_tracker=quota_tracker,
-                    )
-                    outputs.append(
-                        {
-                            "output_id": merged_row.id,
-                            "type": OUTPUT_TYPE_AUDIO,
-                            "format": base_format,
-                            "item_index": item_index,
-                            **item_route,
-                        }
-                    )
-
-                    for fmt in output_formats:
-                        if fmt == base_format:
-                            continue
-                        if fmt not in SUPPORTED_TTS_FORMATS:
-                            logger.warning("audiobook worker: unsupported merged format {}; skipping", fmt)
-                            continue
-                        merged_filename = f"{item_prefix}_merged_audio.{fmt}"
-                        merged_path = outputs_dir / merged_filename
-                        ok_convert = await AudioConverter.convert_format(merged_base_path, merged_path, fmt)
-                        if not ok_convert:
-                            logger.warning("audiobook worker: merge conversion failed for {} -> {}", base_format, fmt)
-                            continue
-                        merged_meta = {
-                            "project_id": project_id,
-                            "scope": "merged",
-                            "artifact_type": "audio",
-                            "format": fmt,
-                            "converted_from": base_format,
-                            "item_index": item_index,
-                            "item_tag": item_tag,
-                            "item_title": item_title,
-                            "tts_provider": item_tts_provider,
-                            "tts_model": item_tts_model,
-                            **item_route,
-                        }
-                        merged_row = await _run_file_operation(
-                            publish_output,
-                            collections_db,
-                            output_type=OUTPUT_TYPE_AUDIO,
-                            title=f"{item_display_title} merged audio",
-                            format_=fmt,
-                            storage_path=merged_filename,
-                            download_filename=_build_filename(download_prefix, "merged_audio", fmt),
-                            metadata_json=json.dumps(merged_meta),
-                            job_id=job_id,
-                            project_db_id=project_db_id,
-                            outputs_dir=outputs_dir,
-                            quota_tracker=quota_tracker,
-                        )
-                        outputs.append(
-                            {
-                                "output_id": merged_row.id,
-                                "type": OUTPUT_TYPE_AUDIO,
-                                "format": fmt,
-                                "item_index": item_index,
-                                **item_route,
-                            }
-                        )
-
-                if wants_m4b:
-                    m4b_filename = f"{item_prefix}_merged_audio.m4b"
-                    m4b_path = outputs_dir / m4b_filename
-                    m4b_metadata = {
-                        "title": item_title or project_title,
-                        "artist": source_metadata.get("author"),
-                    }
-                    ok_m4b = await AudioConverter.package_m4b_with_chapters(
-                        chapter_audio_paths,
-                        m4b_path,
-                        chapter_titles,
-                        metadata=m4b_metadata,
-                    )
-                    if not ok_m4b:
-                        raise AudiobookJobError("m4b_packaging_failed", retryable=False)
-                    else:
-                        m4b_meta = {
-                            "project_id": project_id,
-                            "scope": "merged",
-                            "artifact_type": "package",
-                            "format": "m4b",
-                            "item_index": item_index,
-                            "item_tag": item_tag,
-                            "item_title": item_title,
-                            "tts_provider": item_tts_provider,
-                            "tts_model": item_tts_model,
-                            **item_route,
-                        }
-                        m4b_row = await _run_file_operation(
-                            publish_output,
-                            collections_db,
-                            output_type=OUTPUT_TYPE_PACKAGE,
-                            title=f"{item_display_title} m4b",
-                            format_="m4b",
-                            storage_path=m4b_filename,
-                            download_filename=_build_filename(download_prefix, "merged_audio", "m4b"),
-                            metadata_json=json.dumps(m4b_meta),
-                            job_id=job_id,
-                            project_db_id=project_db_id,
-                            outputs_dir=outputs_dir,
-                            quota_tracker=quota_tracker,
-                        )
-                        outputs.append(
-                            {
-                                "output_id": m4b_row.id,
-                                "type": OUTPUT_TYPE_PACKAGE,
-                                "format": "m4b",
-                                "item_index": item_index,
-                                **item_route,
-                            }
-                        )
-
-                if not effective_per_chapter:
-                    for path in chapter_audio_paths:
-                        try:
-                            if path.exists():
-                                path.unlink()
-                        except _AUDIOBOOK_JOBS_NONCRITICAL_EXCEPTIONS:
-                            pass
+            await _render_audiobook_item(render, item_pos, item)
 
         result = {"project_id": project_id, "outputs": outputs, **job_route}
         with delivery.lock():

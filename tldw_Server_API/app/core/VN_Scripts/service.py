@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any
+
+from anyio import from_thread
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksRepository
@@ -15,6 +18,11 @@ from tldw_Server_API.app.core.DB_Management.VNPolicy_DB import (
     VNProfileSnapshotRepository,
 )
 from tldw_Server_API.app.core.DB_Management.VNScripts_DB import VNScriptsRepository
+from tldw_Server_API.app.core.VN_Assets.runtime_integrity import (
+    VNAssetRuntimeFileLoader,
+    inspect_runtime_assets,
+    manifest_runtime_references,
+)
 from tldw_Server_API.app.core.VN_Assets.service import VNAssetPackService
 from tldw_Server_API.app.core.VN_Platform.idempotency import canonical_payload_hash
 from tldw_Server_API.app.core.VN_Policy.service import evaluate_character_safety_definition
@@ -287,7 +295,8 @@ class VNScriptService:
 
     def get_draft(self, script_id: int) -> dict[str, Any]:
         """Return the mutable script draft."""
-        return self.get_script_with_draft(script_id)["draft"]
+        draft: dict[str, Any] = self.get_script_with_draft(script_id)["draft"]
+        return draft
 
     def get_script_with_draft(self, script_id: int) -> dict[str, Any]:
         """Load the owned script and require its draft in the same SQLite snapshot."""
@@ -613,6 +622,7 @@ class VNScriptService:
         policy_profile: ProfileRow | None = None,
         generation_profile: ProfileRow | None = None,
         generation_profiles: Mapping[str, ProfileRow] | None = None,
+        load_file_records: VNAssetRuntimeFileLoader | None = None,
     ) -> dict[str, Any]:
         """Validate and publish an immutable script version."""
         script = self._require_script(script_id)
@@ -682,6 +692,18 @@ class VNScriptService:
             raise ValueError("script_publish_acknowledgement_required")
 
         manifest = self._manifest_for_script(script)
+        if manifest.get("schema_version") == "vn_asset_manifest.v2":
+            if manifest.get("missing_required") != [] or load_file_records is None:
+                raise ValueError("cast_not_ready")
+            # Inspect the exact snapshot we are about to pin, on the API event loop.
+            issues = from_thread.run(partial(
+                inspect_runtime_assets,
+                manifest_runtime_references(manifest["assets"]),
+                user_id=self.owner_user_id,
+                load_file_records=load_file_records,
+            ))
+            if issues:
+                raise ValueError("cast_not_ready")
         manifest_hash = canonical_payload_hash(manifest)
         published = self.repo.publish_version_with_request(
             owner_user_id=self.owner_user_id,

@@ -104,7 +104,10 @@ async def test_mounted_audio_pipeline_preserves_input_and_stores_real_analysis(
     app.include_router(audio_jobs.router, prefix="/api/v1/audio")
     app.dependency_overrides[audio_jobs.get_request_user] = lambda: SimpleNamespace(id=17)
     app.dependency_overrides[audio_jobs.get_job_manager] = lambda: ledger
-    monkeypatch.setattr(audio_jobs, "_get_allowed_media_base_dirs", lambda: [tmp_path])
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib._get_allowed_media_base_dirs",
+        lambda: [tmp_path],
+    )
     gpu = extension == ".flac"
     monkeypatch.setenv("AUDIO_JOBS_GPU_TRANSCRIBE", "true" if gpu else "false")
     monkeypatch.setattr(gpu_worker, "JobManager", lambda: ledger)

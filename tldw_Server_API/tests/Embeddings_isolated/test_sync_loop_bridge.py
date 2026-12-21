@@ -213,7 +213,7 @@ def _caught(fn: Callable[[], Any]) -> Callable[[], None]:
             box["value"] = exc
         box["ended"] = time.monotonic()
 
-    body.box = box  # type: ignore[attr-defined]
+    body.box = box
     return body
 
 
