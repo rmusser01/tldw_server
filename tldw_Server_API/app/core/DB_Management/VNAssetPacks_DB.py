@@ -33,6 +33,7 @@ from tldw_Server_API.app.core.exceptions import (
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+_ReplayResult = TypeVar("_ReplayResult", bound=dict[str, Any] | None)
 
 LegacyActivityReader = Callable[
     [int, int, int, Mapping[int, str], set[tuple[int, int, str]], tuple[int, str] | None], tuple[bool, bool]
@@ -3535,8 +3536,8 @@ class VNAssetPacksRepository:
         )
 
     async def run_worker_replay_operation(
-        self, operation: Callable[[], dict[str, Any] | None],
-    ) -> dict[str, Any] | None:
+        self, operation: Callable[[], _ReplayResult],
+    ) -> _ReplayResult:
         """Await a complete worker replay read/transition on a fresh owning thread.
 
         The callback must materialize its result and finish all cursor/transaction

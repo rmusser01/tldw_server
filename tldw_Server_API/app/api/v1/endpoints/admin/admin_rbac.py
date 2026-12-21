@@ -234,7 +234,10 @@ async def read_role_members(
     total, rows = await rbac_admin_repo.assigned_role_users(
         db, is_postgres=await _get_is_postgres_backend_fn()(), role_id=role_id, limit=limit, offset=offset
     )
-    return AssignedRoleUserPage(items=rows, total=total, limit=limit, offset=offset)
+    page: AssignedRoleUserPage = AssignedRoleUserPage.model_validate(
+        {"items": rows, "total": total, "limit": limit, "offset": offset}
+    )
+    return page
 
 
 @router.delete("/roles/{role_id}")

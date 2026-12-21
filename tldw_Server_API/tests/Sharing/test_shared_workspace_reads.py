@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.API_Deps import ChaCha_Notes_DB_Deps, DB_Deps, jobs_deps
 from tldw_Server_API.app.api.v1.endpoints import sharing
+from tldw_Server_API.app.core.AuthNZ import database
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Sharing.shared_workspace_access_service import SharedWorkspaceAccessService
 
@@ -16,7 +17,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
 @pytest.fixture
-def owners(tmp_path, monkeypatch, repo, sharing_db):
+def owners(tmp_path, monkeypatch, fake_pool, sharing_db):
     """Give two owners identically named workspace IDs in independent SQLite stores."""
     sharing_db.execute(
         "INSERT INTO users (id, username, email, password_hash) VALUES (3, 'third', 'third@example.org', 'hash')"
@@ -30,7 +31,7 @@ def owners(tmp_path, monkeypatch, repo, sharing_db):
         return dbs[uid]
 
     monkeypatch.setattr(ChaCha_Notes_DB_Deps, "get_chacha_db_for_owner", owner_db)
-    monkeypatch.setattr(sharing, "_get_repo", lambda: repo)
+    monkeypatch.setattr(database, "get_db_pool", AsyncMock(return_value=fake_pool))
     monkeypatch.setattr(jobs_deps, "try_get_job_manager", lambda: None)
     try:
         for uid, db in dbs.items():

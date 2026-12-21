@@ -35,6 +35,20 @@ tldw-evals eval batch evaluations.json --output results.json
 
 Quality always evaluates relevance, completeness, clarity and accuracy. Repeat `--criteria` to add named criteria. In a batch record, `save` accepts a JSON boolean. A failed or unscored record includes its one-based index and an error. The command finishes the other records, writes the requested report, and exits with a failure status if any record failed or was unscored.
 
+### Evaluation health and provider checks
+
+```bash
+tldw-evals --db-path ./Databases/evaluations.db health check --format json
+tldw-evals test providers --provider openai
+tldw-evals test providers --all
+```
+
+`health check` inspects the selected evaluation tables before opening rate limiting and webhook registration storage. It checks audit storage separately and never sends a test webhook. A readable registration store with no registrations or a disabled component reports `not_configured`. If the database is unavailable, dependent checks report `not_tested`. Exit code 1 means a required check failed or timed out. A metrics-only failure produces `degraded` and exits 0, as does a healthy report.
+
+`test providers` uses the deployment’s configured model, credentials and provider overrides for a minimal validation call. Providers may charge for the request. The default is OpenAI. The `--all` set covers OpenAI, Anthropic, Google, Cohere and Groq. Unconfigured entries are identified separately. Exit code 0 requires at least one successful probe and no failed or timed-out providers. An unconfigured single provider exits 1.
+
+Set `monitoring.health_checks.timeout_seconds` in the evaluations YAML to change the per-check timeout. The default is 5 seconds and the maximum is 30 seconds. Only positive finite values are accepted.
+
 ## Running Tests
 
 ```bash

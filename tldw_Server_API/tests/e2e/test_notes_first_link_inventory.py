@@ -219,7 +219,7 @@ def test_same_version_product_bytes_must_match_history(harness, registered, monk
     _push_dataset(harness.client, **registered, envelopes=[_note_envelope(**registered)])
     db = harness.chacha_db
     stored = db.get_note_by_id("note-1")
-    monkeypatch.setattr(db, "get_note_by_id", lambda note_id: {**stored, "content": "Different restored bytes"})
+    monkeypatch.setattr(db.note_store, "get_note_by_id", lambda note_id: {**stored, "content": "Different restored bytes"})
     response = harness.client.get(PATH, params=registered)
     assert response.status_code == 200
     assert response.json()["counts"]["divergent"] == 1
