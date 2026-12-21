@@ -24,6 +24,7 @@ import httpx
 
 from tldw_Server_API.app.core import http_client
 from tldw_Server_API.app.core.config import load_comprehensive_config
+from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
 from tldw_Server_API.app.core.Local_LLM import handler_utils, llamacpp_inventory_service
 from tldw_Server_API.app.core.Local_LLM.llamacpp_admin_schemas import (
     LlamaCppAsset,
@@ -269,8 +270,13 @@ async def download_to_partial(
         raise
     except ServerError:
         raise
-    except (httpx.HTTPError, OSError, TimeoutError) as exc:
+    except EgressPolicyError:
+        raise ServerError("Download denied by egress policy.") from None
+    except OSError as exc:
+        # The Jobs worker uses the cause to distinguish exhausted storage from retryable I/O.
         raise LlamaCppDownloadError("Download failed while reading remote asset.") from exc
+    except (httpx.HTTPError, NetworkError):
+        raise LlamaCppDownloadError("Download failed while reading remote asset.") from None
 
 
 _UNSUPPORTED_LINK_ERRORS = {errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV, errno.EMLINK}
@@ -353,7 +359,9 @@ def _read_saved_config() -> dict[str, Any]:
     }
 
 
-def _validate_source_url(url: str, saved_config: dict[str, Any], warnings: list[str]) -> str:
+def _validate_source_url(
+    url: str, saved_config: dict[str, Any], warnings: list[str], *, check_dns: bool = True
+) -> str:
     raw_url = str(url or "").strip()
     if not raw_url:
         raise ServerError("Download URL is required.")
@@ -385,7 +393,9 @@ def _validate_source_url(url: str, saved_config: dict[str, Any], warnings: list[
     host = parsed.hostname.strip().lower()
     if _is_local_hostname(host) and not allow_private:
         raise ServerError("Download URL host resolves to a local or private network address.")
-    _validate_host_addresses(host, allow_private=allow_private, warnings=warnings)
+    # On stream open the checked transport owns DNS, so it can pin the same answers it approved.
+    if check_dns or _ip_address_or_none(host) is not None:
+        _validate_host_addresses(host, allow_private=allow_private, warnings=warnings)
     return _normalized_source_url(parsed, port=port)
 
 
@@ -674,29 +684,40 @@ class _HttpxDownloadStream:
         self.total_bytes: int | None = None
 
     async def __aenter__(self) -> _HttpxDownloadStream:
-        async with AsyncExitStack() as resources:
-            client = http_client.create_async_client(timeout=self._timeout_seconds)
-            resources.push_async_callback(client.aclose)
-            config = await asyncio.to_thread(_read_saved_config)
-            warnings: list[str] = []
-            next_url = self._url
-            for _redirect_count in range(_MAX_DOWNLOAD_REDIRECTS + 1):
-                next_url = await asyncio.to_thread(_validate_source_url, next_url, config, warnings)
-                async with AsyncExitStack() as opened:
-                    response = await opened.enter_async_context(client.stream("GET", next_url))
-                    if self._is_redirect(response):
-                        location = response.headers.get("location")
-                        if not location:
-                            raise LlamaCppDownloadError("Download redirect did not include a Location header.")
+        config = await asyncio.to_thread(_read_saved_config)
+        warnings: list[str] = []
+        pins: dict[str, tuple[str, ...]] = {}
+        next_url = self._url
+        for _redirect_count in range(_MAX_DOWNLOAD_REDIRECTS + 1):
+            next_url = await asyncio.to_thread(_validate_source_url, next_url, config, warnings, check_dns=False)
+            async with AsyncExitStack() as opened:
+                # A redirect may change TLS identity even when both hosts share an IP.
+                client = http_client.create_async_client(timeout=self._timeout_seconds, trust_env=False)
+                opened.push_async_callback(client.aclose)
+                response = await opened.enter_async_context(
+                    http_client.astream_download_response(
+                        client=client,
+                        url=next_url,
+                        timeout=self._timeout_seconds,
+                        dns_pin_cache=pins,
+                        allow_private=bool(_config_bool(config.get("allow_private_downloads"))),
+                    )
+                )
+                if self._is_redirect(response):
+                    location = response.headers.get("location")
+                    if not location:
+                        raise LlamaCppDownloadError("Download redirect did not include a Location header.")
+                    try:
                         next_url = urljoin(next_url, location)
-                        continue
-                    response.raise_for_status()
-                    self.total_bytes = _content_length(response.headers.get("content-length"))
-                    self._response = response
-                    resources.push_async_exit(opened.pop_all())
-                    self._resources = resources.pop_all()
-                    return self
-            raise LlamaCppDownloadError("Download exceeded the maximum redirect count.")
+                    except ValueError:
+                        raise LlamaCppDownloadError("Download redirect URL is invalid.") from None
+                    continue
+                response.raise_for_status()
+                self.total_bytes = _content_length(response.headers.get("content-length"))
+                self._response = response
+                self._resources = opened.pop_all()
+                return self
+        raise LlamaCppDownloadError("Download exceeded the maximum redirect count.")
 
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None,

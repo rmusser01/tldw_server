@@ -5203,6 +5203,59 @@ def _fetch_httpx_response(
                 sc.close()
 
 
+@asynccontextmanager
+async def astream_download_response(
+    *,
+    client: httpx.AsyncClient,
+    url: str,
+    timeout: float,
+    dns_pin_cache: dict[str, tuple[str, ...]],
+    allow_private: bool = False,
+) -> AsyncIterator[httpx.Response]:
+    """Open one GET hop with a vetted address set, preserving logical Host and SNI."""
+    from tldw_Server_API.app.core.Utils.egress import (
+        evaluate_url_policy,
+        public_url_policy_scope,
+        resolve_host_ips,
+    )
+
+    host = _normalize_dns_pin_host(_parse_host_from_url(url))
+    pinned = dns_pin_cache.get(host)
+    with public_url_policy_scope(enabled=not allow_private):
+        policy = await asyncio.to_thread(
+            evaluate_url_policy, url, pinned_resolved_ips=pinned, sensitive_observability=True
+        )
+        if policy.allowed and not policy.resolved_ips:
+            # With private filtering disabled the policy can approve the host
+            # without resolving it. Still pin and compare addresses across hops.
+            addresses = await asyncio.to_thread(resolve_host_ips, host, sensitive_observability=True)
+            policy = evaluate_url_policy(
+                url,
+                resolved_ips_override=addresses,
+                pinned_resolved_ips=pinned,
+                sensitive_observability=True,
+            )
+    if not policy.allowed or not policy.resolved_ips:
+        raise EgressPolicyError("Download denied by egress policy", reason_code=policy.reason_code)
+    dns_pin_cache[host] = policy.resolved_ips
+    await asyncio.to_thread(
+        _check_cert_pins_for_url,
+        url,
+        _get_client_cert_pins(client),
+        configured_endpoint=None,
+        dns_pin_cache=dns_pin_cache,
+        sensitive_observability=True,
+    )
+    async with _httpx_stream_io(
+        client=client,
+        method="GET",
+        url=url,
+        timeout=timeout,
+        accepted_resolved_ips=policy.resolved_ips,
+    ) as (response, _):
+        yield response
+
+
 @contextmanager
 def stream_response(
     *,
@@ -7392,6 +7445,7 @@ __all__ = [
     "afetch_json",
     "fetch_json",
     "stream_response",
+    "astream_download_response",
     "astream_bytes",
     "astream_sse",
     "download",

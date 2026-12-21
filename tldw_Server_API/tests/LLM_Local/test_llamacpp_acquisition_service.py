@@ -159,7 +159,7 @@ async def test_download_to_partial_rejects_redirect_to_private_target(monkeypatc
         raise AssertionError(f"unexpected host lookup: {host}")
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.host == "example.com":
+        if request.headers["host"] == "example.com":
             return httpx.Response(
                 302,
                 headers={"location": "http://127.0.0.1/internal-model.gguf"},
@@ -178,6 +178,7 @@ async def test_download_to_partial_rejects_redirect_to_private_target(monkeypatc
 
     monkeypatch.setattr(llamacpp_acquisition_service.socket, "getaddrinfo", fake_getaddrinfo)
     monkeypatch.setattr(llamacpp_acquisition_service, "_read_saved_config", lambda: _saved_config(models_dir))
+    monkeypatch.setattr("tldw_Server_API.app.core.Utils.egress.resolve_host_ips", lambda *a, **kw: ("93.184.216.34",))
     monkeypatch.setattr(http_client, "create_async_client", fake_async_client)
 
     with pytest.raises(ServerError, match="private|local|loopback"):
@@ -210,7 +211,7 @@ async def test_download_to_partial_offloads_config_and_url_validation(monkeypatc
         calls.append("config")
         return _saved_config(models_dir)
 
-    def fake_validate_source_url(url: str, config: dict[str, object], warnings: list[str]) -> str:
+    def fake_validate_source_url(url: str, config: dict[str, object], warnings: list[str], **kwargs) -> str:
         assert threading.get_ident() != event_loop_thread
         calls.append("validate")
         return url
@@ -229,6 +230,7 @@ async def test_download_to_partial_offloads_config_and_url_validation(monkeypatc
 
     monkeypatch.setattr(llamacpp_acquisition_service, "_read_saved_config", fake_read_saved_config)
     monkeypatch.setattr(llamacpp_acquisition_service, "_validate_source_url", fake_validate_source_url)
+    monkeypatch.setattr("tldw_Server_API.app.core.Utils.egress.resolve_host_ips", lambda *a, **kw: ("93.184.216.34",))
     monkeypatch.setattr(http_client, "create_async_client", fake_async_client)
 
     bytes_written = await llamacpp_acquisition_service.download_to_partial(validated, partial_path)
@@ -404,7 +406,7 @@ async def test_download_closes_each_acquired_resource(monkeypatch, tmp_path, mod
 
     class Client:
         @asynccontextmanager
-        async def stream(self, method, url):
+        async def stream(self, method, url, **kwargs):
             events.append("enter")
             if mode == "connect":
                 raise httpx.ConnectError("connect")
@@ -424,9 +426,10 @@ async def test_download_closes_each_acquired_resource(monkeypatch, tmp_path, mod
         events.append("client")
         return Client()
 
+    monkeypatch.setattr("tldw_Server_API.app.core.Utils.egress.resolve_host_ips", lambda *a, **kw: ("93.184.216.34",))
     monkeypatch.setattr(service.http_client, "create_async_client", make_client)
     monkeypatch.setattr(service, "_read_saved_config", lambda: {})
-    monkeypatch.setattr(service, "_validate_source_url", lambda url, config, warnings: url)
+    monkeypatch.setattr(service, "_validate_source_url", lambda url, config, warnings, **kwargs: url)
     final = tmp_path / "model.gguf"
     validated = service.LlamaCppValidatedDownload("https://example.com/model.gguf", "model", final)
     partial = tmp_path / "test.partial"
