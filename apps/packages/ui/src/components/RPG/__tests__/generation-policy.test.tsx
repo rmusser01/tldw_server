@@ -161,3 +161,64 @@ it.each([false, true])(
     expect(screen.getByText("speaking")).toBeTruthy()
   }
 )
+
+it("advances the next offset when a creation receipt joins multiple loaded pages", async () => {
+  const cache = new QueryClient()
+  const created = {
+    id: 7,
+    title: "New",
+    version: 1,
+    default_adapter_key: "fate",
+    status: "active"
+  }
+  function Controls() {
+    return <>{useGeneration().controls}</>
+  }
+  function Workspace() {
+    const { items, more } = useRpgList(["campaigns"], rpg.campaigns)
+    return (
+      <>
+        {more}
+        <output>{items.map((item) => item.id).join(",")}</output>
+        <GenerationProvider
+          campaign={items.find((item) => item.id === 7) ?? created}
+        >
+          <Controls />
+        </GenerationProvider>
+      </>
+    )
+  }
+  const offsets: number[] = []
+  let saved = false
+  request.mockReset()
+  request.mockImplementation(async ({ method, path, body }) => {
+    if (method === "PATCH") {
+      saved = true
+      return {
+        ...created,
+        version: 2,
+        generation: { config: body.generation_config, usage: {} }
+      }
+    }
+    const offset = Number(
+      new URL(path, "https://example.org").searchParams.get("offset")
+    )
+    offsets.push(offset)
+    const ids = saved ? [7, 1, 2, 3] : [1, 2, 3]
+    return { items: [{ ...created, id: ids[offset] }], total_count: ids.length }
+  })
+  render(
+    <QueryClientProvider client={cache}>
+      <Workspace />
+    </QueryClientProvider>
+  )
+  fireEvent.click(await screen.findByText("Load more"))
+  await screen.findByText("1,2")
+  fireEvent.click(screen.getByText("Generation settings"))
+  fireEvent.click(screen.getByText("Save generation settings"))
+  await screen.findByText("7,1,2")
+  fireEvent.click(screen.getByText("Load more"))
+  await screen.findByText(/7,1,2,\d/)
+  expect(offsets).toEqual([0, 1, 3])
+  expect(screen.getByText("7,1,2,3")).toBeTruthy()
+})
