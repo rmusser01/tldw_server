@@ -912,9 +912,12 @@ async def _revalidate_injected_request(state: ChatCompletionCall) -> None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request.") from None
 
     # Rate, queue and billing estimates use only what can reach inference.
-    state.request_json = json.dumps({
-        key: value for key, value in payload.items() if value is None or key not in _PERSISTENCE_ONLY_FIELDS
-    })
+    if any(payload.get(key) is not None for key in _PERSISTENCE_ONLY_FIELDS):
+        state.request_json = json.dumps({
+            key: value for key, value in payload.items() if value is None or key not in _PERSISTENCE_ONLY_FIELDS
+        })
+    else:
+        state.request_json = full_request_json
     try:
         state._estimated_request_tokens = (
             estimate_tokens_from_json(state.request_json) if state.request_json else 1000

@@ -50,7 +50,8 @@ def signed(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(AuthnzUsersRepo, "from_pool", AsyncMock(return_value=SimpleNamespace(get_user_by_id=lookup)))
     roles = Mock(return_value=(["user"], ["evals.read"], False))
     monkeypatch.setattr(users, "_enrich_user_with_rbac", roles)
-    monkeypatch.setattr(users, "list_memberships_for_user", AsyncMock(return_value=[]))
+    memberships = AsyncMock(return_value=[])
+    monkeypatch.setattr(users, "list_active_scope_memberships_for_user", memberships)
     permissions = AsyncMock(
         side_effect=lambda **kwargs: SimpleNamespace(
             permissions=kwargs["base_permissions"], active_org_id=None, active_team_id=None
@@ -67,6 +68,7 @@ def signed(monkeypatch: pytest.MonkeyPatch):
         decoder=decoder,
         lookup=lookup,
         roles=roles,
+        memberships=memberships,
         permissions=permissions,
         service=service,
         bearer=bearer,
@@ -112,6 +114,7 @@ def test_verified_jwt_resolves_once_across_permissions_and_request_caches(signed
     assert response.json() == {"subject": "user_17", "shared": True, "principal": 17}
     assert signed.decoder.call_count == signed.session.is_token_blacklisted.await_count == 1
     assert signed.lookup.await_count == signed.roles.call_count == signed.permissions.await_count == 1
+    signed.memberships.assert_awaited_once_with(17)
 
 
 def test_mounted_list_rechecks_permissions_on_each_request(signed) -> None:
