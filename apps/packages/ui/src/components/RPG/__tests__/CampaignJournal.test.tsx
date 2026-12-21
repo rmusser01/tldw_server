@@ -63,3 +63,47 @@ it("searches accepted world state and inspects source events without accepting d
     })
   )
 })
+
+it.each([true, false])(
+  "explicitly sets the milestone publication decision to %s",
+  async (publication) => {
+    const session = { id: 2, pending_proposal_count: 0 } as RpgSession
+    const row = {
+      entry_id: "e",
+      kind: "Milestone",
+      text: "Victory",
+      source_session_id: 2,
+      sequence_number: 1,
+      resolved: false,
+      publication: !publication
+    }
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <CampaignJournal
+          state={{ journal: { e: row } }}
+          session={session}
+          readOnly={false}
+        />
+      </QueryClientProvider>
+    )
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: publication
+          ? "Allow cards and exports"
+          : "Withdraw from cards and exports"
+      })
+    )
+    await waitFor(() =>
+      expect(rpg.record).toHaveBeenCalledWith(expect.any(String), session, {
+        event_type: "journal.upserted",
+        event_payload: {
+          entry_id: "e",
+          kind: "Milestone",
+          text: "Victory",
+          resolved: false,
+          publication
+        }
+      })
+    )
+  }
+)

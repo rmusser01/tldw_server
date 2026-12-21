@@ -1,3 +1,4 @@
+import { GenerationProvider, useGeneration } from "./generation"
 import { actionChoices } from "./gm-turn"
 import { AdventureBriefing } from "./AdventureBriefing"
 import { CampaignJournal } from "./CampaignJournal"
@@ -35,6 +36,7 @@ import {
   type RpgSessionSummary
 } from "@/services/tldw/rpg"
 import {
+  OwnerSession,
   ReadStatus,
   field,
   heading,
@@ -45,8 +47,12 @@ import {
   useRpgWrite
 } from "./workspace-data"
 import { AdventureLibrary } from "./AdventureLibrary"
+import { MilestoneCards } from "./MilestoneCards"
+import { CampaignExport } from "./CampaignExport"
+import { NpcDecisions } from "./NpcDecisions"
 import { WorldAtlas } from "./WorldAtlas"
 import { TacticalActions } from "./TacticalActions"
+import { Inventory } from "./Inventory"
 import { WorldCalendar } from "./WorldCalendar"
 import { QuestTracker } from "./QuestTracker"
 import { ContactBook, NpcCodex } from "./NpcCodex"
@@ -196,12 +202,13 @@ function Campaigns({ mode }: { mode: OwnerMode }) {
     </section>
   )
   return (
-    <Sessions
-      key={active.id}
-      campaign={active}
-      campaignControls={campaignControls}
-      mode={mode}
-    />
+    <GenerationProvider campaign={active} key={active.id}>
+      <Sessions
+        campaign={active}
+        campaignControls={campaignControls}
+        mode={mode}
+      />
+    </GenerationProvider>
   )
 }
 
@@ -321,6 +328,7 @@ function Sessions({
     campaign.status === "active" && active?.status === "active" ? 5000 : false
   )
   const session = detail.data
+  const { controls } = useGeneration()
   const archived = campaign.status === "archived"
   const write = useRpgWrite()
   const showForm = !archived && (creating || (!active && sessions.isSuccess))
@@ -330,6 +338,7 @@ function Sessions({
       {campaignControls}
       <section className={panel}>
         <CustomRules campaign={campaign} readOnly={archived} />
+        {controls}
         <ReadStatus query={sessions} label="sessions" />
         {archived && (
           <p role="status" className="text-text-muted">
@@ -438,28 +447,33 @@ function Sessions({
       </div>
     )
   return (
-    <OwnerTable
-      key={session.id}
-      session={session}
-      mode={mode}
-      navigation={
-        <>
-          {navigation}
-          <ReadStatus query={detail} label="session" />
-        </>
-      }
-      readOnly={archived || session.status !== "active"}
-    />
+    <OwnerSession.Provider value={session.id}>
+      <OwnerTable
+        key={session.id}
+        session={session}
+        sessionCurrent={detail.isSuccess}
+        mode={mode}
+        navigation={
+          <>
+            {navigation}
+            <ReadStatus query={detail} label="session" />
+          </>
+        }
+        readOnly={archived || session.status !== "active"}
+      />
+    </OwnerSession.Provider>
   )
 }
 
 function OwnerTable({
   session,
+  sessionCurrent,
   mode,
   readOnly,
   navigation
 }: {
   session: RpgSession
+  sessionCurrent: boolean
   mode: OwnerMode
   readOnly: boolean
   navigation: React.ReactNode
@@ -572,6 +586,21 @@ function OwnerTable({
             readOnly={readOnly || stale}
           />
         )}
+        {sessionCurrent &&
+          state &&
+          !readOnly &&
+          !stale &&
+          snapshot.data?.snapshot_version ===
+            session.current_snapshot_version &&
+          snapshot.data.last_event_sequence === session.last_event_sequence && (
+            <React.Fragment
+              key={`${session.id}-${session.version}-${session.current_snapshot_version}-${session.last_event_sequence}`}
+            >
+              <MilestoneCards session={session} state={state} />
+              <CampaignExport session={session} state={state} />
+              <NpcDecisions session={session} state={state} />
+            </React.Fragment>
+          )}
         {state && (
           <WorldAtlas
             session={session}
@@ -581,6 +610,13 @@ function OwnerTable({
         )}
         {state && (
           <TacticalActions
+            session={session}
+            state={state}
+            readOnly={readOnly || stale}
+          />
+        )}
+        {state && (
+          <Inventory
             session={session}
             state={state}
             readOnly={readOnly || stale}

@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from tldw_Server_API.app.core.RPG.custom_rules import CustomDefinition
+from tldw_Server_API.app.core.RPG.generation import GenerationConfig, GenerationRequest, GenerationState
 
 
 class RPGCampaignCreateRequest(BaseModel):
@@ -29,6 +30,7 @@ class RPGCampaignResponse(BaseModel):
     default_adapter_key: str
     default_adapter_version: str
     custom_rules: CustomDefinition | None = None
+    generation: GenerationState | None = None
     status: str
     version: int
 
@@ -272,11 +274,17 @@ class RPGCampaignUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=4000)
     custom_rules: CustomDefinition | None = None
+    generation_config: GenerationConfig | None = None
+    generation_request: GenerationRequest | None = None
     status: Literal["active", "archived"] | None = None
     expected_version: int = Field(ge=1)
 
     @model_validator(mode="after")
     def _require_mutable_field(self) -> RPGCampaignUpdateRequest:
+        if self.generation_config is not None or self.generation_request is not None:
+            if len(self.model_fields_set) != 2:
+                raise ValueError("separate_generation_update_required")
+            return self
         if self.title is None and self.description is None and self.status is None and "custom_rules" not in self.model_fields_set:
             raise ValueError("no_mutable_fields")
         return self

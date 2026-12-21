@@ -278,7 +278,7 @@ export const isServicePromptRequestPath = (
     /^\/api\/v1\/workspaces\/[^/]+\/sources\/[^/]+\/preview$/.test(pathname)
   )) return true
   if (pathname === "/api/v1/users/me/profile") return ["GET", "PATCH"].includes(requestMethod)
-  if (pathname === "/api/v1/audio/transcriptions") return requestMethod === "POST"
+  if (pathname === "/api/v1/audio/transcriptions" || pathname === "/api/v1/audio/transcriptions/ephemeral") return requestMethod === "POST"
   if (pathname === "/api/v1/feedback/explicit") return requestMethod === "POST"
   if (pathname === "/api/v1/notes/wikilinks/resolve") return requestMethod === "POST"
   if (/^\/api\/v1\/web-clipper\/save\/?$/.test(pathname))

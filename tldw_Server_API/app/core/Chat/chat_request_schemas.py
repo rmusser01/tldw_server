@@ -1001,6 +1001,10 @@ class ChatCompletionRequest(BaseModel):
             "Requires `conversation_id` when provided."
         ),
     )
+    isolated_prompt: StrictBool = Field(
+        False,
+        description="Use only the supplied text for a standalone, unsaved completion with no provider fallback.",
+    )
     persona_exemplar_budget_tokens: Optional[int] = Field(
         None,
         ge=1,

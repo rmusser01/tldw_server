@@ -121,10 +121,11 @@ def test_postgres_party_actions_and_continuation(
 
         reduce = service_module.reduce_events
 
-        def interleave(state: Any, events: Any) -> Any:
+        def interleave(state: Any, events: Any, *, replay: bool = False) -> Any:
+            assert replay, "snapshot rebuild must replay historical events"
             with ThreadPoolExecutor(max_workers=1) as worker:
                 worker.submit(unlink_during_rebuild).result(timeout=60)
-            return reduce(state, events)
+            return reduce(state, events, replay=replay)
 
         with monkeypatch.context() as patch:
             patch.setattr(service_module, "reduce_events", interleave)

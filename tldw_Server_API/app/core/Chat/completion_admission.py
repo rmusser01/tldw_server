@@ -430,6 +430,7 @@ async def validate_chat_completion_request(state: ChatCompletionCall, deps: Any)
         if (
             state.native_history_selection is None
             and not state.selected_durable
+            and not getattr(state.request_data, "isolated_prompt", False)
             and state.user_base_dir is not None
             and state.current_user
             and getattr(state.current_user, "id", None) is not None
@@ -583,7 +584,7 @@ async def admit_chat_completion_request(
     resolve_rate_limit_user_id: Callable[[], str | int | None],
 ) -> None:
     """Validate client text and account for the full prompt in the rate limiter."""
-    if state.media_analysis_id is None:
+    if state.media_analysis_id is None and not getattr(state.request_data, "isolated_prompt", False):
         await _apply_chat_slash_command(state)
     await _revalidate_injected_request(state)
     if state.media_analysis_id is not None:

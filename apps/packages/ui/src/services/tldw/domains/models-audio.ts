@@ -1168,7 +1168,9 @@ export const modelsAudioMethods = {
     const name = (typeof File !== 'undefined' && audioFile instanceof File && (audioFile as File).name) ? (audioFile as File).name : 'audio'
     const type = (audioFile as any)?.type || 'application/octet-stream'
     // Local ASR can exceed the generic ten-second request budget.
-    return await this.upload<any>({ path: '/api/v1/audio/transcriptions', method: 'POST', ...requestScopeFields(options?.requestScope), abortSignal: options?.signal, timeoutMs: options?.timeoutMs ?? 180000, fields, file: { name, type, data } })
+    // A distinct URL makes older servers fail closed instead of ignoring an option.
+    const path = options?.ephemeral === true ? "/api/v1/audio/transcriptions/ephemeral" : "/api/v1/audio/transcriptions"
+    return await this.upload<any>({ path, method: 'POST', ...requestScopeFields(options?.requestScope), abortSignal: options?.signal, timeoutMs: options?.timeoutMs ?? 180000, fields, file: { name, type, data } })
   },
 
   async synthesizeSpeech(

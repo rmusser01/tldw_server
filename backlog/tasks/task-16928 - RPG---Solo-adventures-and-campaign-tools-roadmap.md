@@ -31,6 +31,11 @@ Items 8–11 completed in order on codex/rpg-campaign-progression, branched from
 Draft #5931 (https://github.com/rmusser01/tldw_server/pull/5931) stacks TASK-16928.8–.11 and .32–.35 on #5925, codex/rpg-solo-adventures at 31a1321ece4. Playthrough evidence in Docs/superpowers/evidence/TASK-16928.32/README.md. Tasks .12–.24 remain open.
 TASK-16928.12–.16 and validation fixes .36 and .37 implemented locally on codex/rpg-adventure-tools from draft #5931 at 7a83bda3c43. See Docs/Design/RPG_Adventure_Tools.md and proposed ADR 348 for the historical branching rule. TASK-16928.17–.24 remain open. No push or new PR in this phase.
 Adventure tools TASK-16928.12–.16 and follow-ups .36–.41 are in draft https://github.com/rmusser01/tldw_server/pull/5935 on #5931. Evidence in Docs/superpowers/evidence/TASK-16928.38/README.md covers the PostgreSQL playthrough with two accounts, the existing model on port 9931 and the retests after fixes. ADR 348 proposes the historical checkpoint decision.
+Completed TASK-16928.17–.22 in order on codex/rpg-voice-and-campaign-tools, from codex/rpg-adventure-tools at d462cf0ada5 (#5935). The approved design in Docs/Design/RPG_Voice_and_Campaign_Tools.md includes the ADR assessment. The existing principles for session replay, owner scope, explicit disclosure, audio and account billing remain in force. Campaign rates are optional estimates for workspace reservations. No new ADR was required.
+
+Review and verification follow-ups .50–.65 are closed. All 354 WebUI tests passed. The full backend run passed 409 of 410 before the replay-aware test helper correction. The corrected test passed alone and the complete five-test PostgreSQL file passed on rerun. Audio retention tests passed and local synthetic Kokoro to Whisper round trips and browser WAV assembly were verified. Checked ordinary chat tools and isolated NPC requests at the gateway with mocked providers. No live player microphone or paid model request was required.
+
+OpenAPI files reproduced byte-for-byte. The Python diff checks and RPG TypeScript checks passed, with no new ESLint or Bandit findings. The wider UI check previously matched 69 existing diagnostics on the base. This work remains local. The remaining roadmap items are .23 procedural world generation and .24 optional 3D tabletop.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

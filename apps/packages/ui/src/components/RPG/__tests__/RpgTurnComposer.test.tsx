@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { GenerationProvider, generationDefaults } from "../generation"
 import { RpgTurnComposer } from "../RpgTurnComposer"
 import { CharacterChat } from "../SessionJournal"
 import { useRpgList, useRpgRead } from "../workspace-data"
@@ -9,6 +10,7 @@ import { gmInput } from "../gm-turn"
 
 const api = vi.hoisted(() => ({
   capabilities: vi.fn(),
+  updateGeneration: vi.fn(),
   session: vi.fn(),
   lookup: vi.fn(),
   roll: vi.fn(),
@@ -82,6 +84,7 @@ describe("linked RPG actions", () => {
       scope_type: "global",
       workspace_id: null,
       resume_eligible: true,
+      resume_completion: { provider: "local-llm", model: "river-model" },
       resume_ineligible_reason: null,
       settings_version: 1,
       history_version: 1,
@@ -156,6 +159,103 @@ describe("linked RPG actions", () => {
       </QueryClientProvider>
     )
   }
+
+  const campaign = {
+    id: 2,
+    title: "Tide",
+    version: 7,
+    status: "active",
+    default_adapter_key: "fate"
+  }
+  function withBudget(budget_cents: number) {
+    api.listChatMessages.mockResolvedValue([])
+    return (
+      <QueryClientProvider client={new QueryClient()}>
+        <GenerationProvider
+          campaign={{
+            ...campaign,
+            generation: {
+              config: {
+                ...generationDefaults,
+                budget_cents,
+                rates: { ...generationDefaults.rates, narration: 5 }
+              },
+              usage: {}
+            }
+          }}
+        >
+          {soloChat()}
+        </GenerationProvider>
+      </QueryClientProvider>
+    )
+  }
+  it("blocks narration before appending a player turn and keeps the draft", async () => {
+    render(withBudget(4))
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Wade across" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Send action" }))
+    await screen.findByText(/campaign budget/i)
+    expect(api.updateGeneration).not.toHaveBeenCalled()
+    expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
+    expect(api.completeCharacterChatTurn).not.toHaveBeenCalled()
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+      "Wade across"
+    )
+  })
+  it("reuses the same narration reservation after an uncertain reply", async () => {
+    api.updateGeneration.mockResolvedValue({
+      ...campaign,
+      version: 8,
+      generation: { config: generationDefaults, usage: {} }
+    })
+    replies.push(JSON.stringify({ narration: "The bell rings.", events: [] }))
+    api.completeCharacterChatTurn.mockRejectedValueOnce(new Error("offline"))
+    render(withBudget(5))
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Wait at the pier" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Send action" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Retry turn" }))
+    await screen.findByText("The bell rings.")
+    expect(api.completeCharacterChatTurn).toHaveBeenCalledTimes(2)
+    expect(api.updateGeneration).toHaveBeenCalledOnce()
+  })
+  it("stops before saving GM instructions for a changed session after reservation", async () => {
+    api.updateGeneration.mockImplementation(async () => {
+      api.session.mockResolvedValue({ ...session, last_event_sequence: 8 })
+      return {
+        ...campaign,
+        version: 8,
+        generation: { config: generationDefaults, usage: {} }
+      }
+    })
+    render(withBudget(5))
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Check the water" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Send action" }))
+    await screen.findByText(/session or linked chat changed/i)
+    expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
+    expect(api.completeCharacterChatTurn).not.toHaveBeenCalled()
+  })
+  it("records the linked model before sending and stops if the campaign changed", async () => {
+    api.updateGeneration.mockRejectedValue({ status: 409 })
+    render(withBudget(5))
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "Wade across" }
+    })
+    fireEvent.click(screen.getByRole("button", { name: "Send action" }))
+    await waitFor(() =>
+      expect(api.updateGeneration).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ id: 2, version: 7 }),
+        { generation_request: { kind: "narration", model: "river-model" } },
+        expect.any(AbortSignal)
+      )
+    )
+    expect(api.appendRoleplayResumeInput).not.toHaveBeenCalled()
+  })
 
   it("offers only the latest confirmed choices and submits nothing on selection", async () => {
     api.getChat.mockResolvedValue({ id: "chat", message_count: 2 })

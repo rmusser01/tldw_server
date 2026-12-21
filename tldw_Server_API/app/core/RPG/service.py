@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.RPG.constants import MAX_RPG_CONTEXT_CHARS
 from tldw_Server_API.app.core.RPG.context import SessionContext, SessionContextBuilder
 from tldw_Server_API.app.core.RPG.custom_rules import custom_check, definition
 from tldw_Server_API.app.core.RPG.dice import DiceRoller
+from tldw_Server_API.app.core.RPG.equipment import equipped_bonus
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGValidationError
 from tldw_Server_API.app.core.RPG.events import (
     SUPPORTED_EVENT_TYPES,
@@ -27,6 +28,7 @@ from tldw_Server_API.app.core.RPG.events import (
     journal_payload,
     validate_event_envelope,
 )
+from tldw_Server_API.app.core.RPG.generation import GenerationConfig, GenerationRequest
 from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest, resolve_command
 from tldw_Server_API.app.core.RPG.models import (
     RPGCampaign,
@@ -336,16 +338,18 @@ class RPGService:
         def resolve(session: RPGSession) -> dict[str, Any]:
             actor = None
             rules = None
+            gear = 0
             if isinstance(command, CheckRequest):
                 current = self.get_snapshot(session.id, session.current_snapshot_version)
                 rules = current.snapshot.custom_rules
                 if command.actor_id:
                     actor = current.snapshot.actors.get(command.actor_id)
+                    gear = equipped_bonus(current.snapshot, command.actor_id, command.attribute)
             if rules:
-                result = custom_check(rules, actor, command.model_dump(exclude_none=True), roller or DiceRoller())
+                result = custom_check(rules, actor, intent, roller or DiceRoller(), gear=gear)
             else:
                 result = resolve_command(
-                    command, self.adapter_registry.get(session.adapter_key), roller or DiceRoller(), actor=actor,
+                    command, self.adapter_registry.get(session.adapter_key), roller or DiceRoller(), actor=actor, gear=gear,
                 )
             roll_id = str(uuid4())
             payload = {"roll_id": roll_id, "result": result}
@@ -382,6 +386,12 @@ class RPGService:
             raise RPGConflictError("events_required")
 
         session = self.repo.get_session(owner_user_id=self.owner_user_id, session_id=session_id)
+        # The owner submits a draft generated outside the linked chat. Treat it
+        # as a model proposal even though the submitting account is the owner.
+        if any(str(e.get("event_type", "")).strip() == "npc.intent" for e in events):
+            if len(events) != 1 or source_type != "user" or participant_id is not None or chat_reply is not None:
+                raise RPGValidationError("standalone_npc_intent_required")
+            source_type = "model"
         source_actor_id = f"user:{participant_id}" if participant_id else self._source_actor_id(source_type)
         if chat_reply is not None:
             source_actor_id = f"reply:{chat_reply[1]}"
@@ -672,6 +682,8 @@ class RPGService:
         status: str | None = None,
         expected_version: int,
         idempotency_key: str,
+        generation_config: GenerationConfig | None = None,
+        generation_request: GenerationRequest | None = None,
         change_rules: bool = False,
         custom_rules: dict[str, Any] | None = None,
     ) -> CampaignUpdateResult:
@@ -684,6 +696,8 @@ class RPGService:
                 "title": title,
                 "description": description,
                 **({"custom_rules": selected} if change_rules else {}),
+                **({"generation_config": generation_config.model_dump()} if generation_config else {}),
+                **({"generation_request": generation_request.model_dump()} if generation_request else {}),
                 "status": status,
                 "expected_version": expected_version,
                 "source_type": "user",
@@ -695,6 +709,8 @@ class RPGService:
             title=title,
             description=description,
             change_rules=change_rules,
+            generation_config=generation_config,
+            generation_request=generation_request,
             custom_rules=selected,
             status=status,
             expected_version=expected_version,
@@ -811,7 +827,7 @@ class RPGService:
         return self.repo.rebuild_session_snapshot(
             owner_user_id=self.owner_user_id,
             session_id=session_id,
-            reduce_fn=reduce_events,
+            reduce_fn=lambda start, events: reduce_events(start, events, replay=True),
             idempotency_key=idempotency_key,
             request_payload_hash=request_hash,
             source_type="user",

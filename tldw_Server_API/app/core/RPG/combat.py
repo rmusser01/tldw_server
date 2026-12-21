@@ -10,6 +10,7 @@ from .constants import RPG_ADAPTER_FATE
 from .custom_rules import custom_check
 from .dice import DiceRoller
 from .encounters import reduce_encounter
+from .equipment import equipped_bonus
 from .errors import RPGValidationError
 from .mechanics import CheckRequest, resolve_command
 from .models import RPGSnapshotState
@@ -55,16 +56,17 @@ def _path(state: RPGSnapshotState, start: dict[str, Any], x: int, y: int, distan
 
 def _attack(state: RPGSnapshotState, cmd: CombatAction, adapter: RuleAdapter, roller: DiceRoller) -> dict[str, Any]:
     """Derive the attack target server-side and use the pinned check implementation."""
+    gear = equipped_bonus(state, cmd.actor_id, cmd.attribute)
     actor = state.actors[cmd.actor_id]
     fields = {"actor_id": cmd.actor_id, "attribute": cmd.attribute, "check_label": cmd.action.title()}
     if state.custom_rules:
         count, sides = map(int, state.custom_rules["dice"].split("d"))
-        return custom_check(state.custom_rules, actor, {**fields, "dc": count * (sides + 1) // 2}, roller)
+        return custom_check(state.custom_rules, actor, {**fields, "dc": count * (sides + 1) // 2}, roller, gear=gear)
     target = {"ladder_target": 2} if adapter.adapter_key == RPG_ADAPTER_FATE else {"dc": 12}
     check = CheckRequest.model_validate(
         {**fields, **target, "expected_last_event_sequence": cmd.expected_last_event_sequence}
     )
-    return resolve_command(check, adapter, roller, actor=actor)
+    return resolve_command(check, adapter, roller, actor=actor, gear=gear)
 
 
 def resolve_action(

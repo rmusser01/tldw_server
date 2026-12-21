@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.RPG.constants import (
 from tldw_Server_API.app.core.RPG.custom_rules import choose_rules
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGError, RPGNotFoundError, RPGValidationError
 from tldw_Server_API.app.core.RPG.events import canonical_request_hash
+from tldw_Server_API.app.core.RPG.generation import GenerationConfig, GenerationRequest, GenerationState
 from tldw_Server_API.app.core.RPG.models import (
     RPGCampaign,
     RPGSession,
@@ -954,6 +955,8 @@ class RPGRepository:
         idempotency_key: str,
         request_payload_hash: str,
         source_type: str,
+        generation_config: GenerationConfig | None = None,
+        generation_request: GenerationRequest | None = None,
         change_rules: bool = False,
         custom_rules: dict[str, Any] | None = None,
         party_change: tuple[int, dict[str, Any]] | None = None,
@@ -975,6 +978,15 @@ class RPGRepository:
             if campaign.version != expected_version:
                 raise RPGConflictError("stale_version")
             settings = choose_rules(campaign.settings, custom_rules) if change_rules else campaign.settings
+            if generation_config or generation_request:
+                if campaign.status != "active" or (generation_config and generation_request):
+                    raise RPGValidationError("invalid_generation_update")
+                generation = GenerationState.model_validate(settings.get("generation", {}))
+                if generation_config:
+                    generation.config = generation_config
+                if generation_request:
+                    generation.reserve(generation_request)
+                settings = {**settings, "generation": generation.model_dump()}
             if party_change:
                 sid, member = party_change
                 members = settings.setdefault("party", {}).setdefault(str(sid), {})

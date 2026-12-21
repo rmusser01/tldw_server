@@ -141,7 +141,9 @@ class RPGSnapshotState:
     calendar: dict[str, Any] = field(default_factory=dict)
     quest_plans: dict[str, dict[str, Any]] = field(default_factory=dict)
     npcs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    npc_profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
     inventory: dict[str, dict[str, Any]] = field(default_factory=dict)
+    managed_items: dict[str, str] = field(default_factory=dict)
     locations: dict[str, dict[str, Any]] = field(default_factory=dict)
     factions: dict[str, dict[str, Any]] = field(default_factory=dict)
     rules_references: list[dict[str, Any]] = field(default_factory=list)
@@ -156,8 +158,8 @@ class RPGSnapshotState:
             adventure=self.adventure,
             atlas=self.atlas,
             calendar=self.calendar, clocks=self.clocks, quest_plans=self.quest_plans,
-            quests=self.quests, npcs=self.npcs,
-            inventory=self.inventory, locations=self.locations, factions=self.factions,
+            quests=self.quests, npcs=self.npcs, npc_profiles=self.npc_profiles,
+            inventory=self.inventory, managed_items=self.managed_items, locations=self.locations, factions=self.factions,
             unresolved_rulings=self.unresolved_rulings,
         )
 

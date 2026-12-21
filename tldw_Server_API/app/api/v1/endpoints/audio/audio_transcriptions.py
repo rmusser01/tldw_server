@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
 from starlette import status
+from starlette.concurrency import run_in_threadpool
 
 import tldw_Server_API.app.core.Billing.enforcement as _enforcement
 import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy as _stt_policy
@@ -405,23 +406,37 @@ def _dictation_error_detail(
     )
 
 
+_TRANSCRIPTION_GUARDS = [
+    Depends(require_expected_user),
+    Depends(check_rate_limit),
+    Depends(
+        TokenScopeGuard("any", require_if_present=True, endpoint_id="audio.transcriptions", count_as="call")
+    ),
+    Depends(require_within_limit(LimitCategory.API_CALLS_DAY, 1)),
+    # Pessimistic pre-check: verifies at least 1 minute of transcription
+    # quota remains.  Actual duration is unknown until after processing,
+    # so the real usage is recorded post-transcription via
+    # apply_usage_delta(TRANSCRIPTION_MINUTES_MONTH, ceil(minutes)).
+    Depends(require_within_limit(LimitCategory.TRANSCRIPTION_MINUTES_MONTH, 1)),
+]
+
+
+async def _ephemeral_audio(request: Request) -> None:
+    """Tighten retention only on the explicit private route, including behind a mounted prefix."""
+    request.state.ephemeral_audio = True
+
+
+@router.post(
+    "/transcriptions/ephemeral",
+    summary="Transcribe without retaining the uploaded recording",
+    responses=_OPENAI_AUDIO_TRANSCRIPT_RESPONSES,
+    dependencies=[*_TRANSCRIPTION_GUARDS, Depends(_ephemeral_audio)],
+)
 @router.post(
     "/transcriptions",
     summary="Transcribes audio into text (OpenAI Compatible)",
     responses=_OPENAI_AUDIO_TRANSCRIPT_RESPONSES,
-    dependencies=[
-        Depends(require_expected_user),
-        Depends(check_rate_limit),
-        Depends(
-            TokenScopeGuard("any", require_if_present=True, endpoint_id="audio.transcriptions", count_as="call")
-        ),
-        Depends(require_within_limit(LimitCategory.API_CALLS_DAY, 1)),
-        # Pessimistic pre-check: verifies at least 1 minute of transcription
-        # quota remains.  Actual duration is unknown until after processing,
-        # so the real usage is recorded post-transcription via
-        # apply_usage_delta(TRANSCRIPTION_MINUTES_MONTH, ceil(minutes)).
-        Depends(require_within_limit(LimitCategory.TRANSCRIPTION_MINUTES_MONTH, 1)),
-    ],
+    dependencies=_TRANSCRIPTION_GUARDS,
 )
 async def create_transcription(
     request: Request,
@@ -606,6 +621,10 @@ async def create_transcription(
     canonical_path = None
     try:
         effective_stt_policy = await _upload_stt_policy(principal, getattr(current_user, "id", None))
+        if getattr(request.state, "ephemeral_audio", False) is True:
+            effective_stt_policy = _stt_policy.merge_request_overrides(
+                effective_stt_policy, delete_audio_after_success=True, audio_retention_hours=0,
+            )
     except Exception:
         _emit_error_metrics(status_label="internal_error", reason="policy_resolution_failed")
         raise
@@ -648,6 +667,8 @@ async def create_transcription(
         )
         total_read = 0
         with tempfile.NamedTemporaryFile(suffix=file_extension, delete=False) as tmp_file:
+            # Register for cleanup before a read, write or cancellation can interrupt the upload.
+            temp_audio_path = tmp_file.name
             pending_chunk = first_chunk
             while True:
                 chunk = pending_chunk
@@ -658,13 +679,11 @@ async def create_transcription(
                         break
                 total_read += len(chunk)
                 if total_read > max_file_size:
-                    temp_audio_path = tmp_file.name
                     raise HTTPException(
                         status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                         detail=f"File size exceeds maximum of {int(max_file_size/1024/1024)}MB",
                     )
                 tmp_file.write(chunk)
-            temp_audio_path = tmp_file.name
 
         # Convert to canonical 16k mono WAV for consistent processing; base_dir constrains output location.
         def _raise_invalid_audio(cause: Exception | None = None) -> NoReturn:
@@ -960,7 +979,10 @@ async def create_transcription(
                                 },
                             ),
                         )
-                    artifact = adapter.transcribe_batch(
+                    # Model loading and decoding are synchronous. Keep the upload
+                    # alive until the worker returns, including on cancellation.
+                    artifact = await run_in_threadpool(
+                        adapter.transcribe_batch,
                         canonical_path,
                         model=whisper_model_name,
                         language=selected_lang_for_stt,

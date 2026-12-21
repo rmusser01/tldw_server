@@ -358,6 +358,7 @@ export type ApiPath =
   | "/api/v1/audio/tokenizer/encode"
   | "/api/v1/audio/transcriptions"
   | "/api/v1/audio/transcriptions/capabilities"
+  | "/api/v1/audio/transcriptions/ephemeral"
   | "/api/v1/audio/transcriptions/health"
   | "/api/v1/audio/translations"
   | "/api/v1/audio/tts/providers/{provider}/model-info"

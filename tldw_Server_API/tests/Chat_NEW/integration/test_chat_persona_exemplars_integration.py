@@ -819,3 +819,66 @@ def test_chat_completion_auto_adjusts_persona_budget_after_sustained_ioo_alerts(
     assert adjusted_budget < base_budget
     assert persona_meta.get("budget_auto_adjusted") is True
     assert persona_meta.get("budget_adjustment_reason") == "ioo_sustained_alert_window"
+
+
+def test_isolated_npc_request_omits_account_context_and_fallback(test_client, auth_headers, monkeypatch):
+    """An explicit one-shot NPC call cannot inherit chat extras or silently change providers."""
+    from tldw_Server_API.app.api.v1.endpoints import chat
+    from tldw_Server_API.app.core.Chat import completion_admission
+    from tldw_Server_API.app.core.Chat import completion_preparation as prep
+
+    observed = {}
+    original = prep.prepare_chat_completion_call
+
+    async def check_selection(state, *args, **kwargs):
+        await original(state, *args, **kwargs)
+        observed["fallback"] = state.allow_provider_fallback_for_request
+
+    async def skills(*args, **kwargs):
+        return "PRIVATE SKILL"
+
+    async def inject_skill_tool(*args, **kwargs):
+        observed["skill_tool_injected"] = True
+        return [completion_admission._context_integration.get_skill_tool_definition()]
+
+    def provider(**kwargs):
+        observed.update(kwargs)
+        return _fake_chat_response()
+
+    async def slash_command(_state):
+        observed["slash_command"] = True
+
+    monkeypatch.setattr(completion_admission, "_apply_chat_slash_command", slash_command)
+    monkeypatch.setattr(
+        completion_admission._context_integration, "add_skill_tool_to_tools_list_async", inject_skill_tool
+    )
+    monkeypatch.setattr(chat, "_is_provider_fallback_enabled", lambda: True)
+    monkeypatch.setattr(chat, "_should_enforce_strict_model_selection", lambda: False)
+    monkeypatch.setattr(prep, "prepare_chat_completion_call", check_selection)
+    monkeypatch.setattr(prep._context_integration, "build_system_message_with_skills_async", skills)
+    def exemplars(**_):
+        from types import SimpleNamespace
+
+        observed["exemplars"] = True
+        return SimpleNamespace(selected=[{"text": "PRIVATE EXAMPLE"}])
+
+    monkeypatch.setattr(prep, "select_character_exemplars", exemplars)
+    monkeypatch.setattr("tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call", provider)
+    payload = {
+        "isolated_prompt": True, "api_provider": "local-llm", "model": "mock-model",
+        "save_to_db": False, "stream": False, "tool_choice": "none", "max_tokens": 96,
+        "messages": [{"role": "system", "content": "Only this NPC"}, {"role": "user", "content": "Known fact"}],
+    }
+    response = test_client.post("/api/v1/chat/completions", json=payload, headers=auth_headers)
+    assert response.status_code == 200, response.text
+    assert observed["system_message"] == "Only this NPC"
+    assert [msg["content"] for msg in observed["messages_payload"]] == [[{"type": "text", "text": "Known fact"}]]
+    assert "isolated_prompt" not in observed
+    assert "slash_command" not in observed
+    assert "skill_tool_injected" not in observed
+    assert not observed.get("tools")
+    assert "exemplars" not in observed
+    assert observed["fallback"] is False
+    for extra in ({"model": "auto"}, {"save_to_db": True}, {"conversation_id": "other"}):
+        response = test_client.post("/api/v1/chat/completions", json={**payload, **extra}, headers=auth_headers)
+        assert response.status_code == 400

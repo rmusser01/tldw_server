@@ -71,6 +71,7 @@ from tldw_Server_API.app.core.RPG import adventure
 from tldw_Server_API.app.core.RPG.combat import CombatAction
 from tldw_Server_API.app.core.RPG.errors import RPGConflictError, RPGNotFoundError, RPGValidationError
 from tldw_Server_API.app.core.RPG.mechanics import CheckRequest, RollRequest, RollResponse
+from tldw_Server_API.app.core.RPG.models import RPGCampaign
 from tldw_Server_API.app.core.RPG.party import PartyService
 from tldw_Server_API.app.core.RPG.rules.answering import ChatRulesAnswerGenerator, RulesAnswerOptions
 from tldw_Server_API.app.core.RPG.rules.lookup import RulesLookupService
@@ -185,6 +186,23 @@ def _rules_service(
         close = getattr(rag_retriever, "close", None)
         if callable(close):
             close()
+
+
+def _campaign_fields(campaign: RPGCampaign) -> dict[str, Any]:
+    """Expose only the selected settings alongside campaign metadata."""
+    return {
+        "id": campaign.id,
+        "title": campaign.title,
+        "description": campaign.description,
+        "status": campaign.status,
+        "version": campaign.version,
+        "created_at": campaign.created_at,
+        "updated_at": campaign.updated_at,
+        "default_adapter_key": campaign.default_adapter_key,
+        "default_adapter_version": campaign.default_adapter_version,
+        "custom_rules": campaign.settings.get("custom_rules"),
+        "generation": campaign.settings.get("generation"),
+    }
 
 
 def _map_error(exc: Exception, *, shared: bool = False) -> HTTPException:
@@ -565,7 +583,7 @@ def list_campaigns(
     try:
         campaigns, total = service.list_campaigns(status=status_filter, limit=limit, offset=offset)
         return RPGCampaignListResponse(
-            items=[RPGCampaignListItem.model_validate({**asdict(campaign), "custom_rules": campaign.settings.get("custom_rules")}) for campaign in campaigns],
+            items=[RPGCampaignListItem.model_validate(_campaign_fields(campaign)) for campaign in campaigns],
             total_count=total,
             limit=limit,
             offset=offset,
@@ -587,7 +605,7 @@ def get_campaign(
 
     try:
         campaign, session_count = service.get_campaign_detail(campaign_id)
-        return RPGCampaignDetail.model_validate({**asdict(campaign), "custom_rules": campaign.settings.get("custom_rules"), "session_count": session_count})
+        return RPGCampaignDetail.model_validate({**_campaign_fields(campaign), "session_count": session_count})
     except Exception as exc:
         raise _map_error(exc) from exc
 
@@ -773,13 +791,15 @@ def update_campaign(
             title=request.title,
             description=request.description,
             change_rules="custom_rules" in request.model_fields_set,
+            generation_config=request.generation_config,
+            generation_request=request.generation_request,
             custom_rules=request.custom_rules.model_dump() if request.custom_rules else None,
             status=request.status,
             expected_version=request.expected_version,
             idempotency_key=idempotency_key,
         )
         detail, session_count = service.get_campaign_detail(campaign_id)
-        return RPGCampaignDetail.model_validate({**asdict(detail), "custom_rules": detail.settings.get("custom_rules"), "session_count": session_count})
+        return RPGCampaignDetail.model_validate({**_campaign_fields(detail), "session_count": session_count})
     except Exception as exc:
         raise _map_error(exc) from exc
 

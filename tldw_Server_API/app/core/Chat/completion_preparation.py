@@ -738,6 +738,13 @@ async def _build_chat_history_context(
         logger.debug("resolve_moderation_chat_type failed; defaulting to None: {}", exc)
         state.output_moderation_chat_type = None
 
+    if getattr(state.request_data, "isolated_prompt", False):
+        # An unsaved chat may still resolve the account's default character.
+        # Keep its instructions, examples and template variables out of this call.
+        state.character_card_for_context = {}
+        state.character_db_id_for_context = None
+        state.assistant_context = None
+
     # --- Prompt Templating (system + content transforms) ---
     state.final_system_message, state.templated_llm_payload = _chat_service.apply_prompt_templating(
         request_data=state.request_data,
@@ -952,7 +959,9 @@ async def _apply_chat_persona_guidance(state: ChatCompletionCall) -> None:
         if state.persona_budget_adjustment_reason:
             state.persona_debug_meta["budget_adjustment_reason"] = state.persona_budget_adjustment_reason
 
-    if not uses_versioned_history and state.user_base_dir is not None and state.current_user and getattr(state.current_user, "id", None) is not None:
+    if (not uses_versioned_history and not getattr(state.request_data, "isolated_prompt", False)
+            and state.user_base_dir is not None and state.current_user
+            and getattr(state.current_user, "id", None) is not None):
         state.final_system_message = await _context_integration.build_system_message_with_skills_async(
             state.final_system_message,
             state.current_user.id,

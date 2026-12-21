@@ -1688,6 +1688,7 @@ def build_call_params_from_request(
             "research_context",
             "slash_command_injection_mode",
             "persona_exemplar_budget_tokens",
+            "isolated_prompt",
             "persona_exemplar_strategy",
             "persona_debug",
             "thinking_budget_tokens",

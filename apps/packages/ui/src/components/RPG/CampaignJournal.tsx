@@ -26,6 +26,7 @@ const entry = z.object({
   kind: z.enum(kinds),
   text: z.string(),
   resolved: z.boolean(),
+  publication: z.boolean().optional(),
   source_session_id: z.number().int().positive(),
   sequence_number: z.number().int().positive()
 })
@@ -118,7 +119,10 @@ export function CampaignJournal({
     )
     .filter((row) => matches(row.text))
   function save(
-    data: Pick<Entry, "entry_id" | "kind" | "text" | "resolved">,
+    data: Pick<
+      Entry,
+      "entry_id" | "kind" | "text" | "resolved" | "publication"
+    >,
     clear?: () => void
   ) {
     write.save(
@@ -173,6 +177,35 @@ export function CampaignJournal({
               · {row.text}
             </p>
             <Source row={row} />
+            {row.kind === "Milestone" && (
+              <div>
+                <p className="text-xs text-text-muted">
+                  {row.publication
+                    ? "Approved for cards, exports and optional generation."
+                    : "Excluded from cards and exports."}
+                </p>
+                {!readOnly && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={write.busy}
+                    onClick={() =>
+                      save({
+                        entry_id: row.entry_id,
+                        kind: row.kind,
+                        text: row.text,
+                        resolved: row.resolved,
+                        publication: !row.publication
+                      })
+                    }
+                  >
+                    {row.publication
+                      ? "Withdraw from cards and exports"
+                      : "Allow cards and exports"}
+                  </Button>
+                )}
+              </div>
+            )}
             {!readOnly && (
               <Button
                 size="sm"
@@ -183,7 +216,8 @@ export function CampaignJournal({
                     entry_id: row.entry_id,
                     kind: row.kind,
                     text: row.text,
-                    resolved: !row.resolved
+                    resolved: !row.resolved,
+                    ...(row.publication ? { publication: true } : {})
                   })
                 }
               >
