@@ -15,14 +15,14 @@ from typing import Any
 from loguru import logger
 from pydantic import ValidationError
 
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.Evaluations.identity import evaluations_identity_from_user
+from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver import (
     resolve_tiktoken_encoding_or_default,
 )
-from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.testing import is_test_mode
-from tldw_Server_API.app.core.Evaluations.identity import evaluations_identity_from_user
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.evaluation._config import (
     ContextWindowCheckConfig,
@@ -238,14 +238,26 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
 
             results = result.get("results") or {}
             overall_score = results.get("overall_quality", results.get("overall_score", results.get("score", 0.0)))
-            return {
+            status = results.get("status")
+            unavailable = (
+                status == "unavailable"
+                or overall_score is None
+                or isinstance(overall_score, bool)
+                or not isinstance(overall_score, (int, float))
+            )
+            payload: dict[str, Any] = {
                 "evaluation_id": result.get("evaluation_id"),
-                "score": overall_score,
-                "metrics": results.get("metrics") or results,
-                "passed": overall_score >= options.threshold,
+                "score": None if unavailable else overall_score,
+                "metrics": {} if unavailable else (results.get("metrics") or results),
+                "passed": False if unavailable else overall_score >= options.threshold,
                 "evaluation_time": result.get("evaluation_time"),
                 "details": results,
             }
+            if status is not None:
+                payload["status"] = status
+            if results.get("unavailable_metrics"):
+                payload["unavailable_metrics"] = results["unavailable_metrics"]
+            return payload
 
         return {"error": f"unknown_action:{action}"}
 

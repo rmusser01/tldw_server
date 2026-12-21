@@ -251,12 +251,7 @@ async def test_response_quality_breaker_timeout_drains_before_safe_failure(
 
     provider_breaker = breaker.get_breaker("openai")
     assert metric == "relevance"
-    assert result == {
-        "name": "relevance",
-        "score": 0.0,
-        "explanation": "Provider evaluation failed.",
-    }
-    assert "private provider response" not in repr(result)
+    assert result is None  # A timeout carries neither a measured zero nor provider text.
     assert provider_breaker.stats.timeouts == 1
     assert provider_breaker.stats.failed_calls == 1
     assert pool.active_count == 0

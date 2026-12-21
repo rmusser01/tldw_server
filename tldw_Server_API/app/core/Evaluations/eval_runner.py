@@ -1807,19 +1807,33 @@ class EvaluationRunner:
                     score_val = metric_data.get("score", metric_data.get("raw_score"))
                 else:
                     score_val = getattr(metric_data, "score", metric_data)
-                try:
-                    scores[metric_name] = float(score_val)
-                except (TypeError, ValueError):
+                if isinstance(score_val, bool):
                     continue
+                try:
+                    score = float(score_val)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if 0 <= score <= 1:
+                    scores[metric_name] = score
 
+            # Legacy evaluators can return measured metrics without an aggregate.
             overall = result.get("overall_quality")
-            if isinstance(overall, (int, float)) and not isinstance(overall, bool):
-                scores["overall_quality"] = float(overall)
-
-            # Calculate pass/fail
-            if not scores:
-                return {"sample_id": sample_id, "error": "No response quality scores were returned."}
-            avg_score = scores["overall_quality"] if "overall_quality" in scores else statistics.mean(scores.values())
+            if result.get("status") == "unavailable":
+                overall = None
+            elif overall is None:
+                measured = [value for key, value in scores.items() if not key.startswith("custom_")]
+                overall = statistics.mean(measured) if measured else None
+            if isinstance(overall, bool) or not isinstance(overall, (int, float)) or not 0 <= overall <= 1:
+                return {
+                    "sample_id": sample_id,
+                    "status": "unavailable",
+                    "error": "quality_unavailable",
+                    "unavailable_metrics": result.get("unavailable_metrics", []),
+                    "scores": scores,
+                }
+            avg_score = float(overall)
+            if result.get("overall_quality") is not None:
+                scores["overall_quality"] = avg_score
             passed = self._evaluate_passed(scores, avg_score, eval_spec, default_threshold=0.7)
 
             return {
@@ -1828,6 +1842,8 @@ class EvaluationRunner:
                 "passed": passed,
                 "avg_score": avg_score,
                 "format_compliance": result.get("format_compliance", True),
+                "status": result.get("status", "completed"),
+                "unavailable_metrics": result.get("unavailable_metrics", []),
                 "grader": {
                     "provider": api_name, "model": model_override,
                     "model_source": "override" if model_override else "provider_default",

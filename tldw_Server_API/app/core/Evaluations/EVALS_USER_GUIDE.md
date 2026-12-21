@@ -79,6 +79,25 @@ tldw-evals benchmark run simple_bench --limit 10
 
 ## Running Evaluations
 
+### Response quality
+
+The response-quality endpoint and each response-quality batch item accept up
+to eight custom criteria in `evaluation_criteria`. Use nonblank names of at most
+100 characters and nonblank descriptions of at most 1,000 characters.
+Each item reserves estimated input tokens for four standard judgments,
+one per custom criterion and one for an optional format check. The daily
+evaluation count remains one per item. The text-only adapter returns no
+token receipt. Provider calls share the bounded synchronous adapter pool
+across requests in a process.
+
+The response reports `completed`, `partial` or `unavailable` in `status`. Only
+finite ratings between 1 and 5 enter `metrics`. The `overall_quality` field
+averages normalized standard judgments and is null if none are usable.
+The `unavailable_metrics` list identifies missing judgments. A failed format
+check has null compliance. An explicit negative verdict still reports false.
+An unavailable batch item counts as failed and a partial item retains
+its measured scores. Unscored runner samples do not count toward pass rates.
+
 ### Basic Usage
 
 ```bash

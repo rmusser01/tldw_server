@@ -807,8 +807,10 @@ def _run_quality_evaluation(
             model=model,
         )
     )
-    if any(metric.get("explanation") == "Provider evaluation failed." for metric in result["metrics"].values()):
-        raise click.ClickException("Response quality provider evaluation failed")
+    if result.get("status") == "unavailable" or result.get("unavailable_metrics"):
+        failed = list(result.get("unavailable_metrics") or [])
+        detail = f" ({', '.join(failed)})" if failed else ""
+        raise click.ClickException(f"Response quality provider evaluation failed{detail}")
     return _history_result("quality", inputs, result, provider, model, manager)
 
 
