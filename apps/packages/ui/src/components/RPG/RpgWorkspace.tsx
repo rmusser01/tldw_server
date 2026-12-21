@@ -36,6 +36,7 @@ import {
   type RpgSessionSummary
 } from "@/services/tldw/rpg"
 import {
+  OwnerSession,
   ReadStatus,
   field,
   heading,
@@ -446,19 +447,21 @@ function Sessions({
       </div>
     )
   return (
-    <OwnerTable
-      key={session.id}
-      session={session}
-      sessionCurrent={detail.isSuccess}
-      mode={mode}
-      navigation={
-        <>
-          {navigation}
-          <ReadStatus query={detail} label="session" />
-        </>
-      }
-      readOnly={archived || session.status !== "active"}
-    />
+    <OwnerSession.Provider value={session.id}>
+      <OwnerTable
+        key={session.id}
+        session={session}
+        sessionCurrent={detail.isSuccess}
+        mode={mode}
+        navigation={
+          <>
+            {navigation}
+            <ReadStatus query={detail} label="session" />
+          </>
+        }
+        readOnly={archived || session.status !== "active"}
+      />
+    </OwnerSession.Provider>
   )
 }
 

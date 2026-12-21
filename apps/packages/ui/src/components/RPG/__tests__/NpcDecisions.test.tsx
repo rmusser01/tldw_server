@@ -62,8 +62,7 @@ beforeEach(() => {
   request.mockResolvedValue({})
 })
 
-it("cancels work when the owner session changes", async () => {
-  let version = 4
+function mockWorkspace(readSession: () => Promise<typeof session>) {
   request.mockImplementation(async ({ path }) => {
     switch (path.split("?")[0]) {
       case "/api/v1/rpg/campaigns":
@@ -82,7 +81,7 @@ it("cancels work when the owner session changes", async () => {
       case "/api/v1/rpg/campaigns/9/sessions":
         return { items: [session], total_count: 1 }
       case "/api/v1/rpg/sessions/2":
-        return { ...session, version }
+        return readSession()
       case "/api/v1/rpg/sessions/2/snapshot":
         return { snapshot: state, snapshot_version: 3, last_event_sequence: 7 }
       case "/api/v1/rpg/sessions/2/events":
@@ -91,6 +90,37 @@ it("cancels work when the owner session changes", async () => {
         throw new Error("Unexpected request " + path)
     }
   })
+}
+
+it("blocks profile edits until a contact save has refreshed the session", async () => {
+  let resume!: (next: typeof session) => void
+  const refresh = new Promise<typeof session>((resolve) => {
+    resume = resolve
+  })
+  const read = vi.fn().mockResolvedValueOnce(session).mockReturnValue(refresh)
+  mockWorkspace(read)
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <RpgWorkspace />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+  const decisions = await screen.findByText("NPC decisions", {
+    selector: "button"
+  })
+  fireEvent.click(screen.getByText("Manage contacts"))
+  change("Contact name", "Kestrel")
+  fireEvent.click(screen.getByText("Add contact", { selector: "button" }))
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+  await waitFor(() => expect(decisions).toBeDisabled())
+  await act(async () => resume(session))
+  await waitFor(() => expect(decisions).toBeEnabled())
+})
+
+it("cancels work when the owner session changes", async () => {
+  let version = 4
+  mockWorkspace(async () => ({ ...session, version }))
   generateIntent.mockReturnValueOnce(new Promise(() => {}))
   render(
     <MemoryRouter>

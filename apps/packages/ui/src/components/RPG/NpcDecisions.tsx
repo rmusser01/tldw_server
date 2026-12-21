@@ -36,6 +36,7 @@ export function NpcDecisions({ session, state }: Props) {
         type="button"
         className={heading}
         aria-expanded={open}
+        disabled={!open && write.busy}
         onClick={() => setOpen(!open)}
       >
         <ChevronDown

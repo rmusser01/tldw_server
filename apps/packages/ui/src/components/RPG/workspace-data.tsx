@@ -2,6 +2,7 @@ import React from "react"
 import {
   isCancelledError,
   useInfiniteQuery,
+  useIsMutating,
   useMutation,
   useQuery,
   useQueryClient
@@ -195,6 +196,10 @@ export function ReadStatus({
   ) : null
 }
 
+// Owner panels write against the same event cursor. Keep sibling editors
+// locked through the post-save refresh, scoped to this account and session.
+export const OwnerSession = React.createContext<number | null>(null)
+
 // Retain the original operation and idempotency key for an unconfirmed save.
 // A fresh form submission after a rejected write gets a fresh key.
 export function useRpgWrite({
@@ -206,7 +211,13 @@ export function useRpgWrite({
 } = {}) {
   const refresh = useRpgRefresh()
   const revision = getAuthConnectionRevision()
+  const client = useQueryClient()
+  const sessionId = React.useContext(OwnerSession)
+  const mutationKey = ["rpg-write", revision, sessionId]
+  const pending = useIsMutating({ mutationKey })
+  const busy = sessionId !== null && pending > 0
   const mutation = useMutation({
+    mutationKey,
     mutationFn: async (run: () => Promise<void>) => {
       if (revision !== getAuthConnectionRevision())
         throw new Error("Account changed")
@@ -217,7 +228,7 @@ export function useRpgWrite({
     gcTime: 0,
     onSuccess: () => refresh(refreshOnSuccess),
     onError: (error) => {
-      if (statusOf(error) === 409) void refresh()
+      if (statusOf(error) === 409) return refresh()
     }
   })
   const status = statusOf(mutation.error)
@@ -227,6 +238,8 @@ export function useRpgWrite({
     onSaved?: (result: T) => void
   ) => {
     if (mutation.isPending || uncertain) return
+    // A second handler can run before React has painted the disabled state.
+    if (sessionId !== null && client.isMutating({ mutationKey })) return
     const key = newUuid()
     mutation.mutate(async () => {
       const result = await run(key)
@@ -241,7 +254,10 @@ export function useRpgWrite({
             Save unconfirmed. Retry the same request or refresh to check what
             was saved.
           </p>
-          <Button onClick={() => mutation.mutate(mutation.variables)}>
+          <Button
+            disabled={busy}
+            onClick={() => mutation.mutate(mutation.variables)}
+          >
             Retry save
           </Button>
           <Button
@@ -266,7 +282,7 @@ export function useRpgWrite({
   return {
     save,
     issue,
-    busy: mutation.isPending || uncertain,
+    busy: busy || mutation.isPending || uncertain,
     clearError: mutation.reset
   }
 }
