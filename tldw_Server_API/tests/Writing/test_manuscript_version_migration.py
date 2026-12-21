@@ -17,7 +17,7 @@ from tldw_Server_API.app.api.v1.endpoints import writing_manuscripts
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend, UniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError, InputError
 from tldw_Server_API.app.core.DB_Management.ManuscriptDB import ManuscriptDBHelper
 
 pytestmark = pytest.mark.integration
@@ -205,3 +205,67 @@ def test_newer_snapshot_schema_is_left_untouched(tmp_path: Path) -> None:
             pytest.fail("Opening a future snapshot schema must fail")
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT version FROM db_schema_version WHERE schema_name = ?", (SCHEMA,)).fetchone() == (2,)  # nosec B101
+
+
+def test_large_version_page_does_not_read_snapshot_bodies(tmp_path: Path) -> None:
+    """Deny reads of the payload column even when the database has many snapshots."""
+    with _database(tmp_path / "large.sqlite", None) as db:
+        store = ManuscriptDBHelper(db)
+        chapter = store.create_chapter(store.create_project("Novel"), "Opening")
+        with db.transaction():
+            for _ in range(1000):
+                store.create_version("chapter", chapter)
+
+        def deny_payload(action, table, column, database, source):
+            if action == sqlite3.SQLITE_READ and table == SCHEMA and column == "payload_json":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        conn = db.get_connection()
+        conn.set_authorizer(deny_payload)
+        try:
+            page, total = store.list_version_metadata("chapter", chapter, limit=20, offset=20)
+        finally:
+            conn.set_authorizer(None)
+        assert total == 1000
+        assert [v["version_number"] for v in page] == list(range(980, 960, -1))
+        assert all("payload" not in v and "payload_json" not in v for v in page)
+
+
+@pytest.mark.parametrize("backend_name", ["sqlite", "postgres"])
+def test_version_metadata_http_contract(tmp_path: Path, request: pytest.FixtureRequest, backend_name: str) -> None:
+    """Paginate newest first and preserve legacy lists and individual bodies."""
+    backend = request.getfixturevalue("pg_restricted_backend") if backend_name == "postgres" else None
+    with _database(tmp_path / "history.sqlite", backend) as db, TestClient(_app(db)) as client:
+        store = ManuscriptDBHelper(db)
+        project = store.create_project("Novel")
+        chapter = store.create_chapter(project, "Opening")
+        other = store.create_chapter(project, "Ending")
+        store.create_version("chapter", other)
+        path = f"{PREFIX}/chapter/{chapter}/versions"
+        metadata = path + "/metadata"
+        assert client.get(metadata).json()["total"] == 0
+        for label in ("Draft", None, "Edited"):
+            store.create_version("chapter", chapter, label=label)
+        full = client.get(path).json()["versions"]
+        assert full[0]["payload"] == client.get(path + "/3").json()["payload"]
+        first = client.get(metadata, params={"limit": 2}).json()
+        assert first["versions"] == [{k: v for k, v in row.items() if k != "payload"} for row in full[:2]]
+        assert first["pagination"] == {
+            "mode": "offset",
+            "limit": 2,
+            "offset": 0,
+            "total": 3,
+            "has_more": True,
+            "next_offset": 2,
+        }
+        for offset, numbers in [(2, [1]), (3, []), (4, []), (2**63 - 1, [])]:
+            page = client.get(metadata, params={"limit": 2, "offset": offset}).json()
+            assert [item["version_number"] for item in page["versions"]] == numbers
+            assert (page["limit"], page["offset"], page["total"]) == (2, offset, 3)
+            assert page["pagination"]["has_more"] is False
+            assert page["pagination"]["next_offset"] is None
+        for params in ({"limit": 0}, {"limit": 101}, {"offset": -1}, {"offset": 2**63}):
+            assert client.get(metadata, params=params).status_code == 422
+        with pytest.raises(InputError, match="Invalid version history page"):
+            store.list_version_metadata("chapter", chapter, limit=1, offset=2**63)

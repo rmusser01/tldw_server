@@ -18,6 +18,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
+from tldw_Server_API.app.api.v1.API_Deps.writing_deps import enforce_writing_rate_limit as _enforce_rate_limit
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.writing_manuscript_schemas import (
     AnnotationAnchorStatus,
@@ -73,6 +74,8 @@ from tldw_Server_API.app.api.v1.schemas.writing_manuscript_schemas import (
     ManuscriptStructureResponse,
     ManuscriptTrashListResponse,
     ManuscriptVersionCreateRequest,
+    ManuscriptVersionMetadata,
+    ManuscriptVersionMetadataPage,
     ManuscriptVersionListResponse,
     ManuscriptVersionResponse,
     ManuscriptWorldInfoCreate,
@@ -144,24 +147,6 @@ _MANUSCRIPT_NONCRITICAL_EXCEPTIONS = (
 )
 
 
-async def _enforce_rate_limit(rate_limiter: RateLimiter, user_id: int, scope: str) -> None:
-    """Enforce a rate limit for the given user and scope."""
-    try:
-        allowed, meta = await rate_limiter.check_user_rate_limit(int(user_id), scope)
-    except _MANUSCRIPT_NONCRITICAL_EXCEPTIONS as exc:
-        retry_after = 60
-        logger.error("Rate limiter check failed")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Rate limiter unavailable",
-            headers={"Retry-After": str(retry_after)},
-        ) from exc
-    if not allowed:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Rate limit exceeded for {scope}",
-            headers={"Retry-After": str(meta.get("retry_after", 60))},
-        )
 def _handle_db_errors(exc: Exception, entity_label: str) -> NoReturn:
     """Translate database exceptions into HTTP errors."""
     if isinstance(exc, HTTPException):
@@ -2828,6 +2813,34 @@ async def list_versions(
         return ManuscriptVersionListResponse(
             versions=[ManuscriptVersionResponse(**version) for version in versions],
             total=len(versions),
+        )
+    except _MANUSCRIPT_NONCRITICAL_EXCEPTIONS as exc:
+        _handle_db_errors(exc, "manuscript versions")
+
+
+@router.get(
+    "/{entity_type}/{entity_id}/versions/metadata",
+    response_model=ManuscriptVersionMetadataPage,
+    summary="Page manual manuscript snapshots without their bodies",
+    tags=["manuscripts"],
+)
+def list_version_metadata(
+    entity_type: ManuscriptVersionEntityType,
+    entity_id: str,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=2**63 - 1),
+    db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+    _: None = Depends(rbac_rate_limit("writing.manuscripts.list")),
+) -> ManuscriptVersionMetadataPage:
+    """List newest versions first. Fetch a version by number to read its payload."""
+    try:
+        versions, total = _get_helper(db).list_version_metadata(entity_type, entity_id, limit=limit, offset=offset)
+        return ManuscriptVersionMetadataPage(
+            versions=[ManuscriptVersionMetadata(**version) for version in versions],
+            total=total,
+            limit=limit,
+            offset=offset,
+            pagination=build_offset_pagination_meta(limit=limit, offset=offset, total=total, count=len(versions)),
         )
     except _MANUSCRIPT_NONCRITICAL_EXCEPTIONS as exc:
         _handle_db_errors(exc, "manuscript versions")
