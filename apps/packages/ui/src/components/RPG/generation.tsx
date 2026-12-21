@@ -95,21 +95,29 @@ export function GenerationProvider({
       if (revision !== getAuthConnectionRevision())
         throw new Error("Account changed")
       current.current = result
-      cache.setQueryData<InfiniteData<RpgPage<RpgCampaign>>>(
-        key,
-        (old) =>
-          old && {
-            ...old,
-            pages: old.pages.map((page) => ({
-              ...page,
-              items: page.items.map((item) =>
-                item.id === result.id && item.version < result.version
-                  ? result
-                  : item
-              )
-            }))
-          }
-      )
+      cache.setQueryData<InfiniteData<RpgPage<RpgCampaign>>>(key, (old) => {
+        if (!old) return old
+        // A creation receipt can mount the workspace before the first
+        // post-create list read finishes. Promote that receipt on save.
+        const created = !old.pages.some((page) =>
+          page.items.some((item) => item.id === result.id)
+        )
+        return {
+          ...old,
+          pages: old.pages.map((page, index) => ({
+            ...page,
+            total_count: page.total_count + (created ? 1 : 0),
+            items:
+              created && index === 0
+                ? [result, ...page.items]
+                : page.items.map((item) =>
+                    item.id === result.id && item.version < result.version
+                      ? result
+                      : item
+                  )
+          }))
+        }
+      })
       message("")
     } catch (error) {
       if (revision === getAuthConnectionRevision())
