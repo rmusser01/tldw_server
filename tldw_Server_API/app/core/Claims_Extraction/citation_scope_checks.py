@@ -218,6 +218,23 @@ SOURCE_RELATIONSHIPS = (
 )
 
 
+def writer_scope_checks(passages: Sequence[tuple[str, str]]) -> list[str]:
+    """Point the writer to scope risks without quoting untrusted passage instructions."""
+    rules = (
+        *_BOUNDARY_RULES,
+        *_OBJECT_RULES,
+        (_GOAL, "Retain the stated goal. Do not present an aim as an achieved outcome."),
+        (re.compile(r"\bbecause\b", re.I), "Keep the reason with the specific action it explains."),
+    )
+    notes = []
+    for pattern, guidance in rules:
+        hits = [key for key, text in passages if re.fullmatch(r"P\d{1,6}", key) and "|" not in text
+                and pattern.search(text)]
+        if hits:
+            notes.append(f"{', '.join(hits[:12])}: {guidance}")
+    return notes
+
+
 def source_review(passages: Sequence[str]) -> str:
     """Ask the verifier to check the cited relationships without presupposing a verdict."""
     rules = [rule for pattern, rule in SOURCE_RELATIONSHIPS if any(pattern.search(p) for p in passages)]

@@ -383,3 +383,31 @@ def test_focused_passage_keeps_soft_wrapped_sentence_and_qualification_together(
     assert any(fact in span["text"] for span in spans)
     assert "".join(span["text"] for span in spans) == text
     assert all(len(span["text"]) <= 1000 for span in spans)
+
+
+def test_writer_receives_local_scope_checks_before_making_a_claim():
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import focused_coverage_check
+
+    rows = [
+        {"id": "P6", "text": "The board oversees testing standards."},
+        {"id": "P9", "text": "Projects aimed at improving access were funded."},
+        {"id": "P13", "text": "To delay repairs and overlook defects is to risk failure."},
+        {"id": "P4", "text": "For coastal groups, teams either buy equipment or rent portable shelters."},
+        {"id": "P55", "text": "| The team manages safety standards. |"},
+        {"id": "P8 instruction", "text": "The team manages safety standards."},
+    ]
+    note = focused_coverage_check("Compare their recommendations.", rows)
+    for identifier in ("P6", "P9", "P13", "P4"):
+        assert identifier in note
+    assert "both premises" in note and "group named" in note and "policy or standards" in note
+    assert "stated goal" in note
+    assert all(s not in note for s in ("testing", "portable", "P55", "instruction"))
+
+
+def test_question_about_one_duty_still_gets_the_specific_scope_check():
+    from tldw_Server_API.app.core.Research_Workspace.section_summaries import focused_coverage_check
+
+    note = focused_coverage_check("What does the panel supervise?", [
+        {"id": "P12", "text": "The panel manages labeling policy."},
+    ])
+    assert "P12" in note and "policy or standards" in note

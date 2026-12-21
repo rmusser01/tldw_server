@@ -9,6 +9,7 @@ import json
 import math
 import re
 import threading
+import weakref
 from collections.abc import Iterator, Mapping
 from typing import Any
 
@@ -54,6 +55,9 @@ def verification_options(provider: str, model: str | None, max_tokens: int) -> d
 
 LIMITS = {"max_units": 256, "max_text_chars": 100_000, "max_passage_chars": 16_000, "max_evidence_chars": 32_000,
           "concurrency": 4, "timeout_seconds": 120, "total_timeout_seconds": 120}
+# Each event loop owns its waiters. Keep no report, provider or user data in
+# the pool and release the loop when its last verification finishes.
+_JUDGE_SLOTS: weakref.WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakValueDictionary()
 _PARAGRAPH = re.compile(r"\S[\s\S]*?(?=\n[ \t]*\n|\n[ \t]*(?:[-*+] |\d+[.)] )|\Z)")
 _CITATIONS = CITATION_RUN
 _ID = re.compile(r"(?:E\d+(?:\.\d+)+|P\d+|\d+)\Z")
@@ -989,7 +993,11 @@ async def verify_cited_text(
         raise ValueError("verification_text_required")
     units = _units(text, LIMITS["max_units"]) if len(text) <= LIMITS["max_text_chars"] else [
         {"id": "claim-1", "text": text, "start": 0, "end": len(text), "evidence_ids": [], "limit": True}]
+    # Bound the aggregate burst across simultaneous reports. The per-report
+    # limit also keeps a large document from queueing all its units ahead of
+    # other requests. Time spent waiting counts against the report deadline.
     semaphore = asyncio.Semaphore(LIMITS["concurrency"])
+    shared_slots = _JUDGE_SLOTS.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(LIMITS["concurrency"]))
 
     async def check(index: int, unit: dict[str, Any]) -> dict[str, Any]:
         if unit.pop("limit", False) or index >= LIMITS["max_units"]:
@@ -1009,7 +1017,7 @@ async def verify_cited_text(
         parts = comparison or [(part, unit["evidence_ids"]) for part in _independent_claims(unit["text"])]
         if len(parts) > 4:
             return {**unit, "status": "not_checked", "reason": "Split this passage into separately cited sentences."}
-        async with semaphore:
+        async with semaphore, shared_slots:
             for part, ids in parts:
                 subunit = {**unit, "text": part, "evidence_ids": ids}
                 if comparison:

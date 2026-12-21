@@ -2231,3 +2231,82 @@ def test_scope_allows_the_cited_examples_to_identify_a_group(example, reject):
     source = f"Among coastal clients, grants benefit firms like Bay’s Lab and Port House that {options}."
     claim = f"Grants benefit firms {example} that {options}."
     assert bool(scope_conflict(claim, [source])) == reject
+
+
+@pytest.mark.asyncio
+async def test_parallel_reports_share_admission_without_sharing_decisions(monkeypatch):
+    """Both reports can start, but their combined burst must fit the judge pool."""
+    from tldw_Server_API.app.core.Claims_Extraction import citation_support
+
+    release = asyncio.Event()
+    saturated = asyncio.Event()
+    active = peak = 0
+    seen = []
+
+    async def judge(unit, *args, **kwargs):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        seen.append(unit["text"])
+        if active == 4:
+            saturated.set()
+        try:
+            await release.wait()
+            return {**unit, "status": "supported", "reason": "Matches"}
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(citation_support, "_confirm_scope", judge)
+
+    async def report(prefix):
+        return await verify_cited_text(
+            "\n\n".join(f"{prefix} {i} [P1]." for i in range(4)),
+            {"P1": {"text": "Quotes."}}, provider="openai", model="test", analyze_fn=response,
+        )
+
+    jobs = [asyncio.create_task(report(title)) for title in ("Report A", "Report B")]
+    try:
+        await asyncio.wait_for(saturated.wait(), timeout=5)
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+        reports = await asyncio.gather(*jobs)
+    assert peak == 4
+    assert len(set(seen)) == 8
+    assert all(report["coverage"]["supported"] == 4 for report in reports)
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_queued_report_does_not_steal_capacity(monkeypatch):
+    from tldw_Server_API.app.core.Claims_Extraction import citation_support
+
+    monkeypatch.setitem(citation_support.LIMITS, "concurrency", 1)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    seen = []
+
+    async def judge(unit, *args, **kwargs):
+        seen.append(unit["text"])
+        entered.set()
+        await release.wait()
+        return {**unit, "status": "supported", "reason": "Matches"}
+
+    monkeypatch.setattr(citation_support, "_confirm_scope", judge)
+
+    async def verify(name):
+        return await verify_cited_text(
+            name + " [P1]", {"P1": {"text": "Quote."}}, provider="openai", model="test", analyze_fn=response,
+        )
+
+    owner = asyncio.create_task(verify("First"))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    queued = asyncio.create_task(verify("Second"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    queued.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await queued
+    release.set()
+    await owner
+    await asyncio.wait_for(verify("Third"), timeout=5)
+    assert seen == ["First [P1]", "Third [P1]"]

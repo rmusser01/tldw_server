@@ -71,6 +71,8 @@ def planning_prompt(question: str, sources: dict[str, str]) -> str:
         "Never supply an implied person for a passive action. Keep each cause with its own effect. "
         + question + "\nReturn only a JSON object with a claims array, strongest first. "
         'Each item: {"source":"P1","role":"point","actor":"...","action":"...","condition":"..."}. '
+        "Follow the order of the request. Before selecting examples, check for intervening steps, "
+        "exceptions in the next sentence, and the premise introducing a list. "
         "Choose 4 to 8 distinct claims covering the requested points, their reasons and any "
         "qualification. Use roles point, reason or qualification. Prefer central points that "
         "can be explained using complete statements. For a qualification select an explicit "
@@ -271,12 +273,62 @@ def _draft_budget(question: str) -> str:
     )
 
 
+def _review_details(question: str, plan: list[dict], selected: dict[str, str]) -> dict[str, list[str]]:
+    """Highlight overlooked sentences and list items in the writer's actual evidence.
+
+    Look beside selected actions and after requested topics for steps or
+    exceptions. Copy whole units verbatim. Never promote these to outline facts.
+    """
+    terms = set(re.findall(r"\b[a-z]{5,}\b", question.casefold())[:256]) - _REQUEST_STOP
+    details: dict[str, list[str]] = {}
+    remaining = 1600
+    for key, text in selected.items():
+        if "|" in text:
+            continue
+        rows = [row for row in plan if row["source"] == key and row.get("action")]
+        units = [part.strip() for block in re.split(r"\n(?=[ \t]*(?:[-*•]|\d+[.)]|\n))", text)
+                 for part in _SENTENCE_END.split(block) if part.strip()]
+        chosen: set[int] = set()
+        partial: set[int] = set()
+        requested: set[int] = set()
+        for i, unit in enumerate(units):
+            clean = " ".join(unit.split())
+            if terms.intersection(re.findall(r"\b[a-z]{5,}\b", clean.casefold())):
+                requested.update((i, i + 1))
+            for row in rows:
+                _, action, tail = clean.partition(row["action"])
+                if action:
+                    chosen.add(i)
+                    if len(tail.removeprefix(" " + row.get("condition", "")).split()) >= 3:
+                        partial.add(i)
+        adjacent = {i + step for i in chosen for step in (-1, 1)}
+        candidates = ((adjacent | requested) - chosen) | partial
+        kept: list[int] = []
+        for i in sorted(candidates, key=lambda j: (j not in requested, j)):
+            if not 0 <= i < len(units):
+                continue
+            excerpt = units[i]
+            if (not 12 <= len(excerpt) <= min(360, remaining)
+                    or excerpt.startswith(("#", "<!--")) or any(units[j] == excerpt for j in kept)):
+                continue
+            kept.append(i)
+            remaining -= len(excerpt)
+            if len(kept) == 4:
+                break
+        if kept:
+            details[key] = [units[i] for i in sorted(kept)]
+    return details
+
+
 def candidate_prompt(
     question: str, plan: list[dict], sources: dict[str, str], *, spans: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """Write against complete selected passages, including their original qualifications."""
     selected = writer_sources(question, plan, sources, spans=spans)
     data: dict[str, Any] = {"outline": plan, "requested_phrases": _mentions(question, selected), "passages": selected}
+    details = _review_details(question, plan, selected)
+    if details:
+        data["review_details"] = details
     joins = [(a, b) for a, b in _continuations(question, sources, spans) if a in selected and b in selected]
     combine = ""
     if joins:
@@ -288,7 +340,12 @@ def candidate_prompt(
         )
     return (
         question + "\n" + _draft_budget(question) + writing_rules(question) + combine
-        + " Use only the outline rows needed for the request. "
+        + " The outline is a starting point. Read review_details alongside each passage before writing. "
+        "Check for missing steps between events, qualifying exceptions just after a general rule, "
+        "design requirements before a list, and reasons or limits cut off at the end of an extract. "
+        "Budget one short clause for each relevant detail, including those outside the outline. "
+        "Keep the whole sequence and its conditions. Remove tangents and repeated conclusions first. "
+        "Use only the outline rows needed for the request. "
         "Treat each selected outline row as a unit. "
         "When using it, retain the actor, action and condition together in the same sentence. "
         "Prefer their original wording. Do not combine fields from different rows. "

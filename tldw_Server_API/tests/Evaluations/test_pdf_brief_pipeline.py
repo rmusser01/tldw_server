@@ -284,3 +284,48 @@ def test_complete_sentence_follow_up_uses_a_requested_detail(next_line, include)
         assert reverse == sources
     spans["P8"]["navigation_version"] = "newer"
     assert list(writer_sources(question, [ROW], sources, spans=spans)) == ["P1"]
+
+
+def test_coverage_map_surfaces_omitted_steps_and_qualifications_without_rewriting_the_source():
+    question = "Write a 90–130 word summary of how to assemble the receiver and when it is ready."
+    rows = [dict(ROW, source="P7", actor="Sensors", action="detect a pulse", condition=""),
+            dict(ROW, source="P7", actor="The receiver", action="is ready", condition="")]
+    text = ("Sensors detect a pulse. The relay then closes and supplies power. "
+            "The receiver is ready. A faint glow may remain.")
+    data = json.loads(candidate_prompt(question, rows, {"P7": text}).splitlines()[-1])
+    assert data["passages"] == {"P7": text}
+    assert data["outline"] == rows
+    assert data["review_details"] == {"P7": [
+        "The relay then closes and supplies power.", "A faint glow may remain.",
+    ]}
+
+
+def test_coverage_map_is_bounded_and_excludes_other_documents_tables_and_complete_rows():
+    text = SOURCE["P1"] + " Only authorized crews may file. " + "Further detail. " * 500
+    sources = {"P1": text, "P8": "Internal draft.", "P9": "| Staff | Seats |\n| East | 4 |"}
+    rows = [ROW, dict(ROW, source="P9", action="East", actor="", condition="")]
+    data = json.loads(candidate_prompt(QUESTION, rows, sources).splitlines()[-1])
+    assert data["review_details"] == {"P1": ["Only authorized crews may file."]}
+    assert "Internal draft" not in str(data)
+
+
+def test_coverage_map_keeps_linked_clause_and_imperative_list_items():
+    text = ("Adjust flow to demand.\n- Check the valve.\n- Inspect the joint.\n"
+            "- Record pressure after the motor stops.")
+    rows = [dict(ROW, actor="", action="Check the valve", condition=""),
+            dict(ROW, actor="", action="Record pressure", condition="")]
+    data = json.loads(candidate_prompt(QUESTION, rows, {"P1": text}).splitlines()[-1])
+    assert data["review_details"] == {"P1": [
+        "Adjust flow to demand.", "- Inspect the joint.", "- Record pressure after the motor stops.",
+    ]}
+
+
+def test_review_details_check_requested_topic_outside_the_outline_and_keep_its_exception():
+    question = "Summarize how to check readiness, calibrate and store the device."
+    text = ("Readiness is indicated by the green light. A dim red light may still be visible. "
+            "Store in a dry cabinet. Technicians calibrate the dial annually.")
+    row = dict(ROW, actor="Technicians", action="calibrate the dial annually", condition="")
+    data = json.loads(candidate_prompt(question, [row], {"P1": text}).splitlines()[-1])
+    assert data["review_details"]["P1"][:2] == [
+        "Readiness is indicated by the green light.", "A dim red light may still be visible.",
+    ]

@@ -415,11 +415,14 @@ def _concise_comparison(instruction: str) -> bool:
 
 def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> str:
     """Give the writer a bounded coverage check derived from local passage IDs only."""
-    compact = _concise_comparison(instruction)
-    if not compact and not _MULTIPART_QUESTION.search(instruction):
-        return ""
+    from tldw_Server_API.app.core.Claims_Extraction.citation_scope_checks import writer_scope_checks
+
     if is_plain_brief(instruction, requested_word_range(instruction)):
         return ""
+    scope = writer_scope_checks([(row["id"], row["text"]) for row in passages])
+    compact = _concise_comparison(instruction)
+    if not compact and not _MULTIPART_QUESTION.search(instruction):
+        return "\n\n" + "\n".join(scope) if scope else ""
     duties, conditions, observations = [], [], []
     for row in passages:
         if not re.fullmatch(r"P\d{1,6}", row["id"]):
@@ -434,7 +437,7 @@ def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> 
         if _LINKED_SCOPE.search(text) or (compact and _PAIRED_PREMISE.search(text)):
             conditions.append(row["id"])
     if not duties and not conditions and not observations:
-        return ""
+        return "\n\n" + "\n".join(scope) if scope else ""
     checks = ["Coverage check after reading the evidence. Inspect only clauses relevant to the question."]
     if observations:
         checks.append(
@@ -470,7 +473,7 @@ def focused_coverage_check(instruction: str, passages: list[dict[str, Any]]) -> 
                 "Use short actor names and direct verbs, roughly 15–25 words per claim. "
                 "Preserve required conditions. Omit unrequested predictions."
             )
-    return "\n\n" + "\n".join(checks)
+    return "\n\n" + "\n".join(checks + scope)
 
 
 def build_section_extraction_prompt(
@@ -548,6 +551,12 @@ def build_section_extraction_prompt(
             "before the final punctuation. Copy exact IDs, never ranges. "
             "Use verified headings only to identify contributors. Never infer a position from a title. "
             + coverage
+            + " Answer only the requested parts. When reporting a position give its substance, not just "
+            "its speaker. For opposing views retain both the different interpretations and the concrete "
+            "actions. For a task keep who acts, how authority is assigned and the object of the action. "
+            "Leave out optional predictions, supporting lists and other claims that add no requested detail. "
+            "Check each row independently: if a verb, date, subject or qualifier comes from the previous "
+            "passage, include that ID in this row too. Limit absence claims to the supplied excerpts. "
         )
         if not concise_comparison and re.search(
             r"\b(?:compare|contrast|agree|disagree|agreement|difference|differ|alternative)\b"
