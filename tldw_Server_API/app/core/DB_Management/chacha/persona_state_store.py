@@ -2234,7 +2234,7 @@ class PersonaStateStore:
                     query += " FOR UPDATE"
                 row = conn.execute(query, (persona_id,)).fetchone()
                 if row is None:
-                    raise CharactersRAGDBError("Failed to load persona buddy after conflict.")  # noqa: TRY003
+                    raise CharactersRAGDBError("Failed to load persona buddy after conflict.")  # noqa: TRY003 -- Keep the error independent of private Buddy preferences.
                 overlay = self._decode_persona_json_object(
                     row["overlay_preferences_json"],
                     field_name="overlay_preferences_json",
@@ -3313,7 +3313,7 @@ class PersonaStateStore:
                 user_id=user_id, source_persona_id=source_persona_id, source_pack_id=source_pack_id
             )
             if not item:
-                raise CharactersRAGDBError("Failed to load persona visual library item after upsert.")  # noqa: TRY003
+                raise CharactersRAGDBError("Failed to load persona visual library item after upsert.")  # noqa: TRY003 -- Keep source pack details out of the database error.
             return item
 
     def list_persona_visual_library_items(
