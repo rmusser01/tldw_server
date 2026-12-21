@@ -11,7 +11,7 @@ import json
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from . import manager as runtime
@@ -192,7 +192,7 @@ def _finish_retry_postgres(
                     tl = []
                 tl.append(
                     {
-                        "ts": datetime.utcnow().isoformat(),
+                        "ts": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
                         "error_code": (op.error_code or op.error),
                         "retry_backoff": int(op.delay),
                     }
@@ -744,7 +744,7 @@ def _stage_retry_sqlite(manager: JobManager, op: FailureOperation, conn: Any, ro
                     tl = []
                 tl.append(
                     {
-                        "ts": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+                        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                         "error_code": (op.error_code or op.error),
                         "retry_backoff": int(op.delay),
                     }
@@ -951,7 +951,7 @@ def _stage_terminal_sqlite(
                     tl2 = []
                 tl2.append(
                     {
-                        "ts": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+                        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                         "error_code": (op.error_code or op.error),
                         "retry_backoff": 0,
                     }

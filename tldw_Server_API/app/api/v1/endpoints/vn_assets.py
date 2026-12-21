@@ -237,7 +237,7 @@ def _require_idempotency_key(idempotency_key: str | None) -> str:
     if idempotency_key:
         return idempotency_key
     raise HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         detail=vn_error_detail(
             "idempotency_key_required",
             "idempotency_key is required for this mutating VN operation.",
@@ -629,7 +629,7 @@ async def _save_import_preview_archive(archive: UploadFile, archive_path: Path) 
                 total_bytes += len(chunk)
                 if total_bytes > DEFAULT_MAX_ARCHIVE_SIZE_BYTES:
                     raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                         detail="import_archive_too_large",
                     )
                 await output.write(chunk)
@@ -671,7 +671,7 @@ async def _read_upload_file_with_limit(
         total_bytes += len(chunk)
         if total_bytes > max_bytes:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail=too_large_detail,
             )
         chunks.append(chunk)
