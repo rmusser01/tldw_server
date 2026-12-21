@@ -20,10 +20,10 @@ from tldw_Server_API.app.core.VN_Assets.portability.models import VNPackExportOp
 from tldw_Server_API.app.core.VN_Assets.portability.preview import VNPackImportPreviewer
 from tldw_Server_API.tests.VN_Assets.test_portability_export import (
     FakeGeneratedFilesRepo,
-    chacha_db,  # noqa: F401
-    character_id,  # noqa: F401
-    pack_with_export_items,  # noqa: F401
-    repo,  # noqa: F401
+    chacha_db,  # noqa: F401 -- pytest discovers the imported fixture by name.
+    character_id,  # noqa: F401 -- pytest discovers the imported fixture by name.
+    pack_with_export_items,  # noqa: F401 -- pytest discovers the imported fixture by name.
+    repo,  # noqa: F401 -- pytest discovers the imported fixture by name.
 )
 from tldw_Server_API.tests.VN_Assets.test_portability_import import (
     PNG_BYTES,
@@ -55,9 +55,9 @@ async def _commit(
 
 
 async def test_export_preview_and_commit_read_each_verified_stream_once(
-    repo: Any,  # noqa: F811
-    character_id: int,  # noqa: F811
-    pack_with_export_items: dict[str, Any],  # noqa: F811
+    repo: Any,  # noqa: F811 -- pytest injects the imported fixture by parameter name.
+    character_id: int,  # noqa: F811 -- pytest injects the imported fixture by parameter name.
+    pack_with_export_items: dict[str, Any],  # noqa: F811 -- pytest injects the imported fixture by parameter name.
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -128,8 +128,8 @@ async def test_export_preview_and_commit_read_each_verified_stream_once(
     ],
 )
 async def test_equivalent_member_names_preserve_imported_bytes_and_metadata(
-    repo: Any,  # noqa: F811
-    character_id: int,  # noqa: F811
+    repo: Any,  # noqa: F811 -- pytest injects the imported fixture by parameter name.
+    character_id: int,  # noqa: F811 -- pytest injects the imported fixture by parameter name.
     tmp_path: Path,
     member: str,
     item_path: str,
@@ -160,7 +160,7 @@ async def test_equivalent_member_names_preserve_imported_bytes_and_metadata(
     ],
 )
 async def test_invalid_identity_or_item_digest_fails_before_mutation(
-    repo: Any,  # noqa: F811
+    repo: Any,  # noqa: F811 -- pytest injects the imported fixture by parameter name.
     tmp_path: Path,
     fault: str,
     reason: str,
@@ -188,8 +188,8 @@ async def test_invalid_identity_or_item_digest_fails_before_mutation(
 
 
 async def test_archive_replaced_after_preview_fails_before_commit(
-    repo: Any,  # noqa: F811
-    character_id: int,  # noqa: F811
+    repo: Any,  # noqa: F811 -- pytest injects the imported fixture by parameter name.
+    character_id: int,  # noqa: F811 -- pytest injects the imported fixture by parameter name.
     tmp_path: Path,
 ) -> None:
     """Commit hashes current bytes even if the replacement is no longer a ZIP."""
