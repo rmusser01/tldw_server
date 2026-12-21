@@ -217,3 +217,14 @@ def test_duplicate_json_key_is_not_a_valid_capture(tmp_path):
     path.write_text(SAMPLE.read_text().replace('"requests": 2', '"requests": 1, "requests": 2'))
     with pytest.raises(SystemExit):
         main([str(path)])
+
+
+def test_unverified_alias_cannot_hide_baseline_overlap(pilot):
+    """An uncurated arXiv bridge could turn a baseline hit into apparent DOAJ gain."""
+    baseline = pilot["captures"]["arxiv"]["searches"][0]
+    baseline["pages"][0]["rows"][1]["ids"] = {"arxiv": "2611.00003v2"}
+    candidate = pilot["captures"]["doaj"]["searches"][0]
+    candidate["pages"][0]["rows"][1]["ids"]["arxiv"] = "2611.00003"
+    report = compare(pilot)
+    assert not report["ready_for_review"]
+    assert "unverified_alias" in report["providers"]["doaj"]["warnings"]

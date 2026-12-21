@@ -1,0 +1,47 @@
+---
+id: TASK-16941
+title: Research Radar Phase 5F publication trends and Phase 5E review
+status: In Progress
+labels:
+- research
+- watchlists
+dependencies:
+- TASK-16940
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Implement RR-09 from Docs/superpowers/plans/2026-12-20-research-radar.md in the existing Radar worktree.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Review Phase 5E and fix reproduced coverage issues
+- [x] #2 Record the ADR assessment, design and rollout gate
+- [ ] #3 Compare equal publication windows with stable counts, shares, contributing papers and coverage warnings
+- [ ] #4 Provide an opt-in, owner-scoped Reports view with tests
+- [ ] #5 Verify backfills, citation safeguards, contracts and rollback
+<!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Plan: Docs/superpowers/plans/2026-12-20-research-radar.md (RR-09). ADR required: yes. Proposed Docs/ADR/348-research-radar-publication-trends.md defines the denominator, publication windows and when comparisons can support a direction. Reuse ADRs 343, 344 and 346. Review journal identity ambiguity first, then implement the opt-in read model, API, Reports view and verification.
+Reproduced false DOAJ review readiness across an uncurated arXiv bridge. Blocked review until independent resolution. Added regression coverage, pilot guidance, ADR-348 and staged plan. Checked both coverage suites, lint, formatting and Bandit.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->

@@ -154,6 +154,10 @@ def _measure(provider: str, pilot: Pilot, index: dict[str, str]) -> dict[str, An
             ):
                 conflicts += 1
                 continue
+            # An alias absent from the frozen reference may be the only ID
+            # returned by another provider. Have the curator resolve it first.
+            if not aliases.issubset(index):
+                warnings.add("unverified_alias")
             observed.add(name)
 
     if missing:

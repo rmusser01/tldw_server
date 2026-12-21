@@ -311,6 +311,15 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 **Decision.** The repository contains no matched journal pilot with an agreed budget. Leave DOAJ unregistered. Collect representative evidence under the PRD measurement protocol before revisiting step 4. The [design](../../Design/Research_Radar_Journal_Coverage.md) records the decision and rollback.
 
+**5F · RR-09 · Publication trends** · TASK-16941 · In progress
+
+**ADR check.** ADR required: yes. Proposed [ADR-348](../../ADR/348-research-radar-publication-trends.md) defines the comparison population, publication clock and evidence required to show changes. Keep [ADR-346](../../ADR/346-research-radar-citation-watches.md) for recurring citation watches.
+
+1. [x] Review 5E. Reproduce and block an unverified alias bridging a baseline and candidate hit.
+2. [ ] Test equal UTC windows, deduplication, sample size, incomplete providers, historical backfill and ingestion-time invariance. Implement bounded reads, the comparison and the disabled-by-default API.
+3. [ ] Add Reports controls, coverage warnings and contributing papers. Test opt-in, switching accounts and incomplete data.
+4. [ ] Verify backend, UI, citation safety, generated contracts, release gate and rollback.
+
 **Subsequent work · RR-08 through RR-10**
 
 Use the PRD's 30-day measurement protocol before prioritizing these independent tasks. Evaluate provider ranking signals only on held-out judgments. Keep chronological Watchlists available.
