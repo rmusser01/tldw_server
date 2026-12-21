@@ -495,13 +495,25 @@ async def test_persona_visual_import_preview_worker_persists_target_conflicts(
     target_persona_id = db_instance.create_persona_profile(
         {"user_id": "user-1", "name": "Import Target"}
     )
+    # Ties on last_modified sort by ascending ID, so the matching draft sorts last.
     target_draft = db_instance.create_persona_visual_pack(
         persona_id=target_persona_id,
         user_id="user-1",
+        pack_id="ffffffff-ffff-4fff-8fff-ffffffffffff",
         title="Worker Visuals",
         status="draft",
         manifest={"manifest_version": 1, "renderer_type": "sprite_frames", "states": {}, "animations": {}},
     )
+    for index in range(100):
+        db_instance.create_persona_visual_pack(
+            persona_id=target_persona_id,
+            user_id="user-1",
+            pack_id=f"00000000-0000-4000-8000-{index:012d}",
+            title=f"Other {index}",
+            manifest={"manifest_version": 1, "renderer_type": "sprite_frames", "states": {}, "animations": {}},
+        )
+    first_page = db_instance.list_persona_visual_packs(persona_id=target_persona_id, user_id="user-1")
+    assert target_draft["id"] not in {item["id"] for item in first_page}  # nosec B101
     export_result = PersonaVisualPackExporter(
         db=db_instance,
         user_id="user-1",
@@ -571,6 +583,18 @@ async def test_persona_visual_import_preview_worker_persists_target_conflicts(
     ]
     assert updated_job is not None
     assert json.loads(updated_job["progress_json"])["pack_title"] == "Worker Visuals"
+
+    from tldw_Server_API.app.core.Persona.visual_portability.importer import PersonaVisualPackImporter
+
+    result = PersonaVisualPackImporter(db=db_instance, repo=repo, user_id="user-1").import_preview(
+        preview_id=str(preview["id"]),
+        target_persona_id=target_persona_id,
+        trust_mode="untrusted_import",
+        target_mode="replace_draft",
+        target_pack_id=str(target_draft["id"]),
+        conflict_choice_explicit=True,
+    )
+    assert result["replaced_pack_id"] == target_draft["id"]  # nosec B101
 
 
 @pytest.mark.asyncio
