@@ -892,7 +892,7 @@ class BackendManagedTransaction:
         return False
 
 
-def _moodboard_modified_expr(backend_type: BackendType, column: str) -> str:
+def _utc_timestamp_expr(backend_type: BackendType, column: str) -> str:
     """Normalize SQLite's stored offsets; PostgreSQL uses native TIMESTAMPTZ."""
     return f"tldw_utc_timestamp({column})" if backend_type == BackendType.SQLITE else column
 
@@ -1142,6 +1142,8 @@ class CharactersRAGDB:
         def get_message_by_id(
             self, message_id: str, include_deleted: bool = False, *, strict_images: bool = False
         ) -> dict[str, Any] | None: ...
+
+        def count_messages_by_content(self, content_query: str, conversation_id: str) -> int: ...
 
         def search_messages_by_content(
             self, content_query: str, conversation_id: str | None = None, limit: int = 10, offset: int = 0
@@ -1450,8 +1452,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 103  # Join the Chat catalog after preserving both Sync outbox histories
-    _POSTGRES_SCHEMA_VERSION = 109
+    _CURRENT_SCHEMA_VERSION = 104  # Index Sync projections after the Chat catalog upgrade
+    _POSTGRES_SCHEMA_VERSION = 110
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401 -- publish the split schema constants on the legacy database interface
@@ -2620,6 +2622,49 @@ class CharactersRAGDB:
             )
             raise CharactersRAGDBError(f"Query execution failed: {exc}") from exc
 
+    def discard_voice_confirmation(
+        self, session_id: str, user_id: int, pending: dict[str, Any], history: list[dict[str, Any]]
+    ) -> None:
+        """Clear only the failed confirmation, leaving a newer or already claimed turn intact."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                """SELECT pending_intent, conversation_history, last_activity FROM voice_sessions
+                   WHERE session_id = ? AND user_id = ? AND state = 'awaiting_confirmation'""",
+                (session_id, user_id),
+            ).fetchone()
+            if not row or not row["pending_intent"]:
+                return
+            # Older saves and resumed sessions can encode the same JSON with different whitespace.
+            if json.loads(row["pending_intent"]) != pending or json.loads(row["conversation_history"]) != history:
+                return
+            conn.execute(
+                """UPDATE voice_sessions SET state = 'idle', pending_intent = NULL
+                   WHERE session_id = ? AND user_id = ? AND state = 'awaiting_confirmation'
+                     AND last_activity = ? AND pending_intent = ?""",
+                (session_id, user_id, row["last_activity"], row["pending_intent"]),
+            )
+
+    def delete_owned_voice_command(
+        self, command_id: str, user_id: int, *, persona_id: str | None = None, hard_delete: bool = False
+    ) -> dict[str, Any] | None:
+        """Delete one live user command and return the actual registry bucket in the same statement."""
+        if user_id == 0:
+            return None
+        params: list[Any] = []
+        if hard_delete:
+            query = "DELETE FROM voice_commands"
+        else:
+            query = "UPDATE voice_commands SET deleted = ?, updated_at = ?"
+            params.extend((1, self._get_current_utc_timestamp_iso()))
+        query += " WHERE id = ? AND user_id = ? AND deleted = ?"
+        params.extend((command_id, user_id, 0))
+        if persona_id is not None:
+            query += " AND persona_id = ?"
+            params.append(persona_id)
+        with self.transaction() as conn:
+            row = conn.execute(query + " RETURNING id, persona_id", tuple(params)).fetchone()
+            return dict(row) if row else None
+
     def upsert_voice_command(
         self,
         *,
@@ -2649,7 +2694,7 @@ class CharactersRAGDB:
                 id, user_id, persona_id, connection_id, name, phrases,
                 action_type, action_config, priority, enabled,
                 requires_confirmation, description, created_at, updated_at, deleted
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 user_id = excluded.user_id,
                 persona_id = excluded.persona_id,
@@ -2663,7 +2708,7 @@ class CharactersRAGDB:
                 requires_confirmation = excluded.requires_confirmation,
                 description = excluded.description,
                 updated_at = excluded.updated_at,
-                deleted = 0
+                deleted = excluded.deleted
             """,
             (
                 command_id,
@@ -2680,9 +2725,43 @@ class CharactersRAGDB:
                 description,
                 created_at,
                 updated_at,
+                0,
             ),
             commit=True,
         )
+
+    def transition_voice_session(
+        self, session_id: str, user_id: int, *, activity: str, previous: str, target: str
+    ) -> bool:
+        """Claim a specific snapshot for a command or cancel its pending confirmation."""
+        # Older SQLite rows can spell the same instant with different UTC offsets.
+        observed = _utc_timestamp_expr(self.backend_type, "last_activity")
+        with self.transaction() as conn:
+            row = conn.execute(
+                f"""UPDATE voice_sessions SET state = ?, pending_intent = NULL
+                   WHERE session_id = ? AND user_id = ? AND {observed} = ? AND state = ?
+                   RETURNING session_id""",  # nosec B608 - fixed last_activity expression, all values bound
+                (target, session_id, user_id, utc_iso_sort_key(activity), previous),
+            ).fetchone()
+            return row is not None
+
+    def complete_voice_turn(
+        self, session_id: str, user_id: int, *, activity: str, state: str, context: str,
+        history: str, pending: str | None, result: str | None, last_activity: str,
+    ) -> None:
+        """Finish a claimed turn without recreating a session deleted during the action."""
+        # Older SQLite rows can spell the same instant with different UTC offsets.
+        observed = _utc_timestamp_expr(self.backend_type, "last_activity")
+        with self.transaction() as conn:
+            row = conn.execute(
+                f"""UPDATE voice_sessions SET state = ?, context = ?, conversation_history = ?,
+                          pending_intent = ?, last_action_result = ?, last_activity = ?
+                   WHERE session_id = ? AND user_id = ? AND {observed} = ? AND state = 'processing'
+                   RETURNING session_id""",  # nosec B608 - fixed last_activity expression, all values bound
+                (state, context, history, pending, result, last_activity, session_id, user_id, utc_iso_sort_key(activity)),
+            ).fetchone()
+            if row is None:
+                raise CharactersRAGDBError("Voice session changed during command")
 
     @_owned_database_call
     def execute_many(
@@ -3615,6 +3694,10 @@ class CharactersRAGDB:
                 script=False,
                 commit=True,
             )
+            if force and self._CURRENT_SCHEMA_VERSION >= 104:
+                from .chacha.migrations import sqlite_steps
+
+                self.execute_query(sqlite_steps.SYNC_MESSAGE_METADATA_INDEX, commit=True)
             self._message_metadata_table_ready = True
             return
 
@@ -3630,6 +3713,10 @@ class CharactersRAGDB:
                 """,
                 connection=connection,
             )
+            if force and self._POSTGRES_SCHEMA_VERSION >= 110:
+                from .chacha.migrations import postgres_steps
+
+                self.backend.execute(postgres_steps.SYNC_MESSAGE_METADATA_INDEX, connection=connection)
             self._message_metadata_table_ready = True
             return
 
@@ -6348,7 +6435,7 @@ class CharactersRAGDB:
                 f"AND ({' OR '.join(selectors)}))"
             )
 
-        modified = _moodboard_modified_expr(self.backend_type, f"{note_alias}.last_modified")
+        modified = _utc_timestamp_expr(self.backend_type, f"{note_alias}.last_modified")
         for operator, bound in ((">=", updated_after), ("<=", updated_before)):
             if bound:
                 where_clauses.append(f"{modified} {operator} ?")
@@ -6421,7 +6508,7 @@ class CharactersRAGDB:
         query = (
             f"SELECT DISTINCT n.* FROM notes n {' '.join(joins)} "  # nosec B608
             f"WHERE {' AND '.join(where_clauses)} "
-            f"ORDER BY {_moodboard_modified_expr(self.backend_type, 'n.last_modified')} DESC, n.id DESC"
+            f"ORDER BY {_utc_timestamp_expr(self.backend_type, 'n.last_modified')} DESC, n.id DESC"
         )
         cursor = self.execute_query(query, tuple(params))
         return [dict(row) for row in cursor.fetchall()]
@@ -6502,7 +6589,7 @@ class CharactersRAGDB:
             "    ELSE 'manual' "
             "  END AS membership_source "
             "FROM collapsed "
-            f"ORDER BY {_moodboard_modified_expr(self.backend_type, 'last_modified')} DESC, id DESC "
+            f"ORDER BY {_utc_timestamp_expr(self.backend_type, 'last_modified')} DESC, id DESC "
             "LIMIT ? OFFSET ?"
         )
         page_params = (*union_params, limit, offset)
@@ -9090,15 +9177,15 @@ class CharactersRAGDB:
                 if hard_delete:
                     if self.backend_type == BackendType.POSTGRESQL:
                         rc = conn.execute(
-                            "DELETE FROM quiz_questions WHERE id = ? "
+                            "DELETE FROM quiz_questions WHERE id = ? AND quiz_id = ? "
                             "AND EXISTS (SELECT 1 FROM quizzes AS q "
                             "WHERE q.id = quiz_questions.quiz_id AND q.client_id = ?)",
-                            (question_id, self.client_id),
+                            (question_id, parent_quiz_id, self.client_id),
                         ).rowcount
                     else:
                         rc = conn.execute(
-                            "DELETE FROM quiz_questions WHERE id = ?",
-                            (question_id,),
+                            "DELETE FROM quiz_questions WHERE id = ? AND quiz_id = ?",
+                            (question_id, parent_quiz_id),
                         ).rowcount
                     if rc:
                         self._recount_quiz_questions(conn, parent_quiz_id)
@@ -9110,16 +9197,16 @@ class CharactersRAGDB:
                 if self.backend_type == BackendType.POSTGRESQL:
                     rc = conn.execute(
                         "UPDATE quiz_questions SET deleted = TRUE, last_modified = ?, version = ? "
-                        "WHERE id = ? AND deleted = FALSE "
+                        "WHERE id = ? AND quiz_id = ? AND deleted = FALSE "
                         "AND EXISTS (SELECT 1 FROM quizzes AS q "
                         "WHERE q.id = quiz_questions.quiz_id AND q.client_id = ?)",
-                        (now, cur_ver + 1, question_id, self.client_id),
+                        (now, cur_ver + 1, question_id, parent_quiz_id, self.client_id),
                     ).rowcount
                 else:
                     rc = conn.execute(
                         "UPDATE quiz_questions SET deleted = 1, last_modified = ?, version = ?, "
-                        "client_id = ? WHERE id = ? AND deleted = 0",
-                        (now, cur_ver + 1, self.client_id, question_id),
+                        "client_id = ? WHERE id = ? AND quiz_id = ? AND deleted = 0",
+                        (now, cur_ver + 1, self.client_id, question_id, parent_quiz_id),
                     ).rowcount
                 if rc:
                     self._recount_quiz_questions(conn, parent_quiz_id)
@@ -12259,6 +12346,7 @@ for _message_store_method in (
     "has_system_message_for_conversation",
     "update_message",
     "soft_delete_message",
+    "count_messages_by_content",
     "search_messages_by_content",
     "add_message_metadata",
     "get_message_metadata",

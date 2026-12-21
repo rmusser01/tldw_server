@@ -1821,11 +1821,14 @@ class SyncV2Store:
         *,
         since_cursor: int = 0,
         limit: int = 1000,
+        domains: Sequence[SyncDomain] | None = None,
     ) -> list[SyncEnvelope]:
         return self.db.list_accepted_envelopes_for_replay(
             dataset_id,
             since_cursor=since_cursor,
             limit=limit,
+            domains=domains,
+            connection=self._connection,
         )
 
     def update_device_cursor(self, cursor: SyncDeviceCursor) -> SyncDeviceCursor:
