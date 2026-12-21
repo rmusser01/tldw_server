@@ -1,5 +1,5 @@
 ---
-id: TASK-16921
+id: TASK-16981
 title: Calm the /notes editor chrome (RocketNotes round 3, stage 1)
 status: Done
 labels:
@@ -28,6 +28,7 @@ Stage 1 of Docs/superpowers/plans/2026-12-19-notes-rocketnotes-remediation.md (s
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Verification: each task test-first with RED/GREEN evidence and a spec+quality review (fix rounds on T2, T3). Stage gates on 51f0036e44c: Chat/Notes copy lint exit 0, shared-UI ESLint (check-shared-hooks.mjs) exit 0, import-cycle ratchet exit 0, tsc shows only the 69 pre-existing test-file errors. Bandit: not applicable (frontend TypeScript only). Docs: none needed beyond the round-3 report and plan. Known skip: live browser UAT at 390/1024/1440 px runs in the plan's Task 16 (incl. shortcuts icon hidden below 640 px and focus-bar contrast). Deferred review minors are listed in the SDD ledger for the final review.
+Renumbered from TASK-16921, which collided with open PRs; this branch's commit subjects were reworded to TASK-16981.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

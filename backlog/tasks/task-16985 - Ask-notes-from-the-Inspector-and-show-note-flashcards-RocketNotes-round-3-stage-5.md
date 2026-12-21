@@ -1,5 +1,5 @@
 ---
-id: TASK-16939
+id: TASK-16985
 title: Ask notes from the Inspector and show note flashcards (RocketNotes round 3,
   stage 5)
 status: In Progress
@@ -26,6 +26,7 @@ Stage 5 of Docs/superpowers/plans/2026-12-19-notes-rocketnotes-remediation.md (s
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Stage 5 done: T14 Ask tab (ba3b067..14ee1a7) and T15 flashcard source filter + note count (f27cd8e..8b4e596), docs 6d33344. Unit and endpoint tests cover both ACs: Ask insert in Markdown and Rich modes checked against the Save PUT, error/offline states, source filters on list and total, lazy count fetch. Gates on 8b4e596: copy lint pass, shared-UI ESLint 0 failures, import cycles 0 failures, Bandit no findings on flashcard_store.py/endpoints/flashcards.py/test file, pre-commit pass. Known gaps: the full tests/Flashcards folder and a live Ask with a configured provider run in Task 16 after the rebase; OpenAPI fingerprint regenerates after the rebase. Status stays In Progress until the Task 16 live check.
+Renumbered from TASK-16939, which collided with open PRs; this branch's commit subjects were reworded to TASK-16985.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

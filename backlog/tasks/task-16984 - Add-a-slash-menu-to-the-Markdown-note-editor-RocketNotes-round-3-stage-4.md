@@ -1,5 +1,5 @@
 ---
-id: TASK-16938
+id: TASK-16984
 title: Add a slash menu to the Markdown note editor (RocketNotes round 3, stage 4)
 status: Done
 labels:
@@ -24,6 +24,7 @@ Stage 4 of Docs/superpowers/plans/2026-12-19-notes-rocketnotes-remediation.md (s
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Verification: Task 13 test-first (RED: 3 of 4 page tests fail without the slash menu), opus task review, then a pre-review fix (live count announces blocks, not notes) and one fix round (root fix in getActiveWikilinkQuery so a [[ starting at the caret no longer counts, plus a guard so the slash and wikilink lists never open together; Link-to-note test now proves the wikilink list opens; Code block mid-line keeps the fence closed). Notes Dock tests (other caller of the wikilink query) 79/79. Stage gates on 68f8956cea4: copy lint 0, shared-UI ESLint 0, import-cycle ratchet 0. Bandit: not applicable (frontend TypeScript only). Known skips: Rich mode and callouts stay out of scope (ADR-031 round-trip guard); a manual screen-reader check of the slash list's live count runs in the plan's Task 16 live UAT. Deferred review minors are in the SDD ledger for the final review.
+Renumbered from TASK-16938, which collided with open PRs; this branch's commit subjects were reworded to TASK-16984.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

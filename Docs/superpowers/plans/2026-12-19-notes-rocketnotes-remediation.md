@@ -38,7 +38,7 @@
 ## Delivery
 
 - Work in a fresh worktree from current `origin/dev` (superpowers:using-git-worktrees), not the review worktree, which is behind `dev`.
-  - Commit 0 is the review report, this plan, and TASK-16920 marked Done.
+  - Commit 0 is the review report, this plan, and TASK-16980 marked Done.
   - Then one commit per task.
   - One PR against `dev`, per the owner's standing preference for one PR over many.
 - These open PRs touch the same files. Let each land first or rebase after it, and never push to them:

@@ -1,5 +1,5 @@
 ---
-id: TASK-16928
+id: TASK-16982
 title: Link note excerpts back to their source page (RocketNotes round 3, stage 2)
 status: Done
 labels:
@@ -25,6 +25,7 @@ Stage 2 of Docs/superpowers/plans/2026-12-19-notes-rocketnotes-remediation.md (s
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Verification: each task test-first with RED/GREEN evidence and a spec+quality review (pre-review fix on T7; gate fix round on T8). Stage gates on 635b8a817d3: copy lint exit 0, shared-UI ESLint 0 failures, import-cycle ratchet 0 failures. Bandit: not applicable (frontend TypeScript only). Known skip: live browser UAT runs in the plan's Task 16 (PDF cold-open page scroll, EPUB range CFI from a cold link, real antd Select in the add-to-note modal, leaving /notes via a source link keeps the draft). Existing excerpt notes keep their plain-text citation (no migration). Deferred review minors are in the SDD ledger for the final review.
+Renumbered from TASK-16928, which collided with open PRs; this branch's commit subjects were reworded to TASK-16982.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

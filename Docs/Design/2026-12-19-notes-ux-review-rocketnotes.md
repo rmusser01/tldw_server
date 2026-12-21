@@ -4,7 +4,7 @@
 **Base:** `origin/dev` f6f4aa681c7
 **Reference:** [rocketnotes.app](https://rocketnotes.app/), the public homepage only
 **Previous rounds:** [round 2](2026-12-11-notes-ux-review-round2.md) (ADR-142 claims; all findings shipped or mitigated). This round does not re-audit them.
-**Backlog:** TASK-16920
+**Backlog:** TASK-16980
 
 RocketNotes calls itself "a study notebook built around your sources". Its pitch is "Notes that remember where every fact came from." That is close to what tldw's notes are meant to be. This review asks which of RocketNotes's patterns /notes should adopt, and where /notes is already ahead.
 

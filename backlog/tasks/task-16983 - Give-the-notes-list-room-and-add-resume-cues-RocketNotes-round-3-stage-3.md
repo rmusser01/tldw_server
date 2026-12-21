@@ -1,5 +1,5 @@
 ---
-id: TASK-16929
+id: TASK-16983
 title: Give the /notes list room and add resume cues (RocketNotes round 3, stage 3)
 status: In Progress
 labels:
@@ -25,6 +25,7 @@ Stage 3 of Docs/superpowers/plans/2026-12-19-notes-rocketnotes-remediation.md (s
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Stage 3 code complete at 46673449af8: T10 actions menu (+ accurate 'Export matching notes…' copy, Ruling 16), T11 Filter & sort panel (2 test fix rounds so tests open the panel before using its controls), T12 resume cues (fix round: 44 px touch targets, ISO due-date guard), and T1-R, a repair of 8 Notes tests Task 1's useMediaQuery call broke (found during T10 review; full-scope baseline diff confirmed nothing else regressed). Gates on 46673449af8: copy lint exit 0, shared-UI ESLint exit 0, import-cycle ratchet exit 0. Bandit: not applicable (frontend TypeScript only). Known skips: AC #2's live measurement (>=12 rows at 1440x900, no clipping at 1024x768) and the visual checks (footer fit, hover fade of row checkboxes, resume-cue placement, real-browser focus on /notes open) run in the plan's Task 16 live UAT; AC #2 and Done wait for that.
+Renumbered from TASK-16929, which collided with open PRs; this branch's commit subjects were reworded to TASK-16983.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

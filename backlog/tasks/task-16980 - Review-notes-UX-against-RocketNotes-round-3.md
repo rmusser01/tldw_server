@@ -1,5 +1,5 @@
 ---
-id: TASK-16920
+id: TASK-16980
 title: Review /notes UX against RocketNotes (round 3)
 status: Done
 labels:
@@ -32,6 +32,7 @@ Owner decisions 2026-12-19 (report section 8): (1) resume cues in the empty draf
 2026-12-19: wrote the remediation plan (16 tasks in 5 stages, one PR). Deferred with reasons in the plan: the 'last saved passage' resume cue, palette recent/Tasks/Graph entries, and a filtered Flashcards view. Changed from the report: row checkboxes show on hover/focus/selection rather than in a selection mode. Still uncommitted; awaiting the owner's review and commit approval.
 Renumbered from TASK-16909 on 2026-12-19: open PR #5916 already uses that id for an unrelated task. No commit ever carried the old id.
 Definition of Done: verification is the live Playwright review (evidence in gitignored ux-audit/notes-rocketnotes/ of the review worktree) plus pre-commit on the documents. Bandit skipped: documentation and Backlog files only, no code touched. Known skips and deferrals are listed in the plan (last saved passage cue, palette recent/Tasks/Graph entries, filtered Flashcards view).
+Renumbered from TASK-16920, which collided with open PRs; this branch's commit subjects were reworded to TASK-16980.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
