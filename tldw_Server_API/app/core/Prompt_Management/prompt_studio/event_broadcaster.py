@@ -4,7 +4,7 @@
 import asyncio
 import contextlib
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional
 
@@ -125,7 +125,7 @@ class EventBroadcaster:
         event = {
             "type": event_type.value,
             "data": data,
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
             "project_id": project_id
         }
 

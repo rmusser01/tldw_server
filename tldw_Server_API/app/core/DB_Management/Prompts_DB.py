@@ -125,6 +125,7 @@ _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # --- Database Class ---
 class PromptsDatabase:
     _CURRENT_SCHEMA_VERSION = 6
+    _SQLITE_DETECT_TYPES = sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES
 
     _TABLES_SQL_V1 = """
     PRAGMA foreign_keys = ON;
@@ -386,7 +387,7 @@ class PromptsDatabase:
             try:
                 conn = sqlite3.connect(
                     self.db_path_str,
-                    detect_types=sqlite3.PARSE_DECLTYPES | sqlite3.PARSE_COLNAMES,
+                    detect_types=self._SQLITE_DETECT_TYPES,
                     check_same_thread=False,  # Required for threading.local
                     timeout=1.0  # seconds; keep short to avoid long blocking on locks
                 )

@@ -34,7 +34,7 @@ from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engin
     OptimizationEngine,
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.services import jobs_worker
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner as StudioTestRunner
 from tldw_Server_API.tests.helpers.gateway_routing import route_gateway_adapters
 
 pytestmark = pytest.mark.integration
@@ -125,7 +125,7 @@ def optimization_runtime_boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, 
             raising=False,
         )
 
-    original_run_single_test = TestRunner.run_single_test
+    original_run_single_test = StudioTestRunner.run_single_test
 
     async def boundary_then_synthetic_score(
         self,
@@ -158,7 +158,7 @@ def optimization_runtime_boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         return {"success": True, "scores": {"aggregate_score": score}}
 
     monkeypatch.setattr(
-        TestRunner,
+        StudioTestRunner,
         "run_single_test",
         boundary_then_synthetic_score,
         raising=True,
@@ -394,7 +394,7 @@ async def test_process_optimization_job_routes_mcts_to_engine_and_persists_runti
     ) -> None:
         return None
 
-    monkeypatch.setattr(TestRunner, "run_single_test", fake_run_single_test, raising=True)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", fake_run_single_test, raising=True)
     monkeypatch.setattr(MCTSOptimizer, "_rephrase_segment", fake_rephrase_segment, raising=True)
 
     payload = {
@@ -922,7 +922,7 @@ async def test_worker_path_respects_cancelled_optimization_for_queued_and_runnin
     ) -> None:
         return None
 
-    monkeypatch.setattr(TestRunner, "run_single_test", fake_run_single_test, raising=True)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", fake_run_single_test, raising=True)
     monkeypatch.setattr(MCTSOptimizer, "_rephrase_segment", fake_rephrase_segment, raising=True)
     monkeypatch.setattr(jobs_worker, "_get_processor", lambda _user_id: JobProcessor(db), raising=True)
     monkeypatch.setattr(mcts_optimizer_mod, "EventBroadcaster", _RecordingBroadcaster, raising=True)

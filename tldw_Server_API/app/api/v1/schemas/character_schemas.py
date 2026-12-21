@@ -274,11 +274,17 @@ class CharacterExemplarSource(BaseModel):
     date: Optional[str] = None
 
 
-class CharacterExemplarLabels(BaseModel):
+class _CharacterExemplarLabelFields:
+    """Keep the register field alongside BaseModel's register class method."""
+
     emotion: Literal['angry', 'neutral', 'happy', 'other'] = 'other'
     scenario: Literal['press_challenge', 'fan_banter', 'debate', 'boardroom', 'small_talk', 'other'] = 'other'
     rhetorical: list[str] = Field(default_factory=list)
     register: Optional[str] = None
+
+
+class CharacterExemplarLabels(_CharacterExemplarLabelFields, BaseModel):
+    """Labels describing the style of a character exemplar."""
 
 
 class CharacterExemplarSafety(BaseModel):

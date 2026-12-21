@@ -4,7 +4,7 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.mcts_optimizer import MCTSOptimizer
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import MetricType
-from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_runner import TestRunner as StudioTestRunner
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.event_broadcaster import EventBroadcaster, EventType
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio import ws_connections
 
@@ -66,7 +66,7 @@ def _create_mcts_optimization(db: PromptStudioDatabase, *, prompt_id: int, test_
 @pytest.mark.asyncio
 async def test_end_to_end_improves_and_ws_events(monkeypatch, temp_ps_db):
     prompt_id, test_ids = _seed_prompt_and_tests(temp_ps_db)
-    mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
+    mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
 
     # Deterministic decompose and proposals: include typical suffix that should improve
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["segA", "segB"])  # type: ignore[attr-defined]
@@ -83,7 +83,7 @@ async def test_end_to_end_improves_and_ws_events(monkeypatch, temp_ps_db):
         if "Ensure outputs" in sys_text:
             base = 0.9
         return {"success": True, "scores": {"aggregate_score": base}}
-    monkeypatch.setattr(TestRunner, "run_single_test", fake_run_single_test)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", fake_run_single_test)
 
     # Capture WS events via EventBroadcaster monkeypatch
     events = []
@@ -125,7 +125,7 @@ async def test_end_to_end_improves_and_ws_events(monkeypatch, temp_ps_db):
 @pytest.mark.property
 async def test_simulations_monotonic_vs_baseline(monkeypatch, temp_ps_db):
     prompt_id, test_ids = _seed_prompt_and_tests(temp_ps_db)
-    mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
+    mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
     # Deterministic scoring: improvement only when suffix present
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
     async def fake_props(sys, seg, k):
@@ -138,7 +138,7 @@ async def test_simulations_monotonic_vs_baseline(monkeypatch, temp_ps_db):
         if "Ensure outputs" in sys_text:
             base = 0.8
         return {"success": True, "scores": {"aggregate_score": base}}
-    monkeypatch.setattr(TestRunner, "run_single_test", fake_run_single_test)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", fake_run_single_test)
 
     res1 = await mcts.optimize(
         initial_prompt_id=prompt_id,
@@ -162,13 +162,13 @@ async def test_simulations_monotonic_vs_baseline(monkeypatch, temp_ps_db):
 @pytest.mark.asyncio
 async def test_cancellation_responsive(monkeypatch, temp_ps_db):
     prompt_id, test_ids = _seed_prompt_and_tests(temp_ps_db)
-    mcts = MCTSOptimizer(temp_ps_db, TestRunner(temp_ps_db))
+    mcts = MCTSOptimizer(temp_ps_db, StudioTestRunner(temp_ps_db))
     # Deterministic proposals and eval
     monkeypatch.setattr(mcts.decomposer, "decompose_text", lambda _: ["seg"])  # type: ignore[attr-defined]
     monkeypatch.setattr(mcts, "_propose_candidates", lambda sys, seg, k: [sys + "X"])  # type: ignore[misc]
     async def fake_run_single_test(self, *, prompt_id: int, test_case_id: int, model_config, metrics=None):
         return {"success": True, "scores": {"aggregate_score": 0.1}}
-    monkeypatch.setattr(TestRunner, "run_single_test", fake_run_single_test)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", fake_run_single_test)
     optimization_id = _create_mcts_optimization(
         temp_ps_db,
         prompt_id=prompt_id,
@@ -212,7 +212,7 @@ async def test_runner_python_scores_via_evaluator_toggle(monkeypatch, temp_ps_db
     )
     tc_id = int(tc["id"])
 
-    tr = TestRunner(temp_ps_db)
+    tr = StudioTestRunner(temp_ps_db)
 
     # Monkeypatch run_test_case to return code output
     async def fake_run_test_case(
@@ -233,7 +233,7 @@ async def test_runner_python_scores_via_evaluator_toggle(monkeypatch, temp_ps_db
             "actual": {"response": "```python\nval = 2.0\nprint('ok')\n```"},
             "model": model,
         }
-    monkeypatch.setattr(TestRunner, "run_test_case", fake_run_test_case)
+    monkeypatch.setattr(StudioTestRunner, "run_test_case", fake_run_test_case)
 
     # Enabled → sandbox path
     monkeypatch.setenv("PROMPT_STUDIO_ENABLE_CODE_EVAL", "true")

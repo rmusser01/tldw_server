@@ -3,8 +3,9 @@
 
 import contextlib
 import random
+import secrets
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 from uuid import uuid4
 
@@ -797,7 +798,7 @@ Mutated user prompt:"""
         # Build a unique name to avoid UNIQUE(project_id, name, version_number) collisions
         # when creating many temporary prompts during optimization/evaluation.
         # Keep a readable base name while guaranteeing uniqueness.
-        unique_suffix = f"{int(datetime.utcnow().timestamp()*1000)}-{random.randint(0, 99999):05d}"
+        unique_suffix = f"{int(datetime.now(timezone.utc).timestamp() * 1000)}-{secrets.randbelow(100_000):05d}"
         prompt_name = f"Genetic Prompt {unique_suffix}"
 
         # Create prompt

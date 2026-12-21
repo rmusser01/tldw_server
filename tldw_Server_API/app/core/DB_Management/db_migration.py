@@ -610,7 +610,7 @@ class DatabaseMigrator:
                             migration.version,
                             migration.name,
                             migration.checksum,
-                            datetime.now(timezone.utc),
+                            datetime.now(timezone.utc).isoformat(sep=" "),
                             execution_time
                         ))
                     else:
@@ -680,7 +680,7 @@ class DatabaseMigrator:
                                 migration.version,
                                 migration.name,
                                 migration.checksum,
-                                datetime.now(timezone.utc),
+                                datetime.now(timezone.utc).isoformat(sep=" "),
                                 (datetime.now(timezone.utc) - start_time).total_seconds(),
                                 str(e)
                             ))

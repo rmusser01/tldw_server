@@ -33,7 +33,7 @@ _ROLLBACK_CLEANUP_TEXT = "rollback secret=/tmp/rollback.db token=rollback-secret
 _RELEASE_CLEANUP_TEXT = "release secret=/tmp/release.db token=release-secret"
 
 
-class TestRollback(RollbackSignal):
+class RequestedRollback(RollbackSignal):
     pass
 
 
@@ -298,11 +298,11 @@ async def test_transaction_delegates_to_private_backend_context() -> None:
 async def test_transaction_rethrows_rollback_signal_unchanged_without_logs() -> None:
     backend = _PostgresPool()
     pool = _database_pool(backend)
-    signal = TestRollback()
+    signal = RequestedRollback()
     sink = io.StringIO()
     sink_id = logger.add(sink, level="DEBUG")
     try:
-        with pytest.raises(TestRollback) as raised:
+        with pytest.raises(RequestedRollback) as raised:
             async with pool.transaction(acquire_timeout_seconds=5.0):
                 raise signal
     finally:
@@ -320,11 +320,11 @@ async def test_postgres_rollback_failure_does_not_mask_rollback_signal() -> None
         rollback_exit_error=RuntimeError(_ROLLBACK_CLEANUP_TEXT),
     )
     pool = _database_pool(backend)
-    signal = TestRollback()
+    signal = RequestedRollback()
     sink = io.StringIO()
     sink_id = logger.add(sink, level="DEBUG")
     try:
-        with pytest.raises(TestRollback) as raised:
+        with pytest.raises(RequestedRollback) as raised:
             async with pool.transaction():
                 raise signal
     finally:
@@ -362,11 +362,11 @@ async def test_postgres_rollback_failure_does_not_mask_cancellation() -> None:
 async def test_postgres_release_failure_does_not_mask_rollback_signal() -> None:
     backend = _PostgresPool(release_error=RuntimeError(_RELEASE_CLEANUP_TEXT))
     pool = _database_pool(backend)
-    signal = TestRollback()
+    signal = RequestedRollback()
     sink = io.StringIO()
     sink_id = logger.add(sink, level="DEBUG")
     try:
-        with pytest.raises(TestRollback) as raised:
+        with pytest.raises(RequestedRollback) as raised:
             async with pool.transaction():
                 raise signal
     finally:
@@ -389,7 +389,7 @@ async def test_postgres_cancellation_finishes_rollback_then_release() -> None:
         release_probe=release_probe,
     )
     pool = _database_pool(backend)
-    signal = TestRollback()
+    signal = RequestedRollback()
     sink = io.StringIO()
     sink_id = logger.add(sink, level="DEBUG")
 

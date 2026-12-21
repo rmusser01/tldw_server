@@ -6,7 +6,7 @@ import json
 import re
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from loguru import logger
@@ -187,7 +187,7 @@ class PromptExecutor:
                     "assembled_messages": prompt_request.get("assembled_messages", []),
                     "temperature": model_config.get("parameters", {}).get("temperature"),
                     "max_tokens": model_config.get("parameters", {}).get("max_tokens"),
-                    "timestamp": datetime.utcnow().isoformat()
+                    "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
                 }
             }
 
@@ -210,7 +210,7 @@ class PromptExecutor:
                 "provider": model_config.get("provider"),
                 "execution_time_ms": execution_time,
                 "metadata": {
-                    "timestamp": datetime.utcnow().isoformat()
+                    "timestamp": datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
                 }
             }
 

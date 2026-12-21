@@ -288,6 +288,7 @@ def test_multi_branch_chat_round_trips_through_messages_and_history_capture(
             assert item["extra_metadata"] == {"sender_role": source["role"], **source.get("metadata", {})}
 
 
+@pytest.mark.filterwarnings("error:Pydantic serializer warnings:UserWarning")
 def test_imported_chat_can_be_continued_through_the_versioned_send_path(client: TestClient, db: CharactersRAGDB) -> None:
     assert client.post(PATH, json=_body()).status_code == 201
     captured = _capture(client, {"kind": "after_message", "message_id": "pa_a3"})
@@ -297,6 +298,7 @@ def test_imported_chat_can_be_continued_through_the_versioned_send_path(client: 
         json={"id": "pa_q3", "role": "user", "content": "and then?", "tldw_history_selection_v1": selection},
     )
     assert sent.status_code == 201, sent.text
+    assert sent.json()["tldw_history_admission_v1"]["input_message_id"] == "pa_q3"
     assert db.get_message_by_id("pa_q3")["parent_message_id"] == "pa_a3"
     assert _capture(client, {"kind": "empty"})["snapshot"]["interpretation_status"] == {"kind": "parent_graph_v1"}
 

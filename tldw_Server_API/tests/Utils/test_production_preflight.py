@@ -1208,6 +1208,10 @@ def test_cli_accepts_compose_injected_environment_without_raw_file(
     for name, value in values.items():
         monkeypatch.setenv(name, value)
 
+    # The CLI's default success output must not depend on the parent test
+    # worker's logging threshold or whether it disabled the default sink.
+    monkeypatch.delenv("LOGURU_LEVEL", raising=False)
+    monkeypatch.delenv("LOGURU_AUTOINIT", raising=False)
     # Exercise a fresh CLI process so Loguru binds to that process's stderr.
     result = subprocess.run(  # nosec B603
         (

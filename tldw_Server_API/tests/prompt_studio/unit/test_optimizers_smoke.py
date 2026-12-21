@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptSt
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_engine import (
     BootstrapOptimizer,
     MIPROOptimizer,
-    TestRunner,
+    TestRunner as StudioTestRunner,
 )
 from tldw_Server_API.app.core.Prompt_Management.prompt_studio.optimization_strategies import (
     GeneticOptimizer,
@@ -77,7 +77,7 @@ async def test_bootstrap_optimizer_smoke(temp_ps_db, monkeypatch):
             "scores": {"aggregate_score": 0.91},
         }
 
-    monkeypatch.setattr(TestRunner, "run_single_test", _fake_run_single_test)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", _fake_run_single_test)
 
     # Make asyncio.sleep instant for speed (used in some code paths)
     async def _fast_sleep(_):
@@ -85,7 +85,7 @@ async def test_bootstrap_optimizer_smoke(temp_ps_db, monkeypatch):
 
     monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
 
-    runner = TestRunner(temp_ps_db)
+    runner = StudioTestRunner(temp_ps_db)
     bo = BootstrapOptimizer(temp_ps_db, runner)
     result = await bo.optimize(
         prompt_id=prompt_id,
@@ -113,7 +113,7 @@ async def test_bootstrap_optimizer_smoke(temp_ps_db, monkeypatch):
 async def test_optimizer_variants_allocate_unique_versions(temp_ps_db):
     ids = _seed_project_prompt(temp_ps_db)
     prompt_id = ids["prompt_id"]
-    runner = TestRunner(temp_ps_db)
+    runner = StudioTestRunner(temp_ps_db)
 
     mipro = MIPROOptimizer(temp_ps_db, runner)
     first_mipro_id = await mipro._create_prompt_variant(prompt_id, "Instruction A")
@@ -155,7 +155,7 @@ async def test_genetic_optimizer_smoke(temp_ps_db, monkeypatch):
             "scores": {"aggregate_score": 0.85},
         }
 
-    monkeypatch.setattr(TestRunner, "run_single_test", _fake_run_single_test)
+    monkeypatch.setattr(StudioTestRunner, "run_single_test", _fake_run_single_test)
 
     # Patch PromptExecutor._call_llm to return a quick content string
     from tldw_Server_API.app.core.Prompt_Management.prompt_studio import prompt_executor as _pe
@@ -171,7 +171,7 @@ async def test_genetic_optimizer_smoke(temp_ps_db, monkeypatch):
 
     monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
 
-    runner = TestRunner(temp_ps_db)
+    runner = StudioTestRunner(temp_ps_db)
     go = GeneticOptimizer(temp_ps_db, runner)
     result = await go.optimize(
         prompt_id=prompt_id,

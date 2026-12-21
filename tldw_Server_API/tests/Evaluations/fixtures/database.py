@@ -6,7 +6,7 @@ Provides utilities for creating and managing test databases with realistic data.
 
 import sqlite3
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any, Optional
 import uuid
 
@@ -42,7 +42,7 @@ class TestDatabaseHelper:
                         "threshold": 0.7 + (i * 0.01)
                     }),
                     f"dataset_{i}",
-                    (datetime.utcnow() - timedelta(days=i)).isoformat(),
+                    (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=i)).isoformat(),
                     f"test_user_{i % 3}",
                     json.dumps({"test": True, "index": i})
                 ))
@@ -76,8 +76,8 @@ class TestDatabaseHelper:
                         "gpt-4",
                         json.dumps({"temperature": 0.7, "max_tokens": 1000}),
                         json.dumps({"scores": [0.8, 0.9, 0.85]}) if status == "completed" else None,
-                        datetime.utcnow().isoformat(),
-                        datetime.utcnow().isoformat() if status in ["completed", "failed"] else None,
+                        datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+                        datetime.now(timezone.utc).replace(tzinfo=None).isoformat() if status in ["completed", "failed"] else None,
                         "Test error" if status == "failed" else None
                     ))
 
@@ -113,7 +113,7 @@ class TestDatabaseHelper:
                     f"test_dataset_{i}",
                     f"Test dataset {i}",
                     json.dumps(samples),
-                    datetime.utcnow().isoformat(),
+                    datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
                     f"test_user_{i % 2}",
                     json.dumps({"test": True, "size": len(samples)})
                 ))
@@ -140,13 +140,13 @@ class TestDatabaseHelper:
                 """, (
                     eval_id,
                     ["g_eval", "rag", "response_quality"][i % 3],
-                    datetime.utcnow().isoformat(),
+                    datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
                     json.dumps({"text": f"Test input {i}"}),
                     json.dumps({"score": 0.8 + (i * 0.01)}),
                     json.dumps({"test": True}),
                     f"user_{i % 3}",
                     "completed",
-                    datetime.utcnow().isoformat(),
+                    datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
                     "openai" if i % 2 == 0 else None,
                     "text-embedding-3-small" if i % 2 == 0 else None
                 ))
@@ -170,7 +170,7 @@ class TestDatabaseHelper:
                         eval_id,
                         metric,
                         0.7 + (hash(eval_id + metric) % 30) / 100,
-                        datetime.utcnow().isoformat()
+                        datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
                     ))
 
             conn.commit()
@@ -194,7 +194,7 @@ class TestDatabaseHelper:
                     f"https://example.com/webhook/{i}",
                     json.dumps(["evaluation.completed", "run.started"]),
                     i != 1,  # Second webhook is inactive
-                    datetime.utcnow().isoformat(),
+                    datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
                     f"test_user_{i}",
                     f"secret_{i}"  # Add a secret for each webhook
                 ))
@@ -223,7 +223,7 @@ class TestDatabaseHelper:
                     json.dumps({"test": True, "index": i}),
                     f"192.168.1.{i % 255}",
                     "TestClient/1.0",
-                    (datetime.utcnow() - timedelta(hours=i)).isoformat()
+                    (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=i)).isoformat()
                 ))
 
             conn.commit()

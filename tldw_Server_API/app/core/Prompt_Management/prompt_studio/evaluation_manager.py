@@ -5,7 +5,7 @@ import asyncio
 import os
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from loguru import logger
@@ -263,7 +263,7 @@ class EvaluationManager:
                     evaluation_id,
                     {
                         "status": "failed",
-                        "completed_at": datetime.utcnow(),
+                        "completed_at": datetime.now(timezone.utc).replace(tzinfo=None),
                         "test_run_ids": test_run_ids,
                         "error_message": f"{refusal.failure_code}: {refusal.detail['message']}",
                     },
@@ -309,7 +309,7 @@ class EvaluationManager:
             evaluation_id,
             {
                 "status": "completed",
-                "completed_at": datetime.utcnow(),
+                "completed_at": datetime.now(timezone.utc).replace(tzinfo=None),
                 "test_run_ids": test_run_ids,
                 "aggregate_metrics": aggregate_metrics,
             },

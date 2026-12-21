@@ -9,7 +9,8 @@ import json
 import math
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from time import perf_counter
 from typing import Any, Optional
 from uuid import uuid4
 
@@ -226,7 +227,7 @@ class MCTSOptimizer:
         nodes_created = 0
         edges_created = 0
         parent_ids: set = set()
-        t_start = datetime.utcnow()
+        t_start = perf_counter()
 
         # Error/observability counters
         self._counters = {
@@ -433,7 +434,7 @@ class MCTSOptimizer:
                 logger.info("MCTS early stop: no improvement for {} sims", early_no_improve)
                 break
 
-        duration_ms = (datetime.utcnow() - t_start).total_seconds() * 1000.0
+        duration_ms = (perf_counter() - t_start) * 1000.0
         parents_used = len(parent_ids) or 1
         avg_branching = float(edges_created) / float(parents_used)
 
@@ -1273,7 +1274,6 @@ class MCTSOptimizer:
                 except _MCTS_NONCRITICAL_EXCEPTIONS:
                     payload_raw = None
 
-            import datetime
             import json
             if isinstance(payload_raw, str):
                 payload = json.loads(payload_raw)
@@ -1285,7 +1285,7 @@ class MCTSOptimizer:
             expires = payload.get("expires_at") if isinstance(payload, dict) else None
             if expires:
                 try:
-                    if datetime.datetime.fromisoformat(expires) < datetime.datetime.utcnow():
+                    if datetime.fromisoformat(expires) < datetime.now(timezone.utc).replace(tzinfo=None):
                         return None
                 except _MCTS_NONCRITICAL_EXCEPTIONS:
                     pass
@@ -1297,11 +1297,12 @@ class MCTSOptimizer:
         try:
             if not self._durable_cache_supported():
                 return
-            import datetime
             scoped_key = self._scoped_db_cache_key(key)
             if scoped_key is None:
                 return
-            expires_at = (datetime.datetime.utcnow() + datetime.timedelta(seconds=int(ttl_sec))).isoformat()
+            expires_at = (
+                datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=int(ttl_sec))
+            ).isoformat()
             payload = {"value": value, "expires_at": expires_at}
             self.db._log_sync_event(
                 entity="prompt_studio_cache",

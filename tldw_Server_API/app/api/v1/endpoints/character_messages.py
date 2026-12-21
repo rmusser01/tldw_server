@@ -43,6 +43,7 @@ from tldw_Server_API.app.api.v1.schemas.chat_session_schemas import (
     RoleplayResumeUserAppendResponse,
 )
 from tldw_Server_API.app.api.v1.schemas.document_chat_schemas import validate_document_chat_citations
+from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import HistoryAdmissionV1
 from tldw_Server_API.app.api.v1.utils.chat_message_images import (
     _detect_image_mime_type,
     format_message_content,
@@ -690,7 +691,8 @@ async def send_message(
         logger.info(f"Created message {created_id} in chat {chat_id} by user {current_user.id}")
 
         response = _convert_db_message_to_response(created_msg)
-        response.tldw_history_admission_v1 = history_admission
+        if history_admission is not None:
+            response.tldw_history_admission_v1 = HistoryAdmissionV1.model_validate(history_admission)
         return response
 
     except HTTPException:

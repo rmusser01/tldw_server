@@ -18,7 +18,7 @@ from tldw_Server_API.tests.Evaluations.fixtures.sample_data import (
     SampleDataGenerator,
     generate_evaluation_request
 )
-from tldw_Server_API.tests.Evaluations.fixtures.database import TestDatabaseHelper
+from tldw_Server_API.tests.Evaluations.fixtures.database import TestDatabaseHelper as DatabaseHelper
 
 
 @pytest.mark.unit
@@ -158,7 +158,7 @@ class TestEvaluationStorage:
     async def test_get_history_with_filters(self, evaluation_manager):
         """Test getting evaluation history with various filters."""
         # Create test data
-        helper = TestDatabaseHelper(str(evaluation_manager.db_path))
+        helper = DatabaseHelper(str(evaluation_manager.db_path))
         eval_ids = helper.seed_internal_evaluations(10)
 
         # Test filtering by type

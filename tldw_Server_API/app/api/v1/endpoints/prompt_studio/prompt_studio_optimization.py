@@ -20,7 +20,7 @@ Security
 
 import contextlib
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Request, status
@@ -624,7 +624,7 @@ async def create_optimization_simple(
         "initial_prompt_id": prompt_id,
         "project_id": project_id,
         "created_by": user_context.get("user_id"),
-        "submitted_at": datetime.utcnow().isoformat(),
+        "submitted_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
     }
     if req_id:
         job_payload["request_id"] = req_id
@@ -882,7 +882,7 @@ async def create_optimization(
             "initial_prompt_id": optimization_data.initial_prompt_id,
             "project_id": project_id,
             "created_by": user_context.get("user_id"),
-            "submitted_at": datetime.utcnow().isoformat(),
+            "submitted_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
         }
         if req_id:
             job_payload["request_id"] = req_id
@@ -1698,7 +1698,7 @@ async def compare_strategies(
                 "initial_prompt_id": request.prompt_id,
                 "project_id": project_id,
                 "created_by": user_context.get("user_id"),
-                "submitted_at": datetime.utcnow().isoformat(),
+                "submitted_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
             }
             if req_id:
                 job_payload["request_id"] = req_id
