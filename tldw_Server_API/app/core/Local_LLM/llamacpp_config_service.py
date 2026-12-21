@@ -162,7 +162,7 @@ def validate_binary(
 
     path = Path(raw_path).expanduser()
     exists = path.exists()
-    executable = exists and os.access(path, os.X_OK)
+    executable = path.is_file() and os.access(path, os.X_OK)
     if not exists:
         warnings.append(f"Binary '{path.name or 'llama-server'}' was not found.")
     elif not executable:
@@ -181,7 +181,7 @@ def validate_binary(
         if version_output is None:
             help_output = _probe_binary(path, "--help", timeout_seconds, warnings)
         if version_output is None and help_output is None:
-            warnings.append(f"Binary '{path.name}' did not return version or help output.")
+            warnings.append(f"Binary '{path.name}' failed both version and help probes.")
 
     probe_succeeded = version_output is not None or help_output is not None
     return {
@@ -341,11 +341,11 @@ def _probe_binary(path: Path, flag: str, timeout_seconds: float, warnings: list[
         return None
 
     output = "\n".join(part.strip() for part in (completed.stdout, completed.stderr) if part and part.strip()).strip()
-    if output:
-        return output[:4000]
-    if completed.returncode == 0:
-        return ""
-    return None
+    if completed.returncode != 0:
+        diagnostic = f": {output}" if output else ""
+        warnings.append(f"Binary '{path.name}' exited with status {completed.returncode} for {flag}{diagnostic}"[:4000])
+        return None
+    return output[:4000]
 
 
 def _split_list(raw: str | None) -> list[str]:

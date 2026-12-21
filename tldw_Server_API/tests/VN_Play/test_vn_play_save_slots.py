@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.api.v1.endpoints.vn_play import _service as vn_play_service_dependency
 from tldw_Server_API.app.api.v1.endpoints.vn_play import router as vn_play_router
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -35,7 +36,7 @@ def service(chacha_db: CharactersRAGDB) -> VNPlayService:
 
 
 @pytest.fixture
-def client(chacha_db: CharactersRAGDB) -> Iterator[TestClient]:
+def client(chacha_db: CharactersRAGDB, service: VNPlayService) -> Iterator[TestClient]:
     app = FastAPI()
     app.include_router(vn_play_router, prefix="/api/v1")
 
@@ -45,6 +46,7 @@ def client(chacha_db: CharactersRAGDB) -> Iterator[TestClient]:
     async def override_chacha_db() -> CharactersRAGDB:
         return chacha_db
 
+    app.dependency_overrides[vn_play_service_dependency] = lambda: service
     app.dependency_overrides[get_request_user] = override_user
     app.dependency_overrides[get_chacha_db_for_user] = override_chacha_db
 

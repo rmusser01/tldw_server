@@ -91,6 +91,7 @@ def _write_templates(tmp_path):
 
 class FakeNotesDB:
     def __init__(self) -> None:
+        self.message_store = self
         self.conversations = {"conv_1": {"id": "conv_1", "title": "Conversation"}}
         self.messages = {
             "conv_1": [
@@ -103,11 +104,15 @@ class FakeNotesDB:
             "note_2": {"id": "note_2", "title": "Note 2", "content": "Content 2"},
         }
 
-    def get_conversation_by_id(self, conversation_id: str):
-        return self.conversations.get(conversation_id)
-
-    def get_messages_for_conversation(self, conversation_id: str, *args, **kwargs):
-        return self.messages.get(conversation_id, [])
+    def get_source_message_projection(self, conversation_id, *, max_chars, owner_user_id):
+        return {
+            "conversation_exists": conversation_id in self.conversations,
+            "rows": [
+                {"source_text": f"{msg['sender']}: {msg['content']}"} for msg in self.messages.get(conversation_id, [])
+            ],
+            "invalid": False,
+            "truncated": False,
+        }
 
     def get_note_by_id(self, note_id: str):
         return self.notes.get(note_id)
@@ -1105,6 +1110,36 @@ def test_visual_only_event_is_searchable_without_changing_authored_body(slides_c
     search = slides_client.get("/api/v1/slides/presentations/search", params={"q": "Equinox"})
     assert search.status_code == 200, search.text
     assert [p["id"] for p in search.json()["presentations"]] == [created["id"]]
+
+
+def test_presentations_list_sort_defaults_and_orders_titles(slides_client):
+    path = "/api/v1/slides/presentations"
+    for title in ("Alpha", "Zulu"):
+        created = slides_client.post(
+            path, json={"title": title, "slides": [{"order": 0, "layout": "title", "content": title}]}
+        )
+        assert created.status_code == 201, created.text
+
+    def list_titles(params: dict[str, str]) -> list[str]:
+        response = slides_client.get(path, params=params)
+        assert response.status_code == 200, response.text
+        return [row["title"] for row in response.json()["presentations"]]
+
+    default = list_titles({"sort": "created_at DESC"})
+    for params in ({}, {"sort": ""}, {"sort": "  \t "}):
+        assert list_titles(params) == default
+    assert list_titles({"sort": "title"}) == ["Zulu", "Alpha"]
+    assert list_titles({"sort": "  title   aSc  "}) == ["Alpha", "Zulu"]
+    assert list_titles({"sort": "last_modified"}) == list_titles({"sort": "last_modified desc"})
+
+
+@pytest.mark.parametrize(
+    "sort", ["unknown", "Title", "title sideways", "title ASC extra", "created_at desc extra terms"]
+)
+def test_presentations_list_rejects_invalid_sort(slides_client, sort):
+    response = slides_client.get("/api/v1/slides/presentations", params={"sort": sort})
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "invalid_sort"
 
 
 def test_slides_presentations_list_and_search_include_pagination_metadata(slides_client):
@@ -2278,6 +2313,82 @@ def test_slides_generate_from_rag_empty_owner_corpus(slides_client, monkeypatch)
     response = slides_client.post("/api/v1/slides/generate/from-rag", json={"query": "Missing reference"})
     assert response.status_code == 404
     assert response.json()["detail"] == "rag_no_results"
+
+
+@pytest.fixture
+def slides_chat_db(slides_client, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    db = CharactersRAGDB(tmp_path / "chat.db", client_id="1")
+    monkeypatch.setitem(slides_client.app.dependency_overrides, get_chacha_db_for_user, lambda: db)
+    try:
+        yield db, db.add_conversation({"title": "Chat history"})
+    finally:
+        db.close_connection()
+
+
+def test_slides_chat_history_reaches_generator_in_order(slides_client, slides_chat_db, monkeypatch):
+    db, chat_id = slides_chat_db
+    contents = [f"turn {index}" for index in range(500)] + ["final orchid marker"]
+    with db.transaction() as conn:
+        for index in reversed(range(len(contents))):
+            db.add_message(
+                {
+                    "conversation_id": chat_id,
+                    "sender": "user",
+                    "content": contents[index],
+                    "timestamp": f"2026-01-01T00:{index // 60:02}:{index % 60:02}.000000Z",
+                },
+                conn=conn,
+            )
+    seen = []
+    generate = slides_ep._slides_generator.SlidesGenerator.generate_from_text
+
+    def capture(self, **kwargs):
+        seen.append(kwargs["source_text"])
+        return generate(self, **kwargs)
+
+    monkeypatch.setattr(slides_ep._slides_generator.SlidesGenerator, "generate_from_text", capture)
+    monkeypatch.setattr(slides_ep._slides_generator, "perform_chat_api_call", _build_llm_stub("History"))
+    url = "/api/v1/slides/generate/from-chat"
+    request = {"conversation_id": chat_id, "theme": "black"}
+    expected = "\n".join(f"user: {text}" for text in contents)
+    ok = slides_client.post(url, json=request)
+    assert ok.status_code == 200
+    assert seen == [expected]
+    too_large = slides_client.post(url, json={**request, "max_source_chars": len(expected) - 1})
+    assert too_large.status_code == 413
+    assert too_large.json()["detail"]["max_source_chars"] == len(expected) - 1
+    chunked = slides_client.post(url, json={**request, "max_source_chars": 10, "enable_chunking": True})
+    assert chunked.status_code == 200
+    assert seen == [expected, expected]
+    limited = slides_client.post(url, json={**request, "max_source_tokens": 1})
+    assert limited.status_code == 413
+    assert limited.json()["detail"]["max_source_tokens"] == 1
+
+
+def test_slides_chat_history_empty_and_overflow(slides_client, slides_chat_db, monkeypatch):
+    db, chat_id = slides_chat_db
+    url = "/api/v1/slides/generate/from-chat"
+    payload = {"conversation_id": chat_id, "theme": "black"}
+    empty = slides_client.post(url, json=payload)
+    assert empty.status_code == 404
+    assert empty.json()["detail"] == "conversation_empty"
+
+    settings = slides_ep._slides_generator.settings
+    monkeypatch.setitem(settings, "SLIDES_MAX_SOURCE_CHARS", 20)
+    monkeypatch.setitem(settings, "SLIDES_MAX_SOURCE_CHUNKS", 1)
+    monkeypatch.setitem(settings, "TOKEN_CHAR_APPROX_DIVISOR", 4)
+    db.add_message({"conversation_id": chat_id, "sender": "user", "content": "x" * 17000})
+    monkeypatch.setattr(slides_ep._slides_generator, "perform_chat_api_call", _build_llm_stub("History"))
+    for chunked in (False, True):
+        oversized = slides_client.post(url, json={**payload, "enable_chunking": chunked})
+        assert oversized.status_code == 413
+        detail = oversized.json()["detail"]
+        assert detail["code"] == "input_too_large"
+        assert detail.get("max_source_chars") == (None if chunked else 20)
+    larger = slides_client.post(url, json={**payload, "max_source_chars": 17006})
+    assert larger.status_code == 200
 
 
 def test_slides_generate_from_chat_uses_stubbed_llm(slides_client_with_sources, monkeypatch):

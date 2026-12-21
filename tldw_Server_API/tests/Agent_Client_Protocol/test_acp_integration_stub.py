@@ -169,7 +169,7 @@ async def test_runtime_policy_refresh_applies_updated_permissions(admitted_permi
                 policy_refresh_error=None,
             )
 
-        async def get_session(self, _session_id: str):
+        async def get_session_metadata(self, _session_id: str):
             return self.record
 
         async def update_policy_snapshot_state(self, _session_id: str, **kwargs):
@@ -281,7 +281,7 @@ async def test_low_risk_permission_reuses_cached_runtime_snapshot(admitted_permi
                 policy_refresh_error=None,
             )
 
-        async def get_session(self, _session_id: str):
+        async def get_session_metadata(self, _session_id: str):
             return self.record
 
         async def update_policy_snapshot_state(self, _session_id: str, **kwargs):
@@ -383,7 +383,7 @@ async def test_failed_runtime_policy_refresh_fails_closed(admitted_permission_pr
                 policy_refresh_error=None,
             )
 
-        async def get_session(self, _session_id: str):
+        async def get_session_metadata(self, _session_id: str):
             return self.record
 
         async def update_policy_snapshot_state(self, _session_id: str, **kwargs):
