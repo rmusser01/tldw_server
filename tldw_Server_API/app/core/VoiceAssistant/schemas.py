@@ -130,6 +130,8 @@ class VoiceSessionContext(BaseModel):
 
     Tracks conversation history, pending confirmations, and session state.
     """
+    # Set only by direct create_session callers until the router or store takes ownership.
+    awaiting_first_save: bool = Field(default=False, exclude=True, repr=False)
     session_id: str = Field(..., description="Unique session identifier")
     user_id: int = Field(..., description="User ID for the session")
     state: VoiceSessionState = Field(

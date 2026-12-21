@@ -1097,42 +1097,57 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
         # Create session
         session_manager = _VoiceAssistant.get_voice_session_manager()
         await session_manager.start()
-        session, _ = await session_manager.get_or_create_session(
-            session_id=None,
-            user_id=user_id,
-        )
-        session_id = session.session_id
-
+        # Announce a server-generated ID without taking a slot before CONFIG.
+        reserved_id = str(uuid.uuid4())
         session_persisted = None
         try:
             db = await _ChaCha_Notes_DB_Deps.get_chacha_db_for_user_id(user_id, client_id="voice_assistant")
-            # Sockets own their ChaCha checkouts outside the HTTP middleware.
-            await asyncio.to_thread(
-                chacha_operation(independent=True)(_VoiceAssistant.save_voice_session), db, session.model_copy(deep=True)
-            )
-        except Exception:  # noqa: BLE001 - a full pool or a DB error degrades the session, not the socket
+        except Exception:  # noqa: BLE001 - a DB error degrades the session, not the socket
             logger.warning("Voice assistant DB init failed")
             session_persisted = False
-        else:
-            try:
-                registry = _VoiceAssistant.get_voice_command_registry()
-                registry.load_defaults()
-                commands = await asyncio.to_thread(
-                    chacha_operation(independent=True)(registry.load_user_commands), db, user_id, include_disabled=True
-                )
-                registry.apply_user_commands(user_id, commands)
-            except Exception:  # noqa: BLE001 - optional command refresh may fail after a durable session save
-                logger.warning("Failed to refresh voice commands from DB")
+
+        async def ensure_session(requested: str | None = None) -> str:
+            """Resolve CONFIG or lazily start a session for a command without CONFIG."""
+            nonlocal session_id, db, session_persisted
+            if session_id and (not requested or db is None):
+                return session_id
+            session, created = await session_manager.get_or_create_session(
+                session_id=requested if db is not None else None, user_id=user_id, db=db,
+                reserved_id=reserved_id if session_id is None else None,
+            )
+            session_id = session.session_id
+            if created and db is not None:
+                try:
+                    await asyncio.to_thread(
+                        chacha_operation(independent=True)(_VoiceAssistant.save_voice_session),
+                        db, session.model_copy(deep=True),
+                    )
+                except Exception:  # noqa: BLE001 - keep the socket usable when storage is unavailable
+                    logger.warning("Voice assistant session save failed")
+                    session_persisted = False
+                    db = None
+                else:
+                    try:
+                        registry = _VoiceAssistant.get_voice_command_registry()
+                        registry.load_defaults()
+                        commands = await asyncio.to_thread(
+                            chacha_operation(independent=True)(registry.load_user_commands),
+                            db, user_id, include_disabled=True,
+                        )
+                        registry.apply_user_commands(user_id, commands)
+                    except Exception:  # noqa: BLE001 - optional command refresh after durable save
+                        logger.warning("Failed to refresh voice commands from DB")
+            return session_id
 
         await websocket.send_json(
             WSAuthOKMessage(
                 user_id=user_id,
-                session_id=session_id,
+                session_id=reserved_id,
                 session_persisted=session_persisted,
             ).model_dump(exclude_none=True)
         )
 
-        logger.info(f"Voice assistant WebSocket authenticated: user={user_id}, session={session_id}")
+        logger.info(f"Voice assistant WebSocket authenticated: user={user_id}")
 
         # Main message loop
         router_instance = _VoiceAssistant.get_voice_command_router()
@@ -1197,20 +1212,23 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                     config["tts_model"] = resolved_tts.model
                     config["tts_voice"] = resolved_tts.voice
 
-                    # Resume existing session if provided
-                    if message.get("session_id"):
-                        existing = await session_manager.get_session(message["session_id"])
-                        if existing and existing.user_id == user_id:
-                            session_id = existing.session_id
-                            session = existing
+                    try:
+                        await ensure_session(message.get("session_id"))
+                    except Exception as exc:  # noqa: BLE001 - never fall back to a stale cached confirmation
+                        logger.warning("Voice session lookup failed ({})", type(exc).__name__)
+                        await websocket.send_json(
+                            WSErrorMessage(error="Could not load voice session", recoverable=True).model_dump()
+                        )
+                        continue
 
                     await websocket.send_json(
                         WSConfigAckMessage(
                             session_id=session_id,
+                            session_persisted=session_persisted,
                             stt_model=config["stt_model"],
                             tts_provider=config["tts_provider"],
                             tts_model=config["tts_model"],
-                        ).model_dump()
+                        ).model_dump(exclude_none=True)
                     )
 
                 elif msg_type == WSMessageType.AUDIO.value:
@@ -1244,7 +1262,7 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                             websocket=websocket,
                             text=text,
                             user_id=user_id,
-                            session_id=session_id,
+                            session_id=await ensure_session(),
                             config=config,
                             router_instance=router_instance,
                             db=db,
@@ -1260,7 +1278,7 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                             websocket=websocket,
                             audio_bytes=audio_buffer,
                             user_id=user_id,
-                            session_id=session_id,
+                            session_id=await ensure_session(),
                             config=config,
                             router_instance=router_instance,
                             db=db,
@@ -1280,7 +1298,20 @@ async def _serve_voice_socket(websocket: _VoiceSocket) -> None:
                     websocket.command = None
                     audio_buffer.clear()
                     discard_until_boundary = False
-                    await session_manager.set_pending_intent(session_id, None)
+                    if session_id:
+                        try:
+                            cancelled = await session_manager.cancel_pending(session_id, user_id, db)
+                        except Exception as exc:  # noqa: BLE001 - keep WebSocket session responsive on storage errors
+                            logger.warning("Voice cancellation failed ({})", type(exc).__name__)
+                            await websocket.send_json(
+                                WSErrorMessage(error="Could not cancel voice operation", recoverable=True).model_dump()
+                            )
+                            continue
+                        if not cancelled:
+                            await websocket.send_json(
+                                WSErrorMessage(error="Voice session changed during cancellation", recoverable=True).model_dump()
+                            )
+                            continue
                     await websocket.send_json(
                         WSStateChangeMessage(
                             state=VoiceAssistantState.IDLE,
