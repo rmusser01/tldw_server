@@ -103,6 +103,7 @@ _RAG_NEW_UNIT = [
     "test_post_verifier",
     "test_pre_retrieval_clarification_metrics",
     "test_pre_retrieval_clarification_pipeline",
+    "test_query_classifier",
     "test_quick_wins_spell_check_compat",
     "test_rag_endpoint_contract_cleanup",
     "test_rag_pipeline_types",
@@ -140,11 +141,13 @@ _RAG_NEW_INTEGRATION = [
     "test_rag_doc_researcher_api",
     "test_rag_integration",
     "test_rag_request_contract_parity",
+    "test_rag_retrieval_owner",
     "test_rag_stream_parity",
     "test_rag_strict_extractive_nli_api",
 ]
 _RAG_OLD = [
     "test_unified_pipeline_document_serialization",
+    "test_document_table_processing",
     "test_unified_schema_and_pipeline",
     "test_doc_researcher_features",
     "test_knowledge_qa_live_regressions",
