@@ -37,16 +37,27 @@ _ACTIONS = (
     {"state": "reaction.cheer", "trigger": "click", "category": "reaction"},
     {"state": "idle", "trigger": "ambient", "category": "idle_variant"},
 )
+# The archive fingerprints source bytes. Equivalent PNG encoders can produce
+# different IDAT streams for this same 2x3 translucent pose.
+_STILL_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000002000000030806000000b9eade81"
+    "0000001549444154789c63b409486960606060600211280c002334017679ec8598"
+    "0000000049454e44ae426082"
+)
 _FRAME_PATH = "assets/persona_visuals/000.png"
 _GOLDEN = Path(__file__).parent / "fixtures" / "chatbook" / "video-fallback-golden.tldw-persona-vpack"
+
+
+def test_chatbook_source_pose_pixels():
+    with Image.open(io.BytesIO(_STILL_PNG)) as pose:
+        assert pose.mode == "RGBA" and pose.size == (2, 3)  # nosec B101 - pytest assertion
+        assert pose.tobytes() == bytes((60, 80, 100, 128)) * 6  # nosec B101 - pytest assertion
 
 
 @pytest.fixture
 def video_pack(tmp_path, monkeypatch):
     """Supply stable pack rows and on-disk asset bytes to the real ZIP exporter."""
-    image = io.BytesIO()
-    Image.new("RGBA", (2, 3), (60, 80, 100, 128)).save(image, format="PNG")
-    still = image.getvalue()
+    still = _STILL_PNG
     storage = tmp_path / "visuals"
     storage.mkdir()
     monkeypatch.setattr(DatabasePaths, "get_user_persona_visuals_dir", lambda user_id: storage)

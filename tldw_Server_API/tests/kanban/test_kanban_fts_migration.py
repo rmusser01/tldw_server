@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Event
 
 import pytest
+from cachetools import LRUCache
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -58,6 +60,21 @@ def _legacy(db: KanbanDB, card_list: dict) -> tuple[int, int, int]:
     return ids[0], ids[1], ids[2]
 
 
+@contextmanager
+def _isolated_kanban_cache() -> Iterator[LRUCache]:
+    """Retire only this test's handles and restore the process cache before reopen."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        cache = LRUCache(maxsize=kanban_deps.MAX_CACHED_KANBAN_DB_INSTANCES)
+        monkeypatch.setattr(kanban_deps, "_kanban_db_instances", cache)
+        monkeypatch.setattr(kanban_deps, "_kanban_db_generation", [0])
+        monkeypatch.setattr(kanban_deps, "_kanban_db_pending", {})
+        monkeypatch.setattr(kanban_deps, "_kanban_db_health_checks", {})
+        try:
+            yield cache
+        finally:
+            kanban_deps.close_all_kanban_db_instances()
+
+
 def test_warm_http_and_reopen_preserve_catalog(
     temp_db_path: Path, sample_board: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -71,16 +88,18 @@ def test_warm_http_and_reopen_preserve_catalog(
         return conn
 
     monkeypatch.setattr(KanbanDB, "_connect", traced)
-    monkeypatch.setattr(kanban_deps, "_kanban_db_instances", {})
-    monkeypatch.setattr(kanban_deps, "_kanban_db_health_checks", {})
     app = FastAPI()
     app.include_router(kanban_boards.router, prefix="/api/v1/kanban")
     app.dependency_overrides[get_request_user] = lambda: User(id=1, username="author", is_active=True, is_admin=True)
-    with TestClient(app) as client:
+    with _isolated_kanban_cache() as cache, TestClient(app) as client:
+        cached = []
         for _ in range(2):
             result = client.get("/api/v1/kanban/boards")
             assert result.status_code == 200, result.text
             assert result.json()["boards"][0]["id"] == sample_board["id"]
+            (instance,) = cache.values()
+            cached.append(instance)
+        assert cached[0] is cached[1]  # nosec B101 - pytest assertion
     with KanbanDB(str(temp_db_path), "1") as reopened:
         assert reopened.get_board(sample_board["id"])["name"] == sample_board["name"]
     assert _schema_counter(temp_db_path) == original
