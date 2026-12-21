@@ -44,12 +44,12 @@ from tldw_Server_API.app.core.Persona.visuals import (
 
 from .archive import (
     DEFAULT_MAX_MEMBER_SIZE_BYTES,
+    index_archive_members,
     normalize_member_name,
+    open_visual_archive,
     staged_video_member,
-    validate_archive_members,
 )
 from .codex_pet import (
-    CODEX_PET_ASSET_ID,
     CODEX_PET_SCHEMA_VERSION,
     is_codex_pet_archive,
     load_codex_pet_archive,
@@ -131,10 +131,9 @@ class PersonaVisualPackImportPreviewer:
                 target_packs=target_packs,
                 progress=progress,
             )
-        validate_archive_members(archive_path, allow_video_members=True)
         archive_sha256 = sha256_file(archive_path)
 
-        with zipfile.ZipFile(archive_path, "r") as archive:
+        with open_visual_archive(archive_path) as archive:
             manifest, pack, assets, members, asset_summary = read_native_visual_contents(archive, progress=progress)
             visual_manifest = artwork_manifest_for_import(pack)
             native_video = visual_manifest.get("renderer_type") == "video_clips"
@@ -286,18 +285,6 @@ class PersonaVisualPackImportPreviewer:
         archive_sha256 = sha256_file(archive_path)
         pack = payload.pack
         assets = payload.assets
-        visual_manifest = pack["visual_manifest"]
-        manifest_validation = validate_visual_manifest(
-            visual_manifest,
-            available_asset_ids={CODEX_PET_ASSET_ID},
-            available_asset_dimensions={
-                CODEX_PET_ASSET_ID: (
-                    int(assets[0]["width"]),
-                    int(assets[0]["height"]),
-                )
-            },
-            require_activatable=False,
-        )
         asset_summary = {
             "present_asset_items": len(assets),
             "missing_asset_items": 0,
@@ -346,7 +333,7 @@ class PersonaVisualPackImportPreviewer:
             pack=pack,
             assets=assets,
             asset_summary=asset_summary,
-            resolved_required_states=manifest_validation.resolved_required_states,
+            resolved_required_states=payload.resolved_required_states,
         )
         self._progress(progress, "completed", {"archive_sha256": archive_sha256})
         return {
@@ -382,11 +369,7 @@ class PersonaVisualPackImportPreviewer:
 
 
 def _archive_members_by_normalized_name(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
-    members: dict[str, zipfile.ZipInfo] = {}
-    for info in archive.infolist():
-        if not info.is_dir():
-            members[normalize_member_name(info.filename)] = info
-    return members
+    return index_archive_members(archive, native=True, allow_video_members=True)
 
 
 def _read_required_json(
