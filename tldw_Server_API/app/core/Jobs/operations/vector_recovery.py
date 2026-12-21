@@ -92,10 +92,10 @@ def acquire_vector_reconciliation(
     )
     where = (
         f"domain={p} AND queue={p} AND job_type={p} AND resource={p} AND status='processing' "
-        f"AND {expired} AND {deployment}={p} "
+        f"AND {expired} AND substr({deployment},1,{vector.RECOVERY_TAG_HEX})={p} "
         f"AND EXISTS ({_POINTER} AND v.phase IN ('dispatched','publishing','reconciling'))"
     )
-    params = (vector.DOMAIN, queue, vector.JOB_TYPE, vector.RESOURCE, deployment_id)
+    params = (vector.DOMAIN, queue, vector.JOB_TYPE, vector.RESOURCE, vector.recovery_scope(deployment_id))
     with manager._vector_store() as store:
         # Discovery grants no authority. Lock and recheck each delivery separately
         # so a broken head or reservation cannot invalidate the whole page.

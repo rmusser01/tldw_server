@@ -178,6 +178,48 @@ async def test_live_multi_user_grant_and_revocation(
 
 
 @pytest.mark.asyncio
+async def test_revoke_while_waiting_for_prepared_storage_stops_transport(
+    source: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A grant can disappear during the final guarded generation read after quota."""
+    from tldw_Server_API.app.core.Workspaces import vector_execution as run
+    from tldw_Server_API.app.core.Workspaces import vector_publication as publication
+
+    journal = publication.journal
+    storage = {"USER_DB_BASE_DIR": str(tmp_path), "chroma_client_settings": {"backend": "persistent"}}
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    monkeypatch.setattr(publication, "_storage", lambda: storage)
+    monkeypatch.setattr(publication, "resolve_vector_space", lambda *_: source.route.space)
+    monkeypatch.setattr(policy, "preflight_vectors", publication.preflight_vectors)
+    monkeypatch.setattr(run, "vector_deployment_id", policy.vector_deployment_id)
+    source.route.timeout_seconds = 60
+    offer = await policy.resolve_vector_offer(source.principal, "ws", "s")
+    monkeypatch.setattr(journal, "locked_projection", lambda *_: nullcontext((source.media, lambda: offer.snapshot)))
+    payload = offer.payload(journal.reserve_media_generation("401", storage))
+    assert admit(source.jobs, **payload).kind == "created"
+    attempt = acquire(source.jobs)
+    prepared_target = journal.prepared_target
+    transport = Mock()
+
+    def revoke_during_read(*args, **kwargs):
+        source.settings.SINGLE_USER_DEFAULT_PERMISSIONS = []
+        return prepared_target(*args, **kwargs)
+
+    async def after_quota(route, texts, *, before_send):
+        monkeypatch.setattr(journal, "prepared_target", revoke_during_read)
+        await before_send()
+        transport()
+        return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(run, "embed_approved_batch", after_quota)
+    assert await run.execute_vector_attempt(attempt, manager=source.jobs) is None
+    transport.assert_not_called()
+    assert source.jobs.get_job(attempt.job_id)["error_code"] == "workspace_vector_permission_denied"
+
+
+@pytest.mark.asyncio
 async def test_retry_rechecks_consent_on_each_batch(source: SimpleNamespace) -> None:
     """An attempt must use its admitted predecessor and always recheck live authority."""
     with scoped_context(user_id=401, is_admin=True):

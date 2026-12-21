@@ -93,11 +93,23 @@ def _validate(snapshot: VectorSnapshot, space: VectorSpace) -> None:
             raise ValueError("media_vector_input_invalid")
 
 
-def preflight_vectors(owner: str, snapshot: VectorSnapshot, space: VectorSpace) -> VectorProof | None:
-    """Check existing capacity and return only evidence matching the requested snapshot and route."""
+def preflight_vectors(
+    owner: str,
+    snapshot: VectorSnapshot,
+    space: VectorSpace,
+    *,
+    prepared: tuple[ResourceAttempt, dict[str, Any]] | None = None,
+) -> VectorProof | None:
+    """Inspect capacity, proof and any prepared generation under one owner guard."""
     _validate(snapshot, space)
-    with journal.existing_publication_session(owner, _storage()) as manager:
+    storage = _storage()
+    with journal.existing_publication_session(owner, storage) as manager:
         proof = journal.inspect_publication(manager, snapshot.media_id, len(snapshot.chunks), space.dimensions)
+        if prepared is not None:
+            attempt, payload = prepared
+            if payload["owner_user_id"] != owner:
+                raise ValueError("media_vector_owner_mismatch")
+            _write_target(attempt, payload, snapshot, space, guarded_storage=storage)
     if (
         proof is None
         or proof.media_uuid != snapshot.media_uuid
@@ -150,12 +162,13 @@ def prepare_publication(
 
 
 def _target(
-    attempt: ResourceAttempt, payload: dict[str, Any], *, for_write: bool
+    attempt: ResourceAttempt, payload: dict[str, Any], *, for_write: bool, guarded_storage: dict[str, Any] | None = None
 ) -> tuple[PublicationAttempt, str, str]:
     """Never rediscover a dispatched target from a potentially deleted source."""
     owner, command = _identity(attempt, payload)
-    storage = _storage()
-    with journal.existing_publication_session(owner, storage) if for_write else nullcontext():
+    storage = _storage() if guarded_storage is None else guarded_storage
+    need_guard = for_write and guarded_storage is None
+    with journal.existing_publication_session(owner, storage) if need_guard else nullcontext():
         return journal.prepared_target(
             owner,
             storage,
@@ -167,9 +180,24 @@ def _target(
         )
 
 
-def check_prepared_generation(attempt: ResourceAttempt, payload: dict[str, Any]) -> None:
-    """Recheck the exact prepared command and Media fences before dispatch or cutoff."""
-    _target(attempt, payload, for_write=True)
+def _write_target(
+    attempt: ResourceAttempt,
+    payload: dict[str, Any],
+    snapshot: VectorSnapshot,
+    space: VectorSpace,
+    *,
+    guarded_storage: dict[str, Any] | None = None,
+) -> PublicationAttempt:
+    """Require the exact prepared snapshot and route both before dispatch and at publication."""
+    target, revision, route = _target(attempt, payload, for_write=True, guarded_storage=guarded_storage)
+    if (
+        target.media_id != snapshot.media_id
+        or snapshot.media_uuid != payload["media_uuid"]
+        or revision != snapshot.input_revision
+        or route != settings_fingerprint(asdict(space))
+    ):
+        raise ValueError("media_vector_source_changed")
+    return target
 
 
 def publish_vectors(
@@ -182,15 +210,8 @@ def publish_vectors(
     """After the Jobs cutoff, stage status and certify only the resulting Media revision."""
     from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 
-    target, revision, route = _target(attempt, payload, for_write=True)
+    target = _write_target(attempt, payload, snapshot, space)
     _validate(snapshot, space)
-    if (
-        target.media_id != snapshot.media_id
-        or snapshot.media_uuid != payload["media_uuid"]
-        or revision != snapshot.input_revision
-        or route != settings_fingerprint(asdict(space))
-    ):
-        raise ValueError("media_vector_source_changed")
     if len(embeddings) != len(snapshot.chunks) or any(len(values) != space.dimensions for values in embeddings):
         raise ValueError("media_vector_dimension_invalid")
     metadata = [

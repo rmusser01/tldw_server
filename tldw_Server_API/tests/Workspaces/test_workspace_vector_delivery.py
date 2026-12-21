@@ -84,7 +84,22 @@ async def test_paid_delivery_and_proof_only_recovery(
             assert proof.input_revision == media.read_vector_snapshot(content, mid).input_revision
 
             sql(manager, "UPDATE jobs SET leased_until='2000-01-01' WHERE uuid=?", (job["uuid"],))
+            # Reconciliation owns no provider work. A replacement may have a new
+            # credential, but never different storage or a different authority.
+            deployment["embedding_api_key"] = "replacement-only"
+            with monkeypatch.context() as changed:
+                changed.setattr(policy, "vector_storage_id", lambda: "different-store")
+                claim["deployment_id"] = policy.vector_deployment_id()
+                manager.register_vector_worker(**claim)
+                assert manager.acquire_vector_reconciliation(**claim) is None
+            claim["deployment_id"] = policy.vector_deployment_id()
+            assert claim["deployment_id"] != identity
+            manager.register_vector_worker(**claim)
+            route = VectorRoute(**claim, lease_seconds=60)
             recovered = manager.acquire_vector_reconciliation(**claim)
+            assert recovered is not None and recovered["uuid"] == job["uuid"]
+            with pytest.raises(ValueError, match="Invalid vector delivery"):
+                await dispatch(recovered, manager, route, reconciliation=False)
             await dispatch(recovered, manager, route, reconciliation=True)
             assert manager.get_job(job["id"])["status"] == "completed"
             post.assert_awaited_once()

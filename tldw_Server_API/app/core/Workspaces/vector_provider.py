@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.RAG.rag_service.vector_search_space import resolve_vector_space
 from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context
+from tldw_Server_API.app.core.Workspaces.vector_limits import deployment_limits
 
 _BOUNDARY_ERRORS: tuple[type[BaseException], ...] = (
     *provider_runtime._EMBEDDINGS_NONCRITICAL_EXCEPTIONS,
@@ -57,11 +58,11 @@ class ApprovedRoute:
     max_batch_bytes: int
     timeout_seconds: float
     _owner: int = field(repr=False)
-    _max_tokens: int = field(repr=False)
+    _max_text_bytes: int = field(repr=False)
 
     def validate_text(self, text: str) -> None:
         """Use a conservative byte bound, never download a tokenizer or estimate by averaging."""
-        if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > min(32768, self._max_tokens):
+        if not isinstance(text, str) or not text.strip() or len(text.encode("utf-8")) > self._max_text_bytes:
             raise ValueError("vector_input_limit")
 
 
@@ -118,9 +119,14 @@ def _deployment(owner: int, signing_key: bytes) -> tuple[ApprovedRoute, str, str
     token_limit = configured.get(qualified, configured.get(model, spec.max_length))
     # Leave room for the sentence encoder's start/end tokens.
     tokens = _limit(token_limit, spec.max_length, widths[1] - 2 if widths else spec.max_length)
-    chunks = _limit(32, provider_runtime.MAX_BATCH_SIZE, deployment.get("max_batch_size", 32))
-    batch_bytes = _limit(131072, deployment.get("max_batch_bytes", 131072))
-    timeout = float(_limit(60, provider_runtime.REQUEST_TIMEOUT, deployment.get("timeout_seconds", 60)))
+    limits = deployment_limits()
+    chunks = _limit(
+        limits.max_batch_chunks, provider_runtime.MAX_BATCH_SIZE, deployment.get("max_batch_size", limits.max_batch_chunks)
+    )
+    batch_bytes = _limit(limits.max_batch_bytes, deployment.get("max_batch_bytes", limits.max_batch_bytes))
+    timeout = float(_limit(
+        limits.call_seconds, provider_runtime.REQUEST_TIMEOUT, deployment.get("timeout_seconds", limits.call_seconds)
+    ))
 
     identity = (
         "workspace-deployment-v1",
@@ -135,9 +141,11 @@ def _deployment(owner: int, signing_key: bytes) -> tuple[ApprovedRoute, str, str
         chunks,
         batch_bytes,
         timeout,
+        limits._asdict(),
     )
     revision = hmac.digest(signing_key, json.dumps(identity, separators=(",", ":")).encode(), "sha256").hex()
-    return ApprovedRoute(space, revision, chunks, batch_bytes, timeout, owner, tokens), endpoint, key
+    route = ApprovedRoute(space, revision, chunks, batch_bytes, timeout, owner, min(tokens, limits.max_chunk_bytes))
+    return route, endpoint, key
 
 
 def embedding_deployment_revision() -> str:

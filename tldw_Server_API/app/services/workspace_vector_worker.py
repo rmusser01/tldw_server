@@ -62,7 +62,7 @@ async def dispatch(
         or job["resource"] != vector.RESOURCE
         or job["queue"] != route.queue
         or job["worker_id"] != route.worker_id
-        or payload["deployment_id"] != route.deployment_id
+        or not vector.matches_deployment(payload["deployment_id"], route.deployment_id, reconciliation=reconciliation)
         or payload["owner_user_id"] != job["owner_user_id"]
         or job.get("vector_phase", "reserved") != ("reconciling" if reconciliation else "reserved")
     ):

@@ -172,12 +172,13 @@ def test_prepared_generation_rechecks_persistent_fences(source, storage, space, 
 
     db, snapshot, attempt, payload = source
     worker.prepare_publication(attempt, payload, snapshot, space)
-    worker.check_prepared_generation(replace(attempt, lease_id="renewed"), payload)
+    renewed = replace(attempt, lease_id="renewed")
+    assert worker.preflight_vectors(OWNER, snapshot, space, prepared=(renewed, payload)) is None
     assert not DatabasePaths.resolve_user_chroma_directory(OWNER).exists()
     with pytest.raises(ChromaStorageError, match="media_vector_receipt_mismatch"):
-        worker.check_prepared_generation(attempt, dict(payload, source_id="different"))
+        worker.preflight_vectors(OWNER, snapshot, space, prepared=(attempt, dict(payload, source_id="different")))
     with pytest.raises(ChromaStorageError, match="media_vector_receipt_mismatch"):
-        worker.check_prepared_generation(replace(attempt, job_uuid=str(uuid4())), payload)
+        worker.preflight_vectors(OWNER, snapshot, space, prepared=(replace(attempt, job_uuid=str(uuid4())), payload))
     if fence == "publication":
         successor = replace(attempt, job_uuid=str(uuid4()))
         newer = dict(payload, media_generation=journal.reserve_media_generation(OWNER, storage))
@@ -190,7 +191,7 @@ def test_prepared_generation_rechecks_persistent_fences(source, storage, space, 
         assert not worker.recover_publication(attempt, payload).committed
     before = media.read_vector_snapshot(db, snapshot.media_id)
     with pytest.raises(journal.MediaGenerationSuperseded):
-        worker.check_prepared_generation(attempt, payload)
+        worker.preflight_vectors(OWNER, snapshot, space, prepared=(attempt, payload))
     with pytest.raises(journal.MediaGenerationSuperseded):
         worker.publish_vectors(attempt, payload, snapshot, space, VALUES)
     assert not worker.recover_publication(attempt, payload).committed

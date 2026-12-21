@@ -37,6 +37,7 @@ def runtime(vector_manager, monkeypatch):
 
     manager = vector_manager
     job = admit(manager).job
+    assert job is not None
     attempt = acquire(manager)
     texts = ["alpha", "beta", "gamma"]
     snapshot = VectorSnapshot(
@@ -57,8 +58,9 @@ def runtime(vector_manager, monkeypatch):
     async def provider(current, batch, *, before_send):
         await before_send()
         context = current_llm_call_context()
-        assert context.user_id == get_scope().user_id == 1
-        assert not get_scope().is_admin and not context.exempt and not context.prechecked
+        scope = get_scope()
+        assert scope is not None and context.user_id == scope.user_id == 1
+        assert not scope.is_admin and not context.exempt and not context.prechecked
         assert context.provider_credentials is None
         assert not manager._RLS_IS_ADMIN.get() and manager._RLS_OWNER_USER_ID.get() == "1"
         receipt = manager.read_vector_attempts(owner_user_id="1", workspace_id="w1", source_ids=["s1"])
@@ -70,8 +72,6 @@ def runtime(vector_manager, monkeypatch):
     monkeypatch.setattr(run, "validate_vector_attempt", state.validate)
     monkeypatch.setattr(run, "embed_approved_batch", state.embed)
     monkeypatch.setattr(run, "prepare_publication", state.prepare)
-    state.check_generation = Mock()
-    monkeypatch.setattr(run, "check_prepared_generation", state.check_generation)
     monkeypatch.setattr(run, "publish_vectors", state.publish)
     monkeypatch.setattr(run, "recover_publication", state.recover)
     monkeypatch.setattr(run, "vector_deployment_id", lambda: DEPLOYMENT)
@@ -84,10 +84,13 @@ async def test_batches_are_owner_scoped_and_success_is_not_repeated(runtime):
         exempt=True, user_id=99, provider_credentials=object(), prechecked=True,
     ):
         assert await r.run.execute_vector_attempt(r.attempt, manager=r.manager) == r.committed
-        assert get_scope().user_id == 99 and current_llm_call_context().exempt
+        scope = get_scope()
+        assert scope is not None and scope.user_id == 99 and current_llm_call_context().exempt
     assert await r.run.execute_vector_attempt(r.attempt, manager=r.manager) is None
     assert [call.args[1] for call in r.embed.await_args_list] == [["alpha", "beta"], ["gamma"]]
-    assert r.validate.await_count >= 3
+    initial, *checkpoints = r.validate.await_args_list
+    assert not initial.kwargs.get("prepared")
+    assert len(checkpoints) == 5 and all(call.kwargs["prepared"] for call in checkpoints)
     assert r.publish.call_count == 1
     assert r.manager.get_job(r.attempt.job_id)["status"] == "completed"
 
@@ -153,14 +156,19 @@ async def test_presence_loss_before_dispatch_leaves_reservation_recoverable(runt
 async def test_generation_superseded_during_first_call_stops_next_call_or_cutoff(runtime, batch_size):
     r = runtime
     r.route.max_batch_chunks = batch_size
-    calls = []
+    calls: list[list[str]] = []
+
+    async def validate(attempt, snapshot, *, payload, prepared=False):
+        if prepared and calls:
+            raise ValueError("superseded")
+        return r.route
 
     async def supersede(route, texts, *, before_send):
         await before_send()
         calls.append(texts)
-        r.check_generation.side_effect = ValueError("superseded")
         return [[1, 2]] * len(texts)
 
+    r.validate.side_effect = validate
     r.embed.side_effect = supersede
     await r.run.execute_vector_attempt(r.attempt, manager=r.manager)
     assert len(calls) == 1

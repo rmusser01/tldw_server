@@ -115,6 +115,18 @@ def test_pause_blocks_new_not_exact_replay(vector_manager, action):
     assert admit(jm, action="retry", predecessor_uuid=job["uuid"], media_generation=103).kind == "rejected"
 
 
+def test_recovery_compatible_worker_cannot_claim_paid_work_after_rotation(vector_manager):
+    """Sharing a journal is never enough to claim a paid lease."""
+    manager = vector_manager
+    original = admit(manager).job
+    rotated = DEPLOYMENT[:-1] + ("0" if DEPLOYMENT[-1] != "0" else "1")
+    worker = dict(worker_id="indexer", queue=ROUTE, deployment_id=rotated)
+    manager.register_vector_worker(**worker)
+    assert manager.acquire_vector_job(**worker) is None
+    assert manager.acquire_vector_reconciliation(**worker) is None
+    assert manager.get_job(original["id"])["status"] == "queued"
+
+
 def test_unavailable_earlier_attempt_does_not_starve_other_owners(vector_manager):
     jm = vector_manager
     stale = admit(jm).job

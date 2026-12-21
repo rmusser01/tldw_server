@@ -99,9 +99,14 @@ def vector_deployment_id() -> str:
     storage = vector_storage_id()
     if not isinstance(storage, str) or not storage.strip():
         raise RuntimeError("vector_storage_unavailable")
-    identity["embedding"] = embedding_deployment_revision()
+    # A key rotation must not strand an already-published attempt. Keep the
+    # journal authority stable while requiring both tags for every paid claim.
     digest = settings_fingerprint({**identity, "storage": storage})
-    return hmac.digest(derive_hmac_key(), b"workspace-vector-v1:" + digest.encode(), "sha256").hex()
+    key = derive_hmac_key()
+    storage_tag = hmac.digest(key, b"workspace-vector-journal-v1:" + digest.encode(), "sha256").hex()
+    revision = embedding_deployment_revision()
+    paid_tag = hmac.digest(key, b"workspace-vector-paid-v1:" + revision.encode(), "sha256").hex()
+    return storage_tag[:contract.RECOVERY_TAG_HEX] + paid_tag[contract.RECOVERY_TAG_HEX:]
 
 
 def _account(owner: int) -> tuple[list[str], list[str]]:
@@ -250,6 +255,7 @@ def _chunk_revision(snapshot: VectorSnapshot) -> str:
 async def _resolve(
     principal: AuthPrincipal, workspace_id: str, source_id: str,
     *, admitted: dict[str, Any] | None = None, expected: VectorSnapshot | None = None,
+    prepared: ResourceAttempt | None = None,
 ) -> VectorOffer:
     """Recompute mutable facts for both admission and the final pre-publication check."""
     owner = str(principal.user_id)
@@ -259,7 +265,12 @@ async def _resolve(
     deployment = await asyncio.to_thread(vector_deployment_id)
     route = await resolve_approved_route(principal)
     await asyncio.to_thread(plan_batches, snapshot, route)
-    proof = await asyncio.to_thread(preflight_vectors, owner, snapshot, route.space)
+    if prepared is None:
+        proof = await asyncio.to_thread(preflight_vectors, owner, snapshot, route.space)
+    else:
+        if admitted is None:
+            raise ValueError("vector_refresh_required")
+        proof = await asyncio.to_thread(preflight_vectors, owner, snapshot, route.space, prepared=(prepared, admitted))
     # Preflight may wait for another writer. Do not return a route for a removed
     # source or a grant that disappeared while we waited.
     if await _live_owner(int(owner)) != principal:
@@ -327,7 +338,7 @@ async def resolve_vector_offer(principal: AuthPrincipal, workspace_id: str, sour
 
 
 async def validate_vector_attempt(
-    attempt: ResourceAttempt, snapshot: VectorSnapshot, *, payload: dict[str, Any],
+    attempt: ResourceAttempt, snapshot: VectorSnapshot, *, payload: dict[str, Any], prepared: bool = False,
 ) -> ApprovedRoute:
     """Return only the freshly resolved route matching the exact admitted consent."""
     owner = _worker_owner(payload)
@@ -339,6 +350,7 @@ async def validate_vector_attempt(
     principal = await _live_owner(owner)
     offer = await _resolve(
         principal, payload["workspace_id"], payload["source_id"], admitted=payload, expected=snapshot,
+        prepared=attempt if prepared else None,
     )
     if offer.payload(payload["media_generation"]) != payload:
         raise ValueError("vector_refresh_required")

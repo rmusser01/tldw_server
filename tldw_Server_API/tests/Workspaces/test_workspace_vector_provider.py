@@ -268,6 +268,65 @@ async def test_deployment_revision_requires_compatible_transport(deployment, pos
     post.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "name,lower",
+    [
+        ("EXECUTION_SECONDS", 599),
+        ("CALL_SECONDS", 7),
+        ("MAX_DIMENSIONS", 768),
+        ("MAX_CHUNKS", 1000),
+        ("MAX_BYTES", 4096),
+        ("MAX_CHUNK_BYTES", 512),
+        ("MAX_BATCH_CHUNKS", 8),
+        ("MAX_BATCH_BYTES", 2048),
+    ],
+)
+async def test_deployment_budget_drift(owner, deployment, post, monkeypatch, name, lower):
+    """API and worker must agree on every ceiling, even for a tiny pending batch."""
+    setting = f"WORKSPACE_VECTOR_{name}"
+    monkeypatch.delenv(setting, raising=False)
+    api = vp.embedding_deployment_revision()
+    approved = await vp.resolve_approved_route(owner)
+    monkeypatch.setenv(setting, str(lower))
+    assert vp.embedding_deployment_revision() != api
+    assert (await vp.resolve_approved_route(owner)).revision != approved.revision
+    guard = AsyncMock()
+    with pytest.raises(RuntimeError, match="^vector_route_changed$"):
+        await vp.embed_approved_batch(approved, ["sample"], before_send=guard)
+    guard.assert_not_awaited()
+    post.assert_not_awaited()
+
+    # Overlarge settings have the same effective ceiling as an unset one.
+    monkeypatch.setenv(setting, "999999999")
+    assert vp.embedding_deployment_revision() == api
+    assert await vp.resolve_approved_route(owner) == approved
+
+
+@pytest.mark.parametrize("invalid", ["0", "-1", "invalid-private-value"])
+async def test_invalid_deployment_budget_fails_closed(owner, deployment, post, monkeypatch, invalid):
+    """Neither presence nor an owner route may fall back to a larger budget."""
+    monkeypatch.setenv("WORKSPACE_VECTOR_MAX_BYTES", invalid)
+    with pytest.raises(RuntimeError, match="^vector_route_unavailable$") as presence:
+        vp.embedding_deployment_revision()
+    with pytest.raises(RuntimeError, match="^vector_route_unavailable$") as approval:
+        await vp.resolve_approved_route(owner)
+    assert presence.value.__context__ is approval.value.__context__ is None
+    post.assert_not_awaited()
+
+
+async def test_approved_route_respects_deployment_budget(owner, deployment, post, monkeypatch):
+    """A direct dispatch must also honor stricter operator limits."""
+    monkeypatch.setenv("WORKSPACE_VECTOR_MAX_BATCH_CHUNKS", "2")
+    monkeypatch.setenv("WORKSPACE_VECTOR_MAX_BATCH_BYTES", "5")
+    monkeypatch.setenv("WORKSPACE_VECTOR_CALL_SECONDS", "3")
+    monkeypatch.setenv("WORKSPACE_VECTOR_MAX_CHUNK_BYTES", "4")
+    route = await vp.resolve_approved_route(owner)
+    assert (route.max_batch_chunks, route.max_batch_bytes, route.timeout_seconds) == (2, 5, 3)
+    with pytest.raises(ValueError, match="vector_input_limit"):
+        await vp.embed_approved_batch(route, ["abcde"], before_send=AsyncMock())
+    post.assert_not_awaited()
+
+
 async def test_rotation_during_last_authority_check_never_sends_old_key(owner, deployment, post):
     route = await vp.resolve_approved_route(owner)
 
@@ -341,7 +400,8 @@ async def test_live_sqlite_override_store(owner, local_settings, post, monkeypat
 
 
 @pytest.mark.integration
-async def test_live_postgres_override_store(isolated_test_environment, owner, local_settings, post, monkeypatch):
+@pytest.mark.usefixtures("isolated_test_environment")
+async def test_live_postgres_override_store(owner, local_settings, post, monkeypatch):
     """Read the fixture-owned PostgreSQL policy store."""
     await _check_live_store(owner, post, monkeypatch, os.environ["TEST_DATABASE_URL"], postgres=True)
 

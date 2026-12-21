@@ -14,12 +14,11 @@ from ..Jobs.manager import JobManager
 from ..Jobs.operations.vector_execution import read_vector_execution
 from ..Jobs.resource_contracts import ResourceAttempt
 from ..Usage.llm_call_context import llm_call_context
-from ..workspace_vector_contract import DOMAIN, RESOURCE
+from ..workspace_vector_contract import DOMAIN, RESOURCE, matches_deployment
 from .vector_limits import call_seconds, execution_seconds, plan_batches
 from .vector_policy import load_vector_snapshot, validate_vector_attempt, vector_deployment_id
 from .vector_provider import embed_approved_batch
 from .vector_publication import (
-    check_prepared_generation,
     prepare_publication,
     publish_vectors,
     recover_publication,
@@ -55,7 +54,8 @@ async def _run(manager: JobManager, attempt: ResourceAttempt, reconciliation: bo
     if reservation is None:
         return None
     payload, elapsed = reservation
-    if await asyncio.to_thread(vector_deployment_id) != payload["deployment_id"]:
+    active = await asyncio.to_thread(vector_deployment_id)
+    if not matches_deployment(payload["deployment_id"], active, reconciliation=reconciliation):
         if reconciliation:
             return None
         raise ValueError("vector_deployment_changed")
@@ -76,10 +76,9 @@ async def _run(manager: JobManager, attempt: ResourceAttempt, reconciliation: bo
         async def checkpoint(*, sending: bool = False) -> None:
             """The runtime may wait for quota; check again after the wait."""
             nonlocal dispatched
-            current = await validate_vector_attempt(attempt, snapshot, payload=payload)
+            current = await validate_vector_attempt(attempt, snapshot, payload=payload, prepared=True)
             if current.revision != route.revision or current.space != route.space:
                 raise ValueError("vector_route_changed")
-            await asyncio.to_thread(check_prepared_generation, attempt, payload)
             if sending and not dispatched:
                 if not await asyncio.to_thread(manager.mark_vector_dispatched, attempt):
                     raise _LostAttempt

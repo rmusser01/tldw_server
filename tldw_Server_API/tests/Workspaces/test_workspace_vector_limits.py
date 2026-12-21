@@ -58,6 +58,26 @@ def test_lower_provider_and_deployment_limits(monkeypatch):
         plan(["é", "é"])
 
 
+def test_deployment_ceilings_apply_to_planning_and_execution(monkeypatch):
+    from tldw_Server_API.app.core.Workspaces.vector_limits import call_seconds, execution_seconds
+
+    monkeypatch.setenv("WORKSPACE_VECTOR_MAX_CHUNKS", "2")
+    monkeypatch.setenv("WORKSPACE_VECTOR_MAX_CHUNK_BYTES", "2")
+    monkeypatch.setenv("WORKSPACE_VECTOR_MAX_BATCH_BYTES", "3")
+    monkeypatch.setenv("WORKSPACE_VECTOR_EXECUTION_SECONDS", "30")
+    monkeypatch.setenv("WORKSPACE_VECTOR_CALL_SECONDS", "5")
+    assert plan(["é", "é"]) == [["é"], ["é"]]
+    assert execution_seconds() == 30
+    assert call_seconds(10) == 5
+    with pytest.raises(ValueError, match="vector_limit"):
+        plan(["éa"])
+    with pytest.raises(ValueError, match="vector_limit"):
+        plan(["a", "b", "c"])
+    monkeypatch.setenv("WORKSPACE_VECTOR_MAX_DIMENSIONS", "4095")
+    with pytest.raises(ValueError, match="vector_limit"):
+        plan(["a"])
+
+
 def test_validation_checks_last_chunk_and_clamps_call_budget(monkeypatch):
     from tldw_Server_API.app.core.Workspaces.vector_limits import call_seconds, execution_seconds
 

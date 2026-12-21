@@ -16,12 +16,30 @@ RESOURCE = "workspace-vector-index"
 DOMAIN = "media_ingest"
 QUEUE_PREFIX = "workspace-vector-v1-"
 
+# The fixed-width v1 capability contains two independent 128-bit tags. Only
+# proof-only reconciliation may match the stable authority/storage tag alone.
+RECOVERY_TAG_HEX = 32
+
 _MAX_BIGINT = 2**63 - 1
 _FIELDS = frozenset({
     "version", "owner_user_id", "workspace_id", "source_id", "media_uuid",
     "binding_revision", "offer_revision", "deployment_id", "action",
     "predecessor_uuid", "generation", "media_generation",
 })
+
+
+def recovery_scope(deployment_id: str) -> str:
+    """Return the journal authority of a well-formed deployment capability."""
+    if not isinstance(deployment_id, str) or not re.fullmatch(r"[0-9a-f]{64}", deployment_id):
+        raise ValueError("invalid deployment_id")
+    return deployment_id[:RECOVERY_TAG_HEX]
+
+
+def matches_deployment(admitted: str, active: str, *, reconciliation: bool) -> bool:
+    """Only an immutable recovery lease can ignore a provider configuration change."""
+    if reconciliation:
+        return recovery_scope(admitted) == recovery_scope(active)
+    return admitted == active
 
 
 def is_vector_queue(queue: str) -> bool:
