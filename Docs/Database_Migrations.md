@@ -36,6 +36,18 @@ upgrade reads the existing rows to build indexes. It leaves the stored JSON,
 attachments and Sync history unchanged. Run the PostgreSQL upgrade with the
 migration role before opening the database with a DML-only runtime role.
 
+## ChaCha Chat Macro linked ACP branch metadata
+
+SQLite v105 and PostgreSQL v111 add nullable/defaulted linked ACP lifecycle
+columns to `chat_macro_run_branches` (`execution_strategy`, `fallback_reason`,
+`retention_intent`, `retention_source`, `acp_root_session_id`,
+`acp_latest_session_id`, `acp_generation`, `acp_history_revision`,
+`acp_history_status`, `acp_runtime_status`, `acp_active_receipt_id`,
+`acp_cleanup_receipt_id`, and `acp_history_expires_at`). Existing rows retain
+`acp_history_status = 'none'`, `acp_runtime_status = 'not_created'`, and zeroed
+generation/revision counters; legacy `retained = true` rows are not promoted to
+`saved`.
+
 ## SQLite migration transactions
 
 The `python -m tldw_Server_API.app.core.DB_Management.migrate_db` CLI defaults

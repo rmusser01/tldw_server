@@ -239,7 +239,7 @@ def _assert_union_catalog(database):
         version = (
             database._get_schema_version_postgres(connection) if postgres else database._get_db_version(connection)
         )
-        assert version == (110 if postgres else 104)
+        assert version == (111 if postgres else 105)
         for table, column in (
             ("notes", "pinned_at"),
             ("conversations", "pinned_at"),
@@ -601,7 +601,7 @@ def test_published_v93_postgres_reviews_upgrade_and_write(db_factory, collided_c
 
     upgraded = db_factory()
     with upgraded.transaction() as connection:
-        assert upgraded._get_schema_version_postgres(connection) == 110
+        assert upgraded._get_schema_version_postgres(connection) == 111
         columns = connection.execute(
             "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
             "WHERE table_schema = current_schema() AND table_name = 'flashcard_reviews' "
@@ -626,6 +626,88 @@ def test_published_v93_postgres_reviews_upgrade_and_write(db_factory, collided_c
         assert latest["rating"] == 3
         assert latest["pre_review_state_json"]
         assert latest["deleted"] is False
+
+
+def test_chat_macro_branch_linked_columns_upgrade_parity(db_factory, monkeypatch):
+    with monkeypatch.context() as historical:
+        historical.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 104)
+        historical.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 110)
+        old = db_factory()
+    postgres = old.backend_type.value == "postgresql"
+    with old.transaction() as connection:
+        old.backend.execute(
+            "INSERT INTO chat_macro_runs (run_id, user_id, macro_name, macro_command) VALUES (?, ?, ?, ?)",
+            ("r-linked", "7", "wrapup", "wrapup"),
+            connection=connection,
+        )
+        old.backend.execute(
+            "INSERT INTO chat_macro_run_branches (branch_id, run_id, step_id, status, retained) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("b-linked", "r-linked", "s-1", "completed", True),
+            connection=connection,
+        )
+    old.close_all_connections()
+
+    upgraded = db_factory()
+    with upgraded.transaction() as connection:
+        version = (
+            upgraded._get_schema_version_postgres(connection) if postgres else upgraded._get_db_version(connection)
+        )
+        assert version == (111 if postgres else 105)
+        columns = {
+            row["name"]
+            for row in upgraded.backend.get_table_info("chat_macro_run_branches", connection=connection)
+        }
+        assert {
+            "execution_strategy",
+            "fallback_reason",
+            "retention_intent",
+            "retention_source",
+            "acp_root_session_id",
+            "acp_latest_session_id",
+            "acp_generation",
+            "acp_history_revision",
+            "acp_history_status",
+            "acp_runtime_status",
+            "acp_active_receipt_id",
+            "acp_cleanup_receipt_id",
+            "acp_history_expires_at",
+        }.issubset(columns)
+        row = upgraded.backend.execute(
+            "SELECT retained, acp_history_status, acp_runtime_status, acp_generation, acp_history_revision "
+            "FROM chat_macro_run_branches WHERE branch_id = ?",
+            ("b-linked",),
+            connection=connection,
+        ).rows[0]
+        assert bool(row["retained"]) is True
+        assert row["acp_history_status"] == "none"
+        assert row["acp_runtime_status"] == "not_created"
+        assert row["acp_generation"] == 0
+        assert row["acp_history_revision"] == 0
+
+
+def test_pg_v111_installs_chat_macro_linked_columns_before_version_bump(monkeypatch):
+    backend, connection = Mock(), object()
+    backend.table_exists.return_value = True
+    ctx = SimpleNamespace(backend=backend, schema_name="rag_char_chat_schema")
+    recorded_versions: list[int] = []
+    monkeypatch.setattr(
+        postgres_schema,
+        "_set_schema_version_postgres",
+        lambda _ctx, _conn, version: recorded_versions.append(version),
+    )
+
+    postgres_steps._migrate_from_v110_to_v111_postgres(ctx, connection)
+
+    calls = backend.execute.call_args_list
+    ddl = "\n".join(call.args[0] for call in calls)
+    assert "ADD COLUMN IF NOT EXISTS execution_strategy TEXT" in ddl
+    assert "ADD COLUMN IF NOT EXISTS acp_history_expires_at TIMESTAMPTZ" in ddl
+    assert "ADD COLUMN IF NOT EXISTS acp_history_status TEXT NOT NULL DEFAULT 'none'" in ddl
+    assert "ADD COLUMN IF NOT EXISTS acp_runtime_status TEXT NOT NULL DEFAULT 'not_created'" in ddl
+    assert len(calls) == 13
+    assert all(call.kwargs["connection"] is connection for call in calls)
+    assert recorded_versions == [111]
 
 
 def test_pg_v98_installs_review_columns_before_version_bump(monkeypatch):

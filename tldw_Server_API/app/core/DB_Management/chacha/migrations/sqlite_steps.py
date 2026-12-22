@@ -2742,6 +2742,43 @@ def _migrate_from_v103_to_v104_sqlite(ctx, conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE db_schema_version SET version=104 WHERE schema_name=? AND version=103", (ctx.schema_name,))
 
 
+_CHAT_MACRO_BRANCH_LINKED_COLUMNS_SQLITE: tuple[tuple[str, str], ...] = (
+    ("execution_strategy", "TEXT"),
+    ("fallback_reason", "TEXT"),
+    ("retention_intent", "BOOLEAN"),
+    ("retention_source", "TEXT"),
+    ("acp_root_session_id", "TEXT"),
+    ("acp_latest_session_id", "TEXT"),
+    ("acp_generation", "INTEGER NOT NULL DEFAULT 0"),
+    ("acp_history_revision", "INTEGER NOT NULL DEFAULT 0"),
+    ("acp_history_status", "TEXT NOT NULL DEFAULT 'none'"),
+    ("acp_runtime_status", "TEXT NOT NULL DEFAULT 'not_created'"),
+    ("acp_active_receipt_id", "TEXT"),
+    ("acp_cleanup_receipt_id", "TEXT"),
+    ("acp_history_expires_at", "DATETIME"),
+)
+
+
+def _migrate_from_v104_to_v105_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Add linked ACP lifecycle columns to chat_macro_run_branches without rewriting existing rows."""
+    table_exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_macro_run_branches'"
+    ).fetchone()
+    if table_exists is None:
+        for statement in split_sql_statements(schema_sql._CHAT_MACROS_SCHEMA_SQL):
+            conn.execute(statement)
+    existing_cols = {row[1] for row in conn.execute("PRAGMA table_info('chat_macro_run_branches')").fetchall()}
+    for column_name, column_ddl in _CHAT_MACRO_BRANCH_LINKED_COLUMNS_SQLITE:
+        if column_name not in existing_cols:
+            conn.execute(f"ALTER TABLE chat_macro_run_branches ADD COLUMN {column_name} {column_ddl}")  # nosec B608
+    updated = conn.execute(
+        "UPDATE db_schema_version SET version=105 WHERE schema_name=? AND version=104",
+        (ctx.schema_name,),
+    )
+    if updated.rowcount != 1:
+        raise SchemaError("SQLite Chat Macro linked schema version changed during migration.")
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2847,4 +2884,5 @@ SQLITE_STEPS: dict[int, str] = {
     101: "_migrate_from_v101_to_v102_sqlite",
     102: "_migrate_from_v102_to_v103_sqlite",
     103: "_migrate_from_v103_to_v104_sqlite",
+    104: "_migrate_from_v104_to_v105_sqlite",
 }

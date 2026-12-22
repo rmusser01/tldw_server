@@ -27,7 +27,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
-_SCHEMA_VERSION = 20
+_SCHEMA_VERSION = 21
 _WEBHOOK_WINDOW_SECONDS = 60
 _WEBHOOK_RECEIPT_SECONDS = 300
 
@@ -78,7 +78,16 @@ CREATE TABLE IF NOT EXISTS sessions (
     token_budget INTEGER DEFAULT NULL,
     auto_terminate_at_budget INTEGER NOT NULL DEFAULT 0,
     budget_exhausted INTEGER NOT NULL DEFAULT 0,
-    ancestry_chain_json TEXT
+    ancestry_chain_json TEXT,
+    linked_run_id TEXT,
+    linked_branch_id TEXT,
+    linked_generation INTEGER,
+    linked_root_session_id TEXT,
+    linked_conversation_activity_at TEXT,
+    linked_history_status TEXT,
+    linked_history_bytes INTEGER NOT NULL DEFAULT 0,
+    linked_stop_intent_at TEXT,
+    linked_stop_reason TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user_status ON sessions(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created_at DESC);
@@ -224,6 +233,69 @@ CREATE INDEX IF NOT EXISTS idx_config_templates_scope
     ON config_templates(scope, scope_id);
 CREATE INDEX IF NOT EXISTS idx_config_templates_name
     ON config_templates(name);
+
+CREATE TABLE IF NOT EXISTS acp_linked_branch_fences (
+    user_id INTEGER NOT NULL,
+    run_id TEXT NOT NULL,
+    branch_id TEXT NOT NULL,
+    current_generation INTEGER NOT NULL DEFAULT 0,
+    history_revision INTEGER NOT NULL DEFAULT 0,
+    latest_session_id TEXT,
+    root_session_id TEXT,
+    active_receipt_id TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, run_id, branch_id)
+);
+
+CREATE TABLE IF NOT EXISTS acp_linked_operation_receipts (
+    receipt_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    run_id TEXT NOT NULL,
+    branch_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    expected_generation INTEGER NOT NULL,
+    expected_history_revision INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    input_fingerprint TEXT NOT NULL,
+    state TEXT NOT NULL,
+    runtime_state TEXT NOT NULL DEFAULT 'not_created',
+    session_id TEXT,
+    turn_id TEXT,
+    job_key TEXT,
+    owner_id TEXT,
+    epoch INTEGER,
+    cleanup_handle TEXT,
+    runtime_stopped INTEGER NOT NULL DEFAULT 0,
+    resources_destroyed INTEGER NOT NULL DEFAULT 0,
+    not_created INTEGER NOT NULL DEFAULT 0,
+    refs_reconciled INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT,
+    UNIQUE (user_id, run_id, branch_id, kind, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_acp_linked_receipts_branch_gen
+    ON acp_linked_operation_receipts(user_id, run_id, branch_id, generation);
+CREATE INDEX IF NOT EXISTS idx_acp_linked_receipts_session
+    ON acp_linked_operation_receipts(session_id)
+    WHERE session_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS acp_linked_capacity_reservations (
+    receipt_id TEXT PRIMARY KEY REFERENCES acp_linked_operation_receipts(receipt_id) ON DELETE RESTRICT,
+    user_id INTEGER NOT NULL,
+    session_id TEXT,
+    history_bytes INTEGER NOT NULL DEFAULT 0,
+    copies INTEGER NOT NULL DEFAULT 0,
+    receipts INTEGER NOT NULL DEFAULT 0,
+    runtime_slots INTEGER NOT NULL DEFAULT 0,
+    runtime_released INTEGER NOT NULL DEFAULT 0,
+    storage_released INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_acp_linked_reservations_user
+    ON acp_linked_capacity_reservations(user_id);
 """
 
 # Columns that are stored as INTEGER 0/1 but should be returned as bool
@@ -254,6 +326,15 @@ _ALLOWED_MIGRATION_COLUMNS = {
         "ancestry_chain_json": "ancestry_chain_json TEXT",
         "sandbox_session_id": "sandbox_session_id TEXT",
         "sandbox_run_id": "sandbox_run_id TEXT",
+        "linked_run_id": "linked_run_id TEXT",
+        "linked_branch_id": "linked_branch_id TEXT",
+        "linked_generation": "linked_generation INTEGER",
+        "linked_root_session_id": "linked_root_session_id TEXT",
+        "linked_conversation_activity_at": "linked_conversation_activity_at TEXT",
+        "linked_history_status": "linked_history_status TEXT",
+        "linked_history_bytes": "linked_history_bytes INTEGER NOT NULL DEFAULT 0",
+        "linked_stop_intent_at": "linked_stop_intent_at TEXT",
+        "linked_stop_reason": "linked_stop_reason TEXT",
     },
     "agent_registry": {
         "mcp_orchestration": "mcp_orchestration TEXT NOT NULL DEFAULT 'agent_driven'",
@@ -852,6 +933,8 @@ class ACPSessionsDB:
                     CREATE INDEX IF NOT EXISTS idx_sessions_active ON sessions(status) WHERE status = 'active';
                 """)
                 _backfill_current_day(conn)
+            if current_version < 21:
+                ACPSessionsDB._upgrade_schema_v21(conn)
 
     @staticmethod
     def _upgrade_schema_v16(conn: sqlite3.Connection) -> None:
@@ -896,6 +979,89 @@ class ACPSessionsDB:
             );
             CREATE INDEX IF NOT EXISTS idx_pending_decisions_session_status
                 ON session_pending_decisions(session_id, status);
+            """,
+        )
+
+    @staticmethod
+    def _upgrade_schema_v21(conn: sqlite3.Connection) -> None:
+        for column_name, column_sql in (
+            ("linked_run_id", "linked_run_id TEXT"),
+            ("linked_branch_id", "linked_branch_id TEXT"),
+            ("linked_generation", "linked_generation INTEGER"),
+            ("linked_root_session_id", "linked_root_session_id TEXT"),
+            ("linked_conversation_activity_at", "linked_conversation_activity_at TEXT"),
+            ("linked_history_status", "linked_history_status TEXT"),
+            ("linked_history_bytes", "linked_history_bytes INTEGER NOT NULL DEFAULT 0"),
+            ("linked_stop_intent_at", "linked_stop_intent_at TEXT"),
+            ("linked_stop_reason", "linked_stop_reason TEXT"),
+        ):
+            _ensure_column(conn, "sessions", column_name, column_sql)
+        execute_sqlite_schema(
+            conn,
+            """
+            CREATE TABLE IF NOT EXISTS acp_linked_branch_fences (
+                user_id INTEGER NOT NULL,
+                run_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                current_generation INTEGER NOT NULL DEFAULT 0,
+                history_revision INTEGER NOT NULL DEFAULT 0,
+                latest_session_id TEXT,
+                root_session_id TEXT,
+                active_receipt_id TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, run_id, branch_id)
+            );
+            CREATE TABLE IF NOT EXISTS acp_linked_operation_receipts (
+                receipt_id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                run_id TEXT NOT NULL,
+                branch_id TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                expected_generation INTEGER NOT NULL,
+                expected_history_revision INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                input_fingerprint TEXT NOT NULL,
+                state TEXT NOT NULL,
+                runtime_state TEXT NOT NULL DEFAULT 'not_created',
+                session_id TEXT,
+                turn_id TEXT,
+                job_key TEXT,
+                owner_id TEXT,
+                epoch INTEGER,
+                cleanup_handle TEXT,
+                runtime_stopped INTEGER NOT NULL DEFAULT 0,
+                resources_destroyed INTEGER NOT NULL DEFAULT 0,
+                not_created INTEGER NOT NULL DEFAULT 0,
+                refs_reconciled INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT,
+                UNIQUE (user_id, run_id, branch_id, kind, idempotency_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_acp_linked_receipts_branch_gen
+                ON acp_linked_operation_receipts(user_id, run_id, branch_id, generation);
+            CREATE INDEX IF NOT EXISTS idx_acp_linked_receipts_session
+                ON acp_linked_operation_receipts(session_id)
+                WHERE session_id IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS acp_linked_capacity_reservations (
+                receipt_id TEXT PRIMARY KEY REFERENCES acp_linked_operation_receipts(receipt_id) ON DELETE RESTRICT,
+                user_id INTEGER NOT NULL,
+                session_id TEXT,
+                history_bytes INTEGER NOT NULL DEFAULT 0,
+                copies INTEGER NOT NULL DEFAULT 0,
+                receipts INTEGER NOT NULL DEFAULT 0,
+                runtime_slots INTEGER NOT NULL DEFAULT 0,
+                runtime_released INTEGER NOT NULL DEFAULT 0,
+                storage_released INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_acp_linked_reservations_user
+                ON acp_linked_capacity_reservations(user_id);
+            CREATE INDEX IF NOT EXISTS idx_sessions_linked_branch
+                ON sessions(user_id, linked_run_id, linked_branch_id)
+                WHERE linked_run_id IS NOT NULL;
             """,
         )
 
