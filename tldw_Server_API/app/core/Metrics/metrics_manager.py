@@ -1238,30 +1238,19 @@ class MetricsRegistry:
         )
 
         # Quality evaluation (nightly eval set) - dashboard inputs
-        self.register_metric(
-            MetricDefinition(
-                name="rag_eval_faithfulness_score",
-                type=MetricType.GAUGE,
-                description="Average faithfulness score (1 - unsupported_ratio) on eval set",
-                labels=["dataset"],
+        for name, description in (
+            ("rag_eval_faithfulness_score", "Mean faithfulness over verified answers"),
+            ("rag_eval_coverage_score", "Mean citation coverage over measured queries"),
+            ("rag_eval_last_run_timestamp", "Last eval with measured faithfulness, UNIX timestamp"),
+            ("rag_eval_last_attempt_timestamp", "Most recent eval attempt, UNIX timestamp"),
+            ("rag_eval_attempted_queries", "Queries attempted in the latest eval"),
+            ("rag_eval_failed_queries", "Queries that raised an exception in the latest eval"),
+            ("rag_eval_faithfulness_samples", "Verified answers in the latest eval"),
+            ("rag_eval_coverage_samples", "Citation coverage measurements in the latest eval"),
+        ):
+            self.register_metric(
+                MetricDefinition(name=name, type=MetricType.GAUGE, description=description, labels=["dataset"])
             )
-        )
-        self.register_metric(
-            MetricDefinition(
-                name="rag_eval_coverage_score",
-                type=MetricType.GAUGE,
-                description="Average citation coverage on eval set",
-                labels=["dataset"],
-            )
-        )
-        self.register_metric(
-            MetricDefinition(
-                name="rag_eval_last_run_timestamp",
-                type=MetricType.GAUGE,
-                description="Last successful eval run UNIX timestamp",
-                labels=["dataset"],
-            )
-        )
 
         # Generation gating due to low evidence after reranking calibration
         self.register_metric(
