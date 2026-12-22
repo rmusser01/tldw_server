@@ -3855,6 +3855,11 @@
     "download": "Télécharger le texte intégral admissible",
     "explain": "Choisissez un espace de travail privé. Sans téléchargement, seuls les médias existants peuvent être ajoutés. Le téléchargement envoie des identifiants à OpenAlex ou arXiv pour trouver les PDF autorisés.",
     "blocked": "L’accès ou la politique du fournisseur empêche cette importation.",
+    "mediaChanged": "La copie enregistrée a été modifiée ou remplacée depuis son association à cet article. Ajoutez plutôt cette copie depuis Médias.",
+    "mediaRemoved": "La copie enregistrée a été supprimée. Autorisez les téléchargements pour l’importer à nouveau.",
+    "mediaInTrash": "La copie enregistrée est dans la corbeille. Restaurez-la depuis la corbeille, puis réessayez.",
+    "multipleCopies": "Vous avez plusieurs copies de cet article. Ajoutez celle de votre choix depuis Médias ou supprimez la copie en trop.",
+    "leaseExpired": "L’importation a pris trop de temps. Réessayez.",
     "noPdf": "Aucun PDF admissible trouvé. L’article reste dans Mises à jour.",
     "attach": "Impossible de joindre la source. Réessayez pour terminer l’importation.",
     "active": "Une autre importation est en cours. Vérifiez l’espace de travail avant de réessayer.",
@@ -3935,6 +3940,7 @@
     "consent": "Envoyer les résumés admissibles à {{provider}} ({{model}}) pour analyse",
     "cost": "Jusqu’à {{cards}} fiches générées par modèle par jour. Des frais du fournisseur peuvent s’appliquer.",
     "counts": "{{added}} nouveaux sur {{total}} enregistrements",
+    "skipped": "Enregistrements illisibles ignorés : {{total}}",
     "create": "Surveiller une recherche d’articles",
     "days": "Historique en jours (1–31)",
     "delete": "Supprimer le moniteur",
@@ -3997,7 +4003,7 @@
     "viewRun": "Voir la dernière vérification",
     "watch": "Surveiller cette recherche",
     "working": "Mise à jour du moniteur…",
-    "works": "Enregistrements par vérification (1–500)",
+    "works": "Nouveaux enregistrements par vérification (1–500)",
     "zone": "Fuseau horaire"
   }
 }

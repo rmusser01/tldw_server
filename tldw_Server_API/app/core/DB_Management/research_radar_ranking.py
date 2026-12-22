@@ -52,6 +52,20 @@ class RankingStore(RadarCatalog):
             )
             return int(deleted.rowcount)
 
+    def imported_media(self, match_ids: list[str]) -> list[int]:
+        """Find the owner's Media copies of at most 100 listed papers."""
+        if not match_ids:
+            return []
+        marks = ",".join("?" * len(match_ids))
+        rows = self._sql(
+            None,
+            f"""SELECT DISTINCT i.media_id FROM radar_imports i JOIN radar_members m
+            ON m.owner_id=i.owner_id AND m.work_id=i.work_id
+            WHERE i.owner_id=? AND i.media_id IS NOT NULL AND m.id IN ({marks}) ORDER BY i.media_id""",  # nosec B608
+            *match_ids,
+        ).rows
+        return [int(row["media_id"]) for row in rows]
+
     def snapshot(self, watchlist_id: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Take one consistent sample in Updates order, excluding unregistered identity conflicts."""
         if self.db.get_watchlist(watchlist_id).status != "active":

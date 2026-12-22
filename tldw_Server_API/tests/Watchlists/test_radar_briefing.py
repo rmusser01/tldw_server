@@ -156,6 +156,38 @@ async def test_interruption_recovers_once_without_collection_or_replacing_eviden
     assert briefs.latest(row["id"])["artifact_status"] == "ready"
 
 
+@pytest.mark.parametrize("finished", [True, False])
+async def test_briefing_waits_a_bounded_time_for_its_cards(scenario, monkeypatch, finished):
+    """Cards start after collection, so an immediate briefing could only say that analysis is pending."""
+    from datetime import timedelta
+
+    from tldw_Server_API.app.core.DB_Management.research_radar_cards import CardStore
+    from tldw_Server_API.app.core.Watchlists import academic_delivery
+
+    db, _, row, sample = scenario
+    await radar.check_now(db, row["job_id"], "baseline")
+    status = "pending"
+    monkeypatch.setattr(CardStore, "card", lambda *_: {"status": status})
+    send = AsyncMock(return_value=SimpleNamespace(artifact_status="ready", stages={}))
+    monkeypatch.setattr(academic_delivery, "fulfill_radar_briefing", send)
+    start = radar.now()
+    sample[:] = [4]
+    key = (await radar.execute(db, row["job_id"], scheduled(row)))["academic_briefing_id"]
+    monkeypatch.setattr(radar, "now", lambda: start + timedelta(minutes=29))
+    await research_radar_health.check_health(db)
+    send.assert_not_awaited()
+    if finished:
+        status = "ready"
+    else:
+        monkeypatch.setattr(radar, "now", lambda: start + timedelta(minutes=30))
+    await research_radar_health.check_health(db)
+    send.assert_awaited_once()
+    sent = send.await_args.args[1]
+    assert [p["card"]["status"] for p in sent["selected"]] == [status]
+    status = "changed later"
+    assert BriefingStore(db).get(key) == sent
+
+
 async def test_failed_day_preserves_manual_matches_for_partial_recovery(scenario, publication, monkeypatch):
     from tldw_Server_API.app.core.Third_Party import Arxiv
 

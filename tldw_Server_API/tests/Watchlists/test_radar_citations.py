@@ -169,7 +169,8 @@ async def test_quiet_baseline_restart_overlap_cycles_and_daily_replay(client, fo
     result = await radar.execute(reopened, job, occurrence)
     assert result["new_count"] == 1
     assert [r["title"] for r in BriefingStore(reopened).get(result["academic_briefing_id"])["selected"]] == ["Study 7"]
-    assert "from_publication_date:2026-10-01" in follow.calls[-1]["filter"]
+    # The overlap reaches back to the first window, but never behind it.
+    assert "from_publication_date:2026-09-27" in follow.calls[-1]["filter"]
     replay = await radar.execute(reopened, job, occurrence)
     assert replay["run_id"] == result["run_id"] and len(follow.calls) == 3
     follow.data = [work(8, "10.1234/study1"), work(7)]

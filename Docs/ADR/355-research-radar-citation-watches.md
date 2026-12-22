@@ -1,9 +1,9 @@
 # ADR-355: Research Radar citation watches
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-20
 **Backfilled from:** Not backfilled
-**Decision owner:** Watchlists and Research maintainers, review pending
+**Decision owner:** Watchlists and Research maintainers
 **Related task:** TASK-17022
 **Related spec/plan:** [RR-13](../Product/Research_Radar_PRD.md#rr-13--watch-citations-and-evaluate-coverage-5c), [Stage 5C](../superpowers/plans/2026-12-20-research-radar.md#stage-5--explore-verify-and-watch)
 

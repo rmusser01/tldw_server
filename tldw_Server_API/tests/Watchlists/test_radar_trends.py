@@ -29,7 +29,7 @@ def topic(name="a") -> dict:
         "id": name,
         "providers": ["openalex"],
         "pending": [],
-        "runs": [{"openalex": {"start": "2026-12-01", "end": "2026-12-14", "baseline": False, "status": "complete"}}],
+        "runs": [{"openalex": {"start": "2026-12-01", "end": "2026-12-15", "baseline": False, "status": "complete"}}],
         "papers": [article(i, "2026-12-01" if i < 5 else "2026-12-14") for i in range(15)],
     }
 
@@ -155,6 +155,14 @@ def test_old_identity_reviews_do_not_permanently_hide_a_recent_comparison():
     assert report(a) == before
     a["papers"].append(article(101, "2026-12-01"))
     assert report(a)["relative_change"] is None
+
+
+def test_last_day_of_a_window_is_only_partly_collected():
+    """A check in the morning misses that day's later papers, which looked like a decline."""
+    a = topic()
+    a["runs"][0]["openalex"]["end"] = "2026-12-14"
+    result = report(a)
+    assert result["incomplete_providers"] == ["openalex"] and result["relative_change"] is None
 
 
 def test_window_ending_today_does_not_count_today_as_a_completed_day():

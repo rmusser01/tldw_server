@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -18,6 +19,12 @@ from ..DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
 if TYPE_CHECKING:
     from ..Research.discovery.models import DiscoveryResult
     from ..Research.discovery.monitoring import DiscoveryMonitor, MonitoringQuery
+
+
+# Read finished days again, because papers appear in searches after their publication date.
+# arXiv announces Friday afternoon submissions on Monday evening, later around holidays.
+# The OpenAlex delay is an estimate. Check it against pilot data before changing it.
+OVERLAP_DAYS = {"arxiv": 7, "openalex": 14}
 
 
 def now() -> datetime:
@@ -71,9 +78,10 @@ def _query(spec: dict[str, Any], provider: str, start: date, end: date, size: in
 
     fields = dict(spec["query"])
     fields.pop("providers")
-    return MonitoringQuery.model_validate(
+    query: MonitoringQuery = MonitoringQuery.model_validate(
         {**fields, "provider": provider, "start": start, "end": end, "page_size": size}
     )
+    return query
 
 
 def _validated(spec: dict[str, Any], *, confirming: bool = True) -> dict[str, Any]:
@@ -99,6 +107,11 @@ def _record(item: DiscoveryResult) -> dict[str, Any]:
     aliases = {
         k: v for k, v in {"doi": item.doi, "pmid": item.pmid, "pmcid": item.pmcid, "arxiv": item.arxiv_id}.items() if v
     }
+    preprint = re.fullmatch(r"10\.48550/arxiv\.(.+?)(?:v[0-9]+)?", item.doi or "", re.IGNORECASE)
+    if preprint:
+        # arXiv registers this DOI for the preprint itself, but arXiv's own records omit it.
+        del aliases["doi"]
+        aliases.setdefault("arxiv", preprint[1].lower())
     if provider == "openalex":
         aliases[provider] = item.provider_ids["openalex_id"].removeprefix("https://openalex.org/")
     return {
@@ -168,23 +181,27 @@ async def check_now(db: WatchlistsDatabase, job_id: int, request_id: str) -> dic
     return await execute(db, job_id, {"trigger": "manual", "slot": request_id, "generation": row["generation"]})
 
 
-def _window(spec: dict[str, Any], prior: dict[str, Any], day: date, budget: int) -> dict[str, Any]:
+def _window(spec: dict[str, Any], prior: dict[str, Any], provider: str, day: date, budget: int) -> dict[str, Any]:
     """Freeze the entire window before the first request, including first-run intent."""
     if "start" in prior:
         return prior
     watermark = prior.get("watermark")
-    start = (
-        date.fromisoformat(watermark) - timedelta(days=2)
-        if watermark
-        else day - timedelta(days=spec["limits"]["initial_days"] - 1)
-    )
+    if watermark:
+        closed = date.fromisoformat(watermark)
+        # Older papers than the silent first window are history, not news.
+        floor = date.fromisoformat(prior["floor"]) if "floor" in prior else closed - timedelta(days=2)
+        start = max(floor, closed - timedelta(days=OVERLAP_DAYS[provider]))
+    else:
+        floor = start = day - timedelta(days=spec["limits"]["initial_days"] - 1)
     end = min(max(start, day), start + timedelta(days=30))
     return {
         "watermark": watermark,
+        "floor": floor.isoformat(),
         "start": start.isoformat(),
         "end": end.isoformat(),
         "baseline": not watermark,
-        "size": min(50, budget),
+        # Half the limit leaves room to read on after a page that held only a few new papers.
+        "size": min(50, budget if spec.get("citation") else max(1, budget // 2)),
         "continuation": None,
     }
 
@@ -208,7 +225,7 @@ async def _collect(
     version, prior = await asyncio.to_thread(store.progress, row, provider)
     if prior.get("retry_at") and datetime.fromisoformat(prior["retry_at"]) > now():
         return {"status": "rate_limited", "retry_at": prior["retry_at"], "count": 0, "new_count": 0}
-    state = _window(spec, prior, day, budget)
+    state = _window(spec, prior, provider, day, budget)
     if state["size"] > budget:
         state = {**state, "size": budget, "continuation": None}
     baseline = state["baseline"]
@@ -239,13 +256,18 @@ async def _collect(
         "baseline": baseline,
         "new_count": checkpoint.get("new_count", 0),
         "count": checkpoint.get("count", 0),
+        "retained": checkpoint.get("retained", 0),
+        "skipped": checkpoint.get("skipped", 0),
     }
+    # Retry an interrupted slice once in the same run. A citation watch has only one request.
+    restarted = bool(citation)
     if citation:
         # Atomically fence dispatch and reserve the only request. On an uncertain outcome
         # a different occurrence retries this window with the original continuation.
         await commit([], state != prior, {**info, "status": "incomplete"})
     for _ in range(1 if citation else 12):
-        if info["count"] + query.page_size > budget:
+        # The limit covers papers that are not stored yet. Reading the overlap again only costs requests.
+        if info["retained"] + query.page_size > budget:
             break
         if not enabled() or (citation and not citations_enabled()):
             raise RuntimeError("radar_disabled")
@@ -267,8 +289,11 @@ async def _collect(
             raise RuntimeError("radar_disabled")
         if page.status not in ("more", "complete"):
             if page.status in ("stalled", "incomplete"):
-                state["continuation"] = None
+                state = {**state, "continuation": page.restart}
                 await commit([], True)
+                if not restarted:
+                    restarted = True
+                    continue
             if page.status == "rate_limited":
                 state["retry_at"] = _retry_at(page.retry_after)
                 info["retry_at"] = state["retry_at"]
@@ -278,21 +303,27 @@ async def _collect(
         previous = state
         done = page.status == "complete"
         if done:
-            state = {"watermark": max(state["end"], state.get("watermark") or "")}
+            state = {
+                "watermark": max(state["end"], state.get("watermark") or ""),
+                "floor": state.get("floor", state["start"]),
+            }
         else:
             state = {**state, "continuation": page.continuation}
         try:
             page_status = ("complete" if query.end >= day else "catching_up") if done else "more"
-            info["new_count"] += await commit(records, done, {**info, "status": page_status})
+            await commit(records, done, {**info, "skipped": info["skipped"] + page.skipped, "status": page_status})
         except ValueError as error:
             if str(error) != "duplicate_page":
                 raise
-            state = {**previous, "continuation": None}
+            state = {**previous, "continuation": page.restart}
             await commit([], True)
-            return {**info, "status": "incomplete"}
-        info["count"] += len(records)
+            if restarted:
+                return {**info, "status": "incomplete"}
+            restarted = True
+            continue
+        info = await asyncio.to_thread(store.committed, run_id, provider)
         if done:
-            return {**info, "status": "complete" if query.end >= day else "catching_up"}
+            return info
     return {**info, "status": "more"}
 
 

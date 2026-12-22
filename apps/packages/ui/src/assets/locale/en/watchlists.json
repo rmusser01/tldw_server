@@ -147,6 +147,11 @@
     "download": "Download eligible full text",
     "explain": "Choose a private workspace. Without downloads, only existing Media can be added. Downloads send identifiers to OpenAlex or arXiv to find permitted PDFs.",
     "blocked": "Access or provider policy prevents this import.",
+    "mediaChanged": "The saved copy was edited or replaced since this paper was matched. Add that copy from Media instead.",
+    "mediaRemoved": "The saved copy was deleted. Allow downloads to import it again.",
+    "mediaInTrash": "The saved copy is in Trash. Restore it from there, then try again.",
+    "multipleCopies": "You have more than one copy of this paper. Add the one you want from Media, or remove the extra copy.",
+    "leaseExpired": "The import took too long. Try again.",
     "noPdf": "No eligible PDF was found. The paper remains in Updates.",
     "attach": "Could not attach the source. Retry to finish the import.",
     "active": "Another import is in progress. Check the workspace before trying again.",
@@ -227,6 +232,7 @@
     "consent": "Send eligible abstracts to {{provider}} ({{model}}) for analysis",
     "cost": "Up to {{cards}} model cards daily. Provider fees may apply.",
     "counts": "{{added}} new from {{total}} records",
+    "skipped": "Unreadable records skipped: {{total}}",
     "create": "Watch a paper search",
     "days": "History in days (1–31)",
     "delete": "Delete monitor",
@@ -289,7 +295,7 @@
     "viewRun": "View last check",
     "watch": "Watch this search",
     "working": "Updating monitor…",
-    "works": "Records per check (1–500)",
+    "works": "New records per check (1–500)",
     "zone": "Time zone"
   },
   "accessibilityHardening": {

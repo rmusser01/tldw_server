@@ -3855,6 +3855,11 @@
     "download": "Baixar o texto completo elegível",
     "explain": "Escolha um workspace privado. Sem downloads, apenas Mídia já existente pode ser adicionada. Os downloads enviam identificadores ao OpenAlex ou ao arXiv para encontrar PDFs permitidos.",
     "blocked": "O acesso ou a política do provedor impede esta importação.",
+    "mediaChanged": "A cópia salva foi editada ou substituída depois de ser associada a este artigo. Adicione essa cópia pela Mídia.",
+    "mediaRemoved": "A cópia salva foi excluída. Permita downloads para importá-la novamente.",
+    "mediaInTrash": "A cópia salva está na lixeira. Restaure-a de lá e tente novamente.",
+    "multipleCopies": "Você tem mais de uma cópia deste artigo. Adicione a que deseja pela Mídia ou remova a cópia extra.",
+    "leaseExpired": "A importação demorou demais. Tente novamente.",
     "noPdf": "Nenhum PDF elegível foi encontrado. O artigo permanece em Atualizações.",
     "attach": "Não foi possível anexar a fonte. Tente novamente para concluir a importação.",
     "active": "Outra importação está em andamento. Verifique o workspace antes de tentar novamente.",
@@ -3935,6 +3940,7 @@
     "consent": "Enviar os resumos elegíveis para {{provider}} ({{model}}) para análise",
     "cost": "Até {{cards}} fichas do modelo por dia. O provedor pode cobrar taxas.",
     "counts": "{{added}} novos de {{total}} registros",
+    "skipped": "Registros ilegíveis ignorados: {{total}}",
     "create": "Monitorar uma pesquisa de artigos",
     "days": "Histórico em dias (1–31)",
     "delete": "Excluir monitor",
@@ -3997,7 +4003,7 @@
     "viewRun": "Ver última verificação",
     "watch": "Monitorar esta pesquisa",
     "working": "Atualizando monitor…",
-    "works": "Registros por verificação (1–500)",
+    "works": "Novos registros por verificação (1–500)",
     "zone": "Fuso horário"
   }
 }

@@ -48,7 +48,8 @@ def _incomplete(topic: dict[str, Any], start: date, stop: date) -> set[str]:
             first, last = _day(window.get("start")), _day(window.get("end"))
             if first and last:
                 day = max(start, first)
-                while day < stop and day <= last:
+                # The last day was still in progress when the window closed. A later window completes it.
+                while day < min(stop, last):
                     covered.add(day)
                     day += timedelta(days=1)
         if len(covered) < (stop - start).days:

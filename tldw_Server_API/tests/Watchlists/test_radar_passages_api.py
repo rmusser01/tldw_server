@@ -91,6 +91,20 @@ def test_local_only_exact_locator_and_revalidation(client, library):
     library.reader.assert_not_awaited()
 
 
+def test_saved_analysis_keeps_passages_available(client, library):
+    """Offsets come from the current version, and a quote held from an earlier version must be read again."""
+    key = add_paper(library)
+    held = client.post(library.path, json=QUESTION).json()["items"][0]
+    create_document_version(library.media, key, content=TEXT, analysis_content="Summary")
+    (item,) = client.post(library.path, json=QUESTION).json()["items"]
+    assert item["excerpt"] == held["excerpt"] and item["locator"]["version_number"] == 2
+    check = library.path + "/resolve"
+    assert client.post(check, json=item["locator"]).json()["items"] == [item]
+    assert client.post(check, json=held["locator"]).status_code == 404
+    create_document_version(library.media, key, content="Replacement maize yield")
+    assert client.post(library.path, json=QUESTION).json()["status"] == "unavailable"
+
+
 def test_unavailable_and_no_match_do_not_fall_back_or_import(client, library):
     assert client.post(library.path, json=QUESTION).json()["status"] == "unavailable"
     add_paper(library)

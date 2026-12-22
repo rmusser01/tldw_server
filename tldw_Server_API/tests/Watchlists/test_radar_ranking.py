@@ -146,6 +146,28 @@ async def test_private_workspace_and_revocation(rated, monkeypatch, tmp_path):
         notes.close_connection()
 
 
+async def test_own_copy_of_a_tested_paper_is_not_workspace_evidence(rated, monkeypatch, tmp_path):
+    """An imported copy often has another title, so it matched its own paper and inflated the score."""
+    from tldw_Server_API.app.core.Watchlists import academic_ranking as rank
+
+    ledger, wid, ordered, reader, _ = rated
+    notes = CharactersRAGDB(tmp_path / "notes.db", client_id="7")
+    try:
+        notes.workspace_store.upsert_workspace("ws", "My workspace")
+        for media, title in ((1, "Title 100 (author manuscript).pdf"), (2, "Private research")):
+            notes.workspace_store.add_workspace_source(
+                "ws",
+                {"id": f"s{media}", "title": title, "selected": True, "media_id": media, "source_type": "pdf"},
+            )
+        ledger._sql(None, "INSERT INTO radar_imports VALUES (?,?,1,NULL,NULL)", ordered[0]["work_id"])
+        monkeypatch.setattr(rank.academic_workspace, "workspace_private", AsyncMock(return_value=True))
+        result = await rank.rank(ledger, wid, notes, "ws")
+        assert result["workspace_count"] == 1
+        assert reader.await_args.args[2][-1] == "Private research"
+    finally:
+        notes.close_connection()
+
+
 async def test_reset_during_scoring_and_purge(rated):
     """Only a current snapshot can be displayed. No profile survives last-membership purge."""
     from tldw_Server_API.app.core.Watchlists import academic_ranking as rank

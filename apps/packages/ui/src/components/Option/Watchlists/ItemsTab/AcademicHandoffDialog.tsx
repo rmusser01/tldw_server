@@ -178,6 +178,13 @@ function AcademicHandoffDialog({ papers, close }: { papers: Selection[]; close: 
     restricted: t("watchlists:radarHandoff.restricted", "Restricted"),
     failed: t("watchlists:radarHandoff.failed", "Failed")
   }
+  const causes: Record<string, string | undefined> = {
+    media_changed: t("watchlists:radarHandoff.mediaChanged", "The saved copy was edited or replaced since this paper was matched. Add that copy from Media instead."),
+    media_removed: t("watchlists:radarHandoff.mediaRemoved", "The saved copy was deleted. Allow downloads to import it again."),
+    media_in_trash: t("watchlists:radarHandoff.mediaInTrash", "The saved copy is in Trash. Restore it from there, then try again."),
+    multiple_copies: t("watchlists:radarHandoff.multipleCopies", "You have more than one copy of this paper. Add the one you want from Media, or remove the extra copy."),
+    lease_expired: t("watchlists:radarHandoff.leaseExpired", "The import took too long. Try again.")
+  }
   const done = results.length > 0
   const dismiss = () => { if (!submitting.current) close(results) }
   return <Modal open rootClassName="watchlists-portal" title={t("watchlists:radarHandoff.add", "Add to Research Workspace")}
@@ -206,17 +213,19 @@ function AcademicHandoffDialog({ papers, close }: { papers: Selection[]; close: 
       <ul ref={resultList} tabIndex={-1} aria-live="polite" className="max-h-[35vh] divide-y divide-border overflow-y-auto [overflow-wrap:anywhere]">
         {papers.map((paper, index) => {
           const result = results[index]
-          const needsConsent = result?.reason === "confirmation_required"
+          const cause = causes[result?.reason ?? ""]
+          const needsConsent = result?.reason === "confirmation_required" || result?.reason === "media_removed"
           return <li key={paper.match_id} className="py-2">
             <p className="font-medium">{paper.title}</p>
             {result && <span>{labels[result.status]}</span>}
-            {result?.status === "restricted" && <p>{t("watchlists:radarHandoff.blocked", "Access or provider policy prevents this import.")}</p>}
+            {cause && <p>{cause}</p>}
+            {result?.status === "restricted" && !cause && <p>{t("watchlists:radarHandoff.blocked", "Access or provider policy prevents this import.")}</p>}
             {result?.status === "metadata_only" && <p>{t("watchlists:radarHandoff.noPdf", "No eligible PDF was found. The paper remains in Updates.")}</p>}
             {result?.reason === "attachment_failed" && <p>{t("watchlists:radarHandoff.attach", "Could not attach the source. Retry to finish the import.")}</p>}
             {result?.reason === "evidence_unavailable" && <p>{t("watchlists:radarReading.unavailable", "Evidence unavailable")}</p>}
             {result?.reason === "version_conflict" && <p>{t("watchlists:radarHandoff.versionConflict", "Another version of this paper was selected. Retry this version separately.")}</p>}
             {result?.reason === "import_in_progress" && <p>{t("watchlists:radarHandoff.active", "Another import is in progress. Check the workspace before trying again.")}</p>}
-            {needsConsent && <p>{t("watchlists:radarHandoff.consent", "Allow full-text retrieval to import this paper.")}</p>}
+            {needsConsent && !cause && <p>{t("watchlists:radarHandoff.consent", "Allow full-text retrieval to import this paper.")}</p>}
             {result?.status === "failed" && result.source_id && <p>{t("watchlists:radarHandoff.sourceFailed", "Source attached. Retry processing in Research Workspace.")}</p>}
             {result && retryable(result) &&
               <Button size="small" className="ms-2" disabled={busy || (needsConsent && !download)}

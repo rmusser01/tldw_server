@@ -97,7 +97,7 @@ def evaluate(
     }
 
 
-async def _workspace(owner: str, notes: Any, workspace_id: str | None) -> list[str]:
+async def _workspace(owner: str, notes: Any, workspace_id: str | None, copies: list[int]) -> list[str]:
     """Fail closed on sharing, missing ownership or revoked reader grants."""
     if not await asyncio.to_thread(academic_handoff._media_allowed, owner, read_only=True):
         raise PermissionError("access_denied")
@@ -109,7 +109,7 @@ async def _workspace(owner: str, notes: Any, workspace_id: str | None) -> list[s
         or not await academic_workspace.workspace_private(owner, workspace_id)
     ):
         raise KeyError("workspace_unavailable")
-    return await asyncio.to_thread(notes.workspace_store.ranking_source_titles, workspace_id)
+    return await asyncio.to_thread(notes.workspace_store.ranking_source_titles, workspace_id, copies)
 
 
 async def rank(ledger: RankingStore, watchlist_id: int, notes: Any, workspace_id: str | None) -> dict[str, Any]:
@@ -118,7 +118,9 @@ async def rank(ledger: RankingStore, watchlist_id: int, notes: Any, workspace_id
     if not model:
         raise KeyError("ranking_disabled")
     judged, candidates = await asyncio.to_thread(ledger.snapshot, watchlist_id)
-    context = await _workspace(ledger.owner, notes, workspace_id)
+    # The reader's imported copy of a tested paper would match that paper, whatever its title.
+    copies = await asyncio.to_thread(ledger.imported_media, [row["id"] for row in judged + candidates])
+    context = await _workspace(ledger.owner, notes, workspace_id, copies)
     titles = [row["title"][:256] for row in judged + candidates]
     # Do not reward a held-out work for matching its own source label.
     known = {title.strip().casefold() for title in titles}
@@ -156,7 +158,7 @@ async def rank(ledger: RankingStore, watchlist_id: int, notes: Any, workspace_id
         evaluation = {"status": "unavailable"}
     if (
         model != _model()
-        or context != await _workspace(ledger.owner, notes, workspace_id)
+        or context != await _workspace(ledger.owner, notes, workspace_id, copies)
         or (judged, candidates) != await asyncio.to_thread(ledger.snapshot, watchlist_id)
     ):
         raise RuntimeError("stale_ranking")

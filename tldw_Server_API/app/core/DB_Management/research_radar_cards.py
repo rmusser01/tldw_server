@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from ..Utils.radar_card_config import PROMPT_VERSION, settings
-from .research_radar import RadarStore, _digest, _encode
+from .research_radar import RadarStore, _digest, _encode, evidence_id
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -28,6 +28,12 @@ CARD_SCHEMA = (
         PRIMARY KEY(owner_id,observation_id,configuration))""",
     "CREATE INDEX IF NOT EXISTS ix_radar_observation_links ON radar_links(owner_id,observation_id)",
 )
+
+
+# Marks an observation whose provider supplied a usable abstract, in the compact stored JSON.
+HAS_ABSTRACT = '%"abstract_status":"available"%'
+# Pauses after each failed model call. The next failure after the last pause is final.
+RETRY_PAUSES = (timedelta(minutes=15), timedelta(minutes=30), timedelta(minutes=60))
 
 
 def now() -> datetime:
@@ -57,7 +63,7 @@ class CardStore(RadarStore):
         watchlist: int | None = None,
         pending: bool = False,
     ) -> Iterator[dict[str, Any]]:
-        """Select the latest linked observation, or an explicitly pinned historical version."""
+        """Select the latest linked observation with an abstract, or an explicitly pinned version."""
         config = settings()
         configuration = _digest([config["provider"], config["model"], PROMPT_VERSION])
         at = now()
@@ -82,8 +88,9 @@ class CardStore(RadarStore):
                     WHERE l.owner_id=? AND l.match_id=COALESCE(?,l.match_id)
                     AND o.id=COALESCE(?,o.id) AND b.watchlist_id=COALESCE(?,b.watchlist_id)
                 ), ranked AS (
-                    SELECT *,ROW_NUMBER() OVER(PARTITION BY match_id ORDER BY discovered_at DESC,id) AS rn
-                    FROM observations
+                    SELECT b.*,ROW_NUMBER() OVER(PARTITION BY b.match_id ORDER BY
+                        CASE WHEN e.evidence_json LIKE ? THEN 0 ELSE 1 END,b.discovered_at DESC,b.id) AS rn
+                    FROM observations b JOIN radar_observations e ON e.owner_id=b.owner_id AND e.id=b.id
                 )
                 SELECT r.match_id,o.id AS oid,o.evidence_json,o.work_id,i.created_at,
                     m.id AS mid,m.revision,m.spec_json,original.spec_json AS original_spec,c.status,c.result_json,
@@ -111,6 +118,7 @@ class CardStore(RadarStore):
                 match,
                 observation,
                 watchlist,
+                HAS_ABSTRACT,
                 configuration,
                 int(pending),
                 offset,
@@ -150,6 +158,8 @@ class CardStore(RadarStore):
                     data.update(status="deferred", reason="daily_budget", next_eligible_at=tomorrow.isoformat())
                 else:
                     data.update(status="pending")
+                if row["status"] == "pending":
+                    data.update(json.loads(row["result_json"]))
                 if (
                     data["status"] == "metadata"
                     and data.get("reason") != "abstract_unavailable"
@@ -219,7 +229,9 @@ class CardStore(RadarStore):
                 self._save(conn, row, "pending", {})
             return self.card(match_id, conn)
 
-    def _save(self, conn: Any, row: dict[str, Any], status: str, result: dict[str, Any]) -> None:
+    def _save(
+        self, conn: Any, row: dict[str, Any], status: str, result: dict[str, Any], ordered_at: str | None = None
+    ) -> None:
         self._sql(
             conn,
             """INSERT INTO radar_cards VALUES (?,?,?,?,?,?)
@@ -229,7 +241,7 @@ class CardStore(RadarStore):
             row["oid"],
             row["configuration"],
             status,
-            now().isoformat(),
+            ordered_at or now().isoformat(),
             _encode(result),
         )
 
@@ -244,10 +256,14 @@ class CardStore(RadarStore):
         }
 
     def candidate(self) -> dict[str, Any] | None:
-        """Durable FIFO across all monitors. Admission failure leaves this request recoverable."""
+        """Durable FIFO across all monitors. Admission failure leaves this request recoverable.
+
+        A card waiting after a model error holds the queue, so an outage costs a few attempts
+        instead of one for every paper.
+        """
         for row in self._rows(pending=True):
             if row["status"] == "pending":
-                return self._request(row)
+                return None if row.get("retry_at", "") > now().isoformat() else self._request(row)
         return None
 
     def _current(self, conn: Any, request: dict[str, Any]) -> dict[str, Any] | None:
@@ -256,7 +272,7 @@ class CardStore(RadarStore):
             if self._request(row) == request and row["status"] in ("pending", "deferred"):
                 monitor = self.get(row["mid"], conn)
                 self._live(conn, monitor)
-                if _digest([row["work_id"], json.loads(row["evidence_json"])]) == row["oid"]:
+                if evidence_id(row["work_id"], json.loads(row["evidence_json"])) == row["oid"]:
                     return row
         return None
 
@@ -299,7 +315,7 @@ class CardStore(RadarStore):
                 row["charge_day"],
                 row["mid"],
             )
-            self._save(conn, row, "pending", {})
+            self._save(conn, row, "pending", {"attempts": row.get("attempts", 0)})
             return {**request, **{key: row[key] for key in ("abstract", "locator", "provider", "model")}}
 
     def publish(
@@ -323,6 +339,12 @@ class CardStore(RadarStore):
             row = self._current(conn, request)
             if not row:
                 return False
+            attempts = row.get("attempts", 0)
+            if result.get("reason") == "model_unavailable" and attempts < len(RETRY_PAUSES):
+                retry_at = (now() + RETRY_PAUSES[attempts]).isoformat()
+                # Return to the original place in the queue rather than the tail.
+                self._save(conn, row, "pending", {"attempts": attempts + 1, "retry_at": retry_at}, row["created_at"])
+                return True
             success = bool(result.get("claims"))
             if success:
                 result = {

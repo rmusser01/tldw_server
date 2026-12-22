@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
-from .research_radar import RadarCatalog, _digest
+from .research_radar import RadarCatalog, evidence_id
 
 HANDOFF_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS radar_imports (
@@ -58,7 +58,7 @@ class HandoffStore(RadarCatalog):
         if require_identity and not row["has_identity"]:
             raise KeyError("ambiguous_work")
         record = json.loads(row["evidence_json"])
-        if _digest([row["work_id"], record]) != observation_id:
+        if evidence_id(row["work_id"], record) != observation_id:
             raise KeyError("evidence_unavailable")
         return {
             "work_id": row["work_id"],

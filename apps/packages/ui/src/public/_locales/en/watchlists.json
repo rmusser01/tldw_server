@@ -335,6 +335,21 @@
   "radarHandoff_blocked": {
     "message": "Access or provider policy prevents this import."
   },
+  "radarHandoff_mediaChanged": {
+    "message": "The saved copy was edited or replaced since this paper was matched. Add that copy from Media instead."
+  },
+  "radarHandoff_mediaRemoved": {
+    "message": "The saved copy was deleted. Allow downloads to import it again."
+  },
+  "radarHandoff_mediaInTrash": {
+    "message": "The saved copy is in Trash. Restore it from there, then try again."
+  },
+  "radarHandoff_multipleCopies": {
+    "message": "You have more than one copy of this paper. Add the one you want from Media, or remove the extra copy."
+  },
+  "radarHandoff_leaseExpired": {
+    "message": "The import took too long. Try again."
+  },
   "radarHandoff_noPdf": {
     "message": "No eligible PDF was found. The paper remains in Updates."
   },
@@ -563,6 +578,9 @@
   "radar_counts": {
     "message": "{{added}} new from {{total}} records"
   },
+  "radar_skipped": {
+    "message": "Unreadable records skipped: {{total}}"
+  },
   "radar_create": {
     "message": "Watch a paper search"
   },
@@ -750,7 +768,7 @@
     "message": "Updating monitor…"
   },
   "radar_works": {
-    "message": "Records per check (1–500)"
+    "message": "New records per check (1–500)"
   },
   "radar_zone": {
     "message": "Time zone"

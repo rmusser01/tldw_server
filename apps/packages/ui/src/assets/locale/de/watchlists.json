@@ -3852,6 +3852,11 @@
     "download": "Zulässigen Volltext herunterladen",
     "explain": "Wählen Sie einen privaten Workspace. Ohne Downloads können nur vorhandene Medien hinzugefügt werden. Bei Downloads werden Kennungen an OpenAlex oder arXiv gesendet, um zulässige PDFs zu finden.",
     "blocked": "Zugriffs- oder Anbieterrichtlinien verhindern diesen Import.",
+    "mediaChanged": "Die gespeicherte Kopie wurde bearbeitet oder ersetzt, seit dieser Artikel zugeordnet wurde. Fügen Sie diese Kopie stattdessen über Medien hinzu.",
+    "mediaRemoved": "Die gespeicherte Kopie wurde gelöscht. Erlauben Sie Downloads, um sie erneut zu importieren.",
+    "mediaInTrash": "Die gespeicherte Kopie liegt im Papierkorb. Stellen Sie sie dort wieder her und versuchen Sie es dann erneut.",
+    "multipleCopies": "Sie haben mehr als eine Kopie dieses Artikels. Fügen Sie die gewünschte Kopie über Medien hinzu oder entfernen Sie die überzählige.",
+    "leaseExpired": "Der Import hat zu lange gedauert. Versuchen Sie es erneut.",
     "noPdf": "Kein zulässiges PDF gefunden. Der Artikel bleibt unter Aktualisierungen.",
     "attach": "Die Quelle konnte nicht angehängt werden. Versuchen Sie es erneut, um den Import abzuschließen.",
     "active": "Ein anderer Import läuft gerade. Prüfen Sie den Workspace, bevor Sie es erneut versuchen.",
@@ -3932,6 +3937,7 @@
     "consent": "Zulässige Abstracts zur Analyse an {{provider}} ({{model}}) senden",
     "cost": "Bis zu {{cards}} Modellkarten täglich. Es können Anbietergebühren anfallen.",
     "counts": "{{added}} neu von {{total}} Datensätzen",
+    "skipped": "Übersprungene unlesbare Datensätze: {{total}}",
     "create": "Artikelsuche beobachten",
     "days": "Verlauf in Tagen (1–31)",
     "delete": "Monitor löschen",
@@ -3994,7 +4000,7 @@
     "viewRun": "Letzte Prüfung ansehen",
     "watch": "Diese Suche beobachten",
     "working": "Monitor wird aktualisiert…",
-    "works": "Datensätze pro Prüfung (1–500)",
+    "works": "Neue Datensätze pro Prüfung (1–500)",
     "zone": "Zeitzone"
   }
 }

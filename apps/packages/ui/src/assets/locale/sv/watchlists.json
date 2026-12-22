@@ -3852,6 +3852,11 @@
     "download": "Ladda ned tillåten fulltext",
     "explain": "Välj en privat arbetsyta. Utan nedladdningar kan bara befintliga medier läggas till. Vid nedladdning skickas identifierare till OpenAlex eller arXiv för att hitta tillåtna PDF-filer.",
     "blocked": "Åtkomst- eller leverantörspolicyn förhindrar den här importen.",
+    "mediaChanged": "Den sparade kopian har redigerats eller ersatts sedan artikeln matchades. Lägg till kopian från Medier i stället.",
+    "mediaRemoved": "Den sparade kopian har tagits bort. Tillåt nedladdningar för att importera den igen.",
+    "mediaInTrash": "Den sparade kopian ligger i papperskorgen. Återställ den därifrån och försök igen.",
+    "multipleCopies": "Du har mer än en kopia av den här artikeln. Lägg till den du vill ha från Medier eller ta bort den extra kopian.",
+    "leaseExpired": "Importen tog för lång tid. Försök igen.",
     "noPdf": "Ingen tillåten PDF hittades. Artikeln ligger kvar i Uppdateringar.",
     "attach": "Det gick inte att bifoga källan. Försök igen för att slutföra importen.",
     "active": "En annan import pågår. Kontrollera arbetsytan innan du försöker igen.",
@@ -3932,6 +3937,7 @@
     "consent": "Skicka tillåtna abstract till {{provider}} ({{model}}) för analys",
     "cost": "Upp till {{cards}} modellkort per dag. Leverantörsavgifter kan tillkomma.",
     "counts": "{{added}} nya av {{total}} poster",
+    "skipped": "Oläsliga poster som hoppats över: {{total}}",
     "create": "Bevaka en artikelsökning",
     "days": "Historik i dagar (1–31)",
     "delete": "Ta bort bevakare",
@@ -3994,7 +4000,7 @@
     "viewRun": "Visa senaste kontrollen",
     "watch": "Bevaka den här sökningen",
     "working": "Uppdaterar bevakare…",
-    "works": "Poster per kontroll (1–500)",
+    "works": "Nya poster per kontroll (1–500)",
     "zone": "Tidszon"
   }
 }

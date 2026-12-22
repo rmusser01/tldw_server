@@ -59,6 +59,7 @@ export interface RadarCoverage {
   end?: string
   count: number
   new_count: number
+  skipped?: number
   retry_at?: string
   baseline?: boolean
 }

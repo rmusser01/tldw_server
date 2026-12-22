@@ -24,7 +24,7 @@ export function AcademicSchedule({ spec, citation = false, timeRef }: {
       <label>{t("watchlists:radar.days", "History in days (1–31)")}
         <input name="days" type="number" required className={fieldStyle} min={1} max={31} defaultValue={spec?.limits.initial_days ?? 7} />
       </label>
-      <label>{citation ? t("watchlists:radarCitation.limit", "Records per check (1–50)") : t("watchlists:radar.works", "Records per check (1–500)")}
+      <label>{citation ? t("watchlists:radarCitation.limit", "Records per check (1–50)") : t("watchlists:radar.works", "New records per check (1–500)")}
         <input name="works" type="number" required className={fieldStyle} min={1} max={citation ? 50 : 500}
           defaultValue={spec?.limits.works_per_run ?? (citation ? 20 : 200)} />
       </label>

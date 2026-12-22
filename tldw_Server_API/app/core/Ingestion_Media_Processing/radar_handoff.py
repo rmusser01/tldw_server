@@ -13,8 +13,8 @@ from typing import Any, Literal
 from loguru import logger
 from starlette.exceptions import HTTPException
 
-from ..DB_Management.backends.base import DatabaseError
-from ..DB_Management.media_db.api import get_document_version
+from ..DB_Management.backends.base import BackendType, DatabaseError
+from ..DB_Management.media_db.api import get_all_document_versions, get_document_version, get_media_by_id
 from ..DB_Management.media_db.errors import DatabaseError as MediaDatabaseError
 from ..DB_Management.media_db.runtime.session import MediaDbSession
 from ..DB_Management.research_radar_sources import lock_personal_media
@@ -52,6 +52,8 @@ _ITEM_ERRORS = (
     DiscoveryProviderError,
     ResearchDiscoveryError,
 )
+# Only causes the reader can fix in their own library. Other refusals stay unexplained.
+_COPY_REASONS = {"media_changed", "multiple_copies"}
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,12 @@ class RadarMediaResult:
     version_number: int | None = None
 
 
+def _refused(exc: Exception) -> RadarMediaResult:
+    """Explain a refusal only when it concerns the reader's own copies."""
+    reason = str(exc)
+    return RadarMediaResult("restricted", reason=reason if reason in _COPY_REASONS else None)
+
+
 def _check_revision(record: dict[str, Any], *references: Any, require_match: bool = False) -> None:
     """Do not bind a pinned preprint to another known arXiv PDF version."""
     expected = record.get("provider_ids", {}).get("arxiv_id")
@@ -74,7 +82,7 @@ def _check_revision(record: dict[str, Any], *references: Any, require_match: boo
         if not reference:
             continue
         match = re.fullmatch(
-            r"(?:https?://(?:www\.|export\.)?arxiv\.org/(?:pdf|abs)/|arxiv:)?"
+            r"(?:https?://(?:www\.|export\.)?arxiv\.org/(?:pdf|abs)/|arxiv:|10\.48550/arxiv\.)?"
             r"((?:[a-z.-]+/[0-9]{7}|[0-9]{4}\.[0-9]{4,5})v[0-9]+)(?:\.pdf)?(?:[?#].*)?",
             str(reference),
             re.IGNORECASE,
@@ -85,6 +93,18 @@ def _check_revision(record: dict[str, Any], *references: Any, require_match: boo
             matched = True
     if require_match and re.search(r"v[0-9]+$", expected, re.IGNORECASE) and not matched:
         raise PermissionError("arxiv_revision_unknown")
+
+
+def _matched_version(db: Any, media_id: int, version: int) -> dict[str, Any]:
+    """Return the matched version if every later one lacks metadata and the current text is the same."""
+    later = (v for v in get_all_document_versions(db, media_id) if v["version_number"] > version)
+    if any(str(v["safe_metadata"] or "").strip() not in ("", "{}") for v in later):
+        raise PermissionError("media_changed")
+    matched, latest = get_document_version(db, media_id, version), get_document_version(db, media_id)
+    # Missing text cannot prove that two versions hold the same document.
+    if not matched or not latest or not matched["content"] or matched["content"] != latest["content"]:
+        raise PermissionError("media_changed")
+    return matched
 
 
 def find_existing_media(
@@ -99,6 +119,9 @@ def find_existing_media(
         fields["arxiv_id"] = arxiv
     fields = normalize_safe_metadata(fields)
     identifiers = list(fields.items())
+    if arxiv:
+        # Media can hold only the DOI that arXiv registers for the preprint.
+        identifiers.append(("doi", f"10.48550/arxiv.{arxiv}"))
     if aliases.get("arxiv") and (revision := record.get("provider_ids", {}).get("arxiv_id")):
         if revision.rsplit("v", 1)[0].lower() != aliases["arxiv"]:
             raise ValueError("inconsistent_revision")
@@ -112,21 +135,31 @@ def find_existing_media(
         media_ids_filter=[receipt] if receipt is not None else None,
         match_all=False,
         page=1,
-        per_page=1,
+        per_page=2,
         group_by_media=True,
     )
     if not rows:
         return None
+    if total != 1:
+        # Mention several copies only if these are the reader's own.
+        with db.transaction():
+            for copy in sorted(int(row["media_id"]) for row in rows):
+                lock_personal_media(db, copy, db.client_id)
+        raise PermissionError("multiple_copies")
     media_id = int(rows[0]["media_id"])
-    if total != 1 or (receipt is not None and receipt != media_id):
-        raise PermissionError("ambiguous_or_unavailable_media")
+    if receipt is not None and receipt != media_id:
+        raise PermissionError("unavailable_media")
     # Search can match a historic version. Do not attach a replacement document.
     with db.transaction():
         media = lock_personal_media(db, media_id, db.client_id)
         latest = get_document_version(db, media_id, include_content=False)
-    if not latest or latest["version_number"] != rows[0]["version_number"]:
-        raise PermissionError("media_version_changed")
-    raw = latest["safe_metadata"]
+        if not latest:
+            raise PermissionError("media_changed")
+        # A saved analysis or note adds a version without identifiers.
+        matched = latest
+        if latest["version_number"] != rows[0]["version_number"]:
+            matched = _matched_version(db, media_id, rows[0]["version_number"])
+    raw = matched["safe_metadata"]
     try:
         metadata = json.loads(raw) if isinstance(raw, str) else raw
     except json.JSONDecodeError:
@@ -141,7 +174,7 @@ def find_existing_media(
     # The original Media URL survives replacements. It can disprove a match
     # but cannot establish which revision a later document contains.
     original_url = media.get("url")
-    if latest["version_number"] != 1:
+    if matched["version_number"] != 1:
         _check_revision(record, original_url)
         original_url = None
     _check_revision(
@@ -152,12 +185,19 @@ def find_existing_media(
         metadata.get("arxiv_id"),
         provider_ids.get("arxiv_id"),
         provider_ids.get("id"),
+        normalize_doi(metadata.get("doi")),
+        normalize_doi(provider_ids.get("doi")),
         require_match=require_revision,
     )
     # Provider metadata is independent evidence. A matching top-level
     # identifier must never mask a contradictory nested identifier.
     for source in (metadata, provider_ids):
+        preprint = re.fullmatch(r"10\.48550/arxiv\.(.+?)(?:v[0-9]+)?", normalize_doi(source.get("doi")) or "")
+        if arxiv and preprint and preprint[1] != arxiv:
+            raise PermissionError("conflicting_identifier")
         for key, value in fields.items():
+            if key == "doi" and arxiv and preprint:
+                continue
             stored = source.get(key)
             if stored is None or stored == "":
                 continue
@@ -175,16 +215,38 @@ def find_existing_media(
     return media_id, int(latest["version_number"])
 
 
-async def _lookup(db: Any, record: dict[str, Any], receipt: int | None) -> tuple[int, int] | None:
+def _removed(db: Any, media_id: int) -> str | None:
+    """Tell the reader's own deleted or trashed copy from one that they may no longer open."""
+    postgres = db.backend_type == BackendType.POSTGRESQL
+    row = get_media_by_id(db, media_id, include_deleted=True, include_trash=True)
+    if row is None:
+        # PostgreSQL row security hides denied and deleted rows alike, so refuse both.
+        return None if postgres else "media_removed"
+    if row["owner_user_id"] is None:
+        owned = not postgres or row["client_id"] == db.client_id
+    else:
+        owned = str(row["owner_user_id"]) == db.client_id
+    if not owned or (row["visibility"] or "personal") != "personal":
+        return None
+    return "media_removed" if row["deleted"] else "media_in_trash" if row["is_trash"] else None
+
+
+async def _read(db: Any, read: Callable[..., Any], *args: Any) -> Any:
     """Isolate worker connections while preserving private SQLite and transaction state."""
     if not isinstance(db, MediaDbSession) or not db.can_offload_read():
-        return find_existing_media(db, record, receipt)
+        return read(db, *args)
 
-    def read() -> tuple[int, int] | None:
+    def worker() -> Any:
         with db.worker_connection_scope():
-            return find_existing_media(db, record, receipt)
+            return read(db, *args)
 
-    return await asyncio.to_thread(read)
+    return await asyncio.to_thread(worker)
+
+
+async def _lookup(db: Any, record: dict[str, Any], receipt: int | None) -> tuple[int, int] | None:
+    """Find a readable copy without blocking other requests."""
+    existing: tuple[int, int] | None = await _read(db, find_existing_media, record, receipt)
+    return existing
 
 
 async def _authorized(authorize: Callable[[int], Awaitable[bool]] | None, index: int) -> bool:
@@ -207,13 +269,17 @@ async def _prepare(
     """Reuse first, then refresh the trusted observation's exact provider identity."""
     aliases = record["aliases"]
     receipt = record.get("existing_media_id")
-    existing = await _lookup(db, record, receipt)
+    removed = None if receipt is None else await _read(db, _removed, receipt)
+    existing = await _lookup(db, record, None if removed else receipt)
     if existing:
         return RadarMediaResult("existing", existing[0], version_number=existing[1])
-    if receipt is not None:
+    if receipt is not None and not removed:
         return RadarMediaResult("restricted")
+    if removed == "media_in_trash":
+        # Media deduplicates against Trash. Restoring needs a grant this import does not check.
+        return RadarMediaResult("failed", reason=removed)
     if not allow_download:
-        return RadarMediaResult("failed", reason="confirmation_required")
+        return RadarMediaResult("failed", reason=removed or "confirmation_required")
 
     provider = record["provider"]
     if provider == "arxiv":
@@ -321,10 +387,12 @@ async def import_radar_media(
                     if verified:
                         status: Literal["added", "existing"] = "added" if result["outcome"] == "created" else "existing"
                         outcomes[index] = RadarMediaResult(status, media_id, version_number=verified[1])
+                    elif await _read(db, _removed, media_id):
+                        outcomes[index] = RadarMediaResult("failed", reason="media_in_trash")
                     else:
                         outcomes[index] = RadarMediaResult("restricted")
-            except (PermissionError, EgressPolicyError):
-                outcomes[index] = RadarMediaResult("restricted")
+            except (PermissionError, EgressPolicyError) as exc:
+                outcomes[index] = _refused(exc)
             except _ITEM_ERRORS as exc:
                 logger.warning("Radar PDF import failed ({})", type(exc).__name__)
         pending.clear()
@@ -340,8 +408,8 @@ async def import_radar_media(
             pending[index] = prepared
             if len(pending) == discovery.MAX_DISCOVERY_SELECTIONS:
                 await flush()
-        except (PermissionError, EgressPolicyError):
-            outcomes[index] = RadarMediaResult("restricted")
+        except (PermissionError, EgressPolicyError) as exc:
+            outcomes[index] = _refused(exc)
         except _ITEM_ERRORS as exc:
             logger.warning("Radar paper resolution failed ({})", type(exc).__name__)
     if pending:

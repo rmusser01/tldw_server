@@ -24,6 +24,15 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(_encode(value).encode()).hexdigest()
 
 
+def evidence_id(work: str, record: dict[str, Any]) -> str:
+    """Name what the evidence says. Providers move update dates without changing any content."""
+    metadata = {k: v for k, v in (record.get("metadata") or {}).items() if k not in _BOOKKEEPING}
+    return _digest([work, {**{k: v for k, v in record.items() if k not in _BOOKKEEPING}, "metadata": metadata}])
+
+
+_BOOKKEEPING = {"updated_at", "adapter_version"}
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -70,7 +79,10 @@ _SCHEMA = (
         owner_id TEXT NOT NULL, monitor_id TEXT NOT NULL, revision INTEGER NOT NULL,
         match_id TEXT NOT NULL, observation_id TEXT NOT NULL,
         PRIMARY KEY(owner_id,monitor_id,revision,match_id,observation_id))""",
-    "CREATE INDEX IF NOT EXISTS ix_radar_links ON radar_links(owner_id,match_id)",
+    # SQLite needs every joined column here. Otherwise it reads all of an owner's links for each paper.
+    "DROP INDEX IF EXISTS ix_radar_links",
+    """CREATE INDEX IF NOT EXISTS ix_radar_match_links
+       ON radar_links(owner_id,match_id,observation_id,monitor_id,revision)""",
     """CREATE TABLE IF NOT EXISTS radar_run_matches (
         owner_id TEXT NOT NULL, monitor_id TEXT NOT NULL, run_id BIGINT NOT NULL,
         match_id TEXT NOT NULL, is_new INTEGER NOT NULL, PRIMARY KEY(owner_id,run_id,match_id))""",
@@ -383,15 +395,17 @@ class RadarStore(RadarCatalog):
                 self._sql(conn, "INSERT INTO radar_aliases VALUES (?,?,?,?) ON CONFLICT DO NOTHING", kind, value, work)
         return work
 
-    def _observe(self, conn: Any, row: dict[str, Any], run_id: int, record: dict[str, Any], baseline: bool) -> int:
-        """Retain version evidence and per-monitor provenance independently of membership."""
+    def _observe(
+        self, conn: Any, row: dict[str, Any], run_id: int, record: dict[str, Any], baseline: bool
+    ) -> tuple[int, int]:
+        """Retain version evidence and per-monitor provenance. Count new alerts and newly stored evidence."""
         work = self._work(conn, record["aliases"], record["title"])
         # Conflicting identifiers create review-only works with no registered aliases.
         # Preserve the citation evidence without issuing a second alert for a known DOI.
         eligible = not baseline and (not row["spec"].get("citation") or bool(self.work_aliases(work, conn)))
-        oid = _digest([work, record])
+        oid = evidence_id(work, record)
         now = _now()
-        self._sql(
+        stored = self._sql(
             conn,
             "INSERT INTO radar_observations VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING",
             oid,
@@ -399,7 +413,7 @@ class RadarStore(RadarCatalog):
             record["provider"],
             _encode(record),
             now,
-        )
+        ).rowcount
         match = _digest([self.owner, row["watchlist_id"], work])
         added = self._sql(
             conn,
@@ -428,7 +442,7 @@ class RadarStore(RadarCatalog):
         )
         if row["spec"].get("analysis_enabled", False) and record.get("abstract"):
             self._sql(conn, "INSERT INTO radar_intents VALUES (?,?,?,?) ON CONFLICT DO NOTHING", match, oid, now)
-        return int(bool(added) and eligible)
+        return int(bool(added) and eligible), int(bool(stored))
 
     def matches(
         self, *, watchlist_id: int | None, run_id: int | None, limit: int = 50, offset: int = 0
@@ -651,7 +665,7 @@ class RadarStore(RadarCatalog):
             seed = self.require_citation(row["spec"], conn) if row["spec"].get("citation") else {}
             if self.progress(row, provider, conn)[0] != version:
                 raise RuntimeError("stale_progress")
-            added = 0
+            added = retained = 0
             for record in records:
                 seen = self._sql(
                     conn,
@@ -665,13 +679,16 @@ class RadarStore(RadarCatalog):
                 # Count self-edges against the page budget without extending the seed's lifetime.
                 if any(record["aliases"].get(kind) == value for kind, value in seed.items()):
                     continue
-                added += self._observe(conn, row, run_id, record, baseline)
+                new, stored = self._observe(conn, row, run_id, record, baseline)
+                added += new
+                retained += stored
             if coverage is not None:
                 stats = json.loads(self.db.get_run(run_id, connection=conn).stats_json or "{}")
                 stats.setdefault("committed", {})[provider] = {
                     **coverage,
                     "count": coverage["count"] + len(records),
                     "new_count": coverage["new_count"] + added,
+                    "retained": coverage.get("retained", 0) + retained,
                 }
                 self.db.update_run(run_id, stats_json=_encode(stats), connection=conn)
             if reset:
@@ -709,7 +726,7 @@ class RadarStore(RadarCatalog):
             if scheduled:
                 from .research_radar_briefings import BriefingStore
 
-                BriefingStore(self.db).freeze(conn, row, stats, preferences)
+                BriefingStore(self.db).freeze(conn, row, stats, preferences, at)
             self.db.update_run(
                 run_id, status=stats["status"], finished_at=at.isoformat(), stats_json=_encode(stats), connection=conn
             )

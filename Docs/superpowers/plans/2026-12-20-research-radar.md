@@ -253,7 +253,7 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 **Acceptance.** A8 must pass with deterministic responses. Compare useful results and request cost by direction before enabling more broadly. Disable the exploration switch to return to the existing Radar experience.
 
-**Local verification · TASK-17020.** 113 backend tests passed across the changed areas, including the isolated PostgreSQL handoff case. 452 UI tests and three Chromium flows in each fixture account mode passed. The browser rehearsal covers cancellation, keyboard focus, three manual lookups, a fresh evidence check and unchanged selection. Historical and daily-selection fixtures cover later aliases, truncated results and timeout. Fast local CI, Bandit, scoped TypeScript, ESLint and OpenAPI generation passed. The [runbook](../../Runbooks/research_radar.md#optional-paper-exploration) describes opt-in and rollback. These checks used simulated provider responses and disposable accounts. Verify production access, actual coverage and cost before widening the pilot.
+**Local verification · TASK-17054.** 113 backend tests passed across the changed areas, including the isolated PostgreSQL handoff case. 452 UI tests and three Chromium flows in each fixture account mode passed. The browser rehearsal covers cancellation, keyboard focus, three manual lookups, a fresh evidence check and unchanged selection. Historical and daily-selection fixtures cover later aliases, truncated results and timeout. Fast local CI, Bandit, scoped TypeScript, ESLint and OpenAPI generation passed. The [runbook](../../Runbooks/research_radar.md#optional-paper-exploration) describes opt-in and rollback. These checks used simulated provider responses and disposable accounts. Verify production access, actual coverage and cost before widening the pilot.
 
 **5B · RR-12 · Passage inspection**
 
@@ -372,7 +372,7 @@ Use the PRD's 30-day measurement protocol before prioritizing these independent 
 | 5F | Check independent counts and provider coverage in two disciplines over 30 days, including backfill, suppression, latency and indexing lag. [Trend protocol](../../Runbooks/research_radar.md#publication-trends). | Keep trends off pending review. |
 | 5G | Integrate reviewed, owner-authorized comparisons for native reports. Revalidate the report and both sources together and test access loss, deletion, restore, concurrent edits and replay. [Release boundary](../../Design/Research_Radar_Review_Changes.md#release-gate). | Keep the example offline. Acceptance only creates an in-memory draft. No production writer. |
 
-**Integration check.** Before landing, rerun the ID check against current dev and open PRs. Clashing task and ADR numbers were replaced on 2026-12-22, and the [rehearsal log](../../Runbooks/research_radar_rehearsal_2026-12-21.md#numbers-changed-on-2026-12-22) maps old to new. Review proposed ADRs 352–357 before adoption. The branch was tested independently of newer dev changes.
+**Integration check.** Before landing, rerun the ID check against current dev and open PRs. Clashing task and ADR numbers were replaced on 2026-12-22, and the [rehearsal log](../../Runbooks/research_radar_rehearsal_2026-12-21.md#numbers-changed-on-2026-12-22) maps old to new. The owner approved ADRs 352–357 on 2026-12-22 after a design review. TASK-17053 fixes what that review found. The branch was tested independently of newer dev changes.
 
 ### Local deployment and paused pilot · TASK-17028
 

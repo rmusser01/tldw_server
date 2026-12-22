@@ -212,7 +212,7 @@ describe("Research Radar citation watches", () => {
 
   it("keeps lifecycle actions without opening the topic editor for citation watches", async () => {
     const health = { last_check: { ...monitor.health.last_check, providers: { openalex: {
-      status: "seed_unavailable", count: 0, new_count: 0
+      status: "seed_unavailable", count: 0, new_count: 0, skipped: 3
     } } } }
     request.mockReset().mockResolvedValue({ ...fixture.monitors, items: [{ ...monitor, health }] })
     render(<AcademicMonitors watchlistId={12} editId={monitor.id} closeEdit={vi.fn()} />)
@@ -220,6 +220,7 @@ describe("Research Radar citation watches", () => {
     expect(screen.queryByRole("dialog")).toBeNull()
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull()
     expect(screen.getByText(/Original paper unavailable/)).toBeInTheDocument()
+    expect(screen.getByText(/Unreadable records skipped: 3/)).toBeInTheDocument()
     expect(button("Pause")).toBeEnabled()
     expect(button("Delete monitor")).toBeEnabled()
   })

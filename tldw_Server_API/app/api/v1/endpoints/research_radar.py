@@ -110,7 +110,7 @@ class _RadarRoute(APIRoute):
 
     def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         """Preserve existing monitor validation and redact only the reader request bodies."""
-        handler = super().get_route_handler()
+        handler: Callable[[Request], Coroutine[Any, Any, Response]] = super().get_route_handler()
         if not self.path.endswith(
             (
                 "/explore",

@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .research_radar import RadarCatalog, _digest, _encode
-from .research_radar_cards import CardStore
+from .research_radar_cards import HAS_ABSTRACT, CardStore
+
+# Cards start only after collection. Wait this long for them before sending the briefing.
+CARD_WAIT = timedelta(minutes=30)
 
 BRIEFING_SCHEMA = (
     """CREATE INDEX IF NOT EXISTS ix_radar_first_match
@@ -57,7 +61,7 @@ class BriefingStore(RadarCatalog):
     """Retain frozen content separately from mutable delivery and retry state."""
 
     def _selection(self, conn: Any, key: str, monitor: dict[str, Any], limit: int) -> tuple[list[dict[str, Any]], int]:
-        """Read the most recent linked version at cutoff, retaining only a bounded top list."""
+        """Read the most recent linked version with an abstract, retaining only a bounded top list."""
         best: list[dict[str, Any]] = []
         cursor = ""
         count = 0
@@ -69,7 +73,8 @@ class BriefingStore(RadarCatalog):
                     WHERE owner_id=? AND briefing_id=? AND match_id>? ORDER BY match_id LIMIT 100
                 ), ranked AS (
                     SELECT p.owner_id,p.monitor_id,p.match_id,l.revision,o.id,o.discovered_at,o.evidence_json,
-                    ROW_NUMBER() OVER(PARTITION BY p.match_id ORDER BY o.discovered_at DESC,o.id,l.revision) AS rn
+                    ROW_NUMBER() OVER(PARTITION BY p.match_id ORDER BY
+                        CASE WHEN o.evidence_json LIKE ? THEN 0 ELSE 1 END,o.discovered_at DESC,o.id,l.revision) AS rn
                     FROM page p JOIN radar_links l ON l.owner_id=p.owner_id AND l.match_id=p.match_id
                     AND l.monitor_id=p.monitor_id JOIN radar_observations o
                     ON o.owner_id=p.owner_id AND o.id=l.observation_id
@@ -80,6 +85,7 @@ class BriefingStore(RadarCatalog):
                 AND rev.revision=r.revision WHERE r.rn=1 ORDER BY r.match_id""",
                 key,
                 cursor,
+                HAS_ABSTRACT,
             ).rows
             for item in rows:
                 cursor = item["match_id"]
@@ -105,7 +111,9 @@ class BriefingStore(RadarCatalog):
             paper["card"] = cards.card(paper["id"], conn, paper["observation"]["id"])
         return best, count - len(best)
 
-    def freeze(self, conn: Any, row: dict[str, Any], stats: dict[str, Any], preferences: dict[str, Any]) -> None:
+    def freeze(
+        self, conn: Any, row: dict[str, Any], stats: dict[str, Any], preferences: dict[str, Any], at: datetime
+    ) -> None:
         """Seal one selection per local date. A replaced generation cannot drain a second pool."""
 
         occurrence = stats["occurrence"]
@@ -133,6 +141,8 @@ class BriefingStore(RadarCatalog):
             "status": stats["status"],
             "output_prefs": preferences,
         }
+        if any(paper["card"]["status"] == "pending" for paper in selected):
+            frozen["cards_until"] = (at + CARD_WAIT).isoformat()
         self._sql(
             conn,
             "INSERT INTO radar_briefings VALUES (?,?,?,?,?,?,?,'pending','')",
@@ -210,10 +220,35 @@ class BriefingStore(RadarCatalog):
             ).rows
         ]
 
+    def _settle(self, conn: Any, key: str, at: datetime) -> bool:
+        """Add cards finished since the cutoff, then seal them for good. The papers never change."""
+        row = self._sql(
+            conn, "SELECT snapshot_json FROM radar_briefings WHERE owner_id=? AND id=? AND state='pending'", key
+        ).first
+        frozen = json.loads(row["snapshot_json"]) if row else {}
+        until = frozen.pop("cards_until", None)
+        if not until:
+            return True
+        cards = CardStore(self.db)
+        for paper in frozen["selected"]:
+            # Evidence purged meanwhile fails the later read, which cancels this briefing.
+            with suppress(KeyError):
+                paper["card"] = cards.card(paper["id"], conn, paper["observation"]["id"])
+        if at < datetime.fromisoformat(until) and any(p["card"]["status"] == "pending" for p in frozen["selected"]):
+            return False
+        self.db.backend.execute(
+            "UPDATE radar_briefings SET snapshot_json=? WHERE owner_id=? AND id=?",
+            (_encode(frozen), self.owner, key),
+            connection=conn,
+        )
+        return True
+
     def claim(self, key: str, at: datetime) -> str | None:
-        """Lease a handoff. Watchlists stage receipts fence any overlapping attempts."""
+        """Lease a handoff once its cards are settled. Watchlists stage receipts fence overlapping attempts."""
         lease = (at + timedelta(minutes=10)).isoformat()
         with self._write() as conn:
+            if not self._settle(conn, key, at):
+                return None
             updated = self.db.backend.execute(
                 """UPDATE radar_briefings SET retry_at=? WHERE owner_id=? AND id=? AND state='pending' AND retry_at<=?""",
                 (lease, self.owner, key, at.isoformat()),

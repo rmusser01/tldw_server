@@ -126,12 +126,23 @@ class ResearchSourceRouter:
                     return MonitoringPage("rate_limited")
                 page: ProviderPage = await asyncio.to_thread(reader, query, offset)
             rows = _validate_adapter_records(page.records)
+            kept = []
+            misdated = 0
             for row in rows:
-                published = date.fromisoformat(row.get("published_at") or "")
-                if not row.get("title") or not query.start <= published <= query.end:
-                    return MonitoringPage("invalid_response")
-            enriched = [self._enrich_record(record=row, source=source, provider=query.provider) for row in rows]
-            return ProviderPage(enriched, page.total, page.identities)
+                try:
+                    published = date.fromisoformat(row.get("published_at") or "")
+                except ValueError:
+                    continue
+                if not query.start <= published <= query.end:
+                    misdated += 1
+                elif row.get("title"):
+                    kept.append(row)
+            # Providers keep single bad records for years. Skip those, but fail a page that ignored
+            # the date filter or has several records and none usable.
+            if rows and not kept and (misdated or len(rows) > 1):
+                return MonitoringPage("invalid_response")
+            enriched = [self._enrich_record(record=row, source=source, provider=query.provider) for row in kept]
+            return ProviderPage(enriched, page.total, page.identities, skipped=len(rows) - len(kept))
         except TimeoutError:
             return MonitoringPage("timeout")
         except ThirdPartyHTTPStatusError as exc:

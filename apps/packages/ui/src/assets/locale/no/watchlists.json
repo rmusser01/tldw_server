@@ -3852,6 +3852,11 @@
     "download": "Last ned kvalifisert fulltekst",
     "explain": "Velg et privat arbeidsområde. Uten nedlasting kan bare eksisterende medier legges til. Nedlasting sender identifikatorer til OpenAlex eller arXiv for å finne tillatte PDF-er.",
     "blocked": "Tilgangen eller leverandørens retningslinjer hindrer denne importen.",
+    "mediaChanged": "Den lagrede kopien er redigert eller erstattet etter at denne artikkelen ble matchet. Legg i stedet til kopien fra Medier.",
+    "mediaRemoved": "Den lagrede kopien er slettet. Tillat nedlasting for å importere den på nytt.",
+    "mediaInTrash": "Den lagrede kopien ligger i papirkurven. Gjenopprett den derfra, og prøv igjen.",
+    "multipleCopies": "Du har mer enn én kopi av denne artikkelen. Legg til den du vil ha fra Medier, eller fjern den overflødige kopien.",
+    "leaseExpired": "Importen tok for lang tid. Prøv igjen.",
     "noPdf": "Fant ingen kvalifisert PDF. Artikkelen blir værende i Oppdateringer.",
     "attach": "Kunne ikke legge ved kilden. Prøv igjen for å fullføre importen.",
     "active": "En annen import pågår. Sjekk arbeidsområdet før du prøver igjen.",
@@ -3932,6 +3937,7 @@
     "consent": "Send kvalifiserte sammendrag til {{provider}} ({{model}}) for analyse",
     "cost": "Opptil {{cards}} modellkort daglig. Leverandøren kan kreve betaling.",
     "counts": "{{added}} nye av {{total}} poster",
+    "skipped": "Uleselige poster hoppet over: {{total}}",
     "create": "Overvåk et artikkelsøk",
     "days": "Historikk i dager (1–31)",
     "delete": "Slett monitor",
@@ -3994,7 +4000,7 @@
     "viewRun": "Vis siste sjekk",
     "watch": "Overvåk dette søket",
     "working": "Oppdaterer monitor…",
-    "works": "Poster per sjekk (1–500)",
+    "works": "Nye poster per sjekk (1–500)",
     "zone": "Tidssone"
   }
 }

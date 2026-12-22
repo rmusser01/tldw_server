@@ -119,6 +119,7 @@ class ProviderPage:
     records: list[dict[str, Any]]
     total: int
     identities: dict[str, str] = field(default_factory=dict)
+    skipped: int = 0
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,7 @@ class MonitoringPage:
     """Expose merged preview results and one observation per accepted provider row.
 
     A split request emits no rows. Only complete allows a window checkpoint.
+    Restart reads the same dates again in a smaller slice, keeping every earlier slice.
     """
 
     status: str
@@ -135,6 +137,8 @@ class MonitoringPage:
     retry_after: str | None = None
     observations: tuple[DiscoveryResult, ...] = ()
     record_count: int = 0
+    skipped: int = 0
+    restart: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -168,6 +172,15 @@ def _record_fingerprint(provider: str, record: dict[str, Any]) -> str:
         if not re.fullmatch(r"W[0-9]+", identifier):
             raise ValueError("invalid_openalex_id")
     return hashlib.sha256(identifier.encode()).hexdigest()[:24]
+
+
+def _normalizes(record: dict[str, Any], version: str) -> bool:
+    """Find the single record whose links or metadata cannot be parsed."""
+    try:
+        normalize_and_merge_records([record], version)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
 
 
 class DiscoveryMonitor:
@@ -233,11 +246,14 @@ class DiscoveryMonitor:
             return MonitoringPage(page.status, continuation, retry_after=page.retry_after)
         if type(page.total) is not int or page.total < 0:
             return MonitoringPage("invalid_response", continuation)
-        count = len(page.records)
+        count = len(page.records) + page.skipped
+        midpoint = pos.start + timedelta(days=(pos.end - pos.start).days // 2)
+        half = _Position(pos.start, midpoint, confirmed=pos.confirmed)
+        restart = self._seal(binding, half)
         if pos.total is not None and page.total != pos.total:
-            return MonitoringPage("incomplete", continuation)
+            return MonitoringPage("incomplete", continuation, restart=restart)
         if count != min(query.page_size, page.total - pos.offset):
-            return MonitoringPage("incomplete", continuation)
+            return MonitoringPage("incomplete", continuation, restart=restart)
         if count:
             try:
                 kinds = _identity_kinds(tuple(page.identities))
@@ -253,8 +269,7 @@ class DiscoveryMonitor:
         if page.total > (10_000 // query.page_size * query.page_size):
             if pos.start == pos.end:
                 return MonitoringPage("overflow", continuation)
-            midpoint = pos.start + timedelta(days=(pos.end - pos.start).days // 2)
-            return self._more(binding, _Position(pos.start, midpoint, confirmed=pos.confirmed))
+            return MonitoringPage("more", restart, restart=restart)
 
         ids = pos.confirmed or tuple(sorted(page.identities))
         # Check provider IDs before DOI merging. Distinct provider works may share a DOI.
@@ -263,17 +278,21 @@ class DiscoveryMonitor:
             fingerprints = {_record_fingerprint(query.provider, record) for record in page.records}
         except (AttributeError, KeyError, TypeError, ValueError):
             return MonitoringPage("invalid_response", continuation)
-        if len(fingerprints) != count or not fingerprints.isdisjoint(pos.previous):
-            return MonitoringPage("stalled", continuation)
+        if len(fingerprints) != len(page.records) or not fingerprints.isdisjoint(pos.previous):
+            return MonitoringPage("stalled", continuation, restart=restart)
         try:
             version = self._router.catalog_version
-            results = tuple(normalize_and_merge_records(page.records, catalog_version=version))
+            records = [record for record in page.records if _normalizes(record, version)]
+            if not records and len(page.records) > 1:
+                return MonitoringPage("invalid_response", continuation)
+            skipped = count - len(records)
+            results = tuple(normalize_and_merge_records(records, catalog_version=version))
             # Reuse singletons. Only merged groups require fresh per-record normalization.
             key = f"{query.provider}_id"
             singletons = {r.provider_ids[key]: r for r in results if len(r.merged_provenance) == 1}
             observations = tuple(
                 singletons.get(record["provider_ids"][key]) or normalize_and_merge_records([record], version)[0]
-                for record in page.records
+                for record in records
             )
         except (KeyError, TypeError, ValueError):
             return MonitoringPage("invalid_response", continuation)
@@ -284,22 +303,20 @@ class DiscoveryMonitor:
         elif expected and not ids:
             return MonitoringPage("unresolved_identity", continuation)
         else:
-            return MonitoringPage(
-                "complete", results=results, identities=page.identities, observations=observations, record_count=count
-            )
-        return self._more(binding, next_pos, results, page.identities, observations)
-
-    def _more(
-        self,
-        binding: str,
-        pos: _Position,
-        results: tuple[DiscoveryResult, ...] = (),
-        identities: dict[str, str] | None = None,
-        observations: tuple[DiscoveryResult, ...] = (),
-    ) -> MonitoringPage:
-        """Seal the next numeric position without preserving provider URLs or secrets."""
-        data = [binding, pos.start.isoformat(), pos.end.isoformat(), pos.offset, pos.total, pos.previous, pos.confirmed]
-        token = self._tokens.encrypt(json.dumps(data).encode()).decode("ascii")
+            next_pos = None
         return MonitoringPage(
-            "more", token, results, identities or {}, observations=observations, record_count=len(observations)
+            "more" if next_pos else "complete",
+            self._seal(binding, next_pos) if next_pos else None,
+            results,
+            page.identities,
+            observations=observations,
+            record_count=len(observations),
+            skipped=skipped,
+            restart=restart,
         )
+
+    def _seal(self, binding: str, pos: _Position) -> str:
+        """Seal a numeric position without preserving provider URLs or secrets."""
+        data = [binding, pos.start.isoformat(), pos.end.isoformat(), pos.offset, pos.total, pos.previous, pos.confirmed]
+        token: str = self._tokens.encrypt(json.dumps(data).encode()).decode("ascii")
+        return token

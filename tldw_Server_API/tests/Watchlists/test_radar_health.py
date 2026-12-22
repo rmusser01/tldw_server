@@ -65,6 +65,26 @@ async def test_missed_once_and_manual_does_not_clear(scenario, monkeypatch):
     assert store.get(row["id"])["next_run_at"] == "2026-10-04T07:30:00+00:00"
 
 
+@pytest.mark.parametrize(("day", "briefed"), [(3, True), (4, False)])
+async def test_recovery_on_the_same_day_still_publishes_that_days_briefing(scenario, monkeypatch, day, briefed):
+    """An interrupted run or a clash with Check now must not cost the reader the day's briefing."""
+    db, store, row, _ = scenario
+    await radar.check_now(db, row["job_id"], "baseline")
+    core = SimpleNamespace(submit=AsyncMock(return_value="queued"))
+    monkeypatch.setattr(research_radar_health, "get_global_scheduler", AsyncMock(return_value=core))
+    monkeypatch.setattr(research_radar_health, "ensure_schedule_queue_worker", AsyncMock())
+    publish = AsyncMock()
+    monkeypatch.setattr(radar, "publish_selection", publish)
+    monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, day, 23, tzinfo=timezone.utc))
+    await research_radar_health.check_health(db)
+    occurrence = core.submit.await_args.kwargs["payload"]["radar_occurrence"]
+    assert occurrence["slot"] == "2026-10-03"
+    first = await radar.execute(db, row["job_id"], occurrence)
+    again = await radar.execute(db, row["job_id"], occurrence)
+    assert ("academic_briefing_id" in first) == briefed
+    assert again.get("academic_briefing_id") == first.get("academic_briefing_id")
+
+
 async def test_delayed_worker_cannot_skip_an_earlier_slot(scenario, monkeypatch):
     db, store, row, _ = scenario
     monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, 5, 12, tzinfo=timezone.utc))

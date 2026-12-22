@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from itertools import chain
 from pathlib import Path as FilePath
-from typing import Any, BinaryIO, Literal
+from typing import Any, BinaryIO, Literal, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -4570,7 +4570,7 @@ async def trigger_run(
     job_id: int = Path(..., ge=1),
     current_user: User = Depends(get_request_user),
     db=Depends(get_watchlists_db_for_user),
-    request: Request = None,  # type: ignore[assignment]  # FastAPI injects Request, direct feed callers omit it.
+    request: Request = cast(Any, None),  # FastAPI injects Request, direct feed callers omit it.
     idempotency_key: str | None = Header(None, alias="Idempotency-Key", min_length=1, max_length=128),
 ):
     try:

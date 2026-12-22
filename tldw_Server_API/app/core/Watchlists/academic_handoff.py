@@ -23,6 +23,7 @@ from . import academic_monitor
 from .academic_workspace import attach_workspace_media, workspace_available, workspace_private
 
 _STORAGE_ERRORS = (DatabaseError, CharactersRAGDBError, MediaError, sqlite3.Error, OSError, RuntimeError, ValueError)
+_LEASE_EXPIRED = {"status": "failed", "reason": "lease_expired"}
 
 
 def _media_allowed(owner: str, *, read_only: bool = False) -> bool:
@@ -82,8 +83,10 @@ async def _publish(
             jm=jm,
         )
         await asyncio.to_thread(ledger.save_attachment, claim, workspace_id, media.media_id, source.source_id)
-    except (PermissionError, KeyError):
-        return {"status": "restricted"}
+    except KeyError as exc:
+        return _LEASE_EXPIRED if exc.args == ("lease_lost",) else {"status": "restricted"}
+    except PermissionError as exc:
+        return {"status": "restricted", "reason": "media_changed" if str(exc) == "media_version_changed" else None}
     except _STORAGE_ERRORS as exc:
         logger.warning("Radar source registration failed ({})", type(exc).__name__)
         return {"status": "failed", "reason": "attachment_failed"}
@@ -141,6 +144,7 @@ async def handoff(
                 memberships[index] = claim
         if pending:
             groups = list(pending.values())
+            expired: set[str] = set()
 
             async def authorize(index: int) -> bool:
                 """Stop a queued download if access or retention changed during an earlier item."""
@@ -152,8 +156,9 @@ async def handoff(
                         try:
                             await asyncio.to_thread(ledger.check_claim, claim)
                             return True
-                        except KeyError:
-                            continue
+                        except KeyError as exc:
+                            if exc.args == ("lease_lost",):
+                                expired.add(claim.work_id)
                     return False
                 except KeyError:
                     return False
@@ -175,6 +180,9 @@ async def handoff(
             by_work = dict(zip(pending, results, strict=True))
             for index, claim in memberships.items():
                 result = by_work[claim.work_id]
+                if result.status == "restricted" and claim.work_id in expired:
+                    outcomes[index].update(_LEASE_EXPIRED)
+                    continue
                 outcomes[index].update(await _publish(ledger, claim, result, chacha_db, media_db, workspace_id, jm))
     finally:
         for group in pending.values():

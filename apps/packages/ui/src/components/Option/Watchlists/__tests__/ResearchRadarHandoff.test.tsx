@@ -245,6 +245,48 @@ describe("Academic handoff", () => {
     expect(posts()[1].body).toMatchObject({ selections: [{ match_id: "2", observation_id: "v2" }] })
   })
 
+  it.each([
+    ["restricted", "media_changed", /edited or replaced since this paper was matched\. Add that copy from Media/, false],
+    ["restricted", "multiple_copies", /more than one copy of this paper\. Add the one you want from Media/, false],
+    ["failed", "media_in_trash", /in Trash\. Restore it from there, then try again/, true],
+    ["failed", "lease_expired", /took too long\. Try again/, true]
+  ])("explains %s with %s in the announced results instead of blaming access", async (status, reason, message, retry) => {
+    await open(["Rain"])
+    await choose()
+    request.mockResolvedValueOnce({ outcomes: [result(4, status, reason)] })
+    fireEvent.click(button("Confirm import"))
+    expect((await screen.findByText(message)).closest("[aria-live]")).toHaveAttribute("aria-live", "polite")
+    expect(screen.queryByText(/Access or provider policy/)).toBeNull()
+    expect(screen.queryAllByRole("button", { name: "Retry Rain" })).toHaveLength(retry ? 1 : 0)
+  })
+
+  it("asks for download consent before importing a deleted copy again", async () => {
+    await open(["Rain"])
+    await choose()
+    request.mockResolvedValueOnce({ outcomes: [result(4, "failed", "media_removed")] })
+    fireEvent.click(button("Confirm import"))
+    await screen.findByText(/saved copy was deleted\. Allow downloads to import it again/)
+    expect(button("Retry Rain")).toBeDisabled()
+    fireEvent.click(checkbox("Download eligible full text"))
+    request.mockResolvedValueOnce({ outcomes: [result(4, "added")] })
+    fireEvent.click(button("Retry Rain"))
+    await screen.findByText("Added · Ready")
+    expect(screen.queryByText(/saved copy was deleted/)).toBeNull()
+    expect(posts()[1].body).toMatchObject({ confirm_full_text: true })
+  })
+
+  it("translates every reason for a refused copy", () => {
+    const locales = import.meta.glob<{ default: { radarHandoff: Record<string, string> } }>(
+      "../../../../assets/locale/*/watchlists.json", { eager: true })
+    const keys = ["mediaChanged", "mediaRemoved", "mediaInTrash", "multipleCopies", "leaseExpired"]
+    const copies = Object.values(locales).map(file => keys.map(key => file.default.radarHandoff[key]))
+    expect(copies).toHaveLength(18)
+    keys.forEach((_, index) => {
+      expect(copies.every(copy => copy[index])).toBe(true)
+      expect(new Set(copies.map(copy => copy[index])).size).toBe(18)
+    })
+  })
+
   it("keeps expired grants out of the success state", async () => {
     await open(["Rain"])
     await choose()

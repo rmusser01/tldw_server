@@ -3855,6 +3855,11 @@
     "download": "Scarica il testo completo idoneo",
     "explain": "Scegli un’area di lavoro privata. Senza download si possono aggiungere solo media esistenti. I download inviano identificativi a OpenAlex o arXiv per trovare i PDF consentiti.",
     "blocked": "L’accesso o le norme del provider impediscono questa importazione.",
+    "mediaChanged": "La copia salvata è stata modificata o sostituita dopo l’associazione a questo articolo. Aggiungi quella copia da Contenuti multimediali.",
+    "mediaRemoved": "La copia salvata è stata eliminata. Consenti i download per importarla di nuovo.",
+    "mediaInTrash": "La copia salvata è nel cestino. Ripristinala da lì, poi riprova.",
+    "multipleCopies": "Hai più di una copia di questo articolo. Aggiungi quella che preferisci da Contenuti multimediali o rimuovi la copia in eccesso.",
+    "leaseExpired": "L’importazione ha richiesto troppo tempo. Riprova.",
     "noPdf": "Nessun PDF idoneo trovato. L’articolo resta in Aggiornamenti.",
     "attach": "Impossibile allegare la fonte. Riprova per completare l’importazione.",
     "active": "È in corso un’altra importazione. Controlla l’area di lavoro prima di riprovare.",
@@ -3935,6 +3940,7 @@
     "consent": "Invia gli abstract idonei a {{provider}} ({{model}}) per l’analisi",
     "cost": "Fino a {{cards}} schede generate dal modello al giorno. Il provider potrebbe addebitare costi.",
     "counts": "{{added}} nuovi su {{total}} record",
+    "skipped": "Record illeggibili ignorati: {{total}}",
     "create": "Monitora una ricerca di articoli",
     "days": "Cronologia in giorni (1–31)",
     "delete": "Elimina monitor",
@@ -3997,7 +4003,7 @@
     "viewRun": "Visualizza ultimo controllo",
     "watch": "Monitora questa ricerca",
     "working": "Aggiornamento del monitor…",
-    "works": "Record per controllo (1–500)",
+    "works": "Nuovi record per controllo (1–500)",
     "zone": "Fuso orario"
   }
 }

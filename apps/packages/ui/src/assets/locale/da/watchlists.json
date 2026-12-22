@@ -3852,6 +3852,11 @@
     "download": "Download tilladt fuldtekst",
     "explain": "Vælg et privat arbejdsområde. Uden downloads kan kun eksisterende medier tilføjes. Downloads sender id'er til OpenAlex eller arXiv for at finde tilladte PDF-filer.",
     "blocked": "Adgangs- eller udbyderpolitikken forhindrer denne import.",
+    "mediaChanged": "Den gemte kopi er blevet redigeret eller erstattet, siden denne artikel blev matchet. Tilføj i stedet kopien fra Medier.",
+    "mediaRemoved": "Den gemte kopi er slettet. Tillad downloads for at importere den igen.",
+    "mediaInTrash": "Den gemte kopi ligger i papirkurven. Gendan den derfra, og prøv igen.",
+    "multipleCopies": "Du har mere end én kopi af denne artikel. Tilføj den ønskede kopi fra Medier, eller fjern den overskydende.",
+    "leaseExpired": "Importen tog for lang tid. Prøv igen.",
     "noPdf": "Der blev ikke fundet en tilladt PDF. Artiklen bliver i Opdateringer.",
     "attach": "Kilden kunne ikke vedhæftes. Prøv igen for at fuldføre importen.",
     "active": "En anden import er i gang. Tjek arbejdsområdet, før du prøver igen.",
@@ -3932,6 +3937,7 @@
     "consent": "Send tilladte abstracts til {{provider}} ({{model}}) til analyse",
     "cost": "Op til {{cards}} modelkort dagligt. Der kan påløbe gebyrer fra udbyderen.",
     "counts": "{{added}} nye ud af {{total}} poster",
+    "skipped": "Ulæselige poster sprunget over: {{total}}",
     "create": "Overvåg en artikelsøgning",
     "days": "Historik i dage (1–31)",
     "delete": "Slet overvågning",
@@ -3994,7 +4000,7 @@
     "viewRun": "Vis seneste tjek",
     "watch": "Overvåg denne søgning",
     "working": "Opdaterer overvågning…",
-    "works": "Poster pr. tjek (1–500)",
+    "works": "Nye poster pr. tjek (1–500)",
     "zone": "Tidszone"
   }
 }

@@ -197,13 +197,102 @@ async def test_failed_card_is_retryable_but_attempt_is_spent(scenario):
     store, observe, acquire, finish, model, manager, _, jobs, _ = scenario
     match = observe()
     job = acquire()
-    model.side_effect = RuntimeError("provider secret")
+    model.side_effect = None
+    model.return_value = {"choices": [{"message": {"refusal": "cannot answer"}}]}
     await jobs.process(job, manager)
     finish(job)
     assert store.card(match)["status"] == "failed"
-    assert "secret" not in json.dumps(store.card(match))
     assert store.retry(match)["status"] == "deferred"
     assert acquire() is None
+
+
+@pytest.fixture
+def generous(scenario, monkeypatch):
+    """Allow several attempts a day so that only the retry pause limits them."""
+    store, _, _, _, _, _, monitor, *_ = scenario
+    monkeypatch.setenv("RESEARCH_RADAR_CARDS_PER_DAY", "20")
+    body = {**monitor["spec"], "limits": {**monitor["spec"]["limits"], "cards_per_day": 20}}
+    store._sql(
+        None,
+        """UPDATE radar_monitors SET spec_json=REPLACE(spec_json,'"cards_per_day":1','"cards_per_day":20')
+        WHERE owner_id=?""",
+    )
+    assert store.get(monitor["id"])["spec"] == body
+    return scenario
+
+
+@pytest.mark.asyncio
+async def test_model_outage_pauses_the_queue_instead_of_failing_cards(generous, monkeypatch):
+    """A short outage used to fail one card after another and spend the whole daily allowance."""
+    store, observe, acquire, finish, model, manager, _, jobs, cards = generous
+    first, second = observe(), observe(2)
+    start, reply = cards.now(), model.side_effect
+    model.side_effect = RuntimeError("provider secret")
+    job = acquire()
+    await jobs.process(job, manager)
+    finish(job)
+    for match in (first, second):
+        assert store.card(match)["status"] == "pending"
+    assert "secret" not in json.dumps(store.card(first))
+    monkeypatch.setattr(cards, "now", lambda: start + timedelta(minutes=14))
+    assert acquire() is None
+    monkeypatch.setattr(cards, "now", lambda: start + timedelta(minutes=15))
+    model.side_effect = reply
+    for expected in (first, second):
+        job = acquire()
+        assert job["payload"]["match_id"] == expected
+        await jobs.process(job, manager)
+        finish(job)
+        assert store.card(expected)["status"] == "ready"
+    assert model.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_repeated_model_errors_eventually_fail_one_card(generous, monkeypatch):
+    """A paper the model always rejects may not block the papers behind it forever."""
+    store, observe, acquire, finish, model, manager, _, jobs, cards = generous
+    first, second = observe(), observe(2)
+    start = cards.now()
+    model.side_effect = RuntimeError
+    for minutes in (0, 15, 45, 105):
+        monkeypatch.setattr(cards, "now", lambda minutes=minutes: start + timedelta(minutes=minutes))
+        job = acquire()
+        assert job["payload"]["match_id"] == first
+        await jobs.process(job, manager)
+        finish(job)
+    assert store.card(first)["status"] == "failed"
+    assert acquire()["payload"]["match_id"] == second
+
+
+@pytest.mark.asyncio
+async def test_record_without_an_abstract_does_not_hide_a_finished_card(scenario):
+    """arXiv and OpenAlex describe the same paper, and either can lack the abstract."""
+    store, observe, acquire, _, _, manager, monitor, jobs, _ = scenario
+    match = observe()
+    await jobs.process(acquire(), manager)
+    ready = store.card(match)
+    assert ready["status"] == "ready"
+    assert observe(1, None, "missing") == match
+    assert len(store.match(match)["observations"]) == 2
+    assert store.card(match) == ready
+
+
+def test_card_query_can_look_up_each_link(scenario):
+    """Without the observation in the index, SQLite read every link again for every paper."""
+    store, observe, *_ = scenario
+    observe()
+    seen = []
+    execute = store._sql
+
+    def spy(conn, statement, *args):
+        seen.append((statement, args))
+        return execute(conn, statement, *args)
+
+    store._sql = spy
+    list(store._rows())
+    statement, args = next(s for s in seen if "WITH observations" in s[0])
+    plan = [row["detail"] for row in store.db.backend.execute("EXPLAIN QUERY PLAN " + statement, ("1", *args)).rows]
+    assert any(s.startswith("SEARCH l ") and "match_id=? AND observation_id=?" in s for s in plan), plan
 
 
 @pytest.mark.asyncio

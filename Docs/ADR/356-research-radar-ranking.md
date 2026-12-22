@@ -1,9 +1,9 @@
 # ADR-356: Local relevance ranking in Research Radar Updates
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-20
 **Backfilled from:** Not backfilled
-**Decision owner:** Watchlists and Research maintainers, review pending
+**Decision owner:** Watchlists and Research maintainers
 **Related task:** TASK-17023
 **Related spec/plan:** [RR-08](../Product/Research_Radar_PRD.md), [Stage 5D](../superpowers/plans/2026-12-20-research-radar.md)
 
@@ -27,7 +27,7 @@ Keep one explicit relevance judgment per owner and Watchlist member and compute 
 
 - Off by default. Date order stays available with its original cursor. A reader can label, revise, clear or reset judgments. Purging the last membership removes its judgment. Store no feature vectors, ranking history or Workspace choices.
 - Compare the same recent judged papers in date and relevance order at ten. Withhold their labels from scoring. Require older positive and negative examples. Fall back to date if data is sparse, precision drops, or embeddings fail.
-- Use the existing local Hugging Face embedding runtime with shared caching disabled. Limit inputs to bounded titles. A private Research Workspace is optional. Recheck the owner, access, visibility and inputs before returning scores. Apply the existing [resource governance](018-resource-governance-endpoint-policy-and-route-map.md) controls.
+- Use the existing local Hugging Face embedding runtime with shared caching disabled. Limit inputs to bounded titles. A private Research Workspace is optional. Leave out its copies of the papers being scored, because a copy would match its own paper. Recheck the owner, access, visibility and inputs before returning scores. Apply the existing [resource governance](018-resource-governance-endpoint-policy-and-route-map.md) controls.
 - Return the top ten unjudged candidates and component scores. The evaluation is conditional on which papers the reader judged. It cannot estimate recall or replace the pilot.
 
 ## Follow-up

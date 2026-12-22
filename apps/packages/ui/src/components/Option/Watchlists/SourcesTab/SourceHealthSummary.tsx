@@ -93,6 +93,9 @@ export function AcademicCoverage({ check }: { check: RadarCheck }) {
           {" · "}{t("watchlists:radar.counts", "{{added}} new from {{total}} records", {
             added: coverage.new_count, total: coverage.count
           })}
+          {!!coverage.skipped && <> · {t("watchlists:radar.skipped", "Unreadable records skipped: {{total}}", {
+            total: coverage.skipped
+          })}</>}
           {coverage.baseline && <> · {t("watchlists:radar.baseline", "Initial history")}</>}
           {coverage.retry_at && <> · {t("watchlists:radar.retryAt", "Retry after {{time}}", {
             time: new Date(coverage.retry_at).toLocaleString()

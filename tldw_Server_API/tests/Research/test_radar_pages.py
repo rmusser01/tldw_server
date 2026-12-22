@@ -220,6 +220,65 @@ async def test_failures_do_not_advance(monkeypatch: pytest.MonkeyPatch, monitor:
     assert (await monitor.page("owner", query())).status == "complete"
 
 
+@pytest.mark.parametrize(
+    ("field", "value"), [("title", None), ("publication_date", None), ("publication_date", "2026-10-02bad")]
+)
+async def test_one_unreadable_record_is_skipped_and_counted(
+    monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor, field: str, value: str | None
+) -> None:
+    """A provider keeps a bad record for years. It must not hold back every later paper."""
+    data = response(1, 2, total=3)
+    data["results"][0][field] = value
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: data)
+    first = await monitor.page("owner", query())
+    assert first.status == "more" and first.skipped == 1
+    assert [r.title for r in first.observations] == ["Work 2"]
+    data = response(3, total=3)
+    data["results"][0][field] = value
+    last = await monitor.page("owner", query(), first.continuation)
+    assert last.status == "complete" and last.skipped == 1 and not last.observations
+    data = response(1, 2, total=2)
+    for work in data["results"]:
+        work[field] = value
+    # Several records in a row point to a changed provider format, not to one bad record.
+    assert (await monitor.page("owner", query())).status == "invalid_response"
+
+
+async def test_out_of_range_neighbour_is_skipped(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """One misfiled date is skipped, while an ignored date filter still fails the page."""
+    data = response(1, 2, total=2)
+    data["results"][1]["publication_date"] = "2020-01-01"
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: data)
+    page = await monitor.page("owner", query())
+    assert page.status == "complete" and page.skipped == 1
+    data["results"][0]["publication_date"] = "2020-01-01"
+    assert (await monitor.page("owner", query())).status == "invalid_response"
+
+
+async def test_changed_count_restarts_only_a_smaller_slice(
+    monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor
+) -> None:
+    """Halving the interrupted dates guarantees progress however often the count moves."""
+    seen = []
+
+    def fetch(**kwargs: Any) -> Any:
+        seen.append(kwargs["params"]["filter"])
+        return data
+
+    monkeypatch.setattr(OpenAlex, "fetch_json_checked", fetch)
+    token = None
+    for days in ("2026-10-01,to_publication_date:2026-10-02", "2026-10-01,to_publication_date:2026-10-01"):
+        data = response(1, 2, total=4)
+        first = await monitor.page("owner", query(), token)
+        data = response(3, 4, total=5)
+        changed = await monitor.page("owner", query(), first.continuation)
+        assert changed.status == "incomplete" and changed.continuation == first.continuation
+        token = changed.restart
+        data = response(total=0)
+        assert (await monitor.page("owner", query(), token)).status == "more"
+        assert f"from_publication_date:{days}" in seen[-1]
+
+
 async def test_overlapping_page_cannot_close_window(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
     """A partial repeat at the provider page boundary can hide a missing work."""
     data = response(*range(100), total=101)
@@ -339,12 +398,10 @@ async def test_shared_doi_survives_provider_replay(monkeypatch: pytest.MonkeyPat
 
 
 async def test_out_of_window_and_missing_ids(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
-    """Bad dates and works without a stable provider ID must not advance progress."""
+    """Ignored date filters and works without a stable provider ID must not advance progress."""
     data = response(1, total=1)
     monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: data)
     assert (await monitor.page("owner", query(end="2026-10-01"))).status == "invalid_response"
-    data["results"][0]["publication_date"] = "2026-10-02bad"
-    assert (await monitor.page("owner", query())).status == "invalid_response"
     data = response(1, total=1)
     del data["results"][0]["id"]
     assert (await monitor.page("owner", query())).status == "invalid_response"
@@ -434,10 +491,8 @@ async def test_distinct_observations_behind_merged_work(
     ]
 
 
-async def test_unparseable_provider_link_keeps_cursor(
-    monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor
-) -> None:
-    """Malformed provider metadata during normalization must not crash or close a window."""
+async def test_unparseable_provider_link_is_counted(monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor) -> None:
+    """Malformed provider metadata must neither crash nor hold the window forever."""
     data = response(1, 2)
     monkeypatch.setattr(OpenAlex, "fetch_json_checked", lambda **kwargs: data)
     first = await monitor.page("owner", query())
@@ -445,4 +500,4 @@ async def test_unparseable_provider_link_keeps_cursor(
     del data["results"][0]["doi"]
     data["results"][0]["primary_location"]["landing_page_url"] = "https://[broken"
     page = await monitor.page("owner", query(), first.continuation)
-    assert page.status == "invalid_response" and page.continuation == first.continuation
+    assert page.status == "complete" and page.skipped == 1 and not page.observations

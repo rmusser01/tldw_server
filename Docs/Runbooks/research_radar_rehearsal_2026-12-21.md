@@ -177,7 +177,7 @@ Commits on this branch before the change use the old numbers. The table applies 
 | TASK-16930 | TASK-17017 |
 | TASK-16933 | TASK-17018 |
 | TASK-16935 | TASK-17019 |
-| TASK-16936 | TASK-17020 |
+| TASK-16936, then TASK-17020 | TASK-17054 |
 | TASK-16937 | TASK-17021 |
 | TASK-16938 | TASK-17022 |
 | TASK-16939 | TASK-17023 |
@@ -207,6 +207,28 @@ A test with a full worker pool reproduced the gap: the report was saved, the aud
 Only a refusal before submission is retried. An uncertain submission, a missing voice configuration and a provider error still wait for an explicit stage retry. Tests cover each case. Retries continue about every ten minutes for as long as no worker is available.
 
 The 23 test files that use the changed modules passed 524 tests, with one skipped because it needs live ingestion. Static checks and Bandit found nothing new.
+
+## Design review · TASK-17053
+
+The owner approved ADRs 352–357 and accepted the machine-written translations on 2026-12-22, and asked for a design review first. It found 13 problems, all with Radar off, so no reader was affected. Each fix has a test that failed before the change:
+
+- **Collection.** Papers indexed late were missed, one untitled record or a changing result count blocked later pages, and an arXiv preprint reported by OpenAlex counted twice. A provider's new update date repeated paid analysis.
+- **Briefings and cards.** An interrupted run lost that day's briefing, briefings were sent before their analysis, a short model outage failed many cards, and a record without an abstract could hide a finished analysis. The card query on SQLite read every link for each paper.
+- **Handoff.** Saving an analysis or deleting the Media copy left a paper refused for good, with a misleading access message.
+- **Trends and ranking.** The partly collected last day looked like a decline, and the reader's own copies of tested papers raised the ranking score.
+
+TASK-17033 and TASK-17041 to TASK-17052 hold the smaller findings.
+
+| Check on 2026-12-22 | Result |
+| --- | --- |
+| Radar backend suites, PostgreSQL cases included | All passed. One PostgreSQL case first hit the 300-second limit while the machine was busy and passed with a longer one. |
+| Discovery suites | All passed, except that one executor test failed once and its run stalled. The 284 executor tests then passed twice on their own. The executor is the same as on dev. |
+| Watchlists API and scheduler suites that use the changed endpoint | 145 passed |
+| Radar UI and translation tests | 292 passed, 1 timed out under load and passed alone with a longer limit |
+| Card query on SQLite, all cards of 1,500 papers | 69 seconds with the old index, 2 seconds with the new one |
+| ruff, mypy, guards and Bandit | No new findings |
+
+CI's type check had failed on the previous push. It runs without the application's dependencies, so four findings did not show locally. They are fixed and were checked with `mypy --no-site-packages`.
 
 ## Still required before expansion
 

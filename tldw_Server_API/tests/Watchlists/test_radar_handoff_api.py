@@ -70,7 +70,14 @@ def test_claim_rechecks_exact_version_lease_and_purge(database):
     ledger.save_media(replacement, 9)
     ledger.save_attachment(replacement, "workspace", 9, "source")
     ledger.release(replacement)
-    assert ledger.claim(pairs[0], now + timedelta(hours=2)).media_id == 9
+    again = ledger.claim(pairs[0], now + timedelta(hours=2))
+    assert again.media_id == 9
+    # A fresh import replaces the receipt of a deleted item, but only under the current lease.
+    with pytest.raises(KeyError):
+        ledger.save_media(replacement, 10)
+    ledger.save_media(again, 10)
+    ledger.release(again)
+    assert ledger.claim(pairs[0], now + timedelta(hours=3)).media_id == 10
     store = RadarStore(database)
     store.change(row["id"], 1, row["spec"], "deleted")
     store.purge(row["id"], 2)
@@ -335,3 +342,70 @@ def test_full_storage_allows_attachment_only_recovery(flow, monkeypatch):
     blocked.assert_not_called()
     assert flow.post(confirm_full_text=True).status_code == 413
     blocked.assert_awaited_once()
+
+
+def take_over(flow):
+    """Let another request claim the work after this request's lease expires."""
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    assert HandoffStore(flow.app.state.db).claim(flow.pairs[0], later)
+
+
+def test_lease_lost_during_download_can_be_retried(flow):
+    """A slow download is not an access problem, and must not publish over the new lease."""
+
+    async def slow(records, **kwargs):
+        take_over(flow)
+        return [SimpleNamespace(media_id=11, version_number=1, status="added", reason=None)]
+
+    flow.media.side_effect = slow
+    outcome = flow.post().json()["outcomes"][0]
+    assert (outcome["status"], outcome["reason"], outcome["media_id"]) == ("failed", "lease_expired", None)
+    flow.attach.assert_not_called()
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_lease_lost_before_queued_download_is_not_restricted(flow, revoked):
+    """A stopped queue names the lease only if access is still granted."""
+
+    async def queued(records, *, authorize, **kwargs):
+        take_over(flow)
+        flow.private.return_value = not revoked
+        assert not await authorize(0)
+        return [SimpleNamespace(media_id=None, version_number=None, status="restricted", reason=None)]
+
+    flow.media.side_effect = queued
+    outcome = flow.post().json()["outcomes"][0]
+    expected = ("restricted", None) if revoked else ("failed", "lease_expired")
+    assert (outcome["status"], outcome["reason"]) == expected
+
+
+def test_expired_own_lease_can_be_retried(flow):
+    """An expired lease is retryable even if no other request took it."""
+
+    async def slow(records, **kwargs):
+        with flow.app.state.db.backend.transaction() as conn:
+            flow.app.state.db.backend.execute(
+                "UPDATE radar_imports SET expires_at=?", ("2026-01-01T00:00:00+00:00",), connection=conn
+            )
+        return [SimpleNamespace(media_id=11, version_number=1, status="added", reason=None)]
+
+    flow.media.side_effect = slow
+    outcome = flow.post().json()["outcomes"][0]
+    assert (outcome["status"], outcome["reason"]) == ("failed", "lease_expired")
+    flow.media.side_effect = None
+    assert flow.post().json()["outcomes"][0]["source_id"] == "source"
+
+
+@pytest.mark.parametrize(("cause", "reason"), [("media_version_changed", "media_changed"), ("media_unavailable", None)])
+def test_copy_changed_before_attachment_is_explained(flow, cause, reason):
+    """A copy edited after matching is refused with its cause. Lost access stays unexplained."""
+    flow.attach.side_effect = PermissionError(cause)
+    outcome = flow.post().json()["outcomes"][0]
+    assert (outcome["status"], outcome["reason"], outcome["media_id"]) == ("restricted", reason, None)
+
+
+def test_refusal_reason_reaches_the_reader(flow):
+    """The dialog needs the cause of a refused personal copy."""
+    flow.media.return_value = [SimpleNamespace(status="restricted", media_id=None, reason="multiple_copies")]
+    outcome = flow.post().json()["outcomes"][0]
+    assert (outcome["status"], outcome["reason"]) == ("restricted", "multiple_copies")

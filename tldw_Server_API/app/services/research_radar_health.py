@@ -29,8 +29,12 @@ from tldw_Server_API.app.services.workflows_scheduler import ensure_schedule_que
 
 
 async def submit_catchup(db: WatchlistsDatabase, job: JobRow, slot: str) -> str:
-    """Queue one reserved recovery attempt without turning it into a scheduled send."""
-    from tldw_Server_API.app.core.Watchlists.academic_monitor import freeze_occurrence
+    """Queue one reserved recovery attempt. Only today's slot can still publish its briefing.
+
+    The selection is unique per slot, so a second attempt never sends again. Papers from an
+    earlier day join the next briefing instead of arriving as old news.
+    """
+    from tldw_Server_API.app.core.Watchlists.academic_monitor import freeze_occurrence, now
 
     if (
         str(job.user_id) != db.user_id
@@ -39,6 +43,7 @@ async def submit_catchup(db: WatchlistsDatabase, job: JobRow, slot: str) -> str:
         or not academic_job_enabled(db, job)
     ):
         raise ValueError("invalid_radar_catchup")
+    today = now().astimezone(ZoneInfo(job.schedule_timezone or "UTC")).date().isoformat()
     core = await get_global_scheduler()
     await ensure_schedule_queue_worker(core, RADAR_QUEUE)
     return await core.submit(
@@ -50,7 +55,7 @@ async def submit_catchup(db: WatchlistsDatabase, job: JobRow, slot: str) -> str:
             "watchlist_schedule_id": job.wf_schedule_id,
             "watchlist_schedule_cron": job.schedule_expr,
             "watchlist_job_revision": job.updated_at,
-            "radar_occurrence": freeze_occurrence(job, slot, "catchup"),
+            "radar_occurrence": freeze_occurrence(job, slot, "scheduled" if slot == today else "catchup"),
         },
         metadata={"user_id": db.user_id},
     )

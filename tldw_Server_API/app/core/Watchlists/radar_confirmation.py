@@ -26,7 +26,8 @@ def _binding(owner: str, query: dict[str, Any], ids: list[str]) -> bytes:
 def generate(owner: str, query: dict[str, Any], ids: list[str]) -> str:
     """Seal the normalized query and successful provider resolutions for one owner."""
     tokens = Fernet(os.environ["RESEARCH_RADAR_CONTINUATION_KEY"].encode())
-    return tokens.encrypt(_binding(owner, query, ids)).decode("ascii")
+    token: str = tokens.encrypt(_binding(owner, query, ids)).decode("ascii")
+    return token
 
 
 def verify(owner: str, query: dict[str, Any], ids: list[str], token: str | None) -> None:
