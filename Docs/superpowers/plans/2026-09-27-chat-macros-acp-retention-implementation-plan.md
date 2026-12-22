@@ -101,7 +101,7 @@ Keep route changes as thin delegates to the focused service.
 | --- | --- | --- | --- |
 | 1: Real Runtime Feasibility | 1-2 | One actual pinned profile proves isolation, cross-process control, bootstrap/capture/barrier and child-only teardown | Complete (Stage 1 proof passed on pinned Linux arm64 Landlock candidate; Stage 2 not started) |
 | 2: Durable Lifecycle And Capacity | 3-4 | Migrations, fences, receipts, finite storage/runtime reservations and safe GC survive races/restarts | Complete (Tasks 3 and 4 passed; Stage 3 not started) |
-| 3: Prompt Capture And Macro Execution | 5-6 | Linked ingress is idempotent; ACP attempts genuinely execute and finalize without unsafe retries | Not Started |
+| 3: Prompt Capture And Macro Execution | 5-6 | Linked ingress is idempotent; ACP attempts genuinely execute and finalize without unsafe retries | Complete (Tasks 5 and 6 passed; Stage 4 not started) |
 | 4: Governed Restore And Reads | 7-8 | Reopen converges; auth/expiry guards all linked content; generic forks deny | Not Started |
 | 5: UI And Release Verification | 9-10 | Server-backed multi-cycle continuation, fault/security/contract/browser checks pass | Not Started |
 
@@ -592,7 +592,7 @@ through `store.request_linked_session_stop` rather than direct `close_session`.
 **Goal:** Linked macro/interactive prompts share one replay-safe lifecycle.
 **Tests:** Completed lost-ack retry, competing ingress, bootstrap/barrier/partial
 capture, unsafe retry suppression, source-cut and retention-presence semantics.
-**Status:** Not Started
+**Status:** Complete (Task 5 and Task 6 passed; Stage 4 not started).
 
 ### Task 5: Share Idempotent Prompt, Capture And Verified Stop
 
@@ -625,7 +625,7 @@ capture, unsafe retry suppression, source-cut and retention-presence semantics.
   async `read_linked_history(user_id: int, session_id: str) -> list[dict[str, str]]`.
   Rich/tool blocks fail explicitly; supported role/text inputs normalize before hash.
 
-- [ ] **Step 1: Add red completed-retry and conflicting-input tests.**
+- [x] **Step 1: Add red completed-retry and conflicting-input tests.**
 
 ```python
 @pytest.mark.asyncio
@@ -646,14 +646,14 @@ Test different-key intentional identical turns, conflicting/missing/malformed ke
 REST/WS/worker convergence, concurrent tabs, close/cancel during dispatch/drain,
 unknown bootstrap outcome, partial/double/repeated/late/gapped/rich/overflow events.
 
-- [ ] **Step 2: Run the red prompt/WS slice.**
+- [x] **Step 2: Run the red prompt/WS slice.**
 
 ```bash
 source .venv/bin/activate
 python -m pytest tldw_Server_API/tests/Chat_Macros/unit/test_acp_linked_service.py tldw_Server_API/tests/Agent_Client_Protocol/test_acp_websocket.py -q
 ```
 
-- [ ] **Step 3: Implement authorize/replay/claim/dispatch/barrier/persist ordering.**
+- [x] **Step 3: Implement authorize/replay/claim/dispatch/barrier/persist ordering.**
 
 ```python
 def canonical_prompt_fingerprint(prompt):
@@ -681,13 +681,13 @@ The injected authorizer resolves current AuthNZ principal/scope, not just a raw
 user ID; receipt-bound cleanup uses separate stop-only delegation. Creation and
 prompt callbacks never receive that cleanup authority as an alternate login.
 
-- [ ] **Step 4: Green lost-ack, restart and maintenance tests.**
+- [x] **Step 4: Green lost-ack, restart and maintenance tests.**
 
 Complete Task 3 service fixtures. Assert stable turn IDs/outcomes through restart,
 completed receipt GC only after terminal generation/teardown, no native prompt
 regression, and Task 4 linked TTL/duration/budget/admin paths use verified stop.
 
-- [ ] **Step 5: Scoped Ruff/Bandit/self-review and commit.**
+- [x] **Step 5: Scoped Ruff/Bandit/self-review and commit.**
 
 Commit: `feat(acp): serialize idempotent linked prompts and teardown (TASK-13379)`.
 
@@ -722,7 +722,7 @@ Commit: `feat(acp): serialize idempotent linked prompts and teardown (TASK-13379
   frozenset[str], macro: MacroDefinition, user_preference: bool) -> tuple[bool, str]`
   lives in macro `settings.py`.
 
-- [ ] **Step 1: Add red retention/runner selection tests.**
+- [x] **Step 1: Add red retention/runner selection tests.**
 
 ```python
 def test_explicit_false_beats_macro_and_user(wrapup_definition):
@@ -738,14 +738,14 @@ queued edits, `--keep-forks=false` and structured input, YAML/editor round trip.
 Fake-backed executor asserts real ACP routing versus native, required failure zero
 native calls, eligible `auto` ACP, typed prelaunch fallback and no post-dispatch fallback.
 
-- [ ] **Step 2: Run the red macro unit suites.**
+- [x] **Step 2: Run the red macro unit suites.**
 
 ```bash
 source .venv/bin/activate
 python -m pytest tldw_Server_API/tests/Chat_Macros/unit -q
 ```
 
-- [ ] **Step 3: Implement frozen input, strategy dispatcher and safe attempts.**
+- [x] **Step 3: Implement frozen input, strategy dispatcher and safe attempts.**
 
 ```python
 def resolve_retention_intent(normalized_args, supplied_args, macro, user_preference):
@@ -774,16 +774,48 @@ verified stop. No timeout rerun via native. Status writes preserve lifecycle ref
 temporary copies purge after stop; failed/cancelled retained history is actual
 captured partial conversation. No attempt browser or combined invented history.
 
-- [ ] **Step 4: Green retry/cancel/merge/postback and integrated real proof.**
+- [x] **Step 4: Green retry/cancel/merge/postback and integrated real proof.**
 
 Verify parent untouched, distinct attempt identities, no duplicate uncertain child,
 best-effort/all-failed output and immutable idempotent postback. Rerun Stage 1 actual
 proof through integrated service. Update every fake protocol signature.
 
-- [ ] **Step 5: Scoped lint/Bandit/caller typecheck and commit.**
+- [x] **Step 5: Scoped lint/Bandit/caller typecheck and commit.**
 
 Commit: `feat(chat-macros): execute retained ACP branches safely (TASK-13379)`.
 Checkpoint Stage 3 after all outcome paths preserve stop/capture guarantees.
+
+Stage 3 completion verification (2026-12-22): Landed on branch
+`feat/chat-macros-acp-stage3` stacked on Stage 2 PR #5966 (`46658c2e679`,
+commits `98ab55ecd1d`, `346a52d3994`, `625df2bc4bd`, `1e2cf5e2222`,
+`b49441948f1`, `2ccc2ee6ca9`). Implemented `ACPLinkedSessionService`
+(`create_child`, serialized idempotent `prompt`, verified `stop`,
+`get_prompt_receipt`, `reconcile`, `reconcile_session`, `read_linked_history`),
+ACP REST/WS linked routing (preserving ordinary unlinked ACP behavior and
+enforcing owner checks prior to linked command denial), `ChatMacroACPBranchRunner`,
+admission-time `supplied_args` / `resolve_retention_intent` / verified
+`SourceCut` freezing across REST and slash-command entry points, actual
+`auto` / `acp_fork` strategy dispatch with atomic stale-generation CAS guards
+and verified-stop temporary purging. Independent Task 5, Task 6, and whole-branch
+Stage 3 Gemini Carbon High reviews + scoped re-reviews all signed off clean
+(`0` Critical, `0` Important, `0` Minor). Verified with fresh Python 3.12 runs
+(`752 passed` across Chat Macros unit/property/API, ACP linked/sessions/WS, and
+executor structure pins; `263 passed` across socket-dependent ACP owner-transport
+and live proof suites; `3 passed, 0 skipped` on live PostgreSQL v110->v111 and
+SQLite v104->v105 macro parity; `4 passed, 0 skipped` on live PostgreSQL
+`test_chacha_jobs_workers_postgres.py`; `117 passed` on `static_lint_suite.py`;
+`guard_python_suppressions_and_todos.py`, `ruff` & `mypy` diff-ratchets `0` new
+findings, project-venv Bandit without `-ll` `0` new findings, zero raw SQL
+outside `DB_Management/` and `Chat_Macros/repository.py`, `git diff --check`
+clean). Stage 4 routes/services (`acp_restore.py`, `open-acp`,
+`prompt-operations/{key}`, Resource Governor policies) and `config.txt` positive
+capacity defaults remain untouched.
+ADR check: no new ADR required; governed by [ADR-136](../../ADR/136-chat-macros-acp-history-only-restore.md).
+Stage 4 handoff: rebase `feat/chat-macros-acp-stage3` onto `origin/dev` once
+PR #5966 merges; Task 7 builds `acp_restore.py` on `ACPLinkedSessionService.create_child(mode="interactive")`
+and `ChatMacroRepository.advance_acp_head(..., root_session_id=...)`; Task 8
+wraps `ACPLinkedStore.read_linked_messages` across ACP detail/events/artifacts/SSE
+and admin/health loaders and enforces generic fork denial.
 
 ## Stage 4: Governed Restore And Reads
 
