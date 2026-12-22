@@ -1023,6 +1023,7 @@ shards:
       - tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_trash_restore.py
       - tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_session_client_id_create.py
       - tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_mutation_atomicity.py
+      - tldw_Server_API/tests/Character_Chat_NEW/integration/test_message_page_queries.py
   chat-character-integration-chat:
     paths:
       - tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py

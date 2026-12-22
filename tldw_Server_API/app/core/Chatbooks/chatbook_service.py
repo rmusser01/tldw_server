@@ -1803,9 +1803,17 @@ class ChatbookService:
                     batch = batch[:remaining]
                     truncated = True
 
-            metadata = self.db.get_message_metadata_map([row["id"] for row in batch])
+            metadata: dict[str, dict[str, Any]] = {}
+            message_ids = [row["id"] for row in batch if row.get("id")]
+            metadata_loader = getattr(self.db, "get_message_metadata_map", None)
+            if message_ids and callable(metadata_loader):
+                try:
+                    metadata = metadata_loader(message_ids, required_ids=set()) or {}
+                except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError) as meta_err:
+                    logger.debug(f"Failed to batch-load message metadata for conversation {conversation_id}: {meta_err}")
+                    metadata = {}
             for row in batch:
-                meta = metadata.get(row["id"])
+                meta = metadata.get(row.get("id"))
                 if isinstance(meta, dict):
                     if meta.get("tool_calls"):
                         row["tool_calls"] = meta["tool_calls"]
