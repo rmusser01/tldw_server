@@ -408,8 +408,9 @@ async def get_monthly_minutes_used(user_id: int) -> float:
 async def monthly_minutes_exhausted(user_id: int, minutes_requested: float) -> bool:
     """True when this request would take the user past a monthly minutes limit (False when none is set or the counter fails)."""
     limits = await get_limits_for_user(user_id)
+    started_seconds = max(0, math.ceil(round(float(minutes_requested) * 60.0, 9)))
     try:
-        return await _monthly_minutes_exhausted(user_id, limits.get("monthly_minutes"), minutes_requested)
+        return await _monthly_minutes_exhausted(user_id, limits.get("monthly_minutes"), started_seconds / 60.0)
     except AudioQuotaStoreUnavailable:
         logger.debug("monthly_minutes_exhausted unavailable; treating month as not exhausted")
         return False

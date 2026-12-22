@@ -520,3 +520,22 @@ async def test_minute_reservation_race_across_sqlite_pools(sqlite_audio_pool, mo
         assert await first.total_for_day("user", "7", "minutes", day) == 30  # nosec B101
     finally:
         await other_pool.close()
+
+
+@pytest.mark.asyncio
+async def test_sub_half_second_monthly_denial_classified_as_monthly(sqlite_audio_pool, monkeypatch):
+    """A sub-0.5s upload or stream frame hitting monthly_minutes must report monthly exhaustion."""
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.api.v1.endpoints.audio import audio_streaming
+    from tldw_Server_API.app.core.Usage import audio_quota as quota
+
+    monkeypatch.setattr(quota, "get_limits_for_user", AsyncMock(return_value={"daily_minutes": 10, "monthly_minutes": 1}))
+    allowed, _ = await quota.reserve_daily_minutes(7, 1.0, operation_id="fill-month")
+    assert allowed  # nosec B101
+    # 0.1s upload / stream chunk rounds to 0s under round(), but charges 1 started second.
+    sub_half_second_minutes = 0.1 / 60.0
+    denied, _ = await quota.reserve_daily_minutes(7, sub_half_second_minutes, operation_id="tiny-upload")
+    assert not denied  # nosec B101
+    assert await quota.monthly_minutes_exhausted(7, sub_half_second_minutes) is True  # nosec B101
+    assert await audio_streaming._minutes_quota_name(7, sub_half_second_minutes) == "monthly_minutes"  # nosec B101
