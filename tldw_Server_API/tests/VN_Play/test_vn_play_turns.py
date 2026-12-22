@@ -2110,22 +2110,16 @@ async def test_context_failure_releases_submit_and_retry(
     """A context read outage must leave the admitted turn retryable."""
     session_id = ready_session.id
     repo = service.repo
-    read_events = repo.list_events
-
     def fail_read(*args, **kwargs):
         raise RuntimeError("cannot read /private/context.db")
-
-    def events(*args, **kwargs):
-        if service.get_session(session_id).active_turn_request_id is not None:
-            if (kwargs.get("limit") is None) == (failing_read == "history"):
-                fail_read()
-        return read_events(*args, **kwargs)
 
     with monkeypatch.context() as patch:
         if failing_read == "sources":
             patch.setattr(repo, "read_turn_sources", fail_read)
+        elif failing_read == "recent":
+            patch.setattr(repo, "list_recent_events", fail_read)
         else:
-            patch.setattr(repo, "list_events", events)
+            patch.setattr(service, "_advance_scene_state", fail_read)
         for key in ("submit", "retry"):
             with pytest.raises(VNPlayTurnError, match="model_failed"):
                 if key == "submit":

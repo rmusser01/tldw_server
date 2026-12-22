@@ -513,8 +513,10 @@ class VNPlayService:
             context = VNPlayTurnContext(
                 session=session,
                 input_payload=input_payload,
-                scene_state=derive_scene_state(self.repo.list_events(session.id)),
-                recent_events=self.repo.list_events(session.id, limit=50),
+                scene_state=self._advance_scene_state(session.id),
+                recent_events=self.repo.list_recent_events(
+                    session.id, owner_user_id=self.owner_user_id, limit=12
+                ),
                 turn_request_id=turn_request_id,
                 sources=self.repo.read_turn_sources(
                     owner_user_id=self.owner_user_id,
@@ -644,7 +646,7 @@ class VNPlayService:
                         branch_label=_choice_text(selected_choice),
                         branch_path=branch_path,
                     )
-                    scene_state = self._replay_scene_suffix(session_id, checkpoint)
+                    self._replay_scene_suffix(session_id, checkpoint)
             except RuntimeError as exc:
                 if str(exc) == "turn_request_not_pending":
                     raise VNPlayConflictError(ERROR_TURN_LOCK_ABANDONED) from exc
