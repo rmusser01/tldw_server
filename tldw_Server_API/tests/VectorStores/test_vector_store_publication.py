@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as api
 from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as meta
 
@@ -79,7 +80,10 @@ class Provider:
 def provider(monkeypatch, tmp_path):
     adapter = Provider()
     monkeypatch.setattr(meta, "_db_path", lambda uid: tmp_path / f"{uid}.db")
-    monkeypatch.setattr(api, "_adapter_for_user", lambda *_: adapter)
+    async def _get_adapter(*_args, **_kwargs):
+        return adapter
+
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _get_adapter)
     monkeypatch.setattr(api._auth_deps, "resolve_user_id_for_request", lambda *a, **k: "7")
     return adapter
 
@@ -217,7 +221,7 @@ async def test_registry_survives_adapter_restart_without_chroma(provider, monkey
     async def noop(*args, **kwargs):
         return None
 
-    def fresh_adapter(user, width):
+    async def fresh_adapter(user, width):
         adapter = PGVectorAdapter(
             VectorStoreConfig(
                 store_type=VectorStoreType.PGVECTOR, connection_params={}, user_id="7", embedding_dim=width
@@ -228,7 +232,7 @@ async def test_registry_survives_adapter_restart_without_chroma(provider, monkey
         adapter.create_collection = noop
         return adapter
 
-    monkeypatch.setattr(api, "_adapter_for_user", fresh_adapter)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fresh_adapter)
     dest = await api.create_vector_store(api.VectorStoreCreate(name="mine", dimensions=8, metadata={"a": 1}), USER)
     api._STORE_DIMENSIONS.pop(dest.id, None)
     assert (await api.get_vector_store("old", USER))["dimensions"] == 8

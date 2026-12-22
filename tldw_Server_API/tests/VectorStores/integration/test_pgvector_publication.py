@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as api
 from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as meta
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
@@ -24,7 +25,10 @@ async def test_duplicate_retains_pgvector_rows_and_width(pgvector_dsn, tmp_path,
     )
     user = SimpleNamespace(id=7)
     monkeypatch.setattr(meta, "_db_path", lambda uid: tmp_path / f"{uid}.db")
-    monkeypatch.setattr(api, "_adapter_for_user", lambda *_: adapter)
+    async def _get_adapter(*_args, **_kwargs):
+        return adapter
+
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _get_adapter)
     monkeypatch.setattr(api._auth_deps, "resolve_user_id_for_request", lambda *a, **k: "7")
     allocated = []
     await adapter.initialize()
