@@ -1206,9 +1206,9 @@ const selectedDurableMarker = {
   recovery_read: "protected_live_v1", inference_guarantee: "multiple_results_possible"
 }
 const sourceBounds = {
-  sources: 20, excerpt_scalars: 1000, excerpt_utf8_bytes: 4000, aggregate_excerpt_scalars: 16000,
+  sources: 20, excerpt_scalars: 8000, excerpt_utf8_bytes: 32000, aggregate_excerpt_scalars: 64000,
   name_utf8_bytes: 1000, metadata_text_utf8_bytes: 1000, chunk_id_utf8_bytes: 512, compact_label_utf8_bytes: 128,
-  url_utf8_bytes: 2048, result_canonical_utf8_bytes: 65536, distinct_excerpts: true,
+  url_utf8_bytes: 2048, result_canonical_utf8_bytes: 262144, distinct_excerpts: true,
   media_id_utf8_bytes: 512, paired_character_ranges: true, chunk_index_within_total: true
 }
 type SchemaObject = Record<string, unknown>
@@ -1291,7 +1291,7 @@ const selectedDurableContract = (spec: unknown): boolean => {
   const source = (value: unknown) => {
     const fields = strict(value, ["name", "type", "mode", "url", "pageContent", "metadata"])
     if (!fields || !["name", "type", "url", "pageContent"].every(key => string(fields[key])) ||
-        !literal(fields.mode, "rag") || resolve(fields.pageContent).maxLength !== 1000) return false
+        !literal(fields.mode, "rag") || resolve(fields.pageContent).maxLength !== 8000) return false
     const metadata = strict(fields.metadata, ["source", "title", "chunk_id", "retrieval_strategy", "source_type", "selection_reason", "score", "page", "loc",
       "media_id", "author", "chunk_index", "total_chunks", "start_char", "end_char", "chunk_start", "chunk_end"], [])
     if (!metadata || !["source", "title", "chunk_id", "retrieval_strategy", "source_type", "selection_reason", "media_id", "author"].every(key => string(metadata[key])) ||

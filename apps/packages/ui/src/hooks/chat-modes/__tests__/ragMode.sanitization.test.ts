@@ -512,12 +512,28 @@ describe("ragMode sanitizer", () => {
       metadata: { source: "media_db", title: "Selected memo", type: "pdf", media_id: 7, chunk_id: 17,
         page_number: 3, page_spans: [{ page: 3, start: 0, end: 30 }], paragraph_start: 0, paragraph_end: 1,
         section_title: "Launch", section_start: 0, section_end: 30, matched_start_char: 0, matched_end_char: 30,
-        retrieval_method: "fts", injection_risk: 0.1, downweighted_due_to_injection: false } }] })
+        retrieval_method: "fts", injection_risk: 0.1, downweighted_due_to_injection: false,
+        policy_flags: { pii: 1, phi: 0 }, author: null, added_by_a_later_search_step: ["x"] } }] })
     const context = createRagContext({ historyTurn: selectedEvidenceTurn })
 
     await expect(__testing__.ragModeDefinition.preflight?.(context)).resolves.toBeNull()
     expect((await __testing__.ragModeDefinition.preparePrompt(context)).sources).toEqual([expect.objectContaining({ metadata: {
       source: "media_db", title: "Selected memo", media_id: "7", chunk_id: "17", source_type: "pdf" } })])
+  })
+
+  it("keeps whole long passages in a saved turn and numbers a repeated passage once", async () => {
+    const passages = Array.from({ length: 12 }, (_, index) => `Section ${index}. `.padEnd(3000, "x"))
+    mocks.ragSearch.mockResolvedValue({ documents: [passages[0], ...passages].map((content, index) => ({
+      content, metadata: { source: "media_db", title: "Long report", type: "pdf", media_id: 7, chunk_id: index } })) })
+    const context = createRagContext({ historyTurn: selectedEvidenceTurn })
+
+    await expect(__testing__.ragModeDefinition.preflight?.(context)).resolves.toBeNull()
+    const prepared = await __testing__.ragModeDefinition.preparePrompt(context)
+    const saved = passages.map(pageContent => expect.objectContaining({ pageContent }))
+    expect(prepared.sources).toEqual(saved)
+    expect(prepared.citationSources).toEqual(saved)
+    // The prompt is numbered from this list, so [n] must match source n.
+    expect(mocks.formatDocs.mock.lastCall?.[0].map((doc: { pageContent: string }) => doc.pageContent)).toEqual(passages)
   })
 
   it.each([true, false])("retrieves server-owned evidence without generating an unadmitted answer when generation is %s", async (ragEnableGeneration) => {

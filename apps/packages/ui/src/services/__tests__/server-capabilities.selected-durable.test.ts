@@ -2,10 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import * as capabilities from "../tldw/server-capabilities"
 const calls = vi.hoisted(() => ({ request: vi.fn() }))
 vi.mock("@/services/background-proxy", () => ({ bgRequest: (...args: unknown[]) => calls.request(...args) }))
-const bounds = { sources: 20, excerpt_scalars: 1000, excerpt_utf8_bytes: 4000, aggregate_excerpt_scalars: 16000,
+const bounds = { sources: 20, excerpt_scalars: 8000, excerpt_utf8_bytes: 32000, aggregate_excerpt_scalars: 64000,
   name_utf8_bytes: 1000, metadata_text_utf8_bytes: 1000, chunk_id_utf8_bytes: 512, compact_label_utf8_bytes: 128,
   media_id_utf8_bytes: 512, paired_character_ranges: true, chunk_index_within_total: true,
-  url_utf8_bytes: 2048, result_canonical_utf8_bytes: 65536, distinct_excerpts: true }
+  url_utf8_bytes: 2048, result_canonical_utf8_bytes: 262144, distinct_excerpts: true }
 const marker = { version: 1, history: "h1_single_input_v1", result: "rag_source_v1", request_digest: "history_context_wire_v1",
   recovery_read: "protected_live_v1", inference_guarantee: "multiple_results_possible" }
 const recoveryMarker = { version: 1, projection: "protected_live_v1" }
@@ -52,7 +52,7 @@ const spec = () => {
       selection_reason: str, score: { anyOf: [{ type: "integer" }, { type: "number" }] }, page: integer, loc: ref("Loc"),
       media_id: str, author: str, chunk_index: integer, total_chunks: { ...integer, minimum: 1 },
       start_char: integer, end_char: integer, chunk_start: integer, chunk_end: integer }, []),
-    Source: strict({ name: str, type: str, mode: literal("rag"), url: str, pageContent: { ...str, maxLength: 1000 }, metadata: ref("Metadata") }),
+    Source: strict({ name: str, type: str, mode: literal("rag"), url: str, pageContent: { ...str, maxLength: 8000 }, metadata: ref("Metadata") }),
     Payload: { ...strict({ version: literal(1), sources: { type: "array", maxItems: 20, items: ref("Source") } }), "x-tldw-source-bounds": bounds },
     Result: strict({ version: literal(1), sources: { type: "array", maxItems: 20, items: ref("Source") },
       result_message_id: { type: "string", format: "uuid" }, result_message_revision: literal("1"),
@@ -173,7 +173,7 @@ describe("selected durable capability contract", () => {
     (value: ReturnType<typeof spec>) => { value.components.schemas.Lines.properties.from.maximum = Number.MAX_SAFE_INTEGER + 1 },
     (value: ReturnType<typeof spec>) => { value.components.schemas.Payload.properties.sources = {} },
     (value: ReturnType<typeof spec>) => { value.components.schemas.Payload.properties.sources.maxItems = 21 },
-    (value: ReturnType<typeof spec>) => { value.components.schemas.Source.properties.pageContent.maxLength = 1001 },
+    (value: ReturnType<typeof spec>) => { value.components.schemas.Source.properties.pageContent.maxLength = 1000 },
     (value: ReturnType<typeof spec>) => { delete value.components.schemas.Payload["x-tldw-source-bounds"] },
     (value: ReturnType<typeof spec>) => { value.components.schemas.Payload["x-tldw-source-bounds"] = { ...bounds, distinct_excerpts: false } },
     (value: ReturnType<typeof spec>) => { value.components.schemas.Result.properties.admission = {} },
