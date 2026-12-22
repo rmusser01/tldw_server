@@ -292,7 +292,7 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
     })
 
     fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
-    const studioAction = await screen.findByText("Notes Studio")
+    const studioAction = await screen.findByText("Printable Study Sheet")
     expect(studioAction).toBeInTheDocument()
 
     fireEvent.click(studioAction)
@@ -312,7 +312,7 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
     fireEvent.click(screen.getByTestId("notes-input-mode-wysiwyg"))
 
     fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
-    fireEvent.click(await screen.findByText("Notes Studio"))
+    fireEvent.click(await screen.findByText("Printable Study Sheet"))
 
     const modal = await screen.findByTestId("notes-studio-create-modal")
     expect(within(modal).getByTestId("notes-studio-excerpt-input")).toHaveValue(sourceNote.content)
@@ -339,7 +339,7 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
     fireEvent.select(textarea)
 
     fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
-    fireEvent.click(await screen.findByText("Notes Studio"))
+    fireEvent.click(await screen.findByText("Printable Study Sheet"))
 
     await waitFor(() => {
       expect(mockMessageWarning).toHaveBeenCalledWith("Save this note before opening Notes Studio.")
@@ -368,7 +368,7 @@ describe("NotesManagerPage stage 43 notes studio entry", { timeout: 60_000 }, ()
     fireEvent.select(textarea)
 
     fireEvent.click(screen.getByTestId("notes-overflow-menu-button"))
-    fireEvent.click(await screen.findByText("Notes Studio"))
+    fireEvent.click(await screen.findByText("Printable Study Sheet"))
 
     const modal = await screen.findByTestId("notes-studio-create-modal")
     expect(within(modal).getByText("Choose notebook template")).toBeInTheDocument()

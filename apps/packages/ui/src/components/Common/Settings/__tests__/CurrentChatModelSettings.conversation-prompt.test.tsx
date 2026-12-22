@@ -579,6 +579,7 @@ describe("Conversation prompt editor through real model settings Save", () => {
     fireEvent.click(getSettingsTab("Model"))
     const select = getModelCombobox().closest(".ant-select")!
     fireEvent.mouseDown(select.querySelector(".ant-select-clear")!)
+    fireEvent.click(select.querySelector(".ant-select-clear")!)
     expect(await screen.findByRole("alert")).toHaveTextContent(/could not be saved on this device/i)
     expect(useStoreMessageOption.getState().selectedModel).toBeNull()
     await waitFor(() => expect(getSettingsButton("Retry model save")).toBeEnabled())

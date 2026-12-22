@@ -154,7 +154,7 @@ describe("CharacterEditorForm tag entry", () => {
       fireEvent.change(input, { target: { value: "fresh-tag" } })
 
       expect(form()!.getFieldValue("tags")).toEqual(["saved-tag"])
-      fireEvent.keyDown(input, { key: "Enter", code: "Enter" })
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter", keyCode: 13 })
       await waitFor(() =>
         expect(form()!.getFieldValue("tags")).toEqual(["saved-tag", "fresh-tag"])
       )

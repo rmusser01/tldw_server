@@ -217,7 +217,8 @@ describe("ServerAdminPage design-system states", () => {
       username: "alice", email: "alice@example.com", password: "A-strong-password-21!", role: "user"
     }))
     await waitFor(() => expect(apiMock.listAdminUsers).toHaveBeenCalledTimes(2))
-    expect(await screen.findByText("User created")).toBeVisible()
+    const toast = await screen.findByText("User created")
+    await waitFor(() => expect(toast).toBeVisible(), { timeout: 5_000 })
     expect(staticSuccess).not.toHaveBeenCalled()
   })
 

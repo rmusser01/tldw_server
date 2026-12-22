@@ -559,8 +559,10 @@ describe("sidepanel chat handoff import", () => {
     expect(serviceMocks.consumeSidepanelChatHandoff).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole("button", { name: "Insert" }))
     await waitFor(() => expect(screen.getByLabelText("Composer")).toHaveValue(`RESTORED DESTINATION  \n\n${text}`))
-    expect(screen.getByTestId("location-search")).toHaveTextContent("?keep=query")
-    expect(screen.getByTestId("location-hash")).toHaveTextContent("#keep=hash")
+    await waitFor(() => {
+      expect(screen.getByTestId("location-search").textContent).toBe("?keep=query")
+      expect(screen.getByTestId("location-hash").textContent).toBe("#keep=hash")
+    })
     expect(serviceMocks.consumeSidepanelChatHandoff).not.toHaveBeenCalled()
   })
 

@@ -4,6 +4,7 @@ import { Form, Modal } from "antd"
 import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { DictionaryFormModal } from "../components/DictionaryFormModal"
+import { pressEnter } from "@/test-utils/pressEnter"
 
 if (typeof window.ResizeObserver === "undefined") {
   class ResizeObserverMock {
@@ -87,8 +88,11 @@ describe("DictionaryFormModal", () => {
         selector: ".ant-select-item-option-content"
       })
     )
-    await user.click(screen.getByRole("combobox", { name: "Tags" }))
-    await user.keyboard("clinical{Enter}abbr{Enter}")
+    const tags = screen.getByRole("combobox", { name: "Tags" })
+    for (const tag of ["clinical", "abbr"]) {
+      await user.type(tags, tag)
+      pressEnter(tags)
+    }
     await user.type(
       screen.getByRole("spinbutton", { name: "Processing limit" }),
       "450"

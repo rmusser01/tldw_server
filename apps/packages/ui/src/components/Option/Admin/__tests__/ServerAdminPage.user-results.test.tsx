@@ -34,7 +34,7 @@ const renderRoute = () => render(
 )
 const selectFilter = async (current: string, option: string) => {
   const select = screen.getByText(current, {
-    selector: ".ant-select-placeholder, .ant-select-content-value"
+    selector: ".ant-select-placeholder, .ant-select-content"
   }).closest(".ant-select")!
   fireEvent.mouseDown(select)
   fireEvent.click(await screen.findByText(option, { selector: ".ant-select-item-option-content" }))
@@ -62,7 +62,7 @@ describe("Server Admin user results", () => {
     })
     renderRoute()
     await screen.findByText("Original")
-    fireEvent.click(screen.getByTitle("2"))
+    fireEvent.click(screen.getByRole("button", { name: "Page 2" }))
     await waitFor(() => expect(api.listAdminUsers.mock.calls.some(([args]) => args.page === 2)).toBe(true))
     await selectFilter("Status", "Inactive only")
     expect(await screen.findByText("Inactive")).toBeVisible()
@@ -73,7 +73,7 @@ describe("Server Admin user results", () => {
     expect(screen.getByText("Inactive")).toBeVisible()
     expect(screen.queryByText("Old page")).not.toBeInTheDocument()
     expect(screen.queryByText("Permission denied")).not.toBeInTheDocument()
-    expect(screen.getByText("Inactive only", { selector: ".ant-select-content-value" })).toBeVisible()
+    expect(screen.getByText("Inactive only", { selector: ".ant-select-content" })).toBeVisible()
   })
 
   it("refreshes the current filter after creating a user and discards its older read", async () => {

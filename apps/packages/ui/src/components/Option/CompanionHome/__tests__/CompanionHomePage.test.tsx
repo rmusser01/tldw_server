@@ -661,7 +661,7 @@ describe("CompanionHomePage", () => {
     expect(screen.getByText("Scheduled Tasks")).toBeInTheDocument()
     expect(screen.queryByText("Dismissed answer")).not.toBeInTheDocument()
     expect(screen.queryByText("Results only answer")).not.toBeInTheDocument()
-    expect(mocks.listScheduledTaskResults).toHaveBeenCalledWith({ limit: 50 }, expect.objectContaining({
+    expect(mocks.listScheduledTaskResults).toHaveBeenCalledWith({ limit: 50, destination: "home" }, expect.objectContaining({
       servicePromptConfig: expect.objectContaining({ expectedUserId: 7 })
     }))
   })
