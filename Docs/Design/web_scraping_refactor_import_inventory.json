@@ -639,7 +639,7 @@
       {
         "import_kind": "from",
         "imported_name": "generate_and_search",
-        "line": 118,
+        "line": 120,
         "module": "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs",
         "path": "tldw_Server_API/app/core/RAG/rag_service/web_fallback.py",
         "target_name": "WebSearch_APIs"
@@ -802,6 +802,14 @@
         "line": 510,
         "module": "tldw_Server_API.app.core.Web_Scraping.WebSearch_APIs",
         "path": "tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_golden.py",
+        "target_name": "WebSearch_APIs"
+      },
+      {
+        "import_kind": "from",
+        "imported_name": "WebSearch_APIs",
+        "line": 10,
+        "module": "tldw_Server_API.app.core.Web_Scraping",
+        "path": "tldw_Server_API/tests/Research/test_websearch_monitor_lifecycle.py",
         "target_name": "WebSearch_APIs"
       },
       {
@@ -1113,7 +1121,7 @@
       {
         "import_kind": "from",
         "imported_name": "EnhancedWebScraper",
-        "line": 416,
+        "line": 437,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/app/core/Watchlists/fetchers.py",
         "target_name": "enhanced_web_scraping"
@@ -1265,7 +1273,7 @@
       {
         "import_kind": "from",
         "imported_name": "EnhancedWebScraper",
-        "line": 480,
+        "line": 489,
         "module": "tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping",
         "path": "tldw_Server_API/tests/Watchlists/test_source_validation_and_preview.py",
         "target_name": "enhanced_web_scraping"
