@@ -175,10 +175,10 @@ def test_pending_writer_after_failed_read_cannot_lose_fence(published, storage, 
     def release_then_publish(manager, *args):
         close(manager, *args)
         with journal.publication_database(path, None) as db, db:
+            db.execute("INSERT INTO pending_detail VALUES (?, 0, 0)", (proof.media_id,))
             db.execute(
-                "INSERT INTO pending(name, media, collection_id, generation, attempted, prior_count) "
-                "VALUES (?, ?, ?, ?, 0, 0)",
-                (journal.media_embedding_collection(OWNER), proof.media_id, proof.collection_id, proof.generation + 1),
+                "INSERT INTO pending VALUES (?, ?, ?)",
+                (journal.media_embedding_collection(OWNER), proof.media_id, proof.collection_id),
             )
 
     def unavailable(*args, **kwargs):
@@ -190,6 +190,7 @@ def test_pending_writer_after_failed_read_cannot_lose_fence(published, storage, 
         with pytest.raises(RuntimeError, match="^vector_recheck_unavailable$"):
             checks.recheck_vectors(OWNER, current, proof)
     with journal.publication_database(path, None) as db, db:
+        assert db.execute("DELETE FROM pending_detail").rowcount == 1
         assert db.execute("DELETE FROM pending").rowcount == 1
     assert journal.read_proofs(OWNER, [proof.media_id], config=storage) == {}
     assert checks.read_vector_status_state(OWNER, [proof.media_id])[1:] == ({proof.media_id: proof}, {proof.media_id})

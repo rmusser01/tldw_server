@@ -77,13 +77,13 @@ def source(request, storage, monkeypatch):
         yield db, snapshot, attempt, payload
 
 
-def test_preparation_upgrade_preserves_reservations(tmp_path):
+def test_preparation_records_preserve_reservations(tmp_path):
     """A worker may encounter an existing journal before any native index."""
     config = {"USER_DB_BASE_DIR": str(tmp_path)}
     generation = journal.reserve_media_generation("401", config)
     path = DatabasePaths.resolve_user_chroma_directory("401", base_dir_override=str(tmp_path))
     with journal.publication_database(path, None) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (3,)
+        assert db.execute("PRAGMA user_version").fetchone() == (1,)
         assert db.execute("SELECT count(*) FROM prepared").fetchone() == (0,)
     assert journal.reserve_media_generation("401", config) == generation + 1
 

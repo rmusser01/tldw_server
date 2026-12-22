@@ -55,7 +55,7 @@ def journal_path(chroma_path: Path) -> Path:
 
 def _initialize(db: sqlite3.Connection) -> None:
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1, 2, 3):
+    if version not in (0, 1):
         raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
     if version == 0:
         # Reclaim transient copies of documents and vectors after settlement.
@@ -110,7 +110,7 @@ def media_status_current(user_id, config, media_id: int, generation: int):
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT generation, chunks FROM published WHERE media=?", (media_id,)).fetchone()
         abandoned = (
-            db.execute("PRAGMA user_version").fetchone()[0] >= 2
+            _extended(db)
             and db.execute("SELECT 1 FROM abandoned WHERE media=? AND generation>=?", (media_id, generation)).fetchone()
         )
         if (row and row[0] > generation) or abandoned:
@@ -119,38 +119,35 @@ def media_status_current(user_id, config, media_id: int, generation: int):
             yield None
 
 
-def _upgrade(db: sqlite3.Connection) -> None:
-    """Upgrade only inside the owner storage session, after any v1 undo."""
-    version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version == 3:
+def _extended(db: sqlite3.Connection) -> bool:
+    """All extension tables arrive in one transaction, so one stands for the rest."""
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prepared'").fetchone() is not None
+
+
+def _extend(db: sqlite3.Connection) -> None:
+    """Add this release's records beside the version 1 tables, inside the owner storage session.
+
+    The previous release still inserts by position into ``pending`` and ``published``, so
+    their shape and ``user_version`` stay as they are and a rollback keeps working. That
+    release cannot maintain a proof: the triggers drop one as soon as it arms or settles
+    undo, and ``published_detail`` counts only for the generation that wrote it.
+    """
+    if _extended(db):
         return
-    if (
-        version not in (1, 2)
-        or db.execute("SELECT 1 FROM pending").fetchone()
-        or db.execute("SELECT 1 FROM prior").fetchone()
-    ):
-        raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
-    if version == 1:
-        _upgrade_v1(db)
     with db:
         db.execute("BEGIN IMMEDIATE")
+        if _extended(db):
+            return
+        if db.execute("SELECT 1 FROM pending").fetchone() or db.execute("SELECT 1 FROM prior").fetchone():
+            raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
         db.execute(
-            "CREATE TABLE prepared(job TEXT PRIMARY KEY, media INTEGER NOT NULL, generation INTEGER NOT NULL UNIQUE, "
-            "authority INTEGER NOT NULL, command TEXT NOT NULL, revision TEXT NOT NULL, space TEXT NOT NULL)"
+            "CREATE TABLE pending_detail(media INTEGER PRIMARY KEY, attempted INTEGER NOT NULL, "
+            "prior_count INTEGER NOT NULL)"
         )
-        db.execute("PRAGMA user_version=3")
-
-
-def _upgrade_v1(db: sqlite3.Connection) -> None:
-    """Migrate legacy undo and publication records before installing dispatch bindings."""
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("ALTER TABLE pending ADD COLUMN generation INTEGER NOT NULL")
-        db.execute("ALTER TABLE pending ADD COLUMN attempted INTEGER NOT NULL")
-        db.execute("ALTER TABLE pending ADD COLUMN prior_count INTEGER NOT NULL")
-        db.execute("ALTER TABLE published ADD COLUMN fingerprint TEXT")
-        db.execute("ALTER TABLE published ADD COLUMN tombstone INTEGER NOT NULL DEFAULT 0")
-        db.execute("ALTER TABLE published ADD COLUMN deletion_revision TEXT")
+        db.execute(
+            "CREATE TABLE published_detail(media INTEGER PRIMARY KEY, generation INTEGER NOT NULL, "
+            "fingerprint TEXT NOT NULL, tombstone INTEGER NOT NULL, deletion_revision TEXT)"
+        )
         db.execute("CREATE TABLE media_vector_proof(media INTEGER PRIMARY KEY, data TEXT NOT NULL)")
         db.execute("CREATE TABLE abandoned(media INTEGER PRIMARY KEY, generation INTEGER NOT NULL)")
         # A newer publication can replace live proof before Jobs observes the commit.
@@ -158,8 +155,30 @@ def _upgrade_v1(db: sqlite3.Connection) -> None:
             "CREATE TABLE committed(job TEXT PRIMARY KEY, media INTEGER NOT NULL, generation INTEGER NOT NULL UNIQUE, "
             "authority INTEGER NOT NULL, chunks INTEGER NOT NULL)"
         )
+        db.execute(
+            "CREATE TABLE prepared(job TEXT PRIMARY KEY, media INTEGER NOT NULL, generation INTEGER NOT NULL UNIQUE, "
+            "authority INTEGER NOT NULL, command TEXT NOT NULL, revision TEXT NOT NULL, space TEXT NOT NULL)"
+        )
+        db.execute(
+            "CREATE TRIGGER previous_release_write AFTER INSERT ON pending "
+            "WHEN NOT EXISTS (SELECT 1 FROM pending_detail WHERE media=NEW.media) "
+            "BEGIN DELETE FROM media_vector_proof WHERE media=NEW.media; END"
+        )
+        db.execute(
+            "CREATE TRIGGER previous_release_undo AFTER DELETE ON pending "
+            "WHEN EXISTS (SELECT 1 FROM pending_detail WHERE media=OLD.media) "
+            "BEGIN DELETE FROM media_vector_proof WHERE media=OLD.media; "
+            "DELETE FROM pending_detail WHERE media=OLD.media; END"
+        )
         db.execute("UPDATE sequence SET value=MAX(value, COALESCE((SELECT MAX(generation) FROM published), 0))")
-        db.execute("PRAGMA user_version=2")
+
+
+def _clear_undo(db: sqlite3.Connection) -> None:
+    """Retire undo without tripping the triggers that watch the previous release."""
+    if _extended(db):
+        db.execute("DELETE FROM pending_detail")
+    db.execute("DELETE FROM pending")
+    db.execute("DELETE FROM prior")
 
 
 def _pages(ids: list[_T], size: int) -> Iterator[list[_T]]:
@@ -224,10 +243,8 @@ def _snapshot(db: sqlite3.Connection, target: Any, candidate: VectorCandidate) -
             for key in target.get(ids=ids, include=[])["ids"]:
                 if not db.execute("SELECT 1 FROM prior WHERE id=?", (key,)).fetchone():
                     raise ValueError("Canonical vector ID belongs to another Media item")
-        db.execute(
-            "INSERT INTO pending(name, media, collection_id, generation, attempted, prior_count) VALUES (?,?,?,?,?,?)",
-            (target.name, media_id, str(target.id), candidate.generation, len(candidate.texts), count),
-        )
+        db.execute("INSERT INTO pending_detail VALUES (?,?,?)", (media_id, len(candidate.texts), count))
+        db.execute("INSERT INTO pending VALUES (?,?,?)", (target.name, media_id, str(target.id)))
 
 
 def _prior_matches(db: sqlite3.Connection, collection: Any, media_id: int, count: int) -> bool:
@@ -246,10 +263,15 @@ def _prior_matches(db: sqlite3.Connection, collection: Any, media_id: int, count
 def _restore(db: sqlite3.Connection, collection: Any, media_id: int) -> None:
     """Leave undo armed until the entire old set, including values, is back."""
     size = page_size(collection)
-    version = db.execute("PRAGMA user_version").fetchone()[0]
     count = db.execute("SELECT count(*) FROM prior").fetchone()[0]
-    if version >= 2:
-        attempted, expected = db.execute("SELECT attempted, prior_count FROM pending").fetchone()
+    detail = (
+        db.execute("SELECT attempted, prior_count FROM pending_detail WHERE media=?", (media_id,)).fetchone()
+        if _extended(db)
+        else None
+    )
+    # The previous release records neither; its undo is the media filter alone.
+    if detail:
+        attempted, expected = detail
         if expected != count or attempted < 0:
             raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
         # A torn upsert can leave even the media_id field pointing at a sibling.
@@ -275,12 +297,11 @@ def _restore(db: sqlite3.Connection, collection: Any, media_id: int) -> None:
         if not _prior_matches(db, collection, media_id, count):
             raise ChromaStorageError("media_vector_undo_incomplete", retryable=True)
     with db:
-        db.execute("DELETE FROM pending")
-        db.execute("DELETE FROM prior")
+        _clear_undo(db)
 
 
 def recover_media_publication(path: Path, client: Any = None) -> None:
-    """Recover the old schema before migration. Strict readers cannot repair it."""
+    """Undo an interrupted write from either release. Strict readers cannot repair it."""
     journal = journal_path(path)
     try:
         mode = journal.lstat().st_mode
@@ -292,23 +313,21 @@ def recover_media_publication(path: Path, client: Any = None) -> None:
         version = reader.execute("PRAGMA user_version").fetchone()[0]
         if version == 0 and not reader.execute("SELECT 1 FROM sqlite_master").fetchone():
             return
-        if version not in (1, 2, 3):
+        if version != 1:
             raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
         rows = reader.execute("SELECT name, media, collection_id FROM pending LIMIT 2").fetchall()
         if len(rows) > 1 or (not rows and reader.execute("SELECT 1 FROM prior").fetchone()):
             raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
-    if not rows and (version == 3 or client is None):
+    if not rows:
         return
     if client is None:
         raise ChromaStorageError("media_vector_recovery_required", retryable=True)
     with _database(journal) as db:
-        if rows:
-            name, media_id, identity = rows[0]
-            collection = client.get_collection(name=name)
-            if not identity or str(collection.id) != identity:
-                raise ChromaStorageError("media_vector_collection_changed", retryable=False)
-            _restore(db, collection, media_id)
-        _upgrade(db)
+        name, media_id, identity = rows[0]
+        collection = client.get_collection(name=name)
+        if not identity or str(collection.id) != identity:
+            raise ChromaStorageError("media_vector_collection_changed", retryable=False)
+        _restore(db, collection, media_id)
 
 
 def media_embedding_collection(user_id: str) -> str:
@@ -360,10 +379,10 @@ def _commit(
     media_id, generation = candidate.media_id, candidate.generation
     with db:
         db.execute("UPDATE sequence SET value=MAX(value, ?)", (generation,))
+        db.execute("INSERT OR REPLACE INTO published VALUES (?,?,?)", (media_id, generation, len(candidate.texts)))
         db.execute(
-            "INSERT OR REPLACE INTO published(media, generation, chunks, fingerprint, tombstone, deletion_revision) "
-            "VALUES (?,?,?,?,?,?)",
-            (media_id, generation, len(candidate.texts), fingerprint, tombstone, deletion_revision),
+            "INSERT OR REPLACE INTO published_detail VALUES (?,?,?,?,?)",
+            (media_id, generation, fingerprint, tombstone, deletion_revision),
         )
         db.execute("DELETE FROM media_vector_proof WHERE media=?", (media_id,))
         if proof and proof.valid:
@@ -372,8 +391,7 @@ def _commit(
                 "INSERT INTO committed VALUES (?,?,?,?,?)",
                 (proof.job_uuid, media_id, generation, proof.resource_authority, proof.chunks),
             )
-        db.execute("DELETE FROM prior")
-        db.execute("DELETE FROM pending")
+        _clear_undo(db)
 
 
 def _fingerprint(candidate: VectorCandidate) -> str:
@@ -398,7 +416,11 @@ def _publish(
     media_id, generation = candidate.media_id, candidate.generation
     name = media_embedding_collection(candidate.owner)
     fingerprint = _fingerprint(candidate)
-    last = db.execute("SELECT generation, chunks, fingerprint FROM published WHERE media=?", (media_id,)).fetchone()
+    last = db.execute(
+        "SELECT p.generation, p.chunks, d.fingerprint FROM published p "
+        "LEFT JOIN published_detail d ON d.media=p.media AND d.generation=p.generation WHERE p.media=?",
+        (media_id,),
+    ).fetchone()
     fence = db.execute("SELECT generation FROM abandoned WHERE media=?", (media_id,)).fetchone()
     if (last and generation < last[0]) or (fence and generation <= fence[0]):
         raise MediaGenerationSuperseded(last[1] if last else 0)
@@ -407,7 +429,8 @@ def _publish(
     ):
         raise ChromaStorageError("media_vector_unreserved_generation", retryable=False)
     if last and generation == last[0]:
-        if last[2] != fingerprint:
+        # The previous release kept no fingerprint. Its replay is still settled by readback below.
+        if last[2] != fingerprint and (last[2] is not None or candidate.provenance):
             raise ValueError("Generation replay input mismatch")
         verified = verify_generation(candidate, collection)
         if verified.valid:
@@ -465,7 +488,7 @@ def _publish(
         try:
             # A commit error can be ambiguous. Never undo a durable commit.
             committed = db.execute(
-                "SELECT 1 FROM published WHERE media=? AND generation=? AND fingerprint=?",
+                "SELECT 1 FROM published_detail WHERE media=? AND generation=? AND fingerprint=?",
                 (media_id, generation, fingerprint),
             ).fetchone()
             pending = db.execute("SELECT 1 FROM pending").fetchone()
@@ -547,19 +570,19 @@ def _journal_state(
     db: sqlite3.Connection, ids: list[int], *, fencing: bool = False
 ) -> tuple[dict[int, tuple[int, bool]], dict[int, VectorProof], set[int]]:
     """Read one consistent head and optional independent workspace receipt per ID."""
-    version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (1, 2, 3):
+    if db.execute("PRAGMA user_version").fetchone()[0] != 1:
         raise ChromaStorageError("media_vector_journal_invalid", retryable=False)
     # A pending replacement can still roll back to this receipt. It may be
     # fenced, but never read as ready or certified until recovery completes.
     if not fencing and (db.execute("SELECT 1 FROM pending").fetchone() or db.execute("SELECT 1 FROM prior").fetchone()):
         raise ChromaStorageError("media_vector_recovery_required", retryable=True)
+    extended = _extended(db)
     heads = {}
     evidence = {}
     uncertain = set()
     for batch in _pages(ids, _BATCH):
         keys = json.dumps(batch)
-        if version == 1:
+        if not extended:
             for mid, generation in db.execute(
                 "SELECT media, generation FROM published WHERE media IN (SELECT value FROM json_each(?))",
                 (keys,),
@@ -567,8 +590,9 @@ def _journal_state(
                 heads[mid] = (generation, False)
             continue
         rows = db.execute(
-            "SELECT p.media, p.generation, p.tombstone, p.chunks, v.data, c.job, c.authority "
-            "FROM published p LEFT JOIN media_vector_proof v ON v.media=p.media "
+            "SELECT p.media, p.generation, d.tombstone, p.chunks, v.data, c.job, c.authority "
+            "FROM published p LEFT JOIN published_detail d ON d.media=p.media AND d.generation=p.generation "
+            "LEFT JOIN media_vector_proof v ON v.media=p.media "
             "LEFT JOIN committed c ON c.generation=p.generation AND c.media=p.media AND c.chunks=p.chunks "
             "WHERE p.media IN (SELECT value FROM json_each(?))",
             (keys,),
@@ -815,7 +839,8 @@ def _delete(
         and not present
         and deletion_revision
         and db.execute(
-            "SELECT 1 FROM published WHERE media=? AND tombstone=1 AND deletion_revision=?",
+            "SELECT 1 FROM published p JOIN published_detail d ON d.media=p.media AND d.generation=p.generation "
+            "WHERE p.media=? AND d.tombstone=1 AND d.deletion_revision=?",
             (media_id, deletion_revision),
         ).fetchone()
     ):
@@ -951,7 +976,7 @@ def prepared_target(
     if not _journal_exists(journal):
         raise ChromaStorageError("media_vector_preparation_missing", retryable=False)
     with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as db:
-        if db.execute("PRAGMA user_version").fetchone()[0] != 3:
+        if not _extended(db):
             raise ChromaStorageError("media_vector_preparation_missing", retryable=False)
         row = db.execute(
             "SELECT media, revision, space FROM prepared WHERE job=? AND generation=? AND authority=? AND command=?",
@@ -1078,9 +1103,9 @@ def publication_database(chroma_path: Path, memory_db: sqlite3.Connection | None
     """Explicit stubs use their own process-local state, just like their index."""
     if memory_db is None:
         with _database(journal_path(chroma_path)) as db:
-            _upgrade(db)
+            _extend(db)
             yield db
     else:
         _initialize(memory_db)
-        _upgrade(memory_db)
+        _extend(memory_db)
         yield memory_db
