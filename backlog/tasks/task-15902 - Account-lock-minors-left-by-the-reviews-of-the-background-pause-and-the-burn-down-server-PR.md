@@ -32,6 +32,7 @@ Notes 9 and 10 fixed in PR E: CreateJobCommand refuses an owner that is not text
 Notes 11, 12, 14 and 15 stay open for PR E2, after PR B merges.
 Notes 2, 4, 6 and 7 are Part 2 (PR F), with the finding that _WF_NONCRITICAL_EXCEPTIONS (engine.py:29-40) has no sqlite3.Error or backend DatabaseError, so a real failure of the cancel-flag write propagates out of cancel() after the status write.
 ADR required: no (ADR 104 amended in place).
+IdempotentOperationCommand needed no change for note 9: it takes its owner from the already-normalised CreateJobCommand and already requires non-empty text (tldw_Server_API/app/core/Utils/jobs_operation_contracts.py:1302-1304).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
