@@ -14,11 +14,14 @@ pytest_plugins = [
     "tldw_Server_API.tests._plugins.app_services_fixtures",
 ]
 
+import atexit
 from collections.abc import Callable
 import os
 from collections.abc import Iterator
 from pathlib import Path
+import shutil
 import sys
+import tempfile
 try:
     # Ensure tests see provider keys from the canonical location
     # Load once at collection time, without overriding explicit env
@@ -54,6 +57,12 @@ os.environ["AUTH_MODE"] = "single_user"
 # Ensure a deterministic default AuthNZ DB for baseline restores.
 # Tests that need Postgres must override DATABASE_URL explicitly.
 os.environ.setdefault("DATABASE_URL", "sqlite:///./Databases/users.db")
+# Unpatched code defaults to <repo>/Databases/jobs.db. Tests enqueue and lease jobs, so keep
+# them out of the developer's real queue. xdist workers inherit the controller's path.
+if not os.getenv("JOBS_DB_PATH"):
+    _jobs_test_dir = tempfile.mkdtemp(prefix="tldw_jobs_test_")
+    atexit.register(shutil.rmtree, _jobs_test_dir, ignore_errors=True)
+    os.environ["JOBS_DB_PATH"] = os.path.join(_jobs_test_dir, "jobs.db")
 # Ensure the AuthNZ PROFILE hint does not leak from developer shells into tests.
 # Tests that need a profile should set it explicitly via monkeypatch.
 os.environ.pop("PROFILE", None)
@@ -85,7 +94,6 @@ import logging
 import weakref
 # Dump lingering non-daemon threads at exit to avoid silent hangs
 import threading
-import atexit
 import asyncio
 from unittest import mock as unittest_mock
 try:
