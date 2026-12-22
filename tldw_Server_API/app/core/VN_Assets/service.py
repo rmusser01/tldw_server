@@ -401,6 +401,8 @@ class VNAssetPackService:
                 raise ValueError("immutable_cast_slot")
             if slot["asset_type"] != "sprite" and "member_key" in (fields.get("labels") or {}):
                 raise ValueError("invalid_cast_member")
+            if slot["asset_type"] != "sprite" and fields.get("slot_key") in {"sprite.lead.neutral", "sprite.guest.neutral"}:
+                raise ValueError("invalid_cast_neutral_slot")
             if slot["asset_type"] == "sprite" and (
                 fields.get("labels", json.loads(slot["labels_json"])) != json.loads(slot["labels_json"])
                 or fields.get("slot_key", slot["slot_key"]) != slot["slot_key"]

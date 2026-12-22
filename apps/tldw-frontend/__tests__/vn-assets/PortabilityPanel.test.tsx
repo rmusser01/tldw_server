@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { ApiError } from '@/services/tldw/api-error';
 import type { VNAssetPack } from '@web/types/vn-assets';
 
 const mocks = vi.hoisted(() => ({
@@ -341,6 +342,24 @@ describe('PortabilityPanel', () => {
     render(<PortabilityPanel recovery={recovery} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Saved portability requests could not be read');
     expect(screen.queryByRole('button', { name: 'Recover import request' })).toBeNull();
+  });
+
+  it('keeps both typed IDs and names the problem when a character is not found', async () => {
+    mocks.getVNPackImportPreview.mockResolvedValue(castPreview);
+    mocks.commitVNPackImport.mockRejectedValueOnce(
+      new ApiError('Not found', { status: 404, detail: 'target_character_not_found' })
+    );
+    render(<PortabilityPanel recovery={recovery} />);
+    uploadBackup();
+    fireEvent.change(await screen.findByLabelText('Local lead character ID'), { target: { value: '77' } });
+    fireEvent.change(screen.getByLabelText('Local guest character ID'), { target: { value: '95' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Commit import' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Character not found. Check the character IDs');
+    expect(screen.queryByText(/saved request/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Recover import request' })).toBeNull();
+    expect(screen.getByLabelText('Local lead character ID')).toHaveValue('77');
+    expect(screen.getByLabelText('Local guest character ID')).toHaveValue('95');
+    expect(screen.getByRole('button', { name: 'Commit import' })).toBeEnabled();
   });
 
   it('clears cast choices on an account switch with the same preview ID', async () => {

@@ -2539,7 +2539,7 @@ class JobManager:
         """Return aggregate live-table counts, worker age and the last failure category only."""
         pg = self.backend == "postgres"
         controls = (
-            "SELECT paused, drain, EXTRACT(EPOCH FROM NOW() - worker_seen_at) AS age "
+            "SELECT paused, drain, EXTRACT(EPOCH FROM clock_timestamp() - worker_seen_at) AS age "
             "FROM job_queue_controls WHERE domain = %s AND queue = %s"
             if pg else
             "SELECT paused, drain, strftime('%s','now') - strftime('%s',worker_seen_at) AS age "
@@ -2564,13 +2564,14 @@ class JobManager:
         scope = (domain, queue)
         with contextlib.closing(self._connect()) as conn:
             with self._pg_cursor(conn) if pg else contextlib.closing(conn.cursor()) as cur:
-                cur.execute(controls, scope)
-                result = dict(cur.fetchone() or {})
+                # Read jobs before controls, the order the PostgreSQL schema installer locks them.
                 cur.execute(counts, scope)
-                result.update(dict(cur.fetchone()))
+                result = dict(cur.fetchone())
                 if result["failed"]:
                     cur.execute(failure, scope)
                     result.update(dict(cur.fetchone() or {}))
+                cur.execute(controls, scope)
+                result.update(dict(cur.fetchone() or {}))
                 return result
 
     def get_queue_flags(self, domain: str, queue: str) -> dict[str, bool]:

@@ -1,6 +1,8 @@
 """Cross-process VN queue diagnostics and privacy boundaries."""
 
 import asyncio
+import contextlib
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -109,3 +111,30 @@ async def test_provider_failure_through_sdk(lifecycle: SimpleNamespace, monkeypa
     assert row["failed"] == 1
     assert "provider" in row["diagnostic"]
     assert "private-provider-detail" not in str(row)
+
+
+async def test_missing_adapter_through_sdk_points_to_configuration(
+    lifecycle: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stable VN code must survive the worker SDK, which records only failure_code."""
+    lifecycle.worker.image_registry = FakeImageRegistry(None)
+    lifecycle.start()
+    await deliver(lifecycle)
+    monkeypatch.setattr(diagnostics, "JobManager", lambda: JobManager(db_path=lifecycle.jobs.db_path))
+    row = (await diagnostics.worker_diagnostics())["queues"][-1]
+    assert row["failed"] == 1
+    assert "configuration" in row["diagnostic"]
+
+
+async def test_existing_jobs_database_gains_heartbeats_and_keeps_controls(tmp_path: Path) -> None:
+    """Upgrading a Jobs database from before heartbeats must not resume a paused queue."""
+    path = tmp_path / "old.db"
+    JobManager(db_path=path).set_queue_control(VN_ASSETS_DOMAIN, "generation", "pause")
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("ALTER TABLE job_queue_controls DROP COLUMN worker_seen_at")
+    upgraded = JobManager(db_path=path)
+    before = upgraded.queue_diagnostics(VN_ASSETS_DOMAIN, "generation")
+    assert before["paused"] and before["age"] is None
+    upgraded.record_queue_heartbeat(VN_ASSETS_DOMAIN, "generation")
+    after = upgraded.queue_diagnostics(VN_ASSETS_DOMAIN, "generation")
+    assert after["paused"] and after["age"] >= 0

@@ -1710,7 +1710,7 @@ def start_pack_import_commit(
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="target_pack_required")
             try:
                 if service.get_pack(int(request.target_pack_id)).cast:
-                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_requires_v2_archive")
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="vn_cast_update_unsupported")
             except ValueError as exc:
                 raise _handle_value_error(exc) from exc
         if request.character_action == "fail_import":

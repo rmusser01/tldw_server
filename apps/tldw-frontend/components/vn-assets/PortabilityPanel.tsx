@@ -83,7 +83,7 @@ function isExpired(value?: string | null): boolean {
 
 function rejectedBeforeAdmission(error: unknown): boolean {
   return error instanceof ApiError && ([400, 401, 403, 404, 412, 413, 422].includes(error.status ?? 0) ||
-    (error.status === 409 && (error.detail === 'import_preview_not_completed' || error.detail === 'vn_cast_requires_v2_archive')));
+    (error.status === 409 && (error.detail === 'import_preview_not_completed' || error.detail === 'vn_cast_update_unsupported')));
 }
 
 function quotaFailure(job?: VNPackImportJob): boolean {
@@ -109,12 +109,16 @@ function StatusCheck({ label, status }: {
 
 type CastMapping = { lead: number; guest: number };
 
-function CastImportControls({ disabled, loading, onCommit }: {
+function CastImportControls({ request, disabled, loading, onCommit }: {
+  request?: NonNullable<ReceiptUpdate['import']>['request'];
   disabled: boolean;
   loading: boolean;
   onCommit: (mapping: CastMapping) => void;
 }) {
-  const [ids, setIds] = useState({ lead: '', guest: '' });
+  const [ids, setIds] = useState({
+    lead: String(request?.target_character_id ?? ''),
+    guest: String(request?.target_guest_character_id ?? ''),
+  });
   const lead = Number(ids.lead);
   const guest = Number(ids.guest);
   const valid = Object.values(ids).every((value) => /^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value)));
@@ -218,8 +222,9 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
         if (!isCurrent()) throw new Error('Portability account changed.');
         save(capture.scope, patch);
       }, isCurrent);
-    } catch {
-      if (isCurrent()) setError(failureMessage);
+    } catch (error) {
+      if (isCurrent()) setError(error instanceof ApiError && error.detail === 'target_character_not_found'
+        ? 'Character not found. Check the character IDs and try again.' : failureMessage);
     } finally {
       inFlight.current = false;
       setBusy(null);
@@ -533,11 +538,12 @@ export default function PortabilityPanel({ selectedPack, recovery, onOpenImporte
                 </select>
               </label>
               {castPreview && previewReady ? (
-                importReceipt ? (
+                importReceipt?.jobId ? (
                   <p>Local lead ID {importReceipt.request.target_character_id}, guest ID {importReceipt.request.target_guest_character_id}</p>
                 ) : (
                   <CastImportControls
                     key={JSON.stringify([recovery.authority?.server, recovery.authority?.principal, importPreview.preview_id])}
+                    request={importReceipt?.request}
                     disabled={!canCommit}
                     loading={busy === 'import'}
                     onCommit={handleCommitImport}
