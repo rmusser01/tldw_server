@@ -127,7 +127,8 @@ def _table_units(content: str) -> list[ArtifactVerificationUnit]:
                     unit_id=f"data_table:row:{row_index}",
                     text=text,
                     claims=[text],
-                    metadata={"row_index": row_index},
+                    # Show the judge the matching part of a long source, not only its opening.
+                    metadata={"row_index": row_index, "requires_semantic_verification": True},
                 )
             )
     return units or [ArtifactVerificationUnit(unit_id="data_table:content", text=content, claims=[content])]

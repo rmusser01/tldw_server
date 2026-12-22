@@ -8,7 +8,7 @@ dependencies:
 labels:
 - research-workspace
 - studio
-updated_date: 2026-12-22 21:33
+updated_date: 2026-12-22 21:44
 ---
 
 ## Description
@@ -36,6 +36,7 @@ Docs/superpowers/plans/2026-12-17-disagreement-explorer.md, Stage 1. ADR require
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Tests first. 95 passed in test_disagreements.py and test_comparison_evidence.py, 24 in test_claim_ledger_api.py (2 on PostgreSQL) and 33 in test_artifact_verification.py and test_claim_review_rules.py. Bandit found nothing in the four changed modules. Ruff reports only an import order issue already in dev. The external model is stubbed, so classifier accuracy is unmeasured. Deviations from the plan are listed under Stage 1 in the plan.
 Independent review found that the first tests replaced the engine and hid false conflicts: the judge saw only the first 480 characters, uncited support counted as proof, and quoted words overrode a refuted verdict. Fixed with tests that run the real engine and fake only the model reply. Also fixed: missing scope words read as matching values, a lenient reply parser that could report silence, yes or no answers checked without the question, supported pairs crowded out by the pair limit, a small reply limit, and the injected model not reaching verification. 115 tests pass in the two Stage 1 files. Open decision in TASK-17058, smaller leftovers in TASK-17059.
+The same evidence gap was in the Claim Ledger recheck: a row could become approvable on the opening 480 characters without a quote from the judge. Verified rows now need the judge's own passage, and table rows use the matching part of a long source. The second change also applies to Studio table generation. The policy version changed, so earlier rechecks show as stale.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

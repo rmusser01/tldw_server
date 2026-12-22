@@ -15,7 +15,7 @@ from ..Claims_Extraction import artifact_verification as verifier
 from ..Claims_Extraction.claims_engine import _find_offsets
 from ..Claims_Extraction.runtime_config import resolve_claims_llm_config, resolve_claims_verification_llm_config
 from ..DB_Management.media_db import api as media
-from ..RAG.rag_service.types import Document
+from ..RAG.rag_service.types import Document, VerificationStatus
 from .artifact_generation import _table_units
 from .claim_ledger import (
     Finding,
@@ -195,7 +195,7 @@ def resolve(db: Any, media_db: Any, head: Head) -> Evidence:
         canonical(
             [
                 PARSER,
-                "unique-passage-v1",
+                "cited-passage-v2",
                 provider,
                 model,
                 temperature,
@@ -259,7 +259,9 @@ async def check(units: list[verifier.ArtifactVerificationUnit], evidence: Eviden
             or claim_id != f"{unit.unit_id}:c1"
         ):
             raise InvalidReview("Unmapped claim.")
-        passages = evidence.passages(claim.get("evidence", []))
+        # Support needs the judge's own quote. Other results keep the excerpt it was shown, for inspection.
+        verified = claim["status"] == VerificationStatus.VERIFIED.value
+        passages = evidence.cited(claim) if verified else evidence.passages(claim.get("evidence", []))
         issues = ("external_knowledge",) if claim.get("requires_external_knowledge") else ()
         findings.append(
             Finding(

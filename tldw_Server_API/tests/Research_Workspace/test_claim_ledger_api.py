@@ -1,6 +1,7 @@
 """Full owner routes with an isolated native library and actual Jobs leases and completions."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -50,6 +51,7 @@ def env(request, tmp_path, monkeypatch):
         (doc,) = kwargs["source_documents"]
         assert doc.id == f"media:{media.row['id']}" and doc.content == media.row["content"]
         calls.append([unit.unit_id for unit in kwargs["units"]])
+        start = doc.content.find("13%")
         rows, results = [], []
         for unit in kwargs["units"]:
             uid = unit.unit_id + ":c1"
@@ -60,6 +62,7 @@ def env(request, tmp_path, monkeypatch):
                     "status": "verified",
                     "rationale": "private model explanation",
                     "evidence": [{"doc_id": doc.id, "snippet": "13%"}],
+                    "citations": [{"doc_id": doc.id, "start": start, "end": start + 3}],
                 }
             )
             results.append(verifier.ArtifactUnitResult(unit.unit_id, "grounded", [uid], ["verified"]))
@@ -453,7 +456,12 @@ def test_real_verifier_report_and_long_excerpt_mapping(monkeypatch):
         return engine.VerificationResult(
             verifications=[
                 engine.ClaimVerification(
-                    claim=claim, status=VerificationStatus.VERIFIED, confidence=1.0, rationale="test", evidence=snippets
+                    claim=claim,
+                    status=VerificationStatus.VERIFIED,
+                    confidence=1.0,
+                    rationale="test",
+                    evidence=snippets,
+                    citations=[{"doc_id": doc.id, "start": 0, "end": 480}],
                 )
                 for claim in claims
             ],
@@ -519,7 +527,6 @@ def _worksheet(view, fmt="json"):
 def test_worksheet_private_projection_all_formats_and_unchanged_publication_gate(env, checked_table):
     import csv
     import io
-    import json
 
     from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
         WorkspaceArtifactExportStateError,
@@ -682,3 +689,30 @@ def test_worksheet_revalidates_after_rendering_before_sending(env, checked_table
     response = env.client.get(ROOT + "/worksheet", params=_worksheet(view, "csv"))
     assert response.status_code == code
     assert "content-disposition" not in response.headers and "13%" not in response.text
+
+
+@pytest.mark.parametrize("quotes", [True, False])
+def test_a_verified_row_needs_a_passage_the_judge_quoted(monkeypatch, quotes):
+    """Run the real engine on a finding far into the document. Only the model's reply is replaced."""
+    from tldw_Server_API.app.core.RAG.rag_service.types import Document
+    from tldw_Server_API.app.core.Research_Workspace.artifact_generation import _table_units
+    from tldw_Server_API.tests.Research_Workspace.test_claim_review_store import _inputs
+
+    filler = " ".join(f"Room {i} has a canteen." for i in range(60))
+    doc = Document(id="media:7", content=f"{filler} Output rose a lot.", metadata={})
+    shown = []
+
+    def judge(endpoint, data, prompt, *args, **kwargs):
+        excerpt = prompt.split("EVIDENCE:\n", 1)[1]
+        shown.append(excerpt)
+        cited = [{"doc_id": doc.id, "snippet": "Output rose a lot."}] if quotes else []
+        return json.dumps({"label": "supported", "confidence": 0.95, "rationale": "x", "evidence": cited})
+
+    monkeypatch.setattr(verifier, "_default_analyze_fn", judge)
+    units = _table_units("| Finding |\n| --- |\n| Output rose a lot |")
+    (finding,) = asyncio.run(
+        claim_evidence.check(units, claim_evidence.Evidence(_inputs(), {"s": doc}, "test", None))
+    )
+    assert "Output rose a lot." in shown[0]
+    assert finding.status == "verified"
+    assert [doc.content[ref.start : ref.end] for ref in finding.evidence] == (["Output rose a lot."] if quotes else [])

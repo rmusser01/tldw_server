@@ -484,7 +484,7 @@ async def test_quoted_words_do_not_override_a_refuted_verdict(selection, judge):
     ["not specified", "Not reported.", "N/A", "not applicable", "unspecified", "not clearly stated", "none given", "-"],
 )
 async def test_missing_scope_words_are_unknown_not_matching(selection, judge, value):
-    missing = {name: value for name in DIMENSIONS}
+    missing = dict.fromkeys(DIMENSIONS, value)
     answers = {"left": _reply(_item("increase", **missing)), "right": _reply(_item("decrease", **missing))}
     result = await _extract(selection, answers, judge, Scope())
     assert {p.scope for p in result.positions} == {Scope()}
