@@ -285,7 +285,7 @@ export const VisualComposerPane: React.FC<VisualComposerPaneProps> = ({
               <div className="flex items-center gap-2">
                 <span className="text-xs font-medium text-text">{label}</span>
                 {!isEnabled && (
-                  <span className="text-[11px] text-text-muted">
+                  <span className="text-xs text-text-muted">
                     ({t("watchlists:templates.visual.disabled", "Disabled")})
                   </span>
                 )}

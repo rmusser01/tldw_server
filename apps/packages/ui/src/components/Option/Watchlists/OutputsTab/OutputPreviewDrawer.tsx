@@ -7,7 +7,6 @@ import {
   Modal,
   Segmented,
   Spin,
-  Tag,
   Tooltip
 } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
@@ -25,6 +24,7 @@ import {
 import DOMPurify from "dompurify"
 import { marked } from "marked"
 import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives"
 import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useWatchlistsStore } from "@/store/watchlists"
 import { useNavigate } from "react-router-dom"
@@ -34,6 +34,7 @@ import {
   WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD,
   type WatchlistChatHandoffPayload
 } from "@/services/tldw/watchlist-chat-handoff"
+import { mapWatchlistsError } from "../shared/watchlists-error"
 import {
   downloadWatchlistOutput,
   getWatchlistRunAudio,
@@ -150,6 +151,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
 
   const [viewMode, setViewMode] = useState<"rendered" | "source">("rendered")
   const [activeTab, setActiveTab] = useState<"report" | "evidence" | "delivery">("report")
+  const tabButtonRefs = useRef<Partial<Record<"report" | "evidence" | "delivery", HTMLButtonElement | null>>>({})
   const [chatHandoffBusy, setChatHandoffBusy] = useState(false)
 
   // Accessible audio playback state
@@ -274,6 +276,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
       if (totalChars > WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD) {
         await new Promise<void>((resolve) => {
           modalApi.confirm({
+            rootClassName: "watchlists-portal",
             title: t(
               "watchlists:outputs.chatLargeContentTitle",
               "Large report context"
@@ -389,10 +392,18 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
     )
   }, [])
 
+  const previewErrorMapped = previewQuery.error && !outputIsAudio
+    ? mapWatchlistsError(previewQuery.error, {
+        t,
+        context: t("watchlists:outputs.previewContext", "report preview"),
+        fallbackMessage: t("watchlists:outputs.previewError", "Failed to load report content"),
+        operationLabel: t("watchlists:errors.operation.load", "load")
+      })
+    : null
   const error = previewQuery.error
     ? outputIsAudio
       ? artifactErrorMessage(previewQuery.error)
-      : previewQuery.error.message || "Failed to load content"
+      : previewErrorMapped?.description || previewErrorMapped?.title || t("watchlists:outputs.previewError", "Failed to load report content")
     : null
 
   useEffect(() => {
@@ -967,6 +978,28 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
           : undefined
       }
     ]
+    const handleTabKeyDown = (
+      event: React.KeyboardEvent<HTMLButtonElement>,
+      index: number
+    ) => {
+      if (tabs.length === 0) return
+      let nextIndex: number | null = null
+      if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+        nextIndex = (index + 1) % tabs.length
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+        nextIndex = (index - 1 + tabs.length) % tabs.length
+      } else if (event.key === "Home") {
+        nextIndex = 0
+      } else if (event.key === "End") {
+        nextIndex = tabs.length - 1
+      }
+      if (nextIndex == null) return
+      event.preventDefault()
+      const nextTab = tabs[nextIndex]
+      if (!nextTab) return
+      setActiveTab(nextTab.key)
+      tabButtonRefs.current[nextTab.key]?.focus()
+    }
     return (
       <div
         role="tablist"
@@ -974,17 +1007,24 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
         className="flex flex-wrap items-center gap-1 border-b border-border pb-2"
         data-testid="output-preview-tabs"
       >
-        {tabs.map((tab) => {
+        {tabs.map((tab, index) => {
           const selected = activeTab === tab.key
           return (
             <button
               key={tab.key}
+              ref={(el) => {
+                tabButtonRefs.current[tab.key] = el
+              }}
+              id={`output-preview-tab-${tab.key}`}
               type="button"
               role="tab"
               aria-selected={selected}
+              aria-controls={`output-preview-panel-${tab.key}`}
+              tabIndex={selected ? 0 : -1}
               data-testid={`output-preview-tab-${tab.key}`}
               onClick={() => setActiveTab(tab.key)}
-              className={`inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+              onKeyDown={(event) => handleTabKeyDown(event, index)}
+              className={`inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
                 selected
                   ? "bg-primary/10 text-primary"
                   : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -992,7 +1032,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             >
               <span>{tab.label}</span>
               {tab.badge != null && (
-                <span className="rounded-full bg-danger/15 px-1.5 py-0.5 text-[11px] font-semibold text-danger">
+                <span className="rounded-full bg-danger/15 px-1.5 py-0.5 text-xs font-semibold text-danger">
                   {tab.badge}
                 </span>
               )}
@@ -1009,21 +1049,24 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
       ? t("watchlists:overview.latest.playback.resume", "Resume")
       : t("watchlists:overview.latest.playback.play", "Play")
 
+  const handleDrawerAfterOpenChange = useCallback((isOpen: boolean) => {
+    if (isOpen) closeButtonRef.current?.focus()
+  }, [])
+
   const displayTitle = output?.title || t("watchlists:outputs.preview", "Output Preview")
 
   return (
     <>
       {modalContextHolder}
       <Drawer
+        rootClassName="watchlists-portal"
         title={displayTitle}
         placement="right"
         onClose={onClose}
         open={open}
         closable={false}
         size={isConstrained ? "100%" : "min(100vw, 48rem)"}
-        afterOpenChange={(isOpen) => {
-          if (isOpen) closeButtonRef.current?.focus()
-        }}
+        afterOpenChange={handleDrawerAfterOpenChange}
         extra={
           <div className="flex items-center gap-2">
             {isHtmlFormat && (
@@ -1090,14 +1133,31 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             <Spin size="large" />
           </div>
         ) : error ? (
-          <div className="text-center py-12 text-danger">{error}</div>
+          <Alert
+            variant="error"
+            title={
+              previewErrorMapped?.title ||
+              t("watchlists:outputs.previewError", "Failed to load report content")
+            }
+            action={{
+              label: t("common:retry", "Retry"),
+              onClick: () => void previewQuery.refetch()
+            }}
+          >
+            {error}
+          </Alert>
         ) : outputIsAudio ? (
           <div className="space-y-4">
             {renderCompactProvenanceStrip()}
             {renderDrawerTabs()}
 
             {activeTab === "report" && (
-              <div className="space-y-4" role="tabpanel">
+              <div
+                id="output-preview-panel-report"
+                aria-labelledby="output-preview-tab-report"
+                className="space-y-4"
+                role="tabpanel"
+              >
                 {audioObjectUrl ? (
                   <div
                     className="rounded-lg border border-border bg-surface p-4 space-y-3"
@@ -1252,7 +1312,12 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             )}
 
             {activeTab === "evidence" && output && hasReportEvidenceMetadata && (
-              <div className="rounded-lg border border-border bg-surface p-3" role="tabpanel">
+              <div
+                id="output-preview-panel-evidence"
+                aria-labelledby="output-preview-tab-evidence"
+                className="rounded-lg border border-border bg-surface p-3"
+                role="tabpanel"
+              >
                 <ReportEvidencePanel
                   outputId={output.id}
                   compact
@@ -1262,7 +1327,12 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             )}
 
             {activeTab === "delivery" && (
-              <div className="space-y-4" role="tabpanel">
+              <div
+                id="output-preview-panel-delivery"
+                aria-labelledby="output-preview-tab-delivery"
+                className="space-y-4"
+                role="tabpanel"
+              >
                 {renderMetadataCard()}
               </div>
             )}
@@ -1273,7 +1343,12 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             {renderDrawerTabs()}
 
             {activeTab === "report" && (
-              <div className="space-y-3" role="tabpanel">
+              <div
+                id="output-preview-panel-report"
+                aria-labelledby="output-preview-tab-report"
+                className="space-y-3"
+                role="tabpanel"
+              >
                 {/* View mode toggle for HTML and Markdown */}
                 {supportsRenderedToggle && (
                   <div className="flex justify-end">
@@ -1326,7 +1401,12 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             )}
 
             {activeTab === "evidence" && output && hasReportEvidenceMetadata && (
-              <div className="rounded-lg border border-border bg-surface p-3" role="tabpanel">
+              <div
+                id="output-preview-panel-evidence"
+                aria-labelledby="output-preview-tab-evidence"
+                className="rounded-lg border border-border bg-surface p-3"
+                role="tabpanel"
+              >
                 <ReportEvidencePanel
                   outputId={output.id}
                   compact
@@ -1336,7 +1416,12 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
             )}
 
             {activeTab === "delivery" && (
-              <div className="space-y-4" role="tabpanel">
+              <div
+                id="output-preview-panel-delivery"
+                aria-labelledby="output-preview-tab-delivery"
+                className="space-y-4"
+                role="tabpanel"
+              >
                 {renderMetadataCard()}
               </div>
             )}
@@ -1365,6 +1450,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
       </Drawer>
 
       <Modal
+        rootClassName="watchlists-portal"
         open={Boolean(unknownDeliveryConfirm)}
         title={
           unknownDeliveryConfirm
@@ -1439,6 +1525,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
       </Modal>
 
       <Modal
+        rootClassName="watchlists-portal"
         open={scriptOpen}
         title={scriptTitle}
         onCancel={() => setScriptOpen(false)}
@@ -1456,7 +1543,7 @@ export const OutputPreviewDrawer: React.FC<OutputPreviewDrawerProps> = ({
                 )}
           </p>
         ) : (
-          <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words text-sm">
+          <pre className="max-h-[60dvh] overflow-auto whitespace-pre-wrap break-words text-sm">
             {scriptText}
           </pre>
         )}

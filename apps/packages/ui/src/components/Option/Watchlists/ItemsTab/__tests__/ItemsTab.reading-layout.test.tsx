@@ -304,6 +304,7 @@ describe("ItemsTab reading layout", () => {
     const description = within(row).getByText(/^Summary one/)
     expect(description.style.getPropertyValue("-webkit-line-clamp")).toBe("2")
 
+    fireEvent.click(screen.getByTestId("watchlists-items-pipeline-filters-toggle"))
     await user.click(screen.getByRole("combobox", { name: "Description rows" }))
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["2", "3", "4", "5"])
     await user.click(screen.getByRole("option", { name: "5" }))
@@ -419,6 +420,7 @@ describe("ItemsTab reading layout", () => {
     await screen.findByTestId("watchlists-item-row-101")
     expect(serviceMocks.fetchItemStories).not.toHaveBeenCalled()
 
+    fireEvent.click(screen.getByTestId("watchlists-items-pipeline-filters-toggle"))
     fireEvent.click(screen.getByRole("checkbox", { name: "Group by story" }))
 
     expect(await screen.findByText("Same story in 2 feeds")).toBeInTheDocument()
@@ -433,6 +435,7 @@ describe("ItemsTab reading layout", () => {
     view.unmount()
     render(<ItemsTab />)
     expect(await screen.findByText("Same story in 2 feeds")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("watchlists-items-pipeline-filters-toggle"))
     expect(screen.getByRole("checkbox", { name: "Group by story" })).toBeChecked()
   })
 

@@ -68,7 +68,7 @@ export const SettingsTab: React.FC = () => {
             data-testid="settings-notifications-link"
           >
             <Bell className="h-4 w-4" aria-hidden="true" />
-            {t("watchlists:settings.notificationsLink", "Delivery & notification preferences")}
+            {t("watchlists:settings.notificationsLink", "Global notification inbox & run alerts")}
           </a>
           <Button
             icon={<RefreshCw className="h-4 w-4" />}
@@ -146,6 +146,11 @@ export const SettingsTab: React.FC = () => {
           <Alert
             variant="warning"
             title={t("watchlists:settings.unavailable", "Settings unavailable")}
+            action={{
+              label: t("watchlists:errors.retry", "Retry"),
+              onClick: () => void settingsQuery.refetch(),
+              loading: settingsLoading
+            }}
           >
             {t("watchlists:settings.unavailableDesc", "Could not load server settings. Make sure the server is running.")}
           </Alert>

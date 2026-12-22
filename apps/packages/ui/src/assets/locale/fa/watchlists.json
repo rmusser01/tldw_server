@@ -903,7 +903,9 @@
       "feedProblems": "{{count}} دارای مشکل",
       "monitorsActive": "{{active}} از {{total}} فعال",
       "unread": "{{count}} خوانده‌نشده",
-      "running": "{{count}} در حال اجرا"
+      "running": "{{count}} در حال اجرا",
+      "allCaughtUp": "All caught up",
+      "noOpenAlerts": "None open"
     },
     "manualSaved": "برای اجرای دستی ذخیره شد. بررسی خودکار ندارد. برای ساخت گزارش در پایشگرها اجرای فوری را انتخاب کنید.",
     "scheduledNext": "خلاصه زمان‌بندی شد. بررسی بعدی به وقت محلی {{date}}. نسخه‌ها در گزارش‌ها هستند.",
@@ -1067,7 +1069,8 @@
       "exportRuns": "برون‌بری فعالیت به CSV",
       "exportSources": "برون‌بری خوراک‌ها به OPML",
       "discoverFeeds": "کشف خوراک‌ها با هوش مصنوعی",
-      "browseStarterLists": "مرور فهرست‌های آمادهٔ خوراک"
+      "browseStarterLists": "مرور فهرست‌های آمادهٔ خوراک",
+      "switchWatchlist": "Switch Watchlist: {{name}}"
     },
     "keyHint": "برای باز کردن فرمان‌ها، در این صفحه . را فشار دهید.",
     "categories": {
@@ -1083,7 +1086,8 @@
     "newEntity": "افزودن خوراک (یا پایشگر، در پایشگرها)",
     "refresh": "تازه‌سازی",
     "focusSearch": "تمرکز روی جست‌وجو",
-    "showHelp": "نمایش میان‌برها"
+    "showHelp": "نمایش میان‌برها",
+    "readerTitle": "Updates reader shortcuts"
   },
   "emptyState": {
     "feeds": {
@@ -1179,7 +1183,9 @@
       "ruleKind": "Filter rules by kind",
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
-      "allStates": "All states"
+      "allStates": "All states",
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list.",
+      "moreFilters": "More filters"
     },
     "actions": {
       "markRead": "علامت خوانده‌شده",
@@ -1317,7 +1323,10 @@
     "exactHintWord": "Whole word / exact token (ignores case)",
     "inboxZeroCalm": "All clear — rules check new updates automatically as your monitors run.",
     "invalidExpiryLocal": "Choose a future local date/time or clear the end date.",
-    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions."
+    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
+    "topics": {
+      "context": "tracked topics"
+    }
   },
   "healthBar": {
     "toggleLabel": "نمایش/پنهان کردن نوار وضعیت",
@@ -1352,7 +1361,11 @@
     "runsSourceErrors_one": "{{count}} خطای خوراک",
     "runsSourceErrors_other": "{{count}} خطای خوراک",
     "runsZeroItemSourceErrors_one": "{{count}} اجرای بدون مورد به‌دلیل خطای خوراک",
-    "runsZeroItemSourceErrors_other": "{{count}} اجرای بدون مورد به‌دلیل خطای خوراک"
+    "runsZeroItemSourceErrors_other": "{{count}} اجرای بدون مورد به‌دلیل خطای خوراک",
+    "runsAttention": "{{count}} need review",
+    "runsAttention_one": "{{count}} needs review",
+    "runsAttention_other": "{{count}} need review",
+    "reportsCount": "{{count}} saved"
   },
   "help": {
     "docs": "مستندات فهرست‌های پایش",
@@ -1401,7 +1414,8 @@
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     },
-    "shortLabel": "Guide"
+    "shortLabel": "Guide",
+    "startTour": "Start guided tour"
   },
   "sources": {
     "title": "خوراک‌ها",
@@ -1589,7 +1603,12 @@
       "topN": "سقف پیوندهای برتر",
       "topNHelp": "برای وب‌سایت‌های بدون قواعد گردآوری، تعیین کنید چند پیوند یافته‌شده بررسی شود.",
       "topNPlaceholder": "مثلاً 10",
-      "validationDiagnostics": "عیب‌یابی اعتبارسنجی"
+      "validationDiagnostics": "عیب‌یابی اعتبارسنجی",
+      "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
+      "autoDetectedSite": "Auto-detected Website from URL.",
+      "skipArticleFetch": "Use feed summary only (skip full article fetch)",
+      "skipArticleFetchHelp": "Keep RSS/Atom entry summaries without downloading each linked article page.",
+      "groupsHelp": "Assign this feed to one or more groups."
     },
     "unchangedChecks": "بدون مورد تازه در {{count}} بررسی",
     "nextCheck": "بررسی بعدی {{time}}",
@@ -1707,7 +1726,9 @@
       "resetSuccess_other": "{{count}} مورد دیده‌شده پاک شد",
       "pausedBackoff": "Paused after errors",
       "errorBackoff": "Error backoff ({{n}})",
-      "deferredBackoff": "Deferred"
+      "deferredBackoff": "Deferred",
+      "context": "seen stats",
+      "loadError": "Failed to load seen stats"
     },
     "tableAria": "جدول خوراک‌ها",
     "viewRuns": "مشاهدهٔ اجراها",
@@ -1720,7 +1741,28 @@
     "addFeed": "Add Feed",
     "feedTools": "Feed tools",
     "importFailedTableAria": "Failed OPML imports table",
-    "importPreviewTableAria": "OPML preflight feeds table"
+    "importPreviewTableAria": "OPML preflight feeds table",
+    "importPreviewTruncated": "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+    "detachedTitle": "Removed {{name}} from this watchlist",
+    "detachedDescription": "The feed remains active in its other watchlists. Undo re-attaches it here.",
+    "detachError": "Failed to remove feed from this watchlist",
+    "deleteOrDetachTitle": "Remove or delete shared feed?",
+    "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+    "detachFromWatchlist": "Detach from this watchlist",
+    "deleteEverywhere": "Delete everywhere",
+    "filterByStatus": "Filter by status",
+    "allStatuses": "All statuses",
+    "healthOptions": {
+      "healthy": "Healthy",
+      "paused": "Paused",
+      "error": "Error / Backoff",
+      "inactive": "Inactive"
+    },
+    "resumePausedCount": "Resume paused ({{count}})",
+    "resumedPausedSuccess": "Resumed {{count}} paused feeds",
+    "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
+    "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
   },
   "groups": {
     "title": "گروه‌ها",
@@ -1975,7 +2017,14 @@
       "updateOutputPreset": "به‌روزرسانی انتخاب‌شده",
       "templateResolution": "گزارش‌های زمان‌بندی‌شده قالب را با نام می‌خوانند. تغییرات آن حتی در صورت ذخیره نسخه قبلی بر گزارش‌های بعدی اثر دارند.",
       "retentionDefaultUnit": "Default retention unit",
-      "retentionTemporaryUnit": "Temporary retention unit"
+      "retentionTemporaryUnit": "Temporary retention unit",
+      "basicFiltersTitle": "Optional content filters",
+      "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
+      "basicFiltersHide": "Hide filters",
+      "basicFiltersShow": "Configure filters",
+      "savedPresetsCount": "{{count}} saved",
+      "savedPresetsOptional": "Optional",
+      "topicSubscriptionError": "Failed to update tracked topic subscription"
     },
     "noFeeds": "خوراکی انتخاب نشده",
     "scope": {
@@ -1996,7 +2045,13 @@
         "tagCount_one": "{{count}} برچسب",
         "tagCount_other": "{{count}} برچسب"
       },
-      "incomplete": "برخی خوراک‌ها بارگیری نشدند. ممکن است فهرست ناقص باشد."
+      "incomplete": "برخی خوراک‌ها بارگیری نشدند. ممکن است فهرست ناقص باشد.",
+      "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
+      "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
+      "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
+      "resolvedFeedCount": "{{count}} unique feeds matched",
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed.",
+      "inactiveFeedsHint": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
     },
     "preview": {
       "button": "پیش‌نمایش",
@@ -2011,7 +2066,8 @@
         "reason": "علت"
       },
       "loadError": "پیش‌نمایش پایشگر بارگیری نشد.",
-      "tableAria": "Monitor preview items table"
+      "tableAria": "Monitor preview items table",
+      "showingSample": "Showing {{shown}} of {{total}} candidates in preview."
     },
     "outputLinkage": {
       "label": "خروجی",
@@ -2048,7 +2104,25 @@
       }
     },
     "tableAria": "جدول پایشگرها",
-    "cloneReview": "رونوشت متوقف با همان محدوده، فیلترها، زمان‌بندی و خروجی ساخته شد. گیرندگان ایمیل حذف و تحویل با ایمیل و Chatbook غیرفعال شد. پیش از فعال‌سازی بررسی کنید."
+    "cloneReview": "رونوشت متوقف با همان محدوده، فیلترها، زمان‌بندی و خروجی ساخته شد. گیرندگان ایمیل حذف و تحویل با ایمیل و Chatbook غیرفعال شد. پیش از فعال‌سازی بررسی کنید.",
+    "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels.",
+    "runNowAria": "Run {{name}} now",
+    "runNowDisabledAria": "Activate {{name}} to run it manually",
+    "searchPlaceholder": "Search monitors...",
+    "searchAria": "Search monitors",
+    "statusFilterAria": "Filter monitors by status",
+    "statusFilterAll": "All statuses",
+    "statusActive": "Active",
+    "statusInactive": "Inactive",
+    "clearFilters": "Clear filters",
+    "emptyNoFeeds": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule.",
+    "emptyFiltered": "No monitors match your current filter.",
+    "empty": "No monitors yet. Create one to check feeds on a schedule.",
+    "emptyGoToFeeds": "Add feeds",
+    "previewMonitorAria": "Preview {{name}}",
+    "allScheduledTasks": "All scheduled tasks",
+    "viewActivity": "View Activity"
   },
   "filters": {
     "noFilters": "هیچ پالایه‌ای تنظیم نشده است. همهٔ موارد گنجانده می‌شوند.",
@@ -2115,7 +2189,22 @@
     "require": "الزام تطبیق با قانون شمول",
     "optional": "پذیرش موارد بدون تطبیق",
     "policyHelp": "اولین تطبیق به ترتیب اولویت اعمال می‌شود. پرچم به معنی شمول نیست. قوانین غیرفعال هم سیاست شمول را فعال می‌کنند. این برآورد محلی فقط از فیلدهای نمونه استفاده می‌کند. تطبیق تاریخ و عبارت منظم در سرور ممکن است فرق کند.",
-    "policyUnknown": "Depends on inherited policy"
+    "policyUnknown": "Depends on inherited policy",
+    "includeGatingLabel": "Include-only gating",
+    "includeGatingOn": "Require match (job override)",
+    "includeGatingOff": "Optional (job override)",
+    "includeGatingInheritOn": "Inherit (currently: On)",
+    "includeGatingInheritOff": "Inherit (currently: Off)",
+    "includeGatingInherit": "Inherit default",
+    "includeGatingOptionOn": "Require match",
+    "includeGatingOptionOff": "Optional",
+    "sampleTitlePlaceholder": "Sample article title...",
+    "sampleTitleAria": "Test filters on sample title",
+    "sampleSummaryPlaceholder": "Sample summary or body text (optional)...",
+    "sampleSummaryAria": "Test filters on sample text",
+    "sampleAuthorPlaceholder": "Sample author (optional)...",
+    "sampleAuthorAria": "Test filters on sample author",
+    "sampleDateAria": "Test filters on sample published date"
   },
   "schedule": {
     "presets": "پیش‌تنظیم‌های زمان‌بندی",
@@ -2193,7 +2282,8 @@
     "intervalUnitOption": {
       "hours": "hours",
       "minutes": "minutes"
-    }
+    },
+    "unappliedWarning": "Unapplied cron changes — click Apply to update the schedule."
   },
   "runs": {
     "title": "فعالیت",
@@ -2224,7 +2314,11 @@
       "viewFailedRun": "مشاهدهٔ تازه‌ترین اجرای ناموفق",
       "filterFailed": "نمایش اجراهای ناموفق",
       "failed": "{{count}} ناموفق.",
-      "stalled": "{{count}} گیرکرده."
+      "stalled": "{{count}} گیرکرده.",
+      "showFailedPartial": "Show failed & partial",
+      "showActive": "Show active runs",
+      "partial": "{{count}} partly completed.",
+      "viewNewestProblemRun": "View newest problem run"
     },
     "autoRefreshing": "تازه‌سازی خودکار",
     "lastRefreshed": "آخرین تازه‌سازی {{time}}",
@@ -2413,7 +2507,13 @@
         "persistAudioScript": "Save audio script",
         "persistText": "Save report",
         "renderText": "Generate report"
-      }
+      },
+      "filterLogsPlaceholder": "Filter logs...",
+      "filterLogsAria": "Filter logs",
+      "logMatchCount": "{{matched}} / {{total}} lines",
+      "copyLogs": "Copy logs",
+      "noMatchingLogLines": "No matching log lines.",
+      "audioStatusContext": "audio status"
     },
     "sources": {
       "title": "خوراک‌های این اجرا",
@@ -2440,7 +2540,19 @@
     },
     "exportError": "برون‌بری فعالیت به CSV ناموفق بود",
     "exported": "فعالیت به CSV برون‌بری شد",
-    "cancelConfirm": "Cancel this run?"
+    "cancelConfirm": "Cancel this run?",
+    "viewDetailsAria": "View details for run #{{id}}",
+    "openReportsAria": "Open reports for run #{{id}}",
+    "cancelRunConfirm": "Stop this active run now?",
+    "cancellingAria": "Cancelling run #{{id}}",
+    "cancelFailedRetryAria": "Cancel failed for run #{{id}}. Retry.",
+    "cancelRunAria": "Cancel run #{{id}}",
+    "empty": "No monitor activity yet. Run a monitor to see results here.",
+    "emptyFiltered": "No activity runs match your current filters.",
+    "statusFailedPartial": "Failed & partial",
+    "hideAdvancedColumns": "Hide advanced columns",
+    "showAdvancedColumns": "Show advanced columns",
+    "monitorFallback": "Monitor #{{id}}"
   },
   "items": {
     "description": "به‌روزرسانی‌های گردآوری‌شده، تطابق‌های هشدار و نامزدهای گزارش را در همهٔ فهرست‌های پایش بررسی کنید.",
@@ -2571,7 +2683,7 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing",
+      "queueSelected": "Queue for report",
       "report": "گزارش از {{count}} مورد",
       "pageOnly": "تغییر صفحه یا فیلترها انتخاب را پاک می‌کند. صف گزارش حفظ می‌شود.",
       "singleRun": "برای ساخت گزارش به‌روزرسانی‌های یک اجرا را انتخاب کنید.",
@@ -2682,7 +2794,7 @@
     "openCollections": "Open Collections",
     "saveToReadingListError": "Failed to save to Reading List.",
     "unstarItem": "Remove star / briefing queue (s)",
-    "starItem": "Star / queue for briefing (s)",
+    "starItem": "Queue for report (s)",
     "starred": "Starred",
     "star": "Star",
     "saveToReadingListHint": "Save to Reading List",
@@ -2714,7 +2826,14 @@
     "savedToNotes": "Saved to Notes.",
     "savedToNotesButton": "Saved to Notes",
     "showHidden": "Show hidden",
-    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed"
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
+    "articleImageAlt": "Article image",
+    "moreViews": "More views",
+    "filtersAndDisplay": "Filters",
+    "markReadHint": "Mark as read (m)",
+    "markUnreadHint": "Mark as unread (m)",
+    "openOriginalHint": "Open original article (o)",
+    "moreActions": "More actions"
   },
   "reports": {
     "builder": {
@@ -2758,7 +2877,9 @@
       "queueUnavailable": "Queued updates unavailable",
       "queuedCount": "{{count}} به‌روزرسانی در صف",
       "sourceCount": "{{count}} منبع",
-      "excludedCount": "{{count}} به‌روزرسانی خارج از صف"
+      "excludedCount": "{{count}} به‌روزرسانی خارج از صف",
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs.",
+      "open": "Create report"
     },
     "presets": {
       "cti": "گزارش CTI / OSINT",
@@ -2862,7 +2983,8 @@
       "regenerated": "{{title}} دوباره تولید شد.",
       "regenerateError": "تولید دوبارهٔ {{title}} ناموفق بود.",
       "deliveryChangedSingle": "وضعیت تحویل {{title}} به‌روز شد.",
-      "deliveryChangedMultiple": "وضعیت تحویل {{count}} گزارش به‌روز شد."
+      "deliveryChangedMultiple": "وضعیت تحویل {{count}} گزارش به‌روز شد.",
+      "deleted": "Deleted {{title}}."
     },
     "deliveryOverflowTitle": "وضعیت‌های تحویل دیگر",
     "deliveryOverflowAria": "نمایش وضعیت‌های تحویل دیگر",
@@ -2993,7 +3115,20 @@
       "audio": "Audio",
       "written": "Written"
     },
-    "typeFilterAria": "Filter by report type"
+    "typeFilterAria": "Filter by report type",
+    "deletedTitle": "Deleted {{title}}",
+    "deletedUndoDescription": "Undo restores this report to Reports.",
+    "deleteError": "Failed to delete report",
+    "deleteConfirmTitle": "Delete report?",
+    "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+    "delete": "Delete",
+    "deleteAria": "Delete {{title}}",
+    "previewAria": "Preview {{title}}",
+    "regenerateAria": "Regenerate {{title}}",
+    "emptyFiltered": "No reports match your current filters.",
+    "empty": "No reports yet. Run a monitor or build a report from your Updates.",
+    "previewContext": "report preview",
+    "previewError": "Failed to load report content"
   },
   "templates": {
     "title": "الگوها",
@@ -3102,7 +3237,11 @@
       "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
       "useSampleData": "Preview with sample data",
       "runAria": "Preview run or sample data",
-      "runLabel": "Monitor"
+      "runLabel": "Monitor",
+      "context": "template preview",
+      "error": "Preview failed",
+      "flowCheckContext": "template flow check",
+      "flowCheckError": "Flow-check failed"
     },
     "docs": {
       "tab": "متغیرها",
@@ -3258,7 +3397,7 @@
     "assignToMonitor": "Assign to monitor",
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
-    "assignModalDescription": "Choose a monitor to use \\",
+    "assignModalDescription": "Choose a monitor to use \"{{name}}\" for its written briefings.",
     "assignMonitorPlaceholder": "Select a monitor",
     "context": "template",
     "readOnlyCannotDelete": "Published default templates are read-only",
@@ -3272,7 +3411,14 @@
     "validationUnavailable": "Template syntax check could not reach the server.",
     "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
     "validationWarningTitle": "Syntax verification unavailable",
-    "viewOrCopy": "View / Save as copy"
+    "viewOrCopy": "View / Save as copy",
+    "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
+    "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}.",
+    "assignToMonitorAria": "Assign {{name}} to monitor",
+    "viewOrCopyAria": "View or copy {{name}}",
+    "editAria": "Edit {{name}}",
+    "deleteAria": "Delete {{name}}"
   },
   "settings": {
     "title": "تنظیمات",
@@ -3316,7 +3462,8 @@
       },
       "trackedTopicsTitle": "Tracked topics",
       "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
-      "openInAlerts": "Open Tracked topics in Alerts"
+      "openInAlerts": "Open Tracked topics in Alerts",
+      "showingMonitorsOfTotal": "Showing {{shown}} of {{total}} monitors."
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3365,7 +3512,18 @@
     "statusLabel": "وضعیت",
     "tagsLabel": "برچسب‌ها",
     "tagsPlaceholder": "باج‌افزار، بیمارستان‌ها",
-    "updated": "فهرست پایش به‌روز شد"
+    "updated": "فهرست پایش به‌روز شد",
+    "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more.",
+    "emptyPresets": {
+      "newsTitle": "Daily News Digest",
+      "newsDescription": "Track developing news with a scheduled written briefing and optional spoken audio.",
+      "ctiTitle": "CTI / Advisory Watch",
+      "ctiDescription": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules.",
+      "researchTitle": "Research & Release Tracker",
+      "researchDescription": "Follow releases, papers, or blogs and turn new updates into a clean written digest.",
+      "opmlDescription": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    }
   },
   "audioProvider": {
     "title": "هیچ ارائه‌دهندهٔ گفتاری آماده نیست",
@@ -3533,5 +3691,17 @@
     "saved": "پیش‌نویس در {{date}} ذخیره شد.",
     "reportFields": "عنوان و تنظیمات گزارش ذخیره می‌شوند. برای ادامه همین اجرا را باز کنید یا همان مقاله‌ها را انتخاب کنید. پیش از ساخت ورودی‌ها را بررسی کنید.",
     "briefingFields": "انتخاب خوراک‌های موجود، زمان‌بندی و تنظیمات نگارش ذخیره می‌شوند. پس از بازیابی خوراک‌ها را بررسی کنید. نشانی‌ها، تحویل، صداها، ارائه‌دهندگان و نتایج آزمون ذخیره نمی‌شوند. پیش از ایجاد پیش‌نویس دیگر، موارد آزمایش‌شده را در پایشگرها ببینید."
+  },
+  "allWatchlists": {
+    "noResults": "No matching watchlists"
+  },
+  "forms": {
+    "discardTitle": "Discard unsaved changes?",
+    "discardBody": "You have unsaved edits in this form. Closing now will discard them.",
+    "discardAction": "Discard changes",
+    "keepEditing": "Keep editing"
+  },
+  "header": {
+    "moreActionsAria": "Watchlist actions"
   }
 }

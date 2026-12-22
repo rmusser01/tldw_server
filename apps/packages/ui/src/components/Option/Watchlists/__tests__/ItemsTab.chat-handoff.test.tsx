@@ -515,6 +515,7 @@ describe("ItemsTab chat handoff", () => {
     expect(screen.queryByTestId("watchlists-item-row-104")).not.toBeInTheDocument()
     expect(screen.queryByTestId("watchlists-item-row-105")).not.toBeInTheDocument()
 
+    fireEvent.click(screen.getByTestId("watchlists-items-pipeline-filters-toggle"))
     fireEvent.click(screen.getByTestId("watchlists-items-show-hidden"))
 
     await waitFor(() => {
@@ -534,6 +535,7 @@ describe("ItemsTab chat handoff", () => {
       expect(screen.getByTestId("watchlists-item-row-101")).toBeInTheDocument()
     })
 
+    fireEvent.click(screen.getByTestId("watchlists-item-more-actions"))
     const saveButton = screen.getByTestId("watchlists-item-save-reading-list")
     fireEvent.click(saveButton)
 

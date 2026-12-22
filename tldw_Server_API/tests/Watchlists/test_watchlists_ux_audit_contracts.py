@@ -1495,3 +1495,144 @@ def test_h1_sources_health_status_paused_count_and_group_source_count(watchlists
     assert resp_groups.status_code == 200, resp_groups.text
     grp_item = next(g for g in resp_groups.json()["items"] if int(g["id"]) == int(grp.id))
     assert grp_item["source_count"] == 2
+
+
+def test_h2_2_output_soft_delete_origin_check_and_restore(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    cdb: CollectionsDatabase = watchlists_test_ctx["cdb"]
+
+    wl_id = _create_watchlist(wdb, "Output Delete Watchlist")
+    src_id = _create_source(wdb, name="Out Feed", url="https://example.test/out.xml", watchlist_id=wl_id)
+    job_id = _create_job(wdb, name="Out Job", source_ids=[src_id], watchlist_id=wl_id)
+    run = wdb.create_run(job_id=job_id, status="succeeded")
+
+    wl_out = cdb.create_output_artifact(
+        type_="watchlist_briefing",
+        title="Watchlist Brief",
+        format_="md",
+        storage_path="wl_brief.md",
+        metadata_json=json.dumps({"origin": "watchlists", "job_id": job_id, "run_id": int(run.id)}),
+        job_id=job_id,
+        run_id=int(run.id),
+    )
+    other_out = cdb.create_output_artifact(
+        type_="collection_digest",
+        title="Collection Digest",
+        format_="md",
+        storage_path="col_digest.md",
+        metadata_json=json.dumps({"origin": "collections"}),
+    )
+
+    # Origin check: non-watchlists outputs cannot be deleted via /watchlists/outputs/{id}
+    blocked = client.delete(f"/api/v1/watchlists/outputs/{int(other_out.id)}")
+    assert blocked.status_code == 404
+
+    # Soft-delete watchlist output
+    deleted = client.delete(f"/api/v1/watchlists/outputs/{int(wl_out.id)}")
+    assert deleted.status_code == 200, deleted.text
+    del_body = deleted.json()
+    assert del_body["success"] is True
+    assert del_body["output_id"] == int(wl_out.id)
+    assert del_body["restore_window_seconds"] > 0
+
+    # Soft-deleted output is hidden from GET and list
+    assert client.get(f"/api/v1/watchlists/outputs/{int(wl_out.id)}").status_code == 404
+    listed = client.get("/api/v1/watchlists/outputs")
+    assert all(int(o["id"]) != int(wl_out.id) for o in listed.json()["items"])
+
+    # Restore brings it back cleanly (and non-watchlists outputs cannot be restored via watchlists route)
+    assert client.post(f"/api/v1/watchlists/outputs/{int(other_out.id)}/restore").status_code == 404
+    restored = client.post(f"/api/v1/watchlists/outputs/{int(wl_out.id)}/restore")
+    assert restored.status_code == 200, restored.text
+    assert int(restored.json()["id"]) == int(wl_out.id)
+    assert client.get(f"/api/v1/watchlists/outputs/{int(wl_out.id)}").status_code == 200
+
+
+def test_h2_2_list_job_runs_supports_status_filter(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+
+    wl_id = _create_watchlist(wdb, "Job Runs Status Filter")
+    src_id = _create_source(wdb, name="Run Feed", url="https://example.test/runs.xml", watchlist_id=wl_id)
+    job_id = _create_job(wdb, name="Run Job", source_ids=[src_id], watchlist_id=wl_id)
+
+    r_ok = wdb.create_run(job_id=job_id, status="succeeded")
+    r_fail = wdb.create_run(job_id=job_id, status="failed")
+    r_part = wdb.create_run(job_id=job_id, status="partial")
+
+    resp = client.get(f"/api/v1/watchlists/jobs/{job_id}/runs", params={"status": "failed,partial"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["total"] == 2
+    assert {int(r["id"]) for r in body["items"]} == {int(r_fail.id), int(r_part.id)}
+    assert int(r_ok.id) not in {int(r["id"]) for r in body["items"]}
+
+
+def test_h2_2_sources_export_supports_watchlist_id_filter(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+
+    wl_a = _create_watchlist(wdb, "OPML Scope A")
+    wl_b = _create_watchlist(wdb, "OPML Scope B")
+    _create_source(wdb, name="Alpha Feed", url="https://alpha.example.test/rss.xml", watchlist_id=wl_a)
+    _create_source(wdb, name="Beta Feed", url="https://beta.example.test/rss.xml", watchlist_id=wl_b)
+
+    resp = client.get("/api/v1/watchlists/sources/export", params={"watchlist_id": wl_a})
+    assert resp.status_code == 200, resp.text
+    assert "alpha.example.test/rss.xml" in resp.text
+    assert "beta.example.test/rss.xml" not in resp.text
+
+
+def test_h2_2_delete_watchlist_pauses_active_monitors_and_restore_reenables_only_those(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+
+    wl_id = _create_watchlist(wdb, "Transactional Pause Watchlist")
+    src_id = _create_source(wdb, name="Pause Feed", url="https://pause.example.test/rss.xml", watchlist_id=wl_id)
+    active_job = _create_job(wdb, name="Active Monitor", source_ids=[src_id], watchlist_id=wl_id, active=True)
+    paused_job = _create_job(wdb, name="Already Paused Monitor", source_ids=[src_id], watchlist_id=wl_id, active=False)
+
+    deleted = client.delete(f"/api/v1/watchlists/{wl_id}")
+    assert deleted.status_code == 200, deleted.text
+    assert bool(wdb.get_job(active_job).active) is False
+    assert bool(wdb.get_job(paused_job).active) is False
+
+    restored = client.post(f"/api/v1/watchlists/{wl_id}/restore")
+    assert restored.status_code == 200, restored.text
+    assert bool(wdb.get_job(active_job).active) is True
+    assert bool(wdb.get_job(paused_job).active) is False
+
+
+def test_h2_1_settings_endpoint_exposes_require_include_default(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+
+    resp = client.get("/api/v1/watchlists/settings")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "require_include_default" in body
+    assert isinstance(body["require_include_default"], bool)
+
+
+def test_h2_preview_job_skips_source_on_network_error_without_500(watchlists_test_ctx, monkeypatch):
+    from tldw_Server_API.app.core.exceptions import NetworkError
+
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    wl_id = _create_watchlist(wdb, "Preview Network Error Watchlist")
+    src_id = _create_source(wdb, name="Unreachable Feed", url="https://unreachable.example.test/feed.xml", watchlist_id=wl_id)
+    job_id = _create_job(wdb, name="Preview Job", source_ids=[src_id], watchlist_id=wl_id)
+
+    async def _raise_network_error(*_args, **_kwargs):
+        raise NetworkError("DNSResolutionError")
+
+    monkeypatch.setattr(wl_endpoints, "_is_test_mode", lambda: False)
+    monkeypatch.setattr(wl_endpoints, "fetch_rss_feed", _raise_network_error)
+
+    resp = client.post(f"/api/v1/watchlists/jobs/{job_id}/preview", params={"limit": 20, "per_source": 5})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["items"] == []
+    assert body["total"] == 0
+
+

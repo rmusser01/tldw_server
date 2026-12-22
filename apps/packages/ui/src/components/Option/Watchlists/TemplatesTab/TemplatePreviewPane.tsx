@@ -12,6 +12,7 @@ import {
   type TemplateComposerFlowSection
 } from "@/services/watchlists"
 import { trackWatchlistsPreventionTelemetry } from "@/utils/watchlists-prevention-telemetry"
+import { mapWatchlistsError } from "../shared/watchlists-error"
 import { FlowCheckDiffPanel } from "./FlowCheckDiffPanel"
 
 export const SAMPLE_PREVIEW_RUN_ID = -1
@@ -349,7 +350,13 @@ export const TemplatePreviewPane: React.FC<TemplatePreviewPaneProps> = ({
       })
     } catch (err: any) {
       if (err?.name === "AbortError") return
-      setError(err?.message || "Preview failed")
+      const mapped = mapWatchlistsError(err, {
+        t,
+        context: t("watchlists:templates.preview.context", "template preview"),
+        fallbackMessage: t("watchlists:templates.preview.error", "Preview failed"),
+        operationLabel: t("watchlists:errors.operation.load", "load")
+      })
+      setError(mapped.description || mapped.title)
       setLiveRendered("")
       setWarnings([])
       void trackWatchlistsPreventionTelemetry({
@@ -416,7 +423,13 @@ export const TemplatePreviewPane: React.FC<TemplatePreviewPaneProps> = ({
         onApplyFlowSections?.(result.sections)
       }
     } catch (err: any) {
-      setFlowError(String(err?.message || "Flow-check failed"))
+      const mapped = mapWatchlistsError(err, {
+        t,
+        context: t("watchlists:templates.preview.flowCheckContext", "template flow check"),
+        fallbackMessage: t("watchlists:templates.preview.flowCheckError", "Flow-check failed"),
+        operationLabel: t("watchlists:errors.operation.load", "load")
+      })
+      setFlowError(`${mapped.title} ${mapped.description}`.trim())
       setFlowIssues([])
       setFlowDiff("")
       setFlowSections([])

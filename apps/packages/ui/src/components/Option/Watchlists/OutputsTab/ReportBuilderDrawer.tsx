@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { Button, Checkbox, Drawer, Empty, Input, Select, Spin, Tag } from "antd"
+import { Button, Checkbox, Drawer, Empty, Input, Select, Spin } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useTranslation } from "react-i18next"
 import { useAssertCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
@@ -422,6 +422,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
 
   return (
     <Drawer
+      rootClassName="watchlists-portal"
       title={t("watchlists:reports.builder.title", "Create report")}
       placement="right"
       open={open}
@@ -518,6 +519,8 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                 <Select
                   disabled={!!fixedItemIds || generating}
                   data-testid="report-builder-run"
+                  showSearch
+                  optionFilterProp="label"
                   value={selectedRunId ?? undefined}
                   onChange={(value) => {
                     setRunSelection({ watchlistId, defaultRunId, runId: value })
@@ -529,6 +532,19 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
                     label: describeRun(run)
                   }))}
                 />
+                {typeof runsQuery.data?.total === "number" &&
+                  runsQuery.data.total > runs.length && (
+                    <span
+                      className="block text-xs text-text-muted"
+                      data-testid="report-builder-runs-truncation"
+                    >
+                      {t(
+                        "watchlists:reports.builder.showingRunsOfTotal",
+                        "Showing {{shown}} of {{total}} recent runs.",
+                        { shown: runs.length, total: runsQuery.data.total }
+                      )}
+                    </span>
+                  )}
               </label>
             )}
           </div>
@@ -568,6 +584,8 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
               <Select
                 data-testid="report-builder-template"
                 className="w-full"
+                showSearch
+                optionFilterProp="label"
                 placeholder={t("watchlists:reports.builder.templateDefault", "Standard layout")}
                 value={templateName ?? undefined}
                 onChange={(value) => setTemplateName(typeof value === "string" && value ? value : null)}

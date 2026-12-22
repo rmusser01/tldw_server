@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Button, Modal, Select, Space, Switch, Table, Tag, Upload } from "antd"
+import { Button, Modal, Select, Space, Switch, Table, Upload } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { RcFile } from "antd/es/upload/interface"
 import { UploadCloud } from "lucide-react"
@@ -25,6 +25,28 @@ import { buildOpmlPreflightSummary, type OpmlPreflightItem, type OpmlPreflightSt
 const EXISTING_URL_LOOKUP_PAGE_SIZE = 200
 const EXISTING_URL_LOOKUP_MAX_PAGES = 10
 const PREVIEW_ROW_LIMIT = 200
+const FOLDER_GROUP_PATCH_CONCURRENCY = 5
+
+const runWithConcurrency = async <T,>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> => {
+  if (items.length === 0) return
+  let nextIndex = 0
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (nextIndex < items.length) {
+      const current = items[nextIndex]
+      nextIndex += 1
+      try {
+        await worker(current)
+      } catch {
+        // Individual source patch failures stay isolated.
+      }
+    }
+  })
+  await Promise.all(workers)
+}
 
 interface SourcesBulkImportProps {
   open: boolean
@@ -57,6 +79,7 @@ type ImportFailureReasonCode =
 interface ImportFailureItem {
   name?: string | null
   url: string
+  folder?: string | null
   status: string
   error?: string | null
   reasonCode: ImportFailureReasonCode
@@ -101,13 +124,33 @@ const isRetryableFailure = (reasonCode: ImportFailureReasonCode): boolean =>
   reasonCode !== "invalid_url"
 
 const buildOpmlFromFailureItems = (items: ImportFailureItem[]): string => {
-  const outlines = items
-    .map((item) => {
-      const title = item.name && item.name.trim().length > 0 ? item.name : item.url
-      return `    <outline text="${escapeXml(title)}" xmlUrl="${escapeXml(item.url)}" />`
-    })
-    .join("\n")
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <head>\n    <title>Failed Watchlists Import Retry</title>\n  </head>\n  <body>\n${outlines}\n  </body>\n</opml>\n`
+  const ungrouped: ImportFailureItem[] = []
+  const byFolder = new Map<string, ImportFailureItem[]>()
+  for (const item of items) {
+    const folder = typeof item.folder === "string" ? item.folder.trim() : ""
+    if (folder) {
+      const list = byFolder.get(folder) ?? []
+      list.push(item)
+      byFolder.set(folder, list)
+    } else {
+      ungrouped.push(item)
+    }
+  }
+  const formatFeedOutline = (item: ImportFailureItem, indent: string) => {
+    const title = item.name && item.name.trim().length > 0 ? item.name : item.url
+    return `${indent}<outline text="${escapeXml(title)}" xmlUrl="${escapeXml(item.url)}" />`
+  }
+  const lines: string[] = [
+    ...ungrouped.map((item) => formatFeedOutline(item, "    "))
+  ]
+  for (const [folderName, folderItems] of byFolder.entries()) {
+    lines.push(`    <outline text="${escapeXml(folderName)}" title="${escapeXml(folderName)}">`)
+    for (const item of folderItems) {
+      lines.push(formatFeedOutline(item, "      "))
+    }
+    lines.push("    </outline>")
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <head>\n    <title>Failed Watchlists Import Retry</title>\n  </head>\n  <body>\n${lines.join("\n")}\n  </body>\n</opml>\n`
 }
 
 const downloadText = (content: string, filename: string, mimeType: string): void => {
@@ -246,6 +289,60 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
     }
   }, [existingUrls, existingUrlsError, isCurrentAccount, refetch, t])
 
+  const assignFolderGroupsForResponse = useCallback(
+    async (
+      responseItems: SourcesImportResponse["items"] | undefined,
+      folderNames: string[],
+      folderByUrl: Map<string, string>
+    ) => {
+      if (
+        !createGroupsFromFolders ||
+        folderNames.length === 0 ||
+        typeof createWatchlistGroup !== "function" ||
+        typeof updateWatchlistSource !== "function"
+      ) {
+        return
+      }
+      const groupIdByLowerName = new Map<string, number>()
+      groups.forEach((group) => {
+        groupIdByLowerName.set(group.name.trim().toLowerCase(), group.id)
+      })
+      for (const folderName of folderNames) {
+        const key = folderName.trim().toLowerCase()
+        if (!key || groupIdByLowerName.has(key)) continue
+        try {
+          const created = await createWatchlistGroup({ name: folderName.trim() })
+          if (created?.id != null) {
+            groupIdByLowerName.set(key, created.id)
+          }
+        } catch (groupErr) {
+          console.error(`Failed to create OPML folder group "${folderName}":`, groupErr)
+        }
+      }
+      const createdWithIds = (responseItems || []).filter(
+        (item) => item.status === "created" && typeof item.id === "number" && item.url
+      )
+      await runWithConcurrency(
+        createdWithIds,
+        FOLDER_GROUP_PATCH_CONCURRENCY,
+        async (item) => {
+          const folderName = folderByUrl.get(item.url.trim())
+          if (!folderName) return
+          const folderGroupId = groupIdByLowerName.get(folderName.trim().toLowerCase())
+          if (folderGroupId == null) return
+          const targetGroupIds = Array.from(
+            new Set([
+              ...(selectedGroupId != null ? [selectedGroupId] : []),
+              folderGroupId
+            ])
+          )
+          await updateWatchlistSource(item.id as number, { group_ids: targetGroupIds })
+        }
+      )
+    },
+    [createGroupsFromFolders, groups, selectedGroupId]
+  )
+
   const handleCommitImport = async () => {
     if (!isCurrentAccount() || !selectedFile || !preflight) return
     if (preflight.parseError || preflight.ready === 0) {
@@ -267,53 +364,13 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
         group_id: selectedGroupId ?? undefined,
         watchlist_id: watchlistId ?? undefined
       })
-      if (
-        createGroupsFromFolders &&
-        preflight.folders.length > 0 &&
-        typeof createWatchlistGroup === "function" &&
-        typeof updateWatchlistSource === "function"
-      ) {
-        const groupIdByLowerName = new Map<string, number>()
-        groups.forEach((group) => {
-          groupIdByLowerName.set(group.name.trim().toLowerCase(), group.id)
-        })
-        for (const folderName of preflight.folders) {
-          const key = folderName.trim().toLowerCase()
-          if (!key || groupIdByLowerName.has(key)) continue
-          try {
-            const created = await createWatchlistGroup({ name: folderName.trim() })
-            if (created?.id != null) {
-              groupIdByLowerName.set(key, created.id)
-            }
-          } catch (groupErr) {
-            console.error(`Failed to create OPML folder group "${folderName}":`, groupErr)
-          }
+      const folderByUrl = new Map<string, string>()
+      preflight.items.forEach((item) => {
+        if (item.url && item.folder) {
+          folderByUrl.set(item.url.trim(), item.folder)
         }
-        const folderByUrl = new Map<string, string>()
-        preflight.items.forEach((item) => {
-          if (item.url && item.folder) {
-            folderByUrl.set(item.url.trim(), item.folder)
-          }
-        })
-        const createdWithIds = (response.items || []).filter(
-          (item) => item.status === "created" && typeof item.id === "number" && item.url
-        )
-        await Promise.allSettled(
-          createdWithIds.map(async (item) => {
-            const folderName = folderByUrl.get(item.url.trim())
-            if (!folderName) return
-            const folderGroupId = groupIdByLowerName.get(folderName.trim().toLowerCase())
-            if (folderGroupId == null) return
-            const targetGroupIds = Array.from(
-              new Set([
-                ...(selectedGroupId != null ? [selectedGroupId] : []),
-                folderGroupId
-              ])
-            )
-            await updateWatchlistSource(item.id as number, { group_ids: targetGroupIds })
-          })
-        )
-      }
+      })
+      await assignFolderGroupsForResponse(response.items, preflight.folders, folderByUrl)
       setResult(response)
       onImported()
       if (response.errors > 0) {
@@ -352,17 +409,28 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
     }
   }
 
+  const preflightFolderByUrl = useMemo(() => {
+    const map = new Map<string, string>()
+    preflight?.items?.forEach((item) => {
+      if (item.url && item.folder) {
+        map.set(item.url.trim(), item.folder)
+      }
+    })
+    return map
+  }, [preflight?.items])
+
   const errorItems = (result?.items || []).filter((item) => item.status === "error")
   const failedItems = useMemo<ImportFailureItem[]>(
     () =>
       errorItems.map((item) => ({
         name: item.name,
         url: item.url,
+        folder: preflightFolderByUrl.get(String(item.url || "").trim()) ?? null,
         status: item.status,
         error: item.error,
         reasonCode: inferImportFailureReasonCode(item.error)
       })),
-    [errorItems]
+    [errorItems, preflightFolderByUrl]
   )
   const retryableFailedItems = useMemo(
     () => failedItems.filter((item) => isRetryableFailure(item.reasonCode)),
@@ -396,6 +464,18 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
         group_id: selectedGroupId ?? undefined,
         watchlist_id: watchlistId ?? undefined
       })
+      const retryFolderNames = Array.from(
+        new Set(
+          retryableFailedItems
+            .map((item) => item.folder?.trim())
+            .filter((folder): folder is string => Boolean(folder))
+        )
+      )
+      await assignFolderGroupsForResponse(
+        retryResult.items,
+        retryFolderNames,
+        preflightFolderByUrl
+      )
       const retriedUrlSet = new Set(retryableFailedItems.map((item) => item.url))
       setResult((previous) => {
         if (!previous?.items?.length) return retryResult
@@ -472,39 +552,61 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
   const renderPreflightPreview = () => {
     if (!preflight || preflight.items.length === 0) return null
     const items = preflight.items.slice(0, PREVIEW_ROW_LIMIT)
+    const isTruncated = preflight.items.length > PREVIEW_ROW_LIMIT
+    const truncationBanner = isTruncated ? (
+      <div
+        className="mb-2 rounded-md border border-border bg-surface2 px-3 py-1.5 text-xs text-text-muted"
+        data-testid="opml-preflight-truncation-notice"
+      >
+        {t(
+          "watchlists:sources.importPreviewTruncated",
+          "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+          {
+            shown: PREVIEW_ROW_LIMIT,
+            total: preflight.items.length,
+            ready: preflight.ready
+          }
+        )}
+      </div>
+    ) : null
 
     if (isConstrained) {
       return (
-        <div
-          className="space-y-2"
-          data-testid="opml-preflight-constrained-list"
-        >
-          {items.map((item, idx) => (
-            <div
-              key={`${item.url}-${idx}`}
-              className="rounded-md border border-border bg-surface p-3"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-medium">
-                    {item.name || item.url || "-"}
+        <div>
+          {truncationBanner}
+          <div
+            className="space-y-2"
+            data-testid="opml-preflight-constrained-list"
+          >
+            {items.map((item, idx) => (
+              <div
+                key={`${item.url}-${idx}`}
+                className="rounded-md border border-border bg-surface p-3"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium">
+                      {item.name || item.url || "-"}
+                    </div>
+                    <div className="break-all text-xs text-text-muted">
+                      {item.url || "-"}
+                    </div>
                   </div>
-                  <div className="break-all text-xs text-text-muted">
-                    {item.url || "-"}
+                  <div className="shrink-0">
+                    {renderPreflightStatus(item.status)}
                   </div>
-                </div>
-                <div className="shrink-0">
-                  {renderPreflightStatus(item.status)}
                 </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       )
     }
 
     return (
-      <Table<OpmlPreflightItem>
+      <div>
+        {truncationBanner}
+        <Table<OpmlPreflightItem>
         dataSource={items}
         rowKey={(item, idx) => `${item.url}-${idx}`}
         aria-label={t("watchlists:sources.importPreviewTableAria", "OPML preflight feeds table")}
@@ -544,7 +646,8 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
             render: (status: OpmlPreflightStatus) => renderPreflightStatus(status)
           }
         ]}
-      />
+        />
+      </div>
     )
   }
 
@@ -661,6 +764,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
 
   return (
     <Modal
+      rootClassName="watchlists-portal"
       title={t("watchlists:sources.importTitle", "Import OPML")}
       open={open}
       onCancel={onClose}

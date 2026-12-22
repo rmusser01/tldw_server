@@ -371,6 +371,7 @@ describe("AlertsTab", () => {
     )
 
     openInboxSubView()
+    fireEvent.click(screen.getByTestId("watchlists-alerts-more-filters-toggle"))
     const ruleFilter = screen.getByRole("combobox", { name: "Rule" })
     await waitFor(() =>
       expect(within(ruleFilter).getByRole("option", { name: "Renamed rule 101" })).toBeInTheDocument()
@@ -448,6 +449,7 @@ describe("AlertsTab", () => {
     async (count) => {
       mocks.fetchRules.mockResolvedValue({ items: rulesCatalog.slice(0, count), total: count })
       render(<AlertsTab />)
+      fireEvent.click(screen.getByTestId("watchlists-alerts-more-filters-toggle"))
       await waitFor(() =>
         expect(within(screen.getByRole("combobox", { name: "Rule" })).getAllByRole("option")).toHaveLength(
           count + 1
@@ -465,6 +467,7 @@ describe("AlertsTab", () => {
       total: 1
     }))
     const view = render(<AlertsTab />)
+    fireEvent.click(screen.getByTestId("watchlists-alerts-more-filters-toggle"))
     const filter = screen.getByRole("combobox", { name: "Rule" })
     await within(filter).findByRole("option", { name: "Rule for 42" })
     fireEvent.change(filter, { target: { value: "42" } })
@@ -673,6 +676,7 @@ describe("AlertsTab", () => {
     mocks.fetchSources.mockResolvedValue({ items: [{ id: 11, name: "Advisory feed" }], total: 1 })
     render(<AlertsTab />)
 
+    fireEvent.click(screen.getByTestId("watchlists-alerts-more-filters-toggle"))
     const feed = await screen.findByLabelText("Feed")
     await waitFor(() => expect(within(feed).getByText("Advisory feed")).toBeInTheDocument())
     expect(screen.queryByLabelText("Source ID")).not.toBeInTheDocument()

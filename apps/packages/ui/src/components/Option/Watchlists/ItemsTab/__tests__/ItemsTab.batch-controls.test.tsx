@@ -1092,6 +1092,7 @@ describe("ItemsTab batch throughput controls", () => {
     )
     expect(uiMocks.messageSuccess).not.toHaveBeenCalled()
 
+    fireEvent.click(screen.getByTestId("watchlists-item-more-actions"))
     fireEvent.click(screen.getByText("Create alert from article"))
     expect(useWatchlistsStore.getState().alertSeed).toEqual({ title: "Item Three", sourceId: 1 })
     expect(useWatchlistsStore.getState().activeTab).toBe("alerts")

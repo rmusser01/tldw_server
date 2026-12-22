@@ -457,6 +457,10 @@ class WatchlistDeleteResponse(ReversibleDeleteResponse):
     watchlist_id: int
 
 
+class WatchlistOutputDeleteResponse(ReversibleDeleteResponse):
+    output_id: int
+
+
 class SourceSeenStats(BaseModel):
     source_id: int
     user_id: int

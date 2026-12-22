@@ -305,6 +305,7 @@ class WatchlistRow:
     archived_at: str | None = None
     deleted_at: str | None = None
     restore_expires_at: str | None = None
+    paused_job_ids_json: str | None = None
 
 
 @dataclass
@@ -1053,6 +1054,7 @@ class WatchlistsDatabase:
                 archived_at TEXT,
                 deleted_at TEXT,
                 restore_expires_at TEXT,
+                paused_job_ids_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1424,6 +1426,7 @@ class WatchlistsDatabase:
                 archived_at TEXT,
                 deleted_at TEXT,
                 restore_expires_at TEXT,
+                paused_job_ids_json TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1816,6 +1819,12 @@ class WatchlistsDatabase:
                     "ALTER TABLE scraped_items ADD COLUMN queued_for_briefing INTEGER NOT NULL DEFAULT 0",
                     (),
                 )
+        if not _col_exists("watchlists", "paused_job_ids_json"):
+            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+                self.backend.execute(
+                    "ALTER TABLE watchlists ADD COLUMN paused_job_ids_json TEXT",
+                    (),
+                )
         self._ensure_preference_default_indexes()
         ensure_watchlist_identities(self.backend)
 
@@ -1972,7 +1981,7 @@ class WatchlistsDatabase:
         row = self.backend.execute(
             f"""
             SELECT id, user_id, name, description, objective, domain, status, priority,
-                   tags_json, archived_at, deleted_at, restore_expires_at, created_at, updated_at
+                   tags_json, archived_at, deleted_at, restore_expires_at, paused_job_ids_json, created_at, updated_at
             FROM watchlists
             WHERE {where}
             """,  # nosec B608
@@ -2082,42 +2091,87 @@ class WatchlistsDatabase:
         *,
         restore_window_seconds: int = 7 * 24 * 60 * 60,
     ) -> tuple[bool, str | None]:
-        try:
-            self.get_watchlist(watchlist_id)
-        except KeyError:
-            return False, None
         now = _utcnow_iso()
         expires_at = self._restore_expires_at(restore_window_seconds)
-        result = self.backend.execute(
-            """
-            UPDATE watchlists
-            SET status = 'archived',
-                archived_at = COALESCE(archived_at, ?),
-                deleted_at = ?,
-                restore_expires_at = ?,
-                updated_at = ?
-            WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-            """,
-            (now, now, expires_at, now, watchlist_id, self.user_id),
-        )
-        return bool(result.rowcount > 0), expires_at
+        with self.backend.transaction() as conn:
+            try:
+                self.get_watchlist(watchlist_id, connection=conn)
+            except KeyError:
+                return False, None
+            active_rows = self.backend.execute(
+                """
+                SELECT id FROM scrape_jobs
+                WHERE watchlist_id = ? AND user_id = ? AND active = 1
+                """,
+                (watchlist_id, self.user_id),
+                connection=conn,
+            ).rows
+            paused_job_ids = [int(r["id"]) for r in active_rows]
+            if paused_job_ids:
+                self.backend.execute(
+                    """
+                    UPDATE scrape_jobs
+                    SET active = 0, updated_at = ?
+                    WHERE watchlist_id = ? AND user_id = ? AND active = 1
+                    """,
+                    (now, watchlist_id, self.user_id),
+                    connection=conn,
+                )
+            paused_json = json.dumps(paused_job_ids) if paused_job_ids else None
+            result = self.backend.execute(
+                """
+                UPDATE watchlists
+                SET status = 'archived',
+                    archived_at = COALESCE(archived_at, ?),
+                    deleted_at = ?,
+                    restore_expires_at = ?,
+                    paused_job_ids_json = ?,
+                    updated_at = ?
+                WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+                """,
+                (now, now, expires_at, paused_json, now, watchlist_id, self.user_id),
+                connection=conn,
+            )
+            return bool(result.rowcount > 0), expires_at
 
     def restore_watchlist(self, watchlist_id: int) -> WatchlistRow:
-        row = self.get_watchlist(watchlist_id, include_deleted=True)
-        if self._is_restore_expired(row.restore_expires_at):
-            raise KeyError("watchlist_restore_expired")
         now = _utcnow_iso()
-        self.backend.execute(
-            """
-            UPDATE watchlists
-            SET deleted_at = NULL,
-                restore_expires_at = NULL,
-                updated_at = ?
-            WHERE id = ? AND user_id = ?
-            """,
-            (now, watchlist_id, self.user_id),
-        )
-        return self.get_watchlist(watchlist_id)
+        with self.backend.transaction() as conn:
+            row = self.get_watchlist(watchlist_id, include_deleted=True, connection=conn)
+            if self._is_restore_expired(row.restore_expires_at):
+                raise KeyError("watchlist_restore_expired")
+            paused_job_ids: list[int] = []
+            if row.paused_job_ids_json:
+                try:
+                    raw_ids = json.loads(row.paused_job_ids_json)
+                    if isinstance(raw_ids, list):
+                        paused_job_ids = [int(jid) for jid in raw_ids if isinstance(jid, int) or str(jid).isdigit()]
+                except (ValueError, TypeError):
+                    paused_job_ids = []
+            self.backend.execute(
+                """
+                UPDATE watchlists
+                SET deleted_at = NULL,
+                    restore_expires_at = NULL,
+                    paused_job_ids_json = NULL,
+                    updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (now, watchlist_id, self.user_id),
+                connection=conn,
+            )
+            if paused_job_ids:
+                placeholders = ",".join("?" for _ in paused_job_ids)
+                self.backend.execute(
+                    f"""
+                    UPDATE scrape_jobs
+                    SET active = 1, updated_at = ?
+                    WHERE user_id = ? AND watchlist_id = ? AND id IN ({placeholders})
+                    """,  # nosec B608
+                    tuple([now, self.user_id, watchlist_id, *paused_job_ids]),
+                    connection=conn,
+                )
+            return self.get_watchlist(watchlist_id, connection=conn)
 
     def add_source_to_watchlist(
         self, watchlist_id: int, source_id: int, *, expected_source: SourceRow | None = None
@@ -2774,11 +2828,21 @@ class WatchlistsDatabase:
         return [selected[sid] for sid in ordered if sid in selected]
 
     def iter_opml_sources(
-        self, tag_names: list[str] | None, group_ids: list[int] | None,
+        self,
+        tag_names: list[str] | None,
+        group_ids: list[int] | None,
+        *,
+        watchlist_id: int | None = None,
     ) -> Generator[dict[str, str], None, None]:
         """Read only the feed projection from one ordered statement, in bounded blocks."""
         with self._operation_backend_pin() as backend, backend.get_pool().connection() as conn:
-            where, params = self._source_selection(None, tag_names, group_ids, connection=conn)
+            where, params = self._source_selection(
+                None,
+                tag_names,
+                group_ids,
+                watchlist_id=watchlist_id,
+                connection=conn,
+            )
             if group_ids:
                 where += " AND active = 1"
             sql, bindings = prepare_backend_statement(

@@ -12,6 +12,7 @@ import {
   Tabs
 } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { useAntdModal } from "@/hooks/useAntdModal"
 import { useTranslation } from "react-i18next"
 import { useFetchWatchlistsQuery, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { Alert } from "@/components/ui/primitives"
@@ -114,8 +115,10 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const message = useAntdMessage()
+  const modal = useAntdModal()
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
   const [form] = Form.useForm()
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loadingVersion, setLoadingVersion] = useState(false)
   const [activeTab, setActiveTab] = useState<"visual" | "editor" | "preview">("visual")
@@ -175,7 +178,7 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
   const wasOpenRef = useRef(false)
   const { isConstrained } = useWatchlistsViewport()
   const modalChrome = buildWatchlistsModalChrome(isConstrained, 1200, {
-    maxHeight: "72vh",
+    maxHeight: "72dvh",
     overflowY: "auto"
   })
 
@@ -258,6 +261,9 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
 
   useEffect(() => {
     let active = true
+    if (open) {
+      setHasUnsavedChanges(false)
+    }
     if (open && templateName) {
       setSelectedRunId(undefined)
       setSaveAsCopyMode(false)
@@ -451,6 +457,7 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
           ? t("watchlists:templates.updated", "Template updated")
           : t("watchlists:templates.created", "Template created")
       )
+      setHasUnsavedChanges(false)
       onClose(true)
     } catch (err: any) {
       if (err.errorFields) return
@@ -917,15 +924,45 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
     }
   ]
 
+  const handleRequestClose = useCallback(() => {
+    const isContentDirty =
+      !isReadOnlyTemplate &&
+      (hasUnsavedChanges ||
+        (loadedContentBaseline.length > 0 &&
+          typeof contentValue === "string" &&
+          contentValue !== loadedContentBaseline))
+    if (isContentDirty && typeof modal?.confirm === "function") {
+      modal.confirm({
+        rootClassName: "watchlists-portal",
+        title: t("watchlists:forms.discardTitle", "Discard unsaved changes?"),
+        content: t(
+          "watchlists:forms.discardBody",
+          "You have unsaved edits in this form. Closing now will discard them."
+        ),
+        okText: t("watchlists:forms.discardAction", "Discard changes"),
+        okButtonProps: { danger: true },
+        cancelText: t("watchlists:forms.keepEditing", "Keep editing"),
+        onOk: () => {
+          setHasUnsavedChanges(false)
+          onClose()
+        }
+      })
+      return
+    }
+    setHasUnsavedChanges(false)
+    onClose()
+  }, [contentValue, hasUnsavedChanges, isReadOnlyTemplate, loadedContentBaseline, modal, onClose, t])
+
   return (
     <Modal
+      rootClassName="watchlists-portal"
       title={
         isEditing
           ? t("watchlists:templates.editTitle", "Edit Template")
           : t("watchlists:templates.createTitle", "Create Template")
       }
       open={open}
-      onCancel={() => onClose()}
+      onCancel={handleRequestClose}
       data-testid="template-editor-modal"
       width={modalChrome.width}
       style={modalChrome.style}
@@ -935,7 +972,7 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
           wrap
           className={isConstrained ? "w-full justify-end" : undefined}
         >
-          <Button onClick={() => onClose()}>
+          <Button onClick={handleRequestClose}>
             {t("common:cancel", "Cancel")}
           </Button>
           {isReadOnlyTemplate ? (
@@ -956,7 +993,12 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
         </Space>
       }
     >
-      <Form form={form} layout="vertical" className="mt-4">
+      <Form
+        form={form}
+        layout="vertical"
+        className="mt-4"
+        onValuesChange={() => setHasUnsavedChanges(true)}
+      >
         {isReadOnlyTemplate && (
           <Alert
             className="mb-4"
