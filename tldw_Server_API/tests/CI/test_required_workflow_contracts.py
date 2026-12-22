@@ -937,10 +937,10 @@ def test_full_suite_ffmpeg_setup_scopes_heavy_install_to_media_runtime_shards() 
 def test_full_suite_installs_chromium_for_native_scraping(job_name: str, needs_system_deps: bool) -> None:
     job = _load(".github/workflows/ci.yml")["jobs"][job_name]
     if needs_system_deps:
-        assert job["runs-on"] == "${{ matrix.shard.name == 'integrations' && 'ubuntu-24.04' || 'ubuntu-latest' }}"
+        assert job["runs-on"] == "${{ startsWith(matrix.shard.name, 'integrations') && 'ubuntu-24.04' || 'ubuntu-latest' }}"
     steps = job["steps"]
     setup = _get_step(steps, "Install Chromium for native scraping tests")
-    assert setup["if"] == "matrix.shard.name == 'integrations'"
+    assert setup["if"] == "startsWith(matrix.shard.name, 'integrations')"
     install = "python -m playwright install"
     expected = f"{install} --with-deps chromium" if needs_system_deps else f"{install} chromium"
     assert setup["run"] == expected
@@ -1136,13 +1136,15 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "auth-core-unit-m-z",
             "auth-integration-admin-auth",
             "auth-integration-authnz",
-            "auth-integration-b-o",
+            "auth-integration-b-d",
+            "auth-integration-e-o",
             "auth-integration-postgres-profiles",
             "auth-integration-prompts-providers",
             "auth-integration-single-user",
             "auth-integration-s-z",
             "auth-postgres",
-            "auth-sqlite",
+            "auth-sqlite-a-b",
+            "auth-sqlite-c-z",
             "auth-unit-a-l",
             "auth-unit-m-z",
             "chacha-core-stores",
@@ -1211,10 +1213,14 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "llm-local-backends",
         }.issubset(shard_names)
         chat_core_shards = {
-            "chat-integration",
+            "chat-integration-a-c",
+            "chat-integration-d-z",
             "chat-unit-a-l",
             "chat-unit-m-z",
-            "chat-new-integration-property",
+            "chat-new-integration-a-g",
+            "chat-new-integration-h",
+            "chat-new-integration-i-n",
+            "chat-new-integration-o-z-property",
             "chat-new-unit-a-l",
             "chat-new-unit-m-z",
             "chatbooks-streaming",
@@ -1236,29 +1242,28 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "product-claims-engine",
             "product-claims-monitoring",
             "product-claims-service",
-            "product-collections",
+            "product-collections-a-o",
+            "product-collections-p-z",
             "product-evaluations-abtest",
             "product-evaluations-core",
             "product-evaluations-integration",
             "product-evaluations-recipes-persona",
             "product-evaluations-unit",
             "product-flashcards",
-            "product-notes-persona",
-            "product-prompt-studio",
+            "product-notes-legacy",
+            "product-notes-new-core",
+            "product-notes-new-integration",
+            "product-persona",
+            "product-personalization",
+            "product-prompt-studio-integration-a",
+            "product-prompt-studio-integration-b-z",
+            "product-prompt-studio-unit",
             "product-prompts-legacy",
             "product-prompts-new",
             "product-watchlists-a-r",
             "product-watchlists-core",
             "product-watchlists-pipeline",
         } | workflow_shards
-        if job_name in ("full-suite-linux-312-shards", "full-suite-linux-313-shards"):
-            product_shards.remove("product-notes-persona")
-            product_shards.update({
-                "product-notes-legacy",
-                "product-notes-new",
-                "product-persona",
-                "product-personalization",
-            })
         assert product_shards.issubset(shard_names)
         assert "product-workflows" not in shard_names
         assert "product-workflows-adapters" not in shard_names
@@ -1293,7 +1298,15 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "media-ingestion-new-unit-processing",
             "media-ingestion-modification",
         }
-        assert ({"media-audio", "media-legacy-free"} | media_ingestion_shards).issubset(
+        assert ({
+            "media-audio",
+            "media-tts-integration",
+            "media-tts-unit-adapters",
+            "media-tts-unit-core",
+            "media-legacy-free-core",
+            "media-legacy-free-integration",
+            "media-legacy-free-unit",
+        } | media_ingestion_shards).issubset(
             shard_names
         )
         assert "media-ingestion" not in shard_names
@@ -1304,8 +1317,6 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Audio_Studio",
             "tldw_Server_API/tests/Benchmarks",
             "tldw_Server_API/tests/STT",
-            "tldw_Server_API/tests/TTS",
-            "tldw_Server_API/tests/TTS_NEW",
             "tldw_Server_API/tests/VLM",
         }
         assert shard_path_sets["media-core-documents"] == {
@@ -1391,10 +1402,6 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         assert shard_path_sets["media-ingestion-modification"] == {
             "tldw_Server_API/tests/Media_Ingestion_Modification"
         }
-        assert shard_path_sets["media-legacy-free"] == {
-            "tldw_Server_API/tests/Media",
-            "tldw_Server_API/tests/MediaIngestion_NEW",
-        }
         media_ingestion_test_files = sorted(
             str(path)
             for dirname in (
@@ -1435,19 +1442,11 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
         assert "tldw_Server_API/tests/Characters" not in shard_path_sets["chat-character-db-core"]
         assert "tldw_Server_API/tests/Characters" not in shard_path_sets["chat-character-db-api"]
         assert "tldw_Server_API/tests/Character_Chat_NEW/unit" not in shard_path_sets["chat-character-property"]
-        assert shard_path_sets["chat-integration"] == {
-            "tldw_Server_API/tests/Chat/test*.py",
-            "tldw_Server_API/tests/Chat/integration",
-        }
         assert shard_path_sets["chat-unit-a-l"] == {
             "tldw_Server_API/tests/Chat/unit/test_[a-l]*.py"
         }
         assert shard_path_sets["chat-unit-m-z"] == {
             "tldw_Server_API/tests/Chat/unit/test_[m-z]*.py"
-        }
-        assert shard_path_sets["chat-new-integration-property"] == {
-            "tldw_Server_API/tests/Chat_NEW/integration",
-            "tldw_Server_API/tests/Chat_NEW/property",
         }
         assert shard_path_sets["chat-new-unit-a-l"] == {
             "tldw_Server_API/tests/Chat_NEW/unit/test_[a-l]*.py"
@@ -1489,7 +1488,8 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
                     )
                     covered_chat_core_files[filename] = shard_name
         assert set(covered_chat_core_files) == chat_core_files
-        assert "tldw_Server_API/tests/Claims" not in shard_path_sets["product-collections"]
+        for name in ("product-collections-a-o", "product-collections-p-z"):
+            assert "tldw_Server_API/tests/Claims" not in shard_path_sets[name]
         assert "tldw_Server_API/tests/Evaluations" not in shard_path_sets["product-claims-core"]
         watchlist_shards = {
             "product-watchlists-a-r",
@@ -2373,7 +2373,9 @@ def test_legacy_free_media_checks_run_on_dedicated_shard() -> None:
 
     assert len(legacy_free_steps) == 6
     for step in legacy_free_steps:
-        assert step.get("if") == "matrix.shard.name == 'media-legacy-free'"
+        assert step.get("if") == "startsWith(matrix.shard.name, 'media-legacy-free')"
+        assert "TLDW_DISABLE_LEGACY_MEDIA=1" in step["run"]
+        assert "$TEST_PATHS" in step["run"]
         assert 'mkdir -p "$RESULTS_DIR"' in step["run"]
 
 
@@ -2393,7 +2395,7 @@ def test_regular_full_suite_steps_skip_dedicated_media_legacy_free_shard() -> No
 
     assert len(regular_shard_steps) == 6
     for step in regular_shard_steps:
-        assert step.get("if") == "matrix.shard.name != 'media-legacy-free'"
+        assert step.get("if") == "${{ !startsWith(matrix.shard.name, 'media-legacy-free') }}"
 
 
 def test_full_suite_shards_fail_a_hung_test_instead_of_the_shard() -> None:
@@ -2900,42 +2902,74 @@ def test_gap5_partitions_preserve_workload_pgvector_and_admission() -> None:
         assert files and all(len(names) == 1 for names in owners.values()), (job, owners)  # nosec B101 -- No omission or duplication.
         assert {names[0] for names in owners.values()} == set(groups)  # nosec B101 -- Every partition must own tests.
 
-def test_notes_persona_linux_partitions_preserve_every_module_once() -> None:
-    """Give the timed-out product families independent unchanged Linux budgets."""
+SPLIT_SHARD_GROUPS = {
+    # One shard per family once hit the 35 or 60 minute job limit mid-run.
+    ("AuthNZ_SQLite",): ("auth-sqlite-a-b", "auth-sqlite-c-z"),
+    ("Audio", "Audio_Studio", "AudioJobs", "Benchmarks", "STT", "TTS", "TTS_NEW", "VLM"): (
+        "media-audio",
+        "media-tts-integration",
+        "media-tts-unit-adapters",
+        "media-tts-unit-core",
+    ),
+    ("Media", "MediaIngestion_NEW"): (
+        "media-legacy-free-core",
+        "media-legacy-free-integration",
+        "media-legacy-free-unit",
+    ),
+    ("Chat/integration",): ("chat-integration-a-c", "chat-integration-d-z"),
+    ("Chat_NEW/integration", "Chat_NEW/property"): (
+        "chat-new-integration-a-g",
+        "chat-new-integration-h",
+        "chat-new-integration-i-n",
+        "chat-new-integration-o-z-property",
+    ),
+    ("Collections",): ("product-collections-a-o", "product-collections-p-z"),
+    ("Notes", "Notes_NEW", "Persona", "Personalization"): (
+        "product-notes-legacy",
+        "product-notes-new-core",
+        "product-notes-new-integration",
+        "product-persona",
+        "product-personalization",
+    ),
+    ("prompt_studio",): (
+        "product-prompt-studio-integration-a",
+        "product-prompt-studio-integration-b-z",
+        "product-prompt-studio-unit",
+    ),
+    ("External_Sources", "Notifications", "Tools", "WebScraping", "Web_Scraping", "integration"): (
+        "integrations",
+        "integrations-web-scraping",
+        "integrations-web-scraping-phases",
+    ),
+}
+
+
+@pytest.mark.parametrize("directories", SPLIT_SHARD_GROUPS, ids=lambda dirs: dirs[0])
+def test_split_shards_run_every_module_once(directories: tuple[str, ...]) -> None:
+    """Every split family keeps each of its modules in exactly one of its shards."""
     from Helper_Scripts.ci.check_shard_coverage import is_covered
 
-    workflow = _load(".github/workflows/ci.yml")
+    names = SPLIT_SHARD_GROUPS[directories]
     root = Path("tldw_Server_API/tests")
-    groups = {
-        f"product-{name}": {(root / directory).as_posix()}
-        for name, directory in (
-            ("notes-legacy", "Notes"),
-            ("notes-new", "Notes_NEW"),
-            ("persona", "Persona"),
-            ("personalization", "Personalization"),
-        )
-    }
     files = {
         path.as_posix()
-        for directory in set().union(*groups.values())
-        for path in Path(directory).rglob("*.py")
+        for directory in directories
+        for path in (root / directory).rglob("*.py")
         if path.name.startswith("test_") or path.name.endswith("_test.py")
     }
-    for job in ("full-suite-linux-312-shards", "full-suite-linux-313-shards"):
-        shards = workflow["jobs"][job]["strategy"]["matrix"]["shard"]
-        assert len(shards) <= 256  # nosec B101 -- Preserve matrix admission.
-        assert all(shard["name"] != "product-notes-persona" for shard in shards)  # nosec B101 -- Retire the combined budget.
-        owners: dict[str, list[str]] = {path: [] for path in files}
-        for shard in shards:
-            paths = str(shard["paths"]).split()
-            if shard["name"] in groups:
-                assert set(paths) == groups[shard["name"]], (job, shard)  # nosec B101 -- Keep the original workload.
-                assert set(shard) == {"name", "paths"}, (job, shard)  # nosec B101 -- Preserve original row metadata.
-            for path in files:
-                if is_covered(path, paths):
-                    owners[path].append(shard["name"])
-        assert files and all(len(names) == 1 for names in owners.values()), (job, owners)  # nosec B101 -- No omitted or repeated module.
-        assert {names[0] for names in owners.values()} == set(groups)  # nosec B101 -- Four complete independent budgets.
+    assert files
+    matrices = [
+        shards
+        for job in _load(".github/workflows/ci.yml")["jobs"].values()
+        if isinstance(shards := job.get("strategy", {}).get("matrix", {}).get("shard"), list)
+    ]
+    assert len(matrices) == 6
+    for shards in matrices:
+        assert len(shards) <= 256
+        paths = {shard["name"]: str(shard["paths"]).split() for shard in shards}
+        owners = {path: [name for name in names if is_covered(path, paths[name])] for path in files}
+        assert {path: found for path, found in owners.items() if len(found) != 1} == {}
+        assert {found[0] for found in owners.values()} == set(names)
 
 
 def test_release_python313_provisions_compose_only_for_macos_monitoring_shard() -> None:

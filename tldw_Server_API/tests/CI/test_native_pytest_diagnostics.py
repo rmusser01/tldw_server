@@ -174,4 +174,4 @@ def test_native_workflow_preserves_limits_paths_and_timeout_backends() -> None:
             assert "-p pytest_timeout -o timeout_method=${{ runner.os == 'Windows' && 'thread' || 'signal' }}" in ordinary
         legacy = steps[1]["run"]
         assert "TLDW_DISABLE_LEGACY_MEDIA=1 python" in legacy
-        assert "tldw_Server_API/tests/MediaIngestion_NEW" in legacy and "--durations=25" in legacy
+        assert "$TEST_PATHS" in legacy and "--durations=25" in legacy

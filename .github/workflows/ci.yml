@@ -583,7 +583,7 @@ jobs:
   full-suite-linux-312-shards:
     name: Full Suite shard (Ubuntu / Python 3.12 / ${{ matrix.shard.name }})
     # The Python Playwright dependency is independent of the frontend lockfile.
-    runs-on: ${{ matrix.shard.name == 'integrations' && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(matrix.shard.name, 'integrations') && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 60
     needs: [lint, syntax-check, changes]
     # admission is skipped outside workflow_run, and an implicit success() treats any
@@ -986,9 +986,12 @@ jobs:
           - name: auth-integration-authnz
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_authnz_*.py
-          - name: auth-integration-b-o
+          - name: auth-integration-b-d
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[b-d]*.py
+          - name: auth-integration-e-o
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_[e-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
@@ -1033,9 +1036,12 @@ jobs:
           - name: auth-core-unit-m-z
             paths: >-
               tldw_Server_API/tests/AuthNZ/unit/test_[m-z]*.py
-          - name: auth-sqlite
+          - name: auth-sqlite-a-b
             paths: >-
-              tldw_Server_API/tests/AuthNZ_SQLite
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[a-b]*.py
+          - name: auth-sqlite-c-z
+            paths: >-
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[c-z]*.py
           - name: auth-unit-a-l
             paths: >-
               tldw_Server_API/tests/AuthNZ_Unit/test_[a-l]*.py
@@ -1442,9 +1448,19 @@ jobs:
               tldw_Server_API/tests/AudioJobs
               tldw_Server_API/tests/Benchmarks
               tldw_Server_API/tests/STT
-              tldw_Server_API/tests/TTS
-              tldw_Server_API/tests/TTS_NEW
               tldw_Server_API/tests/VLM
+          - name: media-tts-integration
+            paths: >-
+              tldw_Server_API/tests/TTS
+              tldw_Server_API/tests/TTS_NEW/integration
+              tldw_Server_API/tests/TTS_NEW/property
+          - name: media-tts-unit-core
+            paths: >-
+              tldw_Server_API/tests/TTS_NEW/unit/test_*.py
+          - name: media-tts-unit-adapters
+            paths: >-
+              tldw_Server_API/tests/TTS_NEW/unit/adapters
+              tldw_Server_API/tests/TTS_NEW/unit/service
           - name: media-core-documents
             paths: >-
               tldw_Server_API/tests/Media/test_document*.py
@@ -1528,10 +1544,16 @@ jobs:
           - name: media-ingestion-modification
             paths: >-
               tldw_Server_API/tests/Media_Ingestion_Modification
-          - name: media-legacy-free
+          - name: media-legacy-free-core
             paths: >-
               tldw_Server_API/tests/Media
-              tldw_Server_API/tests/MediaIngestion_NEW
+          - name: media-legacy-free-integration
+            paths: >-
+              tldw_Server_API/tests/MediaIngestion_NEW/test_*.py
+              tldw_Server_API/tests/MediaIngestion_NEW/integration
+          - name: media-legacy-free-unit
+            paths: >-
+              tldw_Server_API/tests/MediaIngestion_NEW/unit
           - name: chat-character-legacy-core
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
@@ -1647,19 +1669,31 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_import_local_chats.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_lorebook_diagnostics.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_message_citations.py
-          - name: chat-integration
+          - name: chat-integration-a-c
+            paths: >-
+              tldw_Server_API/tests/Chat/integration/test_[a-c]*.py
+          - name: chat-integration-d-z
             paths: >-
               tldw_Server_API/tests/Chat/test*.py
-              tldw_Server_API/tests/Chat/integration
+              tldw_Server_API/tests/Chat/integration/test_[d-z]*.py
           - name: chat-unit-a-l
             paths: >-
               tldw_Server_API/tests/Chat/unit/test_[a-l]*.py
           - name: chat-unit-m-z
             paths: >-
               tldw_Server_API/tests/Chat/unit/test_[m-z]*.py
-          - name: chat-new-integration-property
+          - name: chat-new-integration-a-g
             paths: >-
-              tldw_Server_API/tests/Chat_NEW/integration
+              tldw_Server_API/tests/Chat_NEW/integration/test_[a-g]*.py
+          - name: chat-new-integration-h
+            paths: >-
+              tldw_Server_API/tests/Chat_NEW/integration/test_h*.py
+          - name: chat-new-integration-i-n
+            paths: >-
+              tldw_Server_API/tests/Chat_NEW/integration/test_[i-n]*.py
+          - name: chat-new-integration-o-z-property
+            paths: >-
+              tldw_Server_API/tests/Chat_NEW/integration/test_[o-z]*.py
               tldw_Server_API/tests/Chat_NEW/property
           - name: chat-new-unit-a-l
             paths: >-
@@ -1776,9 +1810,12 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_watchlist_notifications.py
               tldw_Server_API/tests/Claims/test_claims_webhook_delivery.py
               tldw_Server_API/tests/Claims/test_ingestion_*.py
-          - name: product-collections
+          - name: product-collections-a-o
             paths: >-
-              tldw_Server_API/tests/Collections
+              tldw_Server_API/tests/Collections/test_[a-o]*.py
+          - name: product-collections-p-z
+            paths: >-
+              tldw_Server_API/tests/Collections/test_[p-z]*.py
           - name: product-evaluations-abtest
             paths: >-
               tldw_Server_API/tests/Evaluations/embeddings_abtest/test*.py
@@ -1846,9 +1883,13 @@ jobs:
           - name: product-notes-legacy
             paths: >-
               tldw_Server_API/tests/Notes
-          - name: product-notes-new
+          - name: product-notes-new-integration
             paths: >-
-              tldw_Server_API/tests/Notes_NEW
+              tldw_Server_API/tests/Notes_NEW/integration/test_n*.py
+          - name: product-notes-new-core
+            paths: >-
+              tldw_Server_API/tests/Notes_NEW/integration/test_[a-mo-z]*.py
+              tldw_Server_API/tests/Notes_NEW/unit
           - name: product-persona
             paths: >-
               tldw_Server_API/tests/Persona
@@ -1979,9 +2020,16 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflows_truthiness_flags.py
               tldw_Server_API/tests/Workflows/test_workflows_ws_*.py
               tldw_Server_API/tests/Workflows/test_llm_provider_policy.py
-          - name: product-prompt-studio
+          - name: product-prompt-studio-integration-a
             paths: >-
-              tldw_Server_API/tests/prompt_studio
+              tldw_Server_API/tests/prompt_studio/integration/test_a*.py
+          - name: product-prompt-studio-integration-b-z
+            paths: >-
+              tldw_Server_API/tests/prompt_studio/integration/test_[b-z]*.py
+          - name: product-prompt-studio-unit
+            paths: >-
+              tldw_Server_API/tests/prompt_studio/test_*.py
+              tldw_Server_API/tests/prompt_studio/unit
           - name: platform-infrastructure-metrics
             paths: >-
               tldw_Server_API/tests/Infrastructure
@@ -2118,9 +2166,14 @@ jobs:
               tldw_Server_API/tests/External_Sources
               tldw_Server_API/tests/Notifications
               tldw_Server_API/tests/Tools
-              tldw_Server_API/tests/WebScraping
-              tldw_Server_API/tests/Web_Scraping
               tldw_Server_API/tests/integration
+          - name: integrations-web-scraping
+            paths: >-
+              tldw_Server_API/tests/WebScraping
+              tldw_Server_API/tests/Web_Scraping/test_[a-oq-z]*.py
+          - name: integrations-web-scraping-phases
+            paths: >-
+              tldw_Server_API/tests/Web_Scraping/test_p*.py
           - name: platform-kanban
             paths: >-
               tldw_Server_API/tests/kanban
@@ -2191,7 +2244,7 @@ jobs:
           extras: dev,multiplayer
 
       - name: Install Chromium for native scraping tests
-        if: matrix.shard.name == 'integrations'
+        if: startsWith(matrix.shard.name, 'integrations')
         run: python -m playwright install --with-deps chromium
 
       - name: Verify core e2e fixtures are discoverable
@@ -2387,7 +2440,7 @@ jobs:
           echo "TLDW_EMBEDDING_MODELS_DIR=models/embeddings" >> "$GITHUB_ENV"
 
       - name: Run shard tests
-        if: matrix.shard.name != 'media-legacy-free'
+        if: ${{ !startsWith(matrix.shard.name, 'media-legacy-free') }}
         shell: bash
         run: |
           mkdir -p "$RESULTS_DIR"
@@ -2422,18 +2475,20 @@ jobs:
           exit "$status"
 
       - name: Run legacy-free media checks
-        if: matrix.shard.name == 'media-legacy-free'
+        if: startsWith(matrix.shard.name, 'media-legacy-free')
         shell: bash
         run: |
           mkdir -p "$RESULTS_DIR"
           export DATABASE_URL="sqlite:///./Databases/users.db"
           unset TEST_DATABASE_URL POSTGRES_TEST_DB
+          # TEST_PATHS is a matrix-provided list of pytest path arguments.
+          # shellcheck disable=SC2086
           TLDW_DISABLE_LEGACY_MEDIA=1 pytest -q --disable-warnings -p pytest_asyncio.plugin \
+            -p pytest_timeout -o timeout_method=signal \
             -m "not jobs and not e2e" \
-            tldw_Server_API/tests/Media \
-            tldw_Server_API/tests/MediaIngestion_NEW \
+            $TEST_PATHS \
             --durations=25 \
-            --junit-xml="$RESULTS_DIR/media-legacy-free.xml"
+            --junit-xml="$RESULTS_DIR/${SHARD_NAME}.xml"
 
       - name: Upload test results
         if: always()
@@ -2480,7 +2535,7 @@ jobs:
   full-suite-linux-313-shards:
     # Additional platforms run only for full release qualification.
     name: Full Suite shard (Ubuntu / Python 3.13 / ${{ matrix.shard.name }})
-    runs-on: ${{ matrix.shard.name == 'integrations' && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ${{ startsWith(matrix.shard.name, 'integrations') && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 60
     needs: [lint, syntax-check, changes]
     # admission is skipped outside workflow_run, and an implicit success() treats any
@@ -2871,9 +2926,12 @@ jobs:
           - name: auth-integration-authnz
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_authnz_*.py
-          - name: auth-integration-b-o
+          - name: auth-integration-b-d
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[b-d]*.py
+          - name: auth-integration-e-o
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_[e-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
@@ -2918,9 +2976,12 @@ jobs:
           - name: auth-core-unit-m-z
             paths: >-
               tldw_Server_API/tests/AuthNZ/unit/test_[m-z]*.py
-          - name: auth-sqlite
+          - name: auth-sqlite-a-b
             paths: >-
-              tldw_Server_API/tests/AuthNZ_SQLite
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[a-b]*.py
+          - name: auth-sqlite-c-z
+            paths: >-
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[c-z]*.py
           - name: auth-unit-a-l
             paths: >-
               tldw_Server_API/tests/AuthNZ_Unit/test_[a-l]*.py
@@ -3279,9 +3340,19 @@ jobs:
               tldw_Server_API/tests/AudioJobs
               tldw_Server_API/tests/Benchmarks
               tldw_Server_API/tests/STT
-              tldw_Server_API/tests/TTS
-              tldw_Server_API/tests/TTS_NEW
               tldw_Server_API/tests/VLM
+          - name: media-tts-integration
+            paths: >-
+              tldw_Server_API/tests/TTS
+              tldw_Server_API/tests/TTS_NEW/integration
+              tldw_Server_API/tests/TTS_NEW/property
+          - name: media-tts-unit-core
+            paths: >-
+              tldw_Server_API/tests/TTS_NEW/unit/test_*.py
+          - name: media-tts-unit-adapters
+            paths: >-
+              tldw_Server_API/tests/TTS_NEW/unit/adapters
+              tldw_Server_API/tests/TTS_NEW/unit/service
           - name: media-core-documents
             paths: >-
               tldw_Server_API/tests/Media/test_document*.py
@@ -3343,10 +3414,16 @@ jobs:
           - name: media-ingestion-modification
             paths: >-
               tldw_Server_API/tests/Media_Ingestion_Modification
-          - name: media-legacy-free
+          - name: media-legacy-free-core
             paths: >-
               tldw_Server_API/tests/Media
-              tldw_Server_API/tests/MediaIngestion_NEW
+          - name: media-legacy-free-integration
+            paths: >-
+              tldw_Server_API/tests/MediaIngestion_NEW/test_*.py
+              tldw_Server_API/tests/MediaIngestion_NEW/integration
+          - name: media-legacy-free-unit
+            paths: >-
+              tldw_Server_API/tests/MediaIngestion_NEW/unit
           - name: chat-character-legacy-core
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
@@ -3464,19 +3541,31 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_import_local_chats.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_lorebook_diagnostics.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_message_citations.py
-          - name: chat-integration
+          - name: chat-integration-a-c
+            paths: >-
+              tldw_Server_API/tests/Chat/integration/test_[a-c]*.py
+          - name: chat-integration-d-z
             paths: >-
               tldw_Server_API/tests/Chat/test*.py
-              tldw_Server_API/tests/Chat/integration
+              tldw_Server_API/tests/Chat/integration/test_[d-z]*.py
           - name: chat-unit-a-l
             paths: >-
               tldw_Server_API/tests/Chat/unit/test_[a-l]*.py
           - name: chat-unit-m-z
             paths: >-
               tldw_Server_API/tests/Chat/unit/test_[m-z]*.py
-          - name: chat-new-integration-property
+          - name: chat-new-integration-a-g
             paths: >-
-              tldw_Server_API/tests/Chat_NEW/integration
+              tldw_Server_API/tests/Chat_NEW/integration/test_[a-g]*.py
+          - name: chat-new-integration-h
+            paths: >-
+              tldw_Server_API/tests/Chat_NEW/integration/test_h*.py
+          - name: chat-new-integration-i-n
+            paths: >-
+              tldw_Server_API/tests/Chat_NEW/integration/test_[i-n]*.py
+          - name: chat-new-integration-o-z-property
+            paths: >-
+              tldw_Server_API/tests/Chat_NEW/integration/test_[o-z]*.py
               tldw_Server_API/tests/Chat_NEW/property
           - name: chat-new-unit-a-l
             paths: >-
@@ -3593,9 +3682,12 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_watchlist_notifications.py
               tldw_Server_API/tests/Claims/test_claims_webhook_delivery.py
               tldw_Server_API/tests/Claims/test_ingestion_*.py
-          - name: product-collections
+          - name: product-collections-a-o
             paths: >-
-              tldw_Server_API/tests/Collections
+              tldw_Server_API/tests/Collections/test_[a-o]*.py
+          - name: product-collections-p-z
+            paths: >-
+              tldw_Server_API/tests/Collections/test_[p-z]*.py
           - name: product-evaluations-abtest
             paths: >-
               tldw_Server_API/tests/Evaluations/embeddings_abtest/test*.py
@@ -3624,9 +3716,13 @@ jobs:
           - name: product-notes-legacy
             paths: >-
               tldw_Server_API/tests/Notes
-          - name: product-notes-new
+          - name: product-notes-new-integration
             paths: >-
-              tldw_Server_API/tests/Notes_NEW
+              tldw_Server_API/tests/Notes_NEW/integration/test_n*.py
+          - name: product-notes-new-core
+            paths: >-
+              tldw_Server_API/tests/Notes_NEW/integration/test_[a-mo-z]*.py
+              tldw_Server_API/tests/Notes_NEW/unit
           - name: product-persona
             paths: >-
               tldw_Server_API/tests/Persona
@@ -3757,9 +3853,16 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflows_truthiness_flags.py
               tldw_Server_API/tests/Workflows/test_workflows_ws_*.py
               tldw_Server_API/tests/Workflows/test_llm_provider_policy.py
-          - name: product-prompt-studio
+          - name: product-prompt-studio-integration-a
             paths: >-
-              tldw_Server_API/tests/prompt_studio
+              tldw_Server_API/tests/prompt_studio/integration/test_a*.py
+          - name: product-prompt-studio-integration-b-z
+            paths: >-
+              tldw_Server_API/tests/prompt_studio/integration/test_[b-z]*.py
+          - name: product-prompt-studio-unit
+            paths: >-
+              tldw_Server_API/tests/prompt_studio/test_*.py
+              tldw_Server_API/tests/prompt_studio/unit
           - name: platform-infrastructure-metrics
             paths: >-
               tldw_Server_API/tests/Infrastructure
@@ -3870,9 +3973,14 @@ jobs:
               tldw_Server_API/tests/External_Sources
               tldw_Server_API/tests/Notifications
               tldw_Server_API/tests/Tools
-              tldw_Server_API/tests/WebScraping
-              tldw_Server_API/tests/Web_Scraping
               tldw_Server_API/tests/integration
+          - name: integrations-web-scraping
+            paths: >-
+              tldw_Server_API/tests/WebScraping
+              tldw_Server_API/tests/Web_Scraping/test_[a-oq-z]*.py
+          - name: integrations-web-scraping-phases
+            paths: >-
+              tldw_Server_API/tests/Web_Scraping/test_p*.py
     services:
       postgres:
         image: mirror.gcr.io/library/postgres:18-bookworm
@@ -3935,7 +4043,7 @@ jobs:
           extras: dev,multiplayer
 
       - name: Install Chromium for native scraping tests
-        if: matrix.shard.name == 'integrations'
+        if: startsWith(matrix.shard.name, 'integrations')
         run: python -m playwright install --with-deps chromium
 
       - name: Verify core e2e fixtures are discoverable
@@ -4075,7 +4183,7 @@ jobs:
           echo "TLDW_EMBEDDING_MODELS_DIR=models/embeddings" >> "$GITHUB_ENV"
 
       - name: Run shard tests
-        if: matrix.shard.name != 'media-legacy-free'
+        if: ${{ !startsWith(matrix.shard.name, 'media-legacy-free') }}
         shell: bash
         run: |
           mkdir -p "$RESULTS_DIR"
@@ -4110,18 +4218,20 @@ jobs:
           exit "$status"
 
       - name: Run legacy-free media checks
-        if: matrix.shard.name == 'media-legacy-free'
+        if: startsWith(matrix.shard.name, 'media-legacy-free')
         shell: bash
         run: |
           mkdir -p "$RESULTS_DIR"
           export DATABASE_URL="sqlite:///./Databases/users.db"
           unset TEST_DATABASE_URL POSTGRES_TEST_DB
+          # TEST_PATHS is a matrix-provided list of pytest path arguments.
+          # shellcheck disable=SC2086
           TLDW_DISABLE_LEGACY_MEDIA=1 pytest -q --disable-warnings -p pytest_asyncio.plugin \
+            -p pytest_timeout -o timeout_method=signal \
             -m "not jobs and not e2e" \
-            tldw_Server_API/tests/Media \
-            tldw_Server_API/tests/MediaIngestion_NEW \
+            $TEST_PATHS \
             --durations=25 \
-            --junit-xml="$RESULTS_DIR/media-legacy-free.xml"
+            --junit-xml="$RESULTS_DIR/${SHARD_NAME}.xml"
 
       - name: Upload test results
         if: always()
@@ -4421,9 +4531,12 @@ jobs:
           - name: auth-integration-authnz
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_authnz_*.py
-          - name: auth-integration-b-o
+          - name: auth-integration-b-d
             paths: >-
-              tldw_Server_API/tests/AuthNZ/integration/test_[b-o]*.py
+              tldw_Server_API/tests/AuthNZ/integration/test_[b-d]*.py
+          - name: auth-integration-e-o
+            paths: >-
+              tldw_Server_API/tests/AuthNZ/integration/test_[e-o]*.py
           - name: auth-integration-postgres-profiles
             paths: >-
               tldw_Server_API/tests/AuthNZ/integration/test_pg_migrations_calendar_permissions.py
@@ -4468,9 +4581,12 @@ jobs:
           - name: auth-core-unit-m-z
             paths: >-
               tldw_Server_API/tests/AuthNZ/unit/test_[m-z]*.py
-          - name: auth-sqlite
+          - name: auth-sqlite-a-b
             paths: >-
-              tldw_Server_API/tests/AuthNZ_SQLite
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[a-b]*.py
+          - name: auth-sqlite-c-z
+            paths: >-
+              tldw_Server_API/tests/AuthNZ_SQLite/test_[c-z]*.py
           - name: auth-unit-a-l
             paths: >-
               tldw_Server_API/tests/AuthNZ_Unit/test_[a-l]*.py
@@ -4829,9 +4945,19 @@ jobs:
               tldw_Server_API/tests/AudioJobs
               tldw_Server_API/tests/Benchmarks
               tldw_Server_API/tests/STT
-              tldw_Server_API/tests/TTS
-              tldw_Server_API/tests/TTS_NEW
               tldw_Server_API/tests/VLM
+          - name: media-tts-integration
+            paths: >-
+              tldw_Server_API/tests/TTS
+              tldw_Server_API/tests/TTS_NEW/integration
+              tldw_Server_API/tests/TTS_NEW/property
+          - name: media-tts-unit-core
+            paths: >-
+              tldw_Server_API/tests/TTS_NEW/unit/test_*.py
+          - name: media-tts-unit-adapters
+            paths: >-
+              tldw_Server_API/tests/TTS_NEW/unit/adapters
+              tldw_Server_API/tests/TTS_NEW/unit/service
           - name: media-core-documents
             paths: >-
               tldw_Server_API/tests/Media/test_document*.py
@@ -4893,10 +5019,16 @@ jobs:
           - name: media-ingestion-modification
             paths: >-
               tldw_Server_API/tests/Media_Ingestion_Modification
-          - name: media-legacy-free
+          - name: media-legacy-free-core
             paths: >-
               tldw_Server_API/tests/Media
-              tldw_Server_API/tests/MediaIngestion_NEW
+          - name: media-legacy-free-integration
+            paths: >-
+              tldw_Server_API/tests/MediaIngestion_NEW/test_*.py
+              tldw_Server_API/tests/MediaIngestion_NEW/integration
+          - name: media-legacy-free-unit
+            paths: >-
+              tldw_Server_API/tests/MediaIngestion_NEW/unit
           - name: chat-character-legacy-core
             paths: >-
               tldw_Server_API/tests/Character_Chat/test_character_chat_endpoints.py
@@ -5014,19 +5146,31 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_import_local_chats.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_lorebook_diagnostics.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_workspace_message_citations.py
-          - name: chat-integration
+          - name: chat-integration-a-c
+            paths: >-
+              tldw_Server_API/tests/Chat/integration/test_[a-c]*.py
+          - name: chat-integration-d-z
             paths: >-
               tldw_Server_API/tests/Chat/test*.py
-              tldw_Server_API/tests/Chat/integration
+              tldw_Server_API/tests/Chat/integration/test_[d-z]*.py
           - name: chat-unit-a-l
             paths: >-
               tldw_Server_API/tests/Chat/unit/test_[a-l]*.py
           - name: chat-unit-m-z
             paths: >-
               tldw_Server_API/tests/Chat/unit/test_[m-z]*.py
-          - name: chat-new-integration-property
+          - name: chat-new-integration-a-g
             paths: >-
-              tldw_Server_API/tests/Chat_NEW/integration
+              tldw_Server_API/tests/Chat_NEW/integration/test_[a-g]*.py
+          - name: chat-new-integration-h
+            paths: >-
+              tldw_Server_API/tests/Chat_NEW/integration/test_h*.py
+          - name: chat-new-integration-i-n
+            paths: >-
+              tldw_Server_API/tests/Chat_NEW/integration/test_[i-n]*.py
+          - name: chat-new-integration-o-z-property
+            paths: >-
+              tldw_Server_API/tests/Chat_NEW/integration/test_[o-z]*.py
               tldw_Server_API/tests/Chat_NEW/property
           - name: chat-new-unit-a-l
             paths: >-
@@ -5143,9 +5287,12 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_watchlist_notifications.py
               tldw_Server_API/tests/Claims/test_claims_webhook_delivery.py
               tldw_Server_API/tests/Claims/test_ingestion_*.py
-          - name: product-collections
+          - name: product-collections-a-o
             paths: >-
-              tldw_Server_API/tests/Collections
+              tldw_Server_API/tests/Collections/test_[a-o]*.py
+          - name: product-collections-p-z
+            paths: >-
+              tldw_Server_API/tests/Collections/test_[p-z]*.py
           - name: product-evaluations-abtest
             paths: >-
               tldw_Server_API/tests/Evaluations/embeddings_abtest/test*.py
@@ -5171,11 +5318,21 @@ jobs:
           - name: product-explainer
             paths: >-
               tldw_Server_API/tests/Explainer
-          - name: product-notes-persona
+          - name: product-notes-legacy
             paths: >-
               tldw_Server_API/tests/Notes
-              tldw_Server_API/tests/Notes_NEW
+          - name: product-notes-new-integration
+            paths: >-
+              tldw_Server_API/tests/Notes_NEW/integration/test_n*.py
+          - name: product-notes-new-core
+            paths: >-
+              tldw_Server_API/tests/Notes_NEW/integration/test_[a-mo-z]*.py
+              tldw_Server_API/tests/Notes_NEW/unit
+          - name: product-persona
+            paths: >-
               tldw_Server_API/tests/Persona
+          - name: product-personalization
+            paths: >-
               tldw_Server_API/tests/Personalization
           - name: product-prompts-legacy
             paths: >-
@@ -5301,9 +5458,16 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflows_truthiness_flags.py
               tldw_Server_API/tests/Workflows/test_workflows_ws_*.py
               tldw_Server_API/tests/Workflows/test_llm_provider_policy.py
-          - name: product-prompt-studio
+          - name: product-prompt-studio-integration-a
             paths: >-
-              tldw_Server_API/tests/prompt_studio
+              tldw_Server_API/tests/prompt_studio/integration/test_a*.py
+          - name: product-prompt-studio-integration-b-z
+            paths: >-
+              tldw_Server_API/tests/prompt_studio/integration/test_[b-z]*.py
+          - name: product-prompt-studio-unit
+            paths: >-
+              tldw_Server_API/tests/prompt_studio/test_*.py
+              tldw_Server_API/tests/prompt_studio/unit
           - name: platform-infrastructure-metrics
             paths: >-
               tldw_Server_API/tests/Infrastructure
@@ -5414,9 +5578,14 @@ jobs:
               tldw_Server_API/tests/External_Sources
               tldw_Server_API/tests/Notifications
               tldw_Server_API/tests/Tools
-              tldw_Server_API/tests/WebScraping
-              tldw_Server_API/tests/Web_Scraping
               tldw_Server_API/tests/integration
+          - name: integrations-web-scraping
+            paths: >-
+              tldw_Server_API/tests/WebScraping
+              tldw_Server_API/tests/Web_Scraping/test_[a-oq-z]*.py
+          - name: integrations-web-scraping-phases
+            paths: >-
+              tldw_Server_API/tests/Web_Scraping/test_p*.py
     env:
       PYTHONPATH: .
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
@@ -5453,7 +5622,7 @@ jobs:
           extras: dev
 
       - name: Install Chromium for native scraping tests
-        if: matrix.shard.name == 'integrations'
+        if: startsWith(matrix.shard.name, 'integrations')
         run: python -m playwright install chromium
 
       - name: Ensure pytest-asyncio installed (OS matrix)
@@ -5549,7 +5718,7 @@ jobs:
           echo "TLDW_EMBEDDING_MODELS_DIR=models/embeddings" >> "$GITHUB_ENV"
 
       - name: Run OS shard tests
-        if: matrix.shard.name != 'media-legacy-free'
+        if: ${{ !startsWith(matrix.shard.name, 'media-legacy-free') }}
         shell: bash
         run: |
           mkdir -p "$RESULTS_DIR"
@@ -5565,18 +5734,20 @@ jobs:
             --junit-xml="$RESULTS_DIR/${{ env.SHARD_NAME }}.xml"
 
       - name: Run legacy-free media checks
-        if: matrix.shard.name == 'media-legacy-free'
+        if: startsWith(matrix.shard.name, 'media-legacy-free')
         shell: bash
         run: |
           mkdir -p "$RESULTS_DIR"
           export DATABASE_URL="sqlite:///./Databases/users.db"
           unset TEST_DATABASE_URL POSTGRES_TEST_DB
+          # TEST_PATHS is a matrix-provided list of pytest path arguments.
+          # shellcheck disable=SC2086
           TLDW_DISABLE_LEGACY_MEDIA=1 python Helper_Scripts/ci/native_pytest.py -q --disable-warnings -p pytest_asyncio.plugin \
+            -p pytest_timeout -o timeout_method=signal \
             -m "not jobs and not e2e" \
-            tldw_Server_API/tests/Media \
-            tldw_Server_API/tests/MediaIngestion_NEW \
+            $TEST_PATHS \
             --durations=25 \
-            --junit-xml="$RESULTS_DIR/media-legacy-free.xml"
+            --junit-xml="$RESULTS_DIR/${SHARD_NAME}.xml"
 
       - name: Upload test results
         if: always()
@@ -5673,7 +5844,7 @@ jobs:
           extras: dev
 
       - name: Install Chromium for native scraping tests
-        if: matrix.shard.name == 'integrations'
+        if: startsWith(matrix.shard.name, 'integrations')
         run: python -m playwright install chromium
 
       - name: Ensure pytest-asyncio installed (OS matrix)
@@ -5760,7 +5931,7 @@ jobs:
           echo "TLDW_EMBEDDING_MODELS_DIR=models/embeddings" >> "$GITHUB_ENV"
 
       - name: Run OS shard tests
-        if: matrix.shard.name != 'media-legacy-free'
+        if: ${{ !startsWith(matrix.shard.name, 'media-legacy-free') }}
         shell: bash
         run: |
           mkdir -p "$RESULTS_DIR"
@@ -5780,18 +5951,19 @@ jobs:
             --junit-xml="$RESULTS_DIR/${{ env.SHARD_NAME }}.xml"
 
       - name: Run legacy-free media checks
-        if: matrix.shard.name == 'media-legacy-free'
+        if: startsWith(matrix.shard.name, 'media-legacy-free')
         shell: bash
         run: |
           mkdir -p "$RESULTS_DIR"
           export DATABASE_URL="sqlite:///./Databases/users.db"
           unset TEST_DATABASE_URL POSTGRES_TEST_DB
+          # TEST_PATHS is a matrix-provided list of pytest path arguments.
+          # shellcheck disable=SC2086
           TLDW_DISABLE_LEGACY_MEDIA=1 python Helper_Scripts/ci/native_pytest.py -q --disable-warnings -p pytest_asyncio.plugin \
             -m "not jobs and not e2e" \
-            tldw_Server_API/tests/Media \
-            tldw_Server_API/tests/MediaIngestion_NEW \
+            $TEST_PATHS \
             --durations=25 \
-            --junit-xml="$RESULTS_DIR/media-legacy-free.xml"
+            --junit-xml="$RESULTS_DIR/${SHARD_NAME}.xml"
 
       - name: Upload test results
         if: always()
@@ -5884,7 +6056,7 @@ jobs:
           extras: dev
 
       - name: Install Chromium for native scraping tests
-        if: matrix.shard.name == 'integrations'
+        if: startsWith(matrix.shard.name, 'integrations')
         run: python -m playwright install chromium
 
       - name: Ensure pytest-asyncio installed (OS matrix)
@@ -5980,7 +6152,7 @@ jobs:
           echo "TLDW_EMBEDDING_MODELS_DIR=models/embeddings" >> "$GITHUB_ENV"
 
       - name: Run release OS shard tests
-        if: matrix.shard.name != 'media-legacy-free'
+        if: ${{ !startsWith(matrix.shard.name, 'media-legacy-free') }}
         shell: bash
         run: |
           mkdir -p "$RESULTS_DIR"
@@ -5996,18 +6168,20 @@ jobs:
             --junit-xml="$RESULTS_DIR/${{ env.SHARD_NAME }}.xml"
 
       - name: Run legacy-free media checks
-        if: matrix.shard.name == 'media-legacy-free'
+        if: startsWith(matrix.shard.name, 'media-legacy-free')
         shell: bash
         run: |
           mkdir -p "$RESULTS_DIR"
           export DATABASE_URL="sqlite:///./Databases/users.db"
           unset TEST_DATABASE_URL POSTGRES_TEST_DB
+          # TEST_PATHS is a matrix-provided list of pytest path arguments.
+          # shellcheck disable=SC2086
           TLDW_DISABLE_LEGACY_MEDIA=1 python Helper_Scripts/ci/native_pytest.py -q --disable-warnings -p pytest_asyncio.plugin \
+            -p pytest_timeout -o timeout_method=${{ runner.os == 'Windows' && 'thread' || 'signal' }} \
             -m "not jobs and not e2e" \
-            tldw_Server_API/tests/Media \
-            tldw_Server_API/tests/MediaIngestion_NEW \
+            $TEST_PATHS \
             --durations=25 \
-            --junit-xml="$RESULTS_DIR/media-legacy-free.xml"
+            --junit-xml="$RESULTS_DIR/${SHARD_NAME}.xml"
 
       - name: Upload test results
         if: always()
