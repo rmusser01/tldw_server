@@ -356,6 +356,29 @@ def _build_document_stream_cleanup(
     return cleanup
 
 
+def _map_byok_resolution_error(exc: ByokResolutionError) -> HTTPException:
+    code = getattr(exc, "policy_code", exc.code)
+    if code in ADMIN_POLICY_CODES | {"credential_scope_revoked"}:
+        return HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "error_code": code,
+                "message": (
+                    "The active credential scope is no longer available."
+                    if code == "credential_scope_revoked"
+                    else "The selected provider or model is disabled by administrator policy."
+                ),
+            },
+        )
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail={
+            "error_code": code,
+            "message": "Provider credentials are temporarily unavailable.",
+        },
+    )
+
+
 @router.post(
     "/documents/generate",
     response_model=Union[GenerateDocumentResponse, AsyncGenerationResponse],
@@ -692,26 +715,7 @@ async def generate_document(
     except HTTPException:
         raise
     except ByokResolutionError as e:
-        code = getattr(e, "policy_code", e.code)
-        if code in ADMIN_POLICY_CODES | {"credential_scope_revoked"}:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail={
-                    "error_code": code,
-                    "message": (
-                        "The active credential scope is no longer available."
-                        if code == "credential_scope_revoked"
-                        else "The selected provider or model is disabled by administrator policy."
-                    ),
-                },
-            ) from None
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={
-                "error_code": code,
-                "message": "Provider credentials are temporarily unavailable.",
-            },
-        ) from None
+        raise _map_byok_resolution_error(e) from None
     except _CHAT_DOCS_NONCRITICAL_EXCEPTIONS as e:
         logger.error(
             "Unexpected error generating document error_type={}",
@@ -806,6 +810,10 @@ async def cancel_job(
     try:
         service = service_cls(db)
 
+        if await await_owned_worker(asyncio.to_thread(service.cancel_job, job_id)):
+            return {"message": f"Job {job_id} cancelled successfully"}
+
+        # A worker may have finished first. Only a rejected update needs a status lookup.
         job = await await_owned_worker(asyncio.to_thread(service.get_job_status, job_id))
         if not job:
             raise HTTPException(
@@ -823,15 +831,10 @@ async def cancel_job(
                 detail=f"Job {job_id} is already {job['status']}",
             )
 
-        success = await await_owned_worker(asyncio.to_thread(service.cancel_job, job_id))
-
-        if not success:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Job already settled",
-            )
-
-        return {"message": f"Job {job_id} cancelled successfully"}
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Job already settled",
+        )
     except HTTPException:
         raise
     except CharactersRAGDBError as e:
@@ -1150,15 +1153,45 @@ async def bulk_generate_documents(
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> BulkGenerateResponse:
     """Admit the entire Cartesian product as one durable dispatch."""
+    credential_runtime: ProviderCredentialRuntime | None = None
     try:
         service = service_cls(db)
-        owner, team_ids, org_ids, _ = _byok_helpers.derive_trusted_credential_scope(http_request, principal)
+        owner, team_ids, org_ids, trusted_base_url_override = _byok_helpers.derive_trusted_credential_scope(
+            http_request, principal
+        )
         if not owner:
             raise HTTPException(status_code=401, detail="Authenticated user required")
         provider = canonical_provider_name(request.provider)
         if not provider or not request.model.strip():
             raise HTTPException(status_code=400, detail="Provider and model are required")
         await enforce_llm_quota(owner, provider=provider)
+        credential_runtime = ProviderCredentialRuntime(
+            user_id=owner,
+            team_ids=team_ids,
+            org_ids=org_ids,
+            trusted_base_url_override=trusted_base_url_override,
+            override_snapshot_resolver=capture_provider_override_call_snapshot,
+        )
+        provider_credentials = await credential_runtime.resolve(
+            provider,
+            model=request.model,
+        )
+        from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
+
+        if provider_requires_api_key(provider) and not provider_auth_is_resolved(
+            provider,
+            api_key=provider_credentials.api_key,
+            app_config=provider_credentials.app_config,
+            credentials_resolved=provider_credentials.credentials_resolved,
+        ):
+            record_byok_missing_credentials(provider, operation="chat_documents")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "error_code": "missing_provider_credentials",
+                    "message": f"Provider '{provider}' requires an API key.",
+                },
+            )
         items = [
             (conversation_id, DocumentType(kind.value))
             for conversation_id in request.conversation_ids
@@ -1176,6 +1209,10 @@ async def bulk_generate_documents(
             estimated_time_seconds=estimated_time,
             message=f"Created {total_jobs} generation jobs",
         )
+    except HTTPException:
+        raise
+    except ByokResolutionError as e:
+        raise _map_byok_resolution_error(e) from None
     except CharactersRAGDBError as e:
         raise map_db_error_to_http(e, default_detail="Failed to create bulk generation jobs") from e
     except _CHAT_DOCS_NONCRITICAL_EXCEPTIONS as e:
@@ -1187,3 +1224,6 @@ async def bulk_generate_documents(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create bulk generation jobs",
         ) from e
+    finally:
+        if credential_runtime is not None:
+            await await_owned_worker(credential_runtime.close())

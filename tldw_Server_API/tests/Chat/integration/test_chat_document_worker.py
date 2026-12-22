@@ -312,3 +312,121 @@ async def test_full_batch_admits_every_pair_in_request_order(client, owner_datab
             assert receipt is not None, job_id
             pairs.append((receipt["conversation_id"], receipt["document_type"]))
     assert pairs == [(cid, kind) for cid in conversations for kind in types]
+
+
+async def test_bulk_rejects_byok_policy_and_missing_credentials_before_admission(
+    client, owner_databases, jobs, monkeypatch
+):
+    """Bulk admission maps ByokResolutionError and missing API keys without queueing jobs."""
+    from tldw_Server_API.app.api.v1.endpoints import chat_documents as routes
+
+    class _PolicyDeniedRuntime:
+        def __init__(self, **_kwargs):
+            self.closed = False
+
+        async def resolve(self, _provider, **_kwargs):
+            raise routes.ByokResolutionError("credential_scope_revoked", "ollama")
+
+        async def close(self):
+            self.closed = True
+
+    body = payload(owner_databases, bulk=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(routes, "ProviderCredentialRuntime", _PolicyDeniedRuntime)
+        res = await client.post(f"{API}/bulk", headers=OWNER, json=body)
+        assert res.status_code == 403
+        assert res.json()["detail"]["error_code"] == "credential_scope_revoked"
+
+    class _MissingKeyRuntime:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def resolve(self, _provider, **_kwargs):
+            from types import SimpleNamespace
+
+            return SimpleNamespace(api_key=None, app_config=None, credentials_resolved=False)
+
+        async def close(self):
+            pass
+
+    with monkeypatch.context() as patch:
+        patch.setattr(routes, "ProviderCredentialRuntime", _MissingKeyRuntime)
+        res = await client.post(f"{API}/bulk", headers=OWNER, json={**body, "provider": "openai", "model": "gpt-4o"})
+        assert res.status_code == 503
+        assert res.json()["detail"]["error_code"] == "missing_provider_credentials"
+
+    assert jobs.list_jobs(domain="chat_documents") == []
+
+
+async def test_owner_runtime_revalidates_multi_user_status_and_memberships(monkeypatch):
+    """Multi-user workers reject inactive users or revoked team/org memberships and admit active ones."""
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Chat import document_jobs_worker as worker
+
+    monkeypatch.setattr(worker, "get_settings", lambda: SimpleNamespace(AUTH_MODE="multi_user"))
+    state = {"user": {"id": 101, "is_active": True}, "teams": [{"team_id": 7}], "orgs": [{"org_id": 9, "status": "active"}]}
+
+    class _Repo:
+        async def get_user_by_id(self, _uid):
+            return state["user"]
+
+    monkeypatch.setattr(worker.AuthnzUsersRepo, "from_pool", AsyncMock(return_value=_Repo()))
+    monkeypatch.setattr(worker, "list_active_team_memberships_for_user", AsyncMock(side_effect=lambda _u: state["teams"]))
+    monkeypatch.setattr(worker, "list_org_memberships_for_user", AsyncMock(side_effect=lambda _u: state["orgs"]))
+
+    rt = await worker._owner_runtime(101, {"team_ids": [7], "org_ids": [9]})
+    await rt.close()
+
+    state["user"] = {"id": 101, "is_active": False}
+    with pytest.raises(worker.GenerationFailed, match="Document owner unavailable"):
+        await worker._owner_runtime(101, {"team_ids": [7], "org_ids": [9]})
+
+    state["user"] = {"id": 101, "is_active": True}
+    state["teams"] = []
+    with pytest.raises(worker.GenerationFailed, match="Team membership unavailable"):
+        await worker._owner_runtime(101, {"team_ids": [7], "org_ids": [9]})
+
+    state["teams"] = [{"team_id": 7}]
+    state["orgs"] = [{"org_id": 9, "status": "revoked"}]
+    with pytest.raises(worker.GenerationFailed, match="Organization membership unavailable"):
+        await worker._owner_runtime(101, {"team_ids": [7], "org_ids": [9]})
+
+
+@pytest.mark.parametrize("dispatch_status", ["failed", "quarantined"])
+async def test_poll_reconciles_failed_or_quarantined_dispatch(client, owner_databases, jobs, dispatch_status):
+    """GET /documents/jobs/{id} settles pending items when the backing Jobs dispatch failed or was quarantined."""
+    response = await client.post(f"{API}/generate", headers=OWNER, json=payload(owner_databases))
+    assert response.status_code == 200
+    public_id = response.json()["job_id"]
+    (row,) = jobs.list_jobs(domain="chat_documents")
+    claim = jobs.acquire_next_job(domain="chat_documents", queue="default", lease_seconds=60, worker_id="w1")
+    assert claim["id"] == row["id"]
+    jobs.fail_job(
+        claim["id"],
+        error="permanent failure",
+        retryable=False,
+        worker_id="w1",
+        lease_id=claim["lease_id"],
+        enforce=True,
+    )
+    if dispatch_status == "quarantined":
+        with jobs._connect() as conn:
+            conn.execute("UPDATE jobs SET status = 'quarantined' WHERE id = ?", (row["id"],))
+    polled = await client.get(f"{API}/jobs/{public_id}", headers=OWNER)
+    assert polled.status_code == 200
+    assert polled.json()["status"] == "failed"
+
+
+async def test_historical_pending_job_without_dispatch_stays_pollable_and_cancellable(client, owner_databases, jobs):
+    """Legacy pending generation_jobs rows lacking dispatch metadata can be polled and cancelled cleanly."""
+    db, cid = owner_databases["101"]
+    with chacha_operation(independent=True):
+        legacy_id = "legacy-job-no-dispatch"
+        DocumentGenerationStore(db).create_job(legacy_id, cid, "summary", "ollama", "local", {})
+    polled = await client.get(f"{API}/jobs/{legacy_id}", headers=OWNER)
+    assert polled.status_code == 200
+    assert polled.json()["status"] == "pending"
+    cancelled = await client.delete(f"{API}/jobs/{legacy_id}", headers=OWNER)
+    assert cancelled.status_code == 200
+    assert (await client.get(f"{API}/jobs/{legacy_id}", headers=OWNER)).json()["status"] == "cancelled"
