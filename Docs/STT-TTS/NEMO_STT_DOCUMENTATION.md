@@ -88,7 +88,8 @@ nemo_cache_dir = ./models/nemo
 # Chunking for long audio (in seconds, 0 to disable)
 nemo_chunk_duration = 120
 
-# Overlap between chunks (in seconds)
+# Overlap between chunks (in seconds). The Parakeet ONNX route does not overlap
+# chunks: it splits at the quietest point in the last N seconds of each chunk.
 nemo_overlap_duration = 15
 ```
 
@@ -397,7 +398,7 @@ nemo_device = cuda  # If CUDA available
 ```ini
 # Larger chunks = better context but more memory
 nemo_chunk_duration = 180  # 3 minutes
-nemo_overlap_duration = 20  # More overlap for better accuracy
+nemo_overlap_duration = 20  # Wider search for a pause to split at (Parakeet ONNX)
 ```
 
 #### 3. Use Appropriate Variant

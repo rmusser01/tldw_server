@@ -75,6 +75,8 @@ _PARAKEET_ONNX_ALLOW_PATTERNS = [
 ]
 _PARAKEET_ONNX_REQUIRED_SIDECARS = ("vocab.txt", "config.json")
 _PARAKEET_ONNX_SILENCE_ABS_THRESHOLD = 1e-6
+# Longer than the closures inside words, so a chunk ends between words.
+_CHUNK_PAUSE_SECONDS = 0.3
 
 logger = logger
 
@@ -657,14 +659,49 @@ def _encoder_features_match_config(
     return True
 
 
-def _middle_trimmed_chunk_text(text: str, chunk_duration: float, overlap_duration: float) -> str:
-    """Trim the start of a chunk transcript using the existing middle-merge heuristic."""
-    if chunk_duration <= 0 or overlap_duration <= 0:
-        return text
-    overlap_chars = int(len(text) * overlap_duration / chunk_duration)
-    if overlap_chars <= 0:
-        return text
-    return text[overlap_chars // 2:]
+def _quietest_sample(audio: np.ndarray, start: int, end: int, sample_rate: int) -> int:
+    """Return the centre of the quietest 300 ms in audio[start:end], the last one on a tie."""
+    window = min(max(1, int(_CHUNK_PAUSE_SECONDS * sample_rate)), end - start)
+    power = np.square(np.asarray(audio[start:end], dtype=np.float64))
+    total = np.concatenate(([0.0], np.cumsum(power)))
+    energy = total[window:] - total[:-window]
+    return start + len(energy) - 1 - int(np.argmin(energy[::-1])) + window // 2
+
+
+def _chunk_spans(
+    audio: np.ndarray,
+    sample_rate: int,
+    chunk_duration: float,
+    overlap_duration: float,
+    merge_algo: str,
+) -> list[tuple[int, int]]:
+    """
+    Plan the sample ranges to transcribe separately.
+
+    'middle' ends each chunk at the quietest point of its last overlap_duration
+    seconds and starts the next one there. The recogniser returns plain text, so
+    text heard twice in an overlap cannot be located and removed reliably. Other
+    algorithms keep fixed, overlapping chunks.
+    """
+    total = len(audio)
+    chunk = max(1, int(chunk_duration * sample_rate))
+    overlap = max(0, int(overlap_duration * sample_rate))
+    if merge_algo != "middle":
+        stride = max(1, chunk - overlap)
+        count = max(1, int(np.ceil((total - overlap) / stride)))
+        return [(i * stride, min(i * stride + chunk, total)) for i in range(count)]
+
+    # Searching at most half a chunk keeps every chunk at least half full.
+    search = min(overlap, chunk // 2)
+    spans: list[tuple[int, int]] = []
+    start = 0
+    while total - start > chunk:
+        limit = start + chunk
+        end = _quietest_sample(audio, limit - search, limit, sample_rate) if search else limit
+        spans.append((start, end))
+        start = end
+    spans.append((start, total))
+    return spans
 
 
 def _effective_onnx_device(session: object) -> str | None:
@@ -1121,7 +1158,8 @@ def transcribe_with_parakeet_onnx(
         model_path: Path to ONNX model or HuggingFace repo
         device: Device to run on ('cpu' or 'cuda')
         chunk_duration: Duration for chunking in seconds (None = no chunking)
-        overlap_duration: Overlap between chunks
+        overlap_duration: Seconds at the end of a chunk to search for a pause to
+            split at ('middle'), or the overlap between chunks (other algorithms)
         merge_algo: Algorithm for merging chunks ('middle', 'overlap', 'simple')
         chunk_callback: Progress callback for chunks
 
@@ -1221,30 +1259,14 @@ def transcribe_with_parakeet_onnx(
     ):
         try:
             if chunk_duration and audio_duration > chunk_duration:
-                chunk_samples = int(chunk_duration * sample_rate)
-                overlap_samples = int(overlap_duration * sample_rate)
-                stride_samples = max(1, chunk_samples - overlap_samples)
                 transcripts: list[str] = []
-                total_samples = len(audio_data)
-                num_chunks = max(
-                    1,
-                    int(np.ceil(max(1, total_samples - overlap_samples) / stride_samples)),
-                )
-                for i in range(num_chunks):
-                    start = i * stride_samples
-                    end = min(start + chunk_samples, total_samples)
-                    chunk = audio_data[start:end]
-                    text = bundle_transcribe(chunk, sample_rate)
+                spans = _chunk_spans(audio_data, sample_rate, chunk_duration, overlap_duration, merge_algo)
+                for i, (start, end) in enumerate(spans):
+                    text = bundle_transcribe(audio_data[start:end], sample_rate)
                     if text and not text.startswith("["):
-                        if merge_algo == "middle" and i > 0 and overlap_samples > 0:
-                            text = _middle_trimmed_chunk_text(
-                                text,
-                                chunk_duration,
-                                overlap_duration,
-                            )
                         transcripts.append(text)
                     if chunk_callback:
-                        chunk_callback(i + 1, num_chunks)
+                        chunk_callback(i + 1, len(spans))
                 result = (
                     merge_with_overlap_removal(transcripts)
                     if merge_algo == "overlap"
@@ -1341,7 +1363,8 @@ def transcribe_chunked_onnx(
         session: ONNX inference session
         tokenizer: Tokenizer for decoding
         chunk_duration: Chunk duration in seconds
-        overlap_duration: Overlap between chunks
+        overlap_duration: Seconds at the end of a chunk to search for a pause to
+            split at ('middle'), or the overlap between chunks (other algorithms)
         merge_algo: Merge algorithm ('middle', 'overlap', 'simple')
         chunk_callback: Progress callback
 
@@ -1349,21 +1372,15 @@ def transcribe_chunked_onnx(
         Merged transcription text
     """
     chunk_samples = int(chunk_duration * sample_rate)
-    overlap_samples = int(overlap_duration * sample_rate)
-    stride_samples = chunk_samples - overlap_samples
-
-    total_samples = len(audio_data)
-    num_chunks = max(1, int(np.ceil((total_samples - overlap_samples) / stride_samples)))
+    spans = _chunk_spans(audio_data, sample_rate, chunk_duration, overlap_duration, merge_algo)
+    num_chunks = len(spans)
 
     transcripts = []
 
     layout: _OnnxInputLayout | None = None
     output_names = [out.name for out in session.get_outputs()]
 
-    for i in range(num_chunks):
-        start = i * stride_samples
-        end = min(start + chunk_samples, total_samples)
-
+    for i, (start, end) in enumerate(spans):
         # Extract chunk
         raw_chunk = audio_data[start:end]
         chunk_length = len(raw_chunk)
@@ -1398,13 +1415,6 @@ def transcribe_chunked_onnx(
                 text = tokenizer.decode(token_ids.tolist())
 
                 if text:
-                    if merge_algo == 'middle' and i > 0 and overlap_samples > 0:
-                        text = _middle_trimmed_chunk_text(
-                            text,
-                            chunk_duration,
-                            overlap_duration,
-                        )
-
                     transcripts.append(text)
 
         except _ArtifactError as exc:
@@ -1424,7 +1434,7 @@ def transcribe_chunked_onnx(
         # Remove duplicate words at boundaries
         result = merge_with_overlap_removal(transcripts)
     else:  # 'middle'
-        # Already handled trimming above
+        # Chunks meet at pauses, so there is no shared text to remove
         result = ' '.join(transcripts)
 
     return result.strip() if result else "[No speech detected]"
