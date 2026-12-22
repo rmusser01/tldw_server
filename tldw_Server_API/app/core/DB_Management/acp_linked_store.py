@@ -672,17 +672,40 @@ class ACPLinkedStore:
                     """,  # nosec B608
                     (int(evidence.not_created), now, *released_ids),
                 )
-                stopped_session_ids = {
-                    str(target["session_id"]) for target in released_rows if target["session_id"] is not None
-                }
-                for sid in stopped_session_ids:
+                stopped_session_ids = sorted(
+                    {str(target["session_id"]) for target in released_rows if target["session_id"] is not None}
+                )
+                if stopped_session_ids:
+                    session_placeholders = ", ".join("?" for _ in stopped_session_ids)
+                    conn.execute(
+                        f"""
+                        UPDATE sessions
+                        SET status = 'closed',
+                            linked_teardown_verified = 1
+                        WHERE linked_run_id IS NOT NULL
+                          AND (
+                              session_id IN ({session_placeholders})
+                              OR (user_id = ? AND linked_run_id = ? AND linked_branch_id = ? AND linked_generation = ?)
+                          )
+                        """,  # nosec B608
+                        (
+                            *stopped_session_ids,
+                            row["user_id"],
+                            row["run_id"],
+                            row["branch_id"],
+                            row["generation"],
+                        ),
+                    )
+                else:
                     conn.execute(
                         """
                         UPDATE sessions
-                        SET status = 'closed'
-                        WHERE session_id = ? AND linked_run_id IS NOT NULL AND status = 'active'
+                        SET status = 'closed',
+                            linked_teardown_verified = 1
+                        WHERE linked_run_id IS NOT NULL
+                          AND user_id = ? AND linked_run_id = ? AND linked_branch_id = ? AND linked_generation = ?
                         """,
-                        (sid,),
+                        (row["user_id"], row["run_id"], row["branch_id"], row["generation"]),
                     )
                 return True
 
@@ -898,7 +921,6 @@ class ACPLinkedStore:
                 + (SELECT COUNT(*)
                    FROM sessions s
                    WHERE s.user_id = ? AND s.linked_run_id IS NOT NULL
-                     AND (s.status = 'active' OR s.linked_history_status = 'saved')
                      AND NOT EXISTS (
                          SELECT 1 FROM acp_linked_capacity_reservations r2
                          WHERE r2.session_id = s.session_id
@@ -912,7 +934,6 @@ class ACPLinkedStore:
                 + (SELECT COUNT(*)
                    FROM sessions s
                    WHERE s.linked_run_id IS NOT NULL
-                     AND (s.status = 'active' OR s.linked_history_status = 'saved')
                      AND NOT EXISTS (
                          SELECT 1 FROM acp_linked_capacity_reservations r2
                          WHERE r2.session_id = s.session_id
@@ -940,7 +961,41 @@ class ACPLinkedStore:
                      AND NOT EXISTS (
                          SELECT 1 FROM acp_linked_capacity_reservations r2
                          WHERE r2.receipt_id = o.receipt_id AND r2.receipts > 0
-                     )) AS global_receipts
+                     )) AS global_receipts,
+
+                (SELECT COUNT(*)
+                 FROM sessions
+                 WHERE user_id = ? AND status = 'active' AND linked_run_id IS NULL)
+                + (SELECT COALESCE(SUM(runtime_slots), 0)
+                   FROM acp_linked_capacity_reservations
+                   WHERE user_id = ? AND runtime_released = 0)
+                + (SELECT COUNT(*)
+                   FROM sessions s
+                   WHERE s.user_id = ? AND s.status = 'active' AND s.linked_run_id IS NOT NULL
+                     AND (? IS NULL OR s.session_id != ?)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM acp_linked_capacity_reservations r
+                         WHERE r.session_id = s.session_id
+                           AND r.runtime_slots > 0
+                           AND r.runtime_released = 0
+                     )) AS owner_runtime_slots,
+
+                (SELECT COUNT(*)
+                 FROM sessions
+                 WHERE status = 'active' AND linked_run_id IS NULL)
+                + (SELECT COALESCE(SUM(runtime_slots), 0)
+                   FROM acp_linked_capacity_reservations
+                   WHERE runtime_released = 0)
+                + (SELECT COUNT(*)
+                   FROM sessions s
+                   WHERE s.status = 'active' AND s.linked_run_id IS NOT NULL
+                     AND (? IS NULL OR s.session_id != ?)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM acp_linked_capacity_reservations r
+                         WHERE r.session_id = s.session_id
+                           AND r.runtime_slots > 0
+                           AND r.runtime_released = 0
+                     )) AS global_runtime_slots
             """,
             (
                 user_id,
@@ -953,6 +1008,13 @@ class ACPLinkedStore:
                 exclude_receipt_id,
                 exclude_receipt_id,
                 exclude_receipt_id,
+                user_id,
+                user_id,
+                user_id,
+                exclude_session_id,
+                exclude_session_id,
+                exclude_session_id,
+                exclude_session_id,
             ),
         ).fetchone()
         assert row is not None  # nosec B101
@@ -963,12 +1025,8 @@ class ACPLinkedStore:
             "global_copies": int(row["global_copies"]),
             "owner_receipts": int(row["owner_receipts"]),
             "global_receipts": int(row["global_receipts"]),
-            "owner_runtime_slots": ACPSessionsDB._count_active_runtime_slots(
-                conn, user_id, exclude_session_id=exclude_session_id
-            ),
-            "global_runtime_slots": ACPSessionsDB._count_active_runtime_slots(
-                conn, None, exclude_session_id=exclude_session_id
-            ),
+            "owner_runtime_slots": int(row["owner_runtime_slots"]),
+            "global_runtime_slots": int(row["global_runtime_slots"]),
         }
 
     def capacity_usage(self, user_id: int) -> dict[str, int]:
@@ -1190,8 +1248,8 @@ class ACPLinkedStore:
         with self._write_tx() as conn:
             candidates = conn.execute(
                 """
-                SELECT session_id, user_id, linked_run_id, linked_branch_id, linked_generation,
-                       linked_conversation_activity_at, last_activity_at, created_at
+                SELECT session_id, user_id, status, linked_run_id, linked_branch_id, linked_generation,
+                       linked_teardown_verified, linked_conversation_activity_at, last_activity_at, created_at
                 FROM sessions
                 WHERE linked_run_id IS NOT NULL
                 ORDER BY COALESCE(linked_conversation_activity_at, last_activity_at, created_at) ASC,
@@ -1211,9 +1269,34 @@ class ACPLinkedStore:
                     if anchor is None or anchor > cutoff:
                         continue
 
+                unreleased = conn.execute(
+                    """
+                    SELECT 1
+                    FROM acp_linked_capacity_reservations r
+                    LEFT JOIN acp_linked_operation_receipts o ON o.receipt_id = r.receipt_id
+                    WHERE r.runtime_slots > 0
+                      AND r.runtime_released = 0
+                      AND (
+                          r.session_id = ?
+                          OR (o.user_id = ? AND o.run_id = ? AND o.branch_id = ? AND o.generation = ?)
+                      )
+                    LIMIT 1
+                    """,
+                    (
+                        sid,
+                        sess["user_id"],
+                        sess["linked_run_id"],
+                        sess["linked_branch_id"],
+                        sess["linked_generation"],
+                    ),
+                ).fetchone()
+                if unreleased is not None:
+                    continue
+
                 gen_receipts = conn.execute(
                     """
-                    SELECT kind, state, runtime_state, runtime_stopped, resources_destroyed, not_created
+                    SELECT kind, state, runtime_state, runtime_stopped,
+                           resources_destroyed, not_created, refs_reconciled
                     FROM acp_linked_operation_receipts
                     WHERE session_id = ?
                        OR (user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?)
@@ -1226,25 +1309,17 @@ class ACPLinkedStore:
                         sess["linked_generation"],
                     ),
                 ).fetchall()
-                if not gen_receipts:
-                    continue
-                if any(r["state"] in {"pending", "recovery_required"} for r in gen_receipts):
-                    continue
-                lifecycle_receipts = [r for r in gen_receipts if r["kind"] in {"create", "reopen", "stop"}]
-                if not lifecycle_receipts:
-                    continue
-                if any(r["runtime_state"] != "stopped" or not _is_receipt_stopped(r) for r in lifecycle_receipts):
-                    continue
-
-                unreleased = conn.execute(
-                    """
-                    SELECT 1 FROM acp_linked_capacity_reservations
-                    WHERE session_id = ? AND runtime_slots > 0 AND runtime_released = 0
-                    LIMIT 1
-                    """,
-                    (sid,),
-                ).fetchone()
-                if unreleased is not None:
+                if gen_receipts:
+                    if any(r["state"] in {"pending", "recovery_required"} for r in gen_receipts):
+                        continue
+                    if any(int(r["refs_reconciled"]) != 1 for r in gen_receipts):
+                        continue
+                    lifecycle_receipts = [r for r in gen_receipts if r["kind"] in {"create", "reopen", "stop"}]
+                    if not lifecycle_receipts:
+                        continue
+                    if any(r["runtime_state"] != "stopped" or not _is_receipt_stopped(r) for r in lifecycle_receipts):
+                        continue
+                elif not bool(sess["linked_teardown_verified"]) or sess["status"] != "closed":
                     continue
 
                 conn.execute(
@@ -1252,8 +1327,20 @@ class ACPLinkedStore:
                     UPDATE acp_linked_capacity_reservations
                     SET storage_released = 1, updated_at = ?
                     WHERE session_id = ?
+                       OR receipt_id IN (
+                           SELECT receipt_id
+                           FROM acp_linked_operation_receipts
+                           WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                       )
                     """,
-                    (now_iso, sid),
+                    (
+                        now_iso,
+                        sid,
+                        sess["user_id"],
+                        sess["linked_run_id"],
+                        sess["linked_branch_id"],
+                        sess["linked_generation"],
+                    ),
                 )
                 conn.execute("DELETE FROM sessions WHERE session_id = ?", (sid,))
                 reclaimed += 1
@@ -1286,7 +1373,9 @@ class ACPLinkedStore:
                 WHERE state = 'completed'
                   AND refs_reconciled = 1
                   AND completed_at IS NOT NULL
-                ORDER BY completed_at ASC, receipt_id ASC
+                ORDER BY CASE WHEN kind = 'prompt' THEN 0 ELSE 1 END ASC,
+                         completed_at ASC,
+                         receipt_id ASC
                 """
             ).fetchall()
             for rcpt in candidates:
@@ -1314,17 +1403,24 @@ class ACPLinkedStore:
                 gen_rows = conn.execute(
                     """
                     SELECT receipt_id, kind, state, runtime_state,
-                           runtime_stopped, resources_destroyed, not_created
+                           runtime_stopped, resources_destroyed, not_created, refs_reconciled
                     FROM acp_linked_operation_receipts
                     WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
                     """,
                     (rcpt["user_id"], rcpt["run_id"], rcpt["branch_id"], rcpt["generation"]),
                 ).fetchall()
-                if any(g["state"] != "completed" for g in gen_rows):
+                if any(g["state"] != "completed" or int(g["refs_reconciled"]) != 1 for g in gen_rows):
                     continue
                 lifecycle_rows = [g for g in gen_rows if g["kind"] in {"create", "reopen", "stop"}]
                 if not lifecycle_rows or any(
                     g["runtime_state"] != "stopped" or not _is_receipt_stopped(g) for g in lifecycle_rows
+                ):
+                    continue
+
+                if (
+                    rcpt["kind"] in {"create", "reopen", "stop"}
+                    and len(lifecycle_rows) == 1
+                    and any(g["kind"] == "prompt" for g in gen_rows)
                 ):
                     continue
 
@@ -1342,16 +1438,74 @@ class ACPLinkedStore:
                 if unreleased_gen is not None:
                     continue
 
+                res_session_id = res["session_id"] if res is not None else None
+                matching_sessions = conn.execute(
+                    """
+                    SELECT session_id, status, linked_teardown_verified
+                    FROM sessions
+                    WHERE linked_run_id IS NOT NULL
+                      AND (
+                          (? IS NOT NULL AND session_id = ?)
+                          OR (? IS NOT NULL AND session_id = ?)
+                          OR (user_id = ? AND linked_run_id = ? AND linked_branch_id = ? AND linked_generation = ?)
+                      )
+                    """,
+                    (
+                        res_session_id,
+                        res_session_id,
+                        rcpt["session_id"],
+                        rcpt["session_id"],
+                        rcpt["user_id"],
+                        rcpt["run_id"],
+                        rcpt["branch_id"],
+                        rcpt["generation"],
+                    ),
+                ).fetchall()
+
+                if (
+                    rcpt["kind"] in {"create", "reopen", "stop"}
+                    and len(lifecycle_rows) == 1
+                    and any(
+                        not bool(s["linked_teardown_verified"]) or s["status"] != "closed" for s in matching_sessions
+                    )
+                ):
+                    continue
+
                 if res is not None:
-                    if not int(res["storage_released"]) and int(res["history_bytes"]) > 0 and res["session_id"]:
-                        conn.execute(
-                            """
-                            UPDATE sessions
-                            SET linked_history_bytes = MAX(linked_history_bytes, ?)
-                            WHERE session_id = ? AND linked_run_id IS NOT NULL
-                            """,
-                            (int(res["history_bytes"]), res["session_id"]),
-                        )
+                    needs_storage_transfer = not int(res["storage_released"]) and (
+                        int(res["history_bytes"]) > 0 or int(res["copies"]) > 0
+                    )
+                    if needs_storage_transfer:
+                        if not matching_sessions:
+                            continue
+                        for target_sess in matching_sessions:
+                            total_reserved = conn.execute(
+                                """
+                                SELECT COALESCE(SUM(r2.history_bytes), 0)
+                                FROM acp_linked_capacity_reservations r2
+                                LEFT JOIN acp_linked_operation_receipts o2 ON o2.receipt_id = r2.receipt_id
+                                WHERE r2.storage_released = 0
+                                  AND (
+                                      r2.session_id = ?
+                                      OR (o2.user_id = ? AND o2.run_id = ? AND o2.branch_id = ? AND o2.generation = ?)
+                                  )
+                                """,
+                                (
+                                    target_sess["session_id"],
+                                    rcpt["user_id"],
+                                    rcpt["run_id"],
+                                    rcpt["branch_id"],
+                                    rcpt["generation"],
+                                ),
+                            ).fetchone()[0]
+                            conn.execute(
+                                """
+                                UPDATE sessions
+                                SET linked_history_bytes = MAX(linked_history_bytes, ?)
+                                WHERE session_id = ? AND linked_run_id IS NOT NULL
+                                """,
+                                (int(total_reserved), target_sess["session_id"]),
+                            )
                     conn.execute("DELETE FROM acp_linked_capacity_reservations WHERE receipt_id = ?", (rid,))
                 conn.execute("DELETE FROM acp_linked_operation_receipts WHERE receipt_id = ?", (rid,))
                 reclaimed += 1

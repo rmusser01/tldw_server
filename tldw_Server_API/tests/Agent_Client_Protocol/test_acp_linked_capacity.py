@@ -634,6 +634,7 @@ def test_reclaim_history_ignores_lineage_pins_protects_live_and_respects_batch_l
             )
             is True
         )
+        store.mark_refs_reconciled(r1)
 
         # Gen 2 is active and points its lineage root to gen-1.
         r2 = store.claim_operation(branch, 1, 0, "c2", "reopen", "fp-c2")
@@ -651,7 +652,7 @@ def test_reclaim_history_ignores_lineage_pins_protects_live_and_respects_batch_l
             history_bytes=512,
         )
 
-        # Branch 2: stopped + age-expired reconciled head.
+        # Branch 2: stopped + reconciled + age-expired reconciled head.
         r3, _b2 = _seed_active_linked(
             store,
             run_id="run-2",
@@ -668,8 +669,9 @@ def test_reclaim_history_ignores_lineage_pins_protects_live_and_respects_batch_l
             )
             is True
         )
+        store.mark_refs_reconciled(r3)
 
-        # Branch 3: stopped, unreferenced, but has a pending prompt receipt -> must NOT be reclaimed!
+        # Branch 3: stopped + reconciled, unreferenced, but has a pending prompt receipt -> must NOT be reclaimed!
         r4, b3 = _seed_active_linked(
             store,
             run_id="run-3",
@@ -687,6 +689,7 @@ def test_reclaim_history_ignores_lineage_pins_protects_live_and_respects_batch_l
             )
             is True
         )
+        store.mark_refs_reconciled(r4)
 
         reclaimed_first = store.reclaim_history(now, {"gen-2", "expired-head"}, retention_days=30, batch_limit=1)
         assert reclaimed_first == 1
@@ -700,6 +703,334 @@ def test_reclaim_history_ignores_lineage_pins_protects_live_and_respects_batch_l
         assert db.get_session("gen-2") is not None
         assert db.get_session("pending-prompt-gen") is not None
         assert store.capacity_usage(7)["owner_runtime_slots"] == 1
+    finally:
+        db.close()
+
+
+def test_reclaim_history_rejects_unreconciled_receipts_and_unverified_empty_receipts(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "gc_unreconciled.db"))
+    try:
+        store = ACPLinkedStore(db)
+        limits = _valid_limits(owner_copies=4, global_copies=8, owner_runtime_slots=4, global_runtime_slots=8)
+        now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+        old_ts = (now - timedelta(days=45)).isoformat()
+
+        # Finding 5: verified-stopped, unreferenced superseded generation with refs_reconciled=0 must NOT be reclaimed.
+        r1, _b1 = _seed_active_linked(
+            store,
+            run_id="run-unrec",
+            branch_id="b1",
+            session_id="unrec-1",
+            key="c1",
+            conversation_activity_at=old_ts,
+            limits=limits,
+        )
+        assert (
+            store.mark_stop(
+                r1,
+                StopEvidence(operation_id=r1, runtime_stopped=True, resources_destroyed=True, not_created=False),
+            )
+            is True
+        )
+        assert store.reclaim_history(now, set(), retention_days=0) == 0
+        assert db.get_session("unrec-1") is not None
+
+        # Once reconciled, it can be reclaimed.
+        store.mark_refs_reconciled(r1)
+        assert store.reclaim_history(now, set(), retention_days=0) == 1
+        assert db.get_session("unrec-1") is None
+
+        # Closed linked session with no receipts and linked_teardown_verified=0 must fail closed.
+        store.seed_linked_session(
+            session_id="unverified-orphan",
+            user_id=7,
+            run_id="run-orphan",
+            branch_id="b-orphan",
+            generation=1,
+            conversation_activity_at=old_ts,
+            history_status="saved",
+            history_bytes=128,
+        )
+        db.close_session("unverified-orphan")
+        assert db.get_session("unverified-orphan")["linked_teardown_verified"] is False  # type: ignore[index]
+        assert store.reclaim_history(now, set(), retention_days=0) == 0
+        assert db.get_session("unverified-orphan") is not None
+    finally:
+        db.close()
+
+
+def test_reclaim_completed_receipts_then_reclaim_history_for_previously_closed_session(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "gc_order_two_phase.db"))
+    try:
+        store = ACPLinkedStore(db)
+        limits = _valid_limits(
+            owner_history_bytes=4096,
+            global_history_bytes=8192,
+            owner_copies=4,
+            global_copies=8,
+            owner_runtime_slots=4,
+            global_runtime_slots=8,
+            receipt_replay_seconds=60,
+        )
+        now = datetime.now(timezone.utc)
+        old_ts = (now - timedelta(days=45)).isoformat()
+
+        # Previously close_session()'d session must still receive linked_teardown_verified=1 on verified mark_stop.
+        r1, _b1 = _seed_active_linked(
+            store,
+            run_id="run-sup",
+            branch_id="b1",
+            session_id="sup-1",
+            key="c1",
+            history_bytes=512,
+            conversation_activity_at=now.isoformat(),
+            limits=limits,
+        )
+        db.close_session("sup-1")
+        assert db.get_session("sup-1")["linked_teardown_verified"] is False  # type: ignore[index]
+        assert (
+            store.mark_stop(
+                r1,
+                StopEvidence(operation_id=r1, runtime_stopped=True, resources_destroyed=True, not_created=False),
+            )
+            is True
+        )
+        assert db.get_session("sup-1")["linked_teardown_verified"] is True  # type: ignore[index]
+        store.mark_refs_reconciled(r1)
+
+        r2, _b2 = _seed_active_linked(
+            store,
+            run_id="run-exp",
+            branch_id="b2",
+            session_id="exp-1",
+            key="c2",
+            history_bytes=256,
+            conversation_activity_at=old_ts,
+            limits=limits,
+        )
+        assert (
+            store.mark_stop(
+                r2,
+                StopEvidence(operation_id=r2, runtime_stopped=True, resources_destroyed=True, not_created=False),
+            )
+            is True
+        )
+        assert db.get_session("exp-1")["linked_teardown_verified"] is True  # type: ignore[index]
+        store.mark_refs_reconciled(r2)
+
+        # Receipt GC runs BEFORE history GC (replay window 60s < retention 30d).
+        assert store.reclaim_completed_receipts(now + timedelta(seconds=120)) == 2
+        assert store.get_operation_by_id(r1) is None
+        assert store.get_operation_by_id(r2) is None
+
+        # Bytes & copies remain accurately accounted until reclaim_history runs.
+        mid_usage = store.capacity_usage(7)
+        assert mid_usage["owner_history_bytes"] == 768
+        assert mid_usage["owner_copies"] == 2
+        assert mid_usage["owner_runtime_slots"] == 0
+
+        # Superseded head is reclaimed immediately even with retention_days=-1; age-expired head stays.
+        assert store.reclaim_history(now + timedelta(seconds=120), {"exp-1"}, retention_days=-1) == 1
+        assert db.get_session("sup-1") is None
+        assert db.get_session("exp-1") is not None
+        assert store.capacity_usage(7)["owner_history_bytes"] == 256
+        assert store.capacity_usage(7)["owner_copies"] == 1
+
+        # Age-expired head is reclaimed when retention_days >= 0, dropping bytes & copies to 0.
+        assert store.reclaim_history(now + timedelta(seconds=120), {"exp-1"}, retention_days=30) == 1
+        assert db.get_session("exp-1") is None
+        final_usage = store.capacity_usage(7)
+        assert final_usage["owner_history_bytes"] == 0
+        assert final_usage["owner_copies"] == 0
+        assert final_usage["owner_runtime_slots"] == 0
+    finally:
+        db.close()
+
+
+def test_reclaim_completed_receipts_orders_prompts_before_lifecycle_and_preserves_incremental_bytes(
+    tmp_path: Path,
+) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "gc_prompt_order.db"))
+    try:
+        store = ACPLinkedStore(db)
+        limits = _valid_limits(
+            owner_history_bytes=4096,
+            global_history_bytes=8192,
+            owner_copies=4,
+            global_copies=8,
+            owner_receipts=10,
+            global_receipts=20,
+            owner_runtime_slots=4,
+            global_runtime_slots=8,
+            receipt_replay_seconds=60,
+        )
+        t0 = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+
+        # Finding 2 + Finding 6: create finishes at t0 (512 bytes, 1 copy), prompt finishes at t0+50s (256 bytes, 0 copies).
+        r_create, branch = _seed_active_linked(
+            store,
+            run_id="run-inc",
+            branch_id="b1",
+            session_id="s-inc",
+            key="c1",
+            history_bytes=512,
+            history_status="unavailable",
+            limits=limits,
+        )
+        p_rcpt = store.claim_operation(branch, 1, 0, "p1", "prompt", "pfp-1")
+        store.reserve_capacity(p_rcpt.receipt_id, 256, 0, 1, 0, limits)
+        store.mark_completed(p_rcpt.receipt_id, refs_reconciled=True)
+        assert (
+            store.mark_stop(
+                r_create,
+                StopEvidence(operation_id=r_create, runtime_stopped=True, resources_destroyed=True, not_created=False),
+            )
+            is True
+        )
+        store.mark_refs_reconciled(r_create)
+
+        # Set deterministic completed_at timestamps: create at t0, prompt at t0 + 50s.
+        conn = db._get_conn()
+        with conn:
+            conn.execute(
+                "UPDATE acp_linked_operation_receipts SET completed_at = ? WHERE receipt_id = ?",
+                (t0.isoformat(), r_create),
+            )
+            conn.execute(
+                "UPDATE acp_linked_operation_receipts SET completed_at = ? WHERE receipt_id = ?",
+                ((t0 + timedelta(seconds=50)).isoformat(), p_rcpt.receipt_id),
+            )
+
+        assert store.capacity_usage(7)["owner_history_bytes"] == 768
+        assert store.capacity_usage(7)["owner_copies"] == 1
+
+        # At t0 + 70s, create is past replay window (60s) but prompt is NOT (expires at t0 + 110s).
+        # create must NOT be deleted while prompt still exists!
+        assert store.reclaim_completed_receipts(t0 + timedelta(seconds=70)) == 0
+        assert store.get_operation_by_id(r_create) is not None
+        assert store.get_operation_by_id(p_rcpt.receipt_id) is not None
+
+        # At t0 + 120s, prompt is deleted BEFORE create in the same sweep, preserving 768 bytes and 1 copy
+        # even though s-inc has linked_history_status='unavailable'.
+        assert store.reclaim_completed_receipts(t0 + timedelta(seconds=120)) == 2
+        assert store.get_operation_by_id(p_rcpt.receipt_id) is None
+        assert store.get_operation_by_id(r_create) is None
+        usage_after_gc = store.capacity_usage(7)
+        assert usage_after_gc["owner_history_bytes"] == 768
+        assert usage_after_gc["owner_copies"] == 1
+
+        # Also test that an unbound (session_id=NULL, storage_released=0) receipt with history_bytes > 0 is NOT dropped.
+        b_unbound = BranchRef(user_id=7, run_id="run-unbound", branch_id="b-unbound")
+        r_unbound = store.claim_operation(b_unbound, 0, 0, "cu", "create", "fp-u")
+        store.reserve_capacity(r_unbound.receipt_id, 128, 1, 1, 1, limits)
+        store.mark_stop(
+            r_unbound.receipt_id,
+            StopEvidence(
+                operation_id=r_unbound.receipt_id,
+                runtime_stopped=True,
+                resources_destroyed=True,
+                not_created=False,
+            ),
+        )
+        store.mark_refs_reconciled(r_unbound.receipt_id)
+        assert store.reclaim_completed_receipts(t0 + timedelta(days=2)) == 0
+        assert store.get_operation_by_id(r_unbound.receipt_id) is not None
+        assert store.capacity_usage(7)["owner_history_bytes"] == 768 + 128
+
+        # Contrast: proven not_created=True (storage_released=1, no session row) IS reclaimed cleanly.
+        b_nc = BranchRef(user_id=7, run_id="run-nc", branch_id="b-nc")
+        r_nc = store.claim_operation(b_nc, 0, 0, "cnc", "create", "fp-nc")
+        store.reserve_capacity(r_nc.receipt_id, 128, 1, 1, 1, limits)
+        store.mark_stop(
+            r_nc.receipt_id,
+            StopEvidence(
+                operation_id=r_nc.receipt_id,
+                runtime_stopped=False,
+                resources_destroyed=False,
+                not_created=True,
+            ),
+        )
+        store.mark_refs_reconciled(r_nc.receipt_id)
+        assert store.reclaim_completed_receipts(t0 + timedelta(days=2)) == 1
+        assert store.get_operation_by_id(r_nc.receipt_id) is None
+    finally:
+        db.close()
+
+
+def test_reclaim_completed_receipts_waits_for_unreconciled_sibling_and_batch_order(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "gc_sibling_unrec.db"))
+    try:
+        store = ACPLinkedStore(db)
+        limits = _valid_limits(
+            owner_history_bytes=4096,
+            global_history_bytes=8192,
+            owner_copies=4,
+            global_copies=8,
+            owner_receipts=10,
+            global_receipts=20,
+            owner_runtime_slots=4,
+            global_runtime_slots=8,
+            receipt_replay_seconds=60,
+        )
+        now = datetime.now(timezone.utc)
+        r_create, branch = _seed_active_linked(store, session_id="s-sib", limits=limits)
+        p_unrec = store.claim_operation(branch, 1, 0, "p-unrec", "prompt", "pfp-u")
+        store.reserve_capacity(p_unrec.receipt_id, 0, 0, 1, 0, limits)
+        store.mark_completed(p_unrec.receipt_id, refs_reconciled=False)
+        store.mark_stop(
+            r_create,
+            StopEvidence(operation_id=r_create, runtime_stopped=True, resources_destroyed=True, not_created=False),
+        )
+        store.mark_refs_reconciled(r_create)
+
+        # Sibling prompt is unreconciled -> create cannot be reclaimed.
+        assert store.reclaim_completed_receipts(now + timedelta(days=2)) == 0
+        assert store.get_operation_by_id(r_create) is not None
+
+        # Once reconciled, batch_limit=1 deletes prompt first while keeping create.
+        store.mark_refs_reconciled(p_unrec.receipt_id)
+        assert store.reclaim_completed_receipts(now + timedelta(days=2), batch_limit=1) == 1
+        assert store.get_operation_by_id(p_unrec.receipt_id) is None
+        assert store.get_operation_by_id(r_create) is not None
+
+        assert store.reclaim_completed_receipts(now + timedelta(days=2), batch_limit=1) == 1
+        assert store.get_operation_by_id(r_create) is None
+    finally:
+        db.close()
+
+
+def test_capacity_usage_executes_single_select_and_counts_active_session_with_released_reservation(
+    tmp_path: Path,
+) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "single_select_quota.db"))
+    try:
+        db.configure_quotas(max_concurrent_per_user=1)
+        store = ACPLinkedStore(db)
+        limits = _valid_limits(owner_runtime_slots=2, global_runtime_slots=4)
+        rcpt_id, _ = _seed_active_linked(store, session_id="s-active-rel", limits=limits)
+
+        # Finding 3: capacity_usage must run in ONE single SELECT statement.
+        conn = db._get_conn()
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
+        try:
+            usage = store.capacity_usage(7)
+        finally:
+            conn.set_trace_callback(None)
+        selects = [sql for sql in statements if sql.lstrip().upper().startswith("SELECT")]
+        assert len(selects) == 1
+        assert usage["owner_runtime_slots"] == 1
+
+        # Finding 4: if an active linked session somehow pairs with runtime_released=1, fail closed and count it as 1.
+        with conn:
+            conn.execute(
+                "UPDATE acp_linked_capacity_reservations SET runtime_released = 1 WHERE receipt_id = ?",
+                (rcpt_id,),
+            )
+        assert store.capacity_usage(7)["owner_runtime_slots"] == 1
+        quota_err = db.check_session_quota(7)
+        assert quota_err is not None
+        assert quota_err["current"] == 1
     finally:
         db.close()
 
@@ -722,6 +1053,15 @@ def test_reclaim_completed_receipts_enforces_gates_fk_order_and_keeps_fences(tmp
         r1 = store.claim_operation(b1, 0, 0, "c1", "create", "fp-1")
         store.reserve_capacity(r1.receipt_id, 512, 1, 1, 1, limits)
         store.record_runtime(r1.receipt_id, "s1", "owner-1", 1)
+        store.seed_linked_session(
+            session_id="s1",
+            user_id=7,
+            run_id=b1.run_id,
+            branch_id=b1.branch_id,
+            generation=r1.generation,
+            history_status="saved",
+            history_bytes=512,
+        )
         store.mark_stop(
             r1.receipt_id,
             StopEvidence(operation_id=r1.receipt_id, runtime_stopped=True, resources_destroyed=True, not_created=False),

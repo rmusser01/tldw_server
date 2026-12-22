@@ -87,7 +87,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     linked_history_status TEXT,
     linked_history_bytes INTEGER NOT NULL DEFAULT 0,
     linked_stop_intent_at TEXT,
-    linked_stop_reason TEXT
+    linked_stop_reason TEXT,
+    linked_teardown_verified INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user_status ON sessions(user_id, status);
 CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created_at DESC);
@@ -310,6 +311,7 @@ _BOOL_FIELDS = frozenset({
     "mcp_refresh_tools",
     "auto_terminate_at_budget",
     "budget_exhausted",
+    "linked_teardown_verified",
 })
 
 # Columns that are stored as JSON TEXT but should be returned as parsed objects
@@ -339,6 +341,7 @@ _ALLOWED_MIGRATION_COLUMNS = {
         "linked_history_bytes": "linked_history_bytes INTEGER NOT NULL DEFAULT 0",
         "linked_stop_intent_at": "linked_stop_intent_at TEXT",
         "linked_stop_reason": "linked_stop_reason TEXT",
+        "linked_teardown_verified": "linked_teardown_verified INTEGER NOT NULL DEFAULT 0",
     },
     "agent_registry": {
         "mcp_orchestration": "mcp_orchestration TEXT NOT NULL DEFAULT 'agent_driven'",
@@ -1007,6 +1010,7 @@ class ACPSessionsDB:
             ("linked_history_bytes", "linked_history_bytes INTEGER NOT NULL DEFAULT 0"),
             ("linked_stop_intent_at", "linked_stop_intent_at TEXT"),
             ("linked_stop_reason", "linked_stop_reason TEXT"),
+            ("linked_teardown_verified", "linked_teardown_verified INTEGER NOT NULL DEFAULT 0"),
         ):
             _ensure_column(conn, "sessions", column_name, column_sql)
         execute_sqlite_schema(
@@ -1817,7 +1821,9 @@ class ACPSessionsDB:
                          AND (? IS NULL OR s.session_id != ?)
                          AND NOT EXISTS (
                              SELECT 1 FROM acp_linked_capacity_reservations r
-                             WHERE r.session_id = s.session_id AND r.runtime_slots > 0
+                             WHERE r.session_id = s.session_id
+                               AND r.runtime_slots > 0
+                               AND r.runtime_released = 0
                          ))
                 """,
                 (exclude_session_id, exclude_session_id),
@@ -1837,7 +1843,9 @@ class ACPSessionsDB:
                          AND (? IS NULL OR s.session_id != ?)
                          AND NOT EXISTS (
                              SELECT 1 FROM acp_linked_capacity_reservations r
-                             WHERE r.session_id = s.session_id AND r.runtime_slots > 0
+                             WHERE r.session_id = s.session_id
+                               AND r.runtime_slots > 0
+                               AND r.runtime_released = 0
                          ))
                 """,
                 (user_id, user_id, user_id, exclude_session_id, exclude_session_id),
