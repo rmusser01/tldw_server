@@ -1,5 +1,6 @@
 import asyncio
 import threading
+import time
 
 import pytest
 
@@ -62,7 +63,10 @@ async def test_chat_command_concurrency_respects_rate_limit(
     run_offload = async_execution._run_moderation_offload
 
     async def queued_offload(call, *, scope):
+        queued_at = time.monotonic()
         async with slots:
+            # Each call keeps its full moderation deadline once it holds a slot.
+            scope.deadline += time.monotonic() - queued_at
             return await run_offload(call, scope=scope)
 
     monkeypatch.setattr(async_execution, "_run_moderation_offload", queued_offload)

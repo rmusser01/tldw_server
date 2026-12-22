@@ -103,22 +103,31 @@ async def test_clips_every_span_and_separator_to_budget(tools, monkeypatch):
 @pytest.mark.asyncio
 async def test_timed_out_index_leaves_event_loop_and_cache_available(monkeypatch):
 
-    calls, ticks = [], []
-    release, finished = threading.Event(), threading.Event()
+    calls, loop_ran_while_held, setup_threads = [], [], []
+    release, finished, ticked = threading.Event(), threading.Event(), threading.Event()
+    embedding_setup = execution._embedding_setup
+
+    def recorded_setup(*args, **kwargs):
+        setup_threads.append(threading.get_ident())
+        return embedding_setup(*args, **kwargs)
 
     def slow_batch(texts, *args, **kwargs):
         calls.append(list(texts))
+        # Only a free event loop can tick while this call is held, at any runner speed.
+        ticked.clear()
+        loop_ran_while_held.append(ticked.wait(0.6))
         release.wait(0.6)
         finished.set()
         return [[1, 0, 0] for _ in texts]
 
+    monkeypatch.setattr(execution, "_embedding_setup", recorded_setup)
     monkeypatch.setattr(provider_runtime, "create_embeddings_batch_blocking", slow_batch)
     execution._INTRA_DOC_VEC_CACHE.clear()
 
     async def heartbeat():
         while True:
             await asyncio.sleep(0.01)
-            ticks.append(time.monotonic())
+            ticked.set()
 
     pulse = asyncio.create_task(heartbeat())
     start = time.monotonic()
@@ -130,13 +139,15 @@ async def test_timed_out_index_leaves_event_loop_and_cache_available(monkeypatch
             [doc("a", "first paragraph"), doc("b", "excluded paragraph")], "q", cfg
         )
         assert time.monotonic() - start < 0.35
-        assert ticks  # A blocked event loop records none, however slow the runner.
         assert len(content) <= 8
     finally:
         release.set()
+        completed = await asyncio.to_thread(finished.wait, 1)
         pulse.cancel()
         await asyncio.gather(pulse, return_exceptions=True)
-    assert await asyncio.to_thread(finished.wait, 1)
+    assert completed
+    assert loop_ran_while_held and all(loop_ran_while_held)
+    assert setup_threads and threading.get_ident() not in setup_threads
     assert all("excluded paragraph" not in batch for batch in calls)
     assert not execution._INTRA_DOC_VEC_CACHE
 
