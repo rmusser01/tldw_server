@@ -212,6 +212,20 @@ async def test_default_egress_policy_reaches_the_configured_loopback_server(owne
     assert requests == [{"texts": ["sample"], "model": MODEL}]
 
 
+async def test_denied_destination_is_refused_before_any_request(owner, deployment, monkeypatch):
+    """The real egress policy denies it, so the caller must not warn about a charge."""
+    monkeypatch.setenv("EGRESS_DENYLIST", "127.0.0.1")
+    arrivals = []
+    server = await asyncio.start_server(lambda *stream: arrivals.append(stream), "127.0.0.1", 0)
+    async with server:
+        deployment["embedding_api_url"] = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/embed"
+        route = await vp.resolve_approved_route(owner)
+        with pytest.raises(vp.VectorRequestRefused, match="^vector_request_refused$") as refused:
+            await vp.embed_approved_batch(route, ["sample"], before_send=AsyncMock())
+    assert refused.value.__context__ is None
+    assert not arrivals
+
+
 @pytest.mark.parametrize("status,vector", [(307, [1] * 384), (429, []), (503, []), (200, [1]), (200, [0] * 384)])
 async def test_no_retry_or_fallback(owner, deployment, post, status, vector):
     """Refuse redirects and malformed replies, even with valid-looking bodies."""

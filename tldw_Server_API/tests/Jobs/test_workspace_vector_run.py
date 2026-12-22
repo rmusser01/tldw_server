@@ -13,6 +13,7 @@ from tldw_Server_API.app.core.DB_Management.media_vector_publication import Publ
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
 from tldw_Server_API.app.core.Usage.llm_call_context import current_llm_call_context, llm_call_context
 from tldw_Server_API.app.core.workspace_vector_contract import vector_queue
+from tldw_Server_API.app.core.Workspaces.vector_provider import VectorRequestRefused
 from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import sql
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import DEPLOYMENT, acquire, admit
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import vector_manager as vector_manager
@@ -134,10 +135,47 @@ async def test_no_later_disclosure_or_publication(runtime, reason, monkeypatch):
     job = manager.get_job(attempt.job_id)
     assert job["status"] == {"cancel": "cancelled", "lease": "processing", "withdraw": "processing"}.get(reason, "failed")
     assert "private info" not in str(job)
-    if reason in ("ambiguous", "invalid", "timeout"):
+    # The first batch was sent, so whatever stops the run may still have cost money.
+    if job["status"] == "failed":
         assert job["error_code"] == "workspace_vector_dispatch_uncertain"
-    if reason == "membership":
-        assert job["error_code"] == "workspace_vector_permission_denied"
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+async def test_refusal_before_a_request_claims_only_earlier_charges(runtime, batch):
+    """An egress or policy denial sends nothing, even though the attempt is already marked dispatched."""
+    r = runtime
+    calls = []
+
+    async def refuse(route, texts, *, before_send):
+        await before_send()
+        calls.append(texts)
+        if len(calls) == batch:
+            raise VectorRequestRefused("vector_request_refused")
+        return [[1, 2]] * len(texts)
+
+    r.embed.side_effect = refuse
+    assert await r.run.execute_vector_attempt(r.attempt, manager=r.manager) is None
+    assert len(calls) == batch
+    job = r.manager.get_job(r.attempt.job_id)
+    assert job["status"] == "failed"
+    assert job["error_code"] == (
+        "workspace_vector_attempt_failed" if batch == 1 else "workspace_vector_dispatch_uncertain"
+    )
+
+
+@pytest.mark.parametrize("error", [TimeoutError, LookupError, ValueError])
+async def test_failure_between_paid_batches_keeps_the_charge_warning(runtime, error):
+    r = runtime
+
+    async def paid(route, texts, *, before_send):
+        await before_send()
+        r.validate.side_effect = error("private info")
+        return [[1, 2]] * len(texts)
+
+    r.embed.side_effect = paid
+    await r.run.execute_vector_attempt(r.attempt, manager=r.manager)
+    assert r.embed.await_count == 1
+    assert r.manager.get_job(r.attempt.job_id)["error_code"] == "workspace_vector_dispatch_uncertain"
 
 
 async def test_presence_loss_before_dispatch_leaves_reservation_recoverable(runtime):
@@ -216,7 +254,8 @@ async def test_cutoff_rechecks_permissions_after_last_batch(runtime):
     await r.run.execute_vector_attempt(r.attempt, manager=r.manager)
     assert r.embed.await_count == 1
     r.publish.assert_not_called()
-    assert r.manager.get_job(r.attempt.job_id)["status"] == "failed"
+    job = r.manager.get_job(r.attempt.job_id)
+    assert (job["status"], job["error_code"]) == ("failed", "workspace_vector_dispatch_uncertain")
 
 
 @pytest.mark.parametrize("committed", [True, False])

@@ -17,16 +17,12 @@ from ..Usage.llm_call_context import llm_call_context
 from ..workspace_vector_contract import DOMAIN, RESOURCE, matches_deployment
 from .vector_limits import call_seconds, execution_seconds, plan_batches
 from .vector_policy import load_vector_snapshot, validate_vector_attempt, vector_deployment_id
-from .vector_provider import embed_approved_batch
+from .vector_provider import VectorRequestRefused, embed_approved_batch
 from .vector_publication import (
     prepare_publication,
     publish_vectors,
     recover_publication,
 )
-
-
-class _DispatchUncertain(Exception):
-    """A batch may have incurred a charge. Never automatically retry it."""
 
 
 class _LostAttempt(Exception):
@@ -46,7 +42,10 @@ async def _settle(
     return outcome
 
 
-async def _run(manager: JobManager, attempt: ResourceAttempt, reconciliation: bool) -> PublicationOutcome | None:
+async def _run(
+    manager: JobManager, attempt: ResourceAttempt, reconciliation: bool, sent: set[int],
+) -> PublicationOutcome | None:
+    """Record in sent each batch that may have been charged, however the run ends."""
     start = asyncio.get_running_loop().time()
     reservation = await asyncio.to_thread(
         read_vector_execution, manager, attempt, phase="reconciling" if reconciliation else "reserved",
@@ -93,6 +92,7 @@ async def _run(manager: JobManager, attempt: ResourceAttempt, reconciliation: bo
 
         async def before_send() -> None:
             await checkpoint(sending=True)
+            sent.add(len(vectors))
 
         vectors: list[list[float]] = []
         for batch in batches:
@@ -103,11 +103,8 @@ async def _run(manager: JobManager, attempt: ResourceAttempt, reconciliation: bo
                 if timer.expired() or len(result) != len(batch):
                     raise ValueError("vector_batch_invalid")
                 vectors.extend(route.space.query_vector(values) for values in result)
-            except PermissionError:
-                raise
-            except (OSError, RuntimeError, ValueError, TypeError):
-                if dispatched:
-                    raise _DispatchUncertain from None
+            except VectorRequestRefused:
+                sent.discard(len(vectors))
                 raise
 
         await checkpoint()
@@ -136,12 +133,11 @@ async def _run_as_owner(
         scoped_context(user_id=int(owner), is_admin=False),
         llm_call_context(user_id=int(owner), operation="embeddings", endpoint="workspace_vector"),
     ):
+        sent: set[int] = set()
         try:
-            return await _run(manager, attempt, reconciliation)
+            return await _run(manager, attempt, reconciliation, sent)
         except _LostAttempt:
             return None
-        except _DispatchUncertain:
-            reason = "workspace_vector_dispatch_uncertain"
         except PermissionError:
             reason = "workspace_vector_permission_denied"
         except TimeoutError:
@@ -150,6 +146,9 @@ async def _run_as_owner(
             reason = "workspace_vector_source_unavailable"
         except (OSError, RuntimeError, ValueError, TypeError):
             reason = "workspace_vector_attempt_failed"
+        if sent:
+            # Whatever stopped the run, the owner may still be billed for what was sent.
+            reason = "workspace_vector_dispatch_uncertain"
 
         # The exact lease guard refuses generic failure beyond the publication
         # cutoff. Other backend exceptions propagate to lease recovery.

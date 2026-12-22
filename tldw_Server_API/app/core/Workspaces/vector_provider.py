@@ -50,6 +50,10 @@ _MODELS = {
 }
 
 
+class VectorRequestRefused(RuntimeError):
+    """Policy stopped the request after the dispatch checkpoint, before anything was sent."""
+
+
 @dataclass(frozen=True, slots=True)
 class ApprovedRoute:
     """Nonsecret confirmation evidence. Reacquire the transport at dispatch."""
@@ -256,10 +260,13 @@ async def embed_approved_batch(
     if _checked_deployment(route._owner, signing_key)[0] != route:
         raise RuntimeError("vector_route_changed")
     await before_send()
-    _check_dispatch_context(route._owner)
-    current, endpoint, key = _checked_deployment(route._owner, signing_key)
+    try:
+        _check_dispatch_context(route._owner)
+        current, endpoint, key = _checked_deployment(route._owner, signing_key)
+    except RuntimeError:
+        raise_detached_error(VectorRequestRefused(_UNAVAILABLE))
     if current != route:
-        raise RuntimeError("vector_route_changed")
+        raise VectorRequestRefused("vector_route_changed")
     try:
         async with asyncio.timeout(route.timeout_seconds):
             return await provider_runtime.embed_pinned_local_batch(
@@ -270,5 +277,7 @@ async def embed_approved_batch(
                 api_key=key,
                 timeout=route.timeout_seconds,
             )
+    except (EgressPolicyError, provider_runtime._EmbeddingsRequestRefused):
+        raise_detached_error(VectorRequestRefused("vector_request_refused"))
     except _BOUNDARY_ERRORS:
         raise_detached_error(RuntimeError("vector_provider_failed"))
