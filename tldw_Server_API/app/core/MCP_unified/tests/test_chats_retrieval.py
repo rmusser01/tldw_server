@@ -45,7 +45,7 @@ class FakeChatsDB:
 async def test_chats_get_window_selection_budget():
     mod = ChatsModule(ModuleConfig(name="chats"))
     db = FakeChatsDB()
-    mod._open_db = lambda ctx: db  # type: ignore[attr-defined]
+    mod._open_db = lambda ctx: db  # type: ignore[attr-defined]  # Replace the store with the fake.
 
     # Anchor at m3 (index 3). cpt=1. Budget 25 tokens should include m3 (12), then m2 (10) to reach 22, and stop.
     out = await mod.execute_tool(
