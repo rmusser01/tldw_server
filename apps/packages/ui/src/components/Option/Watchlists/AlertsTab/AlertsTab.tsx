@@ -5,56 +5,57 @@ import {
   Empty,
   Input,
   Modal,
-  Pagination,
   Segmented,
   Select,
-  Skeleton,
   Switch,
-  Tooltip,
-  message
+  Tooltip
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import {
-  Bell,
   BellRing,
   CheckCircle2,
   Edit2,
-  ExternalLink,
   Plus,
   RefreshCw,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
-  X,
-  XCircle
+  X
 } from "lucide-react"
+import { AlertInboxList } from "./AlertInboxList"
+import { AlertRuleDrawer, type AlertRuleFormState } from "./AlertRuleDrawer"
+import { TrackedTopicsPanel } from "./TrackedTopicsPanel"
 import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 import {
   createWatchlistContentAlertRule,
   deleteWatchlistContentAlertRule,
+  fetchAllWatchlistContentAlerts,
   fetchClaimClusters,
   fetchJobClaimClusters,
   fetchWatchlistContentAlertRules,
   fetchWatchlistContentAlerts,
   fetchWatchlistJobs,
   fetchWatchlistSources,
+  markAllWatchlistContentAlertsRead,
   subscribeJobToCluster,
   unsubscribeJobFromCluster,
   updateWatchlistContentAlert,
   updateWatchlistContentAlertRule
 } from "@/services/watchlists"
 import { useWatchlistsCatalog, WatchlistsCatalogPagination } from "../shared/WatchlistsCatalog"
+import { mapWatchlistsError } from "../shared/watchlists-error"
 import { useWatchlistDraftGuard } from "../shared/useWatchlistDraftGuard"
-import { ExpiryInput, NotificationOutcome, RuleExpiry, storedExpiry } from "./AlertLifecycle"
-import { RuleAssistant } from "./RuleAssistant"
+import {
+  RuleExpiry,
+  parseLocalDateTimeInput,
+  storedExpiry
+} from "./AlertLifecycle"
 import { useWatchlistDraft } from "../shared/useWatchlistDraft"
-import { RuleTrial } from "./RuleTrial"
 import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
 import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { useDebounce } from "@/hooks/useDebounce"
-import { safeExternalUrl } from "@/utils/safe-external-url"
+import { sanitizeServerErrorMessage } from "@/utils/server-error-message"
 import { useWatchlistsStore } from "@/store/watchlists"
-import { formatRelativeTime } from "@/utils/dateFormatters"
 import type {
   ClaimCluster,
   WatchlistClusterSubscription,
@@ -76,25 +77,31 @@ type AlertsSubView = "inbox" | "rules" | "topics"
 
 const ALERTS_PAGE_SIZE = 50
 const ALERTS_FILTER_DEBOUNCE_MS = 300
+const BULK_CONCURRENCY = 4
 const EMPTY_RULES: WatchlistContentAlertRule[] = []
 const EMPTY_ALERTS: WatchlistContentAlert[] = []
 const EMPTY_JOBS: WatchlistJob[] = []
 const EMPTY_CLUSTERS: ClaimCluster[] = []
 const EMPTY_SUBSCRIPTIONS: WatchlistClusterSubscription[] = []
 
-interface RuleFormState {
-  id: number | null
-  name: string
-  rule_kind: WatchlistContentAlertRuleKind
-  match_mode: WatchlistContentAlertMatchMode
-  pattern: string
-  severity: WatchlistContentAlertSeverity
-  sourceTags: string[]
-  constraints?: WatchlistContentAlertRule["source_constraints"]
-  metadata?: WatchlistContentAlertRule["metadata"]
-  snoozeUntil?: string | null
-  expiresUtc?: string
+const runInChunks = async <T, R>(
+  items: T[],
+  chunkSize: number,
+  worker: (item: T) => Promise<R>
+): Promise<R[]> => {
+  const results: R[] = []
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize)
+    const settled = await Promise.all(chunk.map(worker))
+    results.push(...settled)
+  }
+  return results
 }
+
+const escapeRegexLiteral = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+type RuleFormState = AlertRuleFormState
 
 const DEFAULT_RULE_FORM: RuleFormState = {
   id: null,
@@ -106,14 +113,24 @@ const DEFAULT_RULE_FORM: RuleFormState = {
   sourceTags: []
 }
 
+// Honest matchers exposed on creation (Decision A4). Legacy descriptor/classification/entity remain readable/editable on existing saved rules.
+const CREATION_RULE_KIND_VALUES: WatchlistContentAlertRuleKind[] = [
+  "keyword",
+  "phrase",
+  "regex",
+  "cve",
+  "ioc"
+]
+
 const RULE_KIND_VALUES: WatchlistContentAlertRuleKind[] = [
   "keyword",
+  "phrase",
+  "regex",
+  "cve",
+  "ioc",
   "descriptor",
   "classification",
-  "entity",
-  "ioc",
-  "cve",
-  "regex"
+  "entity"
 ]
 
 const MATCH_MODE_VALUES: WatchlistContentAlertMatchMode[] = ["contains", "exact", "regex"]
@@ -170,20 +187,61 @@ const draftRule = (form: RuleFormState): WatchlistContentAlertRuleCreate => ({
   source_constraints: getScope(form)
 })
 
-const FixedScope = ({ scope }: { scope: RuleFormState["constraints"] }) => {
+const FixedScope = ({
+  scope,
+  sourceNameById,
+  onRemoveSourceId
+}: {
+  scope: RuleFormState["constraints"]
+  sourceNameById?: Map<number, string>
+  onRemoveSourceId?: (sourceId: number) => void
+}) => {
   const { t } = useTranslation("watchlists")
   const labels: Record<string, string> = {
-    source_ids: t("alerts.feedIds", "Feed IDs"),
+    source_ids: t("alerts.feedScope", "Scoped feeds"),
     source_types: t("alerts.feedTypes", "Feed types"),
     url_contains: t("alerts.urlContains", "Feed URL contains")
   }
-  const entries = Object.entries(scope ?? {}).filter(([key]) => key !== "source_tags")
-  if (!entries.length) return null
+  const sourceIds = Array.isArray(scope?.source_ids)
+    ? scope.source_ids.map((id) => Number(id)).filter((id) => Number.isFinite(id))
+    : []
+  const otherEntries = Object.entries(scope ?? {}).filter(
+    ([key]) => key !== "source_tags" && key !== "source_ids"
+  )
+  if (!sourceIds.length && !otherEntries.length) return null
   return (
-    <div className="mt-2 break-words text-sm">
-      {t("alerts.fixedScope", "Feed restrictions (read-only)")}
-      {entries.map(([key, value]) => (
-        <div key={key}>{Object.hasOwn(labels, key) ? labels[key] : key} · {Array.isArray(value) ? value.join(", ") : JSON.stringify(value)}</div>
+    <div className="mt-2 space-y-1.5 break-words text-xs text-text-muted">
+      {sourceIds.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="watchlists-alert-rule-source-chips">
+          <span className="font-medium text-text">{labels.source_ids}:</span>
+          {sourceIds.map((id) => {
+            const label = sourceNameById?.get(id) || t("alerts.feedFallback", "Feed #{{id}}", { id })
+            return (
+              <span
+                key={id}
+                className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs text-text"
+              >
+                <span>{label}</span>
+                {onRemoveSourceId && (
+                  <button
+                    type="button"
+                    aria-label={t("alerts.removeFeedScopeAria", "Remove feed scope: {{name}}", { name: label })}
+                    onClick={() => onRemoveSourceId(id)}
+                    className="inline-flex min-h-6 min-w-6 items-center justify-center rounded-full text-text-muted hover:bg-surface2 hover:text-text"
+                    data-testid={`watchlists-alert-remove-source-scope-${id}`}
+                  >
+                    <X className="h-3 w-3" aria-hidden />
+                  </button>
+                )}
+              </span>
+            )
+          })}
+        </div>
+      )}
+      {otherEntries.map(([key, value]) => (
+        <div key={key}>
+          {Object.hasOwn(labels, key) ? labels[key] : key} · {Array.isArray(value) ? value.join(", ") : JSON.stringify(value)}
+        </div>
       ))}
     </div>
   )
@@ -254,12 +312,23 @@ export const testRulePatternMatch = (
       }
     }
   }
+  if (ruleKind === "cve") {
+    const regex = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegexLiteral(trimmedPattern)}(?![A-Za-z0-9_-])`, "i")
+    const match = regex.exec(sampleText)
+    return match ? { matched: true, matchText: match[0] } : { matched: false }
+  }
+  if (ruleKind === "ioc") {
+    const regex = new RegExp(`(?<![A-Za-z0-9._:/-])${escapeRegexLiteral(trimmedPattern)}(?![A-Za-z0-9._:/-])`, "i")
+    const match = regex.exec(sampleText)
+    return match ? { matched: true, matchText: match[0] } : { matched: false }
+  }
+  if (matchMode === "exact") {
+    const regex = new RegExp(`(?<![A-Za-z0-9_])${escapeRegexLiteral(trimmedPattern)}(?![A-Za-z0-9_])`, "i")
+    const match = regex.exec(sampleText)
+    return match ? { matched: true, matchText: match[0] } : { matched: false }
+  }
   const lowerPattern = trimmedPattern.toLowerCase()
   const lowerSample = sampleText.toLowerCase()
-  if (matchMode === "exact") {
-    const matched = sampleText === trimmedPattern
-    return matched ? { matched: true, matchText: sampleText } : { matched: false }
-  }
   const idx = lowerSample.indexOf(lowerPattern)
   if (idx === -1) return { matched: false }
   return {
@@ -278,6 +347,7 @@ const useSafeNavigate = () => {
 
 export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> = ({ onDirtyChange }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const navigate = useSafeNavigate()
   const [modal, modalContextHolder] = Modal.useModal()
 
@@ -291,6 +361,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const setItemsSelectedSourceId = useWatchlistsStore((s) => s.setItemsSelectedSourceId)
   const setItemsSearchQuery = useWatchlistsStore((s) => s.setItemsSearchQuery)
+  const jumpToWatchlistItem = useWatchlistsStore((s) => s.jumpToWatchlistItem)
   const setSourcesSearch = useWatchlistsStore((s) => s.setSourcesSearch)
   const setRunsJobFilter = useWatchlistsStore((s) => s.setRunsJobFilter)
   const setRunsStatusFilter = useWatchlistsStore((s) => s.setRunsStatusFilter)
@@ -329,6 +400,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
       : "all"
   const [sourceFilter, setSourceFilter] = useState("all")
   const [searchText, setSearchText] = useState("")
+  const [inboxMoreFiltersOpen, setInboxMoreFiltersOpen] = useState(false)
   const [alertsPage, setAlertsPage] = useState(1)
   const [updatingAlertId, setUpdatingAlertId] = useState<number | null>(null)
   const [selectedAlertIds, setSelectedAlertIds] = useState<number[]>([])
@@ -341,6 +413,8 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
   const [ruleEnabledFilter, setRuleEnabledFilter] = useState<RuleEnabledFilter>("all")
   const [selectedRuleIds, setSelectedRuleIds] = useState<number[]>([])
   const [bulkRulesUpdating, setBulkRulesUpdating] = useState(false)
+  const [advancedRuleOptionsOpen, setAdvancedRuleOptionsOpen] = useState(false)
+  const debouncedRuleSearch = useDebounce(ruleSearchText, ALERTS_FILTER_DEBOUNCE_MS)
 
   // Tracked topics (claim clusters) sub-view state
   const [topicMonitorSelection, setTopicMonitorSelection] = useState<number | null | "auto">("auto")
@@ -366,15 +440,33 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
     }
   }, [alertsRuleFilter])
 
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const win = window as { __tldwWatchlistsOpenAlertsTopics?: boolean }
+    if (win.__tldwWatchlistsOpenAlertsTopics) {
+      delete win.__tldwWatchlistsOpenAlertsTopics
+      setSubView("topics")
+    }
+    const handleOpenTopics = () => {
+      delete win.__tldwWatchlistsOpenAlertsTopics
+      setSubView("topics")
+    }
+    window.addEventListener("tldw-watchlists-open-alerts-topics", handleOpenTopics)
+    return () => {
+      window.removeEventListener("tldw-watchlists-open-alerts-topics", handleOpenTopics)
+    }
+  }, [])
+
   const ruleKindLabels: Record<WatchlistContentAlertRuleKind, string> = useMemo(
     () => ({
       keyword: t("watchlists:alerts.ruleKinds.keyword", "Keyword"),
-      descriptor: t("watchlists:alerts.ruleKinds.descriptor", "Descriptor"),
-      classification: t("watchlists:alerts.ruleKinds.classification", "Classification"),
-      entity: t("watchlists:alerts.ruleKinds.entity", "Entity"),
-      ioc: t("watchlists:alerts.ruleKinds.ioc", "IOC"),
+      phrase: t("watchlists:alerts.ruleKinds.phrase", "Phrase"),
+      regex: t("watchlists:alerts.ruleKinds.regex", "Regex"),
       cve: t("watchlists:alerts.ruleKinds.cve", "CVE"),
-      regex: t("watchlists:alerts.ruleKinds.regex", "Regex")
+      ioc: t("watchlists:alerts.ruleKinds.ioc", "IOC"),
+      descriptor: t("watchlists:alerts.ruleKinds.descriptor", "Descriptor (legacy)"),
+      classification: t("watchlists:alerts.ruleKinds.classification", "Classification (legacy)"),
+      entity: t("watchlists:alerts.ruleKinds.entity", "Entity (legacy)")
     }),
     [t]
   )
@@ -385,19 +477,22 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
   > = useMemo(
     () => ({
       keyword: {
-        placeholder: t("watchlists:alerts.ruleGuidance.keywordPlaceholder", "e.g., supply chain compromise")
+        placeholder: t("watchlists:alerts.ruleGuidance.keywordPlaceholder", "e.g., ransomware")
+      },
+      phrase: {
+        placeholder: t("watchlists:alerts.ruleGuidance.phrasePlaceholder", "e.g., supply chain compromise")
       },
       descriptor: {
         placeholder: t("watchlists:alerts.ruleGuidance.descriptorPlaceholder", "e.g., active exploitation")
       },
       classification: {
-        placeholder: t("watchlists:alerts.ruleGuidance.classificationPlaceholder", "e.g., ransomware, zero-day")
+        placeholder: t("watchlists:alerts.ruleGuidance.classificationPlaceholder", "e.g., ransomware")
       },
       entity: {
-        placeholder: t("watchlists:alerts.ruleGuidance.entityPlaceholder", "e.g., OpenSSL, APT29")
+        placeholder: t("watchlists:alerts.ruleGuidance.entityPlaceholder", "e.g., OpenSSL")
       },
       ioc: {
-        placeholder: t("watchlists:alerts.ruleGuidance.iocPlaceholder", "e.g., 198.51.100.42 or evil.example")
+        placeholder: t("watchlists:alerts.ruleGuidance.iocPlaceholder", "e.g., 198.51.100.42")
       },
       cve: {
         placeholder: t("watchlists:alerts.ruleGuidance.cvePlaceholder", "e.g., CVE-2026-12345")
@@ -411,8 +506,8 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
 
   const matchModeLabels: Record<WatchlistContentAlertMatchMode, string> = useMemo(
     () => ({
-      contains: t("watchlists:alerts.matchModes.contains", "Contains"),
-      exact: t("watchlists:alerts.exactHint", "Entire combined text, case-sensitive"),
+      contains: t("watchlists:alerts.matchModes.contains", "Contains (substring)"),
+      exact: t("watchlists:alerts.exactHintWord", "Whole word / exact token (ignores case)"),
       regex: t("watchlists:alerts.matchModes.regex", "Regex")
     }),
     [t]
@@ -439,7 +534,15 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
     [t]
   )
 
-  const ruleKindOptions = useMemo(
+  const ruleKindOptions = useMemo(() => {
+    const allowed = new Set<WatchlistContentAlertRuleKind>(CREATION_RULE_KIND_VALUES)
+    if (ruleForm.id != null && !allowed.has(ruleForm.rule_kind)) {
+      allowed.add(ruleForm.rule_kind)
+    }
+    return Array.from(allowed).map((value) => ({ value, label: ruleKindLabels[value] }))
+  }, [ruleForm.id, ruleForm.rule_kind, ruleKindLabels])
+
+  const ruleFilterKindOptions = useMemo(
     () => RULE_KIND_VALUES.map((value) => ({ value, label: ruleKindLabels[value] })),
     [ruleKindLabels]
   )
@@ -475,18 +578,59 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
     size: ALERTS_PAGE_SIZE
   }
 
+  const ruleQueryFilters = useMemo(
+    () => ({
+      q: debouncedRuleSearch.trim() || undefined,
+      kind: ruleKindFilter === "all" ? undefined : ruleKindFilter,
+      severity: ruleSeverityFilter === "all" ? undefined : ruleSeverityFilter,
+      enabled:
+        ruleEnabledFilter === "all"
+          ? undefined
+          : ruleEnabledFilter === "enabled"
+    }),
+    [debouncedRuleSearch, ruleEnabledFilter, ruleKindFilter, ruleSeverityFilter]
+  )
+
+  const ruleCatalogScope = useMemo(
+    () =>
+      JSON.stringify([
+        selectedWatchlistId,
+        debouncedRuleSearch.trim(),
+        ruleKindFilter,
+        ruleSeverityFilter,
+        ruleEnabledFilter
+      ]),
+    [
+      debouncedRuleSearch,
+      ruleEnabledFilter,
+      ruleKindFilter,
+      ruleSeverityFilter,
+      selectedWatchlistId
+    ]
+  )
+
   const catalog = useWatchlistsCatalog(
     "alert-rules",
-    selectedWatchlistId,
-    (params, signal) => fetchWatchlistContentAlertRules(selectedWatchlistId!, params, signal),
+    ruleCatalogScope,
+    (params, signal) =>
+      fetchWatchlistContentAlertRules(
+        selectedWatchlistId!,
+        { ...params, ...ruleQueryFilters },
+        signal
+      ),
     selectedWatchlistId != null
   )
   const rulesQuery = catalog.query
   const alertsQuery = useWatchlistsQuery(
     "alerts",
-    { watchlist_id: selectedWatchlistId, ...alertParams },
-    ({ signal }) => fetchWatchlistContentAlerts(selectedWatchlistId!, alertParams, signal),
-    { enabled: selectedWatchlistId != null }
+    { watchlist_id: selectedWatchlistId ?? "all", ...alertParams },
+    ({ signal }) =>
+      selectedWatchlistId != null
+        ? fetchWatchlistContentAlerts(selectedWatchlistId, alertParams, signal)
+        : typeof fetchAllWatchlistContentAlerts === "function"
+          ? fetchAllWatchlistContentAlerts(alertParams, signal)
+          : Promise.resolve({ items: EMPTY_ALERTS, total: 0, page: 1, size: ALERTS_PAGE_SIZE, has_more: false }),
+    { enabled: selectedWatchlistId != null || typeof fetchAllWatchlistContentAlerts === "function" }
   )
   const sourcesParams = { watchlist_id: selectedWatchlistId ?? undefined, page: 1, size: 200 }
   const { data: sourcesPage } = useWatchlistsQuery(
@@ -494,6 +638,10 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
     sourcesParams,
     ({ signal }) => fetchWatchlistSources(sourcesParams, signal),
     { enabled: selectedWatchlistId != null }
+  )
+  const sourceNameById = useMemo(
+    () => new Map<number, string>((sourcesPage?.items ?? []).map((source) => [source.id, source.name])),
+    [sourcesPage?.items]
   )
 
   // Tracked Topics queries (loaded when viewing topics sub-view)
@@ -691,6 +839,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
     setRuleTestSample("")
     setOriginalForm(DEFAULT_RULE_FORM)
     setRuleForm(DEFAULT_RULE_FORM)
+    setAdvancedRuleOptionsOpen(false)
     setRuleFormError(null)
     setSavedRule(null)
     editorSession.current = {}
@@ -707,6 +856,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
       return
     }
     openCreateRule()
+    setAdvancedRuleOptionsOpen(true)
     setRuleForm({
       ...DEFAULT_RULE_FORM,
       name: alertSeed.title.slice(0, 200),
@@ -714,11 +864,12 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
       constraints: { source_ids: [alertSeed.sourceId] }
     })
     setAlertSeed(null)
-  }, [alertSeed, dirty, openCreateRule, selectedWatchlistId, setAlertSeed, t])
+  }, [alertSeed, dirty, message, openCreateRule, selectedWatchlistId, setAlertSeed, t])
 
   const openEditRule = useCallback((rule: WatchlistContentAlertRule) => {
     setSubView("rules")
     setRuleTestSample("")
+    const sourceTags = normalizeSourceTags(rule.source_constraints?.source_tags)
     const form: RuleFormState = {
       id: rule.id,
       name: rule.name,
@@ -728,8 +879,16 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
       severity: rule.severity,
       metadata: rule.metadata,
       constraints: rule.source_constraints,
-      sourceTags: normalizeSourceTags(rule.source_constraints?.source_tags)
+      sourceTags
     }
+    setAdvancedRuleOptionsOpen(
+      Boolean(
+        sourceTags.length > 0 ||
+        (rule.source_constraints && Object.keys(rule.source_constraints).length > 0) ||
+        snoozeValue(rule.metadata) ||
+        storedExpiry(rule.metadata)
+      )
+    )
     setOriginalForm(form)
     setRuleForm(form)
     setRuleFormError(null)
@@ -810,12 +969,12 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
       const metadata = { ...ruleForm.metadata }
       if (ruleForm.snoozeUntil !== undefined) metadata.notification_snooze_until = ruleForm.snoozeUntil
       if (ruleForm.expiresUtc !== undefined) {
-        const expiry = new Date(ruleForm.expiresUtc + "Z")
-        if (ruleForm.expiresUtc && (!Number.isFinite(expiry.getTime()) || expiry.getTime() <= Date.now())) {
-          setRuleFormError(t("watchlists:alerts.invalidExpiry", "Choose a future time in UTC or clear the end date."))
+        const expiry = ruleForm.expiresUtc ? parseLocalDateTimeInput(ruleForm.expiresUtc) : null
+        if (ruleForm.expiresUtc && (!expiry || expiry.getTime() <= Date.now())) {
+          setRuleFormError(t("watchlists:alerts.invalidExpiryLocal", "Choose a future local date/time or clear the end date."))
           return
         }
-        metadata.alert_expires_at = ruleForm.expiresUtc ? expiry.toISOString() : null
+        metadata.alert_expires_at = expiry ? expiry.toISOString() : null
       }
       changes.metadata = metadata
     }
@@ -836,9 +995,14 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
         setSavedRule({ owner: selectedWatchlistId, name })
       }
       await invalidateWatchlists("alert-rules", "alerts")
-    } catch {
+    } catch (err) {
       if (editorSession.current === session) {
-        setRuleFormError(t("watchlists:alerts.validation.saveFailed", "Failed to save content alert rule"))
+        setRuleFormError(
+          sanitizeServerErrorMessage(
+            err,
+            t("watchlists:alerts.validation.saveFailed", "Failed to save content alert rule")
+          )
+        )
       }
     } finally {
       if (editorSession.current === session) setRuleSaving(false)
@@ -869,10 +1033,8 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
       if (selectedWatchlistId == null || selectedRuleIds.length === 0) return
       setBulkRulesUpdating(true)
       try {
-        await Promise.all(
-          selectedRuleIds.map((ruleId) =>
-            updateWatchlistContentAlertRule(selectedWatchlistId, ruleId, { enabled })
-          )
+        await runInChunks(selectedRuleIds, BULK_CONCURRENCY, (ruleId) =>
+          updateWatchlistContentAlertRule(selectedWatchlistId, ruleId, { enabled })
         )
         setSelectedRuleIds([])
         await invalidateWatchlists("alert-rules")
@@ -894,13 +1056,14 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
         setBulkRulesUpdating(false)
       }
     },
-    [invalidateWatchlists, selectedRuleIds, selectedWatchlistId, t]
+    [invalidateWatchlists, message, selectedRuleIds, selectedWatchlistId, t]
   )
 
   const deleteRule = useCallback(
     async (rule: WatchlistContentAlertRule) => {
       if (selectedWatchlistId == null) return
       modal.confirm({
+        rootClassName: "watchlists-portal",
         title: t("watchlists:alerts.deleteConfirmTitle", "Delete content alert rule?"),
         content: t(
           "watchlists:alerts.deleteConfirmContent",
@@ -932,10 +1095,11 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
 
   const updateAlertStatus = useCallback(
     async (alert: WatchlistContentAlert, status: WatchlistContentAlertStatus) => {
-      if (selectedWatchlistId == null) return
+      const targetWatchlistId = selectedWatchlistId ?? alert.watchlist_id
+      if (targetWatchlistId == null) return
       setUpdatingAlertId(alert.id)
       try {
-        await updateWatchlistContentAlert(selectedWatchlistId, alert.id, { status })
+        await updateWatchlistContentAlert(targetWatchlistId, alert.id, { status })
         void invalidateWatchlists("items", "overview")
         await invalidateWatchlists("alerts")
         message.success(t("watchlists:alerts.updateAlertSuccess", "Alert updated."))
@@ -946,19 +1110,20 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
         setUpdatingAlertId(null)
       }
     },
-    [invalidateWatchlists, selectedWatchlistId, t]
+    [invalidateWatchlists, message, selectedWatchlistId, t]
   )
 
   const bulkUpdateAlertStatus = useCallback(
     async (targetIds: number[], status: WatchlistContentAlertStatus) => {
-      if (selectedWatchlistId == null || targetIds.length === 0) return
+      if (targetIds.length === 0) return
       setBulkAlertUpdating(true)
       try {
-        await Promise.all(
-          targetIds.map((alertId) =>
-            updateWatchlistContentAlert(selectedWatchlistId, alertId, { status })
-          )
-        )
+        const alertById = new Map(alerts.map((entry) => [entry.id, entry]))
+        await runInChunks(targetIds, BULK_CONCURRENCY, (alertId) => {
+          const targetWlId = selectedWatchlistId ?? alertById.get(alertId)?.watchlist_id
+          if (targetWlId == null) return Promise.resolve(null)
+          return updateWatchlistContentAlert(targetWlId, alertId, { status })
+        })
         setSelectedAlertIds((prev) => prev.filter((id) => !targetIds.includes(id)))
         void invalidateWatchlists("items", "overview")
         await invalidateWatchlists("alerts")
@@ -978,8 +1143,59 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
         setBulkAlertUpdating(false)
       }
     },
-    [invalidateWatchlists, selectedWatchlistId, t]
+    [alerts, invalidateWatchlists, message, selectedWatchlistId, t]
   )
+
+  const handleMarkAllRead = useCallback(async () => {
+    if (selectedWatchlistId == null) {
+      await bulkUpdateAlertStatus(
+        alerts.filter((entry) => entry.status === "unread").map((entry) => entry.id),
+        "read"
+      )
+      return
+    }
+    if (alertsItemFilter == null && typeof markAllWatchlistContentAlertsRead === "function") {
+      setBulkAlertUpdating(true)
+      try {
+        const result = await markAllWatchlistContentAlertsRead(selectedWatchlistId, {
+          severity: severityFilter === "all" ? undefined : severityFilter,
+          rule_id: ruleFilter === "all" ? undefined : Number(ruleFilter),
+          source_id: sourceFilter === "all" ? undefined : Number(sourceFilter),
+          q: debouncedSearchText.trim() || undefined
+        })
+        setSelectedAlertIds([])
+        void invalidateWatchlists("items", "overview")
+        await invalidateWatchlists("alerts")
+        message.success(
+          t("watchlists:alerts.bulkMarkReadSuccess", "Marked {{count}} alerts as read.", {
+            count: Number(result?.updated ?? 0)
+          })
+        )
+      } catch (err) {
+        console.error("Failed to mark all alerts read:", err)
+        message.error(t("watchlists:alerts.updateAlertError", "Failed to update alert."))
+      } finally {
+        setBulkAlertUpdating(false)
+      }
+      return
+    }
+    await bulkUpdateAlertStatus(
+      alerts.filter((entry) => entry.status === "unread").map((entry) => entry.id),
+      "read"
+    )
+  }, [
+    alerts,
+    alertsItemFilter,
+    bulkUpdateAlertStatus,
+    debouncedSearchText,
+    invalidateWatchlists,
+    message,
+    ruleFilter,
+    selectedWatchlistId,
+    severityFilter,
+    sourceFilter,
+    t
+  ])
 
   const handleToggleTopicSubscription = useCallback(
     async (cluster: ClaimCluster, enabled: boolean) => {
@@ -1005,8 +1221,11 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
   )
 
   const handleNavigateToSource = useCallback(
-    (sourceName: string) => {
-      setSourcesSearch?.(sourceName)
+    (sourceName: string | null | undefined) => {
+      const normalized = (sourceName || "").trim()
+      if (normalized) {
+        setSourcesSearch?.(normalized)
+      }
       setActiveTab?.("sources")
     },
     [setActiveTab, setSourcesSearch]
@@ -1014,11 +1233,19 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
 
   const handleNavigateToItem = useCallback(
     (alertItem: WatchlistContentAlert) => {
+      if (typeof jumpToWatchlistItem === "function") {
+        jumpToWatchlistItem({
+          itemId: alertItem.item_id ?? null,
+          sourceId: alertItem.source_id ?? null,
+          searchQuery: alertItem.title || ""
+        })
+        return
+      }
       setItemsSelectedSourceId?.(alertItem.source_id)
       setItemsSearchQuery?.(alertItem.title || "")
       setActiveTab?.("items")
     },
-    [setActiveTab, setItemsSearchQuery, setItemsSelectedSourceId]
+    [jumpToWatchlistItem, setActiveTab, setItemsSearchQuery, setItemsSelectedSourceId]
   )
 
   const handleNavigateToRun = useCallback(
@@ -1046,16 +1273,24 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
     }
   }
 
-  if (selectedWatchlistId == null) {
-    return (
-      <Empty
-        description={t(
-          "watchlists:alerts.noWatchlist",
-          "Select a Watchlist to manage content alert rules and review matching items."
-        )}
-      />
-    )
-  }
+  const isCrossWatchlistInbox = selectedWatchlistId == null
+  const removeScopedSourceId = useCallback((sourceIdToRemove: number) => {
+    setRuleForm((current) => {
+      const existingIds = Array.isArray(current.constraints?.source_ids)
+        ? current.constraints.source_ids.map(Number).filter((id) => Number.isFinite(id) && id !== sourceIdToRemove)
+        : []
+      const nextConstraints = { ...(current.constraints ?? {}) }
+      if (existingIds.length > 0) {
+        nextConstraints.source_ids = existingIds
+      } else {
+        delete nextConstraints.source_ids
+      }
+      return {
+        ...current,
+        constraints: Object.keys(nextConstraints).length > 0 ? nextConstraints : null
+      }
+    })
+  }, [])
 
   const snooze = ruleForm.snoozeUntil === undefined ? snoozeValue(ruleForm.metadata) : ruleForm.snoozeUntil
   const draft = draftRule(ruleForm)
@@ -1134,17 +1369,19 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
           ]}
         />
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="primary"
-            icon={<Plus className="h-4 w-4" />}
-            disabled={dirty}
-            onClick={event => { opener.current = event.currentTarget; openCreateRule() }}
-            data-testid="watchlists-alerts-create-rule-button"
-            data-tutorial-prompt-blocker
-            aria-expanded={editing && subView === "rules"}
-          >
-            {t("watchlists:alerts.createRule", "Create rule")}
-          </Button>
+          {!isCrossWatchlistInbox && (
+            <Button
+              type="primary"
+              icon={<Plus className="h-4 w-4" />}
+              disabled={dirty}
+              onClick={event => { opener.current = event.currentTarget; openCreateRule() }}
+              data-testid="watchlists-alerts-create-rule-button"
+              data-tutorial-prompt-blocker
+              aria-expanded={editing}
+            >
+              {t("watchlists:alerts.createRule", "Create rule")}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1160,7 +1397,9 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
             <div>
               <h3 className="m-0 inline-flex items-center gap-2 text-base font-semibold text-text">
                 <BellRing className="h-4 w-4" />
-                {t("watchlists:alerts.inboxTitle", "Alert inbox")}
+                {isCrossWatchlistInbox
+                  ? t("watchlists:alerts.allWatchlistsInboxTitle", "All Watchlists alert inbox")
+                  : t("watchlists:alerts.inboxTitle", "Alert inbox")}
               </h3>
               <p className="mt-1 max-w-3xl text-sm text-text-muted">
                 {t(
@@ -1174,7 +1413,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
                 icon={<CheckCircle2 className="h-4 w-4" />}
                 disabled={unreadAlertIds.length === 0 || bulkAlertUpdating}
                 loading={bulkAlertUpdating}
-                onClick={() => void bulkUpdateAlertStatus(unreadAlertIds, "read")}
+                onClick={() => void handleMarkAllRead()}
                 data-testid="watchlists-alerts-mark-all-read"
               >
                 {t("watchlists:alerts.actions.markAllRead", "Mark all read")}
@@ -1206,10 +1445,10 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
                     type="button"
                     aria-label={t("watchlists:alerts.clearItemFilter", "Clear item filter")}
                     onClick={() => setAlertsItemFilter?.(null)}
-                    className="rounded-full p-0.5 hover:bg-primary/20"
+                    className="inline-flex min-h-6 min-w-6 items-center justify-center rounded-full p-1 hover:bg-primary/20"
                     data-testid="watchlists-alerts-clear-item-filter"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3.5 w-3.5" aria-hidden />
                   </button>
                 </span>
               )}
@@ -1227,10 +1466,10 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
                       setAlertsRuleFilter?.(null)
                       setSelectedRule(null)
                     }}
-                    className="rounded-full p-0.5 hover:bg-primary/20"
+                    className="inline-flex min-h-6 min-w-6 items-center justify-center rounded-full p-1 hover:bg-primary/20"
                     data-testid="watchlists-alerts-clear-rule-filter"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3.5 w-3.5" aria-hidden />
                   </button>
                 </span>
               )}
@@ -1238,75 +1477,126 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
           )}
 
           {/* Filter controls */}
-          <div className="mt-4 grid gap-3 lg:grid-cols-[160px_160px_minmax(180px,1fr)_160px_minmax(200px,1fr)]">
-            <Select
-              aria-label={t("watchlists:alerts.filters.status", "Alert status")}
-              value={statusFilter}
-              options={statusOptions}
-              onChange={(value) => {
-                setAlertsPage(1)
-                setStatusFilter(value as AlertStatusFilter)
-              }}
-            />
-            <Select
-              aria-label={t("watchlists:alerts.filters.severity", "Severity")}
-              value={severityFilter}
-              options={[
-                { value: "all", label: t("watchlists:alerts.filters.allSeverity", "All severity") },
-                ...severityOptions
-              ]}
-              onChange={(value) => {
-                setAlertsPage(1)
-                setSeverityFilter(value as SeverityFilter)
-              }}
-            />
-            <Select
-              aria-label={t("watchlists:alerts.filters.rule", "Rule")}
-              value={ruleFilter}
-              options={ruleOptions}
-              onChange={(value) => {
-                setAlertsPage(1)
-                if (String(value) === "all") {
-                  setSelectedRule(null)
-                  setAlertsRuleFilter?.(null)
-                  return
-                }
-                if (String(value) !== ruleFilter) {
-                  setAlertsRuleFilter?.(null)
-                  setSelectedRule(rules.find((rule) => String(rule.id) === String(value)) ?? null)
-                }
-              }}
-            />
-            <Select
-              aria-label={t("watchlists:alerts.filters.feed", "Feed")}
-              value={sourceFilter}
-              options={[
-                { value: "all", label: t("watchlists:alerts.filters.allFeeds", "All feeds") },
-                ...(sourcesPage?.items ?? []).map((source) => ({
-                  value: String(source.id),
-                  label: source.name
-                }))
-              ]}
-              onChange={(value) => {
-                setAlertsPage(1)
-                setSourceFilter(String(value))
-              }}
-            />
-            <Input
-              aria-label={t("watchlists:alerts.filters.search", "Search alerts")}
-              value={searchText}
-              onChange={(event) => {
-                setAlertsPage(1)
-                setSearchText(event.currentTarget.value)
-              }}
-              placeholder={t("watchlists:alerts.filters.search", "Search alerts")}
-            />
-          </div>
+          {(() => {
+            const extraFilterCount =
+              (severityFilter !== "all" ? 1 : 0) +
+              (ruleFilter !== "all" ? 1 : 0) +
+              (sourceFilter !== "all" ? 1 : 0)
+            const showExtraFilters = inboxMoreFiltersOpen || extraFilterCount > 0
+            return (
+              <div className="mt-4 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    aria-label={t("watchlists:alerts.filters.search", "Search alerts")}
+                    value={searchText}
+                    onChange={(event) => {
+                      setAlertsPage(1)
+                      setSearchText(event.currentTarget.value)
+                    }}
+                    placeholder={t("watchlists:alerts.filters.search", "Search alerts")}
+                    className="min-w-[200px] flex-1"
+                  />
+                  <Select
+                    aria-label={t("watchlists:alerts.filters.status", "Alert status")}
+                    value={statusFilter}
+                    options={statusOptions}
+                    className="w-40"
+                    onChange={(value) => {
+                      setAlertsPage(1)
+                      setStatusFilter(value as AlertStatusFilter)
+                    }}
+                  />
+                  <Button
+                    icon={<SlidersHorizontal className="h-4 w-4" aria-hidden />}
+                    aria-expanded={showExtraFilters}
+                    onClick={() => setInboxMoreFiltersOpen((open) => !open)}
+                    data-testid="watchlists-alerts-more-filters-toggle"
+                  >
+                    <span>{t("watchlists:alerts.filters.moreFilters", "More filters")}</span>
+                    {extraFilterCount > 0 && (
+                      <Badge variant="primary" size="sm" className="ms-1">
+                        {extraFilterCount}
+                      </Badge>
+                    )}
+                  </Button>
+                </div>
+                {showExtraFilters && (
+                  <div
+                    className="grid gap-3 rounded-lg border border-border bg-surface2/40 p-2.5 sm:grid-cols-3"
+                    data-testid="watchlists-alerts-more-filters-panel"
+                  >
+                    <Select
+                      aria-label={t("watchlists:alerts.filters.severity", "Severity")}
+                      value={severityFilter}
+                      options={[
+                        { value: "all", label: t("watchlists:alerts.filters.allSeverity", "All severity") },
+                        ...severityOptions
+                      ]}
+                      onChange={(value) => {
+                        setAlertsPage(1)
+                        setSeverityFilter(value as SeverityFilter)
+                      }}
+                    />
+                    <Select
+                      aria-label={t("watchlists:alerts.filters.rule", "Rule")}
+                      value={ruleFilter}
+                      options={ruleOptions}
+                      onChange={(value) => {
+                        setAlertsPage(1)
+                        if (String(value) === "all") {
+                          setSelectedRule(null)
+                          setAlertsRuleFilter?.(null)
+                          return
+                        }
+                        if (String(value) !== ruleFilter) {
+                          setAlertsRuleFilter?.(null)
+                          setSelectedRule(rules.find((rule) => String(rule.id) === String(value)) ?? null)
+                        }
+                      }}
+                    />
+                    <Select
+                      aria-label={t("watchlists:alerts.filters.feed", "Feed")}
+                      showSearch
+                      optionFilterProp="label"
+                      value={sourceFilter}
+                      options={[
+                        { value: "all", label: t("watchlists:alerts.filters.allFeeds", "All feeds") },
+                        ...(sourcesPage?.items ?? []).map((source) => ({
+                          value: String(source.id),
+                          label: source.name
+                        }))
+                      ]}
+                      onChange={(value) => {
+                        setAlertsPage(1)
+                        setSourceFilter(String(value))
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            )
+          })()}
+          {typeof sourcesPage?.total === "number" &&
+            sourcesPage.total > (sourcesPage.items?.length ?? 0) && (
+              <div
+                className="text-xs text-text-muted"
+                data-testid="alerts-sources-truncation-notice"
+              >
+                {t(
+                  "watchlists:alerts.filters.showingFeedsOfTotal",
+                  "Showing {{shown}} of {{total}} feeds in filter list.",
+                  {
+                    shown: sourcesPage.items.length,
+                    total: sourcesPage.total
+                  }
+                )}
+              </div>
+            )}
 
           {/* Bulk triage bar */}
           {alerts.length > 0 && (
             <div
-              className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2"
+              className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-bg px-3 py-2"
               data-testid="watchlists-alerts-bulk-bar"
             >
               <div className="flex items-center gap-3">
@@ -1351,212 +1641,53 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
           )}
 
           {/* Alert cards */}
-          <div className="mt-4 grid gap-3">
-            {alerts.length === 0 && !alertsLoading ? (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={
-                  catalog.first.data?.total === 0
-                    ? t(
-                        "watchlists:alerts.emptyInboxNoRules",
-                        "Alerts appear here when an update matches one of your rules."
-                      )
-                    : (
-                      <div className="space-y-2 text-sm text-text">
-                        <p>{inboxFiltered
-                          ? t("watchlists:alerts.emptyInbox", "No content alerts match these filters.")
-                          : t("watchlists:alerts.noRecordedAlerts", "No alerts recorded for this Watchlist.")}</p>
-                        {inboxFiltered && !error && (
-                          <Button size="small" onClick={showAllAlerts}>
-                            {t("watchlists:alerts.showAllAlerts", "Show all alerts")}
-                          </Button>
-                        )}
-                        {!error && rulesTotal > 0 && (
-                          <>
-                            <p>{t("watchlists:alerts.historyUnavailable", "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.")}</p>
-                            <Button size="small" onClick={() => setActiveTab("runs")}>
-                              {t("watchlists:alerts.checkActivity", "Review Activity")}
-                            </Button>
-                          </>
-                        )}
-                      </div>
-                    )
-                }
-              />
-            ) : (
-              alerts.map((alert) => {
-                const sourceName = alert.evidence?.source_name || `Source ${alert.source_id}`
-                const sourceUrl = safeExternalUrl(alert.evidence?.source_url)
-                const itemUrl = safeExternalUrl(alert.evidence?.url)
-                const ruleName = ruleNames.get(alert.rule_id)
-                const nextReadStatus: WatchlistContentAlertStatus =
-                  alert.status === "read" ? "unread" : "read"
-                const isSelected = selectedAlertIdSet.has(alert.id)
-
-                return (
-                  <article
-                    key={alert.id}
-                    className={`rounded-md border p-3 transition ${
-                      isSelected ? "border-primary bg-primary/5" : "border-border bg-background"
-                    }`}
-                    data-testid={`watchlists-alert-${alert.id}`}
-                  >
-                    <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-                      <div className="flex min-w-0 items-start gap-3">
-                        <div className="pt-0.5">
-                          <Checkbox
-                            checked={isSelected}
-                            aria-label={t(
-                              "watchlists:alerts.selectAlertAria",
-                              "Select alert: {{title}}",
-                              { title: alert.title || `#${alert.id}` }
-                            )}
-                            onChange={(event) => {
-                              setSelectedAlertIds((prev) =>
-                                event.target.checked
-                                  ? Array.from(new Set([...prev, alert.id]))
-                                  : prev.filter((id) => id !== alert.id)
-                              )
-                            }}
-                            data-testid={`watchlists-alert-select-${alert.id}`}
-                          />
-                        </div>
-                        <div className="min-w-0 space-y-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Badge variant={alertSeverityBadgeVariant(alert.severity)} size="sm">
-                              {severityLabels[alert.severity]}
-                            </Badge>
-                            <Badge variant={alert.status === "unread" ? "primary" : "secondary"} size="sm">
-                              {statusLabels[alert.status]}
-                            </Badge>
-                            {ruleName && (
-                              <Badge variant="secondary" size="sm" outline>
-                                {ruleName}
-                              </Badge>
-                            )}
-                            <span className="text-xs text-text-muted">
-                              {formatTimestamp(alert.created_at)}
-                            </span>
-                          </div>
-                          <h4 className="m-0 break-words text-base font-semibold text-text">
-                            {alert.title || t("watchlists:alerts.untitled", "Untitled alert")}
-                          </h4>
-                          <NotificationOutcome value={alert.evidence?.notification} />
-                          {alert.snippet && (
-                            <p className="m-0 max-w-4xl break-words text-sm text-text-muted">
-                              {alert.snippet}
-                            </p>
-                          )}
-                          <div className="flex flex-wrap items-center gap-2 text-sm text-text-muted">
-                            <button
-                              type="button"
-                              onClick={() => handleNavigateToSource(sourceName)}
-                              className="font-medium text-primary hover:underline"
-                              data-testid={`watchlists-alert-nav-source-${alert.id}`}
-                            >
-                              {sourceName}
-                            </button>
-                            {sourceUrl && (
-                              <a
-                                href={sourceUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                aria-label={t("watchlists:alerts.sourceLink", "Source")}
-                                title={t("watchlists:alerts.sourceLink", "Source")}
-                                className="inline-flex items-center gap-1 text-xs text-text-muted hover:text-primary"
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                              </a>
-                            )}
-                            {itemUrl && (
-                              <a
-                                href={itemUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
-                              >
-                                {t("watchlists:alerts.itemLink", "Original article")}
-                                <ExternalLink className="h-3.5 w-3.5" />
-                              </a>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap gap-3 text-xs text-text-muted">
-                            <button
-                              type="button"
-                              onClick={() => handleNavigateToItem(alert)}
-                              className="text-primary hover:underline"
-                              data-testid={`watchlists-alert-nav-item-${alert.id}`}
-                            >
-                              {t("watchlists:alerts.ids.item", "Item #{{id}}", { id: alert.item_id })}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleNavigateToRun(alert)}
-                              className="text-primary hover:underline"
-                              data-testid={`watchlists-alert-nav-run-${alert.id}`}
-                            >
-                              {t("watchlists:alerts.ids.run", "Run #{{id}}", { id: alert.run_id })}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleNavigateToMonitor(alert)}
-                              className="text-primary hover:underline"
-                              data-testid={`watchlists-alert-nav-job-${alert.id}`}
-                            >
-                              {t("watchlists:alerts.ids.job", "Monitor #{{id}}", { id: alert.job_id })}
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 flex-wrap gap-2">
-                        <Button
-                          icon={
-                            alert.status === "read" ? (
-                              <XCircle className="h-4 w-4" />
-                            ) : (
-                              <CheckCircle2 className="h-4 w-4" />
-                            )
-                          }
-                          loading={updatingAlertId === alert.id}
-                          onClick={() => void updateAlertStatus(alert, nextReadStatus)}
-                        >
-                          {alert.status === "read"
-                            ? t("watchlists:alerts.actions.markUnread", "Mark unread")
-                            : t("watchlists:alerts.actions.markRead", "Mark read")}
-                        </Button>
-                        {alert.status !== "dismissed" && (
-                          <Button
-                            loading={updatingAlertId === alert.id}
-                            onClick={() => void updateAlertStatus(alert, "dismissed")}
-                          >
-                            {t("watchlists:alerts.actions.dismiss", "Dismiss")}
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  </article>
-                )
-              })
-            )}
-          </div>
-          {alertsTotal > ALERTS_PAGE_SIZE && (
-            <Pagination
-              className="mt-4"
-              current={alertsPage}
-              pageSize={ALERTS_PAGE_SIZE}
-              total={alertsTotal}
-              showSizeChanger={false}
-              showTotal={(total) =>
-                t("watchlists:alerts.totalItems", "{{total}} alerts", { total, count: total })
-              }
-              onChange={setAlertsPage}
-            />
-          )}
+          <AlertInboxList
+            alerts={alerts}
+            alertsLoading={alertsLoading}
+            alertsPage={alertsPage}
+            alertsPageSize={ALERTS_PAGE_SIZE}
+            alertsTotal={alertsTotal}
+            hasNoRulesAtAll={catalog.first.data?.total === 0}
+            inboxFiltered={inboxFiltered}
+            hasError={Boolean(error)}
+            rulesTotal={rulesTotal}
+            selectedAlertIdSet={selectedAlertIdSet}
+            updatingAlertId={updatingAlertId}
+            ruleNames={ruleNames}
+            severityLabels={severityLabels}
+            statusLabels={statusLabels}
+            alertSeverityBadgeVariant={alertSeverityBadgeVariant}
+            formatTimestamp={formatTimestamp}
+            onToggleSelected={(alertId, checked) => {
+              setSelectedAlertIds((prev) =>
+                checked
+                  ? Array.from(new Set([...prev, alertId]))
+                  : prev.filter((id) => id !== alertId)
+              )
+            }}
+            onShowAllAlerts={showAllAlerts}
+            onOpenActivityTab={() => setActiveTab("runs")}
+            onNavigateToSource={handleNavigateToSource}
+            onNavigateToItem={handleNavigateToItem}
+            onNavigateToRun={handleNavigateToRun}
+            onNavigateToMonitor={handleNavigateToMonitor}
+            onUpdateAlertStatus={(alert, nextStatus) => void updateAlertStatus(alert, nextStatus)}
+            onPageChange={setAlertsPage}
+            t={t}
+          />
         </section>
       )}
 
       {/* 2. Alert Rules sub-view */}
       {subView === "rules" && (
+        isCrossWatchlistInbox ? (
+          <Empty
+            description={t(
+              "watchlists:alerts.noWatchlist",
+              "Select a Watchlist to manage content alert rules and review matching items."
+            )}
+          />
+        ) : (
         <section
           className="rounded-lg border border-border bg-surface p-4"
           aria-label={t("watchlists:alerts.rulesTitle", "Content alert rules")}
@@ -1595,211 +1726,61 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
               {t("watchlists:alerts.ruleSaved", "Rule saved · {{name}}", { name: savedRule.name })}
             </p>
           )}
-          {ruleFormOwner === selectedWatchlistId && (
-            <div
-              className="mt-4 rounded-md border border-border bg-background p-3 text-text"
-              ref={formRef}
-              data-testid="watchlists-alert-rule-form"
-            >
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_160px_minmax(0,1fr)_140px] [&>label]:min-w-0">
-                <label className="text-sm font-medium text-text">
-                  {t("watchlists:alerts.form.name", "Rule name")}
-                  <Input
-                    aria-label={t("watchlists:alerts.form.name", "Rule name")}
-                    className="mt-1"
-                    autoFocus
-                    data-rule-name
-                    maxLength={200}
-                    aria-invalid={!!ruleFormError && !ruleForm.name.trim()}
-                    aria-describedby={ruleFormError ? "rule-error" : undefined}
-                    value={ruleForm.name}
-                    placeholder={t("watchlists:alerts.form.namePlaceholder", "e.g., Critical CVE Watcher")}
-                    onChange={(event) => updateRuleField("name", event.currentTarget.value)}
-                  />
-                </label>
-                <label className="text-sm font-medium text-text">
-                  {t("watchlists:alerts.form.kind", "Rule kind")}
-                  <Select
-                    aria-label={t("watchlists:alerts.form.kind", "Rule kind")}
-                    className="mt-1 w-full"
-                    value={ruleForm.rule_kind}
-                    options={ruleKindOptions}
-                    onChange={(value) =>
-                      updateRuleField("rule_kind", value as WatchlistContentAlertRuleKind)
-                    }
-                  />
-                </label>
-                <label className="text-sm font-medium text-text">
-                  {t("watchlists:alerts.form.matchMode", "Match mode")}
-                  <Select
-                    aria-label={t("watchlists:alerts.form.matchMode", "Match mode")}
-                    className="mt-1 !h-auto min-h-8 w-full [&_.ant-select-content-value]:!whitespace-normal"
-                    value={ruleForm.rule_kind === "regex" ? "regex" : ruleForm.match_mode}
-                    aria-describedby="alert-match-description"
-                    virtual={false}
-                    optionRender={option => <span className="block whitespace-normal break-words">{option.label}</span>}
-                    options={matchModeOptions}
-                    disabled={ruleForm.rule_kind === "regex"}
-                    onChange={(value) =>
-                      updateRuleField("match_mode", value as WatchlistContentAlertMatchMode)
-                    }
-                  />
-                  <span id="alert-match-description" className="mt-1 block whitespace-normal text-xs font-normal text-text">
-                    {ruleForm.rule_kind !== "regex" && ruleForm.match_mode === "exact"
-                      ? matchModeLabels.exact
-                      : t("watchlists:alerts.caseHint", "Ignores case by default.")}
-                  </span>
-                </label>
-                <label className="text-sm font-medium text-text">
-                  {t("watchlists:alerts.form.severity", "Severity")}
-                  <Select
-                    aria-label={t("watchlists:alerts.form.severity", "Severity")}
-                    className="mt-1 w-full"
-                    value={ruleForm.severity}
-                    options={severityOptions}
-                    onChange={(value) =>
-                      updateRuleField("severity", value as WatchlistContentAlertSeverity)
-                    }
-                  />
-                </label>
-              </div>
-              <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(220px,320px)]">
-                <label className="text-sm font-medium text-text">
-                  {t("watchlists:alerts.form.pattern", "Pattern")}
-                  <Input
-                    data-rule-pattern
-                    aria-label={t("watchlists:alerts.form.pattern", "Pattern")}
-                    className="mt-1"
-                    id="watchlists-alert-pattern"
-                    maxLength={1000}
-                    aria-invalid={!!regexValidationError || (!!ruleFormError && !ruleForm.pattern.trim())}
-                    aria-describedby={regexValidationError ? "rule-regex-error rule-help" : ruleFormError ? "rule-error rule-help" : "rule-help"}
-                    value={ruleForm.pattern}
-                    placeholder={activeGuidance.placeholder}
-                    status={regexValidationError ? "error" : undefined}
-                    onChange={(event) => updateRuleField("pattern", event.currentTarget.value)}
-                  />
-                </label>
-                <label className="text-sm font-medium text-text">
-                  {t("watchlists:alerts.form.sourceTags", "Source tags")}
-                  <Select
-                    mode="tags"
-                    aria-label={t("watchlists:alerts.form.sourceTags", "Source tags")}
-                    className="mt-1 w-full"
-                    value={ruleForm.sourceTags}
-                    options={availableSourceTagOptions}
-                    placeholder={t("watchlists:alerts.form.sourceTagsPlaceholder", "advisory, cti")}
-                    onChange={(value) => updateRuleField("sourceTags", normalizeSourceTags(value))}
-                  />
-                </label>
-              </div>
-
-              <p id="rule-help" className="mt-2 text-sm text-text-muted">
-                {t("watchlists:alerts.matchHelp", "Entity and Classification are text labels. Regex in either field activates regular expressions. Contains and Regex ignore case by default. Matching joins title, summary, content, URL and item tags with line breaks. Separate feed tags with commas to allow any one of them.")}
-              </p>
-              <FixedScope scope={ruleForm.constraints} />
-              {!ruleForm.pattern && ruleForm.id == null && (
-                <div className="flex flex-wrap gap-2">
-                  {["release notes", "security update", "public consultation"].map(phrase => (
-                    <Button key={phrase} onClick={() => setRuleForm(current => ({
-                      ...current, name: current.name || phrase, pattern: phrase, rule_kind: "keyword", match_mode: "contains"
-                    }))}>{phrase}</Button>
-                  ))}
-                </div>
-              )}
-              {!ruleSaving && <RuleAssistant key={ruleForm.id ?? "new"} onApply={phrase => {
-                setRuleForm(current => ({
-                  ...current, name: current.name.trim() ? current.name : phrase,
-                  rule_kind: "keyword", match_mode: "contains", pattern: phrase
-                }))
-                setRuleFormError(null)
-                document.getElementById("watchlists-alert-pattern")?.focus()
-              }} />}
-              {/* Inline live pattern tester */}
-              <div className="mt-3 rounded-md border border-border bg-surface/60 p-2.5">
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <label className="flex-1 text-xs font-medium text-text-muted">
-                    {t("watchlists:alerts.form.testSampleLabel", "Test pattern against sample text")}
-                    <Input
-                      size="small"
-                      className="mt-1"
-                      aria-label={t("watchlists:alerts.form.testSampleLabel", "Test pattern against sample text")}
-                      value={ruleTestSample}
-                      onChange={(event) => setRuleTestSample(event.currentTarget.value)}
-                      placeholder={t(
-                        "watchlists:alerts.form.testSamplePlaceholder",
-                        "Paste a sample headline or snippet to preview matches..."
-                      )}
-                      data-testid="watchlists-alert-rule-test-input"
-                    />
-                  </label>
-                  <div className="shrink-0 pt-4 sm:pt-5" data-testid="watchlists-alert-rule-test-result">
-                    {regexValidationError ? (
-                      <Badge variant="danger" size="sm">
-                        {t("watchlists:alerts.form.invalidRegexBadge", "Invalid regex")}
-                      </Badge>
-                    ) : ruleTestSample.trim() && ruleForm.pattern.trim() ? (
-                      sampleTestResult.matched ? (
-                        <Badge variant="success" size="sm">
-                          {t("watchlists:alerts.form.sampleMatched", "Matches: {{match}}", {
-                            match: sampleTestResult.matchText || ruleForm.pattern.trim()
-                          })}
-                        </Badge>
-                      ) : (
-                        <Badge variant="secondary" size="sm">
-                          {t("watchlists:alerts.form.sampleNoMatch", "No match")}
-                        </Badge>
-                      )
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-
-              <RuleTrial key={JSON.stringify(draft)} watchlistId={selectedWatchlistId} draft={draft} />
-              <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
-                <Button onClick={() => updateRuleField("snoozeUntil", snooze ? null : new Date(Date.now() + 86400000).toISOString())}>
-                  {snooze ? t("watchlists:alerts.resume", "Resume notifications") : t("watchlists:alerts.snooze", "Snooze for 24 hours")}
-                </Button>
-                {snooze && t("watchlists:alerts.until", "Notifications muted until {{time}}", { time: formatTimestamp(snooze) })}
-                {t("watchlists:alerts.muteHint", "Save to apply. Matches still appear in the inbox during snooze.")}
-              </div>
-              <ExpiryInput
-                value={ruleForm.expiresUtc ?? storedExpiry(ruleForm.metadata)?.toISOString().slice(0, 16) ?? ""}
-                onChange={value => updateRuleField("expiresUtc", value)}
+          <AlertRuleDrawer
+            open={editing}
+            formRef={formRef}
+            ruleForm={ruleForm}
+            ruleFormError={ruleFormError}
+            regexValidationError={regexValidationError}
+            ruleSaving={ruleSaving}
+            advancedRuleOptionsOpen={advancedRuleOptionsOpen}
+            onAdvancedRuleOptionsToggle={setAdvancedRuleOptionsOpen}
+            ruleKindOptions={ruleKindOptions}
+            severityOptions={severityOptions}
+            matchModeOptions={matchModeOptions}
+            matchModeExactLabel={matchModeLabels.exact}
+            patternPlaceholder={activeGuidance.placeholder}
+            availableSourceTagOptions={availableSourceTagOptions}
+            fixedScopeNode={
+              <FixedScope
+                scope={ruleForm.constraints}
+                sourceNameById={sourceNameById}
+                onRemoveSourceId={removeScopedSourceId}
               />
-              {regexValidationError && (
-                <div
-                  className="mt-2 text-sm text-danger"
-                  role="alert"
-                  id="rule-regex-error"
-                  data-testid="watchlists-alert-rule-regex-error"
-                >
-                  {t("watchlists:alerts.validation.invalidRegex", "Invalid regular expression: {{reason}}", {
-                    reason: regexValidationError
-                  })}
-                </div>
-              )}
-              {ruleFormError && !regexValidationError && (
-                <div id="rule-error" className="mt-2 text-sm text-danger" role="alert">
-                  {ruleFormError}
-                </div>
-              )}
-              {ruleDraft}
-              <div className="mt-3 flex flex-wrap gap-2">
-                <Button
-                  type="primary"
-                  onClick={() => void saveRule()}
-                  loading={ruleSaving}
-                  disabled={Boolean(regexValidationError)}
-                >
-                  {t("watchlists:alerts.saveRule", "Save rule")}
-                </Button>
-                <Button disabled={ruleSaving} onClick={cancelRule}>
-                  {t("common:cancel", "Cancel")}
-                </Button>
-              </div>
-            </div>
-          )}
+            }
+            ruleTestSample={ruleTestSample}
+            onRuleTestSampleChange={setRuleTestSample}
+            sampleTestResult={sampleTestResult}
+            selectedWatchlistId={selectedWatchlistId}
+            draft={draft}
+            snooze={snooze}
+            formatTimestamp={formatTimestamp}
+            ruleDraft={ruleDraft}
+            onUpdateField={updateRuleField}
+            onApplyStarterPhrase={(phrase) =>
+              setRuleForm((current) => ({
+                ...current,
+                name: current.name || phrase,
+                pattern: phrase,
+                rule_kind: "phrase",
+                match_mode: "contains"
+              }))
+            }
+            onApplyAssistantPhrase={(phrase) => {
+              setRuleForm((current) => ({
+                ...current,
+                name: current.name.trim() ? current.name : phrase,
+                rule_kind: "keyword",
+                match_mode: "contains",
+                pattern: phrase
+              }))
+              setRuleFormError(null)
+            }}
+            normalizeSourceTags={normalizeSourceTags}
+            onSave={() => void saveRule()}
+            onCancel={cancelRule}
+            t={t}
+          />
 
           {/* Rules search, filters & bulk enable/disable */}
           <div className="mt-4 grid gap-2 lg:grid-cols-[minmax(180px,1fr)_150px_150px_150px]">
@@ -1824,7 +1805,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
               value={ruleKindFilter}
               options={[
                 { value: "all", label: t("watchlists:alerts.filters.allKinds", "All kinds") },
-                ...ruleKindOptions
+                ...ruleFilterKindOptions
               ]}
               onChange={(value) => setRuleKindFilter(value as RuleKindFilter)}
             />
@@ -1841,7 +1822,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
           </div>
 
           {filteredRules.length > 0 && (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-bg px-3 py-2">
               <Checkbox
                 checked={allRulesSelected}
                 indeterminate={someRulesSelected}
@@ -1890,7 +1871,21 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
                     ? t("watchlists:alerts.emptyRules", "No content alert rules yet.")
                     : t("watchlists:alerts.emptyFilteredRules", "No rules match these filters.")
                 }
-              />
+              >
+                {rules.length > 0 ? (
+                  <Button
+                    size="small"
+                    onClick={() => {
+                      setRuleSearchText("")
+                      setRuleSeverityFilter("all")
+                      setRuleKindFilter("all")
+                      setRuleEnabledFilter("all")
+                    }}
+                  >
+                    {t("watchlists:jobs.clearFilters", "Clear filters")}
+                  </Button>
+                ) : null}
+              </Empty>
             ) : (
               filteredRules.map((rule) => {
                 const isSelected = selectedRuleIdSet.has(rule.id)
@@ -1900,7 +1895,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
                   <div
                     key={rule.id}
                     className={`flex flex-col gap-3 rounded-md border p-3 md:flex-row md:items-start md:justify-between ${
-                      isSelected ? "border-primary bg-primary/5" : "border-border bg-background"
+                      isSelected ? "border-primary bg-primary/5" : "border-border bg-bg"
                     }`}
                     data-testid={`watchlists-alert-rule-${rule.id}`}
                   >
@@ -1943,7 +1938,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
                         <div className="mt-1 break-words text-sm text-text-muted">
                           {rule.pattern}
                         </div>
-                        <FixedScope scope={rule.source_constraints} />
+                        <FixedScope scope={rule.source_constraints} sourceNameById={sourceNameById} />
                         {Array.isArray(rule.source_constraints?.source_tags) &&
                           rule.source_constraints.source_tags.length > 0 && (
                             <div className="mt-2 flex flex-wrap gap-1 text-xs text-text-muted">
@@ -2015,149 +2010,53 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
             {...catalog.pagination}
           />
         </section>
+        )
       )}
 
       {/* 3. Tracked Topics (Claim Clusters) sub-view scoped to active Watchlist */}
       {subView === "topics" && (
-        <section
-          className="rounded-lg border border-border bg-surface p-4"
-          aria-label={t("watchlists:alerts.subViews.topics", "Tracked topics")}
-          data-testid="watchlists-alerts-topics-section"
-        >
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div>
-              <h3 className="m-0 inline-flex items-center gap-2 text-base font-semibold text-text">
-                <Sparkles className="h-4 w-4" />
-                {t("watchlists:settings.clusters.trackedTopicsTitle", "Tracked topics")}
-              </h3>
-              <p className="mt-1 max-w-3xl text-sm text-text-muted">
-                {t(
-                  "watchlists:settings.clusters.help",
-                  "A tracked topic groups similar statements found across your feeds. Turn a tracked topic on for a monitor to include it in that monitor's briefings."
-                )}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <a
-                href="/notifications"
-                onClick={handleOpenNotifications}
-                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-sm font-medium text-primary hover:bg-surface-hover"
-                data-testid="alerts-topics-notifications-link"
-              >
-                <Bell className="h-4 w-4" aria-hidden="true" />
-                {t("watchlists:settings.notificationsLink", "Notification preferences")}
-              </a>
-              <Button
-                icon={<RefreshCw className="h-4 w-4" />}
-                onClick={() => void topicClustersQuery.refetch()}
-                loading={topicClustersQuery.isFetching}
-              >
-                {t("common:refresh", "Refresh")}
-              </Button>
-            </div>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center gap-3">
-            <Select
-              data-testid="alerts-topics-monitor-select"
-              aria-label={t("watchlists:settings.clusters.jobPlaceholder", "Select monitor")}
-              placeholder={t("watchlists:settings.clusters.jobPlaceholder", "Select monitor")}
-              value={selectedTopicJobId ?? undefined}
-              onChange={(value: number | string | null | undefined) => {
-                const parsed = value == null || value === "" ? null : Number(value)
-                setTopicMonitorSelection(parsed != null && Number.isFinite(parsed) ? parsed : null)
-              }}
-              onClear={() => setTopicMonitorSelection(null)}
-              loading={topicJobsQuery.isFetching}
-              allowClear
-              className="w-60"
-              options={topicJobs.map((job) => ({ label: job.name, value: job.id }))}
-            />
-            <Input
-              data-testid="alerts-topics-search"
-              aria-label={t("watchlists:settings.clusters.searchPlaceholder", "Search tracked topics")}
-              placeholder={t("watchlists:settings.clusters.searchPlaceholder", "Search tracked topics")}
-              value={topicSearch}
-              onChange={(event) => setTopicSearch(event.currentTarget.value)}
-              className="w-64"
-            />
-          </div>
-
-          {!selectedTopicJobId && (
-            <Alert
-              className="mt-3"
-              variant="info"
-              title={t(
-                "watchlists:settings.clusters.selectJob",
-                "Choose a monitor to turn tracked topics on or off."
-              )}
-            />
-          )}
-
-          <div className="mt-4 grid gap-2">
-            {topicClustersQuery.isError ? (
-              <Alert
-                variant="warning"
-                title={
-                  topicClustersQuery.error?.message ||
-                  t("watchlists:settings.clusters.fetchError", "Failed to load tracked topics")
-                }
-              />
-            ) : topicClustersQuery.isFetching && topicClusters.length === 0 ? (
-              <Skeleton active paragraph={{ rows: 3 }} />
-            ) : topicClusters.length === 0 ? (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={t(
-                  "watchlists:settings.clusters.empty",
-                  "No tracked topics yet. They appear as your monitors collect updates."
-                )}
-              />
-            ) : (
-              topicClusters.map((cluster) => {
-                const label = cluster.summary || cluster.canonical_claim_text || `#${cluster.id}`
-                return (
-                  <div
-                    key={cluster.id}
-                    className="flex items-start justify-between gap-3 rounded-md border border-border bg-background p-3"
-                    data-testid={`alerts-topic-row-${cluster.id}`}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium text-text">{label}</div>
-                      <div className="mt-1 flex flex-wrap gap-3 text-xs text-text-muted">
-                        <span>
-                          {t("watchlists:settings.clusters.idLabel", "ID {{id}}", { id: cluster.id })}
-                        </span>
-                        <span>
-                          {t("watchlists:settings.clusters.columns.members", "Members")}:{" "}
-                          {cluster.member_count ?? "-"}
-                        </span>
-                        <span>
-                          {t("watchlists:settings.clusters.columns.updated", "Updated")}:{" "}
-                          {cluster.updated_at ? formatRelativeTime(cluster.updated_at, t) : "-"}
-                        </span>
-                      </div>
-                    </div>
-                    <Switch
-                      size="small"
-                      checked={subscribedTopicIds.has(cluster.id)}
-                      onChange={(checked) => void handleToggleTopicSubscription(cluster, checked)}
-                      disabled={!selectedTopicJobId}
-                      loading={updatingTopicIds.includes(cluster.id)}
-                      aria-label={t(
-                        "watchlists:settings.clusters.toggleAria",
-                        "Toggle subscription for {{cluster}}",
-                        { cluster: label }
-                      )}
-                      checkedChildren={t("common:yes", "Yes")}
-                      unCheckedChildren={t("common:no", "No")}
-                    />
-                  </div>
-                )
-              })
+        isCrossWatchlistInbox ? (
+          <Empty
+            description={t(
+              "watchlists:alerts.noWatchlist",
+              "Select a Watchlist to manage content alert rules and review matching items."
             )}
-          </div>
-        </section>
+          />
+        ) : (
+          <TrackedTopicsPanel
+            topicJobs={topicJobs}
+            topicJobsTotal={topicJobsQuery.data?.total}
+            topicJobsLoadedCount={topicJobsQuery.data?.items?.length ?? 0}
+            topicJobsLoading={topicJobsQuery.isFetching}
+            selectedTopicJobId={selectedTopicJobId}
+            onSelectTopicJobId={setTopicMonitorSelection}
+            topicSearch={topicSearch}
+            onTopicSearchChange={setTopicSearch}
+            topicClusters={topicClusters}
+            topicClustersLoading={topicClustersQuery.isFetching}
+            topicClustersError={
+              topicClustersQuery.isError
+                ? mapWatchlistsError(topicClustersQuery.error, {
+                    t,
+                    context: t("watchlists:alerts.topics.context", "tracked topics"),
+                    fallbackMessage: t(
+                      "watchlists:settings.clusters.fetchError",
+                      "Failed to load tracked topics"
+                    ),
+                    operationLabel: t("watchlists:errors.operation.load", "load")
+                  }).description
+                : null
+            }
+            onRefreshClusters={() => void topicClustersQuery.refetch()}
+            onOpenNotifications={handleOpenNotifications}
+            subscribedTopicIds={subscribedTopicIds}
+            updatingTopicIds={updatingTopicIds}
+            onToggleTopicSubscription={(cluster, checked) =>
+              void handleToggleTopicSubscription(cluster, checked)
+            }
+            t={t}
+          />
+        )
       )}
     </div>
   )
