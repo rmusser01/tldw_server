@@ -100,6 +100,7 @@ const OptionWatchlists = () => {
   const setSelectedWatchlistId = useWatchlistsStore((s) => s.setSelectedWatchlistId)
   const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
   const setItemsSelectedSourceId = useWatchlistsStore((s) => s.setItemsSelectedSourceId)
+  const setItemsSelectedItemId = useWatchlistsStore((s) => s.setItemsSelectedItemId)
   const setItemsSmartFilter = useWatchlistsStore((s) => s.setItemsSmartFilter)
   const setItemsStatusFilter = useWatchlistsStore((s) => s.setItemsStatusFilter)
   const setItemsSearchQuery = useWatchlistsStore((s) => s.setItemsSearchQuery)
@@ -128,6 +129,11 @@ const OptionWatchlists = () => {
     const sourceId = parsePositiveIntegerParam(params, ["source_id", "sourceId"])
     if (sourceId !== undefined) {
       setItemsSelectedSourceId(sourceId)
+    }
+
+    const itemId = parsePositiveIntegerParam(params, ["item_id", "itemId"])
+    if (itemId !== undefined) {
+      setItemsSelectedItemId?.(itemId)
     }
 
     const itemSmartFilter = parseStringParam(params, ["item_smart", "itemSmart"])
@@ -174,6 +180,7 @@ const OptionWatchlists = () => {
     openRunDetail,
     setActiveTab,
     setItemsSearchQuery,
+    setItemsSelectedItemId,
     setItemsSelectedSourceId,
     setItemsSmartFilter,
     setItemsStatusFilter,
@@ -215,7 +222,9 @@ const OptionWatchlists = () => {
     // Filling in the Watchlist keeps a deep link intact. After that only the place is
     // kept; one-time details such as run_id have done their job.
     const next = new URLSearchParams(tabChanged || urlWatchlistId != null ? undefined : params)
-    if (current.selectedWatchlistId != null) next.set("watchlist", String(current.selectedWatchlistId))
+    if (current.selectedWatchlistId != null && current.activeTab !== "all") {
+      next.set("watchlist", String(current.selectedWatchlistId))
+    }
     if (current.activeTab !== "overview") {
       next.set("tab", TAB_URL_NAMES[current.activeTab] ?? current.activeTab)
     }
