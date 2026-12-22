@@ -346,7 +346,7 @@ def test_local_conversation_patch_settles_metadata_and_links(tmp_path, request, 
         original = snapshot()
     version = original[0]["version"]
     payload = {"version": version, "topic_label": "Research", "keywords": ["New"]}
-    link = db.link_conversation_to_keyword
+    link = db.keyword_store.link_conversation_to_keyword
     pending = []
 
     def fail_after_link(conversation_id, keyword_id):
@@ -356,7 +356,7 @@ def test_local_conversation_patch_settles_metadata_and_links(tmp_path, request, 
 
     with client:
         with monkeypatch.context() as patch:
-            patch.setattr(db, "link_conversation_to_keyword", fail_after_link)
+            patch.setattr(db.keyword_store, "link_conversation_to_keyword", fail_after_link)
             response = client.patch(path, json=payload)
         assert len(pending) == 1, response.text
         changed, tags = pending[0]
@@ -368,7 +368,7 @@ def test_local_conversation_patch_settles_metadata_and_links(tmp_path, request, 
             assert db.get_keyword_by_text("New") is None
 
         with monkeypatch.context() as patch:
-            patch.setattr(db, "unlink_conversation_from_keyword", lambda *args: False)
+            patch.setattr(db.keyword_store, "unlink_conversation_from_keyword", lambda *args: False)
             assert client.patch(path, json=payload).status_code == 409
         with db.transaction():
             assert snapshot() == original
