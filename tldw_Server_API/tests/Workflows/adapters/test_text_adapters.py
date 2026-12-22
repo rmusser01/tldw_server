@@ -794,6 +794,40 @@ class TestTemplateRenderAdapter:
         assert result == {"text": "autumn/p/v"}
 
     @pytest.mark.asyncio
+    async def test_template_render_never_calls_engine_hooks(self):
+        """The adapter's render sees run data only, never the engine's callables."""
+        from tldw_Server_API.app.core.Workflows.adapters.text import run_template_render_adapter
+
+        calls: list[tuple] = []
+
+        def append_event(*args):  # a plain function: Jinja's sandbox refuses to call a MagicMock
+            calls.append(args)
+            return "CALLED"
+
+        template = "{{ append_event('x', {}) }}"
+
+        result = await run_template_render_adapter({"template": template}, {"inputs": {}, "append_event": append_event})
+
+        assert calls == []
+        assert result == {"text": template}
+
+    @pytest.mark.asyncio
+    async def test_template_render_file_does_not_read_secrets(self, monkeypatch, tmp_path):
+        """A template file is rendered without the run's secrets, as before it saw the run context."""
+        from tldw_Server_API.app.core.Workflows.adapters.text import run_template_render_adapter
+
+        template_path = tmp_path / "secret.j2"
+        template_path.write_text("token={{ secrets.TOKEN }}", encoding="utf-8")
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Workflows.adapters.text.transform.resolve_workflow_file_path",
+            lambda *args, **kwargs: template_path,
+        )
+
+        result = await run_template_render_adapter({"template_file": "secret.j2"}, {"inputs": {}, "secrets": {"TOKEN": "s3cr3t"}})
+
+        assert result == {"text": "token={{ secrets.TOKEN }}"}
+
+    @pytest.mark.asyncio
     async def test_template_render_sanitizes_template_file_errors(self, monkeypatch):
         """Test template file errors hide path resolution details."""
         from tldw_Server_API.app.core.Workflows.adapters.text import run_template_render_adapter
