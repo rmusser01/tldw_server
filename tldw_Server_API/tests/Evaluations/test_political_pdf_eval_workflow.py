@@ -634,6 +634,31 @@ def test_oversized_retrieved_context_is_rejected_before_paid_generation(runner_m
     assert calls[0]["url"].endswith("/rag/search")
 
 
+@pytest.mark.parametrize("second_start,accepted", [(0, True), (11_000, False)])
+def test_context_budget_counts_a_repeated_passage_once(runner_module, config_file, tmp_path, monkeypatch, second_start, accepted):
+    """Search can return one paragraph several times, but the writer receives it once."""
+    size = 13_000
+    content = "".join(f"Sentence {number:06}. " for number in range(1500))
+    monkeypatch.setattr(runner_module.Runner, "canonical_source", lambda self: {
+        "source_id": "source", "navigation_version": "v1", "content": content,
+        "page_map": [{"start_char": 0, "end_char": len(content)}]})
+    hits = [{"content": content[start:start + size], "metadata": {"start_char": start, "end_char": start + size}}
+            for start in (0, second_start)]
+    monkeypatch.setattr(runner_module.Runner, "retrieve", lambda *_: {
+        "outcome": "completed", "checks": {"source_scope_valid": True, "covered_pages": [1]}})
+    monkeypatch.setattr(runner_module.Runner, "body", lambda *_: {"documents": hits})
+    plan = runner_module.load_plan(config_file)
+    with runner_module.Runner(plan, tmp_path / "run") as run:
+        if accepted:
+            passages, _ = run.canonical_qa_passages(plan["cases"][0], "retrieved")
+            assert (passages[0]["start_char"], passages[-1]["end_char"]) == (0, size)
+        else:
+            # Overlapping hits that still cover too much source text once merged.
+            hits.append({"content": content[13_000:26_000], "metadata": {"start_char": 13_000, "end_char": 26_000}})
+            with pytest.raises(ValueError, match="context.*budget"):
+                run.canonical_qa_passages(plan["cases"][0], "retrieved")
+
+
 def test_whole_book_identity_is_not_relaxed_to_pass_media_scope(runner_module):
     checks = runner_module.retrieval_checks({"documents": [{"id": "1", "content": "Whole book",
         "metadata": {"source": "media_db", "source_id": "1", "source_type": "media_db", "page_map": [{"page_number": 906}]}}]},

@@ -761,12 +761,14 @@ class Runner:
                         raise ValueError("Retrieved QA evidence is not an exact unambiguous canonical source excerpt")
                     end = start + len(text)
                 fragments.append((start, end))
+        # Keep the original search receipt. Only the canonical single-document prompt
+        # is deduplicated, before checking its size, splitting it and assigning IDs.
+        if context == "retrieved":
+            fragments = ordered_qa_ranges(fragments)
         if not fragments or sum(end - start for start, end in fragments) > BATCH_CHARS:
             raise ValueError("Canonical QA context is empty or exceeds the production extraction budget")
-        # Retain the raw input budget and original search receipt. Only the canonical
-        # single-document prompt is deduplicated, before splitting and assigning IDs.
         if context == "retrieved":
-            fragments = restore_hit_whitespace(ordered_qa_ranges(fragments), content, page_map, BATCH_CHARS)
+            fragments = restore_hit_whitespace(fragments, content, page_map, BATCH_CHARS)
         passages = []
         for start, end in fragments:
             _, split = build_section_extraction_prompt(case["id"], "", content[start:end], focused_qa=True)
