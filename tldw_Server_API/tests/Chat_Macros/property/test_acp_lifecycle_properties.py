@@ -84,7 +84,7 @@ def test_linked_capacity_limits_reject_any_non_positive_field(
     kwargs: dict[str, object] = dict.fromkeys(_LIMIT_FIELDS, 1)
     kwargs[field_name] = bad_value
     with pytest.raises(ValidationError):
-        LinkedCapacityLimits(**kwargs)  # type: ignore[arg-type]
+        LinkedCapacityLimits(**kwargs)  # type: ignore[arg-type]  # Hypothesis generates invalid field types
 
 
 @settings(max_examples=25, deadline=None)

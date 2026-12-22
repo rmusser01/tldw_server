@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, TypeGuard
 
 from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
     BranchRef,
@@ -29,7 +29,7 @@ def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _is_exact_int(value: object) -> bool:
+def _is_exact_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -130,7 +130,7 @@ class ACPLinkedStore:
 
     @staticmethod
     def _fetch_fence(conn: sqlite3.Connection, branch: BranchRef) -> sqlite3.Row | None:
-        return conn.execute(
+        row = conn.execute(
             """
             SELECT user_id, run_id, branch_id, current_generation, history_revision,
                    latest_session_id, root_session_id, active_receipt_id, updated_at
@@ -139,6 +139,7 @@ class ACPLinkedStore:
             """,
             (branch.user_id, branch.run_id, branch.branch_id),
         ).fetchone()
+        return row if isinstance(row, sqlite3.Row) else None
 
     def _history_revision_for_row(self, conn: sqlite3.Connection, row: sqlite3.Row) -> int:
         fence = conn.execute(

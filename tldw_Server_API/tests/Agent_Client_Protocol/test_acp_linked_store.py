@@ -148,7 +148,7 @@ def test_linked_models_enforce_strict_validation() -> None:
     with pytest.raises(ValidationError):
         BranchRef(user_id=7, run_id="   ", branch_id="branch-1")
     with pytest.raises(ValidationError):
-        BranchRef(user_id=True, run_id="run-1", branch_id="branch-1")  # type: ignore[arg-type]
+        BranchRef(user_id=True, run_id="run-1", branch_id="branch-1")  # type: ignore[arg-type]  # test bool rejection
     with pytest.raises(ValidationError):
         SourceCut(session_id="sess-1", message_index=-1, fingerprint="fp-1")
     with pytest.raises(ValidationError):
@@ -156,7 +156,7 @@ def test_linked_models_enforce_strict_validation() -> None:
             receipt_id="rcpt-1",
             branch=branch,
             generation=1,
-            kind="invalid",  # type: ignore[arg-type]
+            kind="invalid",  # type: ignore[arg-type]  # test invalid literal rejection
             state="pending",
             input_fingerprint="input-v1",
         )

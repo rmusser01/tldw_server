@@ -580,7 +580,7 @@ def test_advance_acp_head_cas_preserves_origin_refs_and_rejects_stale_writers(re
         with pytest.raises(ValueError, match="invalid ACP head advance arguments"):
             repo.advance_acp_head(
                 run.run_id, "branch-1", bad_gen, bad_rev, "sess-bool", "rcpt-bool", new_generation=bad_new
-            )  # type: ignore[arg-type]
+            )  # type: ignore[arg-type]  # test bool rejection at runtime
 
 
 def test_legacy_retained_branch_is_not_saved_history(repo):

@@ -55,7 +55,7 @@ def _valid_limits(**overrides: object) -> LinkedCapacityLimits:
         "receipt_replay_seconds": 60,
     }
     defaults.update(overrides)
-    return LinkedCapacityLimits(**defaults)  # type: ignore[arg-type]
+    return LinkedCapacityLimits(**defaults)  # type: ignore[arg-type]  # overrides are valid ints in helper
 
 
 def _set_all_env_limits(monkeypatch: pytest.MonkeyPatch, **overrides: str | None) -> None:
@@ -125,7 +125,7 @@ def _seed_active_linked(
 def test_invalid_history_cap_denies_admission(invalid: object) -> None:
     with pytest.raises(ValueError):
         LinkedCapacityLimits(
-            owner_history_bytes=invalid,  # type: ignore[arg-type]
+            owner_history_bytes=invalid,  # type: ignore[arg-type]  # test invalid cap rejection
             global_history_bytes=4096,
             owner_copies=2,
             global_copies=4,
@@ -149,7 +149,7 @@ def test_capacity_limits_allow_owner_above_global_and_forbid_mutation_or_extras(
     assert limits.owner_history_bytes == 8192
     assert limits.global_history_bytes == 4096
     with pytest.raises(ValidationError):
-        limits.owner_history_bytes = 1024  # type: ignore[misc]
+        limits.owner_history_bytes = 1024  # type: ignore[misc]  # test frozen model immutability
     with pytest.raises(ValidationError):
         _valid_limits(unexpected=1)
 
@@ -203,7 +203,7 @@ def test_load_and_require_capacity_limits_fail_closed(monkeypatch: pytest.Monkey
 
 
 def test_can_release_runtime_slot_rejects_partial_and_non_evidence() -> None:
-    assert can_release_runtime_slot(None) is False  # type: ignore[arg-type]
+    assert can_release_runtime_slot(None) is False  # type: ignore[arg-type]  # test None fails closed
     assert (
         can_release_runtime_slot(
             StopEvidence(operation_id="op-1", runtime_stopped=True, resources_destroyed=False, not_created=False)
@@ -544,7 +544,7 @@ def test_lowered_caps_and_negative_retention_preserve_reconciled_heads_and_clean
         # Negative retention disables age-based purge of promised reconciled heads only.
         assert store.reclaim_history(datetime.now(timezone.utc), {"head-1"}, retention_days=-1) == 0
         assert db.get_session("head-1") is not None
-        assert store.get_operation_by_id(rcpt_id).cleanup_handle == "cleanup-evidence-1"  # type: ignore[union-attr]
+        assert store.get_operation_by_id(rcpt_id).cleanup_handle == "cleanup-evidence-1"  # type: ignore[union-attr]  # receipt exists from prior setup
 
         # Lowered caps still deny new growth even when retention_days < 0.
         low_limits = _valid_limits(owner_history_bytes=512, global_history_bytes=256, owner_copies=1, global_copies=1)
@@ -553,7 +553,7 @@ def test_lowered_caps_and_negative_retention_preserve_reconciled_heads_and_clean
             store.reserve_capacity(r2.receipt_id, 128, 1, 1, 1, low_limits)
         assert exc_info.value.code == "retention_capacity_exceeded"
         assert db.get_session("head-1") is not None
-        assert store.get_operation_by_id(rcpt_id).cleanup_handle == "cleanup-evidence-1"  # type: ignore[union-attr]
+        assert store.get_operation_by_id(rcpt_id).cleanup_handle == "cleanup-evidence-1"  # type: ignore[union-attr]  # receipt exists from prior setup
     finally:
         db.close()
 
@@ -580,7 +580,7 @@ def test_mark_capture_overflow_marks_unavailable_and_holds_slot(tmp_path: Path) 
         assert sess["linked_stop_reason"] == "capture_overflow"
         assert sess["linked_conversation_activity_at"] == anchor
         assert sess["status"] == "active"
-        assert store.get_operation_by_id(rcpt_id).runtime_state == "stopping"  # type: ignore[union-attr]
+        assert store.get_operation_by_id(rcpt_id).runtime_state == "stopping"  # type: ignore[union-attr]  # receipt exists from prior setup
         assert store.capacity_usage(7)["owner_runtime_slots"] == 1
     finally:
         db.close()
@@ -691,7 +691,7 @@ def test_reclaim_history_ignores_lineage_pins_protects_live_and_respects_batch_l
 
         assert db.get_session("gen-1") is None
         assert db.get_messages("gen-1") == []
-        assert store.get_operation_by_id(r1).cleanup_handle == "handle-gen-1"  # type: ignore[union-attr]
+        assert store.get_operation_by_id(r1).cleanup_handle == "handle-gen-1"  # type: ignore[union-attr]  # receipt exists from prior setup
         assert db.get_session("expired-head") is None
         assert db.get_session("gen-2") is not None
         assert db.get_session("pending-prompt-gen") is not None
@@ -745,7 +745,7 @@ def test_reclaim_history_rejects_unreconciled_receipts_and_unverified_empty_rece
             history_bytes=128,
         )
         db.close_session("unverified-orphan")
-        assert db.get_session("unverified-orphan")["linked_teardown_verified"] is False  # type: ignore[index]
+        assert db.get_session("unverified-orphan")["linked_teardown_verified"] is False  # type: ignore[index]  # session exists from prior setup
         assert store.reclaim_history(now, set(), retention_days=0) == 0
         assert db.get_session("unverified-orphan") is not None
     finally:
@@ -780,7 +780,7 @@ def test_reclaim_completed_receipts_then_reclaim_history_for_previously_closed_s
             limits=limits,
         )
         db.close_session("sup-1")
-        assert db.get_session("sup-1")["linked_teardown_verified"] is False  # type: ignore[index]
+        assert db.get_session("sup-1")["linked_teardown_verified"] is False  # type: ignore[index]  # session exists from prior setup
         assert (
             store.mark_stop(
                 r1,
@@ -788,7 +788,7 @@ def test_reclaim_completed_receipts_then_reclaim_history_for_previously_closed_s
             )
             is True
         )
-        assert db.get_session("sup-1")["linked_teardown_verified"] is True  # type: ignore[index]
+        assert db.get_session("sup-1")["linked_teardown_verified"] is True  # type: ignore[index]  # session exists from prior setup
         store.mark_refs_reconciled(r1)
 
         r2, _b2 = _seed_active_linked(
@@ -808,7 +808,7 @@ def test_reclaim_completed_receipts_then_reclaim_history_for_previously_closed_s
             )
             is True
         )
-        assert db.get_session("exp-1")["linked_teardown_verified"] is True  # type: ignore[index]
+        assert db.get_session("exp-1")["linked_teardown_verified"] is True  # type: ignore[index]  # session exists from prior setup
         store.mark_refs_reconciled(r2)
 
         # Receipt GC runs BEFORE history GC (replay window 60s < retention 30d).
@@ -1170,7 +1170,7 @@ def test_evict_budget_and_purge_isolate_linked_sessions(tmp_path: Path) -> None:
         db.configure_quotas(session_ttl_seconds=3600, max_session_duration_seconds=3600)
         assert db.evict_expired_sessions() == 3
 
-        assert db.get_session("ord-expired")["status"] == "closed"  # type: ignore[index]
+        assert db.get_session("ord-expired")["status"] == "closed"  # type: ignore[index]  # session exists from prior setup
 
         ttl_sess = db.get_session("linked-ttl")
         assert ttl_sess is not None
@@ -1178,7 +1178,7 @@ def test_evict_budget_and_purge_isolate_linked_sessions(tmp_path: Path) -> None:
         assert ttl_sess["linked_stop_intent_at"] is not None
         assert ttl_sess["linked_stop_reason"] == "ttl_expired"
         assert ttl_sess["linked_conversation_activity_at"] == anchor
-        assert store.get_operation_by_id(rcpt_ttl).runtime_state == "stopping"  # type: ignore[union-attr]
+        assert store.get_operation_by_id(rcpt_ttl).runtime_state == "stopping"  # type: ignore[union-attr]  # receipt exists from prior setup
 
         dur_sess = db.get_session("linked-dur")
         assert dur_sess is not None
@@ -1186,7 +1186,7 @@ def test_evict_budget_and_purge_isolate_linked_sessions(tmp_path: Path) -> None:
         assert dur_sess["linked_stop_intent_at"] is not None
         assert dur_sess["linked_stop_reason"] == "max_duration_exceeded"
         assert dur_sess["linked_conversation_activity_at"] == fresh_anchor
-        assert store.get_operation_by_id(rcpt_dur).runtime_state == "stopping"  # type: ignore[union-attr]
+        assert store.get_operation_by_id(rcpt_dur).runtime_state == "stopping"  # type: ignore[union-attr]  # receipt exists from prior setup
 
         assert store.capacity_usage(7)["owner_runtime_slots"] == 2
 
@@ -1194,8 +1194,8 @@ def test_evict_budget_and_purge_isolate_linked_sessions(tmp_path: Path) -> None:
         db.register_session("ord-budget", user_id=7, token_budget=10, auto_terminate_at_budget=True)
         db.update_token_usage("ord-budget", 10, 0)
         assert db.check_budget_and_terminate("ord-budget") is True
-        assert db.get_session("ord-budget")["status"] == "closed"  # type: ignore[index]
-        assert db.get_session("ord-budget")["budget_exhausted"] is True  # type: ignore[index]
+        assert db.get_session("ord-budget")["status"] == "closed"  # type: ignore[index]  # session exists from prior setup
+        assert db.get_session("ord-budget")["budget_exhausted"] is True  # type: ignore[index]  # session exists from prior setup
 
         rcpt_budget, _ = _seed_active_linked(
             store,
@@ -1216,7 +1216,7 @@ def test_evict_budget_and_purge_isolate_linked_sessions(tmp_path: Path) -> None:
         assert budget_sess["linked_stop_intent_at"] is not None
         assert budget_sess["linked_stop_reason"] == "budget_exhausted"
         assert budget_sess["linked_conversation_activity_at"] == fresh_anchor
-        assert store.get_operation_by_id(rcpt_budget).runtime_state == "stopping"  # type: ignore[union-attr]
+        assert store.get_operation_by_id(rcpt_budget).runtime_state == "stopping"  # type: ignore[union-attr]  # receipt exists from prior setup
 
         # purge_retained_sessions deletes only ordinary unlinked sessions.
         db.close_session("linked-ttl")
@@ -1272,7 +1272,7 @@ async def test_admin_close_and_store_stop_delegate_fail_closed_for_linked_sessio
         assert sess["linked_stop_intent_at"] is not None
         assert sess["linked_stop_reason"] == "admin_close"
         assert sess["linked_conversation_activity_at"] == anchor
-        assert linked_store.get_operation_by_id(rcpt_id).runtime_state == "stopping"  # type: ignore[union-attr]
+        assert linked_store.get_operation_by_id(rcpt_id).runtime_state == "stopping"  # type: ignore[union-attr]  # receipt exists from prior setup
         # Both ordinary-1 and linked-admin-1 hold 1 slot each.
         assert linked_store.capacity_usage(7)["owner_runtime_slots"] == 2
 
@@ -1286,7 +1286,7 @@ async def test_admin_close_and_store_stop_delegate_fail_closed_for_linked_sessio
         with pytest.raises(HTTPException) as exc_info:
             await admin_acp_agents.admin_close_acp_session("linked-admin-1")
         assert exc_info.value.status_code == 503
-        assert db.get_session("linked-admin-1")["status"] == "active"  # type: ignore[index]
+        assert db.get_session("linked-admin-1")["status"] == "active"  # type: ignore[index]  # session exists from prior setup
 
         # 3. Unverified StopEvidence / False return fails closed with HTTP 503.
         async def partial_handler(sid: str, _reason: str) -> StopEvidence:
@@ -1296,7 +1296,7 @@ async def test_admin_close_and_store_stop_delegate_fail_closed_for_linked_sessio
         with pytest.raises(HTTPException) as exc_info:
             await admin_acp_agents.admin_close_acp_session("linked-admin-1")
         assert exc_info.value.status_code == 503
-        assert db.get_session("linked-admin-1")["status"] == "active"  # type: ignore[index]
+        assert db.get_session("linked-admin-1")["status"] == "active"  # type: ignore[index]  # session exists from prior setup
 
         # 3b. Fabricated full StopEvidence without durable mark_stop fails closed with HTTP 503.
         async def fabricated_evidence_handler(_sid: str, _reason: str) -> StopEvidence:
@@ -1311,7 +1311,7 @@ async def test_admin_close_and_store_stop_delegate_fail_closed_for_linked_sessio
         with pytest.raises(HTTPException) as exc_info:
             await admin_acp_agents.admin_close_acp_session("linked-admin-1")
         assert exc_info.value.status_code == 503
-        assert db.get_session("linked-admin-1")["status"] == "active"  # type: ignore[index]
+        assert db.get_session("linked-admin-1")["status"] == "active"  # type: ignore[index]  # session exists from prior setup
         assert linked_store.capacity_usage(7)["owner_runtime_slots"] == 2
 
         # 3c. Fabricated True return without durable mark_stop fails closed with HTTP 503.
@@ -1322,7 +1322,7 @@ async def test_admin_close_and_store_stop_delegate_fail_closed_for_linked_sessio
         with pytest.raises(HTTPException) as exc_info:
             await admin_acp_agents.admin_close_acp_session("linked-admin-1")
         assert exc_info.value.status_code == 503
-        assert db.get_session("linked-admin-1")["status"] == "active"  # type: ignore[index]
+        assert db.get_session("linked-admin-1")["status"] == "active"  # type: ignore[index]  # session exists from prior setup
         assert linked_store.capacity_usage(7)["owner_runtime_slots"] == 2
 
         # 4. Verified stop persisting mark_stop and returning matching StopEvidence succeeds.
@@ -1348,7 +1348,7 @@ async def test_admin_close_and_store_stop_delegate_fail_closed_for_linked_sessio
         # 5. Ordinary unlinked session close path stays unchanged.
         ord_resp = await admin_acp_agents.admin_close_acp_session("ordinary-1")
         assert ord_resp == {"status": "ok", "session_id": "ordinary-1"}
-        assert db.get_session("ordinary-1")["status"] == "closed"  # type: ignore[index]
+        assert db.get_session("ordinary-1")["status"] == "closed"  # type: ignore[index]  # session exists from prior setup
     finally:
         db.close()
 
@@ -1384,7 +1384,7 @@ def test_mark_stop_cascades_recovery_required_stop_sibling_and_rejects_not_creat
             )
             is False
         )
-        assert store.get_operation_by_id(stop_rcpt.receipt_id).state == "recovery_required"  # type: ignore[union-attr]
+        assert store.get_operation_by_id(stop_rcpt.receipt_id).state == "recovery_required"  # type: ignore[union-attr]  # receipt exists from prior setup
 
         assert (
             store.mark_stop(
@@ -1405,7 +1405,7 @@ def test_mark_stop_cascades_recovery_required_stop_sibling_and_rejects_not_creat
         assert stop_after.runtime_stopped is True
         assert stop_after.resources_destroyed is True
         assert store.capacity_usage(7)["owner_runtime_slots"] == 0
-        assert db.get_session("linked-cascade-1")["linked_teardown_verified"] is True  # type: ignore[index]
+        assert db.get_session("linked-cascade-1")["linked_teardown_verified"] is True  # type: ignore[index]  # session exists from prior setup
 
         # Reopen works cleanly once recovery_required stop sibling is resolved, and GC can reclaim receipts.
         reopened = store.claim_operation(branch, 1, 0, "reopen-1", "reopen", "fp-reopen-1")
@@ -1445,7 +1445,7 @@ def test_mark_stop_cascades_recovery_required_stop_sibling_and_rejects_not_creat
                 ),
             )
         assert exc_info.value.code == "stop_evidence_mismatch"
-        assert store.get_operation_by_id(unbound_rcpt.receipt_id).state == "pending"  # type: ignore[union-attr]
+        assert store.get_operation_by_id(unbound_rcpt.receipt_id).state == "pending"  # type: ignore[union-attr]  # receipt exists from prior setup
     finally:
         db.close()
 
@@ -1516,7 +1516,7 @@ def test_mark_capture_overflow_validates_owner_and_branch_when_receipt_unbound(t
         assert matched["linked_history_status"] == "unavailable"
         assert matched["linked_stop_intent_at"] is not None
         assert matched["linked_stop_reason"] == "capture_overflow"
-        assert store.get_operation_by_id(unbound_rcpt.receipt_id).runtime_state == "stopping"  # type: ignore[union-attr]
+        assert store.get_operation_by_id(unbound_rcpt.receipt_id).runtime_state == "stopping"  # type: ignore[union-attr]  # receipt exists from prior setup
     finally:
         db.close()
 
@@ -1528,7 +1528,7 @@ def test_reclaim_completed_receipts_rejects_zero_and_never_shortens_stored_windo
         now = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
         for bad_window in (0, -1, False, True):
             with pytest.raises(ValueError, match="receipt_replay_seconds"):
-                store.reclaim_completed_receipts(now, receipt_replay_seconds=bad_window)  # type: ignore[arg-type]
+                store.reclaim_completed_receipts(now, receipt_replay_seconds=bad_window)  # type: ignore[arg-type]  # test bool rejection
 
         limits = _valid_limits(
             owner_copies=4,
