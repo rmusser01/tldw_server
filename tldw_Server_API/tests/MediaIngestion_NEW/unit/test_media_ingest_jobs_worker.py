@@ -1056,13 +1056,22 @@ async def test_vector_consumer_startup_is_isolated(monkeypatch, case):
     manager.register_vector_worker.side_effect = RuntimeError("registration unavailable")
     monkeypatch.setattr(worker, "_jobs_manager", lambda: manager)
     ran = []
+    import asyncio
+
+    retrying = asyncio.Event()
+
+    async def wait(stop, seconds):
+        retrying.set()
+        await stop.wait()
+
+    monkeypatch.setattr(worker.workspace_vector_worker, "_wait", wait)
 
     async def normal(self, **kwargs):
-        # Wait for startup to finish even on a saturated executor.
-        import asyncio
-
+        # Wait for startup to settle even on a saturated executor. Only an outage is retried.
+        if case in {"preflight", "registration"}:
+            await asyncio.wait_for(retrying.wait(), timeout=5)
         for task in asyncio.all_tasks():
-            if task.get_name() == "media-ingest-workspace-vector":
+            if case == "mismatch" and task.get_name() == "media-ingest-workspace-vector":
                 await asyncio.wait_for(asyncio.shield(task), timeout=5)
         ran.append(True)
 
@@ -1076,6 +1085,7 @@ async def test_vector_consumer_startup_is_isolated(monkeypatch, case):
     assert len(ran) == (2 if case == "heavy" else 1)
     assert preflight.call_count == int(case in {"preflight", "registration"})
     assert manager.register_vector_worker.call_count == int(case == "registration")
+    assert retrying.is_set() == (case in {"preflight", "registration"})
     manager.acquire_vector_job.assert_not_called()
 
 

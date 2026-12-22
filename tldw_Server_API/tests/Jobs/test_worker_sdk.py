@@ -265,6 +265,30 @@ async def test_handler_losing_its_lease_skips_terminal_writes(tmp_path):
     await asyncio.wait_for(sdk.run(handler=handler), timeout=5)
     assert manager.get_job(job["id"])["status"] == "processing"
 
+
+@pytest.mark.asyncio
+async def test_managed_failure_logs_only_the_exception_types(tmp_path):
+    """A domain error can carry source text or an endpoint. Its type is enough to diagnose it."""
+    manager = JobManager(tmp_path / "managed.db")
+    sdk = WorkerSDK(manager, WorkerConfig(domain="media_ingest", queue="default", worker_id="worker"))
+    records = []
+
+    async def claim():
+        return {"owner_user_id": "1"}
+
+    async def handler(_job):
+        sdk.stop()
+        raise ExceptionGroup("private group", [ValueError("private text"), OSError("https://private.invalid")])
+
+    sink = worker_sdk_module.logger.add(records.append, format="{message}{exception}")
+    try:
+        await asyncio.wait_for(sdk.run(handler=handler, managed_claim=claim), timeout=5)
+    finally:
+        worker_sdk_module.logger.remove(sink)
+    logged = "".join(records)
+    assert "ValueError, OSError" in logged and "private" not in logged
+
+
 def _slides_jobs_key(character: str) -> str:
     return "slides:v1:" + character * 64
 

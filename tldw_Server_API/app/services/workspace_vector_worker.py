@@ -14,10 +14,12 @@ from loguru import logger
 from tldw_Server_API.app.core import workspace_vector_contract as vector
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAttempt, ResourceBinding, ResourceScope
-from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK
+from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerLeaseLost, WorkerSDK, exception_types
 
 _HEARTBEAT_SECONDS = 15
 _POLL_SECONDS = 2
+_RETRY_SECONDS = 5
+_MAX_RETRY_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -139,44 +141,72 @@ async def _heartbeat(manager: JobManager, route: VectorRoute) -> None:
             raise
 
 
+async def _serve(
+    manager: JobManager, stop: asyncio.Event, handler: Handler, *, queue: str, deployment: str, lease_seconds: int,
+) -> None:
+    """Consume under one deployment. Raises when that deployment can no longer be confirmed."""
+    from tldw_Server_API.app.core.Workspaces.vector_policy import vector_deployment_id
+
+    route = VectorRoute(queue, uuid4().hex, deployment, max(1, lease_seconds))
+    sdk = WorkerSDK(manager, WorkerConfig(
+        domain=vector.DOMAIN, queue=route.queue, worker_id=route.worker_id,
+        lease_seconds=route.lease_seconds, retry_on_exception=False,
+        backoff_base_seconds=_POLL_SECONDS, backoff_max_seconds=_POLL_SECONDS,
+    ))
+    async with asyncio.TaskGroup() as group:
+        stopping = group.create_task(stop.wait())
+        try:
+            await _heartbeat(manager, route)
+            consumer = group.create_task(_consume(sdk, route, stop, handler))
+            while True:
+                ended, _ = await asyncio.wait(
+                    {consumer, stopping}, timeout=_HEARTBEAT_SECONDS, return_when=asyncio.FIRST_COMPLETED,
+                )
+                if ended or JobManager._ACQUIRE_GATE_ENABLED:
+                    break
+                # Never keep advertising a stale override snapshot or changed storage.
+                if await asyncio.to_thread(vector_deployment_id) != deployment:
+                    raise RuntimeError("Vector deployment changed")
+                if not stop.is_set():
+                    await _heartbeat(manager, route)
+        finally:
+            stopping.cancel()
+            sdk.stop()
+            with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=vector.DOMAIN, owner_user_id=None):
+                await asyncio.to_thread(manager.withdraw_vector_worker, worker_id=route.worker_id, queue=route.queue)
+
+
 async def run(
     manager: JobManager, stop: asyncio.Event, handler: Handler, *, override: str | None, lease_seconds: int,
 ) -> None:
-    """Advertise only after preflight; isolate vector failures from ordinary ingestion."""
+    """Advertise only after preflight; isolate vector failures from ordinary ingestion.
+
+    An unhealthy deployment withdraws the consumer. It returns with a new identity,
+    under whatever deployment is current, once a later check succeeds.
+    """
     try:
         queue = vector.resolve_vector_queue(override)
-        from tldw_Server_API.app.core.Workspaces.vector_execution import execute_vector_attempt
-        from tldw_Server_API.app.core.Workspaces.vector_policy import vector_deployment_id
+    except ValueError:
+        logger.warning("Workspace vector queue is not routed to this worker; continuing media ingest")
+        return
+    delay = _RETRY_SECONDS
+    while not stop.is_set() and not JobManager._ACQUIRE_GATE_ENABLED:
+        try:
+            from tldw_Server_API.app.core.Workspaces.vector_execution import execute_vector_attempt
+            from tldw_Server_API.app.core.Workspaces.vector_policy import vector_deployment_id
 
-        if not callable(execute_vector_attempt):
-            raise RuntimeError("Missing vector execution")
-        deployment = await asyncio.to_thread(vector_deployment_id)
-        if stop.is_set() or JobManager._ACQUIRE_GATE_ENABLED:
+            if not callable(execute_vector_attempt):
+                raise RuntimeError("Missing vector execution")
+            deployment = await asyncio.to_thread(vector_deployment_id)
+            if stop.is_set() or JobManager._ACQUIRE_GATE_ENABLED:
+                return
+            delay = _RETRY_SECONDS
+            await _serve(manager, stop, handler, queue=queue, deployment=deployment, lease_seconds=lease_seconds)
+        except Exception as exc:  # noqa: BLE001 - optional consumer startup and drain isolation
+            logger.warning(
+                "Workspace vector consumer unavailable ({}); continuing media ingest", exception_types(exc)
+            )
+        if JobManager._ACQUIRE_GATE_ENABLED:
             return
-        route = VectorRoute(queue, uuid4().hex, deployment, max(1, lease_seconds))
-        sdk = WorkerSDK(manager, WorkerConfig(
-            domain=vector.DOMAIN, queue=route.queue, worker_id=route.worker_id,
-            lease_seconds=route.lease_seconds, retry_on_exception=False,
-            backoff_base_seconds=_POLL_SECONDS, backoff_max_seconds=_POLL_SECONDS,
-        ))
-        async with asyncio.TaskGroup() as group:
-            try:
-                await _heartbeat(manager, route)
-                consumer = group.create_task(_consume(sdk, route, stop, handler))
-                consumer.add_done_callback(lambda _: stop.set())
-                while not stop.is_set():
-                    await _wait(stop, _HEARTBEAT_SECONDS)
-                    if stop.is_set() or JobManager._ACQUIRE_GATE_ENABLED:
-                        break
-                    # Never keep advertising a stale override snapshot or changed storage.
-                    if await asyncio.to_thread(vector_deployment_id) != deployment:
-                        raise RuntimeError("Vector deployment changed")
-                    if not stop.is_set():
-                        await _heartbeat(manager, route)
-            finally:
-                stop.set()
-                sdk.stop()
-                with JobManager.scoped_rls_context(is_admin=True, domain_allowlist=vector.DOMAIN, owner_user_id=None):
-                    await asyncio.to_thread(manager.withdraw_vector_worker, worker_id=route.worker_id, queue=route.queue)
-    except Exception:  # noqa: BLE001 - optional consumer startup and drain isolation
-        logger.warning("Workspace vector consumer unavailable; continuing media ingest")
+        await _wait(stop, delay)
+        delay = min(delay * 2, _MAX_RETRY_SECONDS)

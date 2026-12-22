@@ -65,6 +65,13 @@ def _same_slides_jobs_key(left: object, right: object) -> bool:
     )
 
 
+def exception_types(exc: BaseException) -> str:
+    """Name what failed for a log line. Messages can hold source text, endpoints or credentials."""
+    if isinstance(exc, BaseExceptionGroup):
+        return ", ".join(exception_types(inner) for inner in exc.exceptions)
+    return type(exc).__name__
+
+
 class WorkerLeaseLost(Exception):
     """A handler stopped after losing its lease and has no result to finalize."""
 
@@ -878,8 +885,10 @@ class WorkerSDK:
                             await handler(job)
                         backoff = max(1, int(self.cfg.backoff_base_seconds))
                         continue
-                except Exception:  # noqa: BLE001 - no generic retry or raw domain errors
-                    logger.warning("Managed delivery interrupted; leaving recovery to the domain")
+                except Exception as exc:  # noqa: BLE001 - no generic retry or raw domain errors
+                    logger.warning(
+                        "Managed delivery interrupted ({}); leaving recovery to the domain", exception_types(exc)
+                    )
                     job = None
             else:
                 try:
@@ -896,7 +905,7 @@ class WorkerSDK:
                 continue
             backoff = max(1, int(self.cfg.backoff_base_seconds))
 
-            job_id = int(job.get('id'))
+            job_id = int(job["id"])
             lease_id = job.get('lease_id')
             lease_id_str = str(lease_id) if lease_id is not None else None
             # Only start auto-renew after we know we will actually handle the job
