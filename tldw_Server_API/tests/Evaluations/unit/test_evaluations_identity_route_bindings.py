@@ -25,6 +25,7 @@ from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import (
     CreateDatasetRequest,
     WebhookRegistrationRequest,
 )
+from tldw_Server_API.app.api.v1.utils import evaluations_creation
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.Evaluations.identity import EvaluationIdentity
 
@@ -120,13 +121,13 @@ async def test_create_embeddings_abtest_uses_canonical_identity_for_storage_and_
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.unified_evaluation_service.get_unified_evaluation_service_for_user", _get_service)
     monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.embeddings_abtest_service.validate_abtest_policy", lambda cfg, user: None)
 
-    def _capture_audit(*, user_id, eval_id, name, eval_type):
+    async def _capture_audit(*, user_id, eval_id, name, eval_type):
         captured["audit_user_id"] = user_id
         captured["audit_eval_id"] = eval_id
         captured["audit_name"] = name
         captured["audit_eval_type"] = eval_type
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_evaluation_created", _capture_audit)
+    monkeypatch.setattr("tldw_Server_API.app.core.Evaluations.audit_adapter.log_evaluation_created_async", _capture_audit)
 
     current_user = User(id="tenant-user", username="tenant", email=None, is_active=True)
     payload = EmbeddingsABTestCreateRequest.model_validate(
@@ -176,7 +177,7 @@ async def test_create_run_uses_canonical_identity_for_service_and_webhook_owner(
         captured.update(kind=kind, key=key, owner=owner, options=options)
         return {"id": "run_identity_1", "eval_id": payload["eval_id"], "target_model": payload["target_model"], "status": "pending", "created": 1700000000}
 
-    monkeypatch.setattr(crud_ep, "keyed_create", keyed)
+    monkeypatch.setattr(evaluations_creation, "keyed_create", keyed)
     monkeypatch.setattr(crud_ep, "get_evaluation_identity", lambda _user: identity)
 
     def _get_service(user_id):

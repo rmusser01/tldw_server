@@ -109,6 +109,7 @@ class OpenWebUIHydrationPreview:
     references: tuple[OpenWebUIHydrationReference, ...] = ()
     items: tuple[OpenWebUIHydrationPreviewItem, ...] = ()
     warnings: tuple[str, ...] = ()
+    omitted_unsupported: int = 0
 
 
 @dataclass(frozen=True)
@@ -224,22 +225,17 @@ def extract_openwebui_hydration_references(
     *,
     openwebui_conn: sqlite3.Connection | None = None,
 ) -> OpenWebUIHydrationPreview:
-    """Extract preserved OpenWebUI file references from imported message metadata."""
+    """Resolve each destination and file once, preferring imported message metadata over chat_file rows."""
     references: list[OpenWebUIHydrationReference] = []
     items: list[OpenWebUIHydrationPreviewItem] = []
-    seen_keys: set[tuple[str, str | None, str, str]] = set()
+    omitted_unsupported = 0
+    seen_keys: set[tuple[str, str | None, str]] = set()
     chat_file_contexts: dict[str, list[tuple[str, dict[str, str]]]] = {}
 
     for conversation_id in scope.conversation_ids:
-        messages = _load_conversation_messages(chacha_db, conversation_id)
-        message_ids = [str(message["id"]) for message in messages if message.get("id") is not None]
-        metadata_by_message_id = _load_message_metadata_map(chacha_db, message_ids)
         source_message_to_tldw_id: dict[str, str] = {}
 
-        for message_id in message_ids:
-            import_meta = _openwebui_import_metadata(metadata_by_message_id.get(message_id))
-            if not import_meta:
-                continue
+        for message_id, import_meta in iter_openwebui_import_metadata(chacha_db, conversation_id):
             source_message_id = _coerce_optional_text(import_meta.get("source_message_id"))
             if source_message_id:
                 source_message_to_tldw_id[source_message_id] = message_id
@@ -249,8 +245,10 @@ def extract_openwebui_hydration_references(
             for raw_ref_index, raw_ref in enumerate(raw_refs):
                 file_id = _file_id_from_reference(raw_ref)
                 if file_id is None:
-                    _append_preview_warning(
-                        items,
+                    if len(items) >= MAX_PREVIEW_WARNING_ITEMS:
+                        omitted_unsupported += 1
+                        continue
+                    items.append(
                         OpenWebUIHydrationPreviewItem(
                             conversation_id=conversation_id,
                             message_id=message_id,
@@ -263,7 +261,7 @@ def extract_openwebui_hydration_references(
                         ),
                     )
                     continue
-                key = (conversation_id, message_id, file_id, "message_metadata")
+                key = (conversation_id, message_id, file_id)
                 if key in seen_keys:
                     continue
                 seen_keys.add(key)
@@ -298,6 +296,7 @@ def extract_openwebui_hydration_references(
     return OpenWebUIHydrationPreview(
         references=tuple(references),
         items=tuple(items),
+        omitted_unsupported=omitted_unsupported,
     )
 
 
@@ -557,7 +556,7 @@ def register_non_image_reference(
             root.mkdir(parents=True, mode=0o700, exist_ok=True)
             staged = files.enter_context(tempfile.TemporaryFile(dir=root))
             checksum, size = _stage_original(resolved_file.path, staged)
-        except Exception:
+        except (OSError, RuntimeError, TypeError, ValueError):
             return _media_result_item(
                 reference, "media_registration_failed", job_id=job_id,
                 source_key=f"openwebui:file:{reference.file_id}" if reference.file_id else None,
@@ -565,7 +564,7 @@ def register_non_image_reference(
             )
         return _register_staged_original(
             chacha_db, media_db, reference, resolved_file, message_id=message_id,
-            staged=staged, checksum=checksum, size=size, owner_user_id=owner_user_id,
+            source_name=resolved_file.path.name, staged=staged, checksum=checksum, size=size, owner_user_id=owner_user_id,
             storage_root=root, job_id=job_id, process_supported_files=process_supported_files,
             processing_hook=processing_hook, run_dedupe_cache=run_dedupe_cache,
         )
@@ -573,7 +572,7 @@ def register_non_image_reference(
 
 def _register_staged_original(
     chacha_db: Any, media_db: Any, reference: OpenWebUIHydrationReference,
-    resolved_file: OpenWebUIHydrationResolvedFile, *, message_id: str, staged: BinaryIO,
+    resolved_file: OpenWebUIHydrationResolvedFile, *, message_id: str, source_name: str, staged: BinaryIO,
     checksum: str, size: int, owner_user_id: int, storage_root: Path, job_id: str | None,
     process_supported_files: bool, processing_hook: Callable[..., Any] | None,
     run_dedupe_cache: MutableMapping[tuple[str, str], int] | None,
@@ -611,7 +610,7 @@ def _register_staged_original(
         )
 
     source_file_id = _coerce_optional_text(reference.file_id) or _coerce_optional_text(resolved_file.file_id)
-    filename = _safe_storage_filename(resolved_file.filename or resolved_file.path.name)
+    filename = _safe_storage_filename(resolved_file.filename or source_name)
     mime_type = resolved_file.mime_type or _guess_mime_type(filename)
     media_url = _openwebui_media_url(
         owner_user_id=owner_user_id,
@@ -824,14 +823,9 @@ def _classify_file_path(path: Path) -> tuple[str, str | None]:
     except OSError:
         return "unknown", None
 
-    if header.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image", "image/png"
-    if header.startswith(b"\xff\xd8\xff"):
-        return "image", "image/jpeg"
-    if header.startswith((b"GIF87a", b"GIF89a")):
-        return "image", "image/gif"
-    if len(header) >= 12 and header.startswith(b"RIFF") and header[8:12] == b"WEBP":
-        return "image", "image/webp"
+    mime = _sniff_image_mime(header)
+    if mime:
+        return "image", mime
     if header.startswith(b"%PDF"):
         return "document", "application/pdf"
     return "file", None
@@ -850,7 +844,8 @@ def _sniff_image_mime(data: bytes) -> str | None:
 
 
 def _source_key_for_reference(reference: OpenWebUIHydrationReference, data: bytes) -> str:
-    return _source_key_for_digest(reference, hashlib.sha256(data).hexdigest())
+    digest = "" if reference.file_id else hashlib.sha256(data).hexdigest()
+    return _source_key_for_digest(reference, digest)
 
 
 def _source_key_for_digest(reference: OpenWebUIHydrationReference, digest: str) -> str:
@@ -1092,30 +1087,15 @@ def _default_max_image_bytes() -> int:
         return 5 * 1024 * 1024
 
 
-def _load_conversation_messages(chacha_db: Any, conversation_id: str) -> list[dict[str, Any]]:
-    messages = chacha_db.get_messages_for_conversation(
-        conversation_id,
-        limit=1000,
-        offset=0,
-        order_by_timestamp="ASC",
-        include_deleted=False,
-    )
-    return [message for message in messages if isinstance(message, dict)]
-
-
-def _load_message_metadata_map(chacha_db: Any, message_ids: list[str]) -> dict[str, dict[str, Any]]:
-    if hasattr(chacha_db, "get_message_metadata_map"):
-        metadata_map = chacha_db.get_message_metadata_map(message_ids)
-        if isinstance(metadata_map, dict):
-            return metadata_map
-    metadata_by_message_id: dict[str, dict[str, Any]] = {}
-    if not hasattr(chacha_db, "get_message_metadata"):
-        return metadata_by_message_id
-    for message_id in message_ids:
-        metadata = chacha_db.get_message_metadata(message_id)
-        if isinstance(metadata, dict):
-            metadata_by_message_id[message_id] = metadata
-    return metadata_by_message_id
+def iter_openwebui_import_metadata(chacha_db: Any, conversation_id: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Yield preserved import metadata in message order, reading one batch at a time."""
+    store = chacha_db.message_store
+    for message_ids in store.iter_live_message_id_pages(conversation_id):
+        metadata = store.get_message_metadata_map(message_ids)
+        for message_id in message_ids:
+            import_meta = _openwebui_import_metadata(metadata.get(message_id))
+            if import_meta:
+                yield message_id, import_meta
 
 
 def _openwebui_import_metadata(metadata: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -1133,7 +1113,7 @@ def _openwebui_import_metadata(metadata: dict[str, Any] | None) -> dict[str, Any
 def _extend_references_from_chat_file_fallback(
     *,
     references: list[OpenWebUIHydrationReference],
-    seen_keys: set[tuple[str, str | None, str, str]],
+    seen_keys: set[tuple[str, str | None, str]],
     openwebui_conn: sqlite3.Connection,
     chat_file_contexts: Mapping[str, list[tuple[str, dict[str, str]]]],
     openwebui_user_id: str | None,
@@ -1156,7 +1136,7 @@ def _extend_references_from_chat_file_fallback(
             message_id = source_message_to_tldw_id.get(source_message_id) if source_message_id else None
             if source_message_id and message_id is None:
                 continue
-            key = (conversation_id, message_id, file_id, "chat_file")
+            key = (conversation_id, message_id, file_id)
             if key in seen_keys:
                 continue
             seen_keys.add(key)
@@ -1203,14 +1183,6 @@ def _file_id_from_reference(raw_ref: Any) -> str | None:
             if file_id:
                 return file_id
     return None
-
-
-def _append_preview_warning(
-    items: list[OpenWebUIHydrationPreviewItem],
-    item: OpenWebUIHydrationPreviewItem,
-) -> None:
-    if len(items) < MAX_PREVIEW_WARNING_ITEMS:
-        items.append(item)
 
 
 def _row_text(row: Mapping[str, Any], key: str) -> str | None:

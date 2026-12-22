@@ -1,9 +1,15 @@
 import { describe, expect, it, vi } from "vitest"
 import {
+  acknowledgeWorkspaceRename,
   buildResearchWorkspaceServerSourceSignature,
+  isWorkspaceRename,
+  matchesHydratedWorkspaceBaseline,
   reconcileResearchWorkspaceServerState
 } from "../workspace-server-reconcile"
 import type { WorkspaceSource } from "@/types/workspace"
+import { hydrateWorkspaceFromServer } from "@/store/workspace-api"
+import { useWorkspaceStore } from "@/store/workspace"
+import { serverWorkspaceMetadata, serverWorkspacePayload } from "@/store/__tests__/workspace-activation.fixtures"
 
 const makeSource = (
   overrides: Partial<WorkspaceSource> = {}
@@ -35,6 +41,173 @@ const makeClient = (existingSources: Array<Record<string, unknown>> = []) => ({
 })
 
 describe("research workspace server reconciliation", () => {
+  describe("restored rename", () => {
+    const setup = () => {
+      const workspace = { id: "workspace-1", name: "Original", version: 4 }
+      const client = {
+        ...makeClient(),
+        getWorkspace: vi.fn().mockResolvedValue(workspace),
+        patchWorkspace: vi.fn().mockResolvedValue({ ...workspace, name: "Edited", version: 5 })
+      }
+      const layout = {
+        restored: true, scopeKey: "owner", previous: null, remember: vi.fn(),
+        options: {
+          signal: new AbortController().signal,
+          requestScope: { config: { serverUrl: "https://example.invalid", authMode: "single-user" as const }, userId: 1 }
+        }
+      }
+      const rename = { workspaceId: workspace.id, scopeKey: "owner", version: 4, name: "Original" }
+      const input = { client, workspaceId: workspace.id, workspaceName: "Edited", sources: [], layout }
+      return { input, rename, client }
+    }
+
+    const cachedEdit = () => {
+      const { input, rename, client } = setup()
+      const metadata = { ...serverWorkspaceMetadata, id: input.workspaceId, name: rename.name }
+      const cache = { metadata, scopeKey: rename.scopeKey, notes: [], sourceSignature: "", selectedSourceSignature: "" }
+      const snapshot = { workspaceId: input.workspaceId, workspaceName: input.workspaceName, serverWorkspace: { ...cache } }
+      const state = {
+        workspaceId: input.workspaceId, workspaceName: input.workspaceName, serverWorkspace: cache,
+        workspaceSnapshots: { [input.workspaceId]: snapshot }
+      }
+      return { input, rename, client, cache, snapshot, state }
+    }
+
+    it("uses the confirmed version for the next explicit edit after remount", async () => {
+      const { input, rename, client, cache, state } = cachedEdit()
+      await reconcileResearchWorkspaceServerState({
+        ...input, rename, onWorkspaceReady: workspace => {
+          Object.assign(state, acknowledgeWorkspaceRename(state, cache, rename, workspace))
+        }
+      })
+      const expected = { ...cache.metadata, name: "Edited", version: 5 }
+      expect(state.serverWorkspace.metadata).toEqual(expected)
+      const { metadata } = state.workspaceSnapshots[input.workspaceId].serverWorkspace
+      expect(metadata).toEqual(expected)
+      client.getWorkspace.mockResolvedValueOnce(expected)
+      client.patchWorkspace.mockResolvedValueOnce({ ...expected, name: "Again", version: 6 })
+      const result = await reconcileResearchWorkspaceServerState({
+        ...input, workspaceName: "Again",
+        rename: { ...rename, name: metadata.name, version: metadata.version }
+      })
+      expect(result.errors).toEqual([])
+      expect(client.patchWorkspace).toHaveBeenLastCalledWith(input.workspaceId, { name: "Again", version: 5 }, input.layout.options)
+    })
+
+    it("rejects replaced caches, changed accounts and newer snapshots", () => {
+      const { state, cache, rename, snapshot } = cachedEdit()
+      const reply = { ...cache.metadata, name: "Edited", version: 5 }
+      expect(acknowledgeWorkspaceRename(state, { ...cache }, rename, reply)).toBeUndefined()
+      expect(acknowledgeWorkspaceRename(state, cache, { ...rename, scopeKey: "other" }, reply)).toBeUndefined()
+      snapshot.serverWorkspace.metadata = { ...cache.metadata, version: 6 }
+      expect(acknowledgeWorkspaceRename(state, cache, rename, reply)).toBeUndefined()
+    })
+
+    it("discards a confirmed reply if its account scope was aborted during PATCH", async () => {
+      const { input, rename, client } = setup()
+      const scope = new AbortController()
+      input.layout.options.signal = scope.signal
+      client.patchWorkspace.mockImplementationOnce(async () => {
+        scope.abort()
+        return { id: input.workspaceId, name: input.workspaceName, version: 5 }
+      })
+      const ready = vi.fn()
+      const result = await reconcileResearchWorkspaceServerState({ ...input, rename, onWorkspaceReady: ready })
+      expect(client.patchWorkspace).toHaveBeenCalledOnce()
+      expect(result.workspaceReady).toBe(false)
+      expect(ready).not.toHaveBeenCalled()
+    })
+
+    it("does not acknowledge a PATCH after the edit was superseded", async () => {
+      const { input, rename } = setup()
+      const ready = vi.fn()
+      const isCurrentRename = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+      const result = await reconcileResearchWorkspaceServerState({ ...input, rename, isCurrentRename, onWorkspaceReady: ready })
+      expect(result.workspaceReady).toBe(false)
+      expect(ready).not.toHaveBeenCalled()
+    })
+
+    it("distinguishes the active snapshot edit from a workspace install", () => {
+      const before = { workspaceId: "w", workspaceName: "Old", serverWorkspace: null,
+        sources: [], workspaceSnapshots: { w: { workspaceName: "Old" } } }
+      const after = { ...before, workspaceName: "Edited", workspaceSnapshots: { w: { workspaceName: "Edited" } } }
+      expect(isWorkspaceRename(before, after)).toBe(true)
+      expect(isWorkspaceRename(before, { ...after, sources: [] })).toBe(false)
+      expect(isWorkspaceRename(before, { ...after, workspaceSnapshots: before.workspaceSnapshots })).toBe(false)
+      expect(isWorkspaceRename(before, { ...after, workspaceId: "other" })).toBe(false)
+    })
+
+    it("checks the current edit after reading the version", async () => {
+      const { input, rename, client } = setup()
+      const result = await reconcileResearchWorkspaceServerState({ ...input, rename, isCurrentRename: () => false })
+      expect(result.workspaceReady).toBe(false)
+      expect(client.getWorkspace).toHaveBeenCalledOnce()
+      expect(client.patchWorkspace).not.toHaveBeenCalled()
+    })
+
+    it("does not interpret a different hydrated name as an edit", async () => {
+      const { input, client } = setup()
+      const result = await reconcileResearchWorkspaceServerState(input)
+      expect(result.errors).toEqual([])
+      expect(client.patchWorkspace).not.toHaveBeenCalled()
+      expect(client.upsertWorkspace).not.toHaveBeenCalled()
+    })
+
+    it("patches only the explicit name at the observed version and scope", async () => {
+      const { input, rename, client } = setup()
+      const ready = vi.fn()
+      const result = await reconcileResearchWorkspaceServerState({ ...input, rename, onWorkspaceReady: ready })
+      expect(result.errors).toEqual([])
+      expect(client.patchWorkspace).toHaveBeenCalledWith("workspace-1", { name: "Edited", version: 4 }, input.layout.options)
+      expect(ready).toHaveBeenCalledWith(expect.objectContaining({ name: "Edited", version: 5 }))
+      expect(client.upsertWorkspace).not.toHaveBeenCalled()
+    })
+
+    it.each([{ version: 3 }, { scopeKey: "other" }, { workspaceId: "other" }, { name: "Stale" }])(
+      "rejects a stale rename witness %j", async stale => {
+        const { input, rename, client } = setup()
+        const result = await reconcileResearchWorkspaceServerState({ ...input, rename: { ...rename, ...stale } })
+        expect(result.workspaceReady).toBe(false)
+        expect(result.errors).toHaveLength(1)
+        expect(client.patchWorkspace).not.toHaveBeenCalled()
+        expect(client.upsertWorkspace).not.toHaveBeenCalled()
+      }
+    )
+
+    it("never acknowledges or retries a conflicting PATCH", async () => {
+      const { input, rename, client } = setup()
+      client.patchWorkspace.mockRejectedValueOnce(new Error("Conflict"))
+      const result = await reconcileResearchWorkspaceServerState({ ...input, rename })
+      expect(result.workspaceReady).toBe(false)
+      expect(client.patchWorkspace).toHaveBeenCalledTimes(1)
+      expect(client.upsertWorkspace).not.toHaveBeenCalled()
+    })
+  })
+
+  it("recognizes a fully hydrated baseline without initiating initial writes", async () => {
+    useWorkspaceStore.getState().reset()
+    const hydrated = await hydrateWorkspaceFromServer("server-research", { fetch: async () => serverWorkspacePayload() })
+    useWorkspaceStore.getState().installServerWorkspace(hydrated, { scopeKey: "owner-a", expectedWorkspaceId: useWorkspaceStore.getState().workspaceId })
+    const state = useWorkspaceStore.getState()
+    const input = { workspaceId: state.workspaceId, workspaceName: state.workspaceName,
+      studyMaterialsPolicy: state.studyMaterialsPolicy,
+      sourceSignature: buildResearchWorkspaceServerSourceSignature(state.sources),
+      selectedSourceSignature: state.selectedSourceIds.join("|"), baseline: state.serverWorkspace }
+    expect(matchesHydratedWorkspaceBaseline(input)).toBe(true)
+    expect(matchesHydratedWorkspaceBaseline({ ...input, workspaceName: "Changed" })).toBe(false)
+    expect(matchesHydratedWorkspaceBaseline({ ...input, selectedSourceSignature: "server-source" })).toBe(false)
+    expect(matchesHydratedWorkspaceBaseline({ ...input, studyMaterialsPolicy: "workspace" })).toBe(false)
+  })
+  it("keeps fetched general policy when a hydrated workspace is renamed (unit double)", async () => {
+    const client = makeClient()
+    await reconcileResearchWorkspaceServerState({
+      client, workspaceId: "workspace-1", workspaceName: "Renamed", sources: [],
+      studyMaterialsPolicy: "general"
+    })
+    expect(client.upsertWorkspace).toHaveBeenCalledWith("workspace-1", {
+      name: "Renamed", study_materials_policy: "general"
+    })
+  })
   it("upserts the workspace and adds missing local sources with valid media ids", async () => {
     const client = makeClient()
     const sources = [

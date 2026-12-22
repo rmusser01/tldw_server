@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, TypedDict
 
+from loguru import logger
+
 from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchSessionsDB
 from tldw_Server_API.app.core.Research.artifact_store import ResearchArtifactStore
 from tldw_Server_API.app.core.Research.broker import ResearchBroker
@@ -911,12 +913,22 @@ async def _handle_packaging_phase(
     contradictions_payload = artifact_store.read_json(session_id=session.id, artifact_name="contradictions.json") or {}
     source_trust_payload = artifact_store.read_json(session_id=session.id, artifact_name="source_trust.json") or {}
 
+    source_inventory = list(source_registry_payload.get("sources", []))
+    approved_sources = _load_approved_sources(artifact_store=artifact_store, session=session)
+    # With no selection or ordering directives, the bundle retains collection order.
+    if any(approved_sources[key] for key in ("dropped_source_ids", "prioritized_source_ids", "pinned_source_ids")):
+        source_inventory, _ = _apply_source_review_to_records(
+            source_registry=[record for record in source_inventory if isinstance(record, dict)],
+            evidence_notes=[],
+            approved_sources=approved_sources,
+        )
+
     package = build_final_package(
         brief={"query": plan.query},
         outline=outline,
         report_markdown=report_markdown,
         claims=list(claims_payload.get("claims", [])),
-        source_inventory=list(source_registry_payload.get("sources", [])),
+        source_inventory=source_inventory,
         unresolved_questions=list(synthesis_summary.get("unresolved_questions", [])),
         verification_summary=verification_summary,
         unsupported_claims=list(unsupported_claims_payload.get("claims", [])),
@@ -960,16 +972,23 @@ async def _handle_packaging_phase(
         completed_at=_utc_now(),
     )
     if transition.get("phase") == "completed":
-        try:
-            deliver_research_chat_handoff(
-                db=db,
-                artifact_store=artifact_store,
-                session_id=session.id,
-            )
-        except Exception as exc:
-            handoff = db.get_chat_handoff(session.id)
-            if handoff is not None and handoff.handoff_status == "pending":
-                db.mark_chat_handoff_failed(session.id, last_error=str(exc))
+        # Packaging is terminal. Retry an interrupted, reserved effect once here
+        # without running the phase again or turning a completed run into a failure.
+        for attempt in range(2):
+            try:
+                deliver_research_chat_handoff(db=db, artifact_store=artifact_store, session_id=session.id)
+                break
+            except Exception as exc:
+                handoff = db.get_chat_handoff(session.id)
+                if handoff is None:
+                    break
+                if handoff.handoff_status == "pending":
+                    db.mark_chat_handoff_failed(session.id, last_error=str(exc))
+                    break
+                if handoff.handoff_status not in {"pending_chat", "pending_notification"}:
+                    break
+                if attempt == 1:
+                    logger.warning("Research handoff still pending for session {} ({})", session.id, type(exc).__name__)
     return transition
 
 

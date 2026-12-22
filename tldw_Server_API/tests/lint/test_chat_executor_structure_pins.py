@@ -120,7 +120,7 @@ def _own_scope_nodes(fn: ast.AST) -> Iterable[ast.AST]:
 
 def _local_names(fn: ast.AST) -> set[str]:
     out: set[str] = set()
-    for a in ast.walk(fn.args):  # type: ignore[attr-defined]
+    for a in ast.walk(fn.args):  # type: ignore[attr-defined]  # The lookup selects a function definition from the AST.
         if isinstance(a, ast.arg):
             out.add(a.arg)
     for n in _own_scope_nodes(fn):
@@ -161,7 +161,9 @@ importlib.import_module("tldw_Server_API.app.core.Chat.chat_service")
 def _fresh_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in {"OPENAI_API_KEY", "ANTHROPIC_API_KEY"}}
     env.update(
-        PYTHONPATH=str(REPO_ROOT),
+        PYTHONPATH=os.pathsep.join(str(p) for p in (
+            REPO_ROOT, REPO_ROOT / "packages/tldw_profile_core/src", REPO_ROOT / "apps/mcp-unified/src",
+        )),
         TEST_MODE="true",
         DISABLE_HEAVY_STARTUP="1",
         HTTP_PROXY="http://127.0.0.1:9",
@@ -197,7 +199,7 @@ IMPORT_FIRST_MODULES = (
 def test_each_chat_module_imports_first_in_a_fresh_interpreter(module: str) -> None:
     """Both the selected module and the public facade import cleanly."""
     assert importlib.util.find_spec(module) is not None
-    r = subprocess.run(  # noqa: S603  # nosec B603  # sys.executable and a fixed script
+    r = subprocess.run(  # noqa: S603 - sys.executable and a fixed script  # nosec B603
         [sys.executable, "-c", IMPORT_FIRST, module],
         cwd=REPO_ROOT,
         env=_fresh_env(),
@@ -219,7 +221,12 @@ def test_nonstream_call_params_match_the_executor_signature() -> None:
     tree = ast.parse((CHAT_DIR / "chat_service.py").read_text(encoding="utf-8"))
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_execute_non_stream_call_impl")
     assert call_state.NonStreamCall.PARAMS == tuple(a.arg for a in fn.args.kwonlyargs)
-    assert len(call_state.NonStreamCall.PARAMS) == 31
+    assert len(call_state.NonStreamCall.PARAMS) == 34
+    assert call_state.NonStreamCall.PARAMS[-4:-1] == (
+        "selected_durable_text_only",
+        "on_projection_rejected",
+        "normalize_string_response",
+    )
     assert call_state.NonStreamCall.__slots__ == (*call_state.PARAMS, *call_state.LOCALS, "__weakref__")
 
 
@@ -242,7 +249,8 @@ def test_stream_call_params_match_the_executor_signature() -> None:
     tree = ast.parse((CHAT_DIR / "chat_service.py").read_text(encoding="utf-8"))
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "execute_streaming_call")
     assert tuple(a.arg for a in fn.args.kwonlyargs) == call_state.StreamCall.PARAMS
-    assert len(call_state.StreamCall.PARAMS) == 39
+    assert len(call_state.StreamCall.PARAMS) == 41
+    assert call_state.StreamCall.PARAMS[-3:] == ("on_usage_claimed", "estimated_request_tokens", "visual_turn")
     assert call_state.StreamCall.__slots__ == (*call_state.StreamCall.PARAMS, *call_state.StreamCall.LOCALS, "__weakref__")
     assert not set(call_state.StreamCall.PARAMS) & set(call_state.StreamCall.LOCALS)
 
@@ -1252,10 +1260,10 @@ def _module_attribute_calls(fn: ast.AST, name: str) -> list[ast.Call]:
 def delegating_shell_violations(fn: ast.AST) -> list[str]:
     """What keeps ``fn`` from being a delegating shell: size, nested defs, a missing or misfed use-case call, a stray surface literal, an unguarded release."""
     out: list[str] = []
-    lines = fn.end_lineno - fn.lineno + 1  # type: ignore[attr-defined]
+    lines = fn.end_lineno - fn.lineno + 1  # type: ignore[attr-defined]  # The lookup selects a function definition from the AST.
     if lines > SHELL_MAX_LINES:
         out.append(f"{lines} lines, over {SHELL_MAX_LINES}")
-    body = [n for stmt in fn.body for n in ast.walk(stmt)]  # type: ignore[attr-defined]
+    body = [n for stmt in fn.body for n in ast.walk(stmt)]  # type: ignore[attr-defined]  # The lookup selects a function definition from the AST.
     out.extend(
         f"nested def {n.name} (line {n.lineno})"
         for n in body
@@ -1400,17 +1408,17 @@ def persona_shell_violations(fn: ast.AST) -> list[str]:
     except ladder, an ``_on_*`` that is not awaited through ``st`` inside the ``try``, a missing limits call, or a teardown
     call that is missing or outside the shielded scope of the ``finally``."""
     out: list[str] = []
-    lines = fn.end_lineno - fn.lineno + 1  # type: ignore[attr-defined]
+    lines = fn.end_lineno - fn.lineno + 1  # type: ignore[attr-defined]  # The lookup selects a function definition from the AST.
     if lines > SHELL_MAX_LINES:
         out.append(f"{lines} lines, over {SHELL_MAX_LINES}")
-    body = [n for stmt in fn.body for n in ast.walk(stmt)]  # type: ignore[attr-defined]
+    body = [n for stmt in fn.body for n in ast.walk(stmt)]  # type: ignore[attr-defined]  # The lookup selects a function definition from the AST.
     out.extend(
         f"nested def {n.name} (line {n.lineno})"
         for n in body
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
     )
     out.extend(f"lambda (line {n.lineno})" for n in body if isinstance(n, ast.Lambda))
-    stmts = fn.body  # type: ignore[attr-defined]
+    stmts = fn.body  # type: ignore[attr-defined]  # The lookup selects a function definition from the AST.
     prologue = next(
         (
             i
@@ -1733,7 +1741,8 @@ _STATE_PREFIX = re.compile(r"\bst\.(?:deps\.)?")
 
 def _bare(text: str) -> str:
     """The name without the per-call state's ``st.`` / ``st.deps.`` prefix (the rewrite put the handle there)."""
-    return _STATE_PREFIX.sub("", text)
+    # The non-null active_db property returns this same session handle.
+    return _STATE_PREFIX.sub("", re.sub(r"\bst\.active_db\b", "st.persona_scope_db", text))
 
 
 def _persona_sources() -> dict[str, str]:
@@ -1874,6 +1883,10 @@ async def f(st, x):
 """
 # name -> (source, expected (on-loop, unwrapped, unshielded, unawaited) counts)
 _PERSONA_MUTATIONS = {
+    "active-handle-off-loop-unwrapped": (
+        "async def g(st, x):\n    await asyncio.to_thread(st.active_db.get_persona_profile, x)\n",
+        (0, 1, 0, 0),
+    ),
     "handle-called-on-the-loop": ("async def g(st, x):\n    st.persona_scope_db.get_persona_profile(x)\n", (1, 0, 0, 0)),
     "unwrapped-to-thread": (
         "async def g(st, x):\n    await asyncio.to_thread(st.persona_scope_db.get_persona_profile, x)\n",
@@ -1918,7 +1931,7 @@ def ladder_clause_types(source: str, namespace: Mapping[str, object]) -> tuple[i
     clauses = [h for t in ast.walk(ladder) if isinstance(t, ast.Try) for h in t.handlers]
     caught: list[object] = []
     for h in clauses:
-        found = eval(compile(ast.Expression(h.type), "<clause>", "eval"), dict(namespace))  # noqa: S307  # nosec B307  # a type name from our own source
+        found = eval(compile(ast.Expression(h.type), "<clause>", "eval"), dict(namespace))  # noqa: S307 - a type name from our own source  # nosec B307
         caught += found if isinstance(found, tuple) else [found]
     return len(clauses), [t for t in caught if not (isinstance(t, type) and issubclass(t, Exception))]
 
