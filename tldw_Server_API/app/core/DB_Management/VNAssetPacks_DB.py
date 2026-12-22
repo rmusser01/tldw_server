@@ -12,6 +12,7 @@ from contextvars import copy_context
 from functools import partial
 from threading import Lock
 from typing import Any, ParamSpec, TypeVar
+from uuid import uuid4
 
 from anyio.to_thread import current_default_thread_limiter
 
@@ -33,6 +34,7 @@ from tldw_Server_API.app.core.exceptions import (
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+_ReplayResult = TypeVar("_ReplayResult", bound=dict[str, Any] | None)
 
 LegacyActivityReader = Callable[
     [int, int, int, Mapping[int, str], set[tuple[int, int, str]], tuple[int, str] | None], tuple[bool, bool]
@@ -3535,8 +3537,8 @@ class VNAssetPacksRepository:
         )
 
     async def run_worker_replay_operation(
-        self, operation: Callable[[], dict[str, Any] | None],
-    ) -> dict[str, Any] | None:
+        self, operation: Callable[[], _ReplayResult],
+    ) -> _ReplayResult:
         """Await a complete worker replay read/transition on a fresh owning thread.
 
         The callback must materialize its result and finish all cursor/transaction
@@ -3973,6 +3975,34 @@ class VNAssetPacksRepository:
                 (batch_id,),
             )
         return self.get_batch(batch_id)
+
+    def retire_import_character(self, *, character_id: int, pack_id: int) -> bool:
+        """Retire an unchanged import card unless another record has adopted it."""
+        self._ensure_schema_initialized()
+        with self.db.transaction() as conn:
+            card = self.get_character(character_id)
+            if card is None or card["version"] != 1 or card["client_id"] != self.db.client_id:
+                return False
+            referenced = conn.execute(
+                """
+                SELECT 1 FROM vn_asset_packs WHERE primary_character_id = ? AND id <> ?
+                UNION ALL SELECT 1 FROM conversations WHERE character_id = ?
+                UNION ALL SELECT 1 FROM character_exemplars WHERE character_id = ?
+                UNION ALL SELECT 1 FROM persona_profiles WHERE character_card_id = ?
+                LIMIT 1
+                """,
+                (character_id, pack_id, character_id, character_id, character_id),
+            ).fetchone()
+            if referenced:
+                return False
+            # Deleted cards still occupy their unique name. Free it for retries
+            # while preserving the deleted pack's foreign key and sync history.
+            store = self.db.character_store
+            if not store.update_character_card(character_id, {"name": f"Discarded VN import {uuid4()}"}, 1):
+                raise RuntimeError("import_character_rename_failed")
+            if not store.soft_delete_character_card(character_id, 2):
+                raise RuntimeError("import_character_delete_failed")
+            return True
 
     def get_character(self, character_id: int) -> dict[str, Any] | None:
         self._ensure_schema_initialized()

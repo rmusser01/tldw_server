@@ -26,5 +26,5 @@ The old callback acknowledged before starting a process-local task. A restart co
 
 - Authenticate while reading bounded chunks and parse with defusedxml outside the event loop. Reject excess bytes or entries without publishing a partial feed.
 - Record valid receipt separately. A failed batch leaves that receipt visible and invites a hub retry with HTTP 503. Receipt and completion never postpone subscription verification retries.
-- Recheck the subscription generation and active state while holding the database writer lock. Replayed entries are skipped using the per-source seen keys in the same transaction as their content.
+- Recheck the subscription generation and active state while holding the database writer lock. Replayed entries are skipped using an owner-scoped `feed_websub_delivery_items` receipt written in the same transaction as their content. Pushes never write the scheduled poll's seen keys, so a later poll still ingests the entry. On PostgreSQL the receipt table forces row-level security by owner.
 - A hub waits for storage and may retry if the response is lost. No accepted delivery needs a background worker. An uncommitted delivery depends on the hub retrying after a failure.

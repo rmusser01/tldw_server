@@ -5,7 +5,7 @@
 **Backfilled from:** Not backfilled
 **Decision owner:** Setup maintainers
 **Related tasks:** TASK-15721.1471 and TASK-15721.1472
-**Related design:** [First-time model readiness setup](../superpowers/specs/2026-05-18-first-time-model-readiness-setup-design.md)
+**Related design:** [First-time model readiness setup](https://github.com/rmusser01/tldw_server/blob/dev/Docs/superpowers/specs/2026-05-18-first-time-model-readiness-setup-design.md)
 
 ## Decision
 

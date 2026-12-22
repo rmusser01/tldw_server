@@ -149,7 +149,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-114](114-chat-document-storage-version.md) | Proposed | Install Chatbook document storage under its own version in the ChaCha schema registry. |
 | [ADR-115](115-single-required-check.md) | Proposed | Report PR CI as one versioned required check from one orchestrator that runs the former gates as lanes; heavy E2E on dev runs nightly and for labeled PRs. |
 | [ADR-116](116-watchlists-feed-auto-pause.md) | Proposed | A Watchlists feed that cannot be reached 10 times in a row is paused with a `paused` status; only such checks count, and resuming starts it clean. |
-| [ADR-300](300-websub-push-commit.md) | Proposed | Acknowledge bounded WebSub pushes after the owner’s content, seen keys and completion time commit together. |
+| [ADR-300](300-websub-push-commit.md) | Proposed | Acknowledge bounded WebSub pushes after the owner’s content, delivery receipts and completion time commit together. |
 | [ADR-117](117-legacy-output-retention-recovery.md) | Proposed | Retain the owner’s original output row and requested effects until legacy manual or scheduled retention cleanup finishes. |
 | [ADR-118](118-file-artifact-job-handoffs.md) | Proposed | Recover pending File Artifacts with a shared generation across Jobs, Collections publication and generated-file accounting. |
 | [ADR-119](119-audio-pack-local-asset-verification.md) | Proposed | Resolve audio pack assets under operator-approved roots and bind their digest map into new v1 manifests. |
@@ -213,9 +213,11 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-318](318-reading-list-content-sync.md) | Accepted | Native Reading List content, scoped relationships and verified kept copies. |
 | [ADR-324](324-dev-pr-backend-static-ratchets.md) | Proposed | Amend ADR-106 dev PR backend sanity checks to enforce blocking diff-gated `ruff`/`mypy` ratchets and the bare-Python pure-AST lint suite shared with `run_local_ci.py`. |
 | [ADR-325](325-frontend-hooks-monolith-and-strict-ts-ratchets.md) | Proposed | Promote React hooks and `no-explicit-any` to ratcheted ESLint errors, enforce tight auto-shrink ceilings on `frozenUiFiles`, and require `strict: true` TypeScript on newly added frontend source files. |
+| [ADR-327](327-chatbook-export-cleanup-checkpoint.md) | Proposed | Retain expired Chatbook archive paths through retryable physical cleanup. |
 | [ADR-332](332-prompt-studio-four-variant-scoring.md) | Proposed | Compare two saved versions with identical training examples in one Studio job and recommend only from complete four-way evidence. |
 | [ADR-333](333-visual-state-tool.md) | Accepted | Negotiate scoped, ephemeral provider expressions for opted-in native character streams. |
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
+| [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 

@@ -469,6 +469,15 @@ def push_path(sub):
     return urlsplit(websub.build_callback_url(sub.callback_token, sub.user_id)).path
 
 
+def _delivery_keys(db: WatchlistsDatabase, source_id: int) -> set[str]:
+    """Read WebSub receipts independently of scheduled poll history."""
+    rows = db.backend.execute(
+        "SELECT item_key FROM feed_websub_delivery_items WHERE user_id = ? AND source_id = ?",
+        (db.user_id, source_id),
+    ).rows
+    return {row["item_key"] for row in rows}
+
+
 @pytest.mark.asyncio
 async def test_websub_push_committed_before_response_and_replay_after_disconnect(stores):
     owner = 48
@@ -497,7 +506,8 @@ async def test_websub_push_committed_before_response_and_replay_after_disconnect
         assert count == 4
         assert {r.title for r in rows} == {"One", "Two", "Three", "Four"}
         assert {r.url for r in rows if r.url} == {"https://example.org/a", "https://example.org/b"}
-        assert {"a", "b", "c"} <= set(db.list_seen_item_keys(sub.source_id))
+        assert {"a", "b", "c"} <= _delivery_keys(db, sub.source_id)
+        assert not db.list_seen_item_keys(sub.source_id)
         before = {r.id: r.updated_at for r in rows}
 
     async with client(owner) as http:
@@ -529,6 +539,7 @@ async def test_websub_push_mid_batch_failure_retry_does_not_lose_or_duplicate_en
         assert failed.status_code == 503 and int(failed.headers["Retry-After"]) > 0
         assert "temporary failure" not in failed.text
         assert not db.list_seen_item_keys(sub.source_id)
+        assert not _delivery_keys(db, sub.source_id)
         with contextlib.closing(CollectionsDatabase.for_user(owner)) as reopened:
             assert reopened.list_content_items(origin="feed")[1] == 0
         status = (await http.get(f"/api/v1/collections/feeds/{sub.source_id}/websub")).json()
@@ -594,7 +605,8 @@ async def test_websub_push_authenticates_before_bounded_off_loop_parse(stores, m
 
         valid = await http.post(push_path(sub), content=stream(), headers=push_headers(sub, payload))
         assert valid.status_code == 200 and get_ident() not in threads
-        assert len(db.list_seen_item_keys(sub.source_id)) == 4
+        assert len(_delivery_keys(db, sub.source_id)) == 4
+        assert not db.list_seen_item_keys(sub.source_id)
 
 
 @pytest.mark.asyncio
@@ -602,6 +614,9 @@ async def test_websub_push_on_legacy_schema_and_overlapping_redeliveries(stores)
     owner = 52
     db, sub = seeded(owner, "migration")
     db.backend.execute("ALTER TABLE feed_websub_subscriptions DROP COLUMN last_push_received_at")
+    db.backend.execute("DROP TABLE IF EXISTS feed_websub_delivery_items")
+    # A poll can precede the push. Its GUID must neither suppress nor be changed by delivery.
+    db.mark_seen_item(sub.source_id, "a")
     async with client(owner) as http:
         first = await http.post(push_path(sub), content=b"", headers=push_headers(sub, b""))
         assert first.status_code == 200
@@ -615,7 +630,8 @@ async def test_websub_push_on_legacy_schema_and_overlapping_redeliveries(stores)
 
     with contextlib.closing(CollectionsDatabase.for_user(owner)) as reopened:
         assert reopened.list_content_items(origin="feed")[1] == 4
-    assert len(db.list_seen_item_keys(sub.source_id)) == 4
+    assert len(_delivery_keys(db, sub.source_id)) == 4
+    assert db.list_seen_item_keys(sub.source_id) == ["a"]
 
 
 @pytest.mark.asyncio
@@ -659,3 +675,45 @@ def test_websub_incremental_signature_matches_direct_verification(algorithm):
         mac.update(bytes([byte]))
     assert mac.hexdigest() == expected and websub.verify_hub_signature(PUSH_XML, header, "signed")
     assert not websub.verify_hub_signature(PUSH_XML, f"{algorithm}=é", "signed")
+
+
+@pytest.mark.postgres
+def test_delivery_receipts_enforce_owner_under_restricted_role(pg_restricted_backend, monkeypatch):
+    """A verified delivery may write only its owner's receipts and restores the caller's scope."""
+    from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+    from tldw_Server_API.app.core.DB_Management.scope_context import get_scope, scoped_context
+
+    backend = pg_restricted_backend
+    with scoped_context(user_id=9301):
+        db = WatchlistsDatabase(9301, backend=backend)
+        source = db.create_source(name="owner", url="https://feed.example/owner", source_type="rss")
+        sub = db.create_websub_subscription(
+            source_id=source.id,
+            hub_url="https://hub.example/owner",
+            topic_url="https://feed.example/owner",
+            callback_token=websub.generate_callback_token(),
+            secret=websub.generate_secret(),
+            lease_seconds=7200,
+        )
+    flags = backend.execute(
+        "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+        "WHERE oid = 'feed_websub_delivery_items'::regclass"
+    ).first
+    assert flags == {"relrowsecurity": True, "relforcerowsecurity": True}
+    monkeypatch.setattr(WatchlistsDatabase, "existing_websub_owner", lambda uid: contextlib.nullcontext(db))
+    item = {"guid": "owner-guid", "title": "Owner", "url": "https://feed.example/entry"}
+    with scoped_context(user_id=9302) as other:
+        assert api._process_push_items(sub, [item])
+        assert get_scope() is other
+        assert backend.execute("SELECT * FROM feed_websub_delivery_items").rows == []
+        with pytest.raises(DatabaseError):
+            backend.execute(
+                "INSERT INTO feed_websub_delivery_items (source_id, user_id, item_key) VALUES (?, ?, ?)",
+                (source.id, "9301", "unrelated"),
+            )
+    with scoped_context(user_id=None):
+        assert backend.execute("SELECT * FROM feed_websub_delivery_items").rows == []
+        assert api._process_push_items(sub, [item])
+    with scoped_context(user_id=9301):
+        assert _delivery_keys(db, source.id) == {"owner-guid"}
+        assert not db.has_seen_item(source.id, "owner-guid")

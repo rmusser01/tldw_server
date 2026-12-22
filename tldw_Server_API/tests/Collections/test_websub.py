@@ -1032,3 +1032,37 @@ async def test_renewal_skips_a_blocked_owner_until_the_unlock(tmp_path, monkeypa
         monkeypatch.setattr(blocked_owners, "blocked_owner_ids", lambda: frozenset())  # the unlock
         assert await websub.renew_expiring_subscriptions() == 1
         assert sent == [sub.topic_url] and db.get_websub_subscription(sub.id).state == "pending"
+
+
+def test_process_push_items_does_not_mark_watchlists_source_seen_items(tmp_path, monkeypatch):
+    from tldw_Server_API.app.api.v1.endpoints import collections_websub
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+
+    with _user_dbs_under(tmp_path, monkeypatch):
+        wdb, sub = _verified_subscription(
+            711,
+            token="tok-unpoison",
+            secret="sec-unpoison",
+            expires_at="2027-01-01T00:00:00+00:00",
+        )
+        pushed = collections_websub._process_push_items(
+            sub,
+            [
+                {
+                    "guid": "guid-websub-1",
+                    "url": "https://example.test/articles/1",
+                    "title": "Pushed Article",
+                    "summary": "<p>Hello WebSub</p>",
+                    "published": "2026-12-21T08:00:00Z",
+                }
+            ],
+        )
+        assert pushed == 1
+        # Collections still receives the pushed item...
+        cdb = CollectionsDatabase.for_user(711)
+        items, total = cdb.list_content_items(limit=10, offset=0)
+        assert total == 1 and items[0].url == "https://example.test/articles/1"
+        # ...but Watchlists source_seen_items MUST NOT be poisoned so scheduled runs still ingest it.
+        assert wdb.has_seen_item(int(sub.source_id), "guid-websub-1") is False
+        assert wdb.has_seen_item(int(sub.source_id), "https://example.test/articles/1") is False

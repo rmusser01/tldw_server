@@ -27,6 +27,7 @@ from tldw_Server_API.app.api.v1.schemas.collections_websub_schemas import (
 )
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase, WebSubRow
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
 from tldw_Server_API.app.core.Watchlists import websub
@@ -362,7 +363,11 @@ async def _read_signed_push(request: Request, secret: str) -> bytearray:
 
 def _process_push_items(sub: WebSubRow, items: list[dict[str, Any]]) -> bool:
     """Use the existing owner store and let the hub retry any uncommitted batch."""
-    with WatchlistsDatabase.existing_websub_owner(sub.user_id) as db:
+    # Use the verified subscription owner, never the ambient request scope.
+    with (
+        scoped_context(user_id=int(sub.user_id)),
+        WatchlistsDatabase.existing_websub_owner(sub.user_id) as db,
+    ):
         if db is None or not db.record_websub_receipt(sub):
             return False
         prepared = [_prepare_push_item(sub.source_id, item) for item in items]
