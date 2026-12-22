@@ -6,6 +6,7 @@ import os
 import sqlite3
 import threading
 from collections.abc import Callable
+from typing import Any
 
 from loguru import logger
 
@@ -128,11 +129,12 @@ def _maintain_database(db: WorkflowsDatabase, stopping: Callable[[], bool]) -> N
     else:
         # SQLite: run a checkpoint and optional compact vacuum
         try:
+            conn: Any = db._conn
             checkpoint_mode = os.getenv("WORKFLOWS_SQLITE_CHECKPOINT", "TRUNCATE").upper()
             if checkpoint_mode not in {"PASSIVE", "RESTART", "TRUNCATE"}:
                 checkpoint_mode = "TRUNCATE"
             try:
-                db._conn.execute(f"PRAGMA wal_checkpoint({checkpoint_mode});")  # type: ignore[attr-defined]
+                conn.execute(f"PRAGMA wal_checkpoint({checkpoint_mode});")
             except _WORKFLOWS_DB_MAINTENANCE_NONCRITICAL_EXCEPTIONS as e:
                 # Some environments may not be in WAL mode; ignore
                 logger.bind(error_type=type(e).__name__).debug("Workflows DB maintenance: WAL checkpoint skipped")
@@ -141,13 +143,13 @@ def _maintain_database(db: WorkflowsDatabase, stopping: Callable[[], bool]) -> N
                 return
             # PRAGMA optimize is a lightweight hint to SQLite
             try:
-                db._conn.execute("PRAGMA optimize;")  # type: ignore[attr-defined]
+                conn.execute("PRAGMA optimize;")
             except _WORKFLOWS_DB_MAINTENANCE_NONCRITICAL_EXCEPTIONS as e:
                 logger.bind(error_type=type(e).__name__).debug("Workflows DB maintenance: PRAGMA optimize skipped")
 
             if not stopping() and _env_bool("WORKFLOWS_SQLITE_VACUUM", False):
                 try:
-                    db._conn.execute("VACUUM;")  # type: ignore[attr-defined]
+                    conn.execute("VACUUM;")
                     logger.info("Workflows DB maintenance: SQLite VACUUM completed")
                 except _WORKFLOWS_DB_MAINTENANCE_NONCRITICAL_EXCEPTIONS as ve:
                     logger.bind(error_type=type(ve).__name__).warning("Workflows DB maintenance: SQLite VACUUM failed")
