@@ -2117,6 +2117,10 @@ class WorkflowEngine:
             wait_status = "waiting_human" if step_type == "wait_for_human" else "waiting_approval"
             return {"__status__": wait_status, "assigned_to": assigned_to}
 
+        if step_type == "workflow_call":
+            # Limit this handle to the nested adapter, outside the template context.
+            ctx["workflow_db"] = self.db
+
         # Lookup adapter from registry
         adapter = get_adapter(step_type)
         if adapter is None:
@@ -2126,6 +2130,8 @@ class WorkflowEngine:
             result = await adapter(step_cfg, ctx)
         if step_type in {"flashcard_generate", "character_chat"} and isinstance(result, dict) and result.get("error"):
             raise AdapterError(str(result["error"]))
+        if step_type == "workflow_call" and result.get("error"):
+            raise AdapterError(result["error"])
         return result
 
     async def _reap_orphans(self) -> None:

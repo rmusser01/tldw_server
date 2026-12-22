@@ -2211,9 +2211,12 @@ class WorkflowsDatabase:
             with self._sqlite_conn_guard(conn):
                 row = conn.cursor().execute("SELECT * FROM workflow_runs WHERE run_id = ?", (run_id_param,)).fetchone()
                 row_data = dict(row) if row else None
-            if row_data is None:
+            # A new :memory: connection would query an unrelated empty store.
+            if row_data is None and self.db_path != ":memory:":
                 row_data = self._get_run_via_independent_sqlite(run_id_param)
         except sqlite3.InterfaceError as exc:
+            if self.db_path == ":memory:":
+                raise
             logger.debug(
                 "Workflows DB get_run SQLite read failed for run_id={}: {}; retrying with independent read connection",
                 run_id_param,

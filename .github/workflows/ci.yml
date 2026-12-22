@@ -1907,6 +1907,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
+              tldw_Server_API/tests/Workflows/test_nested_workflow_execution.py
               tldw_Server_API/tests/Workflows/test_workflows_map_substeps_*.py
               tldw_Server_API/tests/Workflows/test_workflow_attempt_failures.py
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
@@ -3673,6 +3674,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
+              tldw_Server_API/tests/Workflows/test_nested_workflow_execution.py
               tldw_Server_API/tests/Workflows/test_workflows_map_substeps_*.py
               tldw_Server_API/tests/Workflows/test_workflow_attempt_failures.py
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
@@ -5211,6 +5213,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_engine_*.py
               tldw_Server_API/tests/Workflows/test_dual_backend_engine.py
               tldw_Server_API/tests/Workflows/test_orphan_requeue_*.py
+              tldw_Server_API/tests/Workflows/test_nested_workflow_execution.py
               tldw_Server_API/tests/Workflows/test_workflows_map_substeps_*.py
               tldw_Server_API/tests/Workflows/test_workflow_attempt_failures.py
               tldw_Server_API/tests/Workflows/test_scheduled_workflow_execution.py
