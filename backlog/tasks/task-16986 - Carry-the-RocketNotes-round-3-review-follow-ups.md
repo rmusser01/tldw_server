@@ -55,11 +55,21 @@ Follow-up for the 34 CARRY items from the final whole-branch review of feat/note
 - [ ] #34 T15 #70: a Postgres store-level test covers the source_ref filters
 - [ ] #35 M11: excerpt notes stop adding the internal media:<id> tag once the citation links back (RN-SRC-02)
 - [ ] #36 M2: the flashcard count links to Review for that note's cards
+- [ ] #37 UAT F3: below 1280 px, with Ask open, the note text keeps at least 120 px visible (drawer/overlay or collapsible editor chrome); measured 15 px at 1024x768 and 25 px at 390x844 on 2026-12-21
+- [ ] #38 UAT F3: the 'Markdown + LaTeX supported' hint never draws over note text when the editor body is short
+- [ ] #39 UAT O2: typing then deleting one character in a blank draft does not leave 'Unsaved changes' or trigger the save-changes modal on New note
+- [ ] #40 UAT O3: a Preview attachment link opens the attachment with auth in split-origin setups (WebUI and API on different origins)
+- [ ] #41 UAT O4: inserting an Ask answer whose only source is the current note does not leave a bare [1] with no Sources line
+- [ ] #42 UAT O5: opening an EPUB excerpt link updates saved reading progress to the linked location
+- [ ] #43 Ruling 30: a screen-reader check confirms the first Ask answer is announced when the preview chunk loads (live region revealed from display:none)
+- [ ] #44 Re-review: closing the Add-to-note modal returns focus to a live control, not body
+- [ ] #45 Re-review: TaskChecklistPreview 'Task: ...' label goes through t()
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Added 2026-12-21 from the Task 16 live UAT (uat-report.md F3, O2-O5) and the fix-wave re-review out-of-scope list.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
