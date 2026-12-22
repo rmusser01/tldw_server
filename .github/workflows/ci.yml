@@ -1752,6 +1752,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_service_*.py
               tldw_Server_API/tests/Claims/test_claims_settings_*.py
               tldw_Server_API/tests/Claims/test_fva_settings_contract.py
+              tldw_Server_API/tests/Claims/test_fva_request_outcomes.py
               tldw_Server_API/tests/Claims/test_claims_span_alignment.py
               tldw_Server_API/tests/Claims/test_claims_status_and_envelope_api.py
               tldw_Server_API/tests/Claims/test_claims_utils_persistence.py
@@ -3557,6 +3558,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_service_*.py
               tldw_Server_API/tests/Claims/test_claims_settings_*.py
               tldw_Server_API/tests/Claims/test_fva_settings_contract.py
+              tldw_Server_API/tests/Claims/test_fva_request_outcomes.py
               tldw_Server_API/tests/Claims/test_claims_span_alignment.py
               tldw_Server_API/tests/Claims/test_claims_status_and_envelope_api.py
               tldw_Server_API/tests/Claims/test_claims_utils_persistence.py
@@ -5101,6 +5103,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_service_*.py
               tldw_Server_API/tests/Claims/test_claims_settings_*.py
               tldw_Server_API/tests/Claims/test_fva_settings_contract.py
+              tldw_Server_API/tests/Claims/test_fva_request_outcomes.py
               tldw_Server_API/tests/Claims/test_claims_span_alignment.py
               tldw_Server_API/tests/Claims/test_claims_status_and_envelope_api.py
               tldw_Server_API/tests/Claims/test_claims_utils_persistence.py
