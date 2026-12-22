@@ -2368,19 +2368,26 @@ const ResearchWorkspaceBody: React.FC = () => {
             ownsView = String(principal) === owner.principalId && serverBase === owner.serverBase &&
               organizationId === (owner.organizationId ?? null)
           }
-          if (snapshot.scopeInvalidatedSignal.aborted || snapshot.scopeSignal.aborted || !ownsView) {
+          if (snapshot.scopeInvalidatedSignal.aborted || snapshot.scopeSignal.aborted || (isOwnedWorkspace && !ownsView)) {
             snapshot.release()
             retireStatusView()
             return
           }
-          connection.options = { requestScope: { config, userId: principal }, signal: snapshot.scopeSignal }
-          snapshot.scopeInvalidatedSignal.addEventListener("abort", retireStatusView)
-          connection.release = () => {
-            snapshot.scopeInvalidatedSignal.removeEventListener("abort", retireStatusView)
+          if (ownsView) {
+            connection.options = { requestScope: { config, userId: principal }, signal: snapshot.scopeSignal }
+            snapshot.scopeInvalidatedSignal.addEventListener("abort", retireStatusView)
+            connection.release = () => {
+              snapshot.scopeInvalidatedSignal.removeEventListener("abort", retireStatusView)
+              snapshot.release()
+            }
+          } else {
+            // A changed address or API key outdates the stored key for good. Keep plain status;
+            // without a request scope this view has no user and can never send a command.
             snapshot.release()
+            connection.options = {}
           }
         }
-        const args: [string, ScopedRequestOptions?] = connection.options
+        const args: [string, ScopedRequestOptions?] = connection.options?.requestScope
           ? [activeWorkspaceId, connection.options] : [activeWorkspaceId]
         if (hasWorkspaceContextApi) {
           const workspaceContext = await tldwClient.getWorkspaceContext(...args)

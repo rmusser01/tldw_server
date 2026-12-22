@@ -695,7 +695,8 @@ describe("ResearchWorkspace source list view state", () => {
         "workspace-1",
         true,
         expect.any(Object),
-        expect.any(Function)
+        expect.any(Function),
+        expect.objectContaining({ key: expect.stringContaining('["workspace-1",') })
       )
     )
 
@@ -706,14 +707,10 @@ describe("ResearchWorkspace source list view state", () => {
       null,
       false,
       expect.any(Object),
-      expect.any(Function)
+      expect.any(Function),
+      expect.objectContaining({ key: expect.stringContaining("[null,") })
     )
-    expect(savedViewHarness.hookInvocations).not.toHaveBeenCalledWith(
-      "local",
-      expect.anything(),
-      expect.anything(),
-      expect.anything()
-    )
+    expect(savedViewHarness.hookInvocations.mock.calls.map(([id]) => id)).not.toContain("local")
     expect(savedViewHarness.listWorkspaceSourceViews).not.toHaveBeenCalledWith(
       "local",
       scopedOptions

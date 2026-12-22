@@ -151,17 +151,31 @@ describe("vector commands on a workspace opened by the route", { timeout: 60_000
     expect(account.bind).toHaveBeenCalledOnce()
   })
 
-  it("refuses a live scope that does not own the installed workspace", async () => {
+  it("keeps plain status without commands when the installed scope key is out of date", async () => {
+    account.bind.mockResolvedValue({ ...owner, scopeKey: "owner-b" })
+    await open()
+    expect(indexStatus()?.availability).toBe("needs_indexing")
+    expect(indexButton()).toBeNull()
+    api.getWorkspaceContext.mockResolvedValue(context({ ...offered, offer_revision: "b".repeat(64) }))
+    act(() => { window.dispatchEvent(new Event("online")) })
+    await waitFor(() => expect(indexStatus()?.offer_revision).toBe("b".repeat(64)), wait)
+    await flush()
+    expect(api.getWorkspaceContext.mock.calls).toEqual([[WORKSPACE], [WORKSPACE]])
+    expect(indexButton()).toBeNull()
+    expect(api.submitWorkspaceVectorCommand).not.toHaveBeenCalled()
+    expect(account.bind).toHaveBeenCalledOnce()
+    expect(account.release).toHaveBeenCalledOnce()
+  })
+
+  it("retires instead of reading status when the scope is already invalidated", async () => {
+    account.invalidated.abort()
     account.bind.mockResolvedValue({ ...owner, scopeKey: "owner-b" })
     mount()
-    expect(await screen.findByText("Server Source", {}, wait)).toBeInTheDocument()
     await waitFor(() => expect(account.release).toHaveBeenCalledOnce(), wait)
     act(() => { window.dispatchEvent(new Event("online")) })
     await flush()
     expect(api.getWorkspaceContext).not.toHaveBeenCalled()
     expect(account.bind).toHaveBeenCalledOnce()
-    expect(indexStatus()).toBeUndefined()
-    expect(screen.queryByTestId(/^source-status-details-/)).toBeNull()
   })
 
   it.each(["scope", "account", "server"])("retires the view on a later %s change without replay", async kind => {
