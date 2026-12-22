@@ -289,9 +289,11 @@ execution. Reject over-limit input as a whole; never publish a prefix.
    unavailable leave settlement pending and block successors until
    reconciliation. No Jobs lock spans native or provider work. Invalidate
    caches after commit even when Jobs settlement is interrupted.
-4. In a versioned migration of the owner-local Media journal, extend
-   `pending` with attempted canonical IDs (or the exact deterministic ID
-   range), collection identity and candidate generation. Before any write
+4. In the owner-local Media journal, record attempted canonical IDs (or the
+   exact deterministic ID range), collection identity and candidate
+   generation beside `pending`. Use separate tables: the version 1 tables
+   and version number stay as the previous release wrote them, so it can
+   still write, and any journal write it makes voids workspace proof. Before any write
    save every prior row for the media plus every attempted ID's prior value.
    Reject pre-existing ID collisions with another media identity. Validate
    candidate IDs and metadata before writing. Hold the storage session
@@ -328,6 +330,10 @@ execution. Reject over-limit input as a whole; never publish a prefix.
   corruption; require a fresh initial offer bound to the tombstone.
   Content edits, removal, collection reset, model/route drift and restore
   invalidate old readiness by revision, identity or epoch mismatch.
+  Vectors hold chunk text only, so a title edit invalidates nothing. After
+  a content edit the stored chunks still hold the old text: stop searching
+  its vectors at once, and offer a fresh initial index only when the source
+  has been reprocessed into current chunks.
   Restore Jobs, owner data and journal together while quiescent; disable
   writes on unverifiable rewind. No out-of-band mutation is assumed safe.
 - Normal status reads join current revision and configuration to proof,

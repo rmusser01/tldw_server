@@ -120,6 +120,8 @@ and the run's `apps/tldw-frontend/.next-live-tier-vector-*`.
 - To roll back, close API admission first. Keep compatible workers available
   until outstanding jobs drain and interrupted publications are reconciled.
   Verify Jobs, publication journal and owner data together. Disable the
-  consumer only after settlement. Do not downgrade readers against upgraded
+  consumer only after settlement. The previous release can still write the
+  publication journal, which voids the workspace proof it replaces. For all
+  other upgraded data, do not downgrade readers against upgraded
   data; restore a coordinated, compatible backup while quiescent if required.
   Keep admission disabled if the storage or generation cannot be verified.

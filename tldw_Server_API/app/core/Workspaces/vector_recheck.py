@@ -56,9 +56,9 @@ def _read_state(
         with ChromaDBManager(owner, storage, existing_only=True) as manager, manager.storage_access():
             identity = manager.client.validate(journal.media_embedding_collection(owner))
             # A writer may have advanced the head while we waited for the guard.
-            heads, evidence, uncertain = journal.read_publication_state(owner, media_ids, base=root)
-            uncertain.update(mid for mid, proof in evidence.items() if proof.collection_id != identity)
-            return heads, evidence, uncertain
+            return journal.bind_collection(
+                identity, journal.read_publication_state(owner, media_ids, base=root)
+            )
     except Exception:  # noqa: BLE001 - Native and journal errors can contain private paths or content.
         raise RuntimeError("vector_evidence_unavailable") from None
 

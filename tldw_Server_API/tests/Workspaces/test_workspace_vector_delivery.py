@@ -19,8 +19,12 @@ from tldw_Server_API.app.core.DB_Management import media_vector_publication as j
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db import api as media
+from tldw_Server_API.app.core.DB_Management.media_vector_proof import VectorSearchUnavailable
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
+from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
+from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
+from tldw_Server_API.app.core.RAG.rag_service.vector_stores.chromadb_adapter import ChromaDBAdapter
 from tldw_Server_API.app.core.Workspaces import vector_commands
 from tldw_Server_API.app.core.Workspaces import vector_policy as policy
 from tldw_Server_API.app.core.workspace_vector_contract import vector_queue
@@ -58,6 +62,80 @@ def _workspace_client(principal, db, content, manager):
     )
 
 
+async def _outlives_every_change(client, manager, claim, route, content, storage, mid, previous):
+    """After a completed index, a changed source always leads to one fresh confirmation."""
+    owner, name = "401", "user_401_media_embeddings"
+    search = ChromaDBAdapter(VectorStoreConfig(VectorStoreType.CHROMADB, {}, 384, user_id=owner))
+
+    async def searchable():
+        try:
+            return bool(await search.vector_search_snapshot((mid,)))
+        except VectorSearchUnavailable:
+            return False
+
+    async def current():
+        return (await client.get("sources/status")).raise_for_status().json()["sources"][0]["vector_index"]
+
+    async def confirm(previous):
+        index = await current()
+        assert (index["availability"], index.get("action")) == ("needs_indexing", "initial"), index
+        assert not await searchable()
+        assert manager.acquire_vector_job(**claim) is None
+        accepted = await client.post(
+            "sources/s/vector-index", json={"action": "initial", "offer_revision": index["offer_revision"]},
+        )
+        assert accepted.status_code == 202, accepted.text
+        job = manager.acquire_vector_job(**claim)
+        assert job["payload"]["predecessor_uuid"] == previous
+        await dispatch(job, manager, route, reconciliation=False)
+        assert (await current())["availability"] == "ready" and await searchable()
+        return job["uuid"]
+
+    # Vectors hold chunk text only, so a new title costs nothing.
+    content.apply_media_item_update(media_id=mid, fields={"title": "Renamed"})
+    assert (await current())["availability"] == "ready" and await searchable()
+
+    # The stored chunks still hold the old text: neither search them nor offer to pay for them.
+    content.apply_media_item_update(media_id=mid, fields={"content": "revised"})
+    assert not await searchable()
+    index = await current()
+    assert index["reason"] == "vector_source_unavailable" and index["action"] is None
+    parent = content.get_media_by_id(mid)
+    content.update_media_reprocess_state(
+        mid, chunking_status="completed", reset_vector_processing=True,
+        source_revision=(parent["uuid"], parent["version"]),
+        replacement_chunks=[{"chunk_text": "revised", "chunk_index": 0}],
+    )
+    previous = await confirm(previous)
+
+    with ChromaDBManager(owner, storage) as chroma:
+        chroma.reset_chroma_collection(name)
+    previous = await confirm(previous)
+
+    # A reset nobody recorded leaves a proof for a collection that no longer exists.
+    with ChromaDBManager(owner, storage) as chroma, chroma.storage_access():
+        chroma.client.delete_collection(name)
+        chroma.client.create_collection(name)
+    previous = await confirm(previous)
+
+    with ChromaDBManager(owner, storage) as chroma:
+        chroma.publish_media_vectors(
+            mid, journal.reserve_media_generation(owner, storage), texts=["ordinary"], embeddings=[[1.0] * 384],
+            metadatas=[{"media_id": str(mid)}], model="fixture",
+        )
+    await confirm(previous)
+
+    # Confirmed damage is a repair of that generation, never a fresh start.
+    with ChromaDBManager(owner, storage) as chroma, chroma.storage_access():
+        chroma.client.get_collection(name).delete(ids=[f"media_{mid}_chunk_0"])
+    index = await current()
+    checked = await client.post("sources/s/vector-index", json={
+        "action": "recheck", "generation": index["generation"], "offer_revision": index["offer_revision"],
+    })
+    assert checked.json()["source"]["vector_index"]["availability"] == "repair_required"
+    assert (await current())["action"] == "rebuild"
+
+
 @pytest.mark.asyncio
 async def test_paid_delivery_and_proof_only_recovery(
     request, tmp_path, monkeypatch, vector_manager, storage, deployment, post,
@@ -89,8 +167,8 @@ async def test_paid_delivery_and_proof_only_recovery(
         ) as content:
             mid, _, _ = content.add_media_with_keywords(
                 title="Copy", media_type="document", content="sample", owner_user_id=owner,
+                chunks=[{"text": "sample"}],
             )
-            content.process_unvectorized_chunks(mid, [{"chunk_text": "sample", "chunk_index": 0}])
             db.workspace_store.upsert_workspace("ws", "Independent copy")
             db.workspace_store.add_workspace_source("ws", {"id": "s", "media_id": mid, "selected": False})
             monkeypatch.setattr(chacha_db_provider, "get_chacha_db_for_owner", AsyncMock(return_value=db))
@@ -157,6 +235,7 @@ async def test_paid_delivery_and_proof_only_recovery(
                 })
                 assert checked.status_code == 200 and checked.json()["outcome"] == "checked"
                 assert checked.json()["source"]["vector_index"]["availability"] == "ready"
-            post.assert_awaited_once()
+                post.assert_awaited_once()
+                await _outlives_every_change(client, manager, claim, route, content, storage, mid, job["uuid"])
     finally:
         db.close_connection()

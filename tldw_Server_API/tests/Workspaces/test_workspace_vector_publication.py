@@ -56,7 +56,8 @@ def source(request, storage, monkeypatch):
         ) as db,
     ):
         mid, _, _ = db.add_media_with_keywords(
-            title="Index target", media_type="document", content="first last", owner_user_id=int(OWNER)
+            title="Index target", media_type="document", content="first last", owner_user_id=int(OWNER),
+            chunks=[],
         )
         assert mid is not None
         db.process_unvectorized_chunks(
@@ -141,7 +142,7 @@ def test_persisted_invalid_proof_authorizes_only_exact_rebuild(source, storage, 
     assert proof == invalid
     with pytest.raises(VectorSearchUnavailable):
         VectorSpace.from_proof(proof)
-    assert worker.preflight_vectors(OWNER, snapshot, space) is None
+    assert worker.preflight_vectors(OWNER, replace(snapshot, input_revision="older"), space) is None
     pointer = {
         "phase": "settled",
         "status": "completed",
@@ -150,13 +151,15 @@ def test_persisted_invalid_proof_authorizes_only_exact_rebuild(source, storage, 
         "media_generation": outcome.generation,
         "resource_generation": attempt.binding.generation,
     }
-    assert vector_policy._precondition(pointer, payload["binding_revision"], proof) == (
+    assert vector_policy._precondition(pointer, payload["binding_revision"], proof, outcome.generation) == (
         "rebuild",
         attempt.job_uuid,
         outcome.generation,
     )
     with pytest.raises(ValueError, match="vector_proof_uncertain"):
-        vector_policy._precondition(dict(pointer, job_uuid=str(uuid4())), payload["binding_revision"], proof)
+        vector_policy._precondition(
+            dict(pointer, job_uuid=str(uuid4())), payload["binding_revision"], proof, outcome.generation
+        )
     assert worker.recover_publication(attempt, payload) == outcome
     assert journal.read_proofs(OWNER, [mid], config=storage) == {}
     runtime = Embeddings_Create.get_embedding_config()

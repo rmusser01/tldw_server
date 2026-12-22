@@ -26,6 +26,7 @@ def snapshot_source(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[
                 media_type="document",
                 content="first last",
                 owner_user_id=401,
+                chunks=[],
             )
             yield db, media_id
         finally:
@@ -73,9 +74,22 @@ def test_vector_snapshot_full_order_and_revision(snapshot_source: tuple[MediaDat
     edited = media_api.read_vector_snapshot(db, media_id)
     assert edited.input_revision != moved.input_revision  # nosec B101
     db.execute_query(
-        "UPDATE Media SET content = ?, version = version + 1 WHERE id = ?",
-        ("other last", media_id),
+        "UPDATE Media SET title = ?, version = version + 1 WHERE id = ?",
+        ("Renamed", media_id),
         commit=True,
+    )
+    renamed = media_api.read_vector_snapshot(db, media_id)
+    assert renamed.revision > edited.revision  # nosec B101
+    assert renamed == edited  # nosec B101
+    db.execute_query(
+        "UPDATE Media SET content = ?, content_hash = ?, chunking_status = 'pending', version = version + 1 WHERE id = ?",
+        ("other last", "other", media_id),
+        commit=True,
+    )
+    with pytest.raises(InputError, match="current chunks"):
+        media_api.read_vector_snapshot(db, media_id)
+    db.execute_query(
+        "UPDATE Media SET chunking_status = 'completed', version = version + 1 WHERE id = ?", (media_id,), commit=True
     )
     revised = media_api.read_vector_snapshot(db, media_id)
     assert revised.revision > edited.revision  # nosec B101
@@ -87,7 +101,7 @@ def test_vector_snapshot_full_order_and_revision(snapshot_source: tuple[MediaDat
     restored = media_api.read_vector_snapshot(db, media_id)
     assert restored.chunks == edited.chunks  # nosec B101
     assert restored.revision > revised.revision  # nosec B101
-    assert restored.input_revision != revised.input_revision  # nosec B101
+    assert restored.input_revision == revised.input_revision  # nosec B101
     assert db.soft_delete_media(media_id)  # nosec B101
     with pytest.raises(InputError):
         media_api.read_vector_snapshot(db, media_id)

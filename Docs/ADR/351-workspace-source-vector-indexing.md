@@ -76,7 +76,10 @@ and Jobs, Media and persistent Chroma need not share a transaction.
    record the successful generation and revision-bound proof and retire
    rollback data. Restore by attempted ID even when metadata is corrupt.
    Unresolved recovery blocks reads. Deletion is a newer empty generation;
-   deletion, replacement, content changes and resets invalidate stale proof.
+   deletion, replacement, content changes and resets invalidate stale proof,
+   and lead to a freshly confirmed initial index. Title changes do not:
+   vectors hold chunk text only. The previous release can keep writing the
+   journal, and doing so invalidates proof.
    Include explicit deletion and compactor cleanup. Domain replay cannot
    rely on retained Jobs or same-count writes. Legacy readback without
    independently established content, route and preprocessing provenance
@@ -94,7 +97,7 @@ and Jobs, Media and persistent Chroma need not share a transaction.
 ## Consequences
 
 The first release favors bounded per-owner work over throughput. It needs
-Jobs admission/worker capability changes, a versioned Media journal upgrade
+Jobs admission/worker capability changes, additional Media journal tables
 and coordinated rollout of readers and writers. Unsupported deployments
 remain text-only with actionable explanations. A user can check storage
 without authorizing a provider request. Previously published content is

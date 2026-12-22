@@ -219,7 +219,7 @@ async def load_vector_snapshot(payload: dict[str, Any]) -> VectorSnapshot:
 
 
 def _precondition(
-    current: dict[str, Any] | None, binding: str, proof: VectorProof | None,
+    current: dict[str, Any] | None, binding: str, proof: VectorProof | None, observed: int | None,
 ) -> tuple[str, str | None, int | None]:
     """Authorize a successor against the exact source pointer, not recent job history."""
     if current is None:
@@ -237,6 +237,12 @@ def _precondition(
         and proof.resource_authority == current["resource_generation"]
     ):
         return "rebuild", previous, proof.generation
+    if current["status"] == "completed" and observed is not None and (
+        observed > current["media_generation"] or (observed == current["media_generation"] and proof is None)
+    ):
+        # The index was replaced, deleted or reset, or describes other text. An older
+        # head means the journal was rewound, which proves nothing.
+        return "initial", previous, observed
     raise ValueError("vector_proof_uncertain")
 
 
@@ -343,15 +349,9 @@ def build_vector_offer(
     binding = source_binding(owner, workspace_id, source_id, snapshot, added_at) + policy_revision[32:]
     generation: int | None
     if admitted is None:
-        if (
-            current and current["phase"] == "settled" and current["status"] == "completed"
-            and observed_generation is not None and observed_generation > current["media_generation"]
-        ):
-            action, previous, generation = "initial", current["job_uuid"], observed_generation
-        else:
-            action, previous, generation = _precondition(current, binding, proof)
-            if action == "initial":
-                generation = observed_generation or generation
+        action, previous, generation = _precondition(current, binding, proof, observed_generation)
+        if action == "initial":
+            generation = observed_generation or generation
     else:
         # Jobs checked and replaced the predecessor under its head lock. Its current
         # pointer is now this attempt, never a new precondition for the same consent.

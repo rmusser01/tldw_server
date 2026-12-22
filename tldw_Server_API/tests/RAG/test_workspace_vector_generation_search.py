@@ -29,6 +29,8 @@ async def media(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "_embedding_config", lambda: storage)
     await store.initialize()
     monkeypatch.setattr(retrieval, "create_from_settings_for_user", lambda *_: store)
+    # These vectors have no Media rows. The delivery test covers edited sources against both databases.
+    monkeypatch.setattr(journal, "proofs_match_sources", lambda *_: True)
     retriever = retrieval.MediaDBRetriever(None, user_id="43", media_db=object())
     retriever.config.workspace_vector_scope = True
     monkeypatch.setattr(retrieval, "_embed_texts_via_runtime", AsyncMock(return_value=[[1.0, 0.0]]))

@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from loguru import logger
@@ -33,7 +33,8 @@ class VectorSnapshot:
 
     media_id: int
     media_uuid: str
-    revision: int
+    # A rename during a paid run does not make its input a different one.
+    revision: int = field(compare=False)
     input_revision: str
     chunks: tuple[VectorChunk, ...]
 
@@ -80,14 +81,20 @@ class ChunksRepository:
         db = self.session
         parent = db._fetchone_with_connection(
             conn,
-            "SELECT uuid, version FROM Media WHERE id = ? AND deleted = 0 AND is_trash = 0 "
+            "SELECT uuid, version, content_hash, chunking_status FROM Media WHERE id = ? AND deleted = 0 AND is_trash = 0 "
             "AND system_operation_id IS NULL AND COALESCE(CAST(owner_user_id AS TEXT), client_id) = ?",
             (media_id, str(owner)),
         )
         if not parent or not parent["uuid"] or parent["version"] <= 0:
             raise InputError("Active owned media unavailable.")
+        if parent["chunking_status"] == "pending":
+            # The text changed after it was split, so the stored chunks still hold the old text.
+            raise InputError("Vector snapshot requires current chunks.")
         media_uuid, revision = parent["uuid"], parent["version"]
-        digest = hashlib.sha256(json.dumps(["media-vector-v1", owner, media_id, media_uuid, revision]).encode())
+        # Vectors hold chunk text only. Media.version also counts title and status edits.
+        digest = hashlib.sha256(
+            json.dumps(["media-vector-v1", owner, media_id, media_uuid, parent["content_hash"]]).encode()
+        )
         size = (
             "octet_length(chunk_text)" if db.backend_type.name == "POSTGRESQL" else "length(CAST(chunk_text AS BLOB))"
         )

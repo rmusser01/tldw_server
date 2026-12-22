@@ -207,7 +207,7 @@ def publish_vectors(
     space: VectorSpace,
     embeddings: list[list[float]],
 ) -> PublicationOutcome:
-    """After the Jobs cutoff, stage status and certify only the resulting Media revision."""
+    """After the Jobs cutoff, stage status and certify exactly the locked input."""
     from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 
     target = _write_target(attempt, payload, snapshot, space)
@@ -231,9 +231,6 @@ def publish_vectors(
                 raise ValueError("media_vector_source_changed")
             # The sync trigger requires version+1. This projection rolls back if publication fails.
             mark_media_as_processed(db, target.media_id)
-            projected = current()
-            if projected.media_uuid != snapshot.media_uuid or projected.chunks != snapshot.chunks:
-                raise ValueError("media_vector_source_changed")
             proof = manager.publish_media_vectors(
                 target.media_id,
                 target.generation,
@@ -243,7 +240,7 @@ def publish_vectors(
                 model=space.model,
                 provenance=VectorProvenance(
                     snapshot.media_uuid,
-                    projected.input_revision,
+                    snapshot.input_revision,
                     space.space_fingerprint,
                     target.job_uuid,
                     target.resource_authority,
@@ -271,8 +268,7 @@ def recover_publication(attempt: ResourceAttempt, payload: dict[str, Any]) -> Pu
                 before = current()
             except InputError:
                 return outcome
-            if before.input_revision == revision and revision != proof.input_revision:
+            if before.input_revision == revision == proof.input_revision:
+                # Does nothing when the interrupted attempt already recorded it.
                 mark_media_as_processed(db, target.media_id)
-                if current().input_revision != proof.input_revision:
-                    raise ChromaStorageError("media_vector_projection_changed", retryable=False)
     return outcome

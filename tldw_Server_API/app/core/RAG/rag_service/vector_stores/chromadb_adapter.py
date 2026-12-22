@@ -425,7 +425,14 @@ class ChromaDBAdapter(VectorStoreAdapter):
         """Release storage before the caller performs asynchronous query embedding."""
         def read() -> VectorSearchSnapshot:
             with self._search_session(allowed_ids) as (_, snapshot):
-                return snapshot
+                pass
+            try:
+                current = publication.proofs_match_sources(snapshot.owner, snapshot.generations)
+            except Exception:  # noqa: BLE001 - database errors may disclose private rows.
+                raise VectorSearchUnavailable("media_vector_search_unavailable") from None
+            if not current:
+                raise VectorSearchUnavailable("media_vector_source_changed")
+            return snapshot
 
         return await asyncio.to_thread(read)
 

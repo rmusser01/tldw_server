@@ -153,11 +153,11 @@ def _authorized_successor(current: dict[str, Any] | None, payload: dict[str, Any
     old = json.loads(current["resource_settings_json"])
     same = all(old[key] == payload[key] for key in ("media_uuid", "binding_revision"))
     if action == "initial":
-        # A newer journal head (e.g. an intentional deletion) retires the
-        # prior successful publication without changing its source binding.
+        # The policy found no usable proof for this publication or a newer head
+        # (e.g. an intentional deletion), without a change of source binding.
         return not same or (
             current["status"] == "completed" and payload["generation"] is not None
-            and current["media_generation"] < payload["generation"] < payload["media_generation"]
+            and current["media_generation"] <= payload["generation"] < payload["media_generation"]
         )
     if not same:
         return False

@@ -809,12 +809,48 @@ def read_session_proofs(manager: Any, identity: str | None, ids: list[int]) -> d
     return {mid: proof for mid, proof in evidence.items() if proof.valid is True}
 
 
+def bind_collection(
+    identity: str | None, state: tuple[dict[int, tuple[int, bool]], dict[int, VectorProof], set[int]]
+) -> tuple[dict[int, tuple[int, bool]], dict[int, VectorProof], set[int]]:
+    """Drop proof of a replaced collection. A missing one may only be unreadable, so keep that uncertain."""
+    heads, evidence, uncertain = state
+    if identity is None:
+        return heads, evidence, uncertain | evidence.keys()
+    kept = {mid: proof for mid, proof in evidence.items() if proof.collection_id == identity}
+    return heads, kept, uncertain & kept.keys()
+
+
+def proofs_match_sources(owner: str, proofs: Iterable[VectorProof]) -> bool:
+    """Compare each receipt with the owner's current text, so an edit retires its vectors at once.
+
+    ponytail: rereads every selected chunk once per search; keep a content revision beside
+    the proof if large selections make that slow.
+    """
+    from .media_db import api as media
+    from .media_db.errors import InputError
+    from .scope_context import scoped_context
+
+    with (
+        scoped_context(user_id=int(owner), is_admin=False),
+        media.managed_media_database(
+            owner, db_path=str(DatabasePaths.get_media_db_path(owner)), initialize=False
+        ) as db,
+    ):
+        for proof in proofs:
+            try:
+                snapshot = media.read_vector_snapshot(db, proof.media_id)
+            except InputError:
+                return False
+            if (snapshot.media_uuid, snapshot.input_revision) != (proof.media_uuid, proof.input_revision):
+                return False
+    return True
+
+
 def _read_session_evidence(
     manager: Any, identity: str | None, ids: list[int], *, admission: bool = False
 ) -> dict[int, VectorProof]:
     """Omit uncertain search results, but never admit paid work on apparent absence."""
-    _, evidence, uncertain = _read_journal_state(manager.user_chroma_path, ids)
-    uncertain.update(mid for mid, proof in evidence.items() if proof.collection_id != identity)
+    _, evidence, uncertain = bind_collection(identity, _read_journal_state(manager.user_chroma_path, ids))
     if admission and uncertain:
         raise ValueError("vector_proof_uncertain")
     return {mid: proof for mid, proof in evidence.items() if mid not in uncertain}

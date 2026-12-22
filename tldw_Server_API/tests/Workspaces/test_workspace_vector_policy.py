@@ -87,7 +87,7 @@ def source(
         media = MediaDatabase(str(tmp_path / "media.db"), client_id="401", backend=backend)
         try:
             mid, _, _ = media.add_media_with_keywords(
-                title="Document", media_type="document", content="first last", owner_user_id=401,
+                title="Document", media_type="document", content="first last", owner_user_id=401, chunks=[],
             )
             media.process_unvectorized_chunks(mid, [
                 {"chunk_text": "first", "chunk_index": 0}, {"chunk_text": "last", "chunk_index": 1},
@@ -286,7 +286,9 @@ async def test_offer_preflight_rejects_unknown_policy_limits_and_trashed_media(s
 
 
 @pytest.mark.asyncio
-async def test_proof_preconditions_and_exact_rebuild(source: SimpleNamespace) -> None:
+async def test_proof_preconditions_and_exact_rebuild(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Only confirmed damage to a matching completed generation enables rebuild."""
     initial = await policy.resolve_vector_offer(source.principal, "ws", "s")
     assert admit(source.jobs, **initial.payload(11)).kind == "created"
@@ -303,15 +305,15 @@ async def test_proof_preconditions_and_exact_rebuild(source: SimpleNamespace) ->
     assert source.jobs.mark_vector_dispatched(attempt)
     assert source.jobs.begin_vector_publication(attempt)
     assert source.jobs.settle_vector_attempt(attempt, published=True)
-    # Publication projects the Media flag, advancing the parent version but not the input chunks.
+    # Publication projects the Media flag, advancing the parent version but not the indexed input.
     mark_media_as_processed(source.media, snapshot.media_id)
     projected = await policy.load_vector_snapshot(initial.payload(11))
-    assert projected.input_revision != snapshot.input_revision
-    assert projected.chunks == snapshot.chunks
+    assert projected.revision > snapshot.revision
+    assert projected == snapshot
     source.preflight.return_value = None
-    with pytest.raises(ValueError, match="vector_refresh_required"):
+    with monkeypatch.context() as published, pytest.raises(ValueError, match="vector_refresh_required"):
+        published.setattr(policy, "_published_generation", lambda *_: 11)
         await policy.validate_vector_attempt(attempt, projected, payload=initial.payload(11))
-    proof = replace(proof, input_revision=projected.input_revision)
     for current in (proof, None):
         source.preflight.return_value = current
         with pytest.raises(ValueError):

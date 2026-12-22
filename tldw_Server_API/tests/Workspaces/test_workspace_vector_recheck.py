@@ -233,13 +233,13 @@ def test_stale_check_cannot_hide_newer_receipt(published, storage, monkeypatch):
     assert journal.read_proofs(OWNER, [current.media_id], config=storage) == {current.media_id: refreshed}
 
 
-def test_stale_snapshot_space_and_tombstone_never_certify(published, source, storage, monkeypatch):
+def test_stale_snapshot_space_and_tombstone_never_certify(published, storage, monkeypatch):
     from tldw_Server_API.app.core.Workspaces import vector_recheck as checks
 
     current, proof = published
     mid = current.media_id
     with pytest.raises(ValueError):
-        checks.recheck_vectors(OWNER, source[1], proof)
+        checks.recheck_vectors(OWNER, replace(current, input_revision="older"), proof)
     with pytest.raises(ValueError):
         checks.recheck_vectors(OWNER, current, replace(proof, generation=proof.generation + 1))
     with monkeypatch.context() as guard:
@@ -308,13 +308,12 @@ def test_status_checks_identity_without_reading_vectors(published, storage, monk
         )
     heads, evidence, uncertain = checks.read_vector_status_state(OWNER, [mid, sibling])
     assert heads == {mid: (proof.generation, False), sibling: (healthy.generation, False)}
-    assert evidence == {mid: proof, sibling: healthy}
-    assert uncertain == {mid}
+    # A replacement collection cannot hold the old vectors, so their proof is gone rather than uncertain.
+    assert evidence == {sibling: healthy}
+    assert uncertain == set()
     assert journal.read_proofs(OWNER, [mid, sibling], config=storage) == {sibling: healthy}
-    with pytest.raises(ValueError, match="vector_proof_uncertain"):
-        worker.preflight_vectors(OWNER, current, space)
-    with pytest.raises(RuntimeError):
-        checks.read_vector_state(OWNER, [mid])
+    assert worker.preflight_vectors(OWNER, current, space) is None
+    assert checks.read_vector_state(OWNER, [mid]) == ({mid: (proof.generation, False)}, {})
     assert checks.read_vector_evidence(OWNER, [mid]) == {mid: proof}
     with pytest.raises(ValueError, match="vector_refresh_required"):
         checks.recheck_vectors(OWNER, current, proof)
