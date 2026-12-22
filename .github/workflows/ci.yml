@@ -1066,6 +1066,7 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_workspaces_api.py
               tldw_Server_API/tests/Workspaces/test_assistant_startup_projection.py
               tldw_Server_API/tests/Workspaces/test_workspace_context_api.py
+              tldw_Server_API/tests/Workspaces/test_workspace_domain_literals.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_defaults_api.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_creation.py
               tldw_Server_API/tests/Workspaces/test_workspace_assistant_provenance.py
