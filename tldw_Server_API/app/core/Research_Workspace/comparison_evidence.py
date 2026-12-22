@@ -9,17 +9,18 @@ import asyncio
 import json
 import re
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
 from uuid import uuid4
 
 from ..Claims_Extraction import artifact_verification as verifier
 from ..Claims_Extraction.output_parser import coerce_llm_response_text, resolve_claims_response_format
 from ..LLM_Calls.structured_output import StructuredOutputParseError, parse_first_json_container
+from ..Moderation.execution_models import ExecutionBounds
 from ..RAG.rag_service.types import Document, VerificationStatus
 from .claim_evidence import Evidence, bind_source, judge_config, read_owned_media
 from .claim_ledger import Inputs, InvalidReview, Passage, ReviewUnavailable, canonical, digest
-from .disagreements import DIMENSIONS, DIRECTIONS, NOT_APPLICABLE, Position, Scope
+from .disagreements import DIMENSIONS, DIRECTIONS, NOT_APPLICABLE, Position, Scope, is_supported
 
 KIND = "comparison_position"
 MAX_SOURCES = 100
@@ -30,6 +31,7 @@ WINDOW = 24_000
 OVERLAP = 1_000
 MAX_WINDOWS = 20
 MAX_REPLY_TOKENS = 8_000
+CONTEXT = 480  # The most of one document the engine shows its judge.
 
 CoverageState = Literal["usable", "duplicate", "empty", "unavailable", "unsupported", "over_budget"]
 SearchState = Literal["found", "no_position", "incomplete"]
@@ -40,8 +42,9 @@ _SYSTEM = (
     "the question, one finding per entry, and an empty list if it takes none. Write the assertion as a "
     "self-contained sentence. Use direction increase, decrease or no_change for a measured outcome, yes or no for "
     "a yes/no question, otherwise unknown. Give magnitude only if stated. Describe population, setting, period, "
-    "comparator, measure, unit, denominator, definition and method using only what the excerpt states. When a "
-    "value means the same as the one in scope, copy the scope value exactly. Write 'unknown' if it is not stated. "
+    "comparator, measure, unit, denominator, definition and method for that finding only. Each needs a value and a "
+    "quote: the excerpt's own words for it, copied exactly. When a value means the same as the one in scope, copy the "
+    "scope value exactly. Write 'unknown' with an empty quote if the excerpt does not state it for this finding. "
     "Return only JSON with a positions list."
 )
 # Ways a model says a value is missing. Treating one as a value would make two gaps look like a match.
@@ -51,7 +54,13 @@ _MISSING = re.compile(
     r"|described|disclosed|defined|indicated|noted|known|clear|applicable|relevant)\b.*",
     re.IGNORECASE,
 )
-_TEXT_FIELDS = ("assertion", "magnitude", "limitations", *DIMENSIONS)
+_TEXT_FIELDS = ("assertion", "magnitude", "limitations")
+_SCOPE_ANSWER = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["value", "quote"],
+    "properties": {"value": {"type": "string"}, "quote": {"type": "string"}},
+}
 _SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -62,10 +71,11 @@ _SCHEMA = {
             "items": {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["direction", *_TEXT_FIELDS],
+                "required": ["direction", *_TEXT_FIELDS, *DIMENSIONS],
                 "properties": {
                     "direction": {"type": "string", "enum": list(DIRECTIONS)},
                     **{name: {"type": "string"} for name in _TEXT_FIELDS},
+                    **dict.fromkeys(DIMENSIONS, _SCOPE_ANSWER),
                 },
             },
         }
@@ -142,13 +152,13 @@ def resolve_selection(db: Any, media_db: Any, workspace_id: str, source_ids: tup
     policy = digest(
         canonical(
             [
-                "comparison-v1",
+                "comparison-v2",
                 digest(_SYSTEM),
                 digest(canonical(_SCHEMA)),
                 provider,
                 model,
                 temperature,
-                [MAX_POSITIONS, WINDOW, OVERLAP, MAX_WINDOWS, MAX_REPLY_TOKENS],
+                [MAX_POSITIONS, WINDOW, OVERLAP, MAX_WINDOWS, MAX_REPLY_TOKENS, CONTEXT],
                 verifier._MAX_TEXT_CHARS_BY_ARTIFACT[KIND],
             ]
         )
@@ -197,39 +207,74 @@ def _known(value: Any) -> str | None:
     return None if _MISSING.fullmatch(text) else text
 
 
-def _found_scope(entry: dict, asked: Scope) -> Scope:
-    """The owner decides which dimensions do not apply. A model saying so is only a missing value."""
-    return Scope(
-        **{
-            name: NOT_APPLICABLE if getattr(asked, name) == NOT_APPLICABLE else _known(entry.get(name))
-            for name in DIMENSIONS
-        }
-    )
+@dataclass(frozen=True)
+class _Candidate:
+    """A finding before any check, with where the document states each scope value."""
+
+    position: Position
+    anchors: dict[str, tuple[int, int]]
+
+
+def _anchored_scope(entry: dict, asked: Scope, text: str, start: int) -> tuple[Scope, dict[str, tuple[int, int]]]:
+    """Keep stated values the document really words. The owner decides which dimensions do not apply."""
+    values: dict[str, str | None] = {}
+    anchors: dict[str, tuple[int, int]] = {}
+    for name in DIMENSIONS:
+        if getattr(asked, name) == NOT_APPLICABLE:
+            values[name] = NOT_APPLICABLE
+            continue
+        answer = entry.get(name)
+        if not isinstance(answer, dict):
+            continue
+        value = _known(answer.get("value"))
+        place = _locate(text, answer.get("quote"), start) if value else None
+        if place:
+            values[name], anchors[name] = value, place
+    return Scope(**values), anchors
+
+
+def _locate(text: str, quote: Any, start: int) -> tuple[int, int] | None:
+    """Find quoted words from the current window on, else anywhere. Case and line breaks may differ."""
+    if not isinstance(quote, str) or not quote.strip() or len(quote) > CONTEXT:
+        return None
+    words = re.compile(r"\s+".join(map(re.escape, quote.split())), re.IGNORECASE)
+    found = words.search(text, start) or words.search(text)
+    return found.span() if found and found.end() - found.start() <= CONTEXT else None
+
+
+def _around(text: str, place: tuple[int, int]) -> tuple[int, str]:
+    """The excerpt centered on a place, no longer than the engine would show."""
+    middle = (place[0] + place[1] - CONTEXT) // 2
+    left = max(0, min(place[0], middle, len(text) - CONTEXT))
+    return left, text[left : left + CONTEXT]
 
 
 def _statement(position: Position) -> str:
-    """Check scope and direction with the assertion, so an invented population cannot pass as supported."""
-    details = {"direction": position.direction, "magnitude": position.magnitude, **asdict(position.scope)}
-    known = [f"{k.replace('_', ' ')}: {v}" for k, v in details.items() if v and v not in {"unknown", NOT_APPLICABLE}]
+    """The finding itself, with its direction and size. Scope is checked apart, against its own words."""
+    details = {"direction": position.direction, "magnitude": position.magnitude}
+    known = [f"{k}: {v}" for k, v in details.items() if v and v != "unknown"]
     text = f"{position.assertion} ({'; '.join(known)})" if known else position.assertion
     # A bare yes or no means nothing to the judge without the question it answers.
     return f"Question: {position.proposition}\nAnswer: {text}" if position.direction in {"yes", "no"} else text
 
 
-def _windows(text: str) -> tuple[list[str], bool]:
+def _windows(text: str) -> tuple[list[tuple[int, str]], bool]:
     """Overlap windows so a finding on a boundary is seen whole. Report whether the text was covered."""
     starts = range(0, max(1, len(text) - OVERLAP), WINDOW - OVERLAP)
-    return [text[i : i + WINDOW] for i in starts[:MAX_WINDOWS]], len(starts) <= MAX_WINDOWS
+    return [(i, text[i : i + WINDOW]) for i in starts[:MAX_WINDOWS]], len(starts) <= MAX_WINDOWS
 
 
-async def _search(key: str, item: Evidence, question: str, scope: Scope, ask: Any) -> tuple[list[Position], bool]:
+async def _search(key: str, item: Evidence, question: str, scope: Scope, ask: Any) -> tuple[list[_Candidate], bool]:
     """Collect candidate positions from one document. A failed window makes the search incomplete."""
-    windows, complete = _windows(item.documents[key].content)
+    text = item.documents[key].content
+    windows, complete = _windows(text)
     temperature = judge_config()[2]
     response_format = resolve_claims_response_format(item.provider, schema_name=KIND, json_schema=_SCHEMA)
-    found: dict[str, Position] = {}
+    found: dict[tuple[str, Scope], _Candidate] = {}
     # ponytail: one window at a time. Run them concurrently under the Jobs limits if long sources prove slow.
-    for excerpt in windows:
+    # ponytail: scope is found only in the same 24,000-character window as its finding. Widen WINDOW or add a
+    # scope pass over the other windows if the Stage 4 evaluation shows long papers losing it.
+    for start, excerpt in windows:
         prompt = json.dumps({"question": question, "scope": asdict(scope), "excerpt": excerpt}, ensure_ascii=False)
         reply = await asyncio.to_thread(
             ask,
@@ -257,36 +302,37 @@ async def _search(key: str, item: Evidence, question: str, scope: Scope, ask: An
                 complete = False
                 continue
             direction = entry.get("direction")
+            stated, anchors = _anchored_scope(entry, scope, text, start)
             position = Position(
                 id=str(uuid4()),
                 source_id=key,
                 proposition=question,
                 assertion=" ".join(assertion.split()),
                 direction=direction if direction in DIRECTIONS else "unknown",
-                scope=_found_scope(entry, scope),
+                scope=stated,
                 status=VerificationStatus.UNVERIFIED.value,
                 magnitude=_known(entry.get("magnitude")),
                 limitations=_known(entry.get("limitations")),
             )
-            found.setdefault(_statement(position).casefold(), position)
+            found.setdefault((_statement(position).casefold(), stated), _Candidate(position, anchors))
     return list(found.values()), complete
 
 
-async def _verify(item: Evidence, positions: list[Position], ask: Any) -> list[Position]:
-    """Check positions against their own document. An unmapped answer leaves a position unsupported."""
-    if not positions:
-        return []
+async def _judge(
+    item: Evidence, documents: list[Document], statements: list[str], ask: Any
+) -> list[tuple[str, dict | None]]:
+    """Ask the engine about each statement. An answer that cannot be mapped back is unverified."""
     units = [
         # Without this flag the engine shows only the opening of the document and lets quoted words settle a claim.
         verifier.ArtifactVerificationUnit(
-            p.id, _statement(p), claims=[_statement(p)], metadata={"requires_semantic_verification": True}
+            str(uuid4()), text, claims=[text], metadata={"requires_semantic_verification": True}
         )
-        for p in positions
+        for text in statements
     ]
     result = await verifier.verify_generated_artifact_against_sources(
         artifact_type=KIND,
         units=units,
-        source_documents=list(item.documents.values()),
+        source_documents=documents,
         generation_provider=None,
         generation_model=None,
         verification_provider=item.provider,
@@ -298,12 +344,10 @@ async def _verify(item: Evidence, positions: list[Position], ask: Any) -> list[P
     by_id = {claim["claim_id"]: claim for claim in claims}
     reports = {report.unit_id: report for report in result.unit_results}
     known = {status.value for status in VerificationStatus}
-    checked = []
-    for unit, position in zip(units, positions, strict=True):
+    answers: list[tuple[str, dict | None]] = []
+    for unit in units:
         claim_id = f"{unit.unit_id}:c1"
         claim, report = by_id.get(claim_id), reports.get(unit.unit_id)
-        status = VerificationStatus.UNVERIFIED.value
-        passages: tuple[Passage, ...] = ()
         if (
             claim
             and report
@@ -315,15 +359,56 @@ async def _verify(item: Evidence, positions: list[Position], ask: Any) -> list[P
             and not report.metadata.get("text_truncated")
             and not report.metadata.get("claims_truncated")
         ):
-            status = claim["status"]
-            if not claim.get("requires_external_knowledge"):
-                passages = item.cited(claim)
-        checked.append(_with_support(position, status, passages))
-    return checked
+            answers.append((claim["status"], None if claim.get("requires_external_knowledge") else claim))
+        else:
+            answers.append((VerificationStatus.UNVERIFIED.value, None))
+    return answers
 
 
-def _with_support(position: Position, status: str, passages: tuple[Passage, ...]) -> Position:
-    return Position(**{**vars(position), "status": status, "passages": passages})
+async def _verify(item: Evidence, found: list[_Candidate], ask: Any) -> list[_Candidate]:
+    """Check findings against their own document. Scope stays unknown until it is confirmed."""
+    if not found:
+        return []
+    answers = await _judge(item, list(item.documents.values()), [_statement(c.position) for c in found], ask)
+    return [
+        replace(c, position=replace(c.position, status=status, passages=item.cited(claim) if claim else ()))
+        for c, (status, claim) in zip(found, answers, strict=True)
+    ]
+
+
+async def _confirm_scope(item: Evidence, candidate: _Candidate, ask: Any, limit: asyncio.Semaphore) -> Position:
+    """Keep only scope the document states for this finding, with the passages that say so."""
+    position = candidate.position
+    (document,) = item.documents.values()
+    text = document.content
+    finding = _around(text, (position.passages[0].start, position.passages[0].end))
+
+    async def confirm(name: str, place: tuple[int, int]) -> tuple[Passage, ...]:
+        # Show the finding beside the scope, so another study in the same document cannot lend its scope.
+        excerpts = {document.id: finding}
+        if not (finding[0] <= place[0] and place[1] <= finding[0] + len(finding[1])):
+            excerpts[f"{document.id}#scope"] = _around(text, place)
+        documents = [Document(id=key, content=part, metadata=document.metadata) for key, (_, part) in excerpts.items()]
+        label = name.replace("_", " ")
+        statement = f"Finding: {position.assertion}\nThe {label} for this finding is {getattr(position.scope, name)}."
+        async with limit:
+            ((status, claim),) = await _judge(item, documents, [statement], ask)
+        if status != VerificationStatus.VERIFIED.value or not claim:
+            return ()
+        quoted = []
+        for ref in claim.get("citations") or []:
+            start, part = excerpts.get(ref.get("doc_id"), (0, ""))
+            first, last = ref.get("start"), ref.get("end")
+            if type(first) is int and type(last) is int and 0 <= first < last <= len(part):
+                span = {"start_offset": start + first, "end_offset": start + last}
+                quoted.append({"doc_id": document.id, "snippet": part[first:last], **span})
+        return item.passages(quoted)
+
+    names = list(candidate.anchors)
+    confirmed = await asyncio.gather(*(confirm(name, candidate.anchors[name]) for name in names))
+    support = tuple((name, passages) for name, passages in zip(names, confirmed, strict=True) if passages)
+    kept = dict.fromkeys(set(names) - {name for name, _ in support})
+    return replace(position, scope=replace(position.scope, **kept), scope_passages=support)
 
 
 async def extract_positions(
@@ -338,13 +423,25 @@ async def extract_positions(
     ask = analyze_fn or verifier._default_analyze_fn
     share = MAX_POSITIONS // len(selection.evidence)
     max_text = verifier._MAX_TEXT_CHARS_BY_ARTIFACT[KIND]
-    positions: list[Position] = []
+    checked: list[tuple[Evidence, _Candidate]] = []
     searches: list[Search] = []
     for key, item in selection.evidence.items():
         found, complete = await _search(key, item, question, scope, ask)
-        kept = [p for p in found if len(_statement(p)) <= max_text][:share]
+        kept = [c for c in found if len(_statement(c.position)) <= max_text][:share]
         omitted = len(found) - len(kept)
-        positions += await _verify(item, kept, ask)
+        checked += [(item, c) for c in await _verify(item, kept, ask)]
         state: SearchState = "found" if kept else "no_position"
         searches.append(Search(key, state if complete and not omitted else "incomplete", omitted))
+
+    # Scope matters only for pairs of supported findings, so spend no calls on the rest.
+    comparable = len({c.position.source_id for _, c in checked if is_supported(c.position)}) > 1
+    limit = asyncio.Semaphore(ExecutionBounds().max_workers)
+
+    async def finish(item: Evidence, candidate: _Candidate) -> Position:
+        if comparable and is_supported(candidate.position):
+            return await _confirm_scope(item, candidate, ask, limit)
+        unchecked = dict.fromkeys(candidate.anchors)
+        return replace(candidate.position, scope=replace(candidate.position.scope, **unchecked))
+
+    positions = await asyncio.gather(*(finish(item, candidate) for item, candidate in checked))
     return Extraction(tuple(positions), tuple(searches))

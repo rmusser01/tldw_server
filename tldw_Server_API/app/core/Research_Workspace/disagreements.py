@@ -36,7 +36,10 @@ DIMENSIONS = tuple(f.name for f in fields(Scope))
 
 @dataclass(frozen=True)
 class Position:
-    """One finding attributed to one selected source. The ID is bookkeeping, never evidence."""
+    """One finding attributed to one selected source. The ID is bookkeeping, never evidence.
+
+    A checked position keeps only confirmed scope. scope_passages names the passages behind each value.
+    """
 
     id: str
     source_id: str
@@ -48,6 +51,7 @@ class Position:
     passages: tuple[Passage, ...] = ()
     magnitude: str | None = None
     limitations: str | None = None
+    scope_passages: tuple[tuple[str, tuple[Passage, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -86,7 +90,8 @@ def _same_text(value: str) -> str:
     return " ".join(value.casefold().split())
 
 
-def _supported(position: Position) -> bool:
+def is_supported(position: Position) -> bool:
+    """A verified finding with passages from its own source only."""
     return (
         position.status == VerificationStatus.VERIFIED.value
         and bool(position.passages)
@@ -121,7 +126,7 @@ def compare(left: Position, right: Position) -> Relation:
         reason = "same_source"
     elif left.proposition != right.proposition:
         reason = "different_question"
-    elif not (_supported(left) and _supported(right)):
+    elif not (is_supported(left) and is_supported(right)):
         reason = "unsupported"
     elif differences:
         reason = "scope_differs"
@@ -150,7 +155,7 @@ def compare(left: Position, right: Position) -> Relation:
 def relate(positions: tuple[Position, ...], *, limit: int = MAX_PAIRS) -> Relations:
     """Compare every same-question pair from different sources. One conflict never spreads to a group."""
     # Supported findings first, so the pair limit drops pairs that could only be unresolved.
-    positions = tuple(sorted(positions, key=lambda p: not _supported(p)))
+    positions = tuple(sorted(positions, key=lambda p: not is_supported(p)))
     pairs = [
         (a, b)
         for a, b in combinations(positions, 2)

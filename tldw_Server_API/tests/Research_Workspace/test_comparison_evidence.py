@@ -217,28 +217,37 @@ def test_another_owner_cannot_supply_a_source(selection):
 @pytest.fixture
 def judge(monkeypatch):
     """Run the real engine. Only the model's reply is replaced, citing the whole excerpt by default."""
-    state = SimpleNamespace(calls=[], claims=[], excerpts=[], edits=[], reply=_supported)
+    state = SimpleNamespace(calls=[], claims=[], edits=[], reply=_supported, scope_claims=[], scope_reply=_applies)
     original = claims_engine.ClaimsEngine.verify_claims_only
 
     async def verify(self, **options):
         assert options["retrieve_fn"] is None and options["doc_only_mode"]
-        (doc,) = options["documents"]
-        state.calls.append(doc.id)
         result = await original(self, **options)
-        for edit in state.edits:
-            edit(result.verifications, doc)
+        if not options["claims"][0].text.startswith("Finding:"):
+            (doc,) = options["documents"]
+            state.calls.append(doc.id)
+            for edit in state.edits:
+                edit(result.verifications, doc)
         return result
 
     def answer(prompt):
         claim, shown = prompt.split("CLAIM: ", 1)[1].split("\n\nEVIDENCE:\n", 1)
-        doc_id, excerpt = re.fullmatch(r"\[doc:([^]]+)\] (.*)", shown, re.DOTALL).groups()
+        parts = re.split(r"(?:^|\n\n)\[doc:([^]]+)\] ", shown)[1:]
+        excerpts = dict(zip(parts[::2], parts[1::2], strict=True))
+        if claim.startswith("Finding:"):
+            state.scope_claims.append(claim)
+            return json.dumps(state.scope_reply(claim, excerpts))
         state.claims.append(claim)
-        state.excerpts.append(excerpt)
+        ((doc_id, excerpt),) = excerpts.items()
         return json.dumps(state.reply(doc_id, claim, excerpt))
 
     state.answer = answer
     monkeypatch.setattr(claims_engine.ClaimsEngine, "verify_claims_only", verify)
     return state
+
+
+def _applies(claim, excerpts):
+    return _verdict("supported", *({"doc_id": key, "snippet": text} for key, text in excerpts.items()))
 
 
 def _supported(doc_id, claim, excerpt):
@@ -254,8 +263,13 @@ def _reply(*items):
 
 
 def _item(direction, **changes):
-    scope = {k: v for k, v in vars(SCOPE).items() if not k.startswith("_")}
-    return {"assertion": f"Output {direction}.", "direction": direction, **scope, **changes}
+    fields = {"assertion": f"Output {direction}.", "direction": direction, **vars(SCOPE), **changes}
+    return {k: _said(v) if k in DIMENSIONS and not isinstance(v, dict) else v for k, v in fields.items()}
+
+
+def _said(value, quote="output"):
+    """One scope answer: the value and the document's own words for it."""
+    return {"value": value, "quote": quote}
 
 
 def _model(selection, answers, judge):
@@ -367,11 +381,118 @@ async def test_overlong_assertion_is_omitted_instead_of_truncated(selection, jud
     assert [p.source_id for p in result.positions] == ["right"]
 
 
+ONLY_POPULATION = replace(Scope(**dict.fromkeys(DIMENSIONS, NOT_APPLICABLE)), population="experienced staff")
+
+
+def _two_part_documents(selection, population="senior employees"):
+    """State who was studied at the start and the result far below it."""
+    for mid, text in ((1, "Output rose a lot."), (2, "Output fell a lot.")):
+        filler = " ".join(f"Room {mid}-{i} has a canteen." for i in range(60))
+        selection.rows[mid]["content"] = f"We followed {population} for a year. {filler} {text}"
+    said = _said("experienced staff", population)
+    return {
+        "left": _reply(_item("increase", assertion="Output rose a lot.", population=said)),
+        "right": _reply(_item("decrease", assertion="Output fell a lot.", population=said)),
+    }
+
+
+def _quoting(words):
+    """Support scope only when the words are shown, and cite exactly them."""
+
+    def reply(claim, excerpts):
+        found = [{"doc_id": key, "snippet": words} for key, text in excerpts.items() if words in text]
+        return _verdict("supported" if found else "nei", *found)
+
+    return reply
+
+
 @pytest.mark.asyncio
-async def test_scope_is_part_of_the_checked_statement(selection, judge):
+async def test_scope_is_checked_apart_from_the_finding(selection, judge):
     await _extract(selection, OPPOSED, judge)
     assert len(judge.claims) == 2
-    assert all("experienced staff" in text and "randomized trial" in text for text in judge.claims)
+    assert not any("experienced staff" in claim for claim in judge.claims)
+    checked = [claim for claim in judge.scope_claims if "experienced staff" in claim]
+    assert [("Output increase." in c, "Output decrease." in c) for c in sorted(checked)] == [(False, True), (True, False)]
+    # Setting does not apply in this question, so nobody is asked about it.
+    assert len(judge.scope_claims) == 2 * (len(DIMENSIONS) - 1)
+
+
+@pytest.mark.asyncio
+async def test_scope_stated_far_from_the_result_can_support_a_conflict(selection, judge):
+    answers = _two_part_documents(selection)
+    shown = []
+
+    def reply(claim, excerpts):
+        shown.append(" ".join(excerpts.values()))
+        return _quoting("senior employees")(claim, excerpts)
+
+    judge.scope_reply = reply
+    result = await _extract(selection, answers, judge, ONLY_POPULATION)
+    assert all("senior employees" in text and "a lot." in text for text in shown) and len(shown) == 2
+    documents = _select(selection).documents
+    for position in result.positions:
+        assert position.scope.population == "experienced staff"
+        ((name, passages),) = position.scope_passages
+        text = documents[position.source_id].content
+        assert (name, [text[ref.start : ref.end] for ref in passages]) == ("population", ["senior employees"])
+        assert {ref.source_id for ref in passages} == {position.source_id}
+    assert [r.label for r in relate(result.positions).relations] == ["direct_conflict"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply",
+    [
+        lambda claim, excerpts: _verdict("nei"),
+        lambda claim, excerpts: _verdict("refuted", *_applies(claim, excerpts)["evidence"]),
+        lambda claim, excerpts: _verdict("supported"),
+        lambda claim, excerpts: _verdict("supported", {"doc_id": "media:3", "snippet": "PRIVATE"}),
+    ],
+    ids=["another-study", "refuted", "uncited", "unselected"],
+)
+async def test_unconfirmed_scope_becomes_unknown(selection, judge, reply):
+    judge.scope_reply = reply
+    result = await _extract(selection, _two_part_documents(selection), judge, ONLY_POPULATION)
+    assert {(p.status, p.scope.population, p.scope_passages) for p in result.positions} == {("verified", None, ())}
+    (relation,) = relate(result.positions).relations
+    assert (relation.label, relation.unknown) == ("unresolved", ("population",))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quote", ["", "new trainees", "x" * 481, None, 7])
+async def test_scope_without_a_real_quote_is_unknown_and_never_checked(selection, judge, quote):
+    odd = _item("increase", population=_said("experienced staff", quote))
+    result = await _extract(selection, {**OPPOSED, "left": _reply(odd)}, judge, ONLY_POPULATION)
+    assert [p.scope.population for p in result.positions] == [None, "experienced staff"]
+    assert len(judge.scope_claims) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_scope_quote_may_repeat_or_break_across_lines(selection, judge):
+    answers = _two_part_documents(selection)
+    for mid in (1, 2):
+        content = selection.rows[mid]["content"].replace("senior employees", "Senior\nemployees")
+        selection.rows[mid]["content"] = f"{content} Again, Senior\nemployees."
+    judge.scope_reply = _quoting("Senior\nemployees")
+    result = await _extract(selection, answers, judge, ONLY_POPULATION)
+    assert [p.scope.population for p in result.positions] == ["experienced staff"] * 2
+
+
+@pytest.mark.asyncio
+async def test_scope_is_checked_only_when_two_sources_have_supported_findings(selection, judge):
+    judge.reply = _cite(label="nei")
+    result = await _extract(selection, OPPOSED, judge)
+    assert not judge.scope_claims
+    # An unchecked value must not look known.
+    assert {p.scope for p in result.positions} == {Scope(setting=NOT_APPLICABLE)}
+
+
+@pytest.mark.asyncio
+async def test_a_scope_answer_of_the_wrong_shape_is_unknown(selection, judge):
+    odd = {**_item("increase"), "population": "experienced staff", "period": ["2025"], "unit": {"quote": "output"}}
+    result = await _extract(selection, {**OPPOSED, "left": _reply(odd)}, judge)
+    scope = result.positions[0].scope
+    assert (scope.population, scope.period, scope.unit) == (None, None, None)
 
 
 @pytest.mark.asyncio

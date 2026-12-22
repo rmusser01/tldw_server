@@ -10,7 +10,7 @@
 
 **Spec** — [Reuse review and D1–D6 design](../../Design/research-workspace-structured-drafts.md) · TASK-16547 follows TASK-16534 and TASK-16546. Baseline `f26edffee64`. The original PRD and roadmap live in planning commit `af3b9e67d06`. Read section 4 and the release criteria there.
 
-**ADR check** — ADR required: yes before new persistence. [ADR-349](../../ADR/349-workspace-private-comparison-drafts.md) was accepted by the owner on 2026-12-22. [ADR-348](../../ADR/348-workspace-claim-review-authority.md) already governs review authority. TASK-17058 must be decided before Stage 2 fixes the stored position shape.
+**ADR check** — ADR required: yes before new persistence. [ADR-349](../../ADR/349-workspace-private-comparison-drafts.md) was accepted by the owner on 2026-12-22. [ADR-348](../../ADR/348-workspace-claim-review-authority.md) already governs review authority. TASK-17058 settled the stored position shape.
 
 ## Global constraints
 
@@ -155,13 +155,14 @@ def attributed_passages(evidence, association_id, raw):
 - `extract_positions` returns `Extraction(positions, searches)` instead of a bare tuple. Each search is `found`, `no_position` or `incomplete` with an omission count, so silence is only reported after a complete search.
 - `relate` compares the pairs, supported findings first, and reports how many the 500-pair limit left unchecked. Use it instead of calling `compare` in a loop.
 - Every usable source has its own `Evidence` with a single document. This narrows citations by construction and replaces the `attributed_passages` helper sketched in 1.6.
-- The verifier checks direction, magnitude and scope together with the assertion. Scope that the source does not support cannot establish a conflict.
 - All positions in a run answer the same question, so the normalized question is the proposition key. Measure and other scope differences still separate findings.
 - Support needs a passage the judge quoted (`citations`). The report's `evidence` list is only the excerpt it was shown. Units set `requires_semantic_verification`; without it the engine shows the first 480 characters and lets quoted words settle a claim.
 - The owner's scope decides which dimensions do not apply. A model reply such as "N/A" or "not specified" is a missing value.
 - Yes and no positions are checked together with the question.
 - Model replies go through `parse_first_json_container`, which refuses ambiguous or cut-off answers. The search is then incomplete, not silent.
-- **Decide before Stage 2:** the judge sees one 480-character excerpt, which must support the finding and its whole scope. Papers often state population and method elsewhere, so most real positions may stay unresolved (TASK-17058).
+- The verifier checks the finding, its direction and its size first. Each stated scope value is then checked against its own excerpt, shown beside the finding's excerpt so that another study in the same document cannot lend its scope (TASK-17058, chosen by the owner on 2026-12-22). Only confirmed values stay in `scope`, and `scope_passages` names the passages behind each. Stage 2 stores them as field-level references.
+- Scope is checked only when at least two sources have supported findings. The worst case is nine more calls per supported finding.
+- **Known limit:** scope must be stated in the same 24,000-character window as its finding. Measure the effect on long papers in Stage 4.
 - Scope values are equal only if their text matches apart from case and spacing. The prompt asks the model to copy matching values from the owner's scope. Two sources that word the same group differently are reported as a scope difference, not a conflict. Measure this on the frozen pairs in Stage 4 before enabling automation.
 - Media claim hints from 1.6 are not used. They need Claims permission and cannot change what counts as support. Add them in Stage 3 if source-local extraction misses positions.
 - Current schema heads after merging dev are SQLite 105 and PostgreSQL 111. Stage 2 needs the next free numbers.
@@ -174,7 +175,7 @@ def attributed_passages(evidence, association_id, raw):
 
 **Interfaces** — `store.read(workspace_id, comparison_id, current) -> Draft`, `store.apply(draft, edit, current) -> Receipt`, `store.install(reservation, completion, current) -> Receipt` and `store.resolve_positions(ref, current) -> tuple[Position, ...]`. The store derives the actor from the authenticated DB scope. `current` is a freshly resolved manifest. `Edit` is a strict union of split, merge, relabel, dismiss, undo and settlement-note commands.
 
-- [ ] **2.1** ADR-349 was accepted on 2026-12-22. Settle TASK-17058 first. Inspect the live parent key and schema pins again. Current heads are SQLite 105 and PostgreSQL 111. Allocate the next free steps at implementation time. First test a fresh database, upgrade of a populated workspace, failed upgrade rollback and missing owner policy through the repository fixture. Expect missing comparison tables.
+- [ ] **2.1** ADR-349 was accepted on 2026-12-22. Inspect the live parent key and schema pins again. Current heads are SQLite 105 and PostgreSQL 111. Allocate the next free steps at implementation time. First test a fresh database, upgrade of a populated workspace, failed upgrade rollback and missing owner policy through the repository fixture. Expect missing comparison tables.
 - [ ] **2.2** Implement one private head per workspace lifetime and comparison, immutable versions, append-only edits, reservations, candidates and receipts. Use an owner key in every relationship, composite foreign keys and deletion cascades. Force owner RLS on **all** new PostgreSQL tables and use the authenticated SQLite database. Wrap public DML in `@owns_chacha_checkouts`. Follow the existing migration registries and bootstrap validation. Reject a newer incompatible DB on rollback. Never silently downgrade.
 - [ ] **2.3** Test two independent actors with identical workspace, comparison and operation IDs. Inject failure between version creation, receipt and pointer advance. Race a correction against an installation. Enforce the revision check and source lock inside one transaction. Check the exact receipt after authorization and before rejecting a replay against an advanced revision.
 
