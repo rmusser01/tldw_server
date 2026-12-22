@@ -138,7 +138,7 @@ async def test_interruption_recovers_once_without_collection_or_replacing_eviden
     assert "academic_briefing_id" not in baseline
     tomorrow = radar.now() + timedelta(days=1)
     monkeypatch.setattr(radar, "now", lambda: tomorrow)
-    send = AsyncMock(side_effect=[OSError("offline"), SimpleNamespace(artifact_status="ready")])
+    send = AsyncMock(side_effect=[OSError("offline"), SimpleNamespace(artifact_status="ready", stages={})])
     monkeypatch.setattr(academic_delivery, "fulfill_radar_briefing", send)
     sample[:] = [4]
     run = await radar.execute(db, row["job_id"], scheduled(row, "04"))

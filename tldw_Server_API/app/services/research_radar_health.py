@@ -113,8 +113,9 @@ async def _restore_queue_workers() -> None:
         return
     # Worker assignments are process-local. A delivery can outlive the cron task
     # that created its consumer, and the next submission may be a day away.
+    # Selected audio waits on "workflows" and blocks the delivery that depends on it.
     workers = core.worker_pool.get_status()["workers_by_queue"]
-    for queue in (RADAR_QUEUE, "watchlists"):
+    for queue in (RADAR_QUEUE, "watchlists", "workflows"):
         if workers.get(queue):
             continue
         try:

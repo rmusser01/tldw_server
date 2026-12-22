@@ -1,7 +1,7 @@
 """Frozen Radar evidence through the ordinary Watchlists artifact and delivery ledger."""
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -402,6 +402,46 @@ async def test_scheduled_collection_replays_one_report_with_retained_evidence(sc
             user_id=17, output_id=receipt.output_id, metadata={**metadata, "run_id": result["run_id"] + 1}
         )
     assert error.value.status_code == 404
+
+
+async def test_refused_delivery_is_retried_by_a_later_health_sweep(scenario, monkeypatch, tmp_path):
+    """A full worker pool must not retire a briefing whose delivery was never queued."""
+    from tldw_Server_API.app.core import Scheduler
+    from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
+    from tldw_Server_API.app.core.Watchlists import academic_monitor
+    from tldw_Server_API.app.services import research_radar_health
+
+    db, store, monitor, sample = scenario
+    outputs = CollectionsDatabase(17, backend=db.backend)
+    monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", lambda owner: tmp_path)
+    monkeypatch.setattr(CollectionsDatabase, "for_user", lambda owner: outputs)
+    core = SimpleNamespace(
+        submit=AsyncMock(return_value="delivery"),
+        scale_workers=AsyncMock(side_effect=[0, 1]),
+        worker_pool=SimpleNamespace(get_status=lambda: {"workers_by_queue": {}}),
+    )
+    monkeypatch.setattr(Scheduler, "get_global_scheduler", AsyncMock(return_value=core))
+    job = monitor["job_id"]
+    await academic_monitor.check_now(db, job, "baseline")
+    store.change(monitor["id"], 1, monitor["spec"] | {"delivery": {"max_items": 1, "chatbook": True}}, "pending")
+    db.set_job_schedule_id(job, "g2")
+    store.activate(monitor["id"], 2, "g2", monitor["next_run_at"])
+    sample[:] = [4]
+    run = await academic_monitor.execute(db, job, freeze_occurrence(db.get_job(job), "2026-10-03", "scheduled"))
+
+    refused = db.get_briefing_occurrence_for_run(run["run_id"])
+    assert refused.artifact_status == "ready" and refused.delivery_status == "failed"
+    core.submit.assert_not_awaited()
+
+    later = academic_monitor.now() + timedelta(minutes=11)
+    monkeypatch.setattr(academic_monitor, "now", lambda: later)
+    for _ in range(2):
+        await research_radar_health.check_health(db)
+    core.submit.assert_awaited_once()
+    assert core.submit.await_args.args == ("watchlists_deliver_briefing",)
+    queued = db.get_briefing_occurrence_for_run(run["run_id"])
+    assert queued.output_id == refused.output_id and queued.delivery_task_id == "delivery"
+    assert not BriefingStore(db).pending(later + timedelta(days=1))
 
 
 async def test_persist_retry_reads_frozen_versions_without_feed_lookups(daily, monkeypatch):

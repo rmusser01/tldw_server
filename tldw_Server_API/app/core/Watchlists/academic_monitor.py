@@ -352,6 +352,10 @@ async def publish_selection(db: WatchlistsDatabase, key: str) -> None:
                 raise
             await asyncio.to_thread(store.complete, key, lease, "cancelled")
             return
+        if result.stages.get("deliver", {}).get("code") == "delivery_enqueue_failed":
+            # No channel ran, so keep the handoff pending. A health sweep retries when the lease expires.
+            logger.warning("Radar delivery not queued. Retrying after the handoff lease")
+            return
         await asyncio.to_thread(store.complete, key, lease, result.artifact_status)
     except (DatabaseError, RuntimeError, OSError, ValueError) as exc:
         # Collection is committed. Do not convert a failed publication into a failed search.

@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -36,12 +36,14 @@ async def test_worker_recovery_isolates_queues_and_preserves_capacity(monkeypatc
     )
     monkeypatch.setattr(research_radar_health, "get_existing_global_scheduler", AsyncMock(return_value=core))
     await research_radar_health._restore_queue_workers()
-    core.scale_workers.assert_awaited_once_with(1, "watchlists")
+    # Selected audio runs on the workflows queue, and its delivery waits for it.
+    restored = [call(1, "watchlists"), call(1, "workflows")]
+    assert core.scale_workers.await_args_list == restored
     workers.clear()
     core.scale_workers.reset_mock()
-    core.get_queue_status.side_effect = [RuntimeError("temporarily unavailable"), {"size": 1}]
+    core.get_queue_status.side_effect = [RuntimeError("temporarily unavailable"), {"size": 1}, {"size": 1}]
     await research_radar_health._restore_queue_workers()
-    core.scale_workers.assert_awaited_once_with(1, "watchlists")
+    assert core.scale_workers.await_args_list == restored
 
 
 async def test_missed_once_and_manual_does_not_clear(scenario, monkeypatch):
