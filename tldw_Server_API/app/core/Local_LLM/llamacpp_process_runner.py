@@ -258,11 +258,11 @@ class LlamaCppProcessRunner:
             process = await self._spawn(command, stdout_target=stdout_target, stderr_target=stderr_target)
             self._adopt_process(process)
             readiness_timeout = getattr(self.config, "readiness_timeout", 30.0) or 30.0
-            readiness_started = time.monotonic()
+            readiness_started = time.perf_counter()
             is_ready = await wait_for_http_ready(base_url, timeout_total=readiness_timeout, interval=0.5)
             if process.returncode is not None or not is_ready:
                 raise ServerError("Llama.cpp server failed to start or become ready.")
-            self.metrics["readiness_time_sum"] += time.monotonic() - readiness_started
+            self.metrics["readiness_time_sum"] += time.perf_counter() - readiness_started
             self.metrics["readiness_count"] += 1
             self.metrics["starts"] += 1
         except BaseException as exc:

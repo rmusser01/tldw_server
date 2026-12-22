@@ -250,8 +250,10 @@ def test_old_notification_during_replacement_parking(stores, historical):
     (old,) = db.claim_research_waits_for_resume(research_run_id="research", checkpoint_id="approval")
     # New-format links distinguish even a second visit to the same checkpoint.
     replacement = "another" if historical else "approval"
+    # Sorts after the parked "workflowold" step when a coarse clock gives both the same start time.
+    replacement_id = "workflowreplacement"
     peer.create_step_run(
-        step_run_id="replacement-generation",
+        step_run_id=replacement_id,
         tenant_id="tenant",
         run_id="workflow",
         step_id="wait",
@@ -259,7 +261,7 @@ def test_old_notification_during_replacement_parking(stores, historical):
         step_type="log",
     )
     peer.complete_step_run(
-        step_run_id="replacement-generation",
+        step_run_id=replacement_id,
         status="waiting_human",
         outputs={"reason": "research_checkpoint", "run_id": "research", "research_checkpoint_id": replacement},
     )

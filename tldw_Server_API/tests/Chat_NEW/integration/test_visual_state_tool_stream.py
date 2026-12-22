@@ -172,7 +172,7 @@ def test_admitted_stream_rejects_spoofs_and_never_replays_interrupted_visuals(vi
     if case == "disconnect":
         monkeypatch.setattr(client._transport, "app", _drop_client_after(client.app, b"A story.", delivered))
     if case == "timeout":
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.streaming_utils.STREAMING_IDLE_TIMEOUT", 0.1)
+        monkeypatch.setattr("tldw_Server_API.app.core.Chat.streaming_utils.STREAMING_IDLE_TIMEOUT", 1)
     requests = []
 
     async def provider(**kwargs):
@@ -189,7 +189,7 @@ def test_admitted_stream_rejects_spoofs_and_never_replays_interrupted_visuals(vi
         if case == "failed":
             raise RuntimeError("connection reset")
         if case in ("disconnect", "timeout"):
-            await asyncio.sleep(2)
+            await asyncio.sleep(5)
         yield _content("", "length" if case == "length" else "stop")
         yield "data: [DONE]\n\n"
 

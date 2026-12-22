@@ -495,6 +495,33 @@ def test_competing_publishers_preserve_the_winner(monkeypatch, tmp_path, overwri
         assert "already exists" in next(message for status, _, message in outcomes if status == "conflict").lower()  # nosec B101 - pytest assertion
 
 
+@pytest.mark.parametrize(("platform", "denials", "published"), [("win32", 2, True), ("win32", 9, False), ("linux", 1, False)])
+def test_only_windows_retries_a_denied_replace(monkeypatch, tmp_path, platform, denials, published):
+    from tldw_Server_API.app.core.Local_LLM import llamacpp_acquisition_service as service
+
+    source, final = tmp_path / "new.partial", tmp_path / "model.gguf"
+    source.write_bytes(b"new")
+    final.write_bytes(b"old")
+    replace, attempts = Path.replace, []
+
+    def denied_at_first(self, target):
+        attempts.append(target)
+        if len(attempts) <= denials:
+            raise PermissionError(5, "Access is denied")
+        return replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", denied_at_first)
+    monkeypatch.setattr(service.sys, "platform", platform)
+    monkeypatch.setattr(service.time, "sleep", lambda delay: None)
+    if published:
+        service.promote_partial_download(source, final, overwrite=True)
+    else:
+        with pytest.raises(PermissionError):
+            service.promote_partial_download(source, final, overwrite=True)
+    assert final.read_bytes() == (b"new" if published else b"old")  # nosec B101 - pytest assertion
+    assert len(attempts) == {"win32": min(denials + 1, 5), "linux": 1}[platform]  # nosec B101 - pytest assertion
+
+
 def test_missing_native_no_replace_preserves_existing_target(monkeypatch, tmp_path):
     import errno
 

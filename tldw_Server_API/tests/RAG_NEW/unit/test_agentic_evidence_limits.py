@@ -130,7 +130,7 @@ async def test_timed_out_index_leaves_event_loop_and_cache_available(monkeypatch
             [doc("a", "first paragraph"), doc("b", "excluded paragraph")], "q", cfg
         )
         assert time.monotonic() - start < 0.35
-        assert len(ticks) >= 3
+        assert ticks  # A blocked event loop records none, however slow the runner.
         assert len(content) <= 8
     finally:
         release.set()

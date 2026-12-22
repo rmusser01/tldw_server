@@ -2301,7 +2301,8 @@ class MetricsRegistry:
             counts = self._cumulative_counters.get("http_requests_total")
             if not counts:
                 return
-            now, total = time.monotonic(), sum(counts.values())
+            # Windows ticks time.monotonic() every ~15.6 ms before Python 3.13.
+            now, total = time.perf_counter(), sum(counts.values())
             previous = self._last_http_rate_sample
             self._last_http_rate_sample = (now, total)
         if previous and now > previous[0] and total >= previous[1]:

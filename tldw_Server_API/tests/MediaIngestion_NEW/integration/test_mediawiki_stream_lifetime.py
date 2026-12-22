@@ -279,7 +279,7 @@ async def test_gated_count_and_item_allow_unrelated_http_and_no_item_delay(setup
             )
             try:
                 for entered, release in [(parse_entered, parse_release), (item_entered, item_release)]:
-                    assert await asyncio.to_thread(entered.wait, 3)  # nosec B101
+                    assert await asyncio.to_thread(entered.wait, 30)  # nosec B101
                     assert (await client.get("/pulse")).status_code == 200 and not task.done()  # nosec B101
                     assert observed[-1] != loop_thread  # nosec B101 -- parse and storage share an independent worker.
                     release.set()

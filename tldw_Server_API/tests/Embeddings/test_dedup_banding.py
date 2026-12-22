@@ -279,19 +279,20 @@ def test_candidate_search_grows_linearly_not_quadratically():
     1600 chunks; all-pairs 2.9x, 3.3x, 3.6x, heading for 4x. Each chunk's SimHash
     is linear work the rules need anyway, so the speed-up is not a fixed
     multiple: it widens with the document (1.6x at 200 chunks, 6.3x at 1600).
-    Ratios, not seconds, so a loaded machine does not change the answer.
+    Ratios of CPU time, so a loaded machine does not change the answer.
     """
     rng = random.Random(11)
     large = _chunks([_long_text(rng) for _ in range(800)])
     small = large[:400]
 
     def seconds(run, chunks):
-        started = time.perf_counter()
+        started = time.thread_time()
         run(chunks)
-        return time.perf_counter() - started
+        return time.thread_time() - started
 
     indexed = lambda chunks: _manager()._dedupe_text_chunks(chunks, threshold=0.9)
     all_pairs = lambda chunks: _all_pairs_reference(chunks, 0.9)
+    indexed(small[:2])  # The first call pays one-off setup; keep it out of the ratios.
     indexed_growth = seconds(indexed, large) / seconds(indexed, small)
     all_pairs_growth = seconds(all_pairs, large) / seconds(all_pairs, small)
 

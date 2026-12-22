@@ -338,7 +338,7 @@ async def _post_supervisor_runtime_inference(
     request_payload["stream"] = False
     target_url = f"{base_url}/{api_endpoint.lstrip('/')}"
     async with http_utils.create_async_client(timeout=timeout) as client:
-        started = time.monotonic()
+        started = time.perf_counter()
         try:
             result = await http_utils.request_json(
                 client,
@@ -366,7 +366,7 @@ async def _post_supervisor_runtime_inference(
             ) from exc
         if metrics is not None:
             metrics["inference_count"] += 1
-            metrics["inference_time_sum"] += time.monotonic() - started
+            metrics["inference_time_sum"] += time.perf_counter() - started
         return result
 
 

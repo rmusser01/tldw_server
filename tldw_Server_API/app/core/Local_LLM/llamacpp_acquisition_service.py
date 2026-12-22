@@ -12,6 +12,7 @@ import os
 import re
 import socket
 import sys
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
@@ -320,7 +321,15 @@ def promote_partial_download(partial_path: Path, final_path: Path, *, overwrite:
         raise ServerError("Partial download file does not exist.")
     final_path.parent.mkdir(parents=True, exist_ok=True)
     if overwrite:
-        partial_path.replace(final_path)
+        # Windows denies a replace while another publisher is replacing the same file.
+        for delay in (0.02, 0.05, 0.1, 0.2, None):
+            try:
+                partial_path.replace(final_path)
+                break
+            except PermissionError:
+                if sys.platform != "win32" or delay is None:
+                    raise
+                time.sleep(delay)
     else:
         try:
             if link_if_supported(partial_path, final_path):

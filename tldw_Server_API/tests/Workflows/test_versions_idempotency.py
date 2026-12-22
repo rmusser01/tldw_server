@@ -189,7 +189,9 @@ def test_retry_from_failed_step(client_with_wf: TestClient):
     for _ in range(200):
         data2 = client.get(f"/api/v1/workflows/runs/{run_id}").json()
         failed_steps = [row for row in db.list_step_runs(run_id=run_id) if row["step_id"] == "s1"]
-        if len(failed_steps) == 2 and all(row["status"] == "failed" for row in failed_steps):
+        retried = len(failed_steps) == 2 and all(row["status"] == "failed" for row in failed_steps)
+        # The step is recorded as failed just before its run is.
+        if retried and data2["status"] == "failed":
             break
         time.sleep(0.02)
     assert data2["status"] == "failed"  # nosec B101 -- a failed prerequisite cannot become success by skipping.

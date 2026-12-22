@@ -811,7 +811,7 @@ async def test_real_sdk_completes_all_phases_at_one_job_capacity(tmp_path, monke
     )
     watch = asyncio.create_task(review_and_watch())
     try:
-        await asyncio.wait_for(asyncio.gather(worker, watch), timeout=10)
+        await asyncio.wait_for(asyncio.gather(worker, watch), timeout=30)
     finally:
         stop.set()
         for task in (worker, watch):

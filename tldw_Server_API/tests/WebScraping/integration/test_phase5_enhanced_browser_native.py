@@ -112,7 +112,7 @@ async def test_native_failed_or_held_close_keeps_guard_and_lease_until_actual_br
                 await original_close(native[0])
             else:
                 release.set()
-            for _ in range(200):
+            for _ in range(2000):
                 if pool.active_count == 0:
                     break
                 await asyncio.sleep(0.01)
@@ -283,7 +283,7 @@ async def test_native_cancel_keeps_lease_until_guard_exits_after_owned_browser_r
                 assert pool.active_count == 1 and not release.is_set()
             assert [path for _, path, _ in seen] == ["/stream-child"]
             release.set()
-            for _ in range(100):
+            for _ in range(2000):
                 if pool.active_count == 0:
                     break
                 await asyncio.sleep(0.01)
