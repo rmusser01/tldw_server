@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from datetime import datetime, timezone
 from sqlite3 import OperationalError
@@ -10,8 +11,25 @@ from asyncpg import UndefinedTableError
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
 from tldw_Server_API.app.core.DB_Management.Resource_Governance_Policy_Admin import read_policy_revision
 from tldw_Server_API.app.core.Resource_Governance.policy_loader import PolicyStoreNotInitialized
+
+try:
+    import asyncpg
+
+    _ASYNCPG_ERRORS: tuple[type[BaseException], ...] = (
+        asyncpg.PostgresError,
+        asyncpg.InterfaceError,
+    )
+except ImportError:
+    _ASYNCPG_ERRORS = ()
+
+_STORE_BACKEND_ERRORS: tuple[type[BaseException], ...] = (
+    sqlite3.Error,
+    AuthNZDatabaseError,
+    *_ASYNCPG_ERRORS,
+)
 
 _ROW_PARSE_EXCEPTIONS = (
     AttributeError,
@@ -48,9 +66,11 @@ class AuthNZPolicyStore:
         except UndefinedTableError as exc:
             raise PolicyStoreNotInitialized("Missing rg_policies") from exc
         except OperationalError as exc:
-            if str(exc) != "no such table: rg_policies":
-                raise
-            raise PolicyStoreNotInitialized("Missing rg_policies") from exc
+            if str(exc) == "no such table: rg_policies":
+                raise PolicyStoreNotInitialized("Missing rg_policies") from exc
+            raise RuntimeError(f"Policy store unavailable: {exc}") from exc
+        except _STORE_BACKEND_ERRORS as exc:
+            raise RuntimeError(f"Policy store unavailable: {exc}") from exc
 
     async def get_latest_policy(
         self,
@@ -60,7 +80,10 @@ class AuthNZPolicyStore:
     ):
         """Read a complete snapshot. Only a successful query may report an empty store."""
         pool = self._pool or await get_db_pool()
-        rows = await pool.fetchall("SELECT id, payload, version, updated_at FROM rg_policies ORDER BY updated_at DESC")
+        try:
+            rows = await pool.fetchall("SELECT id, payload, version, updated_at FROM rg_policies ORDER BY updated_at DESC")
+        except _STORE_BACKEND_ERRORS as exc:
+            raise RuntimeError(f"Policy store unavailable: {exc}") from exc
 
         policies: dict[str, Any] = {}
         tenant: dict[str, Any] = {}

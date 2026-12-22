@@ -208,3 +208,49 @@ async def test_policy_change_between_revision_and_read_is_not_cached_under_old_r
     store.body = {}
     await loader._maybe_reload()
     assert loader.get_snapshot().policies == {}
+
+
+async def test_db_and_yaml_errors_wrap_as_noncritical_for_endpoint_and_startup_callers(
+    sqlite_pool: DatabasePool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Raw DB driver and YAML errors wrap into RuntimeError/ValueError caught by callers."""
+    import asyncpg
+
+    from tldw_Server_API.app.api.v1.endpoints.resource_governor import _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS
+    from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
+    from tldw_Server_API.app.services.startup_resource_governor import (
+        _IMPORT_EXCEPTIONS,
+        _STARTUP_GUARD_EXCEPTIONS,
+    )
+
+    store = AuthNZPolicyStore(sqlite_pool)
+    for err in (
+        sqlite3.OperationalError("database is locked"),
+        asyncpg.PostgresError("pg unavailable"),
+        asyncpg.InterfaceError("connection closed"),
+        AuthNZDatabaseError("pool failed"),
+    ):
+        with monkeypatch.context() as ctx:
+            ctx.setattr(authnz_policy_store, "read_policy_revision", AsyncMock(side_effect=err))
+            with pytest.raises(RuntimeError) as exc_info:
+                await store.get_policy_revision()
+            assert isinstance(exc_info.value, _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS)
+            assert isinstance(exc_info.value, _STARTUP_GUARD_EXCEPTIONS)
+            assert isinstance(exc_info.value, _IMPORT_EXCEPTIONS)
+
+        with monkeypatch.context() as ctx:
+            ctx.setattr(sqlite_pool, "fetchall", AsyncMock(side_effect=err))
+            with pytest.raises(RuntimeError) as exc_info:
+                await store.get_latest_policy()
+            assert isinstance(exc_info.value, _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS)
+            assert isinstance(exc_info.value, _STARTUP_GUARD_EXCEPTIONS)
+            assert isinstance(exc_info.value, _IMPORT_EXCEPTIONS)
+
+    bad_yaml = tmp_path / "broken.yaml"
+    bad_yaml.write_text("route_map: [", encoding="utf-8")
+    loader = PolicyLoader(bad_yaml, store=AuthNZPolicyStore(sqlite_pool))
+    with pytest.raises(ValueError) as exc_info:
+        await loader.load_once()
+    assert isinstance(exc_info.value, _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS)
+    assert isinstance(exc_info.value, _STARTUP_GUARD_EXCEPTIONS)
+    assert isinstance(exc_info.value, _IMPORT_EXCEPTIONS)

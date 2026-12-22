@@ -130,7 +130,10 @@ class PolicyLoader:
             file_route_map: dict[str, Any] = {}
             if stat is not None:
                 with self._path.open("r", encoding="utf-8") as f:
-                    data = yaml.safe_load(f) or {}
+                    try:
+                        data = yaml.safe_load(f) or {}
+                    except yaml.YAMLError as exc:
+                        raise ValueError(f"Invalid policy overlay YAML: {exc}") from exc
                 file_route_map = dict(data.get("route_map") or {})
                 mtime = max(mtime, stat.st_mtime)
 
@@ -159,7 +162,10 @@ class PolicyLoader:
                 raise FileNotFoundError(f"Policy file not found: {self._path}")
             mtime = self._path.stat().st_mtime
             with self._path.open("r", encoding="utf-8") as f:
-                data = yaml.safe_load(f) or {}
+                try:
+                    data = yaml.safe_load(f) or {}
+                except yaml.YAMLError as exc:
+                    raise ValueError(f"Invalid policy YAML: {exc}") from exc
             _consumed = {"version", "policies", "tenant", "route_map", "templates", "schema_version"}
             for key in sorted(set(data) - _consumed):
                 logger.warning("RG policy file key {!r} is ignored by the loader", key)
