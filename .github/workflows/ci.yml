@@ -1216,6 +1216,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_embeddings_audit_adapter.py
               tldw_Server_API/tests/Embeddings/test_embeddings_batch_dimensions.py
               tldw_Server_API/tests/Embeddings/test_embeddings_dimensions_policy.py
+              tldw_Server_API/tests/Embeddings/test_qwen_pooling.py
               tldw_Server_API/tests/Embeddings/test_embeddings_endpoint_cache_identity.py
               tldw_Server_API/tests/Embeddings/test_embeddings_fallback*.py
           - name: ai-embeddings-jobs-runtime
@@ -3041,6 +3042,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_embeddings_audit_adapter.py
               tldw_Server_API/tests/Embeddings/test_embeddings_batch_dimensions.py
               tldw_Server_API/tests/Embeddings/test_embeddings_dimensions_policy.py
+              tldw_Server_API/tests/Embeddings/test_qwen_pooling.py
               tldw_Server_API/tests/Embeddings/test_embeddings_endpoint_cache_identity.py
               tldw_Server_API/tests/Embeddings/test_embeddings_fallback*.py
           - name: ai-embeddings-jobs-runtime
@@ -4585,6 +4587,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_embeddings_audit_adapter.py
               tldw_Server_API/tests/Embeddings/test_embeddings_batch_dimensions.py
               tldw_Server_API/tests/Embeddings/test_embeddings_dimensions_policy.py
+              tldw_Server_API/tests/Embeddings/test_qwen_pooling.py
               tldw_Server_API/tests/Embeddings/test_embeddings_endpoint_cache_identity.py
               tldw_Server_API/tests/Embeddings/test_embeddings_fallback*.py
           - name: ai-embeddings-jobs-runtime
