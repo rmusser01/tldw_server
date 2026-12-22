@@ -21,6 +21,7 @@ import type { Character } from "@/types/character"
 import { dispatchOpenAssistantSelect } from "@/utils/assistant-select-events"
 import { dispatchCharacterChatModeIntent } from "@/utils/character-chat-mode-intent"
 import { buildCharacterChatPath } from "@/routes/route-paths"
+import { useRouteTransitionStore } from "@/store/route-transition"
 import {
   tldwClient,
   type ConversationShareLinkSummary,
@@ -490,7 +491,11 @@ export const Header: React.FC<Props> = ({
           headerActionPolicy.showShareConversation ? shareStatusLabel : null
         }
         shareButtonDisabled={shareButtonDisabled}
-        onOpenSettings={() => navigate(hostedMode ? "/account" : "/settings/tldw")}
+        onOpenSettings={() => {
+          const target = hostedMode ? "/account" : "/settings/tldw"
+          useRouteTransitionStore.getState().start(target)
+          navigate(target)
+        }}
         onToggleTheme={toggleDarkMode}
         themeMode={themeMode}
         onStartSavedChat={

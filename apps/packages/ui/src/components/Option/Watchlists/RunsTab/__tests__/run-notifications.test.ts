@@ -146,6 +146,24 @@ describe("run notification helpers", () => {
     expect(stalled?.hint).toContain("stalled")
   })
 
+  it("detects stalled queued runs using created_at fallback when started_at is null", () => {
+    const sessionNow = Date.parse("2026-02-18T10:00:00Z")
+    const stalledQueued = resolveStalledRunNotification(
+      {
+        id: 56,
+        status: "queued",
+        started_at: null,
+        created_at: "2026-02-18T09:00:00Z",
+        finished_at: null
+      },
+      sessionNow,
+      30 * 60_000
+    )
+    expect(stalledQueued).not.toBeNull()
+    expect(stalledQueued?.kind).toBe("stalled")
+    expect(stalledQueued?.eventKey).toBe("56:stalled")
+  })
+
   it("dedupes repeat notification keys and groups events with deep-link payloads", () => {
     const seen = new Set<string>()
     const deduped = dedupeRunNotificationEvents(
