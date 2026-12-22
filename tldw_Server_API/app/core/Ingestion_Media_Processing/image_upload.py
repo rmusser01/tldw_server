@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import require_media_database_like
 from tldw_Server_API.app.core.Image_Generation.reference_images import _validate_owned_media_storage_path
@@ -29,6 +30,7 @@ async def persist_original_image(
     media_db: MediaDatabase,
     storage: StorageBackend,
     limits: ImageLimits,
+    quota_service: Any | None = None,
 ) -> tuple[int, int]:
     """Return owned media/file row IDs only after the original is durably readable.
 
@@ -138,26 +140,55 @@ async def persist_original_image(
             if created:
                 if cancellation_requested:
                     raise ImageSearchError("storage_unavailable", "Original image upload cancelled")
-                with media_db.transaction():
-                    media_db.insert_media_file(
-                        media_id,
-                        "original",
-                        path_to_read,
-                        original_filename=filename,
-                        file_size=len(data),
-                        mime_type=image.mime_type,
-                        checksum=digest,
-                    )
+                if quota_service is not None:
+                    try:
+                        await quota_service.register_media_original(
+                            owner_user_id,
+                            media_db,
+                            media_id=media_id,
+                            storage_path=path_to_read,
+                            original_filename=filename,
+                            file_size=len(data),
+                            mime_type=image.mime_type,
+                            checksum=digest,
+                        )
+                    except QuotaExceededError:
+                        raise
+                    except (Exception, asyncio.CancelledError) as registration_error:
+                        if any(
+                            existing_row.get("storage_path") == path_to_read
+                            for existing_row in media_db.get_media_files(media_id)
+                        ):
+                            if isinstance(registration_error, asyncio.CancelledError):
+                                raise
+                            await quota_service.reconcile_media_originals(owner_user_id, media_db)
+                        else:
+                            raise
                     row = media_db.get_media_file(media_id, "original")
                     if row is None or row["storage_path"] != storage_path:
                         raise RuntimeError("Original image was not registered")
                     result = int(media_id), int(row["id"])
+                else:
+                    with media_db.transaction():
+                        media_db.insert_media_file(
+                            media_id,
+                            "original",
+                            path_to_read,
+                            original_filename=filename,
+                            file_size=len(data),
+                            mime_type=image.mime_type,
+                            checksum=digest,
+                        )
+                        row = media_db.get_media_file(media_id, "original")
+                        if row is None or row["storage_path"] != storage_path:
+                            raise RuntimeError("Original image was not registered")
+                        result = int(media_id), int(row["id"])
                 # No await or fallible work between commit and ownership finalization.
                 published = True
             return result
         except Exception as exc:  # noqa: BLE001 - ingestion boundary sanitizes all dependency failures
             await compensate()
-            if isinstance(exc, ImageSearchError):
+            if isinstance(exc, (ImageSearchError, QuotaExceededError)):
                 raise
             raise ImageSearchError("storage_unavailable", "Original image storage unavailable") from None
 

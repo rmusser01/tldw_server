@@ -99,9 +99,9 @@ class FileSystemStorage(StorageBackend):
             raise StorageError("Invalid transient storage key")
         import fcntl
 
-        directory = self._validate_path(self.base_path / ".image-search-staging")
+        directory = self._key_path(".image-search-staging")
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        path = self._validate_path(self.base_path / key)
+        path = self._key_path(key)
         temporary = path.with_suffix(".tmp")
         # ponytail: one staging lock limits throughput; use per-object locks if measured contention warrants it.
         descriptor = os.open(directory, os.O_RDONLY)

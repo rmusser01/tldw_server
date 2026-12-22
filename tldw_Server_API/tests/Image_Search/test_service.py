@@ -549,3 +549,39 @@ async def test_role_revocation_during_admission_denies_before_acquisition(servic
         await instance.search("sources", inline(), CONTEXT)
     assert error.value.reason_code == "backend_not_found"
     assert len(calls) == 2 and submissions == []
+
+
+async def test_backends_timeout_and_pre_admission_auth_errors_translate_cleanly(service, monkeypatch):
+    instance, submissions, _, _ = service
+    timeout = asyncio.timeout
+    monkeypatch.setattr(asyncio, "timeout", lambda seconds: timeout(0.01))
+
+    async def slow_roles(_user_id):
+        await asyncio.Event().wait()
+
+    instance.roles_for_user = slow_roles
+    with pytest.raises(ImageSearchError) as error:
+        await instance.backends(CONTEXT)
+    assert error.value.reason_code == "deadline_exceeded"
+
+    monkeypatch.setattr(asyncio, "timeout", timeout)
+
+    async def bad_user_id(_user_id):
+        raise ValueError("non-numeric user id")
+
+    instance.roles_for_user = bad_user_id
+    with pytest.raises(ImageSearchError) as error:
+        await instance.search("sources", inline(), CONTEXT)
+    assert error.value.reason_code == "permission_denied"
+
+    async def auth_db_down(_user_id):
+        raise RuntimeError("auth db unavailable")
+
+    instance.roles_for_user = auth_db_down
+    with pytest.raises(ImageSearchError) as error:
+        await instance.search("sources", inline(), CONTEXT)
+    assert error.value.reason_code == "backend_unavailable"
+    with pytest.raises(ImageSearchError) as error:
+        await instance.backends(CONTEXT)
+    assert error.value.reason_code == "backend_unavailable"
+    assert submissions == []

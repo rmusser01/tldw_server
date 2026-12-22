@@ -98,18 +98,41 @@ class ImageSearchService:
 
     async def backends(self, context: SearchContext) -> list[BackendInventory]:
         """List current accessible facts without refreshing or fetching images."""
-        async with asyncio.timeout(60):
-            context = await self._current_context(context)
-            return await self._backends(context)
+        try:
+            async with asyncio.timeout(60):
+                context = await self._current_context(context)
+                return await self._backends(context)
+        except TimeoutError:
+            raise ImageSearchError("deadline_exceeded", "Image search deadline exceeded") from None
 
     async def _current_context(self, context: SearchContext) -> SearchContext:
         if self.roles_for_user is not None:
-            return replace(context, roles=await self.roles_for_user(context.user_id))
+            try:
+                roles = await self.roles_for_user(context.user_id)
+            except ImageSearchError:
+                raise
+            except (ValueError, TypeError):
+                raise ImageSearchError("permission_denied", "Image search authorization failed") from None
+            except Exception as exc:  # noqa: BLE001 - sanitize pre-admission role lookup errors
+                if isinstance(exc, TimeoutError):
+                    raise
+                raise ImageSearchError("backend_unavailable", "Image search authorization unavailable") from None
+            return replace(context, roles=roles)
         return context
+
+    async def _authorize_operation(self, operation: Operation, context: SearchContext) -> bool:
+        try:
+            return bool(await self.authorize(operation, context))
+        except ImageSearchError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - sanitize pre-admission authorization errors
+            if isinstance(exc, TimeoutError):
+                raise
+            raise ImageSearchError("backend_unavailable", "Image search authorization unavailable") from None
 
     async def _backends(self, context: SearchContext) -> list[BackendInventory]:
         supported: tuple[Operation, ...] = ("sources", "similar", "identify")
-        allowed = {operation for operation in supported if await self.authorize(operation, context)}
+        allowed = {operation for operation in supported if await self._authorize_operation(operation, context)}
         inventory = backend_inventory(
             context,
             self.backend_configs,
@@ -163,7 +186,7 @@ class ImageSearchService:
                 context = await self._current_context(context)
                 if context.preflight is not None:
                     await context.preflight(operation, request)
-                if operation not in ("sources", "similar", "identify") or not await self.authorize(operation, context):
+                if operation not in ("sources", "similar", "identify") or not await self._authorize_operation(operation, context):
                     raise ImageSearchError("permission_denied", "Image search operation is not permitted")
                 selection = select_backend(
                     operation,

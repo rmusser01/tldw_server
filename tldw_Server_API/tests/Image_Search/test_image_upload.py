@@ -84,7 +84,27 @@ def upload_client(upload_db, storage, monkeypatch):
     async def quota(*args, **kwargs):
         return True, {}
 
-    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", lambda: SimpleNamespace(check_quota=quota))
+    async def register_media_original(user_id, media_db, *, media_id, file_size, **metadata):
+        media_db.insert_media_file(
+            media_id=media_id,
+            file_type="original",
+            file_size=file_size,
+            replace_original=True,
+            **metadata,
+        )
+
+    async def reconcile_media_originals(user_id, media_db):
+        return None
+
+    monkeypatch.setattr(
+        storage_quota_service,
+        "get_storage_quota_service",
+        lambda: SimpleNamespace(
+            check_quota=quota,
+            register_media_original=register_media_original,
+            reconcile_media_originals=reconcile_media_originals,
+        ),
+    )
     yield TestClient(app)
 
 
@@ -96,18 +116,102 @@ def upload(client, data=None, *, payload=None, mime="image/png"):
 
 
 def test_storage_quota_refusal_prevents_image_publication(upload_client, upload_db, storage, monkeypatch):
-    """A retained image must pass storage admission before it becomes readable."""
+    """A retained image must pass serialized quota accounting before it becomes readable."""
+    from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError
     from tldw_Server_API.app.services import storage_quota_service
 
-    async def refuse(user_id: int, size: int, *, raise_on_exceed: bool):
-        assert (user_id, size, raise_on_exceed) == (321, len(image_bytes()), False)
-        return False, {"current_usage_mb": 1, "new_size_mb": 1, "quota_mb": 1, "available_mb": 0}
+    calls = []
 
-    monkeypatch.setattr(storage_quota_service, "get_storage_quota_service", lambda: SimpleNamespace(check_quota=refuse))
+    async def refuse(user_id: int, media_db, *, media_id: int, file_size: int, **metadata):
+        calls.append((user_id, media_id, file_size))
+        raise QuotaExceededError(1.0, 1.0)
+
+    async def reconcile(user_id: int, media_db):
+        return None
+
+    monkeypatch.setattr(
+        storage_quota_service,
+        "get_storage_quota_service",
+        lambda: SimpleNamespace(register_media_original=refuse, reconcile_media_originals=reconcile),
+    )
     response = upload(upload_client)
     assert response.status_code == 413, response.text
+    assert len(calls) == 1 and calls[0][0] == 321 and calls[0][2] == len(image_bytes())
     assert not storage.objects
     assert upload_db.execute_query("SELECT count(*) AS n FROM Media WHERE deleted = 0").fetchone()["n"] == 0
+
+
+async def test_persist_original_image_enforces_serialized_storage_quota_sequential_and_concurrent(
+    tmp_path, upload_db, storage, monkeypatch
+):
+    """Durable image uploads account bytes through StorageQuotaService.register_media_original."""
+    import asyncio
+    import sqlite3
+
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError
+    from tldw_Server_API.app.core.AuthNZ.settings import get_settings
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.image_upload import persist_original_image
+    from tldw_Server_API.app.core.Usage import quota_resolver
+    from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
+
+    async def _one_mb_limit(user_id: int, key: str, *, db_pool):
+        return 1.0
+
+    monkeypatch.setattr(quota_resolver, "uncached_user_quota", _one_mb_limit)
+
+    auth_db_path = tmp_path / "auth_quota.db"
+    pool = DatabasePool(
+        settings=get_settings().model_copy(update={"DATABASE_URL": f"sqlite:///{auth_db_path}"})
+    )
+    await pool.initialize()
+    try:
+        payload_1 = image_bytes(color=(10, 20, 30))
+        payload_2 = image_bytes(color=(40, 50, 60))
+        # Set quota to allow exactly 1 image (~69 bytes) but not 2 (~138 bytes)
+        used_for_one_slot = 1.0 - ((len(payload_1) + 10) / (1024 * 1024))
+        with sqlite3.connect(str(auth_db_path)) as raw_conn:
+            raw_conn.execute(
+                "INSERT INTO users (id, uuid, username, email, password_hash, storage_quota_mb, storage_used_mb) "
+                "VALUES (321, 'u321-uuid', 'u321', 'u321@example.com', 'hash', 1, ?)",
+                (used_for_one_slot,),
+            )
+            raw_conn.commit()
+        quota_service = StorageQuotaService(db_pool=pool)
+        await quota_service.initialize()
+
+        # Concurrent uploads of two distinct images: exactly one succeeds, the other gets QuotaExceededError
+        limits = ImageLimits(
+            max_bytes=1024 * 1024,
+            max_pixels=1_000_000,
+            mime_types=frozenset({"image/png"}),
+        )
+        outcomes = await asyncio.gather(
+            persist_original_image(
+                user_id="321", filename="a.png", data=payload_1, mime_type="image/png",
+                media_db=upload_db, storage=storage, limits=limits, quota_service=quota_service,
+            ),
+            persist_original_image(
+                user_id="321", filename="b.png", data=payload_2, mime_type="image/png",
+                media_db=upload_db, storage=storage, limits=limits, quota_service=quota_service,
+            ),
+            return_exceptions=True,
+        )
+        successes = [o for o in outcomes if isinstance(o, tuple)]
+        quota_errors = [o for o in outcomes if isinstance(o, QuotaExceededError)]
+        assert len(successes) == 1
+        assert len(quota_errors) == 1
+        assert len(storage.objects) == 1
+        # Sequential follow-up with a third distinct image also fails with QuotaExceededError
+        with pytest.raises(QuotaExceededError):
+            await persist_original_image(
+                user_id="321", filename="c.png", data=image_bytes(color=(70, 80, 90)),
+                mime_type="image/png", media_db=upload_db, storage=storage,
+                limits=limits, quota_service=quota_service,
+            )
+        assert len(storage.objects) == 1
+    finally:
+        await pool.close()
 
 
 def test_original_file_reference_is_an_explicit_integer_field():

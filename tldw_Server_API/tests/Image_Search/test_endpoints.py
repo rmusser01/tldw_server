@@ -257,3 +257,53 @@ async def test_auth_and_staging_unavailability_are_native_and_no_store(client):
     response = await session.get("/api/v1/research/image-staging/unknown-token")
     assert response.status_code == 404 and response.headers["cache-control"] == "no-store"
     assert submissions == []
+
+
+async def test_image_backends_enforces_ip_allowlist_and_client_cert_and_maps_errors(client, monkeypatch):
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import image_search as image_search_ep
+    from tldw_Server_API.app.core.Image_Search.contracts import ImageSearchError
+
+    session, _, _, app = client
+    ip_calls = []
+    cert_calls = []
+
+    async def check_ip(request):
+        ip_calls.append(request.url.path)
+
+    def check_cert(request):
+        cert_calls.append(request.url.path)
+
+    monkeypatch.setattr(image_search_ep, "_enforce_ip_allowlist", check_ip)
+    monkeypatch.setattr(image_search_ep, "enforce_client_certificate", check_cert)
+
+    # GET /image-backends must run both guards; GET /image-staging/{token} must bypass them.
+    ok = await session.get("/api/v1/research/image-backends")
+    assert ok.status_code == 200
+    assert ip_calls == ["/api/v1/research/image-backends"]
+    assert cert_calls == ["/api/v1/research/image-backends"]
+
+    staged = await session.get("/api/v1/research/image-staging/unknown-token")
+    assert staged.status_code == 404
+    assert ip_calls == ["/api/v1/research/image-backends"]
+    assert cert_calls == ["/api/v1/research/image-backends"]
+
+    # Blocked IP refuses GET /image-backends with 403.
+    async def deny_ip(_request):
+        raise HTTPException(status_code=403, detail="IP not allowed")
+
+    monkeypatch.setattr(image_search_ep, "_enforce_ip_allowlist", deny_ip)
+    denied = await session.get("/api/v1/research/image-backends")
+    assert denied.status_code == 403
+
+    # ImageSearchError from backends() maps via _error instead of escaping as 500.
+    monkeypatch.setattr(image_search_ep, "_enforce_ip_allowlist", check_ip)
+
+    async def timeout_backends(_context):
+        raise ImageSearchError("deadline_exceeded", "Image search deadline exceeded")
+
+    monkeypatch.setattr(app.state.image_search_service, "backends", timeout_backends)
+    timed_out = await session.get("/api/v1/research/image-backends")
+    assert timed_out.status_code == 504
+    assert timed_out.json()["reason_code"] == "deadline_exceeded"

@@ -40,9 +40,10 @@ class _ImageRoute(APIRoute):
         original = super().get_route_handler()
 
         async def handle(request: Request):
-            if request.method == "POST":
+            if self.path != "/image-staging/{token}":
                 await _enforce_ip_allowlist(request)
                 enforce_client_certificate(request)
+            if request.method == "POST":
                 declared = request.headers.get("content-length")
                 if declared is not None:
                     try:
@@ -201,14 +202,19 @@ async def image_backends(
     auth: McpAuthContext = Depends(get_mcp_auth_context),
     server: MCPServer = Depends(get_mcp_server_dep),
 ):
-    context, security = await _context(request, auth, server)
-    # Reuse the image-only inventory permission intersection without registering a transport.
-    from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
+    try:
+        context, security = await _context(request, auth, server)
+        # Reuse the image-only inventory permission intersection without registering a transport.
+        from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
 
-    module = ImageSearchModule(
-        ModuleConfig(name="image_search"), service=_service(request), authorize_context=security.image_context_allowed
-    )
-    return await module._inventory(context)
+        module = ImageSearchModule(
+            ModuleConfig(name="image_search"),
+            service=_service(request),
+            authorize_context=security.image_context_allowed,
+        )
+        return await module._inventory(context)
+    except ImageSearchError as exc:
+        return _error(exc, "backends")
 
 
 @router.get("/image-staging/{token}")

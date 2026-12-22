@@ -3043,7 +3043,9 @@ async def _persist_saved_images(
     from tldw_Server_API.app.core.Image_Search.contracts import ImageSearchError
     from tldw_Server_API.app.core.Ingestion_Media_Processing.image_upload import persist_original_image
     from tldw_Server_API.app.core.Storage import get_storage_backend
+    from tldw_Server_API.app.services.storage_quota_service import get_storage_quota_service
 
+    quota_service = get_storage_quota_service()
     results = []
     for saved_file in saved_files_info:
         image_result = {
@@ -3069,6 +3071,7 @@ async def _persist_saved_images(
                 media_db=db,
                 storage=get_storage_backend(),
                 limits=image_limits,
+                quota_service=quota_service,
             )
             image_result.update(
                 status="Success",
@@ -3076,6 +3079,11 @@ async def _persist_saved_images(
                 original_file_id=file_id,
                 db_message="Original image stored.",
             )
+        except QuotaExceededError as quota_error:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=str(quota_error) or "Storage quota exceeded",
+            ) from None
         except ImageSearchError as image_error:
             image_result["error"] = image_error.message
         except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
@@ -3316,6 +3324,7 @@ async def add_media_orchestrate(
                             "email",
                             "json",
                             "code",
+                            "image",
                         }
                         if not checks_each_original:
                             quota_service = get_storage_quota_service()
