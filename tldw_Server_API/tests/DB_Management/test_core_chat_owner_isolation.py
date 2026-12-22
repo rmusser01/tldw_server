@@ -265,7 +265,7 @@ async def test_message_search_does_not_guess_a_total_on_count_failure(chats, mon
         raise character_messages.CharactersRAGDBError("count unavailable")
 
     assert chats.alice.search_messages_by_content("private", chats.conversation)
-    monkeypatch.setattr(chats.alice, "count_messages_by_content", fail_count)
+    monkeypatch.setattr(chats.alice.message_store, "count_messages_by_content", fail_count)
     with pytest.raises(HTTPException) as failure:
         await character_messages.search_messages(
             chat_id=chats.conversation,

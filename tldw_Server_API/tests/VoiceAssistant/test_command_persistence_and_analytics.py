@@ -406,7 +406,7 @@ async def test_cancelled_confirmation_releases_only_its_own_unfinished_turn(voic
     started, finished = asyncio.Event(), asyncio.Event()
     release = threading.Event()
     loop = asyncio.get_running_loop()
-    transition = db.transition_voice_session
+    transition = db.voice_store.transition_voice_session
     executed = []
 
     def block_claim(*args, **kwargs):
@@ -428,7 +428,7 @@ async def test_cancelled_confirmation_releases_only_its_own_unfinished_turn(voic
 
     router._execute_llm_chat.side_effect = act
     if phase != "action":
-        monkeypatch.setattr(db, "transition_voice_session", block_claim)
+        monkeypatch.setattr(db.voice_store, "transition_voice_session", block_claim)
     request = asyncio.create_task(command(client, "yes", session_id))
     try:
         await asyncio.wait_for(started.wait(), 5)

@@ -177,7 +177,7 @@ def delete_voice_command(
 ) -> bool:
     """Delete a live user command, optionally requiring an exact persona match."""
     return (
-        db.delete_owned_voice_command(command_id, user_id, persona_id=persona_id, hard_delete=hard_delete) is not None
+        db.voice_store.delete_owned_voice_command(command_id, user_id, persona_id=persona_id, hard_delete=hard_delete) is not None
     )
 
 
@@ -212,7 +212,7 @@ def save_voice_session(
     pending = session.pending_intent.model_dump_json() if session.pending_intent else None
     result = _stored_action_result(session)
     if expected_activity is not None:
-        db.complete_voice_turn(
+        db.voice_store.complete_voice_turn(
             session.session_id, session.user_id, activity=expected_activity,
             state=session.state.value, context=context, history=history, pending=pending,
             result=result, last_activity=activity.isoformat(),

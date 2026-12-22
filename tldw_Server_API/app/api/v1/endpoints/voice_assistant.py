@@ -664,7 +664,7 @@ async def delete_voice_command(
 ) -> None:
     """Delete a voice command."""
     deleted = await asyncio.to_thread(
-        chacha_operation()(db.delete_owned_voice_command), command_id, current_user.id, persona_id=persona_id
+        chacha_operation()(db.voice_store.delete_owned_voice_command), command_id, current_user.id, persona_id=persona_id
     )
     if not deleted:
         raise HTTPException(

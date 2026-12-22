@@ -593,6 +593,9 @@ def test_reopen_repairs_compare_normalized_binding(
             "assistant_startup_json = ? WHERE id = ?",
             (kind, assistant_id, memory, raw, cid),
         )
+        if db.backend_type == BackendType.SQLITE:
+            # A historical file has no record of the one-time repair, so reopening must run it.
+            conn.execute("DELETE FROM db_schema_version WHERE schema_name = 'chacha_sqlite_repairs_v1'")
     db.close_all_connections()
     reopened = db_factory()
     row = reopened.get_conversation_by_id(cid)
