@@ -29,15 +29,15 @@ The requester chose 2026-12-18 and 2028-12-18T12:00:00Z. The source-only manifes
 All 460 tests passed with release source verification enabled, including strict MkDocs and release record consistency. Fast CI passed including Bandit, Ruff, mypy, 117 static tests and 192 selected tests. Both 0.1.48 server distributions passed backend-only and Twine checks. Installed wheel smoke passed with existing Python 3.12 dependencies. Live platform qualification, PR and license review, and post-merge verification remain pending for the separate promotion.
 
 Current candidate
-Protected source: `01add187dfd5d22ebf4333797d3260a0a09abf22`.
-Protected manifest SHA-256: `5a77f442cb58c676e177461ab49703318ee1fc038abd3578bc6fca3774de9a67`.
-The requester selected #5890 at 8a6cbe10c831899127e898f14d7be6a874b02057. The development range contains 9,147 commits and 1,548 first-parent merges. The refreshed source record contains 9,267 files. Includes the updated WebUI isolation test and Watchlists extension scenarios. The latest record also covers the corrected Watchlists translations in all 17 non-English locales. Earlier shared UI changes cover navigation, sidebar defaults, media ownership and regression tests. The next eleven changes cover dual prompts, strict TypeScript checks and credential-free discovery. The updated record also covers command palette selection, its regression test and the stricter lint count. New human review is required. TASK-16558 tracks qualification.
+Protected source: `dd5cb7044ab077c56dbaffc6817d55077d27e424`.
+Protected manifest SHA-256: `f3608c04f31616651d563ab875236a97d6b700ef4235a6b7138a4629aa175c11`.
+The requester selected #5890 at 8a6cbe10c831899127e898f14d7be6a874b02057. The development range contains 9,147 commits and 1,548 first-parent merges. The refreshed source record contains 9,268 files. Includes the updated WebUI isolation test and Watchlists extension scenarios. The latest record also covers the corrected Watchlists translations in all 17 non-English locales. Earlier shared UI changes cover navigation, sidebar defaults, media ownership and regression tests. The next eleven changes cover dual prompts, strict TypeScript checks and credential-free discovery. The updated record also covers command palette selection, its regression test and the stricter lint count. It now also covers the saved key and sign-out repair, the Page Help tab fix with its new test, and corrected chat title, admin users and Watchlists tests. New human review is required. TASK-16558 tracks qualification.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Prepared the refreshed 0.1.48 candidate through #5890 with a 9,267-file manifest, release verification, change inventory and upgrade notes. TASK-16558 tracks review and publication checks.
+Prepared the refreshed 0.1.48 candidate through #5890 with a 9,268-file manifest, release verification, change inventory and upgrade notes. TASK-16558 tracks review and publication checks.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

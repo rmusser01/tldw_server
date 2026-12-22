@@ -181,7 +181,7 @@ e49dea8a2e3a2b0c85de6166e7fa9fcf0ef4682443b1a59206af18c3c8443c73  admin-ui/app/u
 20df6f37034976d2c5985d5c4994e5d87d0f5fd0032bce50fb6cf87cc64108e5  admin-ui/app/users/[id]/components/UserSecurityCard.tsx
 3361f4c467f029826ccac2b10b787589a5de189d0676b762f67ee2105de505b4  admin-ui/app/users/[id]/hooks/use-user-security.ts
 25ff489e3a58e1d47bcfed866d307a1aecd41d4c12bee996881df20ca81622dc  admin-ui/app/users/[id]/page.tsx
-e15c02abf76627d57aae1469c05e37b335dc2f9694743210b39022cb8c9dd1f9  admin-ui/app/users/__tests__/page.test.tsx
+5ad456e617ca3bf9bceec280a3f7ad64c3223c0abec2989ce53c98793c9ade5f  admin-ui/app/users/__tests__/page.test.tsx
 90bdca83ae89e556d87ad4ba6bfcfebdfb6c4bd48201c17ad774a61e65a267c7  admin-ui/app/users/components/UserBulkActions.test.tsx
 5b716dc918ffce6b24084bdc38b8fe2aa6817b2fb89c70fad020ed19e6628bb9  admin-ui/app/users/components/UserBulkActions.tsx
 abcf0f2b48cd1ecd436b43646a3e71a23296072686577e8dd1b3f18c64deb1f8  admin-ui/app/users/hooks/use-user-filters.test.tsx
@@ -1269,7 +1269,7 @@ c79aeb019552b772dd9f2c8b6e53f4fb4a1c5d6677e168730bee011436983e0e  apps/packages/
 76347ba5c79cf9bfd6d9fcb3b99de40923598bf2261d4c73431b1ef77c9b2ba4  apps/packages/ui/src/components/Common/OmniSearchBar.tsx
 a91d54404817d00dfa6c91b31be1c64094e871715c2bb4018b519254119e4ed7  apps/packages/ui/src/components/Common/PageAssistLoader.tsx
 87d92f36159d92cd47610243dc6197799c7e9df3b6d0426888aa4c23e57d26f6  apps/packages/ui/src/components/Common/PageAssistProvider.tsx
-90125538ad471ccf7f7c30ea213d1dbd56feba933ef111e5057624d6ba8ed552  apps/packages/ui/src/components/Common/PageHelpModal.tsx
+bf0ff7cf9ff0c9641ef937018fb4794a634557bffb93e9f2b63defa399626dd2  apps/packages/ui/src/components/Common/PageHelpModal.tsx
 43c728434da5114317558c4a8f24c1aedfaf8011b7cf009a0b1e6f351b39d832  apps/packages/ui/src/components/Common/PageHelpModalHost.tsx
 2e1069cbdbe08b613e4b359ac997ff4ea76775430cdc1632bb423a81271eb8dd  apps/packages/ui/src/components/Common/PageShell.tsx
 ce2d717fb96f7de88c35688ffb17a52bb739cccdd1ee275dfb7358269b1139f0  apps/packages/ui/src/components/Common/PersonaBuddy/AvatarPat.tsx
@@ -1780,6 +1780,7 @@ efbb3bb11b74dea4c761d3fa32ca10dba596d85f2692d03d4be65e4451ed555e  apps/packages/
 05f4eb6a4efd499a18fc99be5da25b3b9faeae894dc37623441ad2863cb55902  apps/packages/ui/src/components/Common/__tests__/PageHelpModal.focus.test.tsx
 6e94434cad7966ebaa22c9a1e5f689937907129f8028d63addb6d47901c9aef5  apps/packages/ui/src/components/Common/__tests__/PageHelpModal.glossary.test.tsx
 637dc4a6b221743e283ca1a2c7bd917350110e2f6c77a205085c497f76a41e43  apps/packages/ui/src/components/Common/__tests__/PageHelpModal.shortcuts.test.tsx
+6720f9a8982a668c12f4956dd4959aaa2d5e784108dad4bb370c644cdc190e21  apps/packages/ui/src/components/Common/__tests__/PageHelpModal.tab-reset.test.tsx
 6136be9e78e53a6007cddbb1168970f50ab1dcadf4945189622418a3e5569a42  apps/packages/ui/src/components/Common/__tests__/PageHelpModalHost.test.tsx
 122e44e2258b71aff211c0146c9a0e7826b933a41ee6958492419440a8e1e978  apps/packages/ui/src/components/Common/__tests__/PromptAssemblyPreview.test.tsx
 d5fd8124707c2e052337f4caf9c42699a4b5f69895f69b2fafdbd1417b163df7  apps/packages/ui/src/components/Common/__tests__/PromptInsertModal.test.tsx
@@ -4475,7 +4476,7 @@ d5860dc6e4314beb4b6a08e4794c9d502d23b971f496d0977c1a896156372dd4  apps/packages/
 1b109199194c14b478a69f98f7c244dbc481af9f39b265b3fb9babd6ff7d5569  apps/packages/ui/src/components/Option/Settings/__tests__/tldw.auth-target.test.tsx
 194b30522c10105630878aa2417c2e2a31a802e3a8fc6cbe3f7a1bad7bcce6e0  apps/packages/ui/src/components/Option/Settings/__tests__/tldw.cookie-logout.test.tsx
 00f5989a7dc9f5d08878bfe735f153b2c63a61f6ce37b63b3cab12c42af37193  apps/packages/ui/src/components/Option/Settings/__tests__/tldw.disconnect-integration.test.tsx
-2737f6c45e22831155f25d502ef48e82c1a991af9f4ff890af2cbfe1ec7f5740  apps/packages/ui/src/components/Option/Settings/__tests__/tldw.form-lifecycle.test.tsx
+7289c45106e3f1d7b5428cdeffdb7ba7fa747444976f5c7ce73dd853c13d26b3  apps/packages/ui/src/components/Option/Settings/__tests__/tldw.form-lifecycle.test.tsx
 a55b72985f68d4bee98e7ff6bb8fde900c12eed2faed26f58952ac66cac61c92  apps/packages/ui/src/components/Option/Settings/__tests__/tldw.timeouts.form.test.tsx
 0f7502d58fc11de04457b749197a32c6440ef48f2843add53389cf56054da2ab  apps/packages/ui/src/components/Option/Settings/about.tsx
 0e3fa8cf4268bf473081b1bb10cb0fe3f8058470a96b719aae98b8dcd41c6e29  apps/packages/ui/src/components/Option/Settings/chat-macro-editor-utils.ts
@@ -4497,7 +4498,7 @@ d0f235effb9fbaa9bfe7b4d605673b12ee67b3e6cf7552f4ccde52becef00303  apps/packages/
 1e7f8b38caa7d4ca0358469d9d97718b5d09dbd34cc9d8458fda355fe38e27ba  apps/packages/ui/src/components/Option/Settings/system-settings.tsx
 c07160795a669630f6513bba36b1279dfbee136f930b6e8196c2d1e015e56c2d  apps/packages/ui/src/components/Option/Settings/tldw-connection-status.ts
 98fca84bc5a391bca7d6478c5e640cd3591addbb2f062187716af15711f95e64  apps/packages/ui/src/components/Option/Settings/tldw-settings-tabs.tsx
-fff28a782c7b602b095e5a6cc23aa91290e7455c5b3738ee84376e8d2a28aa39  apps/packages/ui/src/components/Option/Settings/tldw.tsx
+59005bcdb8313bd08757b25fa75f86b028c9bd915b67c12da88bf37560159a8c  apps/packages/ui/src/components/Option/Settings/tldw.tsx
 4fbe8c0aee79a130b82c75e3adf24c4dc33d6687d4b4f13fd4f0f0ca28273abc  apps/packages/ui/src/components/Option/Settings/ui-customization.tsx
 1b64fc14b18b428cef6ffd514a4aeb89397457131b2c1fd9b08c54df221627a1  apps/packages/ui/src/components/Option/Settings/useQuickIngestPresetSettings.ts
 3ba5ff87ef3d117582f6cff37b9c2849092b2f9163244dfd264b7c1be6ec7f6f  apps/packages/ui/src/components/Option/Settings/useSettingsLoginStatus.ts
@@ -4667,7 +4668,7 @@ c5ac9687c76e45832a28eabc8faf3a3dbc49ae0cc026bc01764e5a44c7fa2e33  apps/packages/
 e0572ea8b7262955f823db33ce8da2d98fc32b5c1552703a6c5354ec4f4bb746  apps/packages/ui/src/components/Option/Watchlists/OverviewTab/OverviewTab.tsx
 616d3cfb800a7d0203a541cb6bcc60bccd5c1023d7a93537948bff71f6eaab34  apps/packages/ui/src/components/Option/Watchlists/OverviewTab/PipelineWizard.tsx
 034c99f458796c5513deb52d6ce87c7bf628d53ba988ebb15cb9e5f0b9eb2ea7  apps/packages/ui/src/components/Option/Watchlists/OverviewTab/__tests__/LatestBriefing.test.tsx
-f79a657522bb3b7687b923348dd5f30adcff869c6f7209cb6e4fcf3f495a2683  apps/packages/ui/src/components/Option/Watchlists/OverviewTab/__tests__/OverviewTab.alerts-health.test.tsx
+197df8522ee525402740d98060579cdcc570c23e767b2e55efe92124b8af4671  apps/packages/ui/src/components/Option/Watchlists/OverviewTab/__tests__/OverviewTab.alerts-health.test.tsx
 f21c56d47bb82274b86b324bde322872e710709a9e264f158c378180bfebce8a  apps/packages/ui/src/components/Option/Watchlists/OverviewTab/__tests__/OverviewTab.onboarding-copy.snapshot.test.ts
 2dc452841c5ef4ce52f9faae20706abe8128468be194ffd559bb9e0c4bb4daa6  apps/packages/ui/src/components/Option/Watchlists/OverviewTab/__tests__/OverviewTab.quick-setup.test.tsx
 b21ca1ff61ea49193bd3d29be1af2ee8e3203297ecaff60498f58aebe78b0d0a  apps/packages/ui/src/components/Option/Watchlists/OverviewTab/__tests__/PipelineWizard.test.tsx
@@ -5960,7 +5961,7 @@ ffc4c517a000821d9674c0e5a17357e8000d1a9442d069ecf2d18362a70d673b  apps/packages/
 928e9e545c4565c70ada3942dcc49a14c8ec6d0e47da66c6dcaca8a553d5f627  apps/packages/ui/src/hooks/chat/__tests__/useCharacterChatMode.contract.test.ts
 14bfe01cc91cdabc46a36b96f5f707ca736966bf4146e70d643680cee8676ed0  apps/packages/ui/src/hooks/chat/__tests__/useCharacterChatMode.streaming-throttle.test.ts
 f692f8fd649bdd40a766798a665056f5a9dcaf138d3f311385051af5fdfa78f5  apps/packages/ui/src/hooks/chat/__tests__/useCharacterChatMode.watchdog.test.ts
-e60254d989391324ddd072bfbfd8d51299cedf51afc88c4b3acc1488a7e13787  apps/packages/ui/src/hooks/chat/__tests__/useChatActions.character.integration.test.tsx
+4852d24bf25cb6f8a55c5ddaa686b77f66c162b2ba21ad04edbf25b83a9e463f  apps/packages/ui/src/hooks/chat/__tests__/useChatActions.character.integration.test.tsx
 74f741993ea70d059cdc41323664148713e51dfcfa2764b05c2b5b9cb859aaf5  apps/packages/ui/src/hooks/chat/__tests__/useChatActions.dynamic-ui-action.integration.test.tsx
 c4aa9b2d9914bc047871c744d3606b981e8a20620214f9fe843a1645f5a605ed  apps/packages/ui/src/hooks/chat/__tests__/useChatActions.error-recovery.guard.test.ts
 2a030da1f54c12ae94bd82f9d45ec628d24311109458575dea0d2fcb8ce1c724  apps/packages/ui/src/hooks/chat/__tests__/useChatActions.history-selection.test.tsx
@@ -7058,7 +7059,7 @@ db0f8472dfe31ba9073847cca720ce30a78c8f9da6329df898575856800e0ad9  apps/packages/
 96a9a48fd1c143278cc07baf51e0a4679885c1b153c087d112a203b16a3c99d5  apps/packages/ui/src/services/__tests__/tldw-api-client.ownership-guard.test.ts
 64a52e4ea662acab72e3361657df659c87e9c0125ac4f0889e65acfa58ebba51  apps/packages/ui/src/services/__tests__/tldw-api-client.presentations-normalization.test.ts
 fd5a55813af4f630dd0b7a45cf1fd9d4f0db3b38c0435c9bebadd98c74d2350d  apps/packages/ui/src/services/__tests__/tldw-api-client.presentations-standalone.test.ts
-26db1f86b3cc5533cf9ba822ce16ab0248c599caf001d3e84a5c13cf708fe7ba  apps/packages/ui/src/services/__tests__/tldw-api-client.quickstart-auth.test.ts
+8a6300bb42964c5ed05013b8749293cf1c0f4a2a9c0ec927d9878e293fb180c6  apps/packages/ui/src/services/__tests__/tldw-api-client.quickstart-auth.test.ts
 f05125493285b731fe4b0906f0a02ced0127dd16f1008e1a88a29d36d373ceb4  apps/packages/ui/src/services/__tests__/tldw-api-client.rag-query-length.test.ts
 b2e5b22ebfdfc2647b53352af65384edb53aae39b0eada64afe796903c407fc0  apps/packages/ui/src/services/__tests__/tldw-api-client.rag-source-health.test.ts
 6271e885ffe2aff2eec713636bb20ef86206b3ac2db7c3d7818e210d883c9b8f  apps/packages/ui/src/services/__tests__/tldw-api-client.reading-import-export.test.ts
@@ -7339,7 +7340,7 @@ c6011fe5770bee51256e9477917b4337f2c427c8abb1d1c4f7a14be754c9417d  apps/packages/
 45d5acee0290b9d41538652636655bdf665e042f046a83bc1d103ef0427fd2a3  apps/packages/ui/src/services/tldw/__tests__/chat-workflows.test.ts
 a822086c12193a7fcba00ec25e8535b19fad9eaed56dd58a88d1b763e45335ea  apps/packages/ui/src/services/tldw/__tests__/client-utils.test.ts
 b4e538d81337310d86bb1bcbfe59aa872679eee96f86fab7dcfcce0cbd15c889  apps/packages/ui/src/services/tldw/__tests__/conference-collections.test.ts
-22e0f1ea23d9ab6f039270bdae73c349b3575e36caf4706a63cd021d322bded7  apps/packages/ui/src/services/tldw/__tests__/config-service.test.ts
+1c334062418fd75b1a872bdff3e1e3f8d5f894adbd8068002828b60e16e67a82  apps/packages/ui/src/services/tldw/__tests__/config-service.test.ts
 078405fdb0130f3fb3a62af05fa09d05d0a1ab60da599cac5b8ade6d41038cfb  apps/packages/ui/src/services/tldw/__tests__/deployment-mode.test.ts
 928b771532723358404c3b767cfd84df842f7d440ce276ec87047dfdf800f684  apps/packages/ui/src/services/tldw/__tests__/document-annotation-paths.test.ts
 85a0ef4c9d3578b841151963162113b17d470dfdd7d6bececc7b023b2dc7c784  apps/packages/ui/src/services/tldw/__tests__/image-artifact.dispatch.integration.test.ts
@@ -7406,10 +7407,10 @@ bb86fc1dcdbd96265f0ff4e05c9582c92adf15c6916136219083fb0e6882a288  apps/packages/
 72e24fbdb4e21ff1094976bff222882974827f7602f65cfc4248fd9554d99aac  apps/packages/ui/src/services/tldw/client-utils.ts
 cbe54404fbe193205929e3fb96b6f57ac073fee1d0e5f1f0314bebc37e78f5b4  apps/packages/ui/src/services/tldw/collections-normalizers.ts
 c59c84bbf9d978c9167276fe66001940a3d154a3936b5172d81b7b9a62c52f3b  apps/packages/ui/src/services/tldw/conference-collections.ts
-82f96b17476a32cf2dc1cddedcbdd0474f3e76a8dd6366e44cb17b44ef069fed  apps/packages/ui/src/services/tldw/config-service.ts
+63e25f1ef07f4a97ac8f04c6645f66d95729047bd4959b19c1a0e8cbb80f1bbf  apps/packages/ui/src/services/tldw/config-service.ts
 13eca81ca8b7435a4ddf9d3b4fa536ea7aab034228d6f5ec2f986f7587877294  apps/packages/ui/src/services/tldw/data-tables.ts
 b908968490e873d63990b22315e944818358c6bf9ac45b04f39787154cb48dc0  apps/packages/ui/src/services/tldw/deployment-mode.ts
-a74c8af0d68a3151465360a5cd531720a217df7d941be5796741913570ee2cdc  apps/packages/ui/src/services/tldw/direct-browser-config.ts
+80380a53f5d9749d3763a46162e7245ddf25e1963cf6f9788df2b2163aab0fc8  apps/packages/ui/src/services/tldw/direct-browser-config.ts
 b7d33da8ff0c3ea1f331d64fdcb7631b73d9d577d784bc2ee3549f9f1435cf2d  apps/packages/ui/src/services/tldw/domains/__tests__/admin.bundle-recovery.test.ts
 85274d427753fcac3c4faa82e5f2871e8a487be2a64b930c9feb7b7e80066ac7  apps/packages/ui/src/services/tldw/domains/__tests__/chat-rag.scope-error.test.ts
 7ccbe54bf6c155f4d45b8e0e688996b25459a7d8628055e6dc8cd68a184bcc15  apps/packages/ui/src/services/tldw/domains/__tests__/chat-rag.search-match.test.ts
@@ -7482,7 +7483,7 @@ e67f9299042263ea24ccd8c7f4c8954968ff8cdf7fc82f7ea00ca4aba7121d66  apps/packages/
 200c3ade981ce6eceaf91c8bbe98a1a5ef98dd31599627946c3b709f839a8cf2  apps/packages/ui/src/services/tldw/session-identity.ts
 16e9e646d685805363d2c7edd9a828c53a17e754001780d576d36f17ac2504e2  apps/packages/ui/src/services/tldw/setup-readiness.ts
 ba1e223842acc17d3ee767de49b87b613025ce7490d246cea8290881dd064fb3  apps/packages/ui/src/services/tldw/sidepanel-chat-webui-handoff.ts
-caa62335027e01ae124c2faa2ffb7014652ae81ec95c43156538ab8dd0e11543  apps/packages/ui/src/services/tldw/single-user-credential.ts
+e1ca47e23b9d2cef56e0d74f19f612a3f63de5b403873aac4c5f82dcee63f492  apps/packages/ui/src/services/tldw/single-user-credential.ts
 d531f7c7fb9f030616ca6ea224d482bf60776b5d8b376c890f8f80b11b6e52e6  apps/packages/ui/src/services/tldw/source-review-handoff.ts
 3591d8a1803f976b608262a6e4e1a2189e9434b87c445bb274a1e3f080bcc2df  apps/packages/ui/src/services/tldw/standalone-html-session-records.ts
 465a1908e168ab29a104f5b2eb3133f3d701671c6b785c4f73b6737121f52226  apps/packages/ui/src/services/tldw/study-pack-handoff.ts
@@ -7558,7 +7559,7 @@ f3227da3ce196884c558716f7101a42961dab7a8347fe6ab3471678772bda45b  apps/packages/
 c6834fe4f2acb66b9d37ab9563fee6d4f49eee8e7724f2f2006c0e7724c1f8f4  apps/packages/ui/src/store/__tests__/connection.client-free.test.ts
 e7d9dc9b1ba54dfbadf19f4185763ccb4e4d46c004391fe463cf6a99a4c89fa2  apps/packages/ui/src/store/__tests__/connection.diagnostics.integration.test.tsx
 821494431a28c0988105aaf3142bd2d9d0549ea30a6264b843990a5ea8720ed1  apps/packages/ui/src/store/__tests__/connection.readiness-refresh.test.ts
-5d770335c4b41d138b0f3d5467f8e77442d1feab7841c0317a20783acba67b88  apps/packages/ui/src/store/__tests__/connection.test.ts
+cf00a68e6a1b2019b15999bdf521bcf6077c71ab1e1c09a17b82e4f0b62d2683  apps/packages/ui/src/store/__tests__/connection.test.ts
 6a4d74f357d82c7fb3dedeb1f6ff3f3c953564080941b084db2b597c5dcb9164  apps/packages/ui/src/store/__tests__/data-tables.editing.test.ts
 8175c915dfc8923d1b00d4ebb7df01045f4ef5f4dadc8a6f0e371c1f1444373b  apps/packages/ui/src/store/__tests__/document-workspace-annotations.test.ts
 1f1e685826390e4187c3b9b9006b9e974e22701e8ca1e014caa1bdd14549259b  apps/packages/ui/src/store/__tests__/folder.diff-sync.test.ts
@@ -7625,7 +7626,7 @@ dd7674718acfac32e5cc65245f8c1e7899371ce1e76e611b9cc5b3650b76f4b2  apps/packages/
 5fb70403367a22775cafb3e6a19c8f71edf875a2358e2ea634b55a23af76e561  apps/packages/ui/src/store/collections.tsx
 82ad2051decef7b5b756ec047cbf6cfacc682ba96b7d422c05c907b1991e525e  apps/packages/ui/src/store/companion-home-layout.ts
 9418cede15b7ace70b5b9745570b752792c2bff20d417057e6d61bafac43bf13  apps/packages/ui/src/store/companion-roster.ts
-750051cd6b8a57b68e90bbb5070c0b246da36fa0a247d5b7041a9d417909ec64  apps/packages/ui/src/store/connection.tsx
+f6da08681a3e13ddc1c46488cd897dd0c0f120d40a40475e44109833f5196f80  apps/packages/ui/src/store/connection.tsx
 1dfba271bd1a14b006d4a5f89794bdbb45ccc0deebf2e606b30723ed40c1be52  apps/packages/ui/src/store/data-tables.tsx
 4eeef282f7fb15237547ffd6cd0513d6c422d5cab350d8c618e2eaabd9d286f8  apps/packages/ui/src/store/document-workspace.ts
 f121c53a39f2efdb88f6960a5c094f8450ac7b3d08cc74c2a3774389a0fe8d48  apps/packages/ui/src/store/evaluations.tsx
@@ -8268,7 +8269,7 @@ e20b9fa246fcc3e4dffe476610778c27db50ad6cb0ecbb3d5d727f1d907e99a1  apps/tldw-fron
 0abf3fda691de16dd2dc6e2222393d7cf7c907ecd2c557a197f2b2f2cb123919  apps/tldw-frontend/__tests__/extension/route-registry.sources.test.ts
 dec5081e7bc13beffc53d3946cdc95bf3864b60bd85b700836f519fb4a076e94  apps/tldw-frontend/__tests__/extension/route-registry.stability.test.ts
 557673c8b97b5216f5f4597f1bd3a09ff2c813182da992b620501b415ebef184  apps/tldw-frontend/__tests__/extension/runtime-bootstrap.cross-tab.test.tsx
-2b8e77a83d37eb942665ab73690c4d887f29af3165e7a2b7aa138a2ae7364b07  apps/tldw-frontend/__tests__/extension/runtime-bootstrap.test.ts
+ccb3b0f50ca47a5a0d5300e27e59ac2304f4005b692c10931aac608b844af503  apps/tldw-frontend/__tests__/extension/runtime-bootstrap.test.ts
 c6f1f34e5f45d2cb06f92e9556289a985d50c645c84dcd7caf62fdc57d19500f  apps/tldw-frontend/__tests__/extension/settings-route-landmark.test.tsx
 e53e83499108a3c60d0f14a72ff9681f1f984a27f8df368f8e2ed250455b32dc  apps/tldw-frontend/__tests__/extension/sidepanel-flashcards-handoff.test.tsx
 3e35db6160048fb4ec45a2e266b4220a0eab53823ca066211d4a2fe7bab8d01e  apps/tldw-frontend/__tests__/extension/study-safety-specialized-route-parity.test.tsx
@@ -8326,7 +8327,7 @@ a6b4b7f7486c07dba14fe5bf16ae64dc3bbdae5413dce2a424611e43fe03d737  apps/tldw-fron
 1fb8a61e0664e248be9537bb5afd109ac4ced6109943faf384ddfbc4c638b10a  apps/tldw-frontend/__tests__/pages/auth-reset-password.test.tsx
 2d07a81531da549203eaaed8951811fe74c81e97cf1da78f2bb807c3c50c1946  apps/tldw-frontend/__tests__/pages/chat-feedback.test.tsx
 e07ec3a59f672878b0cb373f9c6950aabb356469f4999ea684ae395f29945170  apps/tldw-frontend/__tests__/pages/chat-title-late-persistence.test.tsx
-0bceab6379f50244f7a28b4e84b9bea43e36b01a0f0486ea358b6818a43bc007  apps/tldw-frontend/__tests__/pages/chat-title.integration.test.tsx
+ebd117ed51b66780d6d80363623a4064caf14d2105948794add579af7b80d67f  apps/tldw-frontend/__tests__/pages/chat-title.integration.test.tsx
 4b8a40fc3ea884e9f8570b2a0b0ff3230375ff043909806e663cd48599168449  apps/tldw-frontend/__tests__/pages/chat-title.ssr.test.tsx
 00aedffa9ef568dd96e732a7548454fd951b9c16da157e0677f52097d9ddd8c0  apps/tldw-frontend/__tests__/pages/chat-workflows-route.test.tsx
 f2ded924a0107643cfcd2891e1b0bffd90702f77dc50ce5dc86a175fc0ab2bd8  apps/tldw-frontend/__tests__/pages/claims-review.workflow.test.tsx
@@ -8529,7 +8530,7 @@ dd44e577c61eb30d6672c1cfadf494dc6b967cc92b12753c8a09c330e7751fed  apps/tldw-fron
 1bf0aeb8ba57cdacb36e13976514b14cd307e79659fc045990b24dea251f1c3c  apps/tldw-frontend/e2e/quick-ingest-review-followups.spec.ts
 4a5b00c14cd1196682a140c8e2c0c253c2d71b236305e637872894799628625d  apps/tldw-frontend/e2e/real-server-workflows.spec.ts
 caf20a945eaf21ba0f2f5278926594ea25d30987e6388e2b1a39c5f65f337f77  apps/tldw-frontend/e2e/review/parallel-review.spec.ts
-ade38ec143d5414256f82ba9c4495ddf9cb361d4be4ad6ac6f198de097e6f845  apps/tldw-frontend/e2e/single-user-cookie-lifecycle.spec.ts
+802a32f9c12b1ca8e2506dedf44b1a4fe873b248572db2db42223abc9af09509  apps/tldw-frontend/e2e/single-user-cookie-lifecycle.spec.ts
 5be4e002c20236db820f47b6646012e3d67df6cc64da9bb61eaf5a42576a7575  apps/tldw-frontend/e2e/skills-certification/playwright.config.ts
 ffcb59fc70dfab930e1697d9cbf0296005ddbb55b953007c393314bc0d6d19bc  apps/tldw-frontend/e2e/skills-certification/skills.live.spec.ts
 951a3886ffcb17baa37ffbe39b209537d1395d8abeb4b833043478c0cb2dda6e  apps/tldw-frontend/e2e/smoke/alias-rollup-capture.spec.ts
@@ -8818,7 +8819,7 @@ c39d33caf48455491fb0eb9ebcb95376834fe4e23f4c3c6a534e59c73b7493b3  apps/tldw-fron
 49900f89bfbe76a38aed5b54b437a6e52c33ac51114c7db10366706abb5bf19c  apps/tldw-frontend/e2e/workflows/watchlists-shell.ts
 5ed75ebc710c1a4dd211884e064b9eae81a9276cad8ad793ff5b88ad7017648b  apps/tldw-frontend/e2e/workflows/workspaces-manager.spec.ts
 ac434edc4ef882faaea9f421282090d1347d8463ec475740d5034839e2acaa56  apps/tldw-frontend/e2e/workflows/world-books.spec.ts
-7ff76e4c4d47a6f14a7d63c08a75fbcc7b5a237afb42542f890a23b17055fd7c  apps/tldw-frontend/eslint-suppressions.packages-ui.json
+ad0c137d2d90859ef0cb0d4a76a3fd549c3c91dff272edd034672051a2da07e9  apps/tldw-frontend/eslint-suppressions.packages-ui.json
 c3c23d6ddca30759ac08181da956a2f4b1affd0f08c605af7856679bcdea0499  apps/tldw-frontend/eslint.config.mjs
 38e5b0da07a5960e78d49481ebb977bebac024bdf79df2becb86b2ba45bd846b  apps/tldw-frontend/extension/__tests__/audio-route-parity.guard.test.ts
 77aa9d6ade9bcaf81388023edc60d43e3b48f3735238cf1b337cf361a58c3a74  apps/tldw-frontend/extension/__tests__/writing-playground-components.test.tsx
@@ -8909,7 +8910,7 @@ c70167a9c515a16e624eabfa9c6434be6e1cfb1ed65837c22f0f0398e7c7736b  apps/tldw-fron
 eae8cd214473e9399a9568d8dcd636b80130236689a3ffafacc0c6d0a5ed747e  apps/tldw-frontend/lib/__tests__/api.preview.test.ts
 3a5119d80e357c1e5e1d48221f0d882285bf6a25e26ced6182b9480330de58bd  apps/tldw-frontend/lib/__tests__/api.shared-transport-policy.test.ts
 ea2ed3c508c4637840c4ca2fe099190e57aed35cceefe02c013c65af90cb4333  apps/tldw-frontend/lib/__tests__/auth.login.test.ts
-2081b41270305b0d365f06b74533d4f3698482a1e00f2356a4ffe1a99c0fca44  apps/tldw-frontend/lib/__tests__/authStorage.cache.test.ts
+4a9c3ff664081fa07194fe6143157e672cefb625a24888dd8dd0d149485848e3  apps/tldw-frontend/lib/__tests__/authStorage.cache.test.ts
 c11bdfa142db9703b4858d200bfc2934a6cbcd90efd91f1bdc3317c8bd08bb7f  apps/tldw-frontend/lib/__tests__/deployment-mode.test.ts
 3a020c610e1852a08af7ad25fb40677ec394ee58cda5ff66774af06f9f265cae  apps/tldw-frontend/lib/__tests__/history-redaction.test.ts
 2bf00d438abf2c9d2e21ae48fa1573cab9829bd3e3c1fdaf5cece3fc684f9905  apps/tldw-frontend/lib/__tests__/history.bench.test.ts
@@ -8932,7 +8933,7 @@ a685f7f38ffabc9d96c699885ae7a803e6addbfd994d52814e2764dd0fe8cd84  apps/tldw-fron
 81760f3532a5370f03da81918416c288c346d007e459585c0e04284802170c9b  apps/tldw-frontend/lib/api/vnScripts.ts
 5b878a722312a9b645cd912e9d4dbe5f2fbada35872d3b79a05eb1171e17cf74  apps/tldw-frontend/lib/auth-events.ts
 2ad6c4dd929fcedddfbb22ab8181e301162a1fd184e57c435d39bd07b298ebaf  apps/tldw-frontend/lib/auth.ts
-8607f53c73dcbad679b430e4d22b5cfd2a80d935d571589814759f279b73b164  apps/tldw-frontend/lib/authStorage.ts
+ee3f48b4a1ca4494f823fb6f87fc904a82b823a100db7037233ed1c553aab8ef  apps/tldw-frontend/lib/authStorage.ts
 87e9b3fdedcd00249e38d1089f83f8fca333acae35c8f7a5a9d08378dd29578c  apps/tldw-frontend/lib/authz.ts
 47379123e8f8bf2a5bc5eba5af7bf72d15d3f9c99c2f15bdc1caf3eba735eef0  apps/tldw-frontend/lib/chatTransforms.ts
 b1ad7d12ef74be0a19da8aca65b969e4b4df8e31fcf7e500bf43fb916e87f8ab  apps/tldw-frontend/lib/configured-auth-state.ts
