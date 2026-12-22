@@ -2,7 +2,7 @@
 id: TASK-16985
 title: Ask notes from the Inspector and show note flashcards (RocketNotes round 3,
   stage 5)
-status: In Progress
+status: Done
 labels:
 - notes
 - ux
@@ -32,14 +32,15 @@ Renumbered from TASK-16939, which collided with open PRs; this branch's commit s
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Stage 5 (RN-ASK-01, RN-STU-01) shipped. The Inspector gains an Ask tab that answers from this note or all notes with cited sources, keeps its answer across tab switches, warns when the latest edits are unsaved, and inserts an answer into the note on request; it sends enable_pre_retrieval_clarification false so 'this note' questions are answered, not met with a clarification prompt. Flashcards can be listed and counted by source note (source_ref_type/source_ref_id), and the Study menu shows how many cards were made from the open note. Live UAT on 2026-12-21 passed Ask focus, answer, insert+save, error and Retry, and the per-note card count at 1440, 1024 and 390 px with a mock LLM. The stacked-Ask layout below 1280 px (F3) and the screen-reader check are carried in TASK-16986.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
+- [x] #1 Acceptance criteria completed
 - [x] #2 Tests or verification recorded
 - [x] #3 Documentation updated when relevant
 - [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
+- [x] #5 Final summary added
 - [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

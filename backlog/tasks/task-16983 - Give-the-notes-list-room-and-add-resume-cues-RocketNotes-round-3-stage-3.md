@@ -1,7 +1,7 @@
 ---
 id: TASK-16983
 title: Give the /notes list room and add resume cues (RocketNotes round 3, stage 3)
-status: In Progress
+status: Done
 labels:
 - notes
 - ux
@@ -17,7 +17,7 @@ Stage 3 of Docs/superpowers/plans/2026-12-19-notes-rocketnotes-remediation.md (s
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Import, Sync folder and Export live in a sidebar 'Notes actions' menu; row checkboxes are quiet until hover, focus or selection; the list footer fits without a size changer (RN-NAV-01)
-- [ ] #2 Sort, saved filters, filters and page size sit in one 'Filter and sort' panel, closed by default, with active filters still visible; at 1440x900 at least 12 note rows fit in the list (RN-NAV-01)
+- [x] #2 Sort, saved filters, filters and page size sit in one 'Filter and sort' panel, closed by default, with active filters still visible; at 1440x900 at least 12 note rows fit in the list (RN-NAV-01)
 - [x] #3 A blank draft offers 'Continue <last note>' and overdue/due-today task counts without taking focus from the body, and the cues disappear once typing starts (RN-HOME-01)
 <!-- AC:END -->
 
@@ -31,14 +31,15 @@ Renumbered from TASK-16929, which collided with open PRs; this branch's commit s
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Stage 3 (RN-NAV-01, RN-HOME-01) shipped. The sidebar's import, sync and export actions moved into the header menu; sort, saved filters, filters and page size share one Filter & sort panel with active filters summarised; row checkboxes stay quiet until selection mode; the blank draft shows resume cues (last note, overdue tasks, Open tasks) that never cover the placeholder and vanish at the first keystroke. Live UAT on 2026-12-21 at 1440x900 with a 645-note DB: 13 rows fully visible (12 with Recent notes showing), up from 6 on dev; cues show 0 px overlap at 320-1440 px. Follow-ups (touch open-button height, F3 stacked Ask) are in TASK-16986.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
+- [x] #1 Acceptance criteria completed
 - [x] #2 Tests or verification recorded
 - [x] #3 Documentation updated when relevant
 - [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
+- [x] #5 Final summary added
 - [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

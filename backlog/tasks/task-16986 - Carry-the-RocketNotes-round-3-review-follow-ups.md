@@ -64,6 +64,7 @@ Follow-up for the 34 CARRY items from the final whole-branch review of feat/note
 - [ ] #43 Ruling 30: a screen-reader check confirms the first Ask answer is announced when the preview chunk loads (live region revealed from display:none)
 - [ ] #44 Re-review: closing the Add-to-note modal returns focus to a live control, not body
 - [ ] #45 Re-review: TaskChecklistPreview 'Task: ...' label goes through t()
+- [ ] #46 UAT re-check: at 390 px with touch, a note row's open button is at least 44 px tall (measured 20 px title-only, 38 px with a preview; unchanged from dev, where the button is text-height)
 <!-- AC:END -->
 
 ## Implementation Notes
