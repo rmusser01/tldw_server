@@ -115,7 +115,7 @@ CI skips most backend suites on this PR. Running them locally found four problem
 
 **Cause.** The missing passages were usually found but ranked too low. Keyword and vector search cut a document differently, so the same text often filled several of the eight result slots.
 
-**Change.** The multi-PDF settings now collect up to 80 candidates across both searches. The best eight stay. A small local model picks four more and skips text that is already at least 80% covered. The model previously read only the first 1,000 characters of a passage. It now reads the whole passage. Other searches keep their settings unless a caller sets the new `rerank_keep_top` option.
+**Change.** The multi-PDF settings now collect up to 80 candidates across both searches. The best eight stay. A small local model picks four more and skips text that is already at least 80% covered. The model previously read only the first 1,000 characters of a passage. It now reads the whole passage. Keeping the best search hits is a new option, `rerank_keep_top`, which is off by default. The other two improvements, reading whole passages and putting repeats last, apply to every search that uses local reranking.
 
 Each number counts required facts found by real search requests. No answers were written.
 

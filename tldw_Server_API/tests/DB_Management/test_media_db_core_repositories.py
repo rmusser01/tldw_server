@@ -98,7 +98,6 @@ def test_media_database_add_media_with_keywords_delegates_to_media_repository(
             "chunks": None,
             "visibility": "personal",
             "owner_user_id": None,
-            "touch_existing": True,
         }
     finally:
         db.close_connection()
