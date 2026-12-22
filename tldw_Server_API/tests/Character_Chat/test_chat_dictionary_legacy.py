@@ -464,6 +464,7 @@ Description: Test import
         # Mock the connection and cursor
         mock_conn = MagicMock()
         mock_cursor = MagicMock()
+        mock_cursor.fetchone.return_value = (0,)
         mock_conn.execute.return_value = mock_cursor
         mock_db.get_connection.return_value.__enter__.return_value = mock_conn
         mock_db.get_connection.return_value.__exit__.return_value = None
@@ -471,8 +472,8 @@ Description: Test import
         result = service.bulk_add_entries(1, entries)
 
         assert result == 3
-        # Should have been called 3 times (once for each entry)
-        assert mock_conn.execute.call_count == 3
+        # Should have been called 4 times (1 MAX(sort_order) lookup + 3 inserts)
+        assert mock_conn.execute.call_count == 4
 
     def test_search_entries(self, service, mock_db):
         """Test searching for entries by pattern."""

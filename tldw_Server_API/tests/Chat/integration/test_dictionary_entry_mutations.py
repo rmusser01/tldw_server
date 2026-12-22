@@ -384,3 +384,31 @@ async def test_revert_legacy_deletion_compacts_priorities_before_snapshot(catalo
     assert [entry["sort_order"] for entry in original["entries"]] == [1, 3]
     for entries in (reopened.get_entries(target), restored["entries"]):
         assert [(entry["id"], entry["sort_order"]) for entry in entries] == [(last, 1), (first, 2)]
+
+
+async def test_bulk_add_and_clone_assign_contiguous_sort_order_across_warm_reopen(catalog):
+    service = ChatDictionaryService(catalog)
+    source = service.create_dictionary("Bulk source")
+    service.bulk_add_entries(
+        source,
+        [
+            {"pattern": "alpha", "replacement": "A"},
+            {"pattern": "beta", "replacement": "B"},
+        ],
+    )
+    service.add_entry(source, "gamma", "C")
+    cloned = service.clone_dictionary(source, "Cloned target")
+    service.add_entry(cloned, "delta", "D")
+
+    reopened = ChatDictionaryService(catalog)
+    assert [(e["pattern"], e["sort_order"]) for e in reopened.get_entries(source)] == [
+        ("alpha", 1),
+        ("beta", 2),
+        ("gamma", 3),
+    ]
+    assert [(e["pattern"], e["sort_order"]) for e in reopened.get_entries(cloned)] == [
+        ("alpha", 1),
+        ("beta", 2),
+        ("gamma", 3),
+        ("delta", 4),
+    ]

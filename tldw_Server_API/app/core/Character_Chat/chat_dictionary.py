@@ -3642,6 +3642,11 @@ class ChatDictionaryService:
         try:
             added_count = 0
             with self._connection() as conn:
+                max_row = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), 0) FROM dictionary_entries WHERE dictionary_id = ?",
+                    (dictionary_id,),
+                ).fetchone()
+                next_sort_order = int(max_row[0] if max_row and max_row[0] is not None else 0) + 1
                 for e in entries:
                     pattern = e.get("pattern") or e.get("key")
                     replacement = e.get("replacement") or e.get("content", "")
@@ -3667,8 +3672,8 @@ class ChatDictionaryService:
                     conn.execute(
                         """
                         INSERT INTO dictionary_entries
-                        (dictionary_id, key, content, is_regex, probability, max_replacements, group_name, timed_effects, enabled, case_sensitive)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (dictionary_id, key, content, is_regex, probability, max_replacements, group_name, timed_effects, enabled, case_sensitive, sort_order)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             dictionary_id,
@@ -3681,8 +3686,10 @@ class ChatDictionaryService:
                             timed_effects_json,
                             enabled,
                             case_sensitive,
+                            next_sort_order,
                         ),
                     )
+                    next_sort_order += 1
                     added_count += 1
                 conn.commit()
             self._invalidate_cache()
@@ -3939,14 +3946,14 @@ class ChatDictionaryService:
             # Add entries to new dictionary
             if entries:
                 with self._connection() as conn:
-                    for e in entries:
+                    for sort_order, e in enumerate(entries, start=1):
                         # get_entries returns a validated, once-encoded storage value.
                         timed_effects_json = e["timed_effects"]
                         conn.execute(
                             """
                             INSERT INTO dictionary_entries
-                            (dictionary_id, key, content, is_regex, probability, max_replacements, group_name, timed_effects, enabled, case_sensitive)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            (dictionary_id, key, content, is_regex, probability, max_replacements, group_name, timed_effects, enabled, case_sensitive, sort_order)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
                             (
                                 new_dict_id,
@@ -3959,6 +3966,7 @@ class ChatDictionaryService:
                                 timed_effects_json,
                                 bool(e.get("enabled", 1)),
                                 bool(e.get("case_sensitive", 1)),
+                                sort_order,
                             ),
                         )
                     self._create_dictionary_version_snapshot(
