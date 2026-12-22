@@ -432,3 +432,130 @@ def test_run_endpoint_returns_503_when_jobs_manager_is_unavailable(api_client: M
 
     assert created.status_code == 503, created.text
     assert created.json()["detail"] == "Jobs manager unavailable."
+
+
+def test_rest_and_slash_admission_freeze_retention_and_verified_source_cut(
+    api_client: MacroApiClient,
+    tmp_path: Path,
+) -> None:
+    import json
+    from datetime import datetime, timezone
+
+    from tldw_Server_API.app.api.v1.API_Deps.Chat_Macros_Deps import try_get_acp_linked_store
+    from tldw_Server_API.app.core.Chat.chat_request_schemas import ChatCompletionRequest
+    from tldw_Server_API.app.core.Chat.completion_macros import _create_chat_macro_run_payload
+    from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
+    from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
+    from tldw_Server_API.app.core.DB_Management.acp_linked_store import ACPLinkedStore
+    from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+    from tldw_Server_API.app.main import app as fastapi_app
+
+    acp_db = ACPSessionsDB(db_path=str(tmp_path / "api_acp.db"))
+    try:
+        stamp = datetime.now(timezone.utc).isoformat()
+        acp_db.register_session("acp-src-1", user_id=TEST_USER_ID, agent_type="custom", name="src")
+        conn = acp_db._get_conn()
+        conn.execute(
+            "UPDATE sessions SET linked_conversation_activity_at = ?, message_count = 1 WHERE session_id = 'acp-src-1'",
+            (stamp,),
+        )
+        conn.execute(
+            "INSERT INTO session_messages (session_id, message_index, role, content, timestamp, raw_data) "
+            "VALUES ('acp-src-1', 0, 'user', 'Seed prompt', ?, ?)",
+            (stamp, json.dumps({"role": "user", "content": "Seed prompt"})),
+        )
+        conn.commit()
+        linked_store = ACPLinkedStore(acp_db)
+        job_manager = FakeJobManager()
+
+        # Enable user retention preference to verify explicit false beats user default.
+        pref = api_client.client.put(
+            f"{PREFIX}/settings",
+            json={"settings": {"retain_scratch_branches": True}},
+        )
+        assert pref.status_code == 200, pref.text
+        assert pref.json()["settings"]["retain_scratch_branches"] is True
+
+        fastapi_app.dependency_overrides[try_get_acp_linked_store] = lambda: linked_store
+        fastapi_app.dependency_overrides[try_get_job_manager] = lambda: job_manager
+        try:
+            omitted_resp = api_client.client.post(
+                f"{PREFIX}/run",
+                json={
+                    "macro_name": "wrapup",
+                    "acp_session_id": "acp-src-1",
+                    "context_snapshot": {
+                        "source_cut": {"session_id": "browser-spoof", "message_index": 9, "fingerprint": "spoof"},
+                        "acp": {"forkable": True, "resumable": True},
+                    },
+                },
+            )
+            assert omitted_resp.status_code == 202, omitted_resp.text
+
+            explicit_false_resp = api_client.client.post(
+                f"{PREFIX}/run",
+                json={
+                    "macro_name": "wrapup",
+                    "args": {"keep_forks": False},
+                    "acp_session_id": "acp-src-1",
+                },
+            )
+            assert explicit_false_resp.status_code == 202, explicit_false_resp.text
+        finally:
+            fastapi_app.dependency_overrides.pop(try_get_acp_linked_store, None)
+            fastapi_app.dependency_overrides.pop(try_get_job_manager, None)
+
+        repo = ChatMacroRepository(api_client.db)
+        omitted_run = repo.get_run(omitted_resp.json()["run_id"])
+        explicit_false_run = repo.get_run(explicit_false_resp.json()["run_id"])
+        assert omitted_run is not None and omitted_run.context_snapshot is not None
+        assert explicit_false_run is not None and explicit_false_run.context_snapshot is not None
+
+        assert omitted_run.context_snapshot["retention_intent"] is True
+        assert omitted_run.context_snapshot["retention_source"] == "user"
+        assert omitted_run.context_snapshot["supplied_args"] == []
+        assert omitted_run.context_snapshot["source_cut"]["session_id"] == "acp-src-1"
+        assert omitted_run.context_snapshot["source_cut"]["message_index"] == 0
+
+        assert explicit_false_run.context_snapshot["retention_intent"] is False
+        assert explicit_false_run.context_snapshot["retention_source"] == "explicit"
+        assert explicit_false_run.context_snapshot["supplied_args"] == ["keep_forks"]
+
+        # Slash-command admission freezes presence, user preference, and verified SourceCut too.
+        service = ChatMacrosService(
+            user_id=str(TEST_USER_ID),
+            storage=ChatMacroStorage(api_client.user_base),
+            repository=repo,
+        )
+        item = service.get_macro("wrapup")
+        req = ChatCompletionRequest.model_validate(
+            {
+                "model": "gpt-test",
+                "messages": [{"role": "user", "content": "/wrapup --keep-forks=false"}],
+                "acp_session_id": "acp-src-1",
+            }
+        )
+        slash_payload = _create_chat_macro_run_payload(
+            request_data=req,
+            service=service,
+            item=item,
+            raw_args="--keep-forks=false",
+            selected_provider="openai",
+            selected_model="gpt-test",
+            job_manager=job_manager,
+            acp_linked_store=linked_store,
+        )
+        slash_run_id = slash_payload["choices"][0]["message"]["metadata"]["chat_macro"]["run_id"]
+        slash_run = repo.get_run(slash_run_id)
+        assert slash_run is not None and slash_run.context_snapshot is not None
+        assert slash_run.context_snapshot["retention_intent"] is False
+        assert slash_run.context_snapshot["retention_source"] == "explicit"
+        assert slash_run.context_snapshot["supplied_args"] == ["keep_forks"]
+        assert slash_run.context_snapshot["source_cut"]["session_id"] == "acp-src-1"
+
+        # Editing user preference afterwards must NOT mutate queued runs.
+        api_client.client.put(f"{PREFIX}/settings", json={"settings": {"retain_scratch_branches": False}})
+        assert repo.get_run(omitted_run.run_id).context_snapshot["retention_intent"] is True
+        assert repo.get_run(omitted_run.run_id).context_snapshot["retention_source"] == "user"
+    finally:
+        acp_db.close()

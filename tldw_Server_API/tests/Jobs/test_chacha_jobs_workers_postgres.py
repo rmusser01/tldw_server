@@ -114,7 +114,7 @@ class _AnsweringBranchRunner:
     def __init__(self, outstanding, seen):
         self.outstanding, self.seen = outstanding, seen
 
-    async def run_branch(self, *, prompt, snapshot, model_selection):  # noqa: ARG002
+    async def run_branch(self, *, prompt, snapshot, model_selection, execution_context=None):  # noqa: ARG002 -- matches BranchPromptRunner protocol
         self.seen.append(self.outstanding())
         return BranchPromptResult(text=f"answer to {prompt[:20]}", citations=[], usage={})
 

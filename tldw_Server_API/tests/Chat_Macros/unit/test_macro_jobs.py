@@ -111,6 +111,33 @@ def test_job_executor_uses_production_branch_runner_by_default(chat_db: Characte
     executor = jobs.build_chat_macro_executor(chat_db=chat_db, user_id="42")
 
     assert isinstance(executor.branch_runner, jobs.ChatMacroLLMBranchRunner)
+    assert executor.acp_runtime_eligible is False
+
+
+@pytest.mark.asyncio
+async def test_job_executor_wires_acp_runner_and_fails_closed_without_one(chat_db: CharactersRAGDB) -> None:
+    jobs = _jobs_module()
+
+    class _FakeACPRunner:
+        async def run_branch(
+            self,
+            *,
+            prompt: str,
+            snapshot: MacroContextSnapshot,
+            model_selection: dict[str, Any],
+            execution_context: Any | None = None,
+        ) -> Any:
+            del prompt, snapshot, model_selection, execution_context
+            raise AssertionError("not invoked")
+
+    acp_runner = _FakeACPRunner()
+    executor = jobs.build_chat_macro_executor(
+        chat_db=chat_db,
+        user_id="42",
+        acp_branch_runner=acp_runner,
+    )
+    assert executor.acp_branch_runner is acp_runner
+    assert executor.acp_runtime_eligible is True
 
 
 @pytest.mark.asyncio

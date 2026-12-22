@@ -11,12 +11,17 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from tldw_Server_API.app.core.Chat import command_router
 from tldw_Server_API.app.core.Chat.chat_request_schemas import ChatCompletionRequest
+from tldw_Server_API.app.core.Chat_Macros.acp_adapter import capture_source_cut_for_admission
 from tldw_Server_API.app.core.Chat_Macros.context_snapshot import build_macro_context_snapshot
 from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError
 from tldw_Server_API.app.core.Chat_Macros.jobs import enqueue_chat_macro_run_job
-from tldw_Server_API.app.core.Chat_Macros.parser import enforce_background_execution, parse_macro_args
+from tldw_Server_API.app.core.Chat_Macros.parser import (
+    enforce_background_execution,
+    parse_macro_args_with_presence,
+)
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacroCatalogItem, ChatMacrosService
+from tldw_Server_API.app.core.Chat_Macros.settings import resolve_retention_intent
 from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.LLM_Calls.sse import sse_done, sse_text
@@ -163,9 +168,11 @@ def _create_chat_macro_run_payload(
     selected_provider: str | None,
     selected_model: str | None,
     job_manager: Any | None,
+    acp_linked_store: Any | None = None,
+    acp_retention_days: int | None = None,
 ) -> dict[str, Any]:
     """Create and enqueue a durable macro run, returning its status completion."""
-    normalized_args = parse_macro_args(
+    normalized_args, supplied_args = parse_macro_args_with_presence(
         raw_args,
         item.definition.args,
         max_repeated_values=item.definition.execution.max_branches,
@@ -180,12 +187,26 @@ def _create_chat_macro_run_payload(
     if job_manager is None:
         raise _ChatMacroJobsUnavailableError("Jobs manager unavailable.")
 
+    user_settings = service.get_settings()
+    retention_intent, retention_source = resolve_retention_intent(
+        normalized_args,
+        supplied_args,
+        item.definition,
+        bool(user_settings.get("retain_scratch_branches", False)),
+    )
     request_metadata = dict(request_data.__pydantic_extra__ or {})
+    acp_session_id = request_metadata.get("acp_session_id")
+    source_cut, source_cut_error = capture_source_cut_for_admission(
+        user_id=service.user_id,
+        acp_session_id=acp_session_id,
+        acp_linked_store=acp_linked_store,
+        retention_days=acp_retention_days,
+    )
     snapshot = build_macro_context_snapshot(
         chat_db=None,
         conversation_id=request_data.conversation_id,
         workspace_id=request_metadata.get("workspace_id"),
-        acp_session_id=request_metadata.get("acp_session_id"),
+        acp_session_id=acp_session_id,
         request_messages=request_data.messages,
         model_selection={
             "api_provider": selected_provider or request_data.api_provider,
@@ -193,6 +214,11 @@ def _create_chat_macro_run_payload(
         },
         output_profile=resolved_profile.name,
         request_metadata=request_metadata,
+        supplied_args=supplied_args,
+        retention_intent=retention_intent,
+        retention_source=retention_source,
+        source_cut=source_cut,
+        source_cut_error=source_cut_error,
     )
     run = service.repository.create_run(
         user_id=service.user_id,

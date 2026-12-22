@@ -37,6 +37,21 @@ def parse_macro_args(
     max_repeated_values: int = 8,
 ) -> dict[str, Any]:
     """Parse shell-style slash args and return canonical argument names."""
+    values, _ = parse_macro_args_with_presence(
+        raw,
+        arg_specs,
+        max_repeated_values=max_repeated_values,
+    )
+    return values
+
+
+def parse_macro_args_with_presence(
+    raw: str | None,
+    arg_specs: Mapping[str, MacroArgSpec],
+    *,
+    max_repeated_values: int = 8,
+) -> tuple[dict[str, Any], frozenset[str]]:
+    """Parse shell-style slash args and track which canonical args were supplied."""
     values = {name: _default_value(spec) for name, spec in arg_specs.items()}
     aliases = _arg_aliases(arg_specs)
 
@@ -88,7 +103,7 @@ def parse_macro_args(
             seen_names.add(name)
         index += 1
 
-    return values
+    return values, frozenset(seen_names)
 
 
 def normalize_structured_macro_args(
@@ -96,11 +111,22 @@ def normalize_structured_macro_args(
     args: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Validate API-supplied macro arguments and apply definition defaults."""
+    normalized, _ = normalize_structured_macro_args_with_presence(definition, args)
+    return normalized
+
+
+def normalize_structured_macro_args_with_presence(
+    definition: MacroDefinition,
+    args: Mapping[str, Any],
+) -> tuple[dict[str, Any], frozenset[str]]:
+    """Validate API-supplied macro arguments and track explicitly supplied keys."""
     normalized = {name: _default_value(spec) for name, spec in definition.args.items()}
+    supplied: set[str] = set()
     for name, value in args.items():
         spec = definition.args.get(name)
         if spec is None:
             raise MacroValidationError(f"unknown macro argument: {name}")
+        supplied.add(name)
         if spec.repeated:
             if not isinstance(value, list):
                 raise MacroValidationError(f"macro argument must be a list: {name}")
@@ -115,7 +141,7 @@ def normalize_structured_macro_args(
         if not matches_arg_type(value, spec.type):
             raise MacroValidationError(f"macro argument has invalid type: {name}")
         normalized[name] = value
-    return normalized
+    return normalized, frozenset(supplied)
 
 
 def enforce_background_execution(args: Mapping[str, Any]) -> None:

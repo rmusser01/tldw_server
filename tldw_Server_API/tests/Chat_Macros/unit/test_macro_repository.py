@@ -734,3 +734,45 @@ def test_postgres_v110_to_v111_step_contract_and_schema_extension():
     normalized = " ".join(postgres_script.split())
     assert "acp_history_expires_at TIMESTAMPTZ" in normalized
     assert "retention_intent BOOLEAN" in normalized
+
+
+def test_context_snapshot_round_trip_preserves_frozen_retention_and_source_cut(repo):
+    from tldw_Server_API.app.core.Chat_Macros.context_snapshot import (
+        build_macro_context_snapshot,
+        snapshot_from_mapping,
+    )
+
+    cut = {"session_id": "acp-src-1", "message_index": 2, "fingerprint": "f" * 64}
+    snap = build_macro_context_snapshot(
+        chat_db=None,
+        conversation_id="conv-1",
+        workspace_id="ws-1",
+        acp_session_id="acp-src-1",
+        request_messages=[{"role": "user", "content": "Hello"}],
+        model_selection={},
+        output_profile="default",
+        request_metadata={
+            "source_cut": {"session_id": "spoofed", "message_index": 99, "fingerprint": "bad"},
+            "retention_intent": True,
+            "retention_source": "explicit",
+            "supplied_args": ["keep_forks"],
+            "acp": {"forkable": True, "resumable": True, "source_cut_error": "spoofed"},
+        },
+        supplied_args=["keep_forks"],
+        retention_intent=False,
+        retention_source="explicit",
+        source_cut=cut,
+    )
+    run = repo.create_run(
+        user_id="7",
+        macro_name="wrapup",
+        macro_command="wrapup",
+        normalized_args={"keep_forks": False},
+        context_snapshot=snap.model_dump(mode="json"),
+    )
+    reloaded = snapshot_from_mapping(repo.get_run(run.run_id).context_snapshot)
+    assert reloaded.supplied_args == ["keep_forks"]
+    assert reloaded.retention_intent is False
+    assert reloaded.retention_source == "explicit"
+    assert reloaded.source_cut == cut
+    assert "source_cut_error" not in reloaded.acp

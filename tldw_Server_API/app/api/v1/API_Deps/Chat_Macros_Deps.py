@@ -11,8 +11,19 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
 from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
 from tldw_Server_API.app.core.Chat_Macros.storage import ChatMacroStorage
+from tldw_Server_API.app.core.DB_Management.acp_linked_store import ACPLinkedStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+
+def try_get_acp_linked_store() -> ACPLinkedStore | None:
+    """Return an ACPLinkedStore bound to the initialized ACP session store, without forcing startup."""
+    from tldw_Server_API.app.services import admin_acp_sessions_service
+
+    store = admin_acp_sessions_service._store
+    if store is None:
+        return None
+    return ACPLinkedStore(store.get_db())
 
 
 async def get_chat_macros_service(

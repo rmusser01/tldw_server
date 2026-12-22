@@ -2730,3 +2730,180 @@ class ACPLinkedStore:
         """Enforce token budget for a linked session and mark stop intent if exceeded."""
         validated_session_id = _validate_identifier(session_id)
         return self._db.check_budget_and_terminate(validated_session_id)
+
+    def capture_source_cut(
+        self,
+        user_id: int,
+        session_id: str,
+        *,
+        now: datetime,
+        retention_days: int = 30,
+        max_context_bytes: int | None = None,
+    ) -> SourceCut:
+        """Atomically verify ownership, expiry, and restorability and return a frozen SourceCut."""
+        validated_user_id = _validate_non_negative_int(user_id)
+        validated_session_id = _validate_identifier(session_id)
+        if not _is_exact_int(retention_days):
+            raise ValueError("retention_days must be an exact integer")
+        if max_context_bytes is not None and (not _is_exact_int(max_context_bytes) or max_context_bytes < 1):
+            raise ValueError("max_context_bytes must be a positive exact integer")
+        with self._write_tx() as conn:
+            source = conn.execute(
+                "SELECT * FROM sessions WHERE session_id = ? AND user_id = ?",
+                (validated_session_id, validated_user_id),
+            ).fetchone()
+            if source is None:
+                raise LinkedACPError("operation_not_found")
+            if source["linked_history_status"] == "expired":
+                raise LinkedACPError("history_expired")
+            if source["linked_history_status"] == "unavailable":
+                raise LinkedACPError("history_not_restorable")
+            self._check_history_not_expired(source, now=now, retention_days=retention_days)
+            rows = conn.execute(
+                """
+                SELECT message_index, role, content, raw_data
+                FROM session_messages
+                WHERE session_id = ?
+                ORDER BY message_index ASC
+                """,
+                (validated_session_id,),
+            ).fetchall()
+            if not rows or [int(r["message_index"]) for r in rows] != list(range(len(rows))):
+                raise LinkedACPError("history_not_restorable")
+            cleaned = validate_restorable_messages([dict(r) for r in rows])
+            payload_bytes = canonical_messages_bytes(cleaned)
+            if max_context_bytes is not None and payload_bytes > max_context_bytes:
+                raise LinkedACPError("retention_capacity_exceeded")
+            fingerprint = compute_source_cut_fingerprint(cleaned)
+            return SourceCut(
+                session_id=validated_session_id,
+                message_index=int(rows[-1]["message_index"]),
+                fingerprint=fingerprint,
+            )
+
+    def get_linked_turn_assistant_text(self, user_id: int, session_id: str, turn_id: str) -> str | None:
+        """Read the durably captured assistant text for one owner-scoped linked turn_id."""
+        validated_user_id = _validate_non_negative_int(user_id)
+        validated_session_id = _validate_identifier(session_id)
+        validated_turn_id = _validate_identifier(turn_id)
+        conn = self._db._get_conn()
+        sess = conn.execute(
+            "SELECT 1 FROM sessions WHERE session_id = ? AND user_id = ? AND linked_run_id IS NOT NULL",
+            (validated_session_id, validated_user_id),
+        ).fetchone()
+        if sess is None:
+            return None
+        rows = conn.execute(
+            """
+            SELECT content, raw_data
+            FROM session_messages
+            WHERE session_id = ? AND role = 'assistant'
+            ORDER BY message_index DESC
+            """,
+            (validated_session_id,),
+        ).fetchall()
+        for row in rows:
+            raw_text = row["raw_data"]
+            if not isinstance(raw_text, str):
+                continue
+            try:
+                parsed = json.loads(raw_text)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(parsed, dict) and parsed.get("turn_id") == validated_turn_id:
+                return str(row["content"])
+        return None
+
+    def purge_temporary_branch_session(self, session_id: str, *, now: datetime | None = None) -> bool:
+        """Delete one verified-stopped, reconciled temporary branch copy and release its storage."""
+        validated_session_id = _validate_identifier(session_id)
+        now_iso = _normalize_utc(now).isoformat() if now is not None else _utcnow_iso()
+        with self._write_tx() as conn:
+            sess = conn.execute(
+                """
+                SELECT session_id, user_id, status, linked_run_id, linked_branch_id, linked_generation,
+                       linked_teardown_verified
+                FROM sessions
+                WHERE session_id = ? AND linked_run_id IS NOT NULL
+                """,
+                (validated_session_id,),
+            ).fetchone()
+            if sess is None:
+                return False
+            if sess["status"] != "closed" or not bool(sess["linked_teardown_verified"]):
+                return False
+
+            unreleased = conn.execute(
+                """
+                SELECT 1
+                FROM acp_linked_capacity_reservations r
+                LEFT JOIN acp_linked_operation_receipts o ON o.receipt_id = r.receipt_id
+                WHERE r.runtime_slots > 0
+                  AND r.runtime_released = 0
+                  AND (
+                      r.session_id = ?
+                      OR (o.user_id = ? AND o.run_id = ? AND o.branch_id = ? AND o.generation = ?)
+                  )
+                LIMIT 1
+                """,
+                (
+                    validated_session_id,
+                    sess["user_id"],
+                    sess["linked_run_id"],
+                    sess["linked_branch_id"],
+                    sess["linked_generation"],
+                ),
+            ).fetchone()
+            if unreleased is not None:
+                return False
+
+            gen_receipts = conn.execute(
+                """
+                SELECT kind, state, runtime_state, runtime_stopped,
+                       resources_destroyed, not_created, refs_reconciled
+                FROM acp_linked_operation_receipts
+                WHERE session_id = ?
+                   OR (user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?)
+                """,
+                (
+                    validated_session_id,
+                    sess["user_id"],
+                    sess["linked_run_id"],
+                    sess["linked_branch_id"],
+                    sess["linked_generation"],
+                ),
+            ).fetchall()
+            if gen_receipts:
+                if any(r["state"] in {"pending", "recovery_required"} for r in gen_receipts):
+                    return False
+                if any(int(r["refs_reconciled"]) != 1 for r in gen_receipts):
+                    return False
+                lifecycle_receipts = [r for r in gen_receipts if r["kind"] in {"create", "reopen", "stop"}]
+                if not lifecycle_receipts:
+                    return False
+                if any(r["runtime_state"] != "stopped" or not _is_receipt_stopped(r) for r in lifecycle_receipts):
+                    return False
+
+            conn.execute(
+                """
+                UPDATE acp_linked_capacity_reservations
+                SET storage_released = 1, updated_at = ?
+                WHERE session_id = ?
+                   OR receipt_id IN (
+                       SELECT receipt_id
+                       FROM acp_linked_operation_receipts
+                       WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                   )
+                """,
+                (
+                    now_iso,
+                    validated_session_id,
+                    sess["user_id"],
+                    sess["linked_run_id"],
+                    sess["linked_branch_id"],
+                    sess["linked_generation"],
+                ),
+            )
+            conn.execute("DELETE FROM session_messages WHERE session_id = ?", (validated_session_id,))
+            conn.execute("DELETE FROM sessions WHERE session_id = ?", (validated_session_id,))
+            return True

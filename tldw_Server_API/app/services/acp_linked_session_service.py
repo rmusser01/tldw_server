@@ -201,6 +201,16 @@ class ACPLinkedSessionService:
         self._max_context_bytes = max_context_bytes
         self._default_owner_id = _validate_identifier(default_owner_id)
 
+    @property
+    def store(self) -> ACPLinkedStore:
+        """Expose the backing durable store for fenced reads and branch reconciliation."""
+        return self._store
+
+    @property
+    def retention_days(self) -> int:
+        """Return the configured ACP history retention window in days."""
+        return self._retention_days
+
     def _require_limits(self) -> LinkedCapacityLimits:
         if self._limits is None:
             raise LinkedACPError("runtime_unavailable")
