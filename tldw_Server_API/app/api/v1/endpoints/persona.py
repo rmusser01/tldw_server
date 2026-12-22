@@ -1507,93 +1507,63 @@ def _persona_buddy_to_response(buddy: dict[str, Any]) -> PersonaBuddyResponse:
     )
 
 
-class PersonaBuddyRollbackError(RuntimeError):
-    """Raised when profile rollback fails after persona buddy validation errors."""
-
-
-def _rollback_created_persona_profile_after_buddy_failure(
-    db: CharactersRAGDB,
-    *,
-    persona_id: str,
-    user_id: str,
-    expected_version: int,
-) -> None:
-    """Hide a newly created profile when buddy sync fails after commit."""
-    persona_hash = _redacted_id_for_logs(persona_id)
-    try:
-        rolled_back = db.soft_delete_persona_profile(
-            persona_id=persona_id,
-            user_id=user_id,
-            expected_version=expected_version,
-        )
-        if rolled_back:
-            logger.warning(
-                "Rolled back newly created persona profile {} after buddy sync failure.",
-                persona_hash,
-            )
-            return
-        raise PersonaBuddyRollbackError(
-            "Persona buddy validation failed and rollback did not complete."
-        )
-    except (InputError, ConflictError, CharactersRAGDBError) as exc:
-        logger.error(
-            "Error rolling back newly created persona profile {} after buddy sync failure: {}",
-            persona_hash,
-            exc,
-        )
-        raise PersonaBuddyRollbackError(
-            "Persona buddy validation failed and rollback did not complete."
-        ) from exc
-
-
-def _rollback_updated_persona_profile_after_buddy_failure(
-    db: CharactersRAGDB,
-    *,
-    persona_id: str,
-    user_id: str,
-    update_data: dict[str, Any],
-    previous_profile: dict[str, Any],
-    expected_version: int,
-) -> None:
-    """Restore the previous visible profile state when buddy sync fails after update."""
-    persona_hash = _redacted_id_for_logs(persona_id)
-    rollback_data = {field: previous_profile.get(field) for field in update_data}
-    if not rollback_data:
-        return
-    try:
-        rolled_back = db.update_persona_profile(
-            persona_id=persona_id,
-            user_id=user_id,
-            update_data=rollback_data,
-            expected_version=expected_version,
-        )
-        if rolled_back:
-            logger.warning(
-                "Rolled back persona profile {} after buddy sync failure.",
-                persona_hash,
-            )
-            return
-        raise PersonaBuddyRollbackError(
-            "Persona buddy validation failed and rollback did not complete."
-        )
-    except (InputError, ConflictError, CharactersRAGDBError) as exc:
-        logger.error(
-            "Error rolling back persona profile {} after buddy sync failure: {}",
-            persona_hash,
-            exc,
-        )
-        raise PersonaBuddyRollbackError(
-            "Persona buddy validation failed and rollback did not complete."
-        ) from exc
-
-
 def _ensure_persona_buddy_after_profile_mutation(
     *,
     db: CharactersRAGDB,
     profile: dict[str, Any],
 ) -> dict[str, Any]:
-    """Keep buddy state aligned after a committed profile mutation."""
-    return _buddy.ensure_persona_buddy_for_profile(db, profile)
+    """Validate and persist the buddy before the profile transaction commits."""
+    try:
+        return _buddy.ensure_persona_buddy_for_profile(db, profile)
+    except (ValueError, CharactersRAGDBError) as exc:
+        raise HTTPException(status_code=400, detail="Persona buddy validation failed") from exc
+
+
+def _create_profile_with_defaults(
+    db: CharactersRAGDB, *, user_id: str, create_data: dict[str, Any]
+) -> PersonaProfileResponse:
+    """Publish the profile, policy and buddy together on one worker checkout."""
+    with db.savepoint_transaction():
+        persona_id = db.create_persona_profile(create_data)
+        inserted = db.replace_persona_policy_rules(
+            persona_id=persona_id, user_id=user_id, rules=_DEFAULT_PERSONA_POLICY_RULES
+        )
+        if inserted != len(_DEFAULT_PERSONA_POLICY_RULES):
+            raise CharactersRAGDBError("Incomplete default persona policy")
+        profile = db.get_persona_profile(persona_id, user_id=user_id, include_deleted=False)
+        if profile is None:
+            raise HTTPException(status_code=500, detail="Failed to load created persona profile")
+        buddy_row = _ensure_persona_buddy_after_profile_mutation(db=db, profile=profile)
+        return _persona_profile_to_response(profile, buddy_row=buddy_row)
+
+
+def _update_profile_with_buddy(
+    db: CharactersRAGDB,
+    *,
+    persona_id: str,
+    user_id: str,
+    update_data: dict[str, Any],
+    expected_version: int | None,
+) -> PersonaProfileResponse:
+    """Keep a versioned edit and its buddy on the same locked profile until commit."""
+    with db.savepoint_transaction() as conn:
+        if expected_version is not None:
+            current = db.get_persona_profile(persona_id, user_id=user_id, conn=conn, for_update=True)
+            if current is None:
+                raise HTTPException(status_code=404, detail="Persona profile not found")
+        updated = db.update_persona_profile(
+            persona_id=persona_id,
+            user_id=user_id,
+            update_data=update_data,
+            expected_version=expected_version,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Persona profile not found")
+        profile = db.get_persona_profile(persona_id, user_id=user_id, include_deleted=False)
+        if profile is None:
+            raise HTTPException(status_code=404, detail="Persona profile not found")
+        buddy_row = _ensure_persona_buddy_after_profile_mutation(db=db, profile=profile)
+        return _persona_profile_to_response(profile, buddy_row=buddy_row)
 
 
 def _persona_exemplar_to_response(exemplar: dict[str, Any]) -> PersonaExemplarResponse:
@@ -2778,19 +2748,27 @@ async def list_persona_profiles(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> list[PersonaProfileResponse]:
+    """Bootstrap only a fresh catalog on its first live page. Filtered or exhausted pages stay empty."""
     if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
-        profiles = db.list_persona_profiles(
-            user_id=user_id,
-            include_deleted=include_deleted,
-            active_only=active_only,
-            limit=limit,
-            offset=offset,
-        )
-        if not profiles and not include_deleted:
-            profiles = [_ensure_default_persona_profile(db, user_id=user_id)]
+        page: dict[str, Any] = {
+            "user_id": user_id,
+            "include_deleted": include_deleted,
+            "active_only": active_only,
+            "limit": limit,
+            "offset": offset,
+        }
+        profiles = db.list_persona_profiles(**page)
+        if (
+            not profiles
+            and offset == 0
+            and not include_deleted
+            and not db.list_persona_profiles(user_id=user_id, include_deleted=True, limit=1)
+        ):
+            _ensure_default_persona_profile(db, user_id=user_id)
+            profiles = db.list_persona_profiles(**page)
         buddy_rows = _load_persona_buddy_rows_for_projection(db, profiles=profiles)
         return [
             _persona_profile_to_response(
@@ -2809,41 +2787,17 @@ async def create_persona_profile(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaProfileResponse:
+    """Create a profile together with its default policy and buddy in one transaction."""
     if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
     try:
         create_data = payload.model_dump(exclude_none=True)
         create_data["user_id"] = user_id
-        persona_id = await _run_persona_db_call(db.create_persona_profile, create_data)
-        if not await _run_persona_db_call(db.list_persona_policy_rules, persona_id=persona_id, user_id=user_id):
-            _ = await _run_persona_db_call(
-                db.replace_persona_policy_rules,
-                persona_id=persona_id,
-                user_id=user_id,
-                rules=_DEFAULT_PERSONA_POLICY_RULES,
-            )
-        profile = await _run_persona_db_call(db.get_persona_profile, persona_id, user_id=user_id, include_deleted=False)
-        if profile is None:
-            raise HTTPException(status_code=500, detail="Failed to load created persona profile")
-        try:
-            buddy_row = await _run_persona_db_call(_ensure_persona_buddy_after_profile_mutation, db=db, profile=profile)
-        except (ValueError, InputError, ConflictError, CharactersRAGDBError) as exc:
-            try:
-                await _run_persona_db_call(
-                    _rollback_created_persona_profile_after_buddy_failure,
-                    db,
-                    persona_id=persona_id,
-                    user_id=user_id,
-                    expected_version=int(profile.get("version") or 1),
-                )
-            except PersonaBuddyRollbackError as rollback_exc:
-                raise HTTPException(
-                    status_code=500,
-                    detail="Failed to roll back persona profile creation",
-                ) from rollback_exc
-            raise HTTPException(status_code=400, detail="Persona buddy validation failed") from exc
-        return _persona_profile_to_response(profile, buddy_row=buddy_row)
+        created: PersonaProfileResponse = await _run_persona_db_call(
+            _create_profile_with_defaults, db, user_id=user_id, create_data=create_data
+        )
+        return created
     except HTTPException:
         raise
     except (InputError, ConflictError, CharactersRAGDBError) as exc:
@@ -2892,6 +2846,7 @@ async def update_persona_profile(
     _current_user: User = Depends(get_request_user),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
 ) -> PersonaProfileResponse:
+    """Update the profile and its derived buddy together, preserving the previous version on failure."""
     if not _feature_flags.is_persona_enabled():
         raise HTTPException(status_code=404, detail="Persona disabled")
     user_id = _require_current_user_id(_current_user)
@@ -2899,47 +2854,15 @@ async def update_persona_profile(
     if not update_data:
         raise HTTPException(status_code=400, detail="No profile fields provided for update")
     try:
-        previous_profile: dict[str, Any] | None = None
-        if expected_version is not None:
-            previous_profile = await _run_persona_db_call(
-                db.get_persona_profile, persona_id, user_id=user_id, include_deleted=False,
-            )
-            if previous_profile is None:
-                raise HTTPException(status_code=404, detail="Persona profile not found")
-        ok = await _run_persona_db_call(
-            db.update_persona_profile,
+        updated: PersonaProfileResponse = await _run_persona_db_call(
+            _update_profile_with_buddy,
+            db,
             persona_id=persona_id,
             user_id=user_id,
             update_data=update_data,
             expected_version=expected_version,
         )
-        if not ok:
-            raise HTTPException(status_code=404, detail="Persona profile not found")
-        profile = await _run_persona_db_call(
-            db.get_persona_profile, persona_id, user_id=user_id, include_deleted=False,
-        )
-        if profile is None:
-            raise HTTPException(status_code=404, detail="Persona profile not found")
-        try:
-            buddy_row = await _run_persona_db_call(_ensure_persona_buddy_after_profile_mutation, db=db, profile=profile)
-        except (ValueError, InputError, ConflictError, CharactersRAGDBError) as exc:
-            try:
-                await _run_persona_db_call(
-                    _rollback_updated_persona_profile_after_buddy_failure,
-                    db,
-                    persona_id=persona_id,
-                    user_id=user_id,
-                    update_data=update_data,
-                    previous_profile=previous_profile,
-                    expected_version=int(profile.get("version") or 1),
-                )
-            except PersonaBuddyRollbackError as rollback_exc:
-                raise HTTPException(
-                    status_code=500,
-                    detail="Failed to roll back persona profile update",
-                ) from rollback_exc
-            raise HTTPException(status_code=400, detail="Persona buddy validation failed") from exc
-        return _persona_profile_to_response(profile, buddy_row=buddy_row)
+        return updated
     except HTTPException:
         raise
     except (InputError, ConflictError, CharactersRAGDBError) as exc:
