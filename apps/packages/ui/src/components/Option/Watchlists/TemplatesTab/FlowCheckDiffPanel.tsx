@@ -69,11 +69,34 @@ export const FlowCheckDiffPanel: React.FC<FlowCheckDiffPanelProps> = ({
 
       {trimmedDiff ? (
         <pre
-          className="max-h-64 overflow-auto rounded bg-surface p-3 text-xs leading-5"
+          className="max-h-64 overflow-auto rounded bg-surface p-3 text-xs leading-5 font-mono"
           role="region"
           aria-label={t("watchlists:templates.flowCheck.diffAria", "Template flow-check diff")}
         >
-          {trimmedDiff}
+          {trimmedDiff.split("\n").map((line, index) => {
+            const isAdded = line.startsWith("+") && !line.startsWith("+++")
+            const isRemoved = line.startsWith("-") && !line.startsWith("---")
+            const isHunk = line.startsWith("@@")
+            const isHeader = line.startsWith("---") || line.startsWith("+++")
+            const lineClass = isAdded
+              ? "block bg-success/10 text-success px-1 rounded-sm"
+              : isRemoved
+                ? "block bg-danger/10 text-danger px-1 rounded-sm"
+                : isHunk
+                  ? "block text-primary font-medium px-1"
+                  : isHeader
+                    ? "block text-text-muted font-medium px-1"
+                    : "block px-1"
+            return (
+              <span
+                key={`${index}-${line.slice(0, 16)}`}
+                className={lineClass}
+                data-diff-line={isAdded ? "added" : isRemoved ? "removed" : isHunk ? "hunk" : "context"}
+              >
+                {line || " "}
+              </span>
+            )
+          })}
         </pre>
       ) : (
         <Alert
