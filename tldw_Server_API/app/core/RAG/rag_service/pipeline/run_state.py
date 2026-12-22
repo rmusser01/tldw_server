@@ -334,6 +334,8 @@ class PipelineState:
         self.rcfg = rcfg
         for group, name in MUTATED_PARAMS:
             setattr(self, name, getattr(getattr(rcfg, group), name))
+        # Strict extractive answers never number passages, and claim checks still read this.
+        self.context_docs = []
 
     def __getattr__(self, name: str) -> Any:
         """Only reached for an unset slot or an unknown name."""
