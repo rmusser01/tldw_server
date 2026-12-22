@@ -470,16 +470,19 @@ class VNPlayRepository:
             cursor = self.db.execute_query(
                 "SELECT * FROM vn_play_sessions WHERE id = ?",
                 (session_id,),
+                read_only=True,
             )
         elif owner_user_id is None:
             cursor = self.db.execute_query(
                 "SELECT * FROM vn_play_sessions WHERE id = ? AND deleted = 0",
                 (session_id,),
+                read_only=True,
             )
         elif include_deleted:
             cursor = self.db.execute_query(
                 "SELECT * FROM vn_play_sessions WHERE id = ? AND owner_user_id = ?",
                 (session_id, owner_user_id),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -489,6 +492,7 @@ class VNPlayRepository:
                 WHERE id = ? AND owner_user_id = ? AND deleted = 0
                 """,
                 (session_id, owner_user_id),
+                read_only=True,
             )
         row = cursor.fetchone()
         return _decode_session(row) if row is not None else None
@@ -511,6 +515,7 @@ class VNPlayRepository:
                 ORDER BY updated_at DESC, id DESC
                 """,
                 (owner_user_id,),
+                read_only=True,
             )
         elif include_deleted:
             cursor = self.db.execute_query(
@@ -522,6 +527,7 @@ class VNPlayRepository:
                 LIMIT ? OFFSET ?
                 """,
                 (owner_user_id, limit, offset),
+                read_only=True,
             )
         elif limit is None:
             cursor = self.db.execute_query(
@@ -532,6 +538,7 @@ class VNPlayRepository:
                 ORDER BY updated_at DESC, id DESC
                 """,
                 (owner_user_id,),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -543,6 +550,7 @@ class VNPlayRepository:
                 LIMIT ? OFFSET ?
                 """,
                 (owner_user_id, limit, offset),
+                read_only=True,
             )
         return [_decode_session(row) for row in cursor.fetchall()]
 
@@ -817,6 +825,7 @@ class VNPlayRepository:
         cursor = self.db.execute_query(
             "SELECT * FROM vn_play_events WHERE id = ?",
             (event_id,),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_event(row) if row is not None else None
@@ -842,6 +851,7 @@ class VNPlayRepository:
             LIMIT COALESCE(?, -1)
             """,
             (session_id, after_sequence, owner_user_id, owner_user_id, limit),
+            read_only=True,
         )
         return [_decode_event(row) for row in cursor.fetchall()]
 
@@ -863,6 +873,7 @@ class VNPlayRepository:
             LIMIT ?
             """,
             (session_id, owner_user_id, max(0, limit)),
+            read_only=True,
         )
         return [_decode_event(row) for row in reversed(cursor.fetchall())]
 
@@ -886,6 +897,7 @@ class VNPlayRepository:
             ORDER BY sequence_number DESC
             """,
             (session_id, owner_user_id, scene_last_event_id, scene_last_event_id),
+            read_only=True,
         )
         for row in cursor:
             if row["event_type"] == "session_restored":
@@ -911,6 +923,7 @@ class VNPlayRepository:
             WHERE scene.session_id = ? AND scene.owner_user_id = ?
             """,
             (session_id, owner_user_id),
+            read_only=True,
         ).fetchone()
         if row is None:
             return None
@@ -966,6 +979,7 @@ class VNPlayRepository:
               AND branch_node_id IS NOT NULL
             """,
             (session_id,),
+            read_only=True,
         )
         first_tagged = first_tagged_cursor.fetchone()
         first_tagged_sequence = (
@@ -986,6 +1000,7 @@ class VNPlayRepository:
             LIMIT 1
             """,
             (session_id, first_tagged_sequence),
+            read_only=True,
         )
         return untagged_cursor.fetchone() is None
 
@@ -1017,6 +1032,7 @@ class VNPlayRepository:
             LIMIT COALESCE(?, -1)
             """,
             (session_id, _json_dump(normalized_branch_ids), after_sequence, after_sequence, limit),
+            read_only=True,
         )
         return [_decode_event(row) for row in cursor.fetchall()]
 
@@ -1224,6 +1240,7 @@ class VNPlayRepository:
             WHERE id = ? AND (? IS NULL OR owner_user_id = ?)
             """,
             (action_id, owner_user_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_session_action(row) if row is not None else None
@@ -1243,6 +1260,7 @@ class VNPlayRepository:
             WHERE session_id = ? AND owner_user_id = ? AND idempotency_key = ?
             """,
             (session_id, owner_user_id, idempotency_key),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_session_action(row) if row is not None else None
@@ -1269,6 +1287,7 @@ class VNPlayRepository:
             LIMIT 1
             """,
             (session_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_session_action(row) if row is not None else None
@@ -1699,6 +1718,7 @@ class VNPlayRepository:
         cursor = self.db.execute_query(
             "SELECT * FROM vn_play_turn_requests WHERE id = ?",
             (turn_request_id,),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_turn_request(row) if row is not None else None
@@ -1718,6 +1738,7 @@ class VNPlayRepository:
             WHERE session_id = ? AND owner_user_id = ? AND idempotency_key = ?
             """,
             (session_id, owner_user_id, idempotency_key),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_turn_request(row) if row is not None else None
@@ -1741,6 +1762,7 @@ class VNPlayRepository:
             LIMIT 1
             """,
             (session_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         if row is None:
@@ -1970,6 +1992,7 @@ class VNPlayRepository:
             WHERE id = ? AND (? IS NULL OR owner_user_id = ?)
             """,
             (generation_id, owner_user_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_generation(row) if row is not None else None
@@ -1990,6 +2013,7 @@ class VNPlayRepository:
             ORDER BY id ASC
             """,
             (session_id, owner_user_id),
+            read_only=True,
         )
         return [_decode_generation(row) for row in cursor.fetchall()]
 
@@ -2010,6 +2034,7 @@ class VNPlayRepository:
               AND generation_point_key = ?
             """,
             (session_id, owner_user_id, generation_point_key),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_generation(row) if row is not None else None
@@ -2135,6 +2160,7 @@ class VNPlayRepository:
             WHERE id = ? AND (? IS NULL OR owner_user_id = ?)
             """,
             (generation_request_id, owner_user_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_generation_request(row) if row is not None else None
@@ -2358,6 +2384,7 @@ class VNPlayRepository:
             WHERE id = ? AND (? IS NULL OR owner_user_id = ?)
             """,
             (action_id, owner_user_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_generation_action(row) if row is not None else None
@@ -2379,6 +2406,7 @@ class VNPlayRepository:
               AND idempotency_key = ?
             """,
             (session_id, owner_user_id, idempotency_key),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_generation_action(row) if row is not None else None
@@ -2568,6 +2596,7 @@ class VNPlayRepository:
             WHERE id = ? AND (? IS NULL OR owner_user_id = ?)
             """,
             (revision_id, owner_user_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_generation_revision(row) if row is not None else None
@@ -2615,6 +2644,7 @@ class VNPlayRepository:
                 WHERE owner_user_id = ? AND session_id = ? AND generation_id = ?
                 """,
                 (owner_user_id, session_id, generation_id),
+                read_only=True,
             )
         else:
             cursor = self.db.execute_query(
@@ -2625,6 +2655,7 @@ class VNPlayRepository:
                 WHERE r.owner_user_id = ? AND r.session_id = ?
                 """,
                 (owner_user_id, session_id),
+                read_only=True,
             )
         return int(cursor.fetchone()[0])
 
@@ -2644,6 +2675,7 @@ class VNPlayRepository:
             ORDER BY r.id DESC LIMIT ? OFFSET ?
             """,
             (owner_user_id, session_id, limit, offset),
+            read_only=True,
         )
         return [
             (
@@ -2678,6 +2710,7 @@ class VNPlayRepository:
             LIMIT COALESCE(?, -1) OFFSET ?
             """,
             (session_id, owner_user_id, generation_id, limit, offset),
+            read_only=True,
         )
         return [_decode_generation_revision(row) for row in cursor.fetchall()]
 
@@ -3063,6 +3096,7 @@ class VNPlayRepository:
               AND (? IS NULL OR owner_user_id = ?)
             """,
             (session_id, owner_user_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_scene_state(row) if row is not None else None
@@ -3112,6 +3146,7 @@ class VNPlayRepository:
         cursor = self.db.execute_query(
             "SELECT * FROM vn_play_branches WHERE id = ?",
             (branch_id,),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_branch(row) if row is not None else None
@@ -3132,6 +3167,7 @@ class VNPlayRepository:
             ORDER BY id ASC
             """,
             (session_id, owner_user_id, owner_user_id),
+            read_only=True,
         )
         return [_decode_branch(row) for row in cursor.fetchall()]
 
@@ -3180,6 +3216,7 @@ class VNPlayRepository:
         cursor = self.db.execute_query(
             "SELECT * FROM vn_play_checkpoints WHERE id = ?",
             (checkpoint_id,),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_checkpoint(row) if row is not None else None
@@ -3209,6 +3246,7 @@ class VNPlayRepository:
               AND deleted = 0
             """,
             (owner_user_id, asset_pack_id, asset_pack_id),
+            read_only=True,
         ).fetchall()
         blockers: dict[int, list[dict[str, str]]] = {}
         for session_row in session_rows:
@@ -3221,6 +3259,7 @@ class VNPlayRepository:
                   AND session_id = ?
                 """,
                 (owner_user_id, session_id),
+                read_only=True,
             ).fetchall()
             for row in event_rows:
                 _add_cleanup_blockers_from_payload(
@@ -3240,6 +3279,7 @@ class VNPlayRepository:
                   AND session_id = ?
                 """,
                 (owner_user_id, session_id),
+                read_only=True,
             ).fetchall()
             for row in checkpoint_rows:
                 _add_cleanup_blockers_from_payload(
@@ -3261,6 +3301,7 @@ class VNPlayRepository:
                   AND session_id = ?
                 """,
                 (owner_user_id, session_id),
+                read_only=True,
             ).fetchone()
             if scene_row is not None:
                 _add_cleanup_blockers_from_payload(
@@ -3304,6 +3345,7 @@ class VNPlayRepository:
               AND ref.value IN (SELECT value FROM json_each(?))
             """,
             (owner_user_id, owner_user_id, owner_user_id, owner_user_id, json.dumps(sorted(storage_paths))),
+            read_only=True,
         ).fetchall()
         return {row["value"] for row in rows}
 
@@ -3323,6 +3365,7 @@ class VNPlayRepository:
             ORDER BY id DESC
             """,
             (session_id, owner_user_id, owner_user_id),
+            read_only=True,
         )
         return [_decode_checkpoint(row) for row in cursor.fetchall()]
 
@@ -3404,6 +3447,7 @@ class VNPlayRepository:
                 owner_user_id,
                 include_deleted,
             ),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_save_slot(row) if row is not None else None
@@ -3426,6 +3470,7 @@ class VNPlayRepository:
             ORDER BY updated_at DESC, id DESC
             """,
             (session_id, owner_user_id, owner_user_id, include_deleted),
+            read_only=True,
         )
         return [_decode_save_slot(row) for row in cursor.fetchall()]
 

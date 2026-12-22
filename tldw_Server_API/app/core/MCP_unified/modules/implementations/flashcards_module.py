@@ -709,9 +709,10 @@ class FlashcardsModule(BaseModule):
                 card = db.flashcard_store.get_flashcard(card_uuid)
                 self._assert_card_workspace(card, workspace_id)
                 if workspace_id is not None:
-                    if not card or (expected_version is not None and expected_version != card["version"]):
+                    if not card:
                         raise ValueError(f"Card not found or version conflict: {card_uuid}")
-                    expected_version = card["version"]
+                    if expected_version is None:
+                        expected_version = card["version"]
 
                 if "deck_id" in updates and workspace_id is not None:
                     destination_deck = db.flashcard_store.get_deck(updates["deck_id"])

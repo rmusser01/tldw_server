@@ -899,6 +899,7 @@ def test_message_send_scheduling_failure_does_not_fail_committed_send(deletion_d
 def test_message_send_enrichment_runs_after_commit_and_lock_release(deletion_db, monkeypatch, message_send_limiter):
     from tldw_Server_API.app.core.Character_Chat.modules import character_chat
     from tldw_Server_API.app.core.Chat import conversation_enrichment
+    from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import chacha_in_transaction
 
     db = deletion_db
     conversation_id, *_ = _seed_deletion_graph(db)
@@ -908,7 +909,7 @@ def test_message_send_enrichment_runs_after_commit_and_lock_release(deletion_db,
         lock = character_chat.get_message_publication_lock(conversation_id)
         acquired = lock.acquire(blocking=False)
         try:
-            observed.append((db.in_transaction, acquired, db.count_messages_for_conversation(conversation_id)))
+            observed.append((chacha_in_transaction(db), acquired, db.count_messages_for_conversation(conversation_id)))
         finally:
             if acquired:
                 lock.release()

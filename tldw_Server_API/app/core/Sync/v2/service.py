@@ -4940,6 +4940,21 @@ class SyncV2Service:
             )
         return None
 
+    def _push_exchange(
+        self,
+        dataset: SyncDataset,
+        user_id: str,
+        device_id: str,
+        envelopes: Sequence[SyncEnvelopeCreate],
+        exchange: object | None,
+    ) -> PersonalContextExchangeProof | None:
+        """Verify the exchange when the push carries personal context; other pushes need none."""
+        if not any(envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS for envelope in envelopes):
+            return None
+        return self.require_active_exchange(
+            dataset=dataset, user_id=user_id, device_id=device_id, exchange=exchange,
+        )
+
     def push(
         self,
         *,
@@ -4972,19 +4987,7 @@ class SyncV2Service:
 
         if "workspace_tag_capture_v1" in dataset.metadata:
             raise SyncStoreError("workspace_tag_capture_server_only")
-        verified_exchange = (
-            self.require_active_exchange(
-                dataset=dataset,
-                user_id=user_id,
-                device_id=device_id,
-                exchange=personal_context_exchange,
-            )
-            if any(
-                envelope.domain in PERSONAL_CONTEXT_SYNC_DOMAINS
-                for envelope in envelopes
-            )
-            else None
-        )
+        verified_exchange = self._push_exchange(dataset, user_id, device_id, envelopes, personal_context_exchange)
         device = self._require_registered_device(user_id, device_id)
         # A stranded tombstone would refuse every envelope below. Settling it here lets a
         # user who writes only from devices recover without a server write. It comes before

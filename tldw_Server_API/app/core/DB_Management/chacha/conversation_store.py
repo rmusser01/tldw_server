@@ -1425,7 +1425,7 @@ class ConversationStore:
             query = "SELECT id FROM conversations WHERE title = ? LIMIT 1"
             params = [normalized_title]
         try:
-            cursor = self._ctx.execute_query(query, tuple(params))
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
             return cursor.fetchone() is not None
         except CharactersRAGDBError as exc:
             logger.error(f"Database error checking conversation title {normalized_title}: {exc}")
@@ -1447,7 +1447,7 @@ class ConversationStore:
         query += " ORDER BY last_modified DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         try:
-            cursor = self._ctx.execute_query(query, tuple(params))
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as exc:
             logger.error(f"Database error fetching conversations for character ID {character_id}: {exc}")
@@ -1482,7 +1482,7 @@ class ConversationStore:
             params.append(normalized_workspace_id)
         query = f"SELECT COUNT(*) as cnt FROM conversations WHERE {' AND '.join(clauses)}"  # nosec B608
         try:
-            cursor = self._ctx.execute_query(query, tuple(params))
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"] if row else 0)
         except CharactersRAGDBError as exc:
@@ -1558,7 +1558,7 @@ class ConversationStore:
             query += " AND workspace_id = ?"
             params.append(normalized_workspace_id)
         try:
-            cursor = self._ctx.execute_query(query, tuple(params))
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row is not None else 0
         except CharactersRAGDBError as exc:
@@ -1596,7 +1596,7 @@ class ConversationStore:
         )
         params: tuple[Any, ...] = (client_id, start_date, end_date)
         try:
-            cursor = self._ctx.execute_query(query, params)
+            cursor = self._ctx.execute_query(query, params, read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as exc:
             logger.error("Database error grouping conversations for client_id {}: {}", client_id, exc)
@@ -1771,7 +1771,7 @@ class ConversationStore:
     def get_conversation_cluster(self, cluster_id: str) -> dict[str, Any] | None:
         query = "SELECT * FROM conversation_clusters WHERE cluster_id = ?"
         try:
-            cursor = self._ctx.execute_query(query, (cluster_id,))
+            cursor = self._ctx.execute_query(query, (cluster_id,), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -1819,7 +1819,7 @@ class ConversationStore:
         query += "ORDER BY last_modified DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
         try:
-            cursor = self._ctx.execute_query(query, tuple(params))
+            cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as exc:
             logger.error(

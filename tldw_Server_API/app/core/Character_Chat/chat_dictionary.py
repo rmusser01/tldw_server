@@ -1745,7 +1745,7 @@ class ChatDictionaryService:
                 params.append(client_id)
 
             query += " ORDER BY c.last_modified DESC"
-            cursor = self.db.execute_query(query, tuple(params))
+            cursor = self.db.execute_query(query, tuple(params), read_only=True)
             rows = cursor.fetchall() or []
         except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Unable to compute dictionary usage summary: {}", exc)

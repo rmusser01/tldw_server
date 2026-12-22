@@ -12,6 +12,7 @@ import pytest
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import require_keyword_publication
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ConnectionState, chacha_operation
 from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import NotesOrganizationSyncStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
@@ -293,17 +294,17 @@ def test_sqlite_join_requires_current_connection_and_generation(publication_db):
         pytest.skip("SQLite checkpoint")
     raw = db.get_connection()
     with pytest.raises(InputError):
-        db._require_keyword_publication(raw)
+        require_keyword_publication(db, raw)
     foreign = db.backend.connect()
     try:
         with db._keyword_publication(owner_client_ids=("different-device",)) as conn:
-            db._require_keyword_publication(conn, owner_client_id="another-device")
+            require_keyword_publication(db, conn, owner_client_id="another-device")
             with pytest.raises(InputError):
-                db._require_keyword_publication(foreign)
+                require_keyword_publication(db, foreign)
             with db._keyword_publication():
                 db.workspace_store.upsert_workspace("joined", "Joined")
         with pytest.raises(InputError):
-            db._require_keyword_publication(raw)
+            require_keyword_publication(db, raw)
     finally:
         foreign.close()
     assert db.workspace_store.get_workspace("joined") is not None

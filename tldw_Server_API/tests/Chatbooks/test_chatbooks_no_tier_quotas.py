@@ -38,7 +38,7 @@ class _TenExportsDb:
         """Start with no recorded queries."""
         self.queries: list[str] = []
 
-    def execute_query(self, sql: str, params: tuple = ()) -> list[dict]:
+    def execute_query(self, sql: str, params: tuple = (), *, read_only: bool = False) -> list[dict]:
         """Record the query and answer ten for any count."""
         self.queries.append(sql)
         return [{"c": 10, "COUNT(1)": 10}]

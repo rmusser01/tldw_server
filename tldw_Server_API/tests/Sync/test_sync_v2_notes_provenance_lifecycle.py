@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import require_keyword_publication
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendManagedTransaction,
@@ -143,17 +144,17 @@ def test_direct_and_paired_note_projection_use_admitted_product_transactions(env
     tombstones = []
 
     def observe_projection(*, note_id, conn, **kwargs):
-        db._require_keyword_publication(conn)
+        require_keyword_publication(db, conn)
         projection_owners[note_id] = db._connection_state().publication_admission
         return replace_projection(note_id=note_id, conn=conn, **kwargs)
 
     def observe_tombstone(*, note_id, conn, **kwargs):
-        db._require_keyword_publication(conn)
+        require_keyword_publication(db, conn)
         tombstones.append(note_id)
         return mark_lifecycle(note_id=note_id, conn=conn, **kwargs)
 
     def observe_sidecar(note_id, *args, conn, **kwargs):
-        db._require_keyword_publication(conn)
+        require_keyword_publication(db, conn)
         assert db._connection_state().publication_admission is projection_owners[note_id]
         return apply_provenance(note_id, *args, conn=conn, **kwargs)
 

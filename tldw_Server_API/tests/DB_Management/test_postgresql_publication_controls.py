@@ -14,6 +14,7 @@ from psycopg.types.numeric import IntLoader
 from psycopg.types.string import StrDumperUnknown, TextLoader
 
 from tldw_Server_API.app.core.DB_Management.backends.publication_control import PublicationControlError
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import require_keyword_publication
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError, InputError
 from tldw_Server_API.tests.DB_Management import test_keyword_publication as publication_tests
 
@@ -564,11 +565,11 @@ def test_pg_join_owner_set_is_closed_and_does_not_poison_valid_owner(publication
                 with db._keyword_publication(owner_client_ids=(db.client_id, "foreign-owner")):
                     pytest.fail("owner set grew after admission")
             with pytest.raises(InputError):
-                db._require_keyword_publication(conn, owner_client_id="foreign-owner")
+                require_keyword_publication(db, conn, owner_client_id="foreign-owner")
             with pytest.raises(InputError):
-                db._require_keyword_publication(foreign)
+                require_keyword_publication(db, foreign)
             with db._keyword_publication() as joined:
-                db._require_keyword_publication(joined, owner_client_id=db.client_id)
+                require_keyword_publication(db, joined, owner_client_id=db.client_id)
         assert db.workspace_store.get_workspace("pending") is not None
     finally:
         foreign.rollback()

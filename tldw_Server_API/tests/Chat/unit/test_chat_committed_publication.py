@@ -9,6 +9,7 @@ import pytest
 from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions as sessions
 from tldw_Server_API.app.api.v1.endpoints import character_messages as messages
 from tldw_Server_API.app.core.Chat import conversation_enrichment
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import KeywordPublicationCommittedCleanupError
 
 
@@ -20,7 +21,8 @@ def committed_db():
         yield object()
         raise KeywordPublicationCommittedCleanupError("checkout discarded")
 
-    db = Mock(in_transaction=False)
+    db = Mock(backend_type=BackendType.SQLITE)
+    db.get_connection.return_value.in_transaction = False
     db._keyword_publication = publication
     conversation = dict(id="chat", client_id="1", scope_type="workspace", workspace_id="ws", version=1)
     db.get_conversation_by_id.return_value = conversation

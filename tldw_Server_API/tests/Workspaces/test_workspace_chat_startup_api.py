@@ -214,9 +214,8 @@ def test_accept_replay_current_metadata_capacity_and_quota(
         )
         assert "Idempotency-Replayed" not in first.headers
         assert _counts(creation_db) == (1, 1)
-        with creation_db.transaction():
-            creation_db.update_conversation(row["id"], {"title": "Edited"}, row["version"])
-            creation_db.workspace_store.update_workspace("ws", {"assistant_defaults_json": None, "archived": True}, 2)
+        creation_db.update_conversation(row["id"], {"title": "Edited"}, row["version"])
+        creation_db.workspace_store.update_workspace("ws", {"assistant_defaults_json": None, "archived": True}, 2)
         limiter._limits = replace(limiter._limits, max_chats_per_user=0)
         replay = client.post(_PATH, json=_payload(), headers={"Idempotency-Key": "private-key-accepted"})
         assert replay.status_code == 200
@@ -308,7 +307,7 @@ def test_capacity_request_conflict_and_binding_change_do_not_recreate(
         )
         conflict = client.post(_PATH, json=_payload(title=None), headers={"Idempotency-Key": "accepted"})
         assert (conflict.status_code, conflict.json()["detail"]) == (409, {"code": "idempotency_key_conflict"})
-        with creation_db.transaction():
+        with creation_db._keyword_publication():
             creation_db.update_conversation(first.json()["id"], {
                 "assistant_kind": None, "assistant_id": None, "character_id": None, "persona_memory_mode": None,
             }, first.json()["version"])

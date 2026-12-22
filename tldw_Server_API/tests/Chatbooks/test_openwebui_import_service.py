@@ -772,7 +772,7 @@ def test_openwebui_native_mirror_start_failure_keeps_chat_and_releases_checkout(
     begin_statuses = []
 
     def fail_native_begin(cursor, query, *args, **kwargs):
-        if type(cursor) is psycopg.Cursor and query == "BEGIN":
+        if type(cursor) is psycopg.Cursor and str(query).startswith("BEGIN"):
             if begin_succeeded:
                 execute(cursor, query, *args, **kwargs)
             begin_statuses.append(cursor.connection.info.transaction_status)

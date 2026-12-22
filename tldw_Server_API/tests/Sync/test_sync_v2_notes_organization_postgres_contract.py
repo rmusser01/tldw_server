@@ -250,9 +250,7 @@ class _PostgresProjectionDB:
         yield self.connection
         self.events.append("product:commit")
 
-    @staticmethod
-    def _map_table_for_backend(table: str) -> str:
-        return "chacha_keywords" if table == "keywords" else table
+    ctx = SimpleNamespace(map_table=lambda table: "chacha_keywords" if table == "keywords" else table)
 
     @staticmethod
     def _get_current_utc_timestamp_iso() -> str:
@@ -333,9 +331,7 @@ class _PostgresSqlIntentDB:
             self.events.append("product:admit")
             yield conn
 
-    @staticmethod
-    def _map_table_for_backend(table: str) -> str:
-        return "chacha_keywords" if table == "keywords" else table
+    ctx = SimpleNamespace(map_table=lambda table: "chacha_keywords" if table == "keywords" else table)
 
     def _get_current_utc_timestamp_iso(self) -> str:
         return self.db._get_current_utc_timestamp_iso()

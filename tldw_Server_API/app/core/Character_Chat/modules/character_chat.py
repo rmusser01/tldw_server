@@ -62,6 +62,11 @@ def get_message_publication_lock(conversation_id: str) -> threading.RLock:
         return _MESSAGE_LIMIT_LOCKS.setdefault(str(conversation_id), threading.RLock())
 
 
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import (
+    require_keyword_publication,
+    require_managed_transaction_connection,
+)
+
 from .character_db import load_character_and_image
 from .character_utils import (
     NON_CHARACTER_SENDER_ALIASES as _NON_CHARACTER_SENDER_ALIASES,
@@ -1356,8 +1361,8 @@ def post_message_to_conversation(
     }
 
     if conn is not None:
-        db.require_managed_transaction_connection(conn)
-        db._require_keyword_publication(conn)
+        require_managed_transaction_connection(db, conn)
+        require_keyword_publication(db, conn)
         if original_files:
             msg_payload["original_files"] = original_files
         created_id = db.add_message(msg_payload, conn=conn)

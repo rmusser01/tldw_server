@@ -1276,7 +1276,7 @@ async def delete_workspace(
         # A cancelled request may retire its checkout between the two commits.
         # Give the worker its own lifetime, but never escape a caller transaction.
         state = current_connection_state(db) if db.backend_type == BackendType.POSTGRESQL else None
-        if state is not None and (state.borrowed or state.tx_depth or (state.conn is not None and db.in_transaction)):
+        if state is not None and (state.borrowed or state.tx_depth or (state.conn is not None and chacha_in_transaction(db))):
             raise ConflictError("Workspace deletion requires an outermost transaction boundary.",
                                 entity="workspaces", entity_id=workspace_id)
         try:
@@ -3169,6 +3169,7 @@ async def unlink_workspace_note_version(
 # ── Horizon 3: Scratch, Files, Turn Diffs, Persistent PTY & Worktrees ────────
 
 
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import chacha_in_transaction
 from tldw_Server_API.app.core.Workspaces.pty_terminal_manager import (
     HOST_PTY_UNAVAILABLE,
     PTYQuotaExceededError,

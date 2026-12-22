@@ -387,6 +387,7 @@ def test_workspace_message_send_commits_with_real_auth(single_user_client, chara
     from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
     from tldw_Server_API.app.core.AuthNZ.settings import get_settings
     from tldw_Server_API.app.core.Chat import conversation_enrichment
+    from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import chacha_in_transaction
 
     client, _, api_key = single_user_client
     monkeypatch.setattr(character_db, "client_id", str(get_settings().SINGLE_USER_FIXED_ID))
@@ -398,7 +399,7 @@ def test_workspace_message_send_commits_with_real_auth(single_user_client, chara
     before_parent = character_db.workspace_store.get_workspace("send-workspace")
     before_chat = character_db.get_conversation_by_id(conversation_id)
     scheduled = []
-    monkeypatch.setattr(conversation_enrichment, "schedule_auto_tagging", lambda *args, **kwargs: scheduled.append(character_db.in_transaction))
+    monkeypatch.setattr(conversation_enrichment, "schedule_auto_tagging", lambda *args, **kwargs: scheduled.append(chacha_in_transaction(character_db)))
     response = client.post(
         f"/api/v1/chats/{conversation_id}/messages", headers={"X-API-KEY": api_key},
         params={"scope_type": "workspace", "workspace_id": "send-workspace"},

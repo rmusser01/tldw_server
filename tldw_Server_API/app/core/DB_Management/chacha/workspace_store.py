@@ -188,7 +188,7 @@ class WorkspaceStore:
                 "WHERE clip_id = ? AND deleted = ? ORDER BY workspace_id"
             )
             params = (clip_id, 0)
-        cursor = self._ctx.execute_query(query, params)
+        cursor = self._ctx.execute_query(query, params, read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     def save_note_clipper_workspace_placement(
@@ -560,7 +560,7 @@ class WorkspaceStore:
         query = "SELECT * FROM workspaces WHERE id = ?"
         if not include_deleted:
             query += " AND deleted = 0"
-        row = self._ctx.execute_query(query, (workspace_id,)).fetchone()
+        row = self._ctx.execute_query(query, (workspace_id,), read_only=True).fetchone()
         return self._workspace_row_to_dict(row) if row else None
 
     def _get_workspace_internal_with_conn(
@@ -832,6 +832,7 @@ class WorkspaceStore:
                 *validated_ids,
                 limit,
             ),
+            read_only=True,
         )
         return [self._workspace_row_to_dict(row) for row in cursor.fetchall()]
 
@@ -2375,6 +2376,7 @@ class WorkspaceStore:
              LIMIT 1
             """,
             (workspace_id, self._workspace_primary_root_value(), self._workspace_active_deleted_value()),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row else None
@@ -2393,6 +2395,7 @@ class WorkspaceStore:
              ORDER BY r.is_primary DESC, r.created_at ASC, r.root_id ASC
             """,
             (workspace_id, self._workspace_active_deleted_value()),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -2687,6 +2690,7 @@ class WorkspaceStore:
                AND id = ?
             """,
             (workspace_key, operation_key),
+            read_only=True,
         )
         return self._workspace_operation_row(cursor.fetchone())
 
@@ -2715,6 +2719,7 @@ class WorkspaceStore:
                AND idempotency_key = ?
             """,
             (workspace_key, user_key, command_key, key),
+            read_only=True,
         )
         return self._workspace_operation_row(cursor.fetchone())
 
@@ -2815,6 +2820,7 @@ class WorkspaceStore:
              ORDER BY created_at ASC, id ASC
             """,
             (workspace_key, active_statuses[0], active_statuses[1], now_iso),
+            read_only=True,
         )
         return [
             operation
@@ -2897,7 +2903,7 @@ class WorkspaceStore:
     ) -> dict[str, Any] | None:
         query = "SELECT * FROM workspace_file_inventory_scans WHERE scan_id = ?"
         if conn is None:
-            row = self._ctx.execute_query(query, (scan_id,)).fetchone()
+            row = self._ctx.execute_query(query, (scan_id,), read_only=True).fetchone()
         else:
             row = conn.execute(query, (scan_id,)).fetchone()
         return dict(row) if row else None
@@ -3436,6 +3442,7 @@ class WorkspaceStore:
              LIMIT 1
             """,
             (normalized_workspace_id, root["root_id"]),
+            read_only=True,
         )
         row = cursor.fetchone()
         if row is None:
@@ -3469,6 +3476,7 @@ class WorkspaceStore:
                  LIMIT 1
                 """,
                 (normalized_workspace_id, root["root_id"]),
+                read_only=True,
             ).fetchone()
             if completed_row is not None:
                 scan = dict(completed_row)
@@ -3558,7 +3566,7 @@ class WorkspaceStore:
              ORDER BY relative_path ASC
              LIMIT ?
         """  # nosec B608
-        rows = [dict(row) for row in self._ctx.execute_query(query, tuple(params)).fetchall()]
+        rows = [dict(row) for row in self._ctx.execute_query(query, tuple(params), read_only=True).fetchall()]
         has_more = len(rows) > bounded_limit
         visible_rows = rows[:bounded_limit]
         next_cursor = encode_inventory_cursor(visible_rows[-1]["relative_path"]) if has_more and visible_rows else None
@@ -4183,6 +4191,7 @@ class WorkspaceStore:
         cursor = self._ctx.execute_query(
             "SELECT * FROM workspace_sources WHERE workspace_id = ? AND id = ?",
             (workspace_id, source_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row else None
@@ -4213,6 +4222,7 @@ class WorkspaceStore:
         cursor = self._ctx.execute_query(
             "SELECT * FROM workspace_sources WHERE workspace_id = ? ORDER BY position, added_at, id",
             (workspace_id,),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -4390,6 +4400,7 @@ class WorkspaceStore:
         cursor = self._ctx.execute_query(
             "SELECT * FROM workspace_activity_events WHERE workspace_id = ? AND event_id = ?",
             (normalized_workspace_id, event_id),
+            read_only=True,
         )
         row = self._normalize_workspace_activity_row(cursor.fetchone())
         if row is not None:
@@ -4416,6 +4427,7 @@ class WorkspaceStore:
                  LIMIT ?
                 """,
                 (normalized_workspace_id, normalized_limit),
+                read_only=True,
             )
         else:
             normalized_category = self._normalize_workspace_activity_required_string(category, "category")
@@ -4429,6 +4441,7 @@ class WorkspaceStore:
                  LIMIT ?
                 """,
                 (normalized_workspace_id, normalized_category, normalized_limit),
+                read_only=True,
             )
         return [
             item
@@ -4934,6 +4947,7 @@ class WorkspaceStore:
                 cursor = self._ctx.execute_query(
                     "SELECT * FROM workspace_runtime_bindings WHERE workspace_id = ? AND binding_id = ?",
                     (normalized_workspace_id, normalized_binding_id),
+                    read_only=True,
                 )
                 return self._normalize_workspace_runtime_binding_row(cursor.fetchone())
             cursor = self._ctx.execute_query(
@@ -4943,6 +4957,7 @@ class WorkspaceStore:
                     normalized_binding_id,
                     self._workspace_active_deleted_value(),
                 ),
+                read_only=True,
             )
             return self._normalize_workspace_runtime_binding_row(cursor.fetchone())
         except BackendDatabaseError as exc:
@@ -4995,6 +5010,7 @@ class WorkspaceStore:
                 normalized_owner,
                 normalized_limit,
             ),
+            read_only=True,
         )
         return [
             normalized
@@ -5027,6 +5043,7 @@ class WorkspaceStore:
                 include_deleted_flag,
                 self._workspace_active_deleted_value(),
             ),
+            read_only=True,
         )
         by_kind: Counter[str] = Counter()
         by_status: Counter[str] = Counter()
@@ -5488,6 +5505,7 @@ class WorkspaceStore:
                         normalized_resource_type,
                         normalized_resource_id,
                     ),
+                    read_only=True,
                 )
                 return self._normalize_workspace_membership_row(cursor.fetchone())
             cursor = self._ctx.execute_query(
@@ -5499,6 +5517,7 @@ class WorkspaceStore:
                     normalized_resource_id,
                     self._workspace_active_deleted_value(),
                 ),
+                read_only=True,
             )
             return self._normalize_workspace_membership_row(cursor.fetchone())
         except BackendDatabaseError as exc:
@@ -5560,6 +5579,7 @@ class WorkspaceStore:
             f"SELECT * FROM workspace_resource_memberships WHERE {' AND '.join(clauses)} "  # nosec B608
             "ORDER BY updated_at DESC, resource_type ASC, resource_id ASC LIMIT ?",
             tuple(params),
+            read_only=True,
         )
         return [
             normalized
@@ -5604,6 +5624,7 @@ class WorkspaceStore:
             f"SELECT * FROM workspace_resource_memberships WHERE {' AND '.join(clauses)} "  # nosec B608
             "ORDER BY updated_at DESC, workspace_id ASC LIMIT ?",
             tuple(params),
+            read_only=True,
         )
         return [
             normalized
@@ -5638,6 +5659,7 @@ class WorkspaceStore:
                  WHERE workspace_id = ? AND deleted = ?
                 """,
                 (normalized_workspace_id, active_deleted_value),
+                read_only=True,
             )
             total_row = total_cursor.fetchone()
             resource_cursor = self._ctx.execute_query(
@@ -5649,6 +5671,7 @@ class WorkspaceStore:
                  ORDER BY resource_type ASC
                 """,
                 (normalized_workspace_id, active_deleted_value),
+                read_only=True,
             )
             role_cursor = self._ctx.execute_query(
                 """
@@ -5659,6 +5682,7 @@ class WorkspaceStore:
                  ORDER BY role ASC
                 """,
                 (normalized_workspace_id, active_deleted_value),
+                read_only=True,
             )
             by_resource_type = {
                 str(_row_value(row, "resource_type", 0)): int(_row_value(row, "count", 1))
@@ -5785,6 +5809,7 @@ class WorkspaceStore:
             "SELECT id, title, workspace_id, scope_type, last_modified, deleted, version "
             f"FROM conversations WHERE id = ?{deleted_clause}",  # nosec B608
             tuple(params),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row else None
@@ -6009,6 +6034,7 @@ class WorkspaceStore:
         cursor = self._ctx.execute_query(
             "SELECT * FROM workspace_artifacts WHERE workspace_id = ? AND id = ?",
             (workspace_id, artifact_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return self._normalize_workspace_artifact_row(row)
@@ -6028,6 +6054,7 @@ class WorkspaceStore:
         cursor = self._ctx.execute_query(
             "SELECT * FROM workspace_artifacts WHERE workspace_id = ? ORDER BY created_at DESC",
             (workspace_id,),
+            read_only=True,
         )
         return [
             normalized
@@ -6040,6 +6067,7 @@ class WorkspaceStore:
         cursor = self._ctx.execute_query(
             "SELECT * FROM workspace_artifact_versions WHERE workspace_id = ? AND artifact_id = ? ORDER BY version ASC",
             (workspace_id, artifact_id),
+            read_only=True,
         )
         versions: list[dict[str, Any]] = []
         for row in cursor.fetchall():
@@ -6064,6 +6092,7 @@ class WorkspaceStore:
             "SELECT * FROM workspace_artifact_versions "
             "WHERE workspace_id = ? AND artifact_id = ? AND artifact_version_id = ?",
             (workspace_id, artifact_id, artifact_version_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         if row is None:
@@ -6689,6 +6718,7 @@ class WorkspaceStore:
              ORDER BY plan_id ASC, due_at ASC, id ASC
             """,  # nosec B608 - placeholders are generated from an internal integer list.
             (False, *plan_ids),
+            read_only=True,
         ).fetchall()
         for row in rows:
             item = self._ctx.deserialize_row_fields(row, ["launch_state_json"])
@@ -6706,6 +6736,7 @@ class WorkspaceStore:
              WHERE id = ? AND deleted = ?
             """,
             (plan_id, False),
+            read_only=True,
         ).fetchone()
         plan = self._ctx.deserialize_row_fields(row, ["source_bundle_json"])
         if plan is None:
@@ -6725,6 +6756,7 @@ class WorkspaceStore:
         count_row = self._ctx.execute_query(
             "SELECT COUNT(*) AS total FROM source_review_plans WHERE deleted = ?",
             (False,),
+            read_only=True,
         ).fetchone()
         total = int(count_row["total"]) if count_row else 0
         rows = self._ctx.execute_query(
@@ -6737,6 +6769,7 @@ class WorkspaceStore:
              LIMIT ? OFFSET ?
             """,
             (False, limit, offset),
+            read_only=True,
         ).fetchall()
         plans = [
             item
@@ -6769,6 +6802,7 @@ class WorkspaceStore:
                AND o.due_at <= ?
             """,
             where_params,
+            read_only=True,
         ).fetchone()
         total = int(count_row["total"]) if count_row else 0
         rows = self._ctx.execute_query(
@@ -6787,6 +6821,7 @@ class WorkspaceStore:
              LIMIT ? OFFSET ?
             """,
             (*where_params, limit, offset),
+            read_only=True,
         ).fetchall()
         return (
             [

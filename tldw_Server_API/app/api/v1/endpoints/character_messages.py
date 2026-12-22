@@ -88,6 +88,7 @@ from tldw_Server_API.app.core.DB_Management.chacha.chat_files import (
     public_metadata,
     read_files,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import chacha_in_transaction
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -557,6 +558,100 @@ def _decode_files(items) -> list[dict]:
     return files
 
 
+def _message_sender(role: str) -> str:
+    """Map a request role to the sender stored with the message."""
+    return role if role in {"user", "assistant", "system"} else "user"
+
+
+def _send_workspace_message(
+    db: CharactersRAGDB,
+    chat_id: str,
+    message_data: MessageCreate,
+    current_user: User,
+    scope: Any,
+    rate_limiter: Any,
+    *,
+    decoded_images: list[tuple[bytes, str]],
+    originals: list[dict],
+) -> MessageResponse | None:
+    """Publish one workspace message under its locks, then schedule optional tagging."""
+    image_data, image_mime_type = decoded_images[0] if decoded_images else (None, None)
+    extra_decoded_images = decoded_images[1:]
+    # This endpoint owns commit. Borrowed callers use the strict helper
+    # directly and keep their own rollback and postcommit responsibilities.
+    with get_message_publication_lock(chat_id):
+        response = None
+        try:
+            with db._keyword_publication() as conn:
+                if scope.workspace_id is None:
+                    raise HTTPException(status_code=400, detail="Workspace ID is required")
+                db.workspace_store.lock_workspace_for_content_write(conn, scope.workspace_id)
+                # Match the history writer order so a blocked reply never holds the editor's message.
+                resume = db.conversation_resume_store.get_roleplay_resume_state(
+                    chat_id, conn=conn, lock_for_update=True, owner_client_id=str(current_user.id),
+                )
+                locked = resume.get("conversation")
+                if not isinstance(locked, Mapping):
+                    raise CharactersRAGDBError("Message publication has incomplete conversation state")
+                if (
+                    str(locked.get("client_id", "")).strip() != str(current_user.id).strip()
+                    or locked.get("scope_type") != "workspace"
+                    or locked.get("workspace_id") != scope.workspace_id
+                ):
+                    raise HTTPException(status_code=404, detail=f"Chat session {chat_id} not found")
+                if message_data.parent_message_id:
+                    db.message_store.lock_message_for_edit(message_data.parent_message_id, conn=conn)
+                    parent = db.get_message_by_id(message_data.parent_message_id, include_deleted=True, strict_images=True)
+                    if not parent or parent.get("deleted") or parent.get("conversation_id") != chat_id:
+                        raise HTTPException(status_code=404, detail="Parent message no longer belongs to this conversation")
+                rate_limiter.validate_message_limit(chat_id, resume["message_count"] + 1)
+                locked_conversation = db.get_conversation_by_id(chat_id)
+                if not locked_conversation:
+                    raise NotFoundError("Conversation not found.")
+                character_id = locked_conversation.get("character_id")
+                character = (
+                    cast(_CharacterCardReader, db).get_character_card_by_id(character_id)
+                    if character_id else None
+                )
+                character_name = character.get("name", "Assistant") if character else "Assistant"
+                user_name = locked_conversation.get("user_name", "User")
+                published_id = _Character_Chat_Lib_facade.post_message_to_conversation(
+                    db=db, conversation_id=chat_id, character_name=character_name,
+                    message_content=message_data.content or "", is_user_message=message_data.role == "user",
+                    parent_message_id=message_data.parent_message_id, image_data=image_data,
+                    image_mime_type=image_mime_type, sender_override=_message_sender(message_data.role),
+                    owner_user_id=current_user.id, conn=conn,
+                    metadata_extra=message_data.metadata_extra, original_files=originals,
+                )
+                if not published_id:
+                    raise CharactersRAGDBError("Message publication returned no message ID")
+                created_id = published_id
+                if extra_decoded_images:
+                    images = extra_decoded_images if db.get_message_images(created_id, strict=True) else decoded_images
+                    for extra_bytes, extra_mime in images:
+                        db.append_message_image(created_id, extra_bytes, extra_mime, conn=conn, commit=False)
+                published_msg = db.get_message_by_id(created_id, strict_images=True)
+                if not published_msg:
+                    raise CharactersRAGDBError("Message publication could not read the created message")
+                published_msg["content"] = replace_placeholders(
+                    published_msg.get("content") or "", character_name, user_name,
+                )
+                response = _convert_db_message_to_response(published_msg)
+        except KeywordPublicationCommittedCleanupError:
+            if response is None:
+                raise
+            logger.warning("Workspace message committed but publication cleanup failed for chat {}", chat_id)
+    # Publication is durable and locks are released. Enrichment failure
+    # must not encourage clients to retry a message that was committed.
+    try:
+        from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
+
+        schedule_auto_tagging(db, chat_id, owner_user_id=current_user.id)
+    except Exception as exc:  # noqa: BLE001 - Never fail an already committed send for an optional trigger.
+        logger.warning("Postcommit auto-tagging scheduling failed for chat {}: {}", chat_id, type(exc).__name__)
+    return response
+
+
 @router.post("/chats/{chat_id}/messages", response_model=MessageResponse,
              status_code=status.HTTP_201_CREATED,
              summary="Send a message in a chat", tags=["Messages"])
@@ -593,7 +688,7 @@ async def send_message(
     try:
         scope = _resolve_message_scope(scope_type, workspace_id)
         # Check before preflight reads start our own implicit PostgreSQL transaction.
-        if scope.scope_type == "workspace" and db.in_transaction:
+        if scope.scope_type == "workspace" and chacha_in_transaction(db):
             raise ConflictError("Message send cannot borrow an outer transaction.", entity="conversations", entity_id=chat_id)
         citations = message_data.document_chat_sources_v1
         if citations is not None and (document is None or message_data.tldw_history_admission_v1 is None):
@@ -618,13 +713,7 @@ async def send_message(
         rate_limiter = get_character_rate_limiter()
         conversation = await _verify_message_send_access(db, chat_id, current_user, scope, message_data, rate_limiter)
 
-        # Map role to sender format used in database
-        sender_map = {
-            "user": "user",
-            "assistant": "assistant",
-            "system": "system"
-        }
-        sender_override = sender_map.get(message_data.role, "user")
+        sender_override = _message_sender(message_data.role)
         is_user_message = message_data.role == "user"
 
         # Resolve character/user names for placeholder handling and message sender defaults
@@ -773,79 +862,10 @@ async def send_message(
             except Exception as sync_exc:
                 raise _message_sync_http_error(sync_exc) from sync_exc
         elif scope.scope_type == "workspace":
-            # This endpoint owns commit. Borrowed callers use the strict helper
-            # directly and keep their own rollback and postcommit responsibilities.
-            with get_message_publication_lock(chat_id):
-                response = None
-                try:
-                    with db._keyword_publication() as conn:
-                        if scope.workspace_id is None:
-                            raise HTTPException(status_code=400, detail="Workspace ID is required")
-                        db.workspace_store.lock_workspace_for_content_write(conn, scope.workspace_id)
-                        # Match the history writer order so a blocked reply never holds the editor's message.
-                        resume = db.conversation_resume_store.get_roleplay_resume_state(
-                            chat_id, conn=conn, lock_for_update=True, owner_client_id=str(current_user.id),
-                        )
-                        locked = resume.get("conversation")
-                        if not isinstance(locked, Mapping):
-                            raise CharactersRAGDBError("Message publication has incomplete conversation state")
-                        if (
-                            str(locked.get("client_id", "")).strip() != str(current_user.id).strip()
-                            or locked.get("scope_type") != "workspace"
-                            or locked.get("workspace_id") != scope.workspace_id
-                        ):
-                            raise HTTPException(status_code=404, detail=f"Chat session {chat_id} not found")
-                        if message_data.parent_message_id:
-                            db.message_store.lock_message_for_edit(message_data.parent_message_id, conn=conn)
-                            parent = db.get_message_by_id(message_data.parent_message_id, include_deleted=True, strict_images=True)
-                            if not parent or parent.get("deleted") or parent.get("conversation_id") != chat_id:
-                                raise HTTPException(status_code=404, detail="Parent message no longer belongs to this conversation")
-                        rate_limiter.validate_message_limit(chat_id, resume["message_count"] + 1)
-                        locked_conversation = db.get_conversation_by_id(chat_id)
-                        if not locked_conversation:
-                            raise NotFoundError("Conversation not found.")
-                        character_id = locked_conversation.get("character_id")
-                        character = (
-                            cast(_CharacterCardReader, db).get_character_card_by_id(character_id)
-                            if character_id else None
-                        )
-                        character_name = character.get("name", "Assistant") if character else "Assistant"
-                        user_name = locked_conversation.get("user_name", "User")
-                        published_id = _Character_Chat_Lib_facade.post_message_to_conversation(
-                            db=db, conversation_id=chat_id, character_name=character_name,
-                            message_content=message_data.content or "", is_user_message=is_user_message,
-                            parent_message_id=message_data.parent_message_id, image_data=image_data,
-                            image_mime_type=image_mime_type, sender_override=sender_override,
-                            owner_user_id=current_user.id, conn=conn,
-                            metadata_extra=message_data.metadata_extra, original_files=originals,
-                        )
-                        if not published_id:
-                            raise CharactersRAGDBError("Message publication returned no message ID")
-                        created_id = published_id
-                        if extra_decoded_images:
-                            images = extra_decoded_images if db.get_message_images(created_id, strict=True) else decoded_images
-                            for extra_bytes, extra_mime in images:
-                                db.append_message_image(created_id, extra_bytes, extra_mime, conn=conn, commit=False)
-                        published_msg = db.get_message_by_id(created_id, strict_images=True)
-                        if not published_msg:
-                            raise CharactersRAGDBError("Message publication could not read the created message")
-                        published_msg["content"] = replace_placeholders(
-                            published_msg.get("content") or "", character_name, user_name,
-                        )
-                        response = _convert_db_message_to_response(published_msg)
-                except KeywordPublicationCommittedCleanupError:
-                    if response is None:
-                        raise
-                    logger.warning("Workspace message committed but publication cleanup failed for chat {}", chat_id)
-            # Publication is durable and locks are released. Enrichment failure
-            # must not encourage clients to retry a message that was committed.
-            try:
-                from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
-
-                schedule_auto_tagging(db, chat_id, owner_user_id=current_user.id)
-            except Exception as exc:  # noqa: BLE001 - Never fail an already committed send for an optional trigger.
-                logger.warning("Postcommit auto-tagging scheduling failed for chat {}: {}", chat_id, type(exc).__name__)
-            return response
+            return _send_workspace_message(
+                db, chat_id, message_data, current_user, scope, rate_limiter,
+                decoded_images=decoded_images, originals=originals,
+            )
         elif originals:
             def save_originals() -> str:
                 """Persist workspace references together with all ordered files or neither."""

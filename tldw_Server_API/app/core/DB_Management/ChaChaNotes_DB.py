@@ -1957,7 +1957,7 @@ class CharactersRAGDB:
         self.writing_store = WritingStore(self)
         self.quiz_store = QuizStore(self)
         self.study_assistant_store = StudyAssistantStore(self)
-        self.note_clipper_store = NoteClipperStore(self)
+        self.note_clipper_store = NoteClipperStore(ctx)
         self.sync_outbox = SyncOutboxStore(ctx)
 
         if self.backend_type != BackendType.SQLITE:
@@ -3011,75 +3011,6 @@ class CharactersRAGDB:
             raise CharactersRAGDBError(f"Execute Many failed: {exc}") from exc
 
     # --- Transaction Context ---
-    @property
-    def in_transaction(self) -> bool:
-        """Whether the current operation already has a transaction.
-
-        Endpoint publication owners use this before acquiring process locks to
-        avoid borrowing an outer transaction with a reversed lock order.
-        PostgreSQL cannot distinguish raw BEGIN from an implicit transaction by
-        driver status. Publication owners must check before their own reads and
-        treat any pre-existing transaction as borrowed, never settle it.
-        """
-        if self.backend_type == BackendType.SQLITE:
-            return bool(self.get_connection().in_transaction)
-        backend = self._get_pinned_backend() or self.backend
-        raw = self._get_thread_connection()
-        driver_status = getattr(getattr(raw, "info", None), "transaction_status", None)
-        return bool(
-            getattr(self._connection_state(), "tx_depth", 0)
-            or cast("PostgreSQLBackend", backend)._tx_depth(raw)
-            or getattr(driver_status, "name", None) not in {None, "IDLE"}
-        )
-
-    def require_managed_transaction_connection(self, conn: Any) -> None:
-        """Require the current operation's ChaCha transaction before publication.
-
-        Native PostgreSQL backend transactions cannot safely use ambient ChaCha
-        metadata methods, which otherwise may commit the caller's transaction.
-        Foreign, idle, or native-only connections reject before any insertion.
-        """
-        current = self.get_connection()
-        if self.backend_type == BackendType.SQLITE:
-            valid = conn is current and current.in_transaction
-        else:
-            valid = (
-                isinstance(conn, BackendConnectionWrapper)
-                and conn._db is self
-                and conn._connection is current._connection
-                and getattr(self._connection_state(), "tx_depth", 0) > 0
-                and cast("PostgreSQLBackend", conn._backend)._tx_depth(conn._connection) == 0
-            )
-        if not valid:
-            raise InputError("Publication requires a connection from the current ChaCha transaction.")
-
-    @contextlib.contextmanager
-    def _tagging_read_snapshot(self) -> Iterator[object | None]:
-        """Own a short read snapshot, yielding no checkout for caller-owned work."""
-        state = self._connection_state()
-        if getattr(state, "borrowed", False) or getattr(state, "tx_depth", 0):
-            yield None
-            return
-        if getattr(getattr(state, "conn", None), "in_transaction", False) or self.get_connection().in_transaction:
-            yield None
-            return
-        checkout = state.conn
-        if self.backend_type == BackendType.SQLITE:
-            # Ordinary writes take BEGIN IMMEDIATE, which would block behind a deleter.
-            checkout.execute("BEGIN DEFERRED")
-            try:
-                yield checkout
-            finally:
-                checkout.rollback()
-        else:
-            read = BackendManagedTransaction(self, preserve_existing=True)
-            with read as conn:
-                if not read._managed or state.conn is not checkout:
-                    yield None
-                    return
-                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-                yield checkout
-
     def _keyword_publication(
         self, *, owner_client_ids: tuple[str, ...] | None = None
     ) -> contextlib.AbstractContextManager[Any]:
@@ -3087,12 +3018,6 @@ class CharactersRAGDB:
         from .chacha.keyword_publication import keyword_publication
 
         return keyword_publication(self, owner_client_ids=owner_client_ids)
-
-    def _require_keyword_publication(self, conn: Any, *, owner_client_id: str | None = None) -> None:
-        """Require the actual current admitted connection without acquiring."""
-        from .chacha.keyword_publication import require_keyword_publication
-
-        require_keyword_publication(self, conn, owner_client_id=owner_client_id)
 
     def transaction(self, *, preserve_existing: bool = False) -> TransactionContextManager | BackendManagedTransaction:
         """Optionally join driver-open caller work without committing or rolling it back."""
@@ -3397,263 +3322,6 @@ class CharactersRAGDB:
                 return int(cached) >= 63
             return postgres_schema._get_schema_version_postgres(self.ctx, None) >= 63
         return self._CURRENT_SCHEMA_VERSION >= 63
-
-    @staticmethod
-    def _serialize_note_clipper_json_field(value: Any, field_name: str) -> str:
-        if value is None:
-            return "{}"
-        if isinstance(value, str):
-            try:
-                json.loads(value)
-            except json.JSONDecodeError as exc:
-                raise InputError(f"{field_name} must be valid JSON when provided as a string.") from exc
-            return value
-        if isinstance(value, (dict, list)):
-            try:
-                return json.dumps(value)
-            except TypeError as exc:
-                raise InputError(f"{field_name} must be JSON serializable.") from exc
-        raise InputError(f"{field_name} must be a mapping, list, JSON string, or None.")
-
-    @staticmethod
-    def _is_canonical_uuid4(value: str) -> bool:
-        try:
-            parsed = uuid.UUID(value)
-        except (AttributeError, ValueError):
-            return False
-        return parsed.version == 4 and str(parsed) == value
-
-    def _fetch_note_clipper_document_row(
-        self,
-        *,
-        column: str,
-        value: str,
-        conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
-        include_deleted: bool = False,
-    ) -> dict[str, Any] | None:
-        if column not in {"clip_id", "note_id"}:
-            raise InputError("Unsupported note clipper document lookup column.")
-        owner_clause = "client_id = ? AND " if self.backend_type == BackendType.POSTGRESQL else ""
-        query = f"SELECT * FROM note_clipper_documents WHERE {owner_clause}{column} = ?"  # nosec B608
-        params: list[Any] = []
-        if owner_clause:
-            params.append(self.client_id)
-        params.append(value)
-        if not include_deleted:
-            query += " AND deleted = ?"
-            params.append(False if self.backend_type == BackendType.POSTGRESQL else 0)
-        if conn is None:
-            cursor = self.execute_query(query, tuple(params), read_only=True)
-        else:
-            prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
-            cursor = conn.execute(prepared_query, prepared_params or ())
-        row = cursor.fetchone()
-        return self._deserialize_row_fields(
-            row,
-            ["capture_metadata_json", "analysis_json", "content_budget_json"],
-        ) if row else None
-
-    def get_note_clipper_document_by_clip_id(self, clip_id: str) -> dict[str, Any] | None:
-        """Return the active clipper document for a clip id."""
-        return self._fetch_note_clipper_document_row(column="clip_id", value=clip_id)
-
-    def get_note_clipper_document_by_note_id(self, note_id: str) -> dict[str, Any] | None:
-        """Return the active clipper document for a note id."""
-        return self._fetch_note_clipper_document_row(column="note_id", value=note_id)
-
-    def upsert_note_clipper_document(
-        self,
-        *,
-        clip_id: str,
-        note_id: str,
-        clip_type: str,
-        source_url: str | None = None,
-        source_title: str | None = None,
-        capture_metadata: dict[str, Any] | list[Any] | str | None = None,
-        enrichments: dict[str, Any] | list[Any] | str | None = None,
-        content_budget: dict[str, Any] | list[Any] | str | None = None,
-        source_note_version: int | None = None,
-        conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
-    ) -> dict[str, Any]:
-        normalized_clip_id = str(clip_id).strip()
-        normalized_note_id = str(note_id).strip()
-        normalized_clip_type = str(clip_type).strip()
-        if not normalized_clip_id or not normalized_note_id:
-            raise InputError("clip_id and note_id are required.")
-        if not self._is_canonical_uuid4(normalized_note_id):
-            raise InputError("note_id must be a canonical UUIDv4 string.")
-        if not normalized_clip_type:
-            raise InputError("clip_type cannot be empty.")
-        if source_note_version is not None and (not isinstance(source_note_version, int) or source_note_version < 1):
-            raise InputError("source_note_version must be an integer >= 1 when provided.")
-
-        now = self._get_current_utc_timestamp_iso()
-        capture_metadata_json = self._serialize_note_clipper_json_field(capture_metadata, "capture_metadata")
-        analysis_json = self._serialize_note_clipper_json_field(enrichments, "enrichments")
-        content_budget_json = self._serialize_note_clipper_json_field(content_budget, "content_budget")
-        deleted_value = False if self.backend_type == BackendType.POSTGRESQL else 0
-        postgres = self.backend_type == BackendType.POSTGRESQL
-        if postgres:
-            query = (
-                "INSERT INTO note_clipper_documents ("
-                "client_id, clip_id, note_id, clip_type, source_url, source_title, capture_metadata_json, "
-                "analysis_json, content_budget_json, source_note_version, created_at, last_modified, deleted"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(client_id, clip_id) DO UPDATE SET "
-                "clip_type = excluded.clip_type, "
-                "source_url = excluded.source_url, "
-                "source_title = excluded.source_title, "
-                "capture_metadata_json = excluded.capture_metadata_json, "
-                "analysis_json = excluded.analysis_json, "
-                "content_budget_json = excluded.content_budget_json, "
-                "source_note_version = excluded.source_note_version, "
-                "last_modified = excluded.last_modified, "
-                "deleted = excluded.deleted"
-            )
-        else:
-            query = (
-                "INSERT INTO note_clipper_documents ("
-                "clip_id, note_id, clip_type, source_url, source_title, capture_metadata_json, "
-                "analysis_json, content_budget_json, source_note_version, created_at, last_modified, deleted"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(clip_id) DO UPDATE SET "
-                "clip_type = excluded.clip_type, "
-                "source_url = excluded.source_url, "
-                "source_title = excluded.source_title, "
-                "capture_metadata_json = excluded.capture_metadata_json, "
-                "analysis_json = excluded.analysis_json, "
-                "content_budget_json = excluded.content_budget_json, "
-                "source_note_version = excluded.source_note_version, "
-                "last_modified = excluded.last_modified, "
-                "deleted = excluded.deleted"
-            )
-        # A delayed save can finish its status write after a newer capture committed.
-        query += (
-            " WHERE note_clipper_documents.source_note_version IS NULL "
-            "OR excluded.source_note_version IS NULL "
-            "OR note_clipper_documents.source_note_version <= excluded.source_note_version"
-        )
-        params = (
-            *((self.client_id,) if postgres else ()),
-            normalized_clip_id,
-            normalized_note_id,
-            normalized_clip_type,
-            source_url,
-            source_title,
-            capture_metadata_json,
-            analysis_json,
-            content_budget_json,
-            source_note_version,
-            now,
-            now,
-            deleted_value,
-        )
-
-        def _execute(inner_conn: sqlite3.Connection | BackendConnectionWrapper) -> dict[str, Any]:
-            owner_clause = "client_id = ? AND " if postgres else ""
-            owner_params: tuple[Any, ...] = (self.client_id,) if postgres else ()
-            existing_mapping = inner_conn.execute(
-                f"SELECT note_id FROM note_clipper_documents WHERE {owner_clause}clip_id = ?",  # nosec B608
-                (*owner_params, normalized_clip_id),
-            ).fetchone()
-            if (
-                existing_mapping is not None
-                and str(existing_mapping["note_id"]) != normalized_note_id
-            ):
-                raise ConflictError(
-                    "Clip ID is already mapped to a different canonical note.",
-                    entity="note_clipper_documents",
-                    entity_id=normalized_clip_id,
-                )
-            note_row = inner_conn.execute(
-                f"SELECT id FROM notes WHERE {owner_clause}id = ? AND deleted = ?",  # nosec B608
-                (
-                    *owner_params,
-                    normalized_note_id,
-                    False if self.backend_type == BackendType.POSTGRESQL else 0,
-                ),
-            ).fetchone()
-            if note_row is None:
-                raise ConflictError(
-                    "Canonical note not found or deleted.",
-                    entity="notes",
-                    entity_id=normalized_note_id,
-                )
-            prepared_query, prepared_params = self._prepare_backend_statement(query, params)
-            inner_conn.execute(prepared_query, prepared_params or ())
-            document = self._fetch_note_clipper_document_row(
-                column="clip_id",
-                value=normalized_clip_id,
-                conn=inner_conn,
-            )
-            if document is None:
-                raise CharactersRAGDBError(
-                    f"Failed to read web clipper document for clip ID '{normalized_clip_id}'."
-                )
-            return document
-
-        if conn is None:
-            with self.transaction() as transaction_conn:
-                return _execute(transaction_conn)
-        return _execute(conn)
-
-    def record_note_clipper_save_outcome(
-        self,
-        *,
-        clip_id: str,
-        note_id: str,
-        expected_pending_budget: dict[str, Any],
-        content_budget: dict[str, Any],
-    ) -> bool:
-        """Replace the uniquely marked budget of the capture that produced the outcome."""
-        postgres = self.backend_type == BackendType.POSTGRESQL
-        owner_clause = " AND client_id = ?" if postgres else ""
-        owner_params = (self.client_id,) if postgres else ()
-        with self.transaction() as conn:
-            result = conn.execute(
-                "UPDATE note_clipper_documents SET content_budget_json = ?, last_modified = ? "
-                "WHERE clip_id = ? AND note_id = ? AND content_budget_json = ? "
-                f"AND deleted = ?{owner_clause}",  # nosec B608 - fixed owner clause.
-                (
-                    self._serialize_note_clipper_json_field(content_budget, "content_budget"),
-                    self._get_current_utc_timestamp_iso(),
-                    clip_id,
-                    note_id,
-                    self._serialize_note_clipper_json_field(expected_pending_budget, "content_budget"),
-                    False if postgres else 0,
-                    *owner_params,
-                ),
-            )
-            return result.rowcount == 1
-
-    def update_note_clipper_analysis(
-        self,
-        *,
-        clip_id: str,
-        note_id: str,
-        enrichments: dict[str, Any],
-        source_note_version: int,
-        conn: sqlite3.Connection | BackendConnectionWrapper,
-    ) -> None:
-        """Update a live clip's analysis on the note checkout, without replacing its capture budget."""
-        postgres = self.backend_type == BackendType.POSTGRESQL
-        owner_clause = " AND client_id = ?" if postgres else ""
-        owner_params = (self.client_id,) if postgres else ()
-        result = conn.execute(
-            "UPDATE note_clipper_documents SET analysis_json = ?, source_note_version = ?, last_modified = ? "
-            f"WHERE clip_id = ? AND note_id = ? AND deleted = ?{owner_clause}",  # nosec B608 - fixed owner clause.
-            (
-                self._serialize_note_clipper_json_field(enrichments, "enrichments"),
-                source_note_version,
-                self._get_current_utc_timestamp_iso(),
-                clip_id,
-                note_id,
-                False if postgres else 0,
-                *owner_params,
-            ),
-        )
-        if result.rowcount != 1:
-            raise ConflictError("Clip document not found.", entity="note_clipper_documents", entity_id=clip_id)
 
     def _initialize_schema(self) -> bool:
         """Initialize stores and report whether this was more than a SQLite probe."""
@@ -4084,7 +3752,7 @@ class CharactersRAGDB:
                 if limit and isinstance(limit, int):
                     query += " LIMIT ?"
                     params = ("assistant", limit)
-                cur = self.execute_query(query, params)
+                cur = self.execute_query(query, params, read_only=True)
                 rows = [dict(r) for r in cur.fetchall()]
             else:
                 q = "SELECT id, content, version FROM messages WHERE sender = %s AND deleted = false"
@@ -4545,7 +4213,7 @@ class CharactersRAGDB:
             query += " LIMIT ? OFFSET ?"
             params.extend([limit, offset])
         try:
-            cursor = self.execute_query(query, tuple(params))
+            cursor = self.execute_query(query, tuple(params), read_only=True)
             return [item for row in cursor.fetchall() if (item := self._skill_row_to_dict(row))]
         except CharactersRAGDBError as exc:
             logger.error(f"Database error listing skills: {exc}")
@@ -4576,7 +4244,7 @@ class CharactersRAGDB:
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         query = f"SELECT COUNT(*) AS cnt FROM skill_registry {where_sql}"  # nosec B608
         try:
-            cursor = self.execute_query(query, tuple(params))
+            cursor = self.execute_query(query, tuple(params), read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
         except CharactersRAGDBError as exc:
@@ -4592,7 +4260,7 @@ class CharactersRAGDB:
             query += " AND deleted = ?"
             params.append(self._skill_bool_value(False))
         try:
-            cursor = self.execute_query(query, tuple(params))
+            cursor = self.execute_query(query, tuple(params), read_only=True)
             return self._skill_row_to_dict(cursor.fetchone())
         except CharactersRAGDBError as exc:
             logger.error(f"Database error fetching skill '{name}': {exc}")
@@ -4608,6 +4276,7 @@ class CharactersRAGDB:
             cursor = self.execute_query(
                 "SELECT * FROM skill_registry WHERE uuid = ?",
                 (normalized_uuid,),
+                read_only=True,
             )
             return self._skill_row_to_dict(cursor.fetchone())
         except CharactersRAGDBError as exc:
@@ -4935,6 +4604,7 @@ class CharactersRAGDB:
             cursor = self.execute_query(
                 query,
                 (self._skill_bool_value(True), limit, offset),
+                read_only=True,
             )
             return [item for row in cursor.fetchall() if (item := self._skill_row_to_dict(row))]
         except CharactersRAGDBError as exc:
@@ -4948,6 +4618,7 @@ class CharactersRAGDB:
             cursor = self.execute_query(
                 "SELECT COUNT(*) AS cnt FROM skill_registry WHERE deleted = ?",
                 (self._skill_bool_value(True),),
+                read_only=True,
             )
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
@@ -5544,7 +5215,7 @@ class CharactersRAGDB:
         if logical_table_name == "keywords":
             if owner_client_id is OwnerScope.NOT_APPLICABLE:
                 raise InputError("Keyword deletion requires a selected owner")
-            self._require_keyword_publication(self.get_connection(), owner_client_id=owner_client_id)
+            require_keyword_publication(self, self.get_connection(), owner_client_id=owner_client_id)
         try:
             with self.transaction() as conn:
                 try:
@@ -5637,7 +5308,7 @@ class CharactersRAGDB:
             owner_sql, owner_params = (" AND n.client_id = ?", [self.client_id]) if is_postgres else ("", [])
             deleted = "FALSE" if is_postgres else "0"
             query = f"SELECT COUNT(*) AS cnt FROM notes n WHERE n.deleted = {deleted}{owner_sql} AND ({substring_match})"  # nosec B608
-            row = self.execute_query(query, (*owner_params, *substring_params)).fetchone()
+            row = self.execute_query(query, (*owner_params, *substring_params), read_only=True).fetchone()
             return int(row["cnt"]) if row else 0
 
         if is_postgres:
@@ -5649,7 +5320,7 @@ class CharactersRAGDB:
                   AND n.notes_fts_tsv @@ to_tsquery('english', ?)
             """
             try:
-                cursor = self.execute_query(query, (self.client_id, tsquery))
+                cursor = self.execute_query(query, (self.client_id, tsquery), read_only=True)
                 row = cursor.fetchone()
                 return int(row["cnt"]) if row else 0
             except CharactersRAGDBError as exc:
@@ -5665,7 +5336,7 @@ class CharactersRAGDB:
                   AND main.deleted = 0
         """
         try:
-            cursor = self.execute_query(query, (safe_search_term,))
+            cursor = self.execute_query(query, (safe_search_term,), read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
         except CharactersRAGDBError as exc:
@@ -5693,7 +5364,7 @@ class CharactersRAGDB:
             params = (self.client_id,)
         try:
             # Category selects a fixed allowlisted query; no user input enters SQL.
-            cursor = self.execute_query(query, params)  # nosec B608
+            cursor = self.execute_query(query, params, read_only=True)  # nosec B608
             row = cursor.fetchone()
             if not row:
                 return 0
@@ -5727,7 +5398,7 @@ class CharactersRAGDB:
             params = (self.client_id,)
         try:
             # Category selects a fixed allowlisted query; no user input enters SQL.
-            cursor = self.execute_query(query, params)  # nosec B608
+            cursor = self.execute_query(query, params, read_only=True)  # nosec B608
             ids: list[str] = []
             for row in cursor.fetchall() or []:
                 try:
@@ -6022,7 +5693,7 @@ class CharactersRAGDB:
             where_deleted = " AND deleted = ?"
             params.append(False if self.backend_type == BackendType.POSTGRESQL else 0)
         query = f"SELECT * FROM moodboards WHERE id = ?{scope}{where_deleted}"  # nosec B608
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return self._deserialize_moodboard_row(cursor.fetchone())
 
     def list_moodboards(
@@ -6080,7 +5751,7 @@ class CharactersRAGDB:
             "LIMIT ? OFFSET ?"
         )
         params.extend([limit, offset])
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         rows = cursor.fetchall()
         return [item for row in rows if (item := self._deserialize_moodboard_row(row)) is not None]
 
@@ -6124,7 +5795,7 @@ class CharactersRAGDB:
         where_clause = " WHERE " + " AND ".join(predicates) if predicates else ""
 
         query = f"SELECT COUNT(*) AS total FROM moodboards{where_clause}"  # nosec B608
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         row = cursor.fetchone()
         return int(row["total"]) if row and row["total"] is not None else 0
 
@@ -6826,7 +6497,7 @@ class CharactersRAGDB:
             f"WHERE {' AND '.join(where_clauses)} "
             f"ORDER BY {_utc_timestamp_expr(self.backend_type, 'n.last_modified')} DESC, n.id DESC"
         )
-        cursor = self.execute_query(query, tuple(params))
+        cursor = self.execute_query(query, tuple(params), read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     def count_moodboard_notes(self, moodboard_id: int) -> int:
@@ -6859,7 +6530,7 @@ class CharactersRAGDB:
                 cursor = conn.execute(count_query, union_params)
                 row = cursor.fetchone()
                 return int(row["total"]) if row and row["total"] is not None else 0
-        cursor = self.execute_query(count_query, union_params)
+        cursor = self.execute_query(count_query, union_params, read_only=True)
         row = cursor.fetchone()
         return int(row["total"]) if row and row["total"] is not None else 0
 
@@ -6920,7 +6591,7 @@ class CharactersRAGDB:
                 cursor = conn.execute(page_query, page_params)
                 paged = [dict(row) for row in cursor.fetchall()]
         else:
-            cursor = self.execute_query(page_query, page_params)
+            cursor = self.execute_query(page_query, page_params, read_only=True)
             paged = [dict(row) for row in cursor.fetchall()]
 
         note_ids = [str(item.get("id")) for item in paged if item.get("id") is not None]
@@ -6965,7 +6636,7 @@ class CharactersRAGDB:
         try:
             with scope as conn:
                 if keyword_parent is not None:
-                    self._require_keyword_publication(conn, owner_client_id=owner_client_id if isinstance(owner_client_id, str) else None)
+                    require_keyword_publication(self, conn, owner_client_id=owner_client_id if isinstance(owner_client_id, str) else None)
                     self._require_selected_owner_row(conn, parent, col1_val, owner_client_id)
                     subject_active = True
                     if self.backend_type == BackendType.SQLITE and operation == "link":
@@ -7733,6 +7404,7 @@ class CharactersRAGDB:
             "FROM quiz_questions AS qq JOIN quizzes AS q ON q.id = qq.quiz_id "
             f"WHERE qq.id = ?{parent_clause}{owner_clause}",  # nosec B608
             tuple(params),
+            read_only=True,
         ).fetchone()
         if row and str(row["activity_type"]) != "questions":
             raise self._quiz_not_found(int(row["quiz_id"]))
@@ -8111,9 +7783,9 @@ class CharactersRAGDB:
                 f"WHERE s.quiz_id = ? {station_deleted_clause} AND q.client_id = ?"  # nosec B608
             )
             params = (quiz_id, self.client_id)
-            rows = self.execute_query(query, (*params, limit, offset)).fetchall()
+            rows = self.execute_query(query, (*params, limit, offset), read_only=True).fetchall()
             items = [self._deserialize_osce_station_row(row) for row in rows]
-            count_row = self.execute_query(count_query, params).fetchone()
+            count_row = self.execute_query(count_query, params, read_only=True).fetchone()
             return {
                 "items": [item for item in items if item is not None],
                 "count": int(count_row["count"]) if count_row else 0,
@@ -8123,9 +7795,9 @@ class CharactersRAGDB:
             f"WHERE quiz_id = ? {deleted_clause} ORDER BY order_index ASC, id ASC LIMIT ? OFFSET ?"  # nosec B608
         )
         count_query = f"SELECT COUNT(*) AS count FROM osce_stations WHERE quiz_id = ? {deleted_clause}"  # nosec B608
-        rows = self.execute_query(query, (quiz_id, limit, offset)).fetchall()
+        rows = self.execute_query(query, (quiz_id, limit, offset), read_only=True).fetchall()
         items = [self._deserialize_osce_station_row(row) for row in rows]
-        count_row = self.execute_query(count_query, (quiz_id,)).fetchone()
+        count_row = self.execute_query(count_query, (quiz_id,), read_only=True).fetchone()
         return {
             "items": [item for item in items if item is not None],
             "count": int(count_row["count"]) if count_row else 0,
@@ -8543,11 +8215,13 @@ class CharactersRAGDB:
             f"{join_clause}{where_clause} "  # nosec B608
             "ORDER BY a.last_modified_at DESC, a.id DESC LIMIT ? OFFSET ?",
             (*params, limit, offset),
+            read_only=True,
         ).fetchall()
         count_row = self.execute_query(
             f"SELECT COUNT(*) AS count FROM osce_practice_attempts AS a"  # nosec B608
             f"{join_clause}{where_clause}",  # nosec B608
             tuple(params),
+            read_only=True,
         ).fetchone()
 
         from tldw_Server_API.app.services.osce_practice import summarize_osce_attempt
@@ -9030,10 +8704,10 @@ class CharactersRAGDB:
         )
         count_query = f"SELECT COUNT(*) AS count FROM quizzes WHERE {where_sql}"  # nosec B608
         try:
-            cursor = self.execute_query(query, tuple(params + [limit, offset]))
+            cursor = self.execute_query(query, tuple(params + [limit, offset]), read_only=True)
             items = [self._deserialize_quiz_row(row) for row in cursor.fetchall()]
             items = [item for item in items if item is not None]
-            count_cursor = self.execute_query(count_query, tuple(params))
+            count_cursor = self.execute_query(count_query, tuple(params), read_only=True)
             count_row = count_cursor.fetchone()
             total = int(count_row["count"]) if count_row else 0
             return {"items": items, "count": total}  # noqa: TRY300
@@ -9302,7 +8976,7 @@ class CharactersRAGDB:
             )
             params = (question_id, quiz_id) if quiz_id is not None else (question_id,)
         try:
-            cursor = self.execute_query(query, params)
+            cursor = self.execute_query(query, params, read_only=True)
             row = cursor.fetchone()
             return self._deserialize_quiz_question(row) if row else None
         except CharactersRAGDBError:  # noqa: TRY203
@@ -9358,7 +9032,7 @@ class CharactersRAGDB:
         )
         count_query = f"SELECT COUNT(*) AS count FROM quiz_questions WHERE {where_sql} {fts_filter}"  # nosec B608
         try:
-            cursor = self.execute_query(query, tuple(query_params))
+            cursor = self.execute_query(query, tuple(query_params), read_only=True)
             items: list[dict[str, Any]] = []
             for row in cursor.fetchall():
                 question = self._deserialize_quiz_question(row)
@@ -9367,7 +9041,7 @@ class CharactersRAGDB:
                 if not include_answers:
                     question = self._public_quiz_question(question)
                 items.append(question)
-            count_cursor = self.execute_query(count_query, tuple(params))
+            count_cursor = self.execute_query(count_query, tuple(params), read_only=True)
             count_row = count_cursor.fetchone()
             total = int(count_row["count"]) if count_row else 0
             return {"items": items, "count": total}  # noqa: TRY300
@@ -9809,12 +9483,12 @@ class CharactersRAGDB:
         )
         count_query = f"SELECT COUNT(*) AS count FROM {from_clause} WHERE {where_sql}"  # nosec B608
         try:
-            cursor = self.execute_query(query, tuple(params + [limit, offset]))
+            cursor = self.execute_query(query, tuple(params + [limit, offset]), read_only=True)
             items = [dict(row) for row in cursor.fetchall()]
             for item in items:
                 item["started_at"] = self._osce_timestamp(item.get("started_at"))
                 item["completed_at"] = self._osce_timestamp(item.get("completed_at"))
-            count_cursor = self.execute_query(count_query, tuple(params))
+            count_cursor = self.execute_query(count_query, tuple(params), read_only=True)
             count_row = count_cursor.fetchone()
             total = int(count_row["count"]) if count_row else 0
             return {"items": items, "count": total}  # noqa: TRY300
@@ -10240,6 +9914,7 @@ class CharactersRAGDB:
                 "source_ref_id, created_at, last_modified, client_id, version "
                 "FROM quiz_remediation_conversions WHERE id = ?",
                 (conversion_id,),
+                read_only=True,
             ).fetchone()
             payload = self._deserialize_quiz_remediation_conversion_row(created)
             if not payload:
@@ -10295,6 +9970,7 @@ class CharactersRAGDB:
                 "source_ref_id, created_at, last_modified, client_id, version "
                 "FROM quiz_remediation_conversions WHERE id = ?",
                 (conversion_id,),
+                read_only=True,
             ).fetchone()
             return self._deserialize_quiz_remediation_conversion_row(row)
         except sqlite3.Error as exc:
@@ -10316,6 +9992,7 @@ class CharactersRAGDB:
                 "FROM quiz_remediation_conversions qrc WHERE qrc.attempt_id = ? AND qrc.status = ? "
                 "ORDER BY qrc.question_id ASC, qrc.created_at DESC, qrc.id DESC",
                 ("superseded", int(attempt_id), "active"),
+                read_only=True,
             )
             items = [
                 item
@@ -10329,6 +10006,7 @@ class CharactersRAGDB:
                 "SELECT COUNT(*) AS count FROM quiz_remediation_conversions "
                 "WHERE attempt_id = ? AND status = ?",
                 (int(attempt_id), "superseded"),
+                read_only=True,
             ).fetchone()
             superseded_count = int(count_row["count"]) if count_row else 0
             return {
@@ -10939,7 +10617,7 @@ class CharactersRAGDB:
         deleted_clause = "" if include_deleted else "AND deleted = 0"
         query = f"SELECT * FROM writing_sessions WHERE id = ? {deleted_clause}"  # nosec B608
         try:
-            cursor = self.execute_query(query, (session_id,))
+            cursor = self.execute_query(query, (session_id,), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -10971,7 +10649,7 @@ class CharactersRAGDB:
             "ORDER BY last_modified DESC LIMIT ? OFFSET ?"
         )
         try:
-            cursor = self.execute_query(query, (limit, offset))
+            cursor = self.execute_query(query, (limit, offset), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as exc:
             logger.error(f"Database error listing writing sessions: {exc}")
@@ -10989,7 +10667,7 @@ class CharactersRAGDB:
         """
         query = "SELECT COUNT(*) AS cnt FROM writing_sessions WHERE deleted = 0"
         try:
-            cursor = self.execute_query(query)
+            cursor = self.execute_query(query, read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
         except CharactersRAGDBError as exc:
@@ -11401,7 +11079,7 @@ class CharactersRAGDB:
             "ORDER BY name ASC LIMIT ? OFFSET ?"
         )
         try:
-            cursor = self.execute_query(query, (limit, offset))
+            cursor = self.execute_query(query, (limit, offset), read_only=True)
             items = []
             for row in cursor.fetchall():
                 item = dict(row)
@@ -11432,7 +11110,7 @@ class CharactersRAGDB:
         """
         query = "SELECT COUNT(*) AS cnt FROM writing_templates WHERE deleted = 0"
         try:
-            cursor = self.execute_query(query)
+            cursor = self.execute_query(query, read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
         except CharactersRAGDBError as exc:
@@ -11604,7 +11282,7 @@ class CharactersRAGDB:
             "ORDER BY order_index ASC, name ASC LIMIT ? OFFSET ?"
         )
         try:
-            cursor = self.execute_query(query, (limit, offset))
+            cursor = self.execute_query(query, (limit, offset), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as exc:
             logger.error(f"Database error listing writing themes: {exc}")
@@ -11622,7 +11300,7 @@ class CharactersRAGDB:
         """
         query = "SELECT COUNT(*) AS cnt FROM writing_themes WHERE deleted = 0"
         try:
-            cursor = self.execute_query(query)
+            cursor = self.execute_query(query, read_only=True)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
         except CharactersRAGDBError as exc:
@@ -11768,7 +11446,7 @@ class CharactersRAGDB:
             raise InputError("Wordcloud ID cannot be empty.")  # noqa: TRY003
         query = "SELECT * FROM writing_wordclouds WHERE id = ?"
         try:
-            cursor = self.execute_query(query, (str(wordcloud_id),))
+            cursor = self.execute_query(query, (str(wordcloud_id),), read_only=True)
             row = cursor.fetchone()
             if not row:
                 return None
@@ -11885,7 +11563,7 @@ class CharactersRAGDB:
         )
 
         try:
-            cursor = self.execute_query(query, (*params, limit))
+            cursor = self.execute_query(query, (*params, limit), read_only=True)
             entries: list[dict[str, Any]] = []
             for row in cursor.fetchall():
                 entry = dict(row)
@@ -12098,6 +11776,7 @@ class CharactersRAGDB:
              LIMIT 1
             """,  # nosec B608
             tuple(params),
+            read_only=True,
         )
         return self._chat_grammar_from_row(cursor.fetchone())
 
@@ -12131,6 +11810,7 @@ class CharactersRAGDB:
              LIMIT ? OFFSET ?
             """,  # nosec B608
             tuple(params),
+            read_only=True,
         )
         return [
             grammar
@@ -12156,6 +11836,7 @@ class CharactersRAGDB:
         cursor = self.execute_query(
             f"SELECT COUNT(*) AS cnt FROM chat_grammars WHERE {' AND '.join(conditions)}",  # nosec B608
             tuple(params),
+            read_only=True,
         )
         row = cursor.fetchone()
         return int(row["cnt"] if row else 0)
@@ -12341,6 +12022,7 @@ class CharactersRAGDB:
              LIMIT 1
             """,
             (preset_id_value, active_value),
+            read_only=True,
         )
         return self._prompt_preset_from_row(cursor.fetchone())
 
@@ -12356,6 +12038,7 @@ class CharactersRAGDB:
              ORDER BY last_modified DESC, preset_id ASC
             """,
             (active_value,),
+            read_only=True,
         )
         return [
             preset
@@ -12880,7 +12563,6 @@ for _persona_state_store_method in (
     "_persona_visual_candidate_row_to_dict",
     "_persona_visual_library_item_row_to_dict",
     "_normalize_persona_visual_library_tags",
-    "_require_persona_visual_library_item_owner",
     "_normalize_persona_visual_enum",
     "_require_persona_visual_pack_owner",
     "_persona_scope_rule_row_to_dict",
@@ -13153,6 +12835,7 @@ from tldw_Server_API.app.core.DB_Management.chacha import (
     schema_bootstrap,
     sqlite_schema,
 )
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import require_keyword_publication
 from tldw_Server_API.app.core.DB_Management.chacha.migrations import (
     bind,
     sqlite_steps,

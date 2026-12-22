@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from tldw_Server_API.app.core.DB_Management.chacha import sqlite_schema
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import require_keyword_publication
 from tldw_Server_API.app.core.Notes_Graph.suggestion_content import content_fingerprint
 
 from ..ChaChaNotes_DB import BackendConnectionWrapper, BackendType
@@ -265,7 +266,7 @@ class NoteGraphSuggestionStore:
         publication_conn: SuggestionConnection | None = None,
     ) -> SuggestionReadT:
         if publication_conn is not None:
-            self._db._require_keyword_publication(publication_conn)
+            require_keyword_publication(self._db, publication_conn)
             self._set_dataset_scope(publication_conn, dataset_id, allow_unbound_legacy_read=allow_unbound_legacy_read)
             return fn(publication_conn)
         with self._db.transaction() as conn:

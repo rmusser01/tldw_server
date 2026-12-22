@@ -12,6 +12,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import tagging_read_snapshot
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -255,7 +256,7 @@ def _auto_tag_snapshot(
     min_new_messages: int,
 ) -> AutoTagResult:
     """Read a stable input, compute outside the transaction, then publish through the appropriate authority."""
-    with db._tagging_read_snapshot() as checkout:
+    with tagging_read_snapshot(db) as checkout:
         if checkout is None:
             return AutoTagResult(conversation_id, False, "borrowed_transaction", None, [])
         conversation = db.get_conversation_by_id(conversation_id)

@@ -434,6 +434,7 @@ class VNProfileSnapshotRepository:
             WHERE owner_user_id = ? AND id IN (SELECT value FROM json_each(?))
             """,
             (owner_user_id, _json_dump(sorted(snapshot_ids))),
+            read_only=True,
         )
         return {int(row["id"]): _decode_snapshot(row) for row in cursor.fetchall()}
 
@@ -443,6 +444,7 @@ class VNProfileSnapshotRepository:
         cursor = self.db.execute_query(
             "SELECT * FROM vn_profile_snapshots WHERE id = ? AND owner_user_id = ?",
             (snapshot_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_snapshot(row) if row is not None else None
@@ -1267,6 +1269,7 @@ class VNPolicyRepository:
         cursor = self.db.execute_query(
             "SELECT * FROM vn_profile_snapshots WHERE id = ? AND owner_user_id = ?",
             (snapshot_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_snapshot(row) if row is not None else None
@@ -1309,7 +1312,8 @@ class VNPolicyRepository:
         _validate_table_name(table_name)
         where_clause = "" if include_disabled else "WHERE disabled = 0"
         total_cursor = self.db.execute_query(
-            f"SELECT COUNT(*) FROM {table_name} {where_clause}"  # nosec B608
+            f"SELECT COUNT(*) FROM {table_name} {where_clause}",  # nosec B608
+            read_only=True,
         )
         total = int(total_cursor.fetchone()[0])
         cursor = self.db.execute_query(
@@ -1321,6 +1325,7 @@ class VNPolicyRepository:
             LIMIT ? OFFSET ?
             """,  # nosec B608
             (max(1, min(int(limit), 100)), max(0, int(offset))),
+            read_only=True,
         )
         return [_decode_profile(row) for row in cursor.fetchall()], total
 
@@ -1337,6 +1342,7 @@ class VNPolicyRepository:
         cursor = self.db.execute_query(
             f"SELECT * FROM {table_name} WHERE {where_clause}",  # nosec B608
             (profile_id,),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_profile(row) if row is not None else None
@@ -1487,6 +1493,7 @@ class VNPolicyRepository:
             ORDER BY version ASC
             """,  # nosec B608
             (profile_id,),
+            read_only=True,
         )
         return [_decode_profile_version(row) for row in cursor.fetchall()]
 

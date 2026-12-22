@@ -1572,7 +1572,8 @@ def set_flashcard_tags(card_uuid: str, payload: FlashcardTagsUpdate, db: Charact
         card = None
         try:
             with db._keyword_publication():
-                db.flashcard_store.set_flashcard_tags(card_uuid, payload.tags)
+                if not db.flashcard_store.set_flashcard_tags(card_uuid, payload.tags):
+                    raise HTTPException(status_code=404, detail="Flashcard not found or not updated")
                 card = db.flashcard_store.get_flashcard(card_uuid)
                 if not card:
                     raise HTTPException(status_code=404, detail="Flashcard not found")

@@ -250,6 +250,25 @@ def test_note_duplicate_and_projection_unique_errors_remain_distinct(pg_notes, m
     assert db.get_note_by_id("projection-failure") is None
 
 
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda db, note_id: db.search_notes("Lifecycle"),
+        lambda db, note_id: db.search_notes_with_keywords("Lifecycle", ["Lifecycle"]),
+        lambda db, note_id: db.count_notes_matching_keywords(None, ["Lifecycle"]),
+        lambda db, note_id: db.search_keywords("Lifecycle"),
+        lambda db, note_id: db.get_note_studio_document(note_id),
+    ],
+    ids=["search", "search-with-keywords", "count-by-keyword", "search-keywords", "studio-document"],
+)
+def test_note_can_be_saved_after_a_read_on_the_same_connection(pg_notes, read):
+    """A finished read must not leave a transaction that blocks the next save."""
+    db, note_id = pg_notes
+    read(db, note_id)
+    assert db.get_connection()._connection.info.transaction_status.name == "IDLE"
+    assert db.update_note(note_id, {"title": "Saved after reading"}, expected_version=1)
+
+
 @pytest.mark.parametrize("delete_method", ["soft_delete_note", "delete_note"])
 def test_owned_note_mutations_and_keyword_reads_use_postgres_booleans(pg_notes, delete_method):
     db, note_id = pg_notes

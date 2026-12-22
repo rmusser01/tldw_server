@@ -3072,6 +3072,7 @@ class NotesDBRetriever(BaseRetriever):
                 params,
                 log_params=False,
                 log_errors=False,
+                read_only=True,
             )
             rows = _read_slides_source_candidate_rows(cursor)
         except Exception as exc:  # noqa: BLE001 - closed boundary normalizes DB failures
@@ -3174,6 +3175,7 @@ class NotesDBRetriever(BaseRetriever):
                 tuple(params),
                 log_params=False,
                 log_errors=False,
+                read_only=True,
             )
             rows = _read_slides_source_projection_rows(
                 cursor,
@@ -4006,6 +4008,7 @@ class ChatHistoryRetriever(BaseRetriever):
                 params,
                 log_params=False,
                 log_errors=False,
+                read_only=True,
             )
             rows = _read_slides_source_candidate_rows(cursor)
         except Exception as exc:  # noqa: BLE001 - closed boundary normalizes DB failures
@@ -4115,6 +4118,7 @@ class ChatHistoryRetriever(BaseRetriever):
                 tuple(params),
                 log_params=False,
                 log_errors=False,
+                read_only=True,
             )
             rows = _read_slides_source_projection_rows(
                 cursor,

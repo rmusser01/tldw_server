@@ -3366,21 +3366,21 @@ class FlashcardStore:
                         conn, self._parse_flashcard_tags(tags if tags is not None else updates["tags_json"]),
                         replacing_flashcard_id=card_id,
                     )
-                    self._replace_flashcard_keyword_links(conn, card_id, desired)
                     set_parts.append("tags_json = ?")
                     params.append(self._keyword_tags_json(desired))
                 version_filter = " AND version = ?" if expected_version is not None else ""
                 version_params = (expected_version,) if expected_version is not None else ()
                 query = f"UPDATE flashcards SET {', '.join(set_parts)} WHERE id = ? AND deleted = 0{version_filter}{owner_filter}"  # nosec B608
                 rc = conn.execute(query, (*params, card_id, *version_params, *owner_params)).rowcount
-                if tagging and rc != 1:
-                    raise CharactersRAGDBError("Flashcard tag mirror write failed")
-                if rc == 0 and expected_version is not None:
-                    raise ConflictError("Version mismatch updating flashcard", entity="flashcards", identifier=card_uuid)
+                if rc <= 0:
+                    return False
+                if tagging:
+                    # Links change only once the card row has accepted the edit.
+                    self._replace_flashcard_keyword_links(conn, card_id, desired)
                 if edits_text and any(field in updates and row[field] != updates[field] for field in text_fields):
                     referenced = extract_flashcard_asset_uuids(*(updates.get(field, row[field]) for field in text_fields))
                     self._reconcile_flashcard_assets_locked(conn, card_uuid, referenced)
-                return int(rc) > 0
+                return True
         except (BackendDatabaseError, sqlite3.Error) as e:
             raise CharactersRAGDBError(f"Failed to update flashcard: {e}") from e
 
@@ -4008,7 +4008,7 @@ class FlashcardStore:
               FROM suggestion_snapshots
              WHERE id = ? AND deleted = 0
         """
-        cursor = self._ctx.execute_query(query + owner_clause, (snapshot_id, *owner_params))
+        cursor = self._ctx.execute_query(query + owner_clause, (snapshot_id, *owner_params), read_only=True)
         row = cursor.fetchone()
         return self._ctx.deserialize_row_fields(row, _SUGGESTION_SNAPSHOT_JSON_FIELDS)
 
@@ -4057,7 +4057,7 @@ class FlashcardStore:
              WHERE anchor_type = ? AND anchor_id = ? AND {deleted_clause}{owner_clause}
              ORDER BY id DESC
         """  # nosec B608
-        cursor = self._ctx.execute_query(query, (anchor_type, anchor_id, *owner_params))
+        cursor = self._ctx.execute_query(query, (anchor_type, anchor_id, *owner_params), read_only=True)
         return [
             item
             for row in cursor.fetchall()
@@ -4189,6 +4189,7 @@ class FlashcardStore:
         cursor = self._ctx.execute_query(
             query,
             (snapshot_id, target_service, target_type, target_id, selection_fingerprint, *owner_params),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row else None
@@ -4329,6 +4330,7 @@ class FlashcardStore:
         cursor = self._ctx.execute_query(
             query,
             (int(snapshot_id), target_service, target_type, selection_fingerprint, *owner_params),
+            read_only=True,
         )
         row = cursor.fetchone()
         return dict(row) if row else None
@@ -4642,7 +4644,7 @@ class FlashcardStore:
              WHERE spc.study_pack_id = ? AND {deleted_clause}{owner_clause}
              ORDER BY spc.id
         """  # nosec B608
-        cursor = self._ctx.execute_query(query, (study_pack_id, *owner_params))
+        cursor = self._ctx.execute_query(query, (study_pack_id, *owner_params), read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     def add_flashcard_citations(self, flashcard_uuid: str, citations: list[dict[str, Any]]) -> int:

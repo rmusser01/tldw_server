@@ -4626,6 +4626,29 @@ def _client_chat_replay_response(
     )
 
 
+def _resolve_new_chat_assistant(
+    db: CharactersRAGDB, session_data: ChatSessionCreate, user_id: str
+) -> tuple[dict[str, Any] | None, str]:
+    """Return the selected character, if any, and the name the new chat shows for its assistant."""
+    if session_data.assistant_kind == "persona":
+        persona_profile = db.get_persona_profile(session_data.assistant_id or "", user_id=user_id)
+        if not persona_profile:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Persona with ID {session_data.assistant_id} not found",
+            )
+        return None, persona_profile.get("name") or "Assistant"
+    if session_data.assistant_kind == "character":
+        character = db.get_character_card_by_id(session_data.character_id)
+        if not character:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Character with ID {session_data.character_id} not found"
+            )
+        return character, character.get("name") or "Assistant"
+    return None, "Assistant"
+
+
 @router.post("/", response_model=ChatSessionResponse, status_code=status.HTTP_201_CREATED,
              summary="Create a new chat session", tags=["Chat Sessions"],
              dependencies=[Depends(require_expected_user)],
@@ -4738,26 +4761,7 @@ async def create_chat_session(
                 detail="Quota enforcement unavailable. Please try again later."
             ) from e
 
-        character: dict[str, Any] | None = None
-        persona_profile: dict[str, Any] | None = None
-        assistant_display_name = "Assistant"
-
-        if session_data.assistant_kind == "persona":
-            persona_profile = db.get_persona_profile(session_data.assistant_id or "", user_id=str(current_user.id))
-            if not persona_profile:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Persona with ID {session_data.assistant_id} not found",
-                )
-            assistant_display_name = persona_profile.get("name") or assistant_display_name
-        elif session_data.assistant_kind == "character":
-            character = db.get_character_card_by_id(session_data.character_id)
-            if not character:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Character with ID {session_data.character_id} not found"
-                )
-            assistant_display_name = character.get("name") or assistant_display_name
+        character, assistant_display_name = _resolve_new_chat_assistant(db, session_data, str(current_user.id))
 
         # Validate parent conversation (if any) for ownership and root lineage
         parent_conversation = None

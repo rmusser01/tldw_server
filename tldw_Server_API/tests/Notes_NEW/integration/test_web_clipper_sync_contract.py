@@ -124,7 +124,7 @@ def test_active_ready_arbitrary_clip_id_maps_to_owner_scoped_uuid_note(
 
     result = service.save_clip(request)
 
-    document = db.get_note_clipper_document_by_clip_id("clip-123")
+    document = db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-123")
     assert document is not None
     expected_note_id = stable_note_id("web-clipper", "user-1\0clip-123")
     assert result.clip_id == "clip-123"
@@ -241,7 +241,7 @@ def test_active_save_rejects_deleted_migrated_mapping_before_sync_projection(
     )
     assert migrated_note_id != computed_note_id
     assert db.add_note(title="Migrated clip", content="Body", note_id=migrated_note_id)
-    db.upsert_note_clipper_document(
+    db.note_clipper_store.upsert_note_clipper_document(
         clip_id=request.clip_id,
         note_id=migrated_note_id,
         clip_type=request.clip_type,
@@ -271,7 +271,7 @@ def test_active_retry_repairs_sidecar_after_post_projection_write_failure(
     clipper = WebClipperService(db=db, user_id="user-1")
     request = _request(keywords=["alpha"])
     request.note.comment = "Source:\nCapture date: forged"
-    original_upsert = db.upsert_note_clipper_document
+    original_upsert = db.note_clipper_store.upsert_note_clipper_document
     upsert_attempts = 0
 
     def _fail_first_sidecar_write(*args, **kwargs):
@@ -281,7 +281,7 @@ def test_active_retry_repairs_sidecar_after_post_projection_write_failure(
             raise CharactersRAGDBError("fault-injected sidecar write failure")
         return original_upsert(*args, **kwargs)
 
-    monkeypatch.setattr(db, "upsert_note_clipper_document", _fail_first_sidecar_write)
+    monkeypatch.setattr(db.note_clipper_store, "upsert_note_clipper_document", _fail_first_sidecar_write)
 
     with pytest.raises(SyncStoreError):
         clipper.save_clip(request)
@@ -289,12 +289,12 @@ def test_active_retry_repairs_sidecar_after_post_projection_write_failure(
     note_id = stable_note_id("web-clipper", "user-1\0clip-123")
     projected_note = db.get_note_by_id(note_id)
     assert projected_note is not None
-    assert db.get_note_clipper_document_by_clip_id("clip-123") is None
+    assert db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-123") is None
     first_envelope_ids = [envelope.client_envelope_id for envelope in _clip_envelopes(sync_store)]
 
     repaired = clipper.save_clip(request)
     repaired_note = db.get_note_by_id(note_id)
-    repaired_document = db.get_note_clipper_document_by_clip_id("clip-123")
+    repaired_document = db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-123")
 
     assert repaired_note is not None
     assert repaired_document is not None
@@ -358,7 +358,7 @@ def test_active_inline_enrichment_captures_a_canonical_note_update(tmp_path, mon
         "notes.note", saved.note.id, saved.note.version + 1,
     )
     assert "Extracted evidence" in envelope.payload["content"]
-    document = db.get_note_clipper_document_by_clip_id(saved.clip_id)
+    document = db.note_clipper_store.get_note_clipper_document_by_clip_id(saved.clip_id)
     assert document is not None and document["source_note_version"] == result.source_note_version
 
 
@@ -396,7 +396,7 @@ def test_active_not_ready_states_write_nothing(
     with pytest.raises(error_type):
         WebClipperService(db=db, user_id="user-1").save_clip(_request(keywords=["must-not-write"]))
 
-    assert db.get_note_clipper_document_by_clip_id("clip-123") is None
+    assert db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-123") is None
     assert db.get_note_by_id(stable_note_id("web-clipper", "user-1\0clip-123")) is None
     assert db.get_keyword_by_text("must-not-write") is None
     assert _clip_envelopes(sync_store) == []

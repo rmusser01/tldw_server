@@ -977,7 +977,7 @@ class KeywordStore:
             ORDER BY k.last_modified DESC
             LIMIT ?
         """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, (f"%{escaped}%", limit))
+        cursor = self._ctx.execute_query(query, (f"%{escaped}%", limit), read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     # ------------------------------------------------------------------
@@ -1181,7 +1181,7 @@ class KeywordStore:
 
     def count_conversation_keyword_links(self) -> int:
         owner_clause, owner_params = self._ctx.keyword_link_filter("conversation_keywords", "ck", owner_client_id=self._ctx.client_id)
-        cursor = self._ctx.execute_query(f"SELECT COUNT(*) AS total FROM conversation_keywords ck WHERE 1 = 1{owner_clause}", owner_params)  # nosec B608
+        cursor = self._ctx.execute_query(f"SELECT COUNT(*) AS total FROM conversation_keywords ck WHERE 1 = 1{owner_clause}", owner_params, read_only=True)  # nosec B608
         row = cursor.fetchone()
         if row is None:
             return 0
@@ -1194,6 +1194,7 @@ class KeywordStore:
             "SELECT ck.conversation_id, ck.keyword_id FROM conversation_keywords ck"  # nosec B608 - fixed fragments
             f" WHERE 1 = 1{owner_clause} ORDER BY ck.conversation_id ASC, ck.keyword_id ASC LIMIT ? OFFSET ?",
             (*owner_params, limit, offset),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -1221,7 +1222,7 @@ class KeywordStore:
         if not conversation_ids:
             return 0
         selection, params = self._conversation_link_selection(conversation_ids)
-        cursor = self._ctx.execute_query("SELECT COUNT(*) AS total " + selection, params)
+        cursor = self._ctx.execute_query("SELECT COUNT(*) AS total " + selection, params, read_only=True)
         return int(cursor.fetchone()["total"])
 
     def list_conversation_keyword_links_for_ids(
@@ -1236,6 +1237,7 @@ class KeywordStore:
             f"SELECT ck.conversation_id, ck.keyword_id {selection} "
             f"ORDER BY requested.ordinal, {order}, ck.keyword_id LIMIT ? OFFSET ?",
             (*params, limit, offset),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -1256,7 +1258,7 @@ class KeywordStore:
                   AND k.deleted = {deleted_false}{owner_clause} \
                 ORDER BY ck.conversation_id, {order_expr}
                 """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, tuple(conversation_ids) + owner_params)
+        cursor = self._ctx.execute_query(query, tuple(conversation_ids) + owner_params, read_only=True)
         rows = cursor.fetchall()
         columns = [col[0] for col in cursor.description] if cursor.description else []
         result: dict[str, list[dict[str, Any]]] = {cid: [] for cid in conversation_ids}
@@ -1280,7 +1282,7 @@ class KeywordStore:
                 ORDER BY c.last_modified DESC LIMIT ? \
                 OFFSET ? \
                 """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset))
+        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset), read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     # ------------------------------------------------------------------
@@ -1321,7 +1323,7 @@ class KeywordStore:
 
     def count_collection_keyword_links(self) -> int:
         owner_clause, owner_params = self._ctx.keyword_link_filter("collection_keywords", "ck", owner_client_id=self._ctx.client_id)
-        cursor = self._ctx.execute_query(f"SELECT COUNT(*) AS total FROM collection_keywords ck WHERE 1 = 1{owner_clause}", owner_params)  # nosec B608
+        cursor = self._ctx.execute_query(f"SELECT COUNT(*) AS total FROM collection_keywords ck WHERE 1 = 1{owner_clause}", owner_params, read_only=True)  # nosec B608
         row = cursor.fetchone()
         if row is None:
             return 0
@@ -1334,6 +1336,7 @@ class KeywordStore:
             "SELECT ck.collection_id, ck.keyword_id FROM collection_keywords ck"  # nosec B608 - fixed fragments
             f" WHERE 1 = 1{owner_clause} ORDER BY ck.collection_id ASC, ck.keyword_id ASC LIMIT ? OFFSET ?",
             (*owner_params, limit, offset),
+            read_only=True,
         )
         return [dict(row) for row in cursor.fetchall()]
 
@@ -1350,7 +1353,7 @@ class KeywordStore:
                 {order_clause} LIMIT ? \
                 OFFSET ? \
                 """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset))
+        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset), read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     # ------------------------------------------------------------------
@@ -1401,7 +1404,7 @@ class KeywordStore:
                       AND k.deleted = {deleted_false}{owner_clause} \
                     {order_clause}
                     """.format_map(locals())  # nosec B608
-            cursor = self._ctx.execute_query(query, tuple(batch) + owner_params)
+            cursor = self._ctx.execute_query(query, tuple(batch) + owner_params, read_only=True)
             rows = cursor.fetchall()
             for row in rows:
                 record = dict(row)
@@ -1423,7 +1426,7 @@ class KeywordStore:
                 ORDER BY n.last_modified DESC LIMIT ? \
                 OFFSET ? \
                 """.format_map(locals())  # nosec B608
-        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset))
+        cursor = self._ctx.execute_query(query, (keyword_id,) + owner_params + (limit, offset), read_only=True)
         return [dict(row) for row in cursor.fetchall()]
 
     def _get_generic_item_by_id(self, table_name: str, item_id: int, *, owner_client_id: str | OwnerScope | None = None) -> dict[str, Any] | None:
@@ -1540,7 +1543,7 @@ class KeywordStore:
                 LIMIT ?
             """.format_map(locals())  # nosec B608
             try:
-                cursor = self._ctx.execute_query(query, (tsquery,) + owner_params + (tsquery, limit))
+                cursor = self._ctx.execute_query(query, (tsquery,) + owner_params + (tsquery, limit), read_only=True)
                 return [dict(row) for row in cursor.fetchall()]
             except CharactersRAGDBError as exc:
                 logger.error("PostgreSQL FTS search failed for table '{}': {}", main_table_name, exc)
@@ -1556,7 +1559,7 @@ class KeywordStore:
             LIMIT ?
         """.format_map(locals())  # nosec B608
         try:
-            cursor = self._ctx.execute_query(query, (search_term, limit))
+            cursor = self._ctx.execute_query(query, (search_term, limit), read_only=True)
             return [dict(row) for row in cursor.fetchall()]
         except CharactersRAGDBError as e:
             logger.error(f"Error searching {main_table_name} for '{search_term}': {e}")

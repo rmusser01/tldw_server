@@ -385,7 +385,7 @@ class WebClipperService:
         }
         if pending_content_budget is not None:
             try:
-                self.db.record_note_clipper_save_outcome(
+                self.db.note_clipper_store.record_note_clipper_save_outcome(
                     clip_id=request.clip_id,
                     note_id=note_id,
                     expected_pending_budget=pending_content_budget,
@@ -597,7 +597,7 @@ class WebClipperService:
             return
         analysis = self._normalize_json_dict(document.get("analysis_json"))
         self._record_requested_enhancements(analysis, request)
-        self.db.upsert_note_clipper_document(
+        self.db.note_clipper_store.upsert_note_clipper_document(
             clip_id=request.clip_id,
             note_id=note_id,
             clip_type=request.clip_type,
@@ -611,7 +611,7 @@ class WebClipperService:
         )
 
     def _write_analysis(self, conn: Any, document: dict[str, Any], analysis: dict[str, Any], version: int) -> None:
-        self.db.update_note_clipper_analysis(
+        self.db.note_clipper_store.update_note_clipper_analysis(
             clip_id=document["clip_id"],
             note_id=document["note_id"],
             enrichments=analysis,
@@ -761,7 +761,7 @@ class WebClipperService:
         *,
         conn: Any | None = None,
     ) -> dict[str, Any] | None:
-        document = self.db._fetch_note_clipper_document_row(
+        document = self.db.note_clipper_store._fetch_note_clipper_document_row(
             column="clip_id",
             value=self._normalized_clip_id(clip_id),
             conn=conn,
@@ -827,7 +827,7 @@ class WebClipperService:
             raise InputError(str(exc)) from exc  # noqa: TRY003
 
     def _current_analysis_state(self, clip_id: str) -> dict[str, Any]:
-        current_document = self.db.get_note_clipper_document_by_clip_id(clip_id)
+        current_document = self.db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
         if current_document is None:
             return {}
         return self._normalize_json_dict(current_document.get("analysis_json"))
@@ -1247,7 +1247,7 @@ class WebClipperService:
         return note
 
     def _require_clip_document(self, clip_id: str) -> dict[str, Any]:
-        document = self.db.get_note_clipper_document_by_clip_id(clip_id)
+        document = self.db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
         if document is None:
             raise ConflictError("Clip document not found.", entity="note_clipper_documents", entity_id=clip_id)  # noqa: TRY003
         return document

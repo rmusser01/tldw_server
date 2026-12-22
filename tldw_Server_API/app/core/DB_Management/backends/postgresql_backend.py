@@ -262,6 +262,18 @@ if PSYCOPG2_AVAILABLE:
     class _PublicationPostgreSQLConnection(psycopg.Connection):
         """Documented native factory subclass with one live admission reference."""
 
+        _publication_pool_ref: Any = None
+
+        @property
+        def _publication_pool(self) -> Any:
+            """The owning pool, held weakly so an unused pool can still be finalized."""
+            ref = self._publication_pool_ref
+            return None if ref is None else ref()
+
+        @_publication_pool.setter
+        def _publication_pool(self, pool: Any) -> None:
+            self._publication_pool_ref = None if pool is None else weakref.ref(pool)
+
         def __init__(self, *args, **kwargs):
             self._publication_control = None
             self._publication_pool = None

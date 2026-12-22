@@ -190,7 +190,7 @@ def test_saved_clip_status_returns_exact_overflow_and_replaces_it_on_edit(client
     assert budget["full_extract_spillover"] is None
     reopened = CharactersRAGDB(client.app.state.web_clipper_db.db_path, client_id="web_clipper_reader")
     try:
-        document = reopened.get_note_clipper_document_by_clip_id(clip_id)
+        document = reopened.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
         assert document["content_budget_json"] == budget
     finally:
         reopened.close_connection()
@@ -216,9 +216,9 @@ def test_status_preserves_a_legacy_alternate_extract(client_with_web_clipper_db:
     assert save.status_code == 200, save.text  # nosec B101
 
     # Older writers could store a different extraction even when both lengths matched.
-    document = db.get_note_clipper_document_by_clip_id(clip_id)
+    document = db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
     legacy_budget = {**document["content_budget_json"], "full_extract_spillover": "B" * 20_001}
-    db.upsert_note_clipper_document(
+    db.note_clipper_store.upsert_note_clipper_document(
         clip_id=clip_id,
         note_id=document["note_id"],
         clip_type=document["clip_type"],
@@ -331,8 +331,8 @@ def test_web_clipper_rejects_occupied_canonical_id_without_claiming_note(client_
     assert response.status_code == 409, response.text
     assert db.get_note_by_id(note_id) == before
     assert db.count_notes(include_deleted=True) == 1
-    assert db.get_note_clipper_document_by_clip_id(clip_id) is None
-    assert db.get_note_clipper_document_by_note_id(note_id) is None
+    assert db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id) is None
+    assert db.note_clipper_store.get_note_clipper_document_by_note_id(note_id) is None
 
 
 def test_new_clipper_slot_preserves_simultaneous_manual_upload(client_with_web_clipper_db, monkeypatch, tmp_path):
@@ -627,7 +627,7 @@ def test_local_clip_write_settles_note_document_and_outbox_together(
             ).fetchall()]
         return {
             "note": db.get_note_by_id(note_id),
-            "document": db._fetch_note_clipper_document_row(column="clip_id", value=clip_id, conn=conn),
+            "document": db.note_clipper_store._fetch_note_clipper_document_row(column="clip_id", value=clip_id, conn=conn),
             "state": dict(state) if state else None,
             "outbox": [dict(row) for row in work],
             "legacy": legacy,
@@ -637,7 +637,7 @@ def test_local_clip_write_settles_note_document_and_outbox_together(
         before = snapshot(conn)
     pending = []
     write_method = "update_note_clipper_analysis" if operation == "enrich" else "upsert_note_clipper_document"
-    write_document = getattr(db, write_method)
+    write_document = getattr(db.note_clipper_store, write_method)
 
     def fail_after_clip_document_write(**fields):
         write_document(**fields)
@@ -646,7 +646,7 @@ def test_local_clip_write_settles_note_document_and_outbox_together(
         raise error("Injected failure after note, outbox and clip document writes")
 
     with monkeypatch.context() as patch:
-        patch.setattr(db, write_method, fail_after_clip_document_write)
+        patch.setattr(db.note_clipper_store, write_method, fail_after_clip_document_write)
         failed = client.post(path, json=body)
 
     assert failed.status_code == 500, failed.text
@@ -717,7 +717,7 @@ def test_local_clip_save_does_not_overwrite_a_newer_clip_after_commit(
             later = client.post(path, json=next_body)
             assert later.status_code == 200, later.text
             assert later.json()["note"]["version"] == 2
-            newer_document = db.get_note_clipper_document_by_clip_id(clip_id)
+            newer_document = db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
             assert newer_document is not None
         finally:
             release.set()
@@ -725,7 +725,7 @@ def test_local_clip_save_does_not_overwrite_a_newer_clip_after_commit(
 
     assert first_response.status_code == 200, first_response.text
     assert first_response.json()["note"]["version"] == 1
-    saved_document = db.get_note_clipper_document_by_clip_id(clip_id)
+    saved_document = db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
     assert saved_document == newer_document
     assert saved_document["source_note_version"] == 2
     assert saved_document["capture_metadata_json"]["fallback_path"] == ["newer"]
@@ -873,7 +873,7 @@ def test_local_clip_save_reports_a_committed_note_after_later_failure(
         def fail_outcome(**_fields):
             raise BackendDatabaseError("Injected failure in post-commit outcome")
 
-        monkeypatch.setattr(db, "record_note_clipper_save_outcome", fail_outcome)
+        monkeypatch.setattr(db.note_clipper_store, "record_note_clipper_save_outcome", fail_outcome)
 
     body = _save_payload(clip_id="settled-clip", destination_mode="note")
     body["note"]["keywords"] = []
@@ -888,7 +888,7 @@ def test_local_clip_save_reports_a_committed_note_after_later_failure(
         assert saved["status"] == "saved_with_warnings"
         assert saved["warnings"] == ["Clip saved, but its final status could not be recorded."]
     note = db.get_note_by_id(saved["note_id"])
-    document = db.get_note_clipper_document_by_clip_id("settled-clip")
+    document = db.note_clipper_store.get_note_clipper_document_by_clip_id("settled-clip")
     assert note is not None and document is not None
     assert document["note_id"] == note["id"] == saved["note_id"]
     assert document["source_note_version"] == note["version"] == 1
@@ -973,7 +973,7 @@ def test_web_clipper_save_expected_principal_boundary(
     )
     assert response.status_code == expected_status, response.text
     db = client.app.state.web_clipper_db
-    document = db.get_note_clipper_document_by_clip_id("clip-owner-boundary")
+    document = db.note_clipper_store.get_note_clipper_document_by_clip_id("clip-owner-boundary")
     if expected_status == 412:
         assert response.json()["detail"]["code"] == "request_config_scope_changed"
         assert response.headers["Cache-Control"] == "no-store"
@@ -1004,7 +1004,7 @@ def test_web_capture_invalid_descriptor_or_digest_persists_nothing(client_with_w
     response = client.post("/api/v1/web-clipper/save", json=payload)
     assert response.status_code == expected, response.text
     db = client.app.state.web_clipper_db
-    assert db.get_note_clipper_document_by_clip_id("capture-invalid") is None
+    assert db.note_clipper_store.get_note_clipper_document_by_clip_id("capture-invalid") is None
     assert db.get_note_by_id(stable_note_id("web-clipper", "1\0capture-invalid")) is None
     assert db.workspace_store.list_workspace_sources("ws-1") == []
 
