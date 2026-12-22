@@ -174,7 +174,9 @@ def test_path_input_and_option_contracts(facade_case: Any, path: str) -> None:
         assert sizes == [(" \t\n", "chunk_text_generator")]
     else:
         assert result == []
-        assert sizes == [] and case.strategy.calls == []
+        label = "chunk_text" if path == "text" else "chunk_text_with_metadata"
+        assert sizes == [(" \t\n", label)]
+        assert case.strategy.calls == []
     with pytest.raises(InvalidInputError, match="Expected string input"):
         run_path(case, path, 42)
 

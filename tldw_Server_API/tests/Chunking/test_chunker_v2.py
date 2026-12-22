@@ -359,11 +359,11 @@ class TestV2Chunker:
         assert len(chunks) > 0
         assert all(isinstance(chunk, str) for chunk in chunks)
 
-    def test_process_text_respects_max_size_after_frontmatter(self):
-        """process_text should trim headers before enforcing size limits."""
+    def test_process_text_respects_max_size_including_frontmatter(self):
+        """process_text counts metadata and body toward the source limit."""
         config = ChunkerConfig(max_text_size=64)
         chunker = Chunker(config=config)
-        frontmatter = '{"meta": "x"}\n'
+        frontmatter = '{"__tldw_frontmatter__": true, "meta": "x"}\n'
         body_ok = "a" * (config.max_text_size - len(frontmatter) - 1)
         result = chunker.process_text(frontmatter + body_ok)
         assert result and isinstance(result, list)
