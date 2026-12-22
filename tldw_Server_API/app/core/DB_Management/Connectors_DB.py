@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-import json
 from typing import Any
 
 
@@ -134,7 +134,7 @@ async def fetch_owner_source_health(db: Any, user_id: int, *, is_postgres: bool)
     ]
 
 
-_CONNECTOR_VERSION = 1
+_CONNECTOR_VERSION = 2
 _READ_VERSION = "SELECT MAX(version) AS version FROM external_connector_migrations"
 
 
@@ -223,6 +223,24 @@ async def ensure_connectors_tables(db: Any, *, is_postgres: bool) -> None:
             await db.execute("CREATE TABLE IF NOT EXISTS external_connector_migrations (version INTEGER PRIMARY KEY)")
             await _install_version_one(db, is_postgres=is_postgres)
             await db.execute("INSERT INTO external_connector_migrations (version) VALUES (1)")
+        if version < 2:
+            await _install_version_two(db, is_postgres=is_postgres)
+            await db.execute("INSERT INTO external_connector_migrations (version) VALUES (2)")
+
+
+async def _install_version_two(db: Any, *, is_postgres: bool) -> None:
+    if is_postgres:
+        await db.execute(
+            "ALTER TABLE external_webhook_receipts ADD COLUMN IF NOT EXISTS delivery_key TEXT, "
+            "ADD COLUMN IF NOT EXISTS submitted_job_id TEXT"
+        )
+    else:
+        await _ensure_sqlite_column(db, "external_webhook_receipts", "delivery_key", "delivery_key TEXT")
+        await _ensure_sqlite_column(db, "external_webhook_receipts", "submitted_job_id", "submitted_job_id TEXT")
+    await db.execute(
+        "CREATE INDEX IF NOT EXISTS idx_external_webhook_pending ON external_webhook_receipts(delivery_key) "
+        "WHERE delivery_key IS NOT NULL AND submitted_job_id IS NULL"
+    )
 
 
 async def execute_binding_upsert(
