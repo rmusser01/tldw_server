@@ -1,5 +1,6 @@
 """Safety controls for the opt-in, loopback-only vector UAT runner."""
 
+import asyncio
 import os
 import signal
 import subprocess
@@ -559,3 +560,70 @@ def test_heartbeat_accepts_only_the_replacement_worker(
     assert ready is accepted
     assert 61 <= now - launched <= 121
     assert accepted or now - launched >= 120
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["loaded", "unreadable"])
+def test_oracle_loads_provider_policy_before_its_vector_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, readable: bool
+) -> None:
+    """The API loads this policy at startup, but the oracle is a separate process that must do it itself."""
+    from Helper_Scripts.Workspaces.vector_acceptance import oracle
+
+    from tldw_Server_API.app.core.DB_Management import media_vector_publication
+    from tldw_Server_API.app.core.DB_Management.media_db import api as media_api
+    from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
+    from tldw_Server_API.app.core.RAG.rag_service import database_retrievers as retrieval
+
+    events: list[tuple[str, object]] = []
+
+    class Repo:
+        """Stand in for the AuthNZ table only; the policy cache and its checks are real."""
+
+        def __init__(self, pool: object) -> None:
+            """Accept the unused pool."""
+
+        async def list_overrides(self) -> list[dict[str, object]]:
+            """Report no overrides, or a store that cannot be read."""
+            events.append(("load", asyncio.get_running_loop()))
+            if not readable:
+                raise RuntimeError("store unavailable")
+            return []
+
+    async def pool() -> object:
+        """Open no real AuthNZ store."""
+        return object()
+
+    async def retrieve(query: str, *, alpha: float, allowed_media_ids: list[int]) -> list[object]:
+        """Apply the policy where a real vector query does: after FTS, before the provider call."""
+        if alpha == 0:
+            return [SimpleNamespace(id=1, content="marker", metadata={"retrieval_mode": "fts"})]
+        overrides.capture_provider_override_call_snapshot("local_api").enforce(oracle.MODEL, allowlist=True)
+        events.append(("query", asyncio.get_running_loop()))
+        return []
+
+    store = object.__new__(retrieval.ChromaDBAdapter)
+    store.config = SimpleNamespace(user_id="2")
+    monkeypatch.setattr(store, "_embedding_config", lambda: {"USER_DB_BASE_DIR": str(tmp_path)}, raising=False)
+    retriever = SimpleNamespace(vector_store=store, retrieve_hybrid=retrieve)
+    monkeypatch.setattr(retrieval, "MediaDBRetriever", lambda *_, **__: retriever)
+    monkeypatch.setattr(media_vector_publication, "read_publication_state", lambda *_, **__: ({}, {}, None))
+    monkeypatch.setattr(media_api, "read_vector_snapshot", lambda *_: None)
+    monkeypatch.setattr(oracle, "check_route", lambda: None)
+    monkeypatch.setattr(oracle, "physical_check", lambda *_: None)
+    monkeypatch.setattr(overrides, "get_db_pool", pool)
+    monkeypatch.setattr(overrides, "AuthnzLLMProviderOverridesRepo", Repo)
+    monkeypatch.setattr(overrides, "_OVERRIDE_CACHE_HEALTHY", False)
+    data = {"recipient": {"id": 2}, "media_id": 1, "query": "marker", "marker": "marker"}
+
+    def probe() -> dict[str, object]:
+        """Use one event loop, as the oracle does."""
+        return asyncio.run(oracle.probe("miss", tmp_path, data, None, tmp_path / "2" / "chroma"))
+
+    if readable:
+        assert probe()["vector_hits"] == 0
+        assert [name for name, _ in events] == ["load", "query"]
+        assert events[0][1] is events[1][1]
+    else:
+        with pytest.raises(overrides.LLMProviderOverridesRefreshError):
+            probe()
+        assert "query" not in [name for name, _ in events]

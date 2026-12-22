@@ -169,8 +169,10 @@ def physical_check(mode: str, root: Path, store: Any, chroma: Path, mid: int, pr
 
 async def probe(mode: str, root: Path, data: dict[str, Any], db: Any, chroma: Path) -> dict[str, Any]:
     """Compare independently scoped FTS and vector-only retrieval against the same media."""
+    from tldw_Server_API.app.core.AuthNZ.database import reset_db_pool
     from tldw_Server_API.app.core.DB_Management.media_db.api import read_vector_snapshot
     from tldw_Server_API.app.core.DB_Management.media_vector_publication import read_publication_state
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
     from tldw_Server_API.app.core.RAG.rag_service import database_retrievers as retrieval
 
     owner = str(data["recipient"]["id"])
@@ -227,8 +229,13 @@ async def probe(mode: str, root: Path, data: dict[str, Any], db: Any, chroma: Pa
 
     check_route()
     retrieval.clear_query_embedding_cache()
-    # alpha=1 passes allow_fts_fallback=False internally; alpha=0 above is an independent call.
-    docs = await retriever.retrieve_hybrid(query, alpha=1, allowed_media_ids=include_media_ids)
+    try:
+        # The API loads provider policy at startup; without it, the query is refused before it is sent.
+        async with standalone_llm_provider_overrides():
+            # alpha=1 passes allow_fts_fallback=False internally; alpha=0 above is an independent call.
+            docs = await retriever.retrieve_hybrid(query, alpha=1, allowed_media_ids=include_media_ids)
+    finally:
+        await reset_db_pool()
     report["vector_hits"] = len(docs)
     if mode == "miss":
         require(not docs, "unexpected vector hit")
