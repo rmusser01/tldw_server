@@ -1,15 +1,26 @@
-"""Persistence operations for Writing Playground sessions."""
+"""Persistence operations for Writing Playground sessions and wordclouds."""
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+
+WORDCLOUD_LEASE = timedelta(minutes=5)
+
+
+def _as_utc(value: datetime | str) -> datetime:
+    """Normalize native PostgreSQL timestamps and SQLite UTC strings."""
+    stamp = value if isinstance(value, datetime) else datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
 
 
 class WritingStore:
@@ -44,3 +55,52 @@ class WritingStore:
         except CharactersRAGDBError as exc:
             logger.error(f"Database error batch-fetching writing sessions: {exc}")
             raise
+
+    def wordcloud_storage_id(self, public_id: str) -> str:
+        """Keep the original digest on per-user SQLite and qualify new shared keys."""
+        if self._db.backend_type == BackendType.POSTGRESQL:
+            return f"{self._db.client_id}:{public_id}"
+        return public_id
+
+    def next_wordcloud_version(self, previous: datetime | str) -> str:
+        """Advance even when multiple transitions fall in the same clock tick."""
+        now = _as_utc(self._db.ctx.utc_now_iso())
+        stamp = max(now, _as_utc(previous) + timedelta(milliseconds=1))
+        return stamp.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+    def claim_wordcloud(self, public_id: str, options: dict[str, Any], *, input_chars: int) -> str | dict[str, Any]:
+        """Return the winning queued version or the row to serve without scheduling.
+
+        A loser only rereads. A concurrent winner may already have failed, and
+        only a subsequent explicit submission should retry that failure.
+        """
+        db = self._db
+        row = db.get_writing_wordcloud(public_id)
+        if row is None:
+            version = db.add_writing_wordcloud_job(public_id, options, input_chars=input_chars)
+            if version:
+                return version
+        else:
+            state = row["status"]
+            previous = row["last_modified"]
+            if state in ("queued", "running"):
+                if _as_utc(db.ctx.utc_now_iso()) - _as_utc(previous) < WORDCLOUD_LEASE:
+                    return row
+            elif state != "failed":
+                return row
+            version = self.next_wordcloud_version(previous)
+            owner_sql, owner_params = db.ctx.owner_filter(db.client_id, table="writing_wordclouds")
+            cursor = db.execute_query(
+                "UPDATE writing_wordclouds SET status = 'queued', last_modified = ?, error = NULL, "
+                "words_json = NULL, meta_json = NULL "
+                f"WHERE id IN (?, ?){owner_sql} AND status = ? AND last_modified = ?",  # nosec B608 - static owner filter
+                (version, self.wordcloud_storage_id(public_id), public_id, *owner_params, state, previous),
+                commit=True,
+            )
+            if cursor.rowcount == 1:
+                return version
+
+        winner = db.get_writing_wordcloud(public_id)
+        if winner is None:
+            raise CharactersRAGDBError("Wordcloud claim was lost without a readable result.")
+        return winner
