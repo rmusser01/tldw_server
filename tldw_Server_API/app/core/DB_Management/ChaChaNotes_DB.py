@@ -118,7 +118,7 @@ from tldw_Server_API.app.core.DB_Management.backends.factory import (  # noqa: E
     release_managed_backend,
 )
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator  # noqa: E402
-from tldw_Server_API.app.core.DB_Management.backends.publication_control import (  # noqa: E402
+from tldw_Server_API.app.core.DB_Management.backends.publication_control import (
     PublicationControlError,
     guard_publication_lifecycle,
 )
@@ -127,7 +127,7 @@ from tldw_Server_API.app.core.DB_Management.backends.query_utils import (  # noq
     prepare_backend_many_statement,
     transform_sqlite_query_for_postgres,
 )
-from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import (  # noqa: E402
+from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import (
     SQLiteBackend,
     SQLiteConnectionPool,
 )
@@ -6958,13 +6958,13 @@ class CharactersRAGDB:
         if keyword_parent is not None:
             parent, subject_column = keyword_parent
             if col1_name != subject_column or col2_name != "keyword_id" or operation not in {"link", "unlink"}:
-                raise InputError("Unsupported keyword link operation")  # noqa: TRY003
+                raise InputError("Unsupported keyword link operation")
             if self.backend_type == BackendType.POSTGRESQL and not scoped:
-                raise InputError("Keyword link requires a selected owner")  # noqa: TRY003
+                raise InputError("Keyword link requires a selected owner")
             scope = self._keyword_publication(owner_client_ids=(owner_client_id,) if scoped and isinstance(owner_client_id, str) else None)
         else:
             if scoped:
-                raise InputError("Unsupported scoped keyword link")  # noqa: TRY003
+                raise InputError("Unsupported scoped keyword link")
             scope = self.transaction()
         try:
             with scope as conn:
@@ -6985,7 +6985,7 @@ class CharactersRAGDB:
                     if present == (operation == "link"):
                         return False
                     if not subject_active:
-                        raise ConflictError("Referenced record not found", entity=parent, entity_id=col1_val)  # noqa: TRY003
+                        raise ConflictError("Referenced record not found", entity=parent, entity_id=col1_val)
                 if operation == "link":
                     if self.backend_type == BackendType.POSTGRESQL:
                         query = (
@@ -7015,7 +7015,7 @@ class CharactersRAGDB:
                     raise InputError("Invalid operation for link management.")
 
                 if keyword_parent is not None and rows_affected != 1:
-                    raise CharactersRAGDBError("Keyword relationship write affected no row")  # noqa: TRY003
+                    raise CharactersRAGDBError("Keyword relationship write affected no row")
                 if log_sync_entry:
                     sync_entity_id = f"{col1_val}_{col2_val}"
                     sync_op = 'create' if operation == 'link' else 'delete'
@@ -7047,7 +7047,7 @@ class CharactersRAGDB:
                     )
                     change = conn.execute(sync_log_query, sync_log_params)
                     if keyword_parent is not None and change.rowcount != 1:
-                        raise CharactersRAGDBError("Keyword relationship change log write failed")  # noqa: TRY003
+                        raise CharactersRAGDBError("Keyword relationship change log write failed")
                     logger.debug(f"Logged sync event for {link_table}: {sync_op} on {sync_entity_id}")
 
             logger.info(

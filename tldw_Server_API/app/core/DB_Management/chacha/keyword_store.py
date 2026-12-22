@@ -82,14 +82,14 @@ class KeywordStore:
             with keyword_publication(self._ctx.db) as conn:
                 current = self._find_keyword_by_text(text, conn=conn, include_deleted=True)
                 if current and not current["deleted"]:
-                    raise ConflictError(  # noqa: TRY003
+                    raise ConflictError(
                         f"keywords '{text}' already exists and is active.", entity="keywords", entity_id=text,
                     )
                 return int(self._create_or_restore_keyword(conn, text, current)["id"])
         except (sqlite3.Error, BackendDatabaseError) as exc:
             if self._ctx.is_unique_violation(exc):
-                raise ConflictError("Keyword already exists", entity="keywords") from None  # noqa: TRY003
-            raise CharactersRAGDBError("Failed to add keyword") from None  # noqa: TRY003
+                raise ConflictError("Keyword already exists", entity="keywords") from None
+            raise CharactersRAGDBError("Failed to add keyword") from None
 
     def _create_or_restore_keyword(
         self, conn: Any, text: str, current: dict[str, Any] | None, *, replacing_flashcard_id: int | None = None,
@@ -101,7 +101,7 @@ class KeywordStore:
         active = self._deleted_literal(False)
         if current is not None:
             if current["merged_into_sync_id"] is not None:
-                raise MergedKeywordIdentityConflict("Keyword identity was merged")  # noqa: TRY003
+                raise MergedKeywordIdentityConflict("Keyword identity was merged")
             keyword_id = current["id"]
             self._ctx.require_owner_row(conn, "keywords", keyword_id, self._ctx.client_id, include_deleted=True)
             flashcards = self._ctx.db.flashcard_store
@@ -113,7 +113,7 @@ class KeywordStore:
                 (text, now, self._ctx.client_id, keyword_id, current["version"]) + owner_params,
             )
             if restored.rowcount != 1:
-                raise ConflictError("Keyword changed during restore", entity="keywords", entity_id=keyword_id)  # noqa: TRY003
+                raise ConflictError("Keyword changed during restore", entity="keywords", entity_id=keyword_id)
             flashcards.refresh_flashcard_keyword_mirrors(conn, prior)
         else:
             returning = " RETURNING id" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
@@ -123,12 +123,12 @@ class KeywordStore:
                 (text, new_organization_sync_id(), now, now, self._ctx.client_id),
             )
             if cursor.rowcount != 1:
-                raise CharactersRAGDBError("Keyword insert affected no row")  # noqa: TRY003
+                raise CharactersRAGDBError("Keyword insert affected no row")
             inserted = cursor.fetchone() if returning else None
             keyword_id = inserted["id"] if inserted is not None else cursor.lastrowid
         row = self._keyword_row(conn, keyword_id)
         if row is None or row["deleted"]:
-            raise CharactersRAGDBError("Keyword write did not produce an active identity")  # noqa: TRY003
+            raise CharactersRAGDBError("Keyword write did not produce an active identity")
         return row
 
     def _keyword_row(self, conn: Any, keyword_id: int) -> dict[str, Any] | None:
@@ -140,7 +140,7 @@ class KeywordStore:
     def _resolve_merged_keyword(self, conn: Any, current: dict[str, Any]) -> dict[str, Any]:
         survivor = self.resolve_merge_survivor(current["sync_id"], conn=conn, for_update=True)
         if survivor is None or survivor["id"] == current["id"]:
-            raise MergedKeywordIdentityConflict("Keyword identity was merged")  # noqa: TRY003
+            raise MergedKeywordIdentityConflict("Keyword identity was merged")
         return survivor
 
     def local_keyword_link_target(self, conn: Any, keyword_id: int) -> int | None:
@@ -164,7 +164,7 @@ class KeywordStore:
             return keyword_id
         self._ctx.require_owner_row(conn, "keywords", keyword_id, self._ctx.client_id)
         if row is None or row["deleted"]:
-            raise ConflictError("Referenced keyword not found", entity="keywords", entity_id=keyword_id)  # noqa: TRY003
+            raise ConflictError("Referenced keyword not found", entity="keywords", entity_id=keyword_id)
         return keyword_id
 
     def resolve_removal_keyword_ids(self, conn: Any, tags: Iterable[str]) -> set[int]:
@@ -352,7 +352,7 @@ class KeywordStore:
                 candidates = groups.get(identity)
                 if candidates:
                     if include_deleted and len(candidates) > 1:
-                        raise ConflictError("Keyword identity is ambiguous", entity="keywords")  # noqa: TRY003
+                        raise ConflictError("Keyword identity is ambiguous", entity="keywords")
                     matches[text] = candidates[0]
         return matches
 
@@ -417,11 +417,11 @@ class KeywordStore:
                     table_name="keywords", item_id=keyword_id, expected_version=expected_version,
                     owner_client_id=self._ctx.client_id,
                 ):
-                    raise CharactersRAGDBError("Keyword delete failed")  # noqa: TRY003
+                    raise CharactersRAGDBError("Keyword delete failed")
                 flashcards.refresh_flashcard_keyword_mirrors(conn, prior)
                 return True
         except (sqlite3.Error, BackendDatabaseError):
-            raise CharactersRAGDBError("Failed to delete keyword") from None  # noqa: TRY003
+            raise CharactersRAGDBError("Failed to delete keyword") from None
 
     def rename_keyword(self, keyword_id: int, new_keyword_text: str, expected_version: int) -> dict[str, Any]:
         """
@@ -446,7 +446,7 @@ class KeywordStore:
                 self._ctx.require_owner_row(conn, "keywords", keyword_id, self._ctx.client_id, include_deleted=True)
                 row = self._keyword_row(conn, keyword_id)
                 if row is not None and row["merged_into_sync_id"] is not None:
-                    raise MergedKeywordIdentityConflict("Keyword identity was merged")  # noqa: TRY003
+                    raise MergedKeywordIdentityConflict("Keyword identity was merged")
                 current_version = self._ctx.current_db_version(
                     conn, keyword_table, "id", keyword_id, owner_client_id=self._ctx.client_id,
                 )
@@ -510,7 +510,7 @@ class KeywordStore:
                 ) from exc
             raise CharactersRAGDBError(f"Failed to rename keyword {keyword_id}: {exc}") from exc  # noqa: TRY003
         except sqlite3.Error:
-            raise CharactersRAGDBError("Failed to rename keyword") from None  # noqa: TRY003
+            raise CharactersRAGDBError("Failed to rename keyword") from None
         except BackendDatabaseError as exc:
             if self._ctx.is_unique_violation(exc):
                 raise ConflictError(  # noqa: TRY003
@@ -560,7 +560,7 @@ class KeywordStore:
             (target_keyword_id, now_iso, source_keyword_id) + owner_params,
         )
         if insert_cursor.rowcount != expected["insert_count"]:
-            raise CharactersRAGDBError("Keyword merge relationship insert was incomplete")  # noqa: TRY003
+            raise CharactersRAGDBError("Keyword merge relationship insert was incomplete")
 
         if owner_params:
             deleted = conn.execute(
@@ -573,7 +573,7 @@ class KeywordStore:
                 (source_keyword_id,),
             )
         if deleted.rowcount != expected["source_count"]:
-            raise CharactersRAGDBError("Keyword merge relationship deletion was incomplete")  # noqa: TRY003
+            raise CharactersRAGDBError("Keyword merge relationship deletion was incomplete")
         return int(insert_cursor.rowcount)
 
     def synchronized_merge_snapshot(
@@ -1019,7 +1019,7 @@ class KeywordStore:
             raise InputError("Collection name cannot be empty.")  # noqa: TRY003
         with keyword_publication(self._ctx.db) as conn:
             if self.get_keyword_collection_by_name(name) is not None:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"keyword_collections '{name.strip()}' already exists and is active.",
                     entity="keyword_collections",
                     entity_id=name.strip(),

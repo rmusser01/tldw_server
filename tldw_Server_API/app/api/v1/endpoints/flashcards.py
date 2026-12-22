@@ -1144,11 +1144,11 @@ def _publish_created_flashcards(
         with db._keyword_publication() if tagged else db.transaction():
             ids = store.add_flashcards_bulk(rows) if bulk else [store.add_flashcard(rows[0])]
             if len(ids) != len(rows):
-                raise CharactersRAGDBError("Incomplete flashcard creation")  # noqa: TRY003
+                raise CharactersRAGDBError("Incomplete flashcard creation")
             if bulk:
                 by_id = {card["uuid"]: card for card in store.get_flashcards_by_uuids(ids)}
                 if len(by_id) != len(ids) or any(uid not in by_id for uid in ids):
-                    raise CharactersRAGDBError("Incomplete created flashcard lookup")  # noqa: TRY003
+                    raise CharactersRAGDBError("Incomplete created flashcard lookup")
                 result = [by_id[uid] for uid in ids]
             else:
                 card = store.get_flashcard(ids[0])

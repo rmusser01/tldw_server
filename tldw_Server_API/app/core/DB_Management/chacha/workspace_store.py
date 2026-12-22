@@ -925,7 +925,7 @@ class WorkspaceStore:
                 # Publication owns transaction control, including savepoints.
                 inserted = conn.execute(query, params).rowcount
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError("Workspace creation failed.") from exc  # noqa: TRY003
+            raise CharactersRAGDBError("Workspace creation failed.") from exc
         if inserted == 0:
             existing = self.get_workspace(workspace_id)
             if existing is not None and not create_only:

@@ -2965,7 +2965,7 @@ class NoteStore:
             def _execute(transaction_conn: sqlite3.Connection | BackendConnectionWrapper) -> bool:
                 current_note = self.get_note_by_id(note_id, include_deleted=True)
                 if current_note is None and self._ctx.backend_type == BackendType.POSTGRESQL:
-                    raise ConflictError("Note not found", entity="notes", entity_id=note_id)  # noqa: TRY003, TRY301
+                    raise ConflictError("Note not found", entity="notes", entity_id=note_id)
                 if not has_update:
                     logger.info(f"No updatable fields provided for note ID {note_id}.")
                     return True

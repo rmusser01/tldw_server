@@ -382,10 +382,10 @@ def _persist_flashcard_deck(
                 deck_id=deck_id, selected_topics=selected_topics, raw_flashcards=raw_flashcards,
             )
             if not payloads:
-                raise CharactersRAGDBError("No valid follow-up flashcards")  # noqa: TRY003
+                raise CharactersRAGDBError("No valid follow-up flashcards")
             card_ids = note_db.flashcard_store.add_flashcards_bulk(payloads)
             if len(card_ids) != len(payloads):
-                raise CharactersRAGDBError("Incomplete follow-up flashcard batch")  # noqa: TRY003
+                raise CharactersRAGDBError("Incomplete follow-up flashcard batch")
             return str(deck_id)
 
         result = None

@@ -1279,7 +1279,7 @@ class FlashcardStore:
             (card_uuid, *params),
         ).fetchone()
         if row is None:
-            raise CharactersRAGDBError("Flashcard insert did not produce an active row")  # noqa: TRY003
+            raise CharactersRAGDBError("Flashcard insert did not produce an active row")
         return int(row["id"])
 
     def _flashcard_flag(self, value: Any) -> bool | int:
@@ -1291,11 +1291,11 @@ class FlashcardStore:
             try:
                 value = json.loads(value)
             except (ValueError, RecursionError):
-                raise InputError("Flashcard tags must be a list of strings") from None  # noqa: TRY003
+                raise InputError("Flashcard tags must be a list of strings") from None
         if value is None:
             return []
         if not isinstance(value, list) or not all(isinstance(tag, str) for tag in value):
-            raise InputError("Flashcard tags must be a list of strings")  # noqa: TRY003
+            raise InputError("Flashcard tags must be a list of strings")
         return value
 
     @staticmethod
@@ -1414,7 +1414,7 @@ class FlashcardStore:
                 cursor = conn.execute(insert_sql, params)
                 if desired is not None:
                     if cursor.rowcount != 1:
-                        raise CharactersRAGDBError("Flashcard insert affected no row")  # noqa: TRY003
+                        raise CharactersRAGDBError("Flashcard insert affected no row")
                     self._replace_flashcard_keyword_links(conn, self._get_flashcard_id_from_uuid(conn, uuid_val), desired)
                 referenced = extract_flashcard_asset_uuids(front, back, extra, notes)
                 if referenced:
@@ -1571,7 +1571,7 @@ class FlashcardStore:
                 cursor = self._ctx.execute_many(insert_sql, params_list, commit=False)
                 if tagging:
                     if cursor is None or cursor.rowcount != len(uuids):
-                        raise CharactersRAGDBError("Flashcard batch insert did not create every row")  # noqa: TRY003
+                        raise CharactersRAGDBError("Flashcard batch insert did not create every row")
                     for card_uuid, desired in desired_by_uuid.items():
                         self._replace_flashcard_keyword_links(conn, self._get_flashcard_id_from_uuid(conn, card_uuid), desired)
                 for card_uuid, references in assets_by_card.items():
@@ -3320,16 +3320,16 @@ class FlashcardStore:
                         (card_uuid, *owner_params),
                     ).fetchone()
                     if not row:
-                        raise CharactersRAGDBError("Flashcard not found or deleted")  # noqa: TRY003
+                        raise CharactersRAGDBError("Flashcard not found or deleted")
                     current_version = int(row["version"])
                     if expected_version is not None and current_version != expected_version:
-                        raise ConflictError(  # noqa: TRY003
+                        raise ConflictError(
                             "Version mismatch updating flashcard",
                             entity="flashcards",
                             identifier=card_uuid,
                         )
             except sqlite3.Error as e:
-                raise CharactersRAGDBError(f"Failed to update flashcard: {e}") from e  # noqa: TRY003
+                raise CharactersRAGDBError(f"Failed to update flashcard: {e}") from e
             return True
 
         try:
@@ -3374,13 +3374,13 @@ class FlashcardStore:
                 query = f"UPDATE flashcards SET {', '.join(set_parts)} WHERE id = ? AND deleted = 0{version_filter}{owner_filter}"  # nosec B608
                 rc = conn.execute(query, (*params, card_id, *version_params, *owner_params)).rowcount
                 if tagging and rc != 1:
-                    raise CharactersRAGDBError("Flashcard tag mirror write failed")  # noqa: TRY003
+                    raise CharactersRAGDBError("Flashcard tag mirror write failed")
                 if rc == 0 and expected_version is not None:
-                    raise ConflictError("Version mismatch updating flashcard", entity="flashcards", identifier=card_uuid)  # noqa: TRY003
+                    raise ConflictError("Version mismatch updating flashcard", entity="flashcards", identifier=card_uuid)
                 if edits_text and any(field in updates and row[field] != updates[field] for field in text_fields):
                     referenced = extract_flashcard_asset_uuids(*(updates.get(field, row[field]) for field in text_fields))
                     self._reconcile_flashcard_assets_locked(conn, card_uuid, referenced)
-                return rc > 0
+                return int(rc) > 0
         except (BackendDatabaseError, sqlite3.Error) as e:
             raise CharactersRAGDBError(f"Failed to update flashcard: {e}") from e
 
