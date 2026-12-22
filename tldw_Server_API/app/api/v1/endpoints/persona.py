@@ -6968,7 +6968,8 @@ async def create_persona_connection(
             },
             return_row=True,
         )
-        return _connection_response_from_row(persona_id, row)
+        # to_thread cannot select the return_row=True overload.
+        return _connection_response_from_row(persona_id, cast(dict[str, Any], row))
     except HTTPException:
         raise
     except Exception as exc:
@@ -7015,7 +7016,7 @@ async def update_persona_connection(
         )
         if not updated:
             raise HTTPException(status_code=404, detail="Persona connection not found")
-        return _connection_response_from_row(persona_id, updated)
+        return _connection_response_from_row(persona_id, cast(dict[str, Any], updated))
     except HTTPException:
         raise
     except Exception as exc:
