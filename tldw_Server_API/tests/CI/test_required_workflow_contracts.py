@@ -1698,6 +1698,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Workspaces/test_workspace_instructions_and_rls_horizon3.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_tool_preview.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py",
+            "tldw_Server_API/tests/Workspaces/test_workspace_vector_*.py",
         }
         auth_db_files = {
             str(path)

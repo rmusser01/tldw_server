@@ -200,6 +200,7 @@ _RAG_OLD = [
     "test_knowledge_qa_live_regressions",
     "test_restricted_postgres_media_retrieval",
     "test_sql_retriever_integration",
+    "test_workspace_vector_search_pipeline",
 ]
 # The `rag-pipeline` job runs exactly these files, serially (the workflow lists the same paths literally).
 RAG_PIPELINE_GATE_TESTS: tuple[str, ...] = (
