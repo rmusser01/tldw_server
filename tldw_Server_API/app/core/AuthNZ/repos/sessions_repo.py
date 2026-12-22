@@ -342,126 +342,60 @@ class AuthnzSessionsRepo:
         revoked_by: int | None,
         reason: str | None,
     ) -> dict[str, Any] | None:
-        """
-        Mark a single session as revoked and return its details for blacklist use.
+        """Return token details only for the session this write actually revoked.
+
+        On a scoped retry return just the identity of the inactive session. A
+        missing or differently owned session returns None in either case.
         """
         try:
             async with self.db_pool.transaction() as conn:
-                session_details: dict[str, Any] | None = None
-
+                scoped = expected_user_id is not None
+                params: tuple[Any, ...] = (revoked_by, reason, session_id)
+                if scoped:
+                    params += (expected_user_id,)
                 if self._is_postgres_backend():
-                    if expected_user_id is None:
-                        session_row = await conn.fetchrow(
-                            """
-                            SELECT id, user_id, access_jti, refresh_jti, expires_at, refresh_expires_at
-                            FROM sessions
-                            WHERE id = $1
-                            """,
-                            session_id,
-                        )
-                    else:
-                        session_row = await conn.fetchrow(
-                            """
-                            SELECT id, user_id, access_jti, refresh_jti, expires_at, refresh_expires_at
-                            FROM sessions
-                            WHERE id = $1 AND user_id = $2
-                            """,
-                            session_id,
-                            expected_user_id,
-                        )
-                    if session_row:
-                        session_details = self._normalize_session_details(dict(session_row))
-
-                    if expected_user_id is None:
-                        await conn.execute(
-                            """
-                            UPDATE sessions
-                            SET is_active = FALSE,
-                                is_revoked = TRUE,
-                                revoked_at = CURRENT_TIMESTAMP,
-                                revoked_by = $2,
-                                revoke_reason = $3
-                            WHERE id = $1
-                            """,
-                            session_id,
-                            revoked_by,
-                            reason,
-                        )
-                    else:
-                        await conn.execute(
-                            """
-                            UPDATE sessions
-                            SET is_active = FALSE,
-                                is_revoked = TRUE,
-                                revoked_at = CURRENT_TIMESTAMP,
-                                revoked_by = $3,
-                                revoke_reason = $4
-                            WHERE id = $1 AND user_id = $2
-                            """,
-                            session_id,
-                            expected_user_id,
-                            revoked_by,
-                            reason,
-                        )
+                    owner = "AND user_id = $4" if scoped else ""
+                    row = await conn.fetchrow(
+                        f"""
+                        UPDATE sessions
+                        SET is_active = FALSE, is_revoked = TRUE, revoked_at = CURRENT_TIMESTAMP,
+                            revoked_by = $1, revoke_reason = $2
+                        WHERE id = $3 {owner} AND {LIVE_SESSION_PREDICATE_PG}
+                        RETURNING id, user_id, access_jti, refresh_jti, expires_at, refresh_expires_at
+                        """,  # nosec B608 - only fixed owner and live predicates, all data bound
+                        *params,
+                    )
                 else:
-                    if expected_user_id is None:
-                        cursor = await conn.execute(
-                            """
-                            SELECT id, user_id, access_jti, refresh_jti, expires_at, refresh_expires_at
-                            FROM sessions
-                            WHERE id = ?
-                            """,
-                            (session_id,),
-                        )
-                    else:
-                        cursor = await conn.execute(
-                            """
-                            SELECT id, user_id, access_jti, refresh_jti, expires_at, refresh_expires_at
-                            FROM sessions
-                            WHERE id = ? AND user_id = ?
-                            """,
-                            (session_id, expected_user_id),
-                        )
+                    owner = "AND user_id = ?" if scoped else ""
+                    cursor = await conn.execute(
+                        f"""
+                        UPDATE sessions
+                        SET is_active = 0, is_revoked = 1, revoked_at = datetime('now'),
+                            revoked_by = ?, revoke_reason = ?
+                        WHERE id = ? {owner} AND {LIVE_SESSION_PREDICATE_SQLITE}
+                        RETURNING id, user_id, access_jti, refresh_jti, expires_at, refresh_expires_at
+                        """,  # nosec B608 - only fixed owner and live predicates, all data bound
+                        params,
+                    )
                     row = await cursor.fetchone()
-                    if row:
-                        session_details = self._normalize_session_details(
-                            {
-                                "id": row[0],
-                                "user_id": row[1],
-                                "access_jti": row[2],
-                                "refresh_jti": row[3],
-                                "expires_at": row[4],
-                                "refresh_expires_at": row[5],
-                            }
-                        )
-                    if expected_user_id is None:
-                        await conn.execute(
-                            """
-                            UPDATE sessions
-                            SET is_active = 0,
-                                is_revoked = 1,
-                                revoked_at = datetime('now'),
-                                revoked_by = ?,
-                                revoke_reason = ?
-                            WHERE id = ?
-                            """,
-                            (revoked_by, reason, session_id),
-                        )
-                    else:
-                        await conn.execute(
-                            """
-                            UPDATE sessions
-                            SET is_active = 0,
-                                is_revoked = 1,
-                                revoked_at = datetime('now'),
-                                revoked_by = ?,
-                                revoke_reason = ?
-                            WHERE id = ? AND user_id = ?
-                            """,
-                            (revoked_by, reason, session_id, expected_user_id),
-                        )
+                if row is not None:
+                    return self._normalize_session_details(dict(row))
+                if not scoped:
+                    return None
 
-                return session_details
+                # Only the owner can distinguish a retry from a missing row.
+                if self._is_postgres_backend():
+                    row = await conn.fetchrow(
+                        "SELECT id, user_id FROM sessions WHERE id = $1 AND user_id = $2",
+                        session_id, expected_user_id,
+                    )
+                else:
+                    cursor = await conn.execute(
+                        "SELECT id, user_id FROM sessions WHERE id = ? AND user_id = ?",
+                        (session_id, expected_user_id),
+                    )
+                    row = await cursor.fetchone()
+                return {**dict(row), "already_inactive": True} if row is not None else None
         except Exception as exc:  # pragma: no cover - surfaced via callers
             logger.bind(
                 operation="revoke_session_record",
@@ -865,6 +799,19 @@ class AuthnzSessionsRepo:
                 f"AuthnzSessionsRepo.mark_sessions_revoked_for_user_with_audit failed: {exc}"
             )
             raise
+
+    async def has_live_session(self, user_id: int, session_id: int) -> bool:
+        """Check one claimed session without reading the caller's other sessions."""
+        live = LIVE_SESSION_PREDICATE_PG if self._is_postgres_backend() else LIVE_SESSION_PREDICATE_SQLITE
+        try:
+            return await self.db_pool.fetchval(
+                f"SELECT 1 FROM sessions WHERE id = ? AND user_id = ? AND {live}",  # nosec B608 - fixed predicate
+                session_id,
+                user_id,
+            ) is not None
+        except Exception as exc:
+            logger.bind(operation="has_live_session", exception_type=type(exc).__name__).error("AuthNZ session read failed")
+            raise DatabaseError("Session read operation failed") from None
 
     async def get_active_sessions_for_user(self, user_id: int) -> list[dict[str, Any]]:
         """

@@ -10,6 +10,7 @@ from tldw_Server_API.app.api.v1.endpoints.admin import admin_sessions_mfa
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import AdminPrivilegedActionRequest
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.AuthNZ.session_manager import SessionRevocation
 from tldw_Server_API.app.services import admin_sessions_mfa_service
 
 pytestmark = pytest.mark.unit
@@ -93,8 +94,9 @@ async def test_session_reauth_transaction_exits_before_mutation_and_audit(
             return _Transaction()
 
     class _SessionManager:
-        async def revoke_session(self, **_kwargs) -> None:
+        async def revoke_session_with_result(self, **kwargs) -> SessionRevocation:
             events.append("mutation")
+            return SessionRevocation(kwargs["session_id"], kwargs["expected_user_id"], changed=True)
 
     async def _allow_scope(*_args, **_kwargs) -> None:
         return None

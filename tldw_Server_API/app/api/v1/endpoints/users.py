@@ -1092,7 +1092,8 @@ async def revoke_session(
         MessageResponse confirming revocation
 
     Raises:
-        HTTPException: 404 if session not found or doesn't belong to user
+        HTTPException: 503 if the session store is unavailable. Missing, inactive
+        or differently owned sessions return the same idempotent success response.
     """
     from tldw_Server_API.app.api.v1.endpoints.auth import revoke_session as _auth_revoke_session
 
