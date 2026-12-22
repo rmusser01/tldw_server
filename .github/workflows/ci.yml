@@ -905,6 +905,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_monitoring_*.py
               tldw_Server_API/tests/Admin/test_monitoring_*.py
+              tldw_Server_API/tests/Admin/test_error_breakdown_storage.py
           - name: admin-ops-dependencies
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py
@@ -2778,6 +2779,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_monitoring_*.py
               tldw_Server_API/tests/Admin/test_monitoring_*.py
+              tldw_Server_API/tests/Admin/test_error_breakdown_storage.py
           - name: admin-ops-dependencies
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py
@@ -4322,6 +4324,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_monitoring_*.py
               tldw_Server_API/tests/Admin/test_monitoring_*.py
+              tldw_Server_API/tests/Admin/test_error_breakdown_storage.py
           - name: admin-ops-dependencies
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py

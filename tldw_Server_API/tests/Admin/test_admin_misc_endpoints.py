@@ -547,9 +547,9 @@ class TestErrorBreakdown:
 
             now_str = datetime.now(timezone.utc).isoformat()
             rows = [
-                {"action": "auth_denied", "cnt": 5, "last_at": now_str},
-                {"action": "ingest_error", "cnt": 3, "last_at": now_str},
-                {"action": "rate_limit_exceeded", "cnt": 2, "last_at": now_str},
+                {"action": "auth_denied", "cnt": 5, "last_at": now_str, "total_errors": 10},
+                {"action": "ingest_error", "cnt": 3, "last_at": now_str, "total_errors": 10},
+                {"action": "rate_limit_exceeded", "cnt": 2, "last_at": now_str, "total_errors": 10},
             ]
             db = mock.AsyncMock()
             cursor_mock = mock.AsyncMock()
