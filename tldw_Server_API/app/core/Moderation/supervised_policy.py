@@ -111,7 +111,7 @@ class SupervisedPolicyEngine:
         "If you have questions, please speak with your parent or guardian."
     )
 
-    def __init__(self, guardian_db: GuardianDB) -> None:
+    def __init__(self, guardian_db: GuardianDB | None) -> None:
         self._db = guardian_db
         self._lock = threading.RLock()
         # Cache: "<dependent_user_id>:<chat_type>" -> list of (policy, compiled_regex, governance_policy)
@@ -156,7 +156,11 @@ class SupervisedPolicyEngine:
             ]
             policies.sort(key=lambda pair: pair[1].created_at)
         else:
-            policies = [(self._db, policy) for policy in self._db.list_active_policies_for_dependent(uid)]
+            policies = (
+                [(self._db, policy) for policy in self._db.list_active_policies_for_dependent(uid)]
+                if self._db is not None
+                else []
+            )
         compiled: list[tuple[SupervisedPolicy, re.Pattern, GovernancePolicy | None]] = []
         for owner, pol in policies:
             if not pol.pattern:
@@ -478,7 +482,7 @@ class GuardianModerationProxy:
 # ── Factory accessor ──────────────────────────────────────────
 
 
-def get_supervised_policy_engine(guardian_db: GuardianDB) -> SupervisedPolicyEngine:
+def get_supervised_policy_engine(guardian_db: GuardianDB | None) -> SupervisedPolicyEngine:
     """Create a SupervisedPolicyEngine bound to the given DB.
 
     A new instance is returned each call so that multi-user deployments

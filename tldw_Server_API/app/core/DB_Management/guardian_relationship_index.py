@@ -100,8 +100,8 @@ def register_relationship(conn: sqlite3.Connection, db_path: str, rel: GuardianR
     )
 
 
-def _indexed_owners(db: GuardianDB, uid: str, relationship_id: str | None) -> list[tuple[str, str]]:
-    if _personal_store(uid) != Path(db.db_path):
+def _indexed_owners_for_user(uid: str, relationship_id: str | None = None) -> list[tuple[str, str]]:
+    if _personal_store(uid) is None:
         return []
     path = _index_path()
     if not path.is_file():
@@ -118,12 +118,22 @@ def _indexed_owners(db: GuardianDB, uid: str, relationship_id: str | None) -> li
         ).fetchall()
 
 
-def has_indexed_relationships(db: GuardianDB, uid: str) -> bool:
+def _indexed_owners(db: GuardianDB | None, uid: str, relationship_id: str | None) -> list[tuple[str, str]]:
+    if db is not None and _personal_store(uid) != Path(db.db_path):
+        return []
+    return _indexed_owners_for_user(uid, relationship_id)
+
+
+def has_indexed_relationships_for_user_id(uid: str | int) -> bool:
+    return bool(_indexed_owners_for_user(str(uid), None))
+
+
+def has_indexed_relationships(db: GuardianDB | None, uid: str) -> bool:
     return bool(_indexed_owners(db, uid, None))
 
 
 def participant_relationships(
-    db: GuardianDB, uid: str, *, relationship_id: str | None = None, status: str | None = None
+    db: GuardianDB | None, uid: str, *, relationship_id: str | None = None, status: str | None = None
 ) -> list[tuple[GuardianDB, GuardianRelationship]]:
     """Prefer a validated guardian row over any legacy local copy, including on revocation."""
     from tldw_Server_API.app.core.DB_Management.guardian_db_resolver import (
@@ -131,13 +141,14 @@ def participant_relationships(
     )
 
     matches: dict[str, tuple[GuardianDB, GuardianRelationship]] = {}
-    if relationship_id is None:
-        for local in db.get_relationships_for_dependent(uid):
-            matches[local.id] = (db, local)
-    else:
-        candidate = db.get_relationship(relationship_id)
-        if candidate and uid in (candidate.guardian_user_id, candidate.dependent_user_id):
-            matches[candidate.id] = (db, candidate)
+    if db is not None:
+        if relationship_id is None:
+            for local in db.get_relationships_for_dependent(uid):
+                matches[local.id] = (db, local)
+        else:
+            candidate = db.get_relationship(relationship_id)
+            if candidate and uid in (candidate.guardian_user_id, candidate.dependent_user_id):
+                matches[candidate.id] = (db, candidate)
 
     for rid, guardian in _indexed_owners(db, uid, relationship_id):
         matches.pop(rid, None)

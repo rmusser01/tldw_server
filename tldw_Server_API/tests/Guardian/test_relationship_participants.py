@@ -197,3 +197,38 @@ def test_failed_registration_rolls_back_relationship(participants, tmp_path):
     with pytest.raises(ValueError):
         owner.create_relationship("11", "33")
     assert owner.get_relationships_for_dependent("33") == []
+
+
+def test_gateway_moderation_enforces_owner_policy_without_dependent_guardian_db(tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.Moderation import gateway_hooks
+    from tldw_Server_API.app.core.Moderation.moderation_service import ModerationPolicy
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setattr("tldw_Server_API.app.core.feature_flags.is_guardian_enabled", lambda: True)
+    with gateway_hooks._GUARDIAN_LOCK:
+        gateway_hooks._GUARDIAN_ENGINES.clear()
+        gateway_hooks._GUARDIAN_MISSING.clear()
+    try:
+        owner = GuardianDB(str(DatabasePaths.get_guardian_db_path(11)))
+        rel = owner.create_relationship("11", "22")
+        owner.accept_relationship(rel.id)
+        owner.create_policy(relationship_id=rel.id, category="custom", pattern="forbidden-secret", action="block")
+
+        dependent_db_path = DatabasePaths.resolve_guardian_db_path(22)
+        unrelated_db_path = DatabasePaths.resolve_guardian_db_path(44)
+        assert not dependent_db_path.exists()
+        assert not unrelated_db_path.exists()
+
+        base_policy = ModerationPolicy(enabled=False, input_enabled=True, output_enabled=True, block_patterns=[])
+        overlaid = gateway_hooks._with_guardian(base_policy, 22)
+        assert overlaid.enabled is True
+        assert any(rule.regex.search("forbidden-secret") for rule in (overlaid.block_patterns or []))
+        assert not dependent_db_path.exists()
+
+        unrelated = gateway_hooks._with_guardian(base_policy, 44)
+        assert unrelated is base_policy
+        assert not unrelated_db_path.exists()
+    finally:
+        with gateway_hooks._GUARDIAN_LOCK:
+            gateway_hooks._GUARDIAN_ENGINES.clear()
+            gateway_hooks._GUARDIAN_MISSING.clear()
