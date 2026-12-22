@@ -57,12 +57,19 @@ os.environ["AUTH_MODE"] = "single_user"
 # Ensure a deterministic default AuthNZ DB for baseline restores.
 # Tests that need Postgres must override DATABASE_URL explicitly.
 os.environ.setdefault("DATABASE_URL", "sqlite:///./Databases/users.db")
-# Unpatched code defaults to <repo>/Databases/jobs.db. Tests enqueue and lease jobs, so keep
-# them out of the developer's real queue. xdist workers inherit the controller's path.
-if not os.getenv("JOBS_DB_PATH"):
-    _jobs_test_dir = tempfile.mkdtemp(prefix="tldw_jobs_test_")
-    atexit.register(shutil.rmtree, _jobs_test_dir, ignore_errors=True)
-    os.environ["JOBS_DB_PATH"] = os.path.join(_jobs_test_dir, "jobs.db")
+# Unpatched code defaults these to databases inside the checkout. Tests write to them, so keep
+# them out of the developer's real data. xdist workers inherit the controller's paths.
+_repo_db_defaults = {
+    "JOBS_DB_PATH": "jobs.db",
+    "ACP_SESSIONS_DB_PATH": "acp_sessions.db",
+    "ACP_AUDIT_DB_PATH": "acp_audit.db",
+}
+if any(not os.getenv(name) for name in _repo_db_defaults):
+    _suite_db_dir = tempfile.mkdtemp(prefix="tldw_suite_dbs_")
+    atexit.register(shutil.rmtree, _suite_db_dir, ignore_errors=True)
+    for _name, _filename in _repo_db_defaults.items():
+        if not os.getenv(_name):
+            os.environ[_name] = os.path.join(_suite_db_dir, _filename)
 # Ensure the AuthNZ PROFILE hint does not leak from developer shells into tests.
 # Tests that need a profile should set it explicitly via monkeypatch.
 os.environ.pop("PROFILE", None)
