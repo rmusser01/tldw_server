@@ -61,6 +61,7 @@ def test_contract_imports_are_inert_without_loading_services(module_path: str, t
             "tldw_Server_API", "tldw_Server_API.app", "tldw_Server_API.app.core",
             "tldw_Server_API.app.core.testing",
             "tldw_Server_API.app.core.Utils",
+            "tldw_Server_API.app.core.Utils.application_providers",
             "tldw_Server_API.app.core.Utils.coercion",
             "tldw_Server_API.app.core.Utils.jobs_operation_contracts",
             "tldw_Server_API.app.core.Utils.jobs_workflow_contracts",
