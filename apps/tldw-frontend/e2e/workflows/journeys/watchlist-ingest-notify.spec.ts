@@ -420,7 +420,7 @@ test.describe("Watchlist -> Ingest -> Notify journey", () => {
         url: /\/api\/v1\/watchlists\/jobs\/300\/run$/,
       })
 
-      await page.getByRole("button", { name: /^Run Now$/i }).click()
+      await page.getByRole("button", { name: "Run Morning Brief now", exact: true }).click()
 
       const { response } = await runRequest
       expect(response.status()).toBe(200)

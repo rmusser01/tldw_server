@@ -255,8 +255,7 @@ async def test_inactive_source_skipped():
 
 @pytest.mark.integration
 def test_output_with_broken_template(monkeypatch, tmp_path):
-    """A custom template with syntax errors should still produce an output
-    (graceful fallback to raw template string)."""
+    """A custom template with syntax errors is reported and saves no output."""
     async def override_user():
         return User(id=925, username="tmpl-user", email="tmpl@example.com", is_active=True)
 
@@ -313,9 +312,11 @@ def test_output_with_broken_template(monkeypatch, tmp_path):
                 "temporary": True,
             },
         )
-        assert output.status_code == 200, output.text
-        # The output may contain the raw template string as fallback
-        assert output.json().get("content") is not None
+        assert output.status_code == 400, output.text
+        assert output.json()["detail"] == "template_render_failed"
+        listing = client.get("/api/v1/watchlists/outputs")
+        assert listing.status_code == 200, listing.text
+        assert listing.json()["items"] == []
     app.dependency_overrides.clear()
 
 
