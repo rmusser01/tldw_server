@@ -213,6 +213,28 @@ class Run:
         if self.services[name].poll() is not None:
             raise RuntimeError(f"{name} exited")
 
+    def start_ingest(self) -> None:
+        """Launch the ingest worker and wait for its own presence; without it the server offers no action."""
+        launched = time.time()
+        self.start("ingest")
+        self.alive("ingest")
+        try:
+            with (self.root / "ingest-heartbeat.log").open("ab") as log:
+                subprocess.run(  # nosec B603 - fixed script, no request input
+                    [sys.executable, str(HERE / "heartbeat.py"), str(launched)],
+                    cwd=ROOT,
+                    env=self.env,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    timeout=900,
+                    check=True,
+                )
+        except subprocess.SubprocessError:
+            self.alive("ingest")
+            raise RuntimeError("ingest worker did not register") from None
+        self.alive("ingest")
+        print("ingest ready", flush=True)
+
     def check_storage(self) -> None:
         """Fail if any process in a service's group has the checkout's databases open."""
         groups = {proc.pid: name for name, proc in self.services.items()}
@@ -234,12 +256,11 @@ class Run:
         browser = kind == "ui"
         env = {**self.web_env, "TLDW_VECTOR_UAT_STEP": action} if browser else self.env
         if kind == "restart":
-            self.stop(action)
-            launched = time.time()
-            self.start(action)
-            self.alive(action)
-            cmd = [sys.executable, str(HERE / "heartbeat.py"), str(launched)]
-        elif browser:
+            self.stop("ingest")
+            self.start_ingest()
+            self.passed(action)
+            return
+        if browser:
             cmd = [
                 "./node_modules/.bin/playwright",
                 "test",
@@ -260,8 +281,8 @@ class Run:
                 self.stop(name)
         if browser and "api" not in self.services:
             self.start("api", self.api + "/health")
-            self.start("ingest")
             self.start("clone")
+            self.start_ingest()
         outage = self.root / "unavailable"
         if action == "fail":
             outage.touch()
@@ -278,10 +299,12 @@ class Run:
                 )
         finally:
             outage.unlink(missing_ok=True)
-        if kind == "restart":
-            self.alive(action)
         if browser and not (self.root / f"passed-{action}").is_file():
             raise RuntimeError("Browser step did not finish its assertions")
+        self.passed(action)
+
+    def passed(self, action: str) -> None:
+        """Account for exactly this action's provider calls."""
         self.expected = verify_calls(self.root, self.expected, action)
         print(f"passed {action}; cumulative local calls {self.expected.count('start')}", flush=True)
 
@@ -305,8 +328,8 @@ class Run:
             self.start("provider")
             self.start("web")
             self.start("api", self.api + "/health")
-            self.start("ingest")
             self.start("clone")
+            self.start_ingest()
             self.start("chrome", self.cdp + "/json/version")
             self.wait("provider", self.embed + "/health")
             self.wait("web", self.web + "/research-workspace")

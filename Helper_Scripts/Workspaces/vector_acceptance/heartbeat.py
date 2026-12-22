@@ -1,4 +1,4 @@
-"""Prove that a restarted ingest worker registered its own compatible vector capability."""
+"""Prove that a newly launched ingest worker registered its own compatible vector capability."""
 
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ from typing import Any
 # Presence counts as live for 60 seconds, so the stopped worker's last heartbeat
 # cannot satisfy a check made later than that.
 EARLIEST = 61
-LATEST = 120
+# A first start took 57 seconds on a loaded machine; allow several times that.
+LATEST = 300
 
 
 def replacement_ready(

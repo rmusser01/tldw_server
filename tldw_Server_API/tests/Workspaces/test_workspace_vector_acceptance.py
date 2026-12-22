@@ -269,7 +269,8 @@ def test_storage_is_checked_before_every_step_and_before_the_final_stop(
         run.execute()
     finally:
         signal.signal(signal.SIGTERM, previous)
-    assert events[:3] == ["scenario", "check", "stop"]
+    # The first event is the ingest worker's heartbeat check.
+    assert events[:4] == ["step", "scenario", "check", "stop"]
 
 
 def test_children_do_not_depend_on_the_callers_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -309,6 +310,7 @@ def test_webui_is_built_once_for_this_api_before_any_service_starts(
 
     monkeypatch.setattr(subprocess, "Popen", launch)
     monkeypatch.setattr(run, "wait", lambda name, ready: None)
+    monkeypatch.setattr(run, "start_ingest", lambda: run.start("ingest"))
     monkeypatch.setattr(run, "check_storage", lambda: None)
     monkeypatch.setattr(runner, "scenario", lambda step: None)
     previous = signal.getsignal(signal.SIGTERM)
@@ -362,6 +364,7 @@ def block(self, name, ready):
 
 runner.WEB = Path.cwd()
 runner.Run.start, runner.Run.wait = inert, block
+runner.Run.start_ingest = lambda self: self.start("ingest")
 runner.main()
 """
     checkout = Path(__file__).resolve().parents[3]
@@ -431,6 +434,69 @@ def test_restart_requires_a_live_replacement_with_its_own_heartbeat(
     monkeypatch.setattr(subprocess, "run", lambda cmd, **_: codes.__setitem__(0, 1))
     with pytest.raises(RuntimeError, match="ingest exited"):
         run.step("restart", "ingest")
+
+
+@pytest.mark.parametrize("launch", ["first", "relaunch"])
+@pytest.mark.parametrize("registers", [True, False])
+def test_every_ingest_launch_waits_for_its_own_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch: str, registers: bool
+) -> None:
+    """Until the new worker registers, the server offers no action and an idle page never asks again."""
+    events: list[tuple[str, float]] = []
+
+    def command(cmd: list[str]) -> None:
+        """Stand in for heartbeat.py and the browser."""
+        if Path(cmd[1]).name == "heartbeat.py":
+            events.append(("heartbeat", float(cmd[2])))
+            if not registers:
+                raise subprocess.CalledProcessError(1, cmd)
+        elif cmd[1] == "test":
+            events.append(("browser", time.time()))
+            (tmp_path / "passed-restored").touch()
+
+    def start(name: str, ready: str | None = None) -> None:
+        """Record when each service is launched."""
+        events.append((name, time.time()))
+        run.services[name] = SimpleNamespace(poll=lambda: None)
+
+    run = _harness(tmp_path, monkeypatch, command)
+    run.commands, run.api, run.web, run.embed, run.cdp = {}, *["http://127.0.0.1:4001"] * 4
+    monkeypatch.setattr(run, "start", start)
+    monkeypatch.setattr(run, "stop", lambda name: run.services.pop(name))
+    monkeypatch.setattr(run, "build", lambda: None)
+    monkeypatch.setattr(run, "wait", lambda name, ready: None)
+    monkeypatch.setattr(runner, "scenario", lambda step: events.append(("scenario", time.time())))
+
+    def go() -> None:
+        """Launch the worker by the route under test, up to the work that depends on it."""
+        if launch == "first":
+            run.execute()
+        else:
+            run.services["clone"] = run.services["api"]
+            run.step("oracle", "hide")
+            assert run.services == {}
+            run.step("ui", "restored")
+
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        if registers:
+            go()
+        else:
+            with pytest.raises(RuntimeError, match="ingest worker did not register") as failure:
+                go()
+            assert str(tmp_path) not in str(failure.value) and failure.value.__suppress_context__
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    names = [name for name, _ in events]
+    times = dict(events)
+    assert names.count("ingest") == names.count("heartbeat") == 1
+    assert names.index("api") < names.index("ingest") < names.index("heartbeat")
+    # The cutoff precedes this launch, so only this worker's presence can satisfy it.
+    assert times["api"] <= times["heartbeat"] <= times["ingest"]
+    dependent = "scenario" if launch == "first" else "browser"
+    assert (dependent in names[names.index("heartbeat") :]) is registers
+    assert names.count(dependent) == registers
 
 
 @contextmanager
@@ -558,8 +624,8 @@ def test_heartbeat_accepts_only_the_replacement_worker(
     assert manager.vector_worker_available(queue=queue, deployment_id="d" * 64) is (deployment == "d" * 64)
     ready = replacement_ready(manager, queue, "d" * 64, launched, clock=lambda: now, sleep=sleep)
     assert ready is accepted
-    assert 61 <= now - launched <= 121
-    assert accepted or now - launched >= 120
+    assert 61 <= now - launched <= 301
+    assert accepted or now - launched >= 300
 
 
 @pytest.mark.parametrize("readable", [True, False], ids=["loaded", "unreadable"])
