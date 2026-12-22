@@ -1,10 +1,10 @@
-# ADR-348: Publication comparisons in Research Radar Reports
+# ADR-357: Publication comparisons in Research Radar Reports
 
 **Status:** Proposed
 **Date:** 2026-12-20
 **Backfilled from:** Not backfilled
 **Decision owner:** Watchlists and Research maintainers, review pending
-**Related task:** TASK-16941
+**Related task:** TASK-17025
 **Related spec/plan:** [RR-09](../Product/Research_Radar_PRD.md), [Phase 5F](../superpowers/plans/2026-12-20-research-radar.md)
 
 ## Decision
@@ -13,7 +13,7 @@ Compare a topic monitor's distinct works against the union of active topic monit
 
 ## Context
 
-[ADR-343](343-research-radar-monitoring-and-identity.md) retains observations and provider checkpoints. Ingestion order depends on scheduling, recovery and baseline collection. Reports must keep the [frozen daily briefing](344-research-radar-daily-selection.md) separate from a live comparison. [One-hop citation watches](346-research-radar-citation-watches.md) sample a different population.
+[ADR-352](352-research-radar-monitoring-and-identity.md) retains observations and provider checkpoints. Ingestion order depends on scheduling, recovery and baseline collection. Reports must keep the [frozen daily briefing](353-research-radar-daily-selection.md) separate from a live comparison. [One-hop citation watches](355-research-radar-citation-watches.md) sample a different population.
 
 ## Alternatives considered
 

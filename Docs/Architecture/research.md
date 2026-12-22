@@ -83,7 +83,7 @@ OpenAlex reconstruction accepts primary-location license values `cc0`, `cc-by`, 
 
 ### Research Radar monitoring (Phase 2, private deployment)
 
-[ADR-343](../ADR/343-research-radar-monitoring-and-identity.md) proposes the persistence contract. The feature is disabled by default. Tables are additive on the existing Watchlists SQLite or PostgreSQL content backend. Setup requires a maintenance worker, the Workflows recurring scheduler and the core Scheduler. There is no separate cron per provider.
+[ADR-352](../ADR/352-research-radar-monitoring-and-identity.md) proposes the persistence contract. The feature is disabled by default. Tables are additive on the existing Watchlists SQLite or PostgreSQL content backend. Setup requires a maintenance worker, the Workflows recurring scheduler and the core Scheduler. There is no separate cron per provider.
 
 **Rollout.** Upgrade all API processes, schedule producers and workers before activation. Set the same dedicated, randomly generated Fernet key in `RESEARCH_RADAR_CONTINUATION_KEY` across these processes using the deployment secret store. Set `RESEARCH_RADAR_ENABLED=1` and restart. Keep the key separate from authentication keys. Use `RESEARCH_RADAR_GRACE_MINUTES` to change the 30-minute overdue grace (0–1440). Configure OpenAlex access as above. Searches send terms and provider filters to the selected upstreams. A missing or invalid key disables the routes and dispatch.
 
@@ -117,7 +117,7 @@ Worker continuations use a separate authenticated purpose and remain resumable b
 
 ### Daily reading and delivery (Phase 3, private deployment)
 
-The [daily selection proposal](../ADR/344-research-radar-daily-selection.md) uses the same capability and continuation key as monitoring. Upgrade API, maintenance, Jobs and Scheduler processes together. Leave the capability off until all processes understand the new scope. Use the [Phase 4 runbook](../Runbooks/research_radar.md) before enabling the first release.
+The [daily selection proposal](../ADR/353-research-radar-daily-selection.md) uses the same capability and continuation key as monitoring. Upgrade API, maintenance, Jobs and Scheduler processes together. Leave the capability off until all processes understand the new scope. Use the [Phase 4 runbook](../Runbooks/research_radar.md) before enabling the first release.
 
 1. Preview a search from Watchlists setup or Discovery. An optional `schedule` on preview returns `next_run_at`. Check the sample and confirm the Watchlist, schedule and provider limits. Preview does not save a search.
 2. Leave analysis off to collect metadata without model calls. To offer abstract analysis, set `RESEARCH_RADAR_CARD_PROVIDER` and `RESEARCH_RADAR_CARD_MODEL` to a configured gateway destination and restart the maintenance worker. Choose identifiers suitable for display. The monitor list exposes these names in `settings`. Users must opt in with `analysis_enabled: true` and a matching `analysis_target` containing `provider` and `model`. A changed target needs fresh confirmation. An external provider receives the permitted abstract and its opaque version. Radar never downloads a PDF for this step.
@@ -131,7 +131,7 @@ The [daily selection proposal](../ADR/344-research-radar-daily-selection.md) use
 
 An observation retains trusted identifiers independently of the short-lived Discovery preview. The [handoff endpoint](../API-related/Watchlists_API.md#research-radar) checks for an unambiguous current personal Media version first. A confirmed download refreshes the exact OpenAlex work or versioned arXiv record under catalog policy. A current OA candidate must pass Discovery selection and Media download checks. Eligible results use fresh owner-scoped snapshots of at most five papers. The snapshot request omits the Watchlist search and Workspace contents. Radar disables analysis, claims, embeddings and visual model requests during import.
 
-A Workspace source can become queryable independently of the Radar card. The source keeps its bibliography URL. Workspace activity links to retained version evidence. A card continues to describe the original abstract after PDF retrieval. Studio and Deep Research require a separate user action. [ADR-345](../ADR/345-research-radar-workspace-handoff.md) covers the receipts and their recovery boundary.
+A Workspace source can become queryable independently of the Radar card. The source keeps its bibliography URL. Workspace activity links to retained version evidence. A card continues to describe the original abstract after PDF retrieval. Studio and Deep Research require a separate user action. [ADR-354](../ADR/354-research-radar-workspace-handoff.md) covers the receipts and their recovery boundary.
 
 ## Config keys (exact)
 
@@ -183,13 +183,13 @@ The [Firecrawl read operation](https://docs.firecrawl.dev/api-reference/endpoint
 
 ### Citation watches (Phase 5C)
 
-[ADR-346](../ADR/346-research-radar-citation-watches.md) describes how a separately approved incoming watch uses an existing daily monitor. The server derives the Watchlist and exact OpenAlex ID from the selected observation. It seals that selection, owner, limits and schedule for confirmation. The job stores the seed in the monitor revision. Discovery queries the OpenAlex reference filter and checks the returned edge on every raw work before normalization. The provider checkpoint includes the target in its authenticated scope.
+[ADR-355](../ADR/355-research-radar-citation-watches.md) describes how a separately approved incoming watch uses an existing daily monitor. The server derives the Watchlist and exact OpenAlex ID from the selected observation. It seals that selection, owner, limits and schedule for confirmation. The job stores the seed in the monitor revision. Discovery queries the OpenAlex reference filter and checks the returned edge on every raw work before normalization. The provider checkpoint includes the target in its authenticated scope.
 
 Each accepted page rechecks the seed under the owner write lock. Self-links consume page capacity but create no membership. Eligible matches share the same Watchlist reservation and daily briefing path as topic results. Purging the original observation stops subsequent collection. See the [operator guide](../Runbooks/research_radar.md#citation-watches) for limits and rollback.
 
 ### Relevance in Updates (Phase 5D)
 
-[ADR-347](../ADR/347-research-radar-ranking.md) scopes one explicit judgment to a Watchlist membership. The rating follows that membership across new observations and survives a monitor archive. Reset affects the selected Watchlist. Purging the last link removes its vote. Ratings never change temporal pagination, triage, provider windows, reservations, card text or frozen selections.
+[ADR-356](../ADR/356-research-radar-ranking.md) scopes one explicit judgment to a Watchlist membership. The rating follows that membership across new observations and survives a monitor archive. Reset affects the selected Watchlist. Purging the last link removes its vote. Ratings never change temporal pagination, triage, provider windows, reservations, card text or frozen selections.
 
 The [ranking store](../../tldw_Server_API/app/core/DB_Management/research_radar_ranking.py) reads up to 50 judged and 50 unjudged registered members in descending discovery order, breaking ties by membership ID. The [ranking service](../../tldw_Server_API/app/core/Watchlists/academic_ranking.py) withholds the newest 20 judged papers. It compares those papers and the unjudged candidates with 5–30 earlier examples. Each set of judgments must contain both labels. Before returning scores it rechecks access and compares the current titles, votes, membership and Workspace context with the original snapshot.
 

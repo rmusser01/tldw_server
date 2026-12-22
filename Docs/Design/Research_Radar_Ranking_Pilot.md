@@ -1,8 +1,8 @@
 # Research Radar ranking pilot
 
-**Decision pending** · TASK-16939 · [RR-08 and A11](../Product/Research_Radar_PRD.md#relevance-in-updates-5d)
+**Decision pending** · TASK-17023 · [RR-08 and A11](../Product/Research_Radar_PRD.md#relevance-in-updates-5d)
 
-**ADR check.** [Proposed ADR-347](../ADR/347-research-radar-ranking.md) governs the persistent judgments and the request-only ranking. No further architecture change is needed to perform this manual evaluation.
+**ADR check.** [Proposed ADR-356](../ADR/356-research-radar-ranking.md) governs the persistent judgments and the request-only ranking. No further architecture change is needed to perform this manual evaluation.
 
 ## Question
 

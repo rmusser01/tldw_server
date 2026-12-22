@@ -1,6 +1,6 @@
 # Research Radar Phase 4 local deployment rehearsal
 
-21 December 2026 · TASK-16944 · [Operator procedure](research_radar.md) · [Acceptance cases](../Product/Research_Radar_PRD.md#release-acceptance)
+21 December 2026 · TASK-17028 · [Operator procedure](research_radar.md) · [Acceptance cases](../Product/Research_Radar_PRD.md#release-acceptance)
 
 **Decision.** Keep shared rollout on hold. Preparation of the 30-day worksheet does not constitute consent, authorization for a provider request or the first observed day.
 
@@ -37,7 +37,7 @@ python -m pytest -q tldw_Server_API/tests/Research/test_radar_pilot.py
 
 The [preparation tool](../../Helper_Scripts/prepare_research_radar_pilot.py) created the private, Git-ignored worksheet at `.research-radar-pilot/` in the rehearsal worktree. The directory has owner-only permissions. All 30 days are blank, all measurement fields are unknown, consent and launch approval are false and no date, scope or provider is assigned. An empty report fails validation. An existing directory is protected against a second preparation run. No monitor or automation was registered for the pilot.
 
-## Follow-up verification · TASK-16945
+## Follow-up verification · TASK-17029
 
 The review found three gaps in the first run. The feed was created after the schema change, the process stopped after the transaction committed, and the Workspace status job read readiness flags without testing retrieval. The checks below used disposable SQLite catalogs and separate Python processes on macOS. They used pre-Radar revision `2d889eb3534` and candidate `a2dc28b385f`. No live providers, mail or pilot records were used.
 
@@ -72,7 +72,7 @@ The worksheet review found that aggregate totals could hide a missing day or a d
 
 All 104 focused backend checks and 12 handoff component cases passed. Chromium passed the keyboard handoff in both fixture modes. Starting at the paper button, the test now navigates with Tab and Shift+Tab, checks focus after the lost response and successful retry, verifies the original evidence and confirms focus returns to the cleared checkbox. The broader Chroma and worksheet run had 84 passes, one legacy skip, 15 expected failures and two unexpected passes in legacy tests. Both temporary servers were stopped. The paused worksheet retained all four original checksums.
 
-## Integrated worker run and accessibility review · TASK-16952
+## Integrated worker run and accessibility review · TASK-17030
 
 **Hold.** On 2026-12-21 two temporary macOS deployments ran API revision `ccce154610a5fe939850d3579ef96872fcca4c24` with Uvicorn, normal application startup, test mode off, deferred heavy initialization and separate SQLite catalogs. Each had its own temporary home, auth store, content, Scheduler, recurring schedules, Jobs and continuation secret. The producer, Scheduler consumers, health loop and Jobs poller ran inside each application. This covers in-process workers. It leaves separate hosts and rolling upgrades open.
 
@@ -108,7 +108,7 @@ All 22 setup and handoff component tests passed. ESLint passed for the changed b
 
 The test servers stopped and the four loopback ports closed. The pilot stayed paused. Its four private file checksums matched the pre-run values.
 
-## Recovery, delivery and evidence review · TASK-16953
+## Recovery, delivery and evidence review · TASK-17031
 
 **Decision — hold.** These local checks used a disposable export of `f822fc1b838` with the delivery change, then added the health-worker change for the queued restart check. They exercised the recurring service, real SQLite Scheduler and workers with a temporary single-user AuthNZ account, synthetic article and discovery responses, and a loopback-only mail sink. No pilot data or external recipients were used. This was a service-level rehearsal, separate from the earlier Uvicorn qualification.
 
@@ -129,13 +129,13 @@ The prior browser run checked a successful expansion only. A regression test rep
 
 Both Chromium fixture modes passed the direct Tab from expanded evidence to the Workspace link and Shift+Tab back. On a second opening the browser simulated HTTP 403. The alert appeared, the old text was absent from the dialog and the disclosure retained focus. The original lost-response retry still returned the same receipt. The initial browser attempt timed out compiling the development route. Reruns used the warmed route with the original timeout.
 
-The automated checks do not establish what VoiceOver actually speaks. The native focus observation in TASK-16952 still needs independent review. This pass did not change system accessibility settings.
+The automated checks do not establish what VoiceOver actually speaks. The native focus observation in TASK-17030 still needs independent review. This pass did not change system accessibility settings.
 
 The focused runs passed 89 backend cases and 22 UI component cases. ESLint, fast local CI and Bandit on the changed Python files passed. The temporary services stopped. All four private worksheet hashes were unchanged. No pilot day was recorded.
 
 ## Review and dev integration · TASK-17012
 
-**Decision: hold.** On 2026-12-22 the TASK-16953 changes were reviewed and dev `b2cc4bcd42d` was merged into the branch. All data was synthetic. No provider, model or external recipient was contacted.
+**Decision: hold.** On 2026-12-22 the TASK-17031 changes were reviewed and dev `b2cc4bcd42d` was merged into the branch. All data was synthetic. No provider, model or external recipient was contacted.
 
 ### Findings
 
@@ -164,9 +164,39 @@ The four dev failures are `test_output_with_broken_template`, `test_spool_write_
 
 The repository's PostgreSQL fixtures used a local server that was already running, and no Radar case was skipped. This does not qualify a PostgreSQL worker deployment.
 
-### Numbers to change at landing
+### Numbers changed on 2026-12-22
 
-Dev uses none of this branch's numbers. Open pull requests already use 14 of its 18 task numbers (TASK-16928–16930, 16933, 16935–16937, 16940–16944, 16952 and 16953) and all six ADR numbers (343–348). The scan covered 756 open pull requests, 19 of them only in part because they change more than 100 files. Repeat it at landing and renumber with backlog-py.
+Other open pull requests or local branches also used 17 of this branch's task numbers and all six of its proposed ADR numbers (TASK-17014). The Radar copies now have new ones. TASK-16946, TASK-17012 and TASK-17013 did not clash and are unchanged.
+
+Commits on this branch before the change use the old numbers. The table applies to Radar only, because each old number now belongs to other work.
+
+| Old number | New number |
+| --- | --- |
+| TASK-16928 | TASK-17015 |
+| TASK-16929 | TASK-17016 |
+| TASK-16930 | TASK-17017 |
+| TASK-16933 | TASK-17018 |
+| TASK-16935 | TASK-17019 |
+| TASK-16936 | TASK-17020 |
+| TASK-16937 | TASK-17021 |
+| TASK-16938 | TASK-17022 |
+| TASK-16939 | TASK-17023 |
+| TASK-16940 | TASK-17024 |
+| TASK-16941 | TASK-17025 |
+| TASK-16942 | TASK-17026 |
+| TASK-16943 | TASK-17027 |
+| TASK-16944 | TASK-17028 |
+| TASK-16945 | TASK-17029 |
+| TASK-16952 | TASK-17030 |
+| TASK-16953 | TASK-17031 |
+| ADR-343 | ADR-352 |
+| ADR-344 | ADR-353 |
+| ADR-345 | ADR-354 |
+| ADR-346 | ADR-355 |
+| ADR-347 | ADR-356 |
+| ADR-348 | ADR-357 |
+
+The scan read every file of all 760 open pull requests, plus dev and the local worktrees. Repeat it just before merging, because another pull request can still take one of these numbers first.
 
 The pilot stayed paused, with consent and launch approval unset. The test servers were stopped and their ports closed.
 

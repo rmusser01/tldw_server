@@ -1,10 +1,10 @@
-# ADR-346: Research Radar citation watches
+# ADR-355: Research Radar citation watches
 
 **Status:** Proposed
 **Date:** 2026-12-20
 **Backfilled from:** Not backfilled
 **Decision owner:** Watchlists and Research maintainers, review pending
-**Related task:** TASK-16938
+**Related task:** TASK-17022
 **Related spec/plan:** [RR-13](../Product/Research_Radar_PRD.md#rr-13--watch-citations-and-evaluate-coverage-5c), [Stage 5C](../superpowers/plans/2026-12-20-research-radar.md#stage-5--explore-verify-and-watch)
 
 ## Decision
@@ -13,7 +13,7 @@ Bind an explicitly confirmed, one-hop incoming citation watch to a retained Open
 
 ## Context
 
-[ADR-343](343-research-radar-monitoring-and-identity.md) covers counted provider windows and [ADR-344](344-research-radar-daily-selection.md) reserves new works once per Watchlist. A citation follow additionally needs a specific reference edge, a living seed permission and a clear stop condition. An interactive ranked list can change without a new publication. It cannot prove the end of a publication window.
+[ADR-352](352-research-radar-monitoring-and-identity.md) covers counted provider windows and [ADR-353](353-research-radar-daily-selection.md) reserves new works once per Watchlist. A citation follow additionally needs a specific reference edge, a living seed permission and a clear stop condition. An interactive ranked list can change without a new publication. It cannot prove the end of a publication window.
 
 ## Alternatives considered
 

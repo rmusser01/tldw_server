@@ -10,7 +10,7 @@ labels:
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Review of TASK-16953 found that a delivery refused for lack of worker capacity is retired instead of retried, and that queued briefing audio has no consumer after a restart. Fix both, recheck task and ADR numbers against dev and open PRs, and keep the pilot paused.
+Review of TASK-17031 found that a delivery refused for lack of worker capacity is retired instead of retried, and that queued briefing audio has no consumer after a restart. Fix both, recheck task and ADR numbers against dev and open PRs, and keep the pilot paused.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -23,7 +23,7 @@ Review of TASK-16953 found that a delivery refused for lack of worker capacity i
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-ADR required: no. The fixes stay inside the worker ownership and delivery boundaries of proposed ADRs 343 and 344.
+ADR required: no. The fixes stay inside the worker ownership and delivery boundaries of proposed ADRs 352 and 353.
 
 Delivery refused before any channel ran stays pending until a later health sweep. Health recovery also restores the workflows queue for briefing audio. Merged dev b2cc4bcd42d, then met two dev rules: the watchlists-portal class on the five Radar dialogs, and 277 Radar strings in 17 languages (machine-written, no native review). Results, number collisions and the four failures already on dev are in Docs/Runbooks/research_radar_rehearsal_2026-12-21.md.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->

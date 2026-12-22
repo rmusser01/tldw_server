@@ -1,5 +1,5 @@
 ---
-id: TASK-16952
+id: TASK-17030
 title: Run isolated Research Radar worker and accessibility rehearsal
 status: Done
 labels:
@@ -25,9 +25,10 @@ Review ccce154610a, exercise real timer and workers with temporary accounts and 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-Plan Docs/superpowers/plans/2026-12-20-research-radar.md. ADR required: no. ADRs 343-345 and 095 cover the existing design. This is an isolated qualification exercise.
+Plan Docs/superpowers/plans/2026-12-20-research-radar.md. ADR required: no. ADRs 352-354 and 095 cover the existing design. This is an isolated qualification exercise.
 Ran ccce154610a in two private SQLite exports with live Uvicorn startup, recurring leader, dedicated Scheduler workers, health loop and Jobs SDK. One 19:01 UTC slot per mode delivered three works, four observations and one completed fixture extraction. Both applications exited cleanly. Updated Docs/Runbooks/research_radar_candidate_checks.md to check effective Jobs paths and distinguish manual baselines from scheduled receipts. Added Escape, selection retention and reverse tab assertions in research-radar.spec.ts. Both local browser modes passed. VoiceOver restored off. Speech, native focus after expansion and independent A7 sign-off remain open. See Docs/Runbooks/research_radar_rehearsal_2026-12-21.md.
 152 backend passes plus 8 Docker skips. The 56-test PostgreSQL-enabled rerun covered all skips and passed. 22 component cases, both browser modes, ESLint, fast CI, diff checks and Python Bandit with test assertions excluded passed. All four loopback ports closed. All four pilot hashes match. No production code changed.
+Renumbered from TASK-16952, which other branches also use. Commits before 2026-12-22 use the old number.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

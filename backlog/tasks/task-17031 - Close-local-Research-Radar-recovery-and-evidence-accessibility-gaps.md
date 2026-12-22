@@ -1,12 +1,12 @@
 ---
-id: TASK-16953
+id: TASK-17031
 title: Close local Research Radar recovery and evidence accessibility gaps
 status: Done
 labels:
 - research
 - watchlists
 dependencies:
-- TASK-16952
+- TASK-17030
 ---
 
 ## Description
@@ -25,9 +25,10 @@ Review the integrated rehearsal, test actual worker recovery and rollback in iso
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-Plan Docs/superpowers/plans/2026-12-20-research-radar.md. ADR required: no. Proposed ADRs Docs/ADR/343-research-radar-monitoring-and-identity.md, 344-research-radar-daily-selection.md and 345-research-radar-workspace-handoff.md describe existing boundaries. No new ownership, protocol or storage decision.
+Plan Docs/superpowers/plans/2026-12-20-research-radar.md. ADR required: no. Proposed ADRs Docs/ADR/352-research-radar-monitoring-and-identity.md, 353-research-radar-daily-selection.md and 354-research-radar-workspace-handoff.md describe existing boundaries. No new ownership, protocol or storage decision.
 Actual SQLite cron, restart, health and loopback SMTP evidence in Docs/Runbooks/research_radar_rehearsal_2026-12-21.md. Reproduced zero general delivery consumers on a Radar-only deployment and persisted work stranded on restart. Added queue capacity checks on admission and backlog recovery during enabled health sweeps. Local receiver confirmed one acceptance after a transient refusal and one separate acceptance after a cold queue restart. Health-only recovery sent nothing. Radar-off RSS ingestion succeeded once both offline transports were provided. Tests also reproduced stale quote reuse and an unnamed focused alert.
 Tracker scope completed. A separate process verified one persisted task drained on restart and exactly one acceptance. All 89 focused backend and 22 UI component tests passed. The first browser navigation timed out compiling Next. Warm Chromium reruns in both modes passed direct Tab and reverse Tab with an expanded quote and denial on reopen. ESLint, fast local CI, touched-line formatting and Bandit passed (test assertions excluded). Full formatting check reports pre-existing drift in briefing_delivery.py. Servers stopped and all four pilot checksums matched.
+Renumbered from TASK-16953, which other branches also use. Commits before 2026-12-22 use the old number.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

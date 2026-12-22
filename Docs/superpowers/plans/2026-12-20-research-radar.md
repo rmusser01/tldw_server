@@ -1,6 +1,6 @@
 # Research Radar Implementation Plan
 
-> **For agentic workers:** Use superpowers:executing-plans or superpowers:subagent-driven-development task by task. Checkboxes track future work. Phase 1 tracking is under TASK-16929.
+> **For agentic workers:** Use superpowers:executing-plans or superpowers:subagent-driven-development task by task. Checkboxes track future work. Phase 1 tracking is under TASK-17016.
 
 **Goal:** Deliver the daily search → evidence-linked card → authorized Workspace import journey in [Research Radar PRD](../../Product/Research_Radar_PRD.md), then evaluate personalization and trends.
 
@@ -8,7 +8,7 @@
 
 **Tech stack:** FastAPI, Pydantic, DB Management (SQLite and PostgreSQL), APScheduler, Scheduler, Jobs, React/TypeScript, pytest, Hypothesis, Vitest and Playwright.
 
-Draft · 20 December 2026 · TASK-16928 covers these documents only · [Reviewed dev revision](https://github.com/rmusser01/tldw_server/tree/83b1c595280)
+Draft · 20 December 2026 · TASK-17015 covers these documents only · [Reviewed dev revision](https://github.com/rmusser01/tldw_server/tree/83b1c595280)
 
 ---
 
@@ -29,7 +29,7 @@ Each numbered task is a candidate reviewable commit or PR. Before editing, searc
 
 ### Decision before persistence
 
-**ADR check.** ADR required: no for the plan itself. Follow [003](../../ADR/003-jobs-vs-scheduler-default.md), [018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md), [025](../../ADR/025-llm-provider-adapter-routing-and-overrides.md), [026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md), [094](../../ADR/094-jobs-resource-admission-and-domain-publication.md), [141 on dev](https://github.com/rmusser01/tldw_server/blob/83b1c595280/Docs/ADR/141-watchlists-cadence-ia-and-ecosystem-boundaries.md) and [145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md). ADR required: yes for the new durable contract. See [proposed ADR-343](../../ADR/343-research-radar-monitoring-and-identity.md) for the Phase 2 implementation. This plan proposes the following choices for owner review before introducing public types or persistence.
+**ADR check.** ADR required: no for the plan itself. Follow [003](../../ADR/003-jobs-vs-scheduler-default.md), [018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md), [025](../../ADR/025-llm-provider-adapter-routing-and-overrides.md), [026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md), [094](../../ADR/094-jobs-resource-admission-and-domain-publication.md), [141 on dev](https://github.com/rmusser01/tldw_server/blob/83b1c595280/Docs/ADR/141-watchlists-cadence-ia-and-ecosystem-boundaries.md) and [145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md). ADR required: yes for the new durable contract. See [proposed ADR-352](../../ADR/352-research-radar-monitoring-and-identity.md) for the Phase 2 implementation. This plan proposes the following choices for owner review before introducing public types or persistence.
 
 - Attach one typed academic monitor to one Watchlists job and one Watchlist. Keep URL-based feed schemas unchanged. A monitor owns its query revision, provider set and budgets. Give it a separate typed API and storage. The job's scope references the monitor. Dispatch this scope before enumerating feeds. An invalid or disabled scope must fail closed, never default to all feeds.
 - Existing source rows require a URL and scraped items require a source ID. Expose academic matches as a separate typed collection alongside feed Updates. Use an academic selection reader keyed by match ID and evidence version for briefing creation and retries. Do not pass academic IDs to scraped-item or Collections lookups. Keep a single occurrence and delivery implementation. Mixed feeds and monitors share navigation and history, with separate job occurrences in v1.
@@ -72,11 +72,11 @@ Paths use **API** = `tldw_Server_API/app`, **T** = `tldw_Server_API/tests`, **UI
 
 ### Stage 1 · Discovery foundations
 
-**Status:** Complete · TASK-16929 · [implementation base](https://github.com/rmusser01/tldw_server/tree/2d889eb3534)
+**Status:** Complete · TASK-17016 · [implementation base](https://github.com/rmusser01/tldw_server/tree/2d889eb3534)
 
 **Goal:** Prove that the supported providers can return traceable, bounded, resumable results before enabling a schedule.
 
-#### Phase 1 design review · TASK-16929
+#### Phase 1 design review · TASK-17016
 
 On dev `2d889eb3534`, the interactive router uses Third_Party clients. The separate V2 gateway explicitly skips OpenAlex and pins its import boundary. Keep the new internal page operation on the active router, enforce preflight, rate limits and timeouts there, and leave V2 and the interactive request contract intact. ADR required: no for this internal extension under [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md). Stage 2 still needs its persistence decision.
 
@@ -106,9 +106,9 @@ On dev `2d889eb3534`, the interactive router uses Third_Party clients. The separ
 
 ### Stage 2 · Durable monitoring and recovery
 
-**Status:** Complete · TASK-16930 · capability disabled by default
+**Status:** Complete · TASK-17017 · capability disabled by default
 
-**ADR check.** ADR required: yes. [ADR-343](../../ADR/343-research-radar-monitoring-and-identity.md) proposes the durable monitoring, alias ownership and schedule recovery contract. Phase 1 review found that confirmed filters need an explicit empty-day path, a merged result can hide distinct provider records and non-adjacent duplicates can escape the previous-page guard. Test these before persisting a watermark.
+**ADR check.** ADR required: yes. [ADR-352](../../ADR/352-research-radar-monitoring-and-identity.md) proposes the durable monitoring, alias ownership and schedule recovery contract. Phase 1 review found that confirmed filters need an explicit empty-day path, a merged result can hide distinct provider records and non-adjacent duplicates can escape the previous-page guard. Test these before persisting a watermark.
 
 **Goal:** Capture each work once per Watchlist, survive interruptions and surface missed coverage without needing an LLM.
 
@@ -160,9 +160,9 @@ dispatch pending work from durable intents and reconcile unacknowledged work
 
 ### Stage 3 · Daily reading
 
-**Status:** Complete · TASK-16933 · private capability remains off by default
+**Status:** Complete · TASK-17018 · private capability remains off by default
 
-An ADR is required for daily publication identity and frozen evidence. See [proposed ADR-344](../../ADR/344-research-radar-daily-selection.md) and TASK-16933. The Phase 2 review found that the first match marker already identifies the responsible monitor, while collection receipts vary by schedule generation. Keep the first assignment and enforce a separate daily publication key across generations. Require a pinned model before processing existing analysis intents.
+An ADR is required for daily publication identity and frozen evidence. See [proposed ADR-353](../../ADR/353-research-radar-daily-selection.md) and TASK-17018. The Phase 2 review found that the first match marker already identifies the responsible monitor, while collection receipts vary by schedule generation. Keep the first assignment and enforce a separate daily publication key across generations. Require a pinned model before processing existing analysis intents.
 
 **Goal:** Let a researcher save a search and inspect an evidence-linked briefing while analysis continues in the background.
 
@@ -190,15 +190,15 @@ An ADR is required for daily publication identity and frozen evidence. See [prop
 
 **Success criteria and tests:** Run the synthetic morning twice with the clock fixed. The same three work entries remain, one briefing is delivered per scheduled slot and a deferred card can finish without changing the frozen report.
 
-**Verification.** All 109 Radar backend cases passed with the repository's SQLite and PostgreSQL fixtures. The 14 setup and reading tests and the Chromium keyboard flow passed against controlled provider and delivery fixtures. Adjacent Watchlists and Workspace checks included targeted reruns for slow cases. Inspect TASK-16933 for the test groups and commands. The repository layering test still flags two unrelated imports in Persona storage and Visual Novel audio. Neither the baseline nor those modules changed here.
+**Verification.** All 109 Radar backend cases passed with the repository's SQLite and PostgreSQL fixtures. The 14 setup and reading tests and the Chromium keyboard flow passed against controlled provider and delivery fixtures. Adjacent Watchlists and Workspace checks included targeted reruns for slow cases. Inspect TASK-17018 for the test groups and commands. The repository layering test still flags two unrelated imports in Persona storage and Visual Novel audio. Neither the baseline nor those modules changed here.
 
 **Phase 2 review follow-up.** Moving the scheduling operations to `services/research_radar_monitors.py` and `services/research_radar_health.py` removed the core dependency on services. Both endpoints import `api/v1/utils/research_radar_errors.py`. Monitors created before Phase 3 can keep collecting. They require a new explicit target for analysis. A daily publication uses the first match marker and the original observation's query revision. A schedule edit cannot publish a second briefing for that local date.
 
 ### Stage 4 · Workspace handoff and first release
 
-**Status:** Local implementation complete · Release gates pending · TASK-16935
+**Status:** Local implementation complete · Release gates pending · TASK-17019
 
-**ADR check.** A new ADR is required for the durable cross-database recovery contract. [Proposed ADR-345](../../ADR/345-research-radar-workspace-handoff.md) follows ADR-145, ADR-026, ADR-343 and ADR-344. Phase 3 review found a 100-observation live detail window, separate frozen and current versions and no retained PDF candidates. Resolve the exact pair directly from durable evidence, recheck permission and refresh candidate policy on explicit download only.
+**ADR check.** A new ADR is required for the durable cross-database recovery contract. [Proposed ADR-354](../../ADR/354-research-radar-workspace-handoff.md) follows ADR-145, ADR-026, ADR-352 and ADR-353. Phase 3 review found a 100-observation live detail window, separate frozen and current versions and no retained PDF candidates. Resolve the exact pair directly from durable evidence, recheck permission and refresh candidate policy on explicit download only.
 
 **Goal:** Confirm selected work reaches a private Workspace, including when the original preview has expired.
 
@@ -237,9 +237,9 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 ### Stage 5 · Explore, verify and watch
 
-**Status:** 5A–5D and 5F implemented locally. 5E supplies the offline journal comparison. 5G remains an offline prototype. See the [release review](#release-review--task-16943) for the decision on each scope.
+**Status:** 5A–5D and 5F implemented locally. 5E supplies the offline journal comparison. 5G remains an offline prototype. See the [release review](#release-review--task-17027) for the decision on each scope.
 
-**ADR check.** No new ADR for 5A. [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) covers outbound requests and [ADR-018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md) covers admission. Proposed ADRs [343](../../ADR/343-research-radar-monitoring-and-identity.md), [344](../../ADR/344-research-radar-daily-selection.md) and [345](../../ADR/345-research-radar-workspace-handoff.md) define retained identity and publication boundaries. Exploration adds a read-only operation with no new storage or job type. Reassess before retaining external text or scheduling citation follows.
+**ADR check.** No new ADR for 5A. [ADR-026](../../ADR/026-security-outbound-egress-and-ssrf-policy.md) covers outbound requests and [ADR-018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md) covers admission. Proposed ADRs [352](../../ADR/352-research-radar-monitoring-and-identity.md), [353](../../ADR/353-research-radar-daily-selection.md) and [354](../../ADR/354-research-radar-workspace-handoff.md) define retained identity and publication boundaries. Exploration adds a read-only operation with no new storage or job type. Reassess before retaining external text or scheduling citation follows.
 
 **5A · RR-11 · Paper exploration**
 
@@ -253,11 +253,11 @@ These checks used deterministic providers and temporary accounts. The local fixt
 
 **Acceptance.** A8 must pass with deterministic responses. Compare useful results and request cost by direction before enabling more broadly. Disable the exploration switch to return to the existing Radar experience.
 
-**Local verification · TASK-16936.** 113 backend tests passed across the changed areas, including the isolated PostgreSQL handoff case. 452 UI tests and three Chromium flows in each fixture account mode passed. The browser rehearsal covers cancellation, keyboard focus, three manual lookups, a fresh evidence check and unchanged selection. Historical and daily-selection fixtures cover later aliases, truncated results and timeout. Fast local CI, Bandit, scoped TypeScript, ESLint and OpenAPI generation passed. The [runbook](../../Runbooks/research_radar.md#optional-paper-exploration) describes opt-in and rollback. These checks used simulated provider responses and disposable accounts. Verify production access, actual coverage and cost before widening the pilot.
+**Local verification · TASK-17020.** 113 backend tests passed across the changed areas, including the isolated PostgreSQL handoff case. 452 UI tests and three Chromium flows in each fixture account mode passed. The browser rehearsal covers cancellation, keyboard focus, three manual lookups, a fresh evidence check and unchanged selection. Historical and daily-selection fixtures cover later aliases, truncated results and timeout. Fast local CI, Bandit, scoped TypeScript, ESLint and OpenAPI generation passed. The [runbook](../../Runbooks/research_radar.md#optional-paper-exploration) describes opt-in and rollback. These checks used simulated provider responses and disposable accounts. Verify production access, actual coverage and cost before widening the pilot.
 
 **5B · RR-12 · Passage inspection**
 
-**ADR check.** ADR required: no. [ADR-145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) governs evidence integrity. ADR-018, ADR-026 and proposed ADRs 343–345 above govern authorization, egress and publication identity. The reader has no persistence, new worker or verdict contract.
+**ADR check.** ADR required: no. [ADR-145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) governs evidence integrity. ADR-018, ADR-026 and proposed ADRs 352–354 above govern authorization, egress and publication identity. The reader has no persistence, new worker or verdict contract.
 
 1. [x] Review 5A. Keep self-link and duplicate suppression intact even if an alias bridge has no displayable title. Check sensitive response caching.
 2. [x] Support one explicitly requested [Firecrawl reader](https://docs.firecrawl.dev/api-reference/endpoint/research-paper) lookup under an independent opt-in. Send only the retained seed, question and count. Test status, timeout, response limits, mismatched papers and partial results. The provider supplies text and score without stable document offsets. Display short, ephemeral leads only, with the provider paper ID and retrieval time. Require deployment review of source permissions and provider retention before enablement.
@@ -265,11 +265,11 @@ These checks used deterministic providers and temporary accounts. The local fixt
 4. [x] Add scoped inspection and recheck routes and live and frozen card controls. Local search must send no text outside the server. Require a separate disclosed action for each provider call. Show source, version, location, retrieval time and verified count per question. A missing passage cannot refute a finding. Keep the original card and saved artifacts unchanged.
 5. [x] Verify A9 using offline provider fixtures, real local Media, browser and authorization tests. Document controls, rollback and results. Keep query and excerpt data out of persistence and diagnostics.
 
-**A9 local verification · TASK-16937.** The fixture question “plots” found one verified local excerpt and its locator reopened the same text. A separate Firecrawl fixture supplied one lead and zero verified excerpts. Tests rejected altered offsets, unavailable revisions, purged records and revoked grants. 162 backend and 470 UI tests passed, along with scoped TypeScript, ESLint, fast CI, OpenAPI drift and Bandit checks. Chromium covered inspection in both fixture account modes, plus the previous handoff and exploration workflows in multi-user mode. The disabled-feed test passed after warming the Next.js server following a first-load chunk error. Live provider yield, production permissions, retention and cost remain deployment checks. See the [operator runbook](../../Runbooks/research_radar.md#passage-inspection).
+**A9 local verification · TASK-17021.** The fixture question “plots” found one verified local excerpt and its locator reopened the same text. A separate Firecrawl fixture supplied one lead and zero verified excerpts. Tests rejected altered offsets, unavailable revisions, purged records and revoked grants. 162 backend and 470 UI tests passed, along with scoped TypeScript, ESLint, fast CI, OpenAPI drift and Bandit checks. Chromium covered inspection in both fixture account modes, plus the previous handoff and exploration workflows in multi-user mode. The disabled-feed test passed after warming the Next.js server following a first-load chunk error. Live provider yield, production permissions, retention and cost remain deployment checks. See the [operator runbook](../../Runbooks/research_radar.md#passage-inspection).
 
 **5C · RR-13 · Expanded monitoring**
 
-**ADR check.** ADR required: yes. Proposed [ADR-346](../../ADR/346-research-radar-citation-watches.md) adds durable seed authorization and independent activation to ADRs 343 and 344. OpenAlex is the counted citation source. Firecrawl remains an offline coverage candidate.
+**ADR check.** ADR required: yes. Proposed [ADR-355](../../ADR/355-research-radar-citation-watches.md) adds durable seed authorization and independent activation to ADRs 352 and 353. OpenAlex is the counted citation source. Firecrawl remains an offline coverage candidate.
 
 1. [x] Review 5B and reproduce contradictory provider identifiers against local and external passage verification.
 2. [x] Implement the [offline comparison](../../Runbooks/research_radar_coverage.md) for matched provider captures on a frozen known-work corpus, including biomedical preprints. Report missing pages, rank limits, dates, unique contributions and unresolved coverage. Keep new recurring providers off.
@@ -283,50 +283,50 @@ These checks used deterministic providers and temporary accounts. The local fixt
 - [x] Keep passage inspection and monitoring independently switchable.
 - [ ] At rollout, reassess provider terms, applicable plan limits and egress policy. Require A10 and demonstrable incremental coverage on representative captures before enabling any new recurring provider. A specialized protein lookup remains a separate low-priority proposal requiring a validated use case.
 
-**A10 local verification · TASK-16938.** The citation tests cover confirmed creation, a multi-page silent baseline after reopening the database, overlap, alias cycles, changing evidence, partial responses, rate limits and replay. A request reservation survives an interrupted worker and a purge invalidates old confirmations. The [runbook](../../Runbooks/research_radar.md#citation-watches) covers operator checks. All 93 Radar UI tests passed. All five Chromium scenarios passed in each account mode with the rehearsal principals, a simulated OpenAlex response and an inert schedule attachment. Real provider traffic, production authentication and timed dispatch remain pilot checks.
+**A10 local verification · TASK-17022.** The citation tests cover confirmed creation, a multi-page silent baseline after reopening the database, overlap, alias cycles, changing evidence, partial responses, rate limits and replay. A request reservation survives an interrupted worker and a purge invalidates old confirmations. The [runbook](../../Runbooks/research_radar.md#citation-watches) covers operator checks. All 93 Radar UI tests passed. All five Chromium scenarios passed in each account mode with the rehearsal principals, a simulated OpenAlex response and an inert schedule attachment. Real provider traffic, production authentication and timed dispatch remain pilot checks.
 
-**5D · RR-08 · Relevance in Updates** · TASK-16939 · Implemented locally, pilot pending
+**5D · RR-08 · Relevance in Updates** · TASK-17023 · Implemented locally, pilot pending
 
-**ADR check.** ADR required: yes. Proposed [ADR-347](../../ADR/347-research-radar-ranking.md) defines durable feedback scope, erasure, local computation and the precision gate. Reuse ADRs 343–345 for membership, frozen results and private Workspace access.
+**ADR check.** ADR required: yes. Proposed [ADR-356](../../ADR/356-research-radar-ranking.md) defines durable feedback scope, erasure, local computation and the precision gate. Reuse ADRs 352–354 for membership, frozen results and private Workspace access.
 
 1. [x] Review Phase 5C. Reproduce the duplicate alert on contradictory citation identifiers and keep the candidate visible only for review.
 2. [x] Save explicit relevant or irrelevant judgments by owner and Watchlist member. Verify revision, clear, reset, cross-owner denial, shared works and purge.
 3. [x] Compare precision at ten on the newest 20 judged papers using 5–30 older training judgments of both classes. Score up to 50 recent unjudged titles and optionally 10 private Workspace source titles. Test novelty, ties, cold start, regression, outages and revocation.
 4. [x] Offer a separate opt-in relevance view in Updates, show the reasons and evaluation, and preserve date pagination and frozen selections. Test UI, API and rollback. Keep the pilot gate closed until real measurements are available.
 
-**A11 local verification · TASK-16939.** The controlled fixture moves precision at ten from 0 to 1. Reversing only held-out labels moves it from 1 to 0 and suppresses ranking. These synthetic cases test the decision rule. They provide no estimate of live relevance. The 114 backend and 114 UI cases include SQLite and PostgreSQL membership isolation, rechecks after revocation, cold start, stable ordering and reset. Six Chromium scenarios passed in each account mode with rehearsal principals and mocked upstreams. The browser ranking case covered the insufficient-data path. The successful ordering was verified separately in mounted API and component tests.
+**A11 local verification · TASK-17023.** The controlled fixture moves precision at ten from 0 to 1. Reversing only held-out labels moves it from 1 to 0 and suppresses ranking. These synthetic cases test the decision rule. They provide no estimate of live relevance. The 114 backend and 114 UI cases include SQLite and PostgreSQL membership isolation, rechecks after revocation, cold start, stable ordering and reset. Six Chromium scenarios passed in each account mode with rehearsal principals and mocked upstreams. The browser ranking case covered the insufficient-data path. The successful ordering was verified separately in mounted API and component tests.
 
 **Rollout pending.** Complete the [ranking pilot](../../Design/Research_Radar_Ranking_Pilot.md) before expanding beyond opt-in evaluation. Keep the server switch off by default. Review model policy, costs, sampling bias and both date and relevance precision.
 
-**5E · RR-08 · Journal coverage** · TASK-16940 · Offline measurement complete, DOAJ gated
+**5E · RR-08 · Journal coverage** · TASK-17024 · Offline measurement complete, DOAJ gated
 
-**ADR check.** ADR required: no. Reuse [ADR-343](../../ADR/343-research-radar-monitoring-and-identity.md) for identities and [ADR-347](../../ADR/347-research-radar-ranking.md) for access checks. [Local measurement](../../Design/Research_Radar_Journal_Coverage.md) adds no runtime provider, persistence or outbound policy.
+**ADR check.** ADR required: no. Reuse [ADR-352](../../ADR/352-research-radar-monitoring-and-identity.md) for identities and [ADR-356](../../ADR/356-research-radar-ranking.md) for access checks. [Local measurement](../../Design/Research_Radar_Journal_Coverage.md) adds no runtime provider, persistence or outbound policy.
 
 1. [x] Review 5D. Reproduce revocation during an embedding outage and require the same final checks on success and failure.
 2. [x] Compare known journal works against matching OpenAlex and arXiv searches. Separate collection losses and provider misses. Measure DOAJ overlap and gain where captures exist.
 3. [x] Verify identifiers, page completeness, rate limits, budget and pilot requirements in `T/Research/test_radar_doaj.py`. Record the evidence and release decision.
 4. [ ] Conditional on representative incremental coverage within budget, review provider terms and egress, implement the Discovery catalog entry, registry and adapters behind a disabled switch, then test rollback before enabling.
 
-**Local verification · TASK-16940.** The [journal comparison](../../Runbooks/research_radar_coverage.md#journal-coverage-and-doaj) separates upstream misses from failed collection. The simulated November example has one captured day per source, two baseline hits, one collection loss, one overlapping and one additional DOAJ work among four references. It correctly blocks review. The 246 focused tests include complete synthetic daily captures, omitted days, failed pages, 429s, conflicting identifiers, cost boundaries and access revocation during ranking failure. No live provider request was made by the evaluator.
+**Local verification · TASK-17024.** The [journal comparison](../../Runbooks/research_radar_coverage.md#journal-coverage-and-doaj) separates upstream misses from failed collection. The simulated November example has one captured day per source, two baseline hits, one collection loss, one overlapping and one additional DOAJ work among four references. It correctly blocks review. The 246 focused tests include complete synthetic daily captures, omitted days, failed pages, 429s, conflicting identifiers, cost boundaries and access revocation during ranking failure. No live provider request was made by the evaluator.
 
 **Decision.** The repository contains no matched journal pilot with an agreed budget. Leave DOAJ unregistered. Collect representative evidence under the PRD measurement protocol before revisiting step 4. The [design](../../Design/Research_Radar_Journal_Coverage.md) records the decision and rollback.
 
-**5F · RR-09 · Publication trends** · TASK-16941 · Implemented locally, pilot pending
+**5F · RR-09 · Publication trends** · TASK-17025 · Implemented locally, pilot pending
 
-**ADR check.** ADR required: yes. Proposed [ADR-348](../../ADR/348-research-radar-publication-trends.md) defines the comparison population, publication clock and evidence required to show changes. Keep [ADR-346](../../ADR/346-research-radar-citation-watches.md) for recurring citation watches.
+**ADR check.** ADR required: yes. Proposed [ADR-357](../../ADR/357-research-radar-publication-trends.md) defines the comparison population, publication clock and evidence required to show changes. Keep [ADR-355](../../ADR/355-research-radar-citation-watches.md) for recurring citation watches.
 
 1. [x] Review 5E. Reproduce and block an unverified alias bridging a baseline and candidate hit.
 2. [x] Test equal UTC windows, deduplication, sample size, incomplete providers, historical backfill and ingestion-time invariance. Implement bounded reads, the comparison and the disabled-by-default API.
 3. [x] Add Reports controls, coverage warnings and contributing papers. Test opt-in, switching accounts and incomplete data.
 4. [x] Verify backend, UI, citation safety, generated contracts, release gate and rollback.
 
-**Implementation · TASK-16941.** Reports compares a selected active topic with distinct current-revision topic works in its Watchlist. The [API contract](../../API-related/Watchlists_API.md#publication-trends) documents the 7- and 30-day UTC periods, membership deduplication, contributor pages and coverage checks. Five works in each period is a provisional minimum. Every provider must have complete non-baseline windows. Historical issues entirely outside both periods cannot suppress a comparison. Unknown dates and conflicts affecting either period withhold change.
+**Implementation · TASK-17025.** Reports compares a selected active topic with distinct current-revision topic works in its Watchlist. The [API contract](../../API-related/Watchlists_API.md#publication-trends) documents the 7- and 30-day UTC periods, membership deduplication, contributor pages and coverage checks. Five works in each period is a provisional minimum. Every provider must have complete non-baseline windows. Historical issues entirely outside both periods cannot suppress a comparison. Unknown dates and conflicts affecting either period withhold change.
 
-**Local verification · TASK-16941.** All 115 focused backend cases passed, including both Watchlists storage backends, the journal review regression, a 10,000-paper historical import, date-order invariance and the existing one-hop citation safeguards. All 236 UI cases passed. The new Chromium Reports scenario passed with both single-user and multi-user rehearsal accounts. Keyboard interaction opened the saved observation for an incomplete comparison and triggered no write. The fixture uses temporary principals and simulated provider data. No live pilot or production authentication was tested.
+**Local verification · TASK-17025.** All 115 focused backend cases passed, including both Watchlists storage backends, the journal review regression, a 10,000-paper historical import, date-order invariance and the existing one-hop citation safeguards. All 236 UI cases passed. The new Chromium Reports scenario passed with both single-user and multi-user rehearsal accounts. Keyboard interaction opened the saved observation for an incomplete comparison and triggered no write. The fixture uses temporary principals and simulated provider data. No live pilot or production authentication was tested.
 
 **Release pending.** Keep `RESEARCH_RADAR_TRENDS_ENABLED` off by default. Validate costs, date semantics, confirmed coverage and the sample threshold under the [pilot protocol](../../Runbooks/research_radar.md#publication-trends). Retain the existing RR-13 cap of one incoming OpenAlex hop with confirmed seed evidence, per-run work and request limits, and cycle suppression. Citation monitors are outside the trend population.
 
-**5G · RR-10 · Cited review changes** · TASK-16942 · Prototype verified locally, release gated
+**5G · RR-10 · Cited review changes** · TASK-17026 · Prototype verified locally, release gated
 
 **ADR check.** ADR required: no. [ADR-145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md), [ADR-165](../../ADR/165-studio-artifact-history.md) and [ADR-166](../../ADR/166-studio-text-history.md) retain the existing Studio authority and saved version rules. [This prototype](../../Design/Research_Radar_Review_Changes.md) creates no new storage, route, provider or publication decision.
 
@@ -348,9 +348,9 @@ Use the PRD's 30-day measurement protocol before prioritizing these independent 
 
 **Success criteria and tests:** Each follow-on has a comparison against the Stage 4 baseline, a named rollback switch and its own approved release decision. No follow-on blocks Stage 4.
 
-### Release review · TASK-16943
+### Release review · TASK-17027
 
-**ADR check.** ADR required: no. The private Studio prototype continues to follow [ADR-145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) and ADRs 165–166. Offline counts implement the PRD measurement protocol without adding telemetry, a service, persistence or a new promotion rule. ADRs 343–348 remain proposed.
+**ADR check.** ADR required: no. The private Studio prototype continues to follow [ADR-145](../../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) and ADRs 165–166. Offline counts implement the PRD measurement protocol without adding telemetry, a service, persistence or a new promotion rule. ADRs 352–357 remain proposed.
 
 1. [x] Verify that a proposal belongs to the same runtime account as the selected report, even with matching identifiers. Test withdrawal during recheck and keyboard focus after acceptance.
 2. [x] Calculate the four PRD pilot targets locally from anonymous counts. Distinguish missing evidence, failed thresholds and release incidents. Test exact boundaries, small days, malformed input and zero denominators.
@@ -372,11 +372,11 @@ Use the PRD's 30-day measurement protocol before prioritizing these independent 
 | 5F | Check independent counts and provider coverage in two disciplines over 30 days, including backfill, suppression, latency and indexing lag. [Trend protocol](../../Runbooks/research_radar.md#publication-trends). | Keep trends off pending review. |
 | 5G | Integrate reviewed, owner-authorized comparisons for native reports. Revalidate the report and both sources together and test access loss, deletion, restore, concurrent edits and replay. [Release boundary](../../Design/Research_Radar_Review_Changes.md#release-gate). | Keep the example offline. Acceptance only creates an in-memory draft. No production writer. |
 
-**Integration check.** Before landing, rerun the ID check against current dev and open PRs. At review, other open branches also used TASK-16928–16930, 16933 and 16935–16937 and proposed ADR numbers 345–348. Resolve actual collisions in merge order using backlog-py for task edits. Reconcile proposed ADR filenames, index and links with their owners. Review proposed ADRs 343–348 before adoption. The branch was tested independently of newer dev changes.
+**Integration check.** Before landing, rerun the ID check against current dev and open PRs. Clashing task and ADR numbers were replaced on 2026-12-22, and the [rehearsal log](../../Runbooks/research_radar_rehearsal_2026-12-21.md#numbers-changed-on-2026-12-22) maps old to new. Review proposed ADRs 352–357 before adoption. The branch was tested independently of newer dev changes.
 
-### Local deployment and paused pilot · TASK-16944
+### Local deployment and paused pilot · TASK-17028
 
-**ADR check.** ADR required: no. Apply proposed ADRs [343](../../ADR/343-research-radar-monitoring-and-identity.md), [344](../../ADR/344-research-radar-daily-selection.md) and [345](../../ADR/345-research-radar-workspace-handoff.md) and the existing AuthNZ, Watchlists and pilot measurement contracts. No new production route, permission, persistence or scheduler.
+**ADR check.** ADR required: no. Apply proposed ADRs [352](../../ADR/352-research-radar-monitoring-and-identity.md), [353](../../ADR/353-research-radar-daily-selection.md) and [354](../../ADR/354-research-radar-workspace-handoff.md) and the existing AuthNZ, Watchlists and pilot measurement contracts. No new production route, permission, persistence or scheduler.
 
 1. [x] Launch an isolated local candidate with temporary catalogs and credentials. Test denial without authentication, owner isolation, evidence and retry through HTTP. Exclude live providers and model calls.
 2. [x] Exercise process restart, access changes and disabled behavior. Record actual results, simulated inputs and remaining release gates.
@@ -384,19 +384,19 @@ Use the PRD's 30-day measurement protocol before prioritizing these independent 
 
 **Local result.** The [deployment record](../../Runbooks/research_radar_rehearsal_2026-12-21.md) covers real JWT and API key login paths, a committed handoff followed by a process crash and restart, role removal, source readiness and rollback. SQLite and synthetic evidence were used. Full indexing, real scheduled slots, accessibility acceptance and operational rollout remain open. The [pilot worksheet](../../Runbooks/research_radar.md#measure-pilot-usefulness) is paused pending consent, scope and launch approval.
 
-### Release gate verification · TASK-16945
+### Release gate verification · TASK-17029
 
-ADR assessment — no new decision. ADRs 021, 343, 344 and 345 govern the existing storage, worker and monitoring boundaries.
+ADR assessment — no new decision. ADRs 021, 352, 353 and 354 govern the existing storage, worker and monitoring boundaries.
 
 - [x] Upgrade a catalog produced by the pre-Radar revision and interrupt a provider page in a temporary worker. Check replay and receipts against known records.
 - [x] Verify Workspace retrieval independently of status flags and distinguish local evidence from deployment and accessibility sign-off.
 - [x] Test the managed pilot report against unapproved or incomplete evidence, verify the private worksheet remains unchanged and record remaining gates.
 
-The [follow-up record](../../Runbooks/research_radar_rehearsal_2026-12-21.md#follow-up-verification--task-16945) covers cold restore, schedule edits, mid-page termination, rate limits, persisted retrieval, an interrupted handoff and loopback SMTP reconciliation. Shared rollout and the 30-day pilot remain on hold. The [worksheet procedure](../../Runbooks/research_radar.md#reconcile-a-completed-worksheet) distinguishes measured totals checked against enrollment and daily records from standalone analysis.
+The [follow-up record](../../Runbooks/research_radar_rehearsal_2026-12-21.md#follow-up-verification--task-17029) covers cold restore, schedule edits, mid-page termination, rate limits, persisted retrieval, an interrupted handoff and loopback SMTP reconciliation. Shared rollout and the 30-day pilot remain on hold. The [worksheet procedure](../../Runbooks/research_radar.md#reconcile-a-completed-worksheet) distinguishes measured totals checked against enrollment and daily records from standalone analysis.
 
 ### Integrated candidate checks · TASK-16946
 
-ADR required — no. [ADR-095](../../ADR/095-coordinated-chroma-sdk-storage-lifetimes.md) governs Chroma lifetimes. The existing Radar ADRs 343–345 govern monitoring, delivery and handoff. These checks preserve storage and worker ownership.
+ADR required — no. [ADR-095](../../ADR/095-coordinated-chroma-sdk-storage-lifetimes.md) governs Chroma lifetimes. The existing Radar ADRs 352–354 govern monitoring, delivery and handoff. These checks preserve storage and worker ownership.
 
 - [x] Reproduce late finalization with cleared globals, preserve ordinary close and test persistent reopen and clean process exit.
 - [x] Review worksheet validation against the pilot protocol. Test inconsistent days in temporary folders and verify the paused worksheet remains untouched.
@@ -404,9 +404,9 @@ ADR required — no. [ADR-095](../../ADR/095-coordinated-chroma-sdk-storage-life
 
 Use the [candidate record](../../Runbooks/research_radar_candidate_checks.md) for the target rehearsal. The [local findings](../../Runbooks/research_radar_rehearsal_2026-12-21.md#shutdown-and-integrated-preflight-review--task-16946) cover finalization, duplicate dispatch, keyboard retry and worksheet gaps. Target sign-off, manual screen-reader review and pilot approval remain separate.
 
-### TASK-16952 — Integrated worker and accessibility rehearsal
+### TASK-17030 — Integrated worker and accessibility rehearsal
 
-ADR required — no. ADRs 343–345 and 095 govern the deployment and existing storage boundaries. No new architectural rule.
+ADR required — no. ADRs 352–354 and 095 govern the deployment and existing storage boundaries. No new architectural rule.
 
 - [x] Review ccce154610a and exercise real timer dispatch, worker consumption and persisted results in isolated local stores with synthetic transports.
 - [x] Run the browser checks and inspect keyboard and VoiceOver behavior on temporary data. Record any gaps separately from automated results.
@@ -414,9 +414,9 @@ ADR required — no. ADRs 343–345 and 095 govern the deployment and existing s
 
 **Result — hold.** One real scheduled slot per authentication mode succeeded. Both keyboard fixtures passed. VoiceOver speech and the native focus sequence after evidence expansion still require independent review. The four pilot checksums were unchanged.
 
-### TASK-16953 — Recovery, delivery and access checks
+### TASK-17031 — Recovery, delivery and access checks
 
-ADR required — no. The work tests existing worker ownership, delivery and private observation access under proposed [ADR-343](../../ADR/343-research-radar-monitoring-and-identity.md), [ADR-344](../../ADR/344-research-radar-daily-selection.md) and [ADR-345](../../ADR/345-research-radar-workspace-handoff.md).
+ADR required — no. The work tests existing worker ownership, delivery and private observation access under proposed [ADR-352](../../ADR/352-research-radar-monitoring-and-identity.md), [ADR-353](../../ADR/353-research-radar-daily-selection.md) and [ADR-354](../../ADR/354-research-radar-workspace-handoff.md).
 
 - [x] Check worker capacity when only Radar is scheduled. Test a missed occurrence across restart, independent local delivery and rollback to RSS.
 - [x] Reproduce stale evidence after access changes and verify feedback names, reopening and keyboard focus in the handoff dialog.
@@ -426,13 +426,13 @@ ADR required — no. The work tests existing worker ownership, delivery and priv
 
 ### TASK-17012 — Delivery retry, audio recovery and dev integration
 
-ADR required — no. The work corrects recovery inside the worker ownership and delivery boundaries of proposed ADRs 343 and 344.
+ADR required — no. The work corrects recovery inside the worker ownership and delivery boundaries of proposed ADRs 352 and 353.
 
 - [x] Review 90d8faa7667. Keep a refused delivery pending for a later health sweep and restore a consumer for queued briefing audio.
 - [x] Merge dev at the revision named in the [rehearsal log](../../Runbooks/research_radar_rehearsal_2026-12-21.md#review-and-dev-integration--task-17012), regenerate the API contract and repeat the release suites.
 - [x] Recheck task and ADR numbers against dev and open PRs. Renumber at landing, once the merge order is known.
 
-**Release held.** The gates listed under TASK-16953 remain open.
+**Release held.** The gates listed under TASK-17031 remain open.
 
 ### TASK-17013 — Retry refused briefing audio
 

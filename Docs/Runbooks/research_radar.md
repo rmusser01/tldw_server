@@ -1,6 +1,6 @@
 # Research Radar operator runbook
 
-[Setup example](../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) · [API](../API-related/Watchlists_API.md#research-radar) · [Release criteria](../Product/Research_Radar_PRD.md#release-acceptance) · [Handoff decision](../ADR/345-research-radar-workspace-handoff.md)
+[Setup example](../Architecture/research.md#research-radar-monitoring-phase-2-private-deployment) · [API](../API-related/Watchlists_API.md#research-radar) · [Release criteria](../Product/Research_Radar_PRD.md#release-acceptance) · [Handoff decision](../ADR/354-research-radar-workspace-handoff.md)
 
 ## Prepare a private pilot
 
@@ -123,7 +123,7 @@ bunx playwright test e2e/workflows/research-radar.spec.ts --project=chromium --w
 
 Repeat with `RADAR_E2E_SINGLE=1` in both shells, stopping the first fixture before restarting. Use `RADAR_E2E_PORT` to change its loopback port and adjust both URLs. For an existing frontend set `TLDW_WEB_AUTOSTART=false` and `TLDW_WEB_URL` to its local address. The fixture uses the actual academic router, catalogs, validated evidence and source registration. It substitutes temporary principals, share and quota checks, upstream results and a minimal workspace listing. It reopens the catalog between simulated dates. Browser results do not certify production authentication, live scheduling or assistive technology.
 
-Before expanding, run A1–A7 on the candidate in both authentication modes, including two real users, grant revocation, legacy upgrade and crash recovery. Exercise a screen reader with keyboard alone through preview, highlighted evidence, offline retry, destination selection and a ready source. Verify status announcements and focus recovery. Observe two daily slots and one real restart. Record duplicate alerts, missed slots, provider counts, queue age, denied imports, attempt counts and cost. Use aggregate counts only. Stop for any failed fixture, owner disclosure, missing evidence locator, unexplained omission, duplicate alert or unapproved spend. Record the candidate revision and outcomes in TASK-16935.
+Before expanding, run A1–A7 on the candidate in both authentication modes, including two real users, grant revocation, legacy upgrade and crash recovery. Exercise a screen reader with keyboard alone through preview, highlighted evidence, offline retry, destination selection and a ready source. Verify status announcements and focus recovery. Observe two daily slots and one real restart. Record duplicate alerts, missed slots, provider counts, queue age, denied imports, attempt counts and cost. Use aggregate counts only. Stop for any failed fixture, owner disclosure, missing evidence locator, unexplained omission, duplicate alert or unapproved spend. Record the candidate revision and outcomes in TASK-17019.
 
 ## First release decision record
 

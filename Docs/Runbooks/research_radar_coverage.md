@@ -17,7 +17,7 @@ python -m Helper_Scripts.research_radar_coverage \
 
 The baseline is the union of OpenAlex and arXiv matches. Incremental recall counts known works seen only in Firecrawl divided by the full known set, repeated separately for biomedical preprints. A null biomedical result means the bundle lacked that cohort. Membership is based on identifiers. A date conflict warns about timing even when identity is clear.
 
-In the simulation, the baseline finds two of four works and Firecrawl adds one biomedical preprint. The missing second arXiv page could change that difference. Firecrawl hits its rank limit and uses update dates. These counts demonstrate the calculation only. Treat unique results as observed differences, especially when captures are incomplete. Resolve gaps and review representative captures and costs before making any provider decision under [ADR-346](../ADR/346-research-radar-citation-watches.md).
+In the simulation, the baseline finds two of four works and Firecrawl adds one biomedical preprint. The missing second arXiv page could change that difference. Firecrawl hits its rank limit and uses update dates. These counts demonstrate the calculation only. Treat unique results as observed differences, especially when captures are incomplete. Resolve gaps and review representative captures and costs before making any provider decision under [ADR-355](../ADR/355-research-radar-citation-watches.md).
 
 ## Journal coverage and DOAJ
 

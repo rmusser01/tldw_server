@@ -1,10 +1,10 @@
-# ADR-343: Research Radar monitoring and work identity
+# ADR-352: Research Radar monitoring and work identity
 
 **Status:** Proposed
 **Date:** 2026-12-20
 **Backfilled from:** Not backfilled
 **Decision owner:** Watchlists and Research maintainers, review pending
-**Related task:** TASK-16930
+**Related task:** TASK-17017
 **Related spec/plan:** [PRD](../Product/Research_Radar_PRD.md), [Stage 2](../superpowers/plans/2026-12-20-research-radar.md#stage-2--durable-monitoring-and-recovery)
 
 ## Decision

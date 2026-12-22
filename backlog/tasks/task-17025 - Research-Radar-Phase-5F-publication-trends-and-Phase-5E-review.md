@@ -1,12 +1,12 @@
 ---
-id: TASK-16941
+id: TASK-17025
 title: Research Radar Phase 5F publication trends and Phase 5E review
 status: Done
 labels:
 - research
 - watchlists
 dependencies:
-- TASK-16940
+- TASK-17024
 ---
 
 ## Description
@@ -27,10 +27,11 @@ Implement RR-09 from Docs/superpowers/plans/2026-12-20-research-radar.md in the 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-Plan: Docs/superpowers/plans/2026-12-20-research-radar.md (RR-09). ADR required: yes. Proposed Docs/ADR/348-research-radar-publication-trends.md defines the denominator, publication windows and when comparisons can support a direction. Reuse ADRs 343, 344 and 346. Review journal identity ambiguity first, then implement the opt-in read model, API, Reports view and verification.
-Reproduced false DOAJ review readiness across an uncurated arXiv bridge. Blocked review until independent resolution. Added regression coverage, pilot guidance, ADR-348 and staged plan. Checked both coverage suites, lint, formatting and Bandit.
+Plan: Docs/superpowers/plans/2026-12-20-research-radar.md (RR-09). ADR required: yes. Proposed Docs/ADR/357-research-radar-publication-trends.md defines the denominator, publication windows and when comparisons can support a direction. Reuse ADRs 352, 353 and 355. Review journal identity ambiguity first, then implement the opt-in read model, API, Reports view and verification.
+Reproduced false DOAJ review readiness across an uncurated arXiv bridge. Blocked review until independent resolution. Added regression coverage, pilot guidance, ADR-357 and staged plan. Checked both coverage suites, lint, formatting and Bandit.
 Publication report uses current active topic revisions, UTC days, distinct memberships, complete non-baseline windows and minimum samples of five. Verified SQLite/PostgreSQL, permission boundaries, date stability, retained evidence and citation safeguards. Addressed old-only unresolved works during review. Fast local CI and OpenAPI drift checks passed. Rollout switch RESEARCH_RADAR_TRENDS_ENABLED remains off by default.
 Added the Watchlists Reports panel with account-scoped requests, pagination, retained paper inspection and safe source links. Docs/Runbooks/research_radar.md and Docs/API-related/Watchlists_API.md document limits and rollback. Verified 115 focused Python cases including PostgreSQL and SQLite, 236 UI cases, plus the new Chromium Reports scenario in both local fixture account modes. Fast local CI, OpenAPI fingerprint and paths, strict TypeScript, ESLint, Ruff and Bandit passed (test assertions excluded in tests only). No live provider pilot, production authentication, screen reader certification or full repository suite.
+Renumbered from TASK-16941, which other branches also use. Commits before 2026-12-22 use the old number.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

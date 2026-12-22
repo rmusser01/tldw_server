@@ -24,7 +24,7 @@ When the workflows queue has no worker capacity, trigger_audio_briefing returns 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
-ADR required: no. This extends the TASK-17012 handoff retry within the boundaries of proposed ADRs 343 and 344. Only trigger status queue_unavailable is retried, because enqueue_failed can mean the request was submitted. Retries continue about every ten minutes while no worker is available. The 23 test files using the changed modules passed 524 tests with one skipped (needs live ingestion); ruff, mypy and Bandit found nothing new.
+ADR required: no. This extends the TASK-17012 handoff retry within the boundaries of proposed ADRs 352 and 353. Only trigger status queue_unavailable is retried, because enqueue_failed can mean the request was submitted. Retries continue about every ten minutes while no worker is available. The 23 test files using the changed modules passed 524 tests with one skipped (needs live ingestion); ruff, mypy and Bandit found nothing new.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

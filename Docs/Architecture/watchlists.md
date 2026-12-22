@@ -64,7 +64,7 @@ The academic routes use the same owner and Watchlists catalog as ordinary feeds.
 
 The catalog maintains a 30-minute lease and Media receipt per owner and canonical work in `radar_imports`. `radar_attachments` records each match, observation and destination independently. The catalog lock covers short transactions. A lease token fences a stale receipt after takeover. Recovery verifies the actual Media and Workspace contents again, including missing receipts after a lost response. Registration locks personal Media before the active Workspace and preserves the existing source position, selection and review. A new source records its evidence link in Workspace activity.
 
-Purging removes orphaned receipts with their retained evidence. A committed import or independent source survives. No transaction spans the provider, AuthNZ, Watchlists, Media and Workspace. Access checks narrow the interval before registration, and retries reconcile partial commits. See [ADR-345](../ADR/345-research-radar-workspace-handoff.md), [API behavior](../API-related/Watchlists_API.md#research-radar) and the [runbook](../Runbooks/research_radar.md).
+Purging removes orphaned receipts with their retained evidence. A committed import or independent source survives. No transaction spans the provider, AuthNZ, Watchlists, Media and Workspace. Access checks narrow the interval before registration, and retries reconcile partial commits. See [ADR-354](../ADR/354-research-radar-workspace-handoff.md), [API behavior](../API-related/Watchlists_API.md#research-radar) and the [runbook](../Runbooks/research_radar.md).
 
 ## Governing decisions and docs
 

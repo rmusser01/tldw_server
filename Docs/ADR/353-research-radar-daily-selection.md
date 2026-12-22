@@ -1,10 +1,10 @@
-# ADR-344: Research Radar daily selection and evidence
+# ADR-353: Research Radar daily selection and evidence
 
 **Status:** Proposed
 **Date:** 2026-12-20
 **Backfilled from:** not backfilled
 **Decision owner:** Research Radar maintainers, pending review
-**Related task:** TASK-16933
+**Related task:** TASK-17018
 **Related spec/plan:** [Daily reading](../superpowers/plans/2026-12-20-research-radar.md#stage-3--daily-reading)
 
 ## Decision
@@ -13,7 +13,7 @@ Assign each eligible Watchlist membership to its first discovering monitor and f
 
 ## Context
 
-[ADR-343](343-research-radar-monitoring-and-identity.md) keeps evidence and collection progress consistent. Two monitors can share a DOI. A manual check can discover a paper before the next scheduled run. Schedule edits change generation and retries can change run ID. Evidence and model availability can change after publication. These cases require a separate durable decision about what the reader saw.
+[ADR-352](352-research-radar-monitoring-and-identity.md) keeps evidence and collection progress consistent. Two monitors can share a DOI. A manual check can discover a paper before the next scheduled run. Schedule edits change generation and retries can change run ID. Evidence and model availability can change after publication. These cases require a separate durable decision about what the reader saw.
 
 ## Alternatives considered
 

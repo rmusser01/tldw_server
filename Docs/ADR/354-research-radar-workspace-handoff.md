@@ -1,10 +1,10 @@
-# ADR-345: Confirmed Research Radar handoff to a private Workspace
+# ADR-354: Confirmed Research Radar handoff to a private Workspace
 
 **Status:** Proposed
 **Date:** 2026-12-20
 **Backfilled from:** not backfilled
 **Decision owner:** Research Radar maintainers, pending review
-**Related task:** TASK-16935
+**Related task:** TASK-17019
 **Related spec/plan:** [Stage 4](../superpowers/plans/2026-12-20-research-radar.md#stage-4--workspace-handoff-and-first-release)
 
 ## Decision
@@ -13,7 +13,7 @@ Accept owner-scoped match and observation identifiers, a private destination and
 
 ## Context
 
-[ADR-343](343-research-radar-monitoring-and-identity.md) persists observations and [ADR-344](344-research-radar-daily-selection.md) pins a daily selection. A user can act on an older version after a Discovery preview expires. Access can change between confirmation and publication. Media, Watchlists and Workspace persistence have independent transactions. [ADR-145](145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) governs connected source state.
+[ADR-352](352-research-radar-monitoring-and-identity.md) persists observations and [ADR-353](353-research-radar-daily-selection.md) pins a daily selection. A user can act on an older version after a Discovery preview expires. Access can change between confirmation and publication. Media, Watchlists and Workspace persistence have independent transactions. [ADR-145](145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) governs connected source state.
 
 ## Alternatives considered
 

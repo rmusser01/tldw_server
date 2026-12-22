@@ -1,10 +1,10 @@
-# ADR-347: Local relevance ranking in Research Radar Updates
+# ADR-356: Local relevance ranking in Research Radar Updates
 
 **Status:** Proposed
 **Date:** 2026-12-20
 **Backfilled from:** Not backfilled
 **Decision owner:** Watchlists and Research maintainers, review pending
-**Related task:** TASK-16939
+**Related task:** TASK-17023
 **Related spec/plan:** [RR-08](../Product/Research_Radar_PRD.md), [Stage 5D](../superpowers/plans/2026-12-20-research-radar.md)
 
 ## Decision
@@ -13,7 +13,7 @@ Keep one explicit relevance judgment per owner and Watchlist member and compute 
 
 ## Context
 
-[ADR-343](343-research-radar-monitoring-and-identity.md) separates memberships for the same paper. [ADR-344](344-research-radar-daily-selection.md) protects frozen editions. Discovery, opens, triage and handoff do not imply an opinion. Workspace context requires current authorization under [ADR-345](345-research-radar-workspace-handoff.md). There are no representative pilot results to justify changing the default view.
+[ADR-352](352-research-radar-monitoring-and-identity.md) separates memberships for the same paper. [ADR-353](353-research-radar-daily-selection.md) protects frozen editions. Discovery, opens, triage and handoff do not imply an opinion. Workspace context requires current authorization under [ADR-354](354-research-radar-workspace-handoff.md). There are no representative pilot results to justify changing the default view.
 
 ## Alternatives considered
 
