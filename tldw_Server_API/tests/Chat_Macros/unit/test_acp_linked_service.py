@@ -761,3 +761,274 @@ async def test_completed_receipt_gc_waits_for_terminal_teardown_and_replay_windo
     assert linked_store.reclaim_completed_receipts(datetime.now(timezone.utc)) == 0
     assert linked_store.reclaim_completed_receipts(far_future) >= 1
     assert linked_store.get_operation_by_id(prompt_rcpt.receipt_id) is None
+
+
+# ---------------------------------------------------------------------------
+# Fix Round 1 regression tests (Gemini Carbon Task 5 review findings)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_prompt_enforces_token_quota_and_budget_auto_stop(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_capacity_limits: LinkedCapacityLimits,
+    fake_runtime: Any,
+) -> None:
+    svc = _make_service(linked_store, fake_runtime, linked_capacity_limits)
+    branch = BranchRef(user_id=7, run_id="run-budget", branch_id="b-budget")
+    rcpt = linked_store.claim_operation(branch, 0, 0, "c-budget", "create", "fp-budget")
+    sid = "linked-budget-1"
+    linked_store.record_runtime(rcpt.receipt_id, sid, "owner-1", 1)
+    linked_store.seed_linked_session(
+        session_id=sid, user_id=7, run_id=branch.run_id, branch_id=branch.branch_id, generation=1
+    )
+    linked_db.update_session_budget(sid, token_budget=10, auto_terminate_at_budget=True)
+
+    fake_runtime.next_prompt_response = {
+        "session_id": sid,
+        "status": "completed",
+        "events": [{"epoch": 1, "sequence": 1, "type": "text", "text": "done"}],
+        "barrier_sequence": 1,
+        "usage": {"prompt_tokens": 6, "completion_tokens": 6, "total_tokens": 12},
+    }
+    first = await svc.prompt(7, sid, 1, "budget-k1", [{"role": "user", "content": "spend"}])
+    assert first.state == "completed"
+    # Budget hit after turn 1 must mark budget_exhausted and drive verified stop (never blind close).
+    sess = linked_store.get_linked_session(sid)
+    assert sess["budget_exhausted"] is True
+    assert sid in fake_runtime.closed_session_ids
+    assert linked_store.is_session_teardown_verified(sid) is True
+
+    # Replay of completed turn 1 STILL succeeds even after budget exhaustion.
+    replayed = await svc.prompt(7, sid, 1, "budget-k1", [{"role": "user", "content": "spend"}])
+    assert replayed.receipt_id == first.receipt_id
+
+    # New prompt after budget exhaustion fails closed with cleanup_pending.
+    with pytest.raises(LinkedACPError, match="^cleanup_pending$"):
+        await svc.prompt(7, sid, 1, "budget-k2", [{"role": "user", "content": "more"}])
+
+    # Token quota (without auto_terminate_at_budget) blocks new prompt with runtime_capacity_exceeded.
+    branch_q = BranchRef(user_id=7, run_id="run-quota", branch_id="b-quota")
+    rcpt_q = linked_store.claim_operation(branch_q, 0, 0, "c-quota", "create", "fp-quota")
+    sid_q = "linked-quota-1"
+    linked_store.record_runtime(rcpt_q.receipt_id, sid_q, "owner-1", 1)
+    linked_store.seed_linked_session(
+        session_id=sid_q, user_id=7, run_id=branch_q.run_id, branch_id=branch_q.branch_id, generation=1
+    )
+    linked_db.configure_quotas(max_tokens_per_session=5)
+    linked_db.update_token_usage(sid_q, 5, 0)
+    with pytest.raises(LinkedACPError, match="^runtime_capacity_exceeded$"):
+        await svc.prompt(7, sid_q, 1, "quota-k1", [{"role": "user", "content": "blocked"}])
+
+
+@pytest.mark.asyncio
+async def test_same_caller_prompt_key_does_not_collide_across_generations(
+    linked_store: ACPLinkedStore,
+    linked_capacity_limits: LinkedCapacityLimits,
+    fake_runtime: Any,
+) -> None:
+    svc = _make_service(linked_store, fake_runtime, linked_capacity_limits, max_turn_bytes=1024)
+    branch = BranchRef(user_id=7, run_id="run-genkey", branch_id="b-genkey")
+    c1 = linked_store.claim_operation(branch, 0, 0, "c-gen1", "create", "fp-gen1")
+    s1 = "linked-genkey-1"
+    linked_store.record_runtime(c1.receipt_id, s1, "owner-1", 1)
+    linked_store.seed_linked_session(session_id=s1, user_id=7, run_id=branch.run_id, branch_id=branch.branch_id, generation=1)
+    p1 = await svc.prompt(7, s1, 1, "turn-1", [{"role": "user", "content": "first gen"}])
+    await svc.stop(7, s1, 1, "stop-gen1", "done")
+
+    fence = linked_store.get_branch_fence(branch)
+    c2 = linked_store.claim_operation(branch, fence["current_generation"], fence["history_revision"], "c-gen2", "reopen", "fp-gen2")
+    s2 = "linked-genkey-2"
+    linked_store.record_runtime(c2.receipt_id, s2, "owner-1", 1)
+    linked_store.seed_linked_session(session_id=s2, user_id=7, run_id=branch.run_id, branch_id=branch.branch_id, generation=c2.generation)
+
+    p2 = await svc.prompt(7, s2, c2.generation, "turn-1", [{"role": "user", "content": "second gen"}])
+    assert p2.receipt_id != p1.receipt_id
+    assert p2.turn_id != p1.turn_id
+    assert (await svc.get_prompt_receipt(7, s1, 1, "turn-1")).receipt_id == p1.receipt_id
+    assert (await svc.get_prompt_receipt(7, s2, c2.generation, "turn-1")).receipt_id == p2.receipt_id
+
+
+@pytest.mark.asyncio
+async def test_oversized_user_prompt_and_expansion_respect_reserved_storage(
+    linked_store: ACPLinkedStore,
+    fake_runtime: Any,
+) -> None:
+    tight_limits = LinkedCapacityLimits(
+        owner_history_bytes=200,
+        global_history_bytes=400,
+        owner_copies=4,
+        global_copies=8,
+        owner_receipts=16,
+        global_receipts=32,
+        owner_runtime_slots=2,
+        global_runtime_slots=4,
+        receipt_replay_seconds=60,
+    )
+    svc = _make_service(linked_store, fake_runtime, tight_limits, max_turn_bytes=64)
+    branch = BranchRef(user_id=7, run_id="run-pbytes", branch_id="b-pbytes")
+    rcpt = linked_store.claim_operation(branch, 0, 0, "c-pbytes", "create", "fp-pbytes")
+    sid = "linked-pbytes-1"
+    linked_store.record_runtime(rcpt.receipt_id, sid, "owner-1", 1)
+    linked_store.seed_linked_session(session_id=sid, user_id=7, run_id=branch.run_id, branch_id=branch.branch_id, generation=1)
+
+    with pytest.raises(LinkedACPError, match="^retention_capacity_exceeded$"):
+        await svc.prompt(7, sid, 1, "huge-prompt", [{"role": "user", "content": "x" * 200}])
+    assert fake_runtime.dispatch_count == 0
+
+
+@pytest.mark.asyncio
+async def test_stop_retry_after_history_revision_advances_and_long_session_id(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_capacity_limits: LinkedCapacityLimits,
+    fake_runtime: Any,
+) -> None:
+    svc = _make_service(linked_store, fake_runtime, linked_capacity_limits, max_turn_bytes=512)
+    branch = BranchRef(user_id=7, run_id="run-longstop", branch_id="b-longstop")
+    rcpt = linked_store.claim_operation(branch, 0, 0, "c-longstop", "create", "fp-longstop")
+    long_sid = "s" * 250
+    linked_store.record_runtime(rcpt.receipt_id, long_sid, "owner-1", 1)
+    linked_store.seed_linked_session(session_id=long_sid, user_id=7, run_id=branch.run_id, branch_id=branch.branch_id, generation=1)
+
+    # First stop fails close; synthetic stop key derived from long_sid must stay <= 256 chars.
+    fake_runtime.fail_close = True
+    ev1 = await svc.stop(7, long_sid, 1, f"stop:{long_sid}:g1", "first_try")
+    assert ev1.runtime_stopped is False
+
+    # Advance history_revision to simulate an in-flight turn committing before stop retry.
+    conn = linked_db._get_conn()
+    conn.execute(
+        "UPDATE acp_linked_branch_fences SET history_revision = history_revision + 1 "
+        "WHERE user_id = ? AND run_id = ? AND branch_id = ?",
+        (branch.user_id, branch.run_id, branch.branch_id),
+    )
+    conn.commit()
+
+    fake_runtime.fail_close = False
+    ev2 = await svc.stop(None, long_sid, 1, f"stop:{long_sid}:g1", "retry")
+    assert ev2.operation_id == ev1.operation_id
+    assert ev2.runtime_stopped is True
+    assert ev2.resources_destroyed is True
+
+
+@pytest.mark.asyncio
+async def test_run_retention_maintenance_drives_verified_stop_for_expired_linked_session(
+    tmp_path: Path,
+    linked_capacity_limits: LinkedCapacityLimits,
+    fake_runtime: Any,
+) -> None:
+    from tldw_Server_API.app.core.DB_Management.ACP_Audit_DB import ACPAuditDB
+
+    db = ACPSessionsDB(db_path=str(tmp_path / "maint_linked.db"))
+    try:
+        linked_store = ACPLinkedStore(db)
+        svc = _make_service(linked_store, fake_runtime, linked_capacity_limits, max_turn_bytes=512)
+        session_store = ACPSessionStore(db=db)
+        session_store.configure_quotas(session_ttl_seconds=60, max_session_duration_seconds=120)
+        svc.bind_to_session_store(session_store)
+
+        old_iso = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        for idx, should_fail in [(1, True), (2, False)]:
+            branch = BranchRef(user_id=7, run_id=f"run-m-{idx}", branch_id=f"b-m-{idx}")
+            rcpt = linked_store.claim_operation(branch, 0, 0, f"c-m-{idx}", "create", f"fp-m-{idx}")
+            sid = f"linked-maint-{idx}"
+            linked_store.record_runtime(rcpt.receipt_id, sid, "owner-1", 1)
+            linked_store.seed_linked_session(
+                session_id=sid,
+                user_id=7,
+                run_id=branch.run_id,
+                branch_id=branch.branch_id,
+                generation=1,
+                conversation_activity_at=old_iso,
+            )
+            conn = db._get_conn()
+            conn.execute("UPDATE sessions SET created_at = ?, last_activity_at = ? WHERE session_id = ?", (old_iso, old_iso, sid))
+            conn.commit()
+            if should_fail:
+                fake_runtime.next_close_response = {"session_id": sid, "closed": True}
+
+        audit_db = ACPAuditDB(db_path=str(tmp_path / "audit.db"))
+        result = await session_store.run_retention_maintenance(audit_db=audit_db)
+        assert result["sessions_evicted"] == 2
+        # Unverified stop on session 1 must not abort stopping session 2.
+        assert linked_store.is_session_teardown_verified("linked-maint-1") is False
+        assert linked_store.is_session_teardown_verified("linked-maint-2") is True
+        assert "linked-maint-2" in fake_runtime.closed_session_ids
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_predispatch_delegation_failure_create_receipts_empty_completed_and_bad_start_seq(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_capacity_limits: LinkedCapacityLimits,
+    fake_runtime: Any,
+) -> None:
+    from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import SourceCut
+
+    # 1. Pre-dispatch delegation error deletes undispatched prompt claim instead of wedging session.
+    fail_once = {"flag": True}
+
+    def _flaky_issuer(**kwargs):
+        if kwargs["method"] == "prompt" and fail_once["flag"]:
+            fail_once["flag"] = False
+            raise RuntimeError("transient issuer error")
+        prefix = "stop-only:" if kwargs["scope"] == "stop_only" else f"owner:{kwargs['user_id']}:"
+        return f"{prefix}{kwargs['session_id']}:{kwargs['method']}"
+
+    svc_flaky = _make_service(
+        linked_store, fake_runtime, linked_capacity_limits, max_turn_bytes=512, delegation_issuer=_flaky_issuer
+    )
+    b1 = BranchRef(user_id=7, run_id="run-flaky", branch_id="b-flaky")
+    c1 = linked_store.claim_operation(b1, 0, 0, "c-flaky", "create", "fp-flaky")
+    s1 = "linked-flaky-1"
+    linked_store.record_runtime(c1.receipt_id, s1, "owner-1", 1)
+    linked_store.seed_linked_session(session_id=s1, user_id=7, run_id=b1.run_id, branch_id=b1.branch_id, generation=1)
+    with pytest.raises(RuntimeError, match="transient issuer error"):
+        await svc_flaky.prompt(7, s1, 1, "flaky-k1", [{"role": "user", "content": "hi"}])
+    ok = await svc_flaky.prompt(7, s1, 1, "flaky-k2", [{"role": "user", "content": "hi again"}])
+    assert ok.state == "completed"
+
+    # 2. create_child reserves receipts=2 (create + teardown stop).
+    src_id, src_idx, src_fp = _make_source_session(linked_db, session_id="src-r2")
+    svc = _make_service(linked_store, fake_runtime, linked_capacity_limits, max_turn_bytes=512)
+    b2 = BranchRef(user_id=7, run_id="run-r2", branch_id="b-r2")
+    c2 = linked_store.claim_operation(b2, 0, 0, "c-r2", "create", "fp-r2")
+    created = await svc.create_child(7, c2.receipt_id, SourceCut(session_id=src_id, message_index=src_idx, fingerprint=src_fp))
+    res_row = linked_db._get_conn().execute(
+        "SELECT receipts FROM acp_linked_capacity_reservations WHERE receipt_id = ?", (c2.receipt_id,)
+    ).fetchone()
+    assert int(res_row["receipts"]) == 2
+
+    # 3. Completed turn with empty assistant text fails capture integrity and preserves needs_bootstrap.
+    fake_runtime.next_prompt_response = {
+        "session_id": created.session_id,
+        "status": "completed",
+        "events": [],
+        "barrier_sequence": 0,
+    }
+    empty_rcpt = await svc.prompt(7, created.session_id, created.generation, "empty-k1", [{"role": "user", "content": "silent"}])
+    assert empty_rcpt.state == "recovery_required"
+    assert linked_store.get_linked_session(created.session_id)["linked_history_status"] == "unavailable"
+    assert linked_store.get_linked_session(created.session_id)["needs_bootstrap"] is True
+
+    # 4. Invalid start_sequence (0, bool, str) raises capture_integrity_error instead of coercing to 1.
+    await svc.stop(7, s1, 1, "stop-flaky-before-seq", "done")
+    b3 = BranchRef(user_id=7, run_id="run-seq", branch_id="b-seq")
+    c3 = linked_store.claim_operation(b3, 0, 0, "c-seq", "create", "fp-seq")
+    s3 = "linked-seq-1"
+    linked_store.record_runtime(c3.receipt_id, s3, "owner-1", 1)
+    linked_store.seed_linked_session(session_id=s3, user_id=7, run_id=b3.run_id, branch_id=b3.branch_id, generation=1)
+    fake_runtime.next_prompt_response = {
+        "session_id": s3,
+        "status": "completed",
+        "events": [{"epoch": 1, "sequence": 1, "type": "text", "text": "x"}],
+        "barrier_sequence": 1,
+        "start_sequence": 0,
+    }
+    bad_seq_rcpt = await svc.prompt(7, s3, 1, "badseq-k1", [{"role": "user", "content": "badseq"}])
+    assert bad_seq_rcpt.state == "recovery_required"
+    assert linked_store.get_linked_session(s3)["linked_history_status"] == "unavailable"

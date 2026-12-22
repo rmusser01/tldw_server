@@ -559,8 +559,8 @@ class ACPSessionStore:
         return self._db.evict_expired_sessions()
 
     @_storage_worker()
-    def run_retention_maintenance(self, *, audit_db: Any | None = None) -> dict[str, int]:
-        """Enforce ACP TTL and hard-delete retention policies."""
+    def _run_retention_maintenance_db(self, *, audit_db: Any | None = None) -> dict[str, int]:
+        """Enforce ACP TTL and hard-delete retention policies in SQLite."""
         sessions_evicted = self._db.evict_expired_sessions()
         sessions_purged = self._db.purge_retained_sessions(
             retention_days=self._session_retention_days,
@@ -576,6 +576,23 @@ class ACPSessionStore:
             "sessions_purged": int(sessions_purged),
             "audit_events_purged": int(audit_events_purged),
         }
+
+    @_storage_worker()
+    def _list_linked_sessions_pending_stop(self, limit: int = 100) -> list[tuple[str, str]]:
+        """List active linked sessions carrying durable stop intent for verified teardown."""
+        return self._db.list_linked_sessions_pending_stop(limit=limit)
+
+    async def run_retention_maintenance(self, *, audit_db: Any | None = None) -> dict[str, int]:
+        """Enforce ACP TTL, linked verified stops, and hard-delete retention policies."""
+        result = await self._run_retention_maintenance_db(audit_db=audit_db)
+        if self._linked_stop_handler is not None:
+            pending = await self._list_linked_sessions_pending_stop()
+            for session_id, reason in pending:
+                try:
+                    await self.request_linked_session_stop(session_id, reason=reason)
+                except Exception as exc:  # noqa: BLE001 - Per-session teardown failure must not abort maintenance batch.
+                    logger.warning("Linked ACP session retention stop failed ({})", type(exc).__name__)
+        return result
 
     @_storage_worker()
     def check_session_quota(self, user_id: int) -> dict[str, Any] | None:

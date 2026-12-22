@@ -11,6 +11,8 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any, Literal, Protocol, TypeGuard
 
+from loguru import logger
+
 from tldw_Server_API.app.core.Agent_Client_Protocol.linked_capture import OrderedTurnCapture
 from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
     BranchRef,
@@ -19,6 +21,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
     OperationReceipt,
     SourceCut,
     StopEvidence,
+    canonical_messages_bytes,
     canonical_prompt_fingerprint,
     compute_source_cut_fingerprint,
     normalize_linked_prompt,
@@ -31,6 +34,7 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.owner_transport import Owner
 from tldw_Server_API.app.core.DB_Management.acp_linked_store import ACPLinkedStore
 
 _MAX_IDENTIFIER_LENGTH = 256
+_TURN_ENVELOPE_OVERHEAD_BYTES = 64
 _FORBIDDEN_EVENT_KEYS = frozenset(
     {
         "tool_call",
@@ -89,6 +93,33 @@ def _validate_generation(value: object) -> int:
     if not _is_exact_int(value) or value < 1 or value > (1 << 63) - 1:
         raise LinkedACPError("invalid_operation_claim")
     return value
+
+
+def _bounded_key(prefix: str, *parts: object) -> str:
+    raw = f"{prefix}:{':'.join(str(part) for part in parts)}"
+    if len(raw) <= _MAX_IDENTIFIER_LENGTH:
+        return raw
+    encoded = json.dumps([prefix, *[str(part) for part in parts]], ensure_ascii=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    return f"{prefix}:{hashlib.sha256(encoded).hexdigest()}"
+
+
+def _normalize_operation_id(value: object) -> str:
+    if type(value) is not str or not value.strip() or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise LinkedACPError("invalid_operation_claim")
+    if len(value) <= _MAX_IDENTIFIER_LENGTH:
+        return value
+    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
+    prefix = "stop" if value.startswith("stop:") else "op"
+    return f"{prefix}:{digest}"
+
+
+def _prompt_storage_key(session_id: str, generation: int, caller_key: str) -> str:
+    encoded = json.dumps([session_id, generation, caller_key], ensure_ascii=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    return f"p:{hashlib.sha256(encoded).hexdigest()}"
 
 
 def _default_delegation_issuer(
@@ -244,7 +275,7 @@ class ACPLinkedSessionService:
             if linked is None or linked.get("linked_generation") is None:
                 raise LinkedACPError("operation_not_found")
             generation = int(linked["linked_generation"])
-            op_id = f"stop:{session_id}:g{generation}"
+            op_id = _bounded_key("stop", session_id, f"g{generation}")
             return await self.stop(None, session_id, generation, op_id, reason)
 
         session_store.set_linked_stop_handler(_stop_handler)
@@ -294,11 +325,12 @@ class ACPLinkedSessionService:
             retention_days=self._retention_days,
             max_context_bytes=self._max_context_bytes,
         )
+        # Reserve both the create receipt and its paired teardown stop receipt.
         self._store.reserve_capacity(
             rcpt.receipt_id,
             prefix_bytes + self._max_turn_bytes,
             1,
-            1,
+            2,
             1,
             limits,
         )
@@ -325,30 +357,30 @@ class ACPLinkedSessionService:
                 method="create",
                 operation_id=rcpt.receipt_id,
             )
+            params: dict[str, Any] = {
+                "mode": mode,
+                "run_id": rcpt.branch.run_id,
+                "branch_id": rcpt.branch.branch_id,
+                "source_session_id": source_cut.session_id,
+                "source_message_index": source_cut.message_index,
+                "source_fingerprint": source_cut.fingerprint,
+                "needs_bootstrap": True,
+            }
+            if policy is not None:
+                params["policy"] = policy
+            command = OwnerCommand(
+                owner_id=self._default_owner_id,
+                session_id=new_session_id,
+                generation=rcpt.generation,
+                epoch=1,
+                operation_id=rcpt.receipt_id,
+                method="create",
+                params=params,
+                delegation=delegation,
+            )
         except BaseException:
             self._store.delete_unlaunched_linked_copy(new_session_id, rcpt.branch, rcpt.generation)
             raise
-        params: dict[str, Any] = {
-            "mode": mode,
-            "run_id": rcpt.branch.run_id,
-            "branch_id": rcpt.branch.branch_id,
-            "source_session_id": source_cut.session_id,
-            "source_message_index": source_cut.message_index,
-            "source_fingerprint": source_cut.fingerprint,
-            "needs_bootstrap": True,
-        }
-        if policy is not None:
-            params["policy"] = policy
-        command = OwnerCommand(
-            owner_id=self._default_owner_id,
-            session_id=new_session_id,
-            generation=rcpt.generation,
-            epoch=1,
-            operation_id=rcpt.receipt_id,
-            method="create",
-            params=params,
-            delegation=delegation,
-        )
 
         try:
             response = await self._runtime.request(command)
@@ -430,7 +462,7 @@ class ACPLinkedSessionService:
                         None,
                         new_session_id,
                         rcpt.generation,
-                        f"stop:{new_session_id}:g{rcpt.generation}",
+                        _bounded_key("stop", new_session_id, f"g{rcpt.generation}"),
                         "history_expired",
                     )
                 raise
@@ -453,8 +485,11 @@ class ACPLinkedSessionService:
         validated_session_id = _validate_identifier(session_id)
         validated_generation = _validate_generation(generation)
         validated_key = _validate_idempotency_key(key)
+        storage_key = _prompt_storage_key(validated_session_id, validated_generation, validated_key)
         normalized_prompt = normalize_linked_prompt(prompt)
         fingerprint = canonical_prompt_fingerprint(normalized_prompt)
+        prompt_bytes = canonical_messages_bytes(normalized_prompt)
+        reserved_turn_bytes = prompt_bytes + self._max_turn_bytes + _TURN_ENVELOPE_OVERHEAD_BYTES
 
         sess = self._store.get_linked_session(validated_session_id)
         if sess is None or int(sess["user_id"]) != validated_user_id:
@@ -469,12 +504,12 @@ class ACPLinkedSessionService:
         )
         await self._authorizer(validated_user_id, branch, validated_session_id, "prompt")
 
-        # Replay before new admission, including after a completed claim has released.
+        # Replay before new admission, including after a completed claim has released or budget exhausted.
         existing = self._store.get_operation_for_session(
             validated_user_id,
             validated_session_id,
             validated_generation,
-            validated_key,
+            storage_key,
             "prompt",
         )
         if existing is not None:
@@ -488,6 +523,12 @@ class ACPLinkedSessionService:
         if sess.get("linked_stop_intent_at") is not None or sess.get("status") != "active":
             raise LinkedACPError("cleanup_pending")
 
+        quota_error = self._store.check_linked_token_quota(validated_session_id)
+        if quota_error is not None:
+            if quota_error.get("code") == "budget_exhausted":
+                raise LinkedACPError("cleanup_pending")
+            raise LinkedACPError("runtime_capacity_exceeded")
+
         limits = self._require_limits()
         fence = self._store.get_branch_fence(branch)
         if fence is None:
@@ -499,7 +540,7 @@ class ACPLinkedSessionService:
                 branch,
                 validated_generation,
                 current_rev,
-                validated_key,
+                storage_key,
                 "prompt",
                 fingerprint,
             )
@@ -509,7 +550,7 @@ class ACPLinkedSessionService:
                     validated_user_id,
                     validated_session_id,
                     validated_generation,
-                    validated_key,
+                    storage_key,
                     "prompt",
                 )
                 if raced is not None:
@@ -526,17 +567,24 @@ class ACPLinkedSessionService:
                 raise LinkedACPError("idempotency_input_conflict")
             return rcpt
 
-        # Claim acquired; reserve capacity and check bootstrap before any dispatch.
+        # Claim acquired; reserve prompt+turn bytes, check bootstrap, and build OwnerCommand before record_runtime.
         needs_bootstrap = False
-        bootstrap_messages: list[dict[str, str]] | None = None
         bound_owner_id: str | None = None
         bound_epoch: int | None = None
+        command: OwnerCommand | None = None
         try:
-            self._store.reserve_capacity(rcpt.receipt_id, self._max_turn_bytes, 0, 1, 0, limits)
+            self._store.reserve_capacity(rcpt.receipt_id, reserved_turn_bytes, 0, 1, 0, limits)
             sess_now = self._store.get_linked_session(validated_session_id)
             if sess_now is None or sess_now.get("linked_stop_intent_at") is not None or sess_now.get("status") != "active":
                 raise LinkedACPError("cleanup_pending")
 
+            quota_now = self._store.check_linked_token_quota(validated_session_id)
+            if quota_now is not None:
+                if quota_now.get("code") == "budget_exhausted":
+                    raise LinkedACPError("cleanup_pending")
+                raise LinkedACPError("runtime_capacity_exceeded")
+
+            bootstrap_messages: list[dict[str, str]] | None = None
             needs_bootstrap = bool(sess_now.get("needs_bootstrap"))
             if needs_bootstrap:
                 await self._build_policy(validated_user_id, branch, validated_session_id, "bootstrap")
@@ -554,7 +602,7 @@ class ACPLinkedSessionService:
                             None,
                             validated_session_id,
                             validated_generation,
-                            f"stop:{validated_session_id}:g{validated_generation}",
+                            _bounded_key("stop", validated_session_id, f"g{validated_generation}"),
                             "history_expired",
                         )
                     raise
@@ -564,35 +612,36 @@ class ACPLinkedSessionService:
                 raise LinkedACPError("runtime_unavailable")
             bound_owner_id = str(binding["owner_id"])
             bound_epoch = int(binding["epoch"])
+
+            delegation = await self._issue_delegation(
+                scope="owner",
+                user_id=validated_user_id,
+                session_id=validated_session_id,
+                generation=validated_generation,
+                method="prompt",
+                operation_id=rcpt.receipt_id,
+            )
+            params: dict[str, Any] = {
+                "turn_id": rcpt.turn_id,
+                "prompt": normalized_prompt,
+            }
+            if bootstrap_messages is not None:
+                params["bootstrap_messages"] = bootstrap_messages
+            command = OwnerCommand(
+                owner_id=bound_owner_id,
+                session_id=validated_session_id,
+                generation=validated_generation,
+                epoch=bound_epoch,
+                operation_id=rcpt.receipt_id,
+                method="prompt",
+                params=params,
+                delegation=delegation,
+            )
         except BaseException:
             self._store.delete_undispatched_prompt_receipt(rcpt.receipt_id)
             raise
 
         self._store.record_runtime(rcpt.receipt_id, validated_session_id, bound_owner_id, bound_epoch)
-        delegation = await self._issue_delegation(
-            scope="owner",
-            user_id=validated_user_id,
-            session_id=validated_session_id,
-            generation=validated_generation,
-            method="prompt",
-            operation_id=rcpt.receipt_id,
-        )
-        params: dict[str, Any] = {
-            "turn_id": rcpt.turn_id,
-            "prompt": normalized_prompt,
-        }
-        if bootstrap_messages is not None:
-            params["bootstrap_messages"] = bootstrap_messages
-        command = OwnerCommand(
-            owner_id=bound_owner_id,
-            session_id=validated_session_id,
-            generation=validated_generation,
-            epoch=bound_epoch,
-            operation_id=rcpt.receipt_id,
-            method="prompt",
-            params=params,
-            delegation=delegation,
-        )
 
         try:
             response = await self._runtime.request(command)
@@ -602,15 +651,25 @@ class ACPLinkedSessionService:
         except Exception:  # noqa: BLE001 - Unknown dispatch outcome must never retry in place.
             return self._store.mark_recovery_required(rcpt.receipt_id)
 
-        return await self._finalize_prompt_capture(
+        final_rcpt = await self._finalize_prompt_capture(
             rcpt=rcpt,
             session_id=validated_session_id,
             generation=validated_generation,
             bound_epoch=bound_epoch,
             normalized_prompt=normalized_prompt,
             needs_bootstrap=needs_bootstrap,
+            reserved_turn_bytes=reserved_turn_bytes,
             response=response,
         )
+        if final_rcpt.state == "completed" and self._store.check_linked_budget_and_mark_stop(validated_session_id):
+            await self.stop(
+                None,
+                validated_session_id,
+                validated_generation,
+                _bounded_key("stop", validated_session_id, f"g{validated_generation}"),
+                "budget_exhausted",
+            )
+        return final_rcpt
 
     async def _finalize_prompt_capture(
         self,
@@ -621,9 +680,11 @@ class ACPLinkedSessionService:
         bound_epoch: int,
         normalized_prompt: list[dict[str, str]],
         needs_bootstrap: bool,
+        reserved_turn_bytes: int,
         response: object,
     ) -> OperationReceipt:
-        assert rcpt.turn_id is not None  # nosec B101
+        if rcpt.turn_id is None:
+            raise LinkedACPError("invalid_operation_claim")
         if not isinstance(response, dict):
             self._store.record_linked_turn(
                 receipt_id=rcpt.receipt_id,
@@ -640,9 +701,24 @@ class ACPLinkedSessionService:
 
         status_value = response.get("status")
         usage = _extract_usage(response.get("usage"))
-        raw_start = response.get("start_sequence", 1)
-        start_seq = raw_start if _is_exact_int(raw_start) and raw_start >= 1 else 1
+        raw_start = response.get("start_sequence")
+        if raw_start is not None and (not _is_exact_int(raw_start) or raw_start < 1):
+            self._store.record_linked_turn(
+                receipt_id=rcpt.receipt_id,
+                session_id=session_id,
+                turn_id=rcpt.turn_id,
+                user_messages=normalized_prompt,
+                assistant_text=None,
+                now=self._clock(),
+                history_status="unavailable",
+                clear_bootstrap=False,
+                complete_receipt=False,
+                usage=usage,
+            )
+            return self._store.mark_recovery_required(rcpt.receipt_id)
+        start_seq = raw_start if _is_exact_int(raw_start) else 1
         capture = OrderedTurnCapture(self._max_turn_bytes, epoch=bound_epoch, start_sequence=start_seq)
+        overflowed = False
 
         try:
             events = response.get("events")
@@ -692,13 +768,21 @@ class ACPLinkedSessionService:
             if status_value != "completed":
                 raise LinkedACPError("capture_integrity_error")
 
-            assistant_text = capture.finish(barrier_sequence)
+            completed_text = capture.finish(barrier_sequence)
+            if not completed_text.strip():
+                raise LinkedACPError("capture_integrity_error")
+            turn_bytes = canonical_messages_bytes(
+                [*normalized_prompt, {"role": "assistant", "content": completed_text}]
+            )
+            if turn_bytes > reserved_turn_bytes:
+                overflowed = True
+                raise LinkedACPError("capture_integrity_error")
             return self._store.record_linked_turn(
                 receipt_id=rcpt.receipt_id,
                 session_id=session_id,
                 turn_id=rcpt.turn_id,
                 user_messages=normalized_prompt,
-                assistant_text=assistant_text or None,
+                assistant_text=completed_text,
                 now=self._clock(),
                 history_status="saved",
                 clear_bootstrap=needs_bootstrap,
@@ -721,14 +805,14 @@ class ACPLinkedSessionService:
                 complete_receipt=False,
                 usage=usage,
             )
-            if capture.overflowed:
+            if overflowed or capture.overflowed:
                 self._store.mark_capture_overflow(rcpt.receipt_id, session_id)
                 updated = self._store.mark_recovery_required(rcpt.receipt_id)
                 await self.stop(
                     None,
                     session_id,
                     generation,
-                    f"stop:{session_id}:g{generation}",
+                    _bounded_key("stop", session_id, f"g{generation}"),
                     "capture_overflow",
                 )
                 return updated
@@ -745,11 +829,11 @@ class ACPLinkedSessionService:
         """Record stop intent first and require positive owner teardown proof before releasing slots."""
         validated_session_id = _validate_identifier(session_id)
         validated_generation = _validate_generation(generation)
-        validated_operation_id = _validate_identifier(operation_id)
+        stop_key = _normalize_operation_id(operation_id)
         validated_reason = _validate_identifier(reason)
 
         sess = self._store.get_linked_session(validated_session_id)
-        op_rcpt = self._store.get_operation_by_id(validated_operation_id)
+        op_rcpt = self._store.get_operation_by_id(stop_key)
         if sess is None:
             if op_rcpt is None:
                 raise LinkedACPError("operation_not_found")
@@ -782,17 +866,21 @@ class ACPLinkedSessionService:
         ):
             target_rcpt = op_rcpt
         else:
-            fence = self._store.get_branch_fence(branch)
-            if fence is None:
-                raise LinkedACPError("operation_not_found")
-            target_rcpt = self._store.claim_operation(
-                branch,
-                validated_generation,
-                int(fence["history_revision"]),
-                validated_operation_id,
-                "stop",
-                _stop_fingerprint(validated_session_id, validated_generation),
-            )
+            existing_stop = self._store.get_operation(branch, stop_key, "stop")
+            if existing_stop is not None and existing_stop.generation == validated_generation:
+                target_rcpt = existing_stop
+            else:
+                fence = self._store.get_branch_fence(branch)
+                if fence is None:
+                    raise LinkedACPError("operation_not_found")
+                target_rcpt = self._store.claim_operation(
+                    branch,
+                    validated_generation,
+                    int(fence["history_revision"]),
+                    stop_key,
+                    "stop",
+                    _stop_fingerprint(validated_session_id, validated_generation),
+                )
 
         if (
             target_rcpt.state == "completed"
@@ -842,8 +930,8 @@ class ACPLinkedSessionService:
             )
             try:
                 await self._runtime.request(cancel_cmd)
-            except Exception:  # noqa: BLE001 - Proceed to close even if cancel fails or times out.
-                pass
+            except Exception as exc:  # noqa: BLE001 - Proceed to close even if cancel fails or times out.
+                logger.debug("Linked session cancel before close failed ({})", type(exc).__name__)
 
         close_delegation = await self._issue_delegation(
             scope="stop_only",
@@ -883,7 +971,8 @@ class ACPLinkedSessionService:
                     and not resources_destroyed
                 ):
                     not_created = True
-        except Exception:  # noqa: BLE001 - Failed or ambiguous close never releases runtime capacity.
+        except Exception as exc:  # noqa: BLE001 - Failed or ambiguous close never releases runtime capacity.
+            logger.debug("Linked session close failed ({})", type(exc).__name__)
             runtime_stopped = False
             resources_destroyed = False
             not_created = False
@@ -909,6 +998,7 @@ class ACPLinkedSessionService:
         validated_session_id = _validate_identifier(session_id)
         validated_generation = _validate_generation(generation)
         validated_key = _validate_idempotency_key(key)
+        storage_key = _prompt_storage_key(validated_session_id, validated_generation, validated_key)
 
         sess = self._store.get_linked_session(validated_session_id)
         if sess is None or int(sess["user_id"]) != validated_user_id:
@@ -926,7 +1016,7 @@ class ACPLinkedSessionService:
             validated_user_id,
             validated_session_id,
             validated_generation,
-            validated_key,
+            storage_key,
             "prompt",
         )
 
@@ -984,7 +1074,8 @@ class ACPLinkedSessionService:
 
         try:
             response = await self._runtime.request(command)
-        except Exception:  # noqa: BLE001 - Ambiguous lookup retains recovery_required and held capacity.
+        except Exception as exc:  # noqa: BLE001 - Ambiguous lookup retains recovery_required and held capacity.
+            logger.debug("Linked session reconcile lookup failed ({})", type(exc).__name__)
             return self._store.mark_recovery_required(rcpt.receipt_id)
 
         if isinstance(response, dict):
@@ -1099,7 +1190,7 @@ class ACPLinkedSessionService:
             validated_user_id,
             validated_session_id,
             validated_generation,
-            f"stop:{validated_session_id}:g{validated_generation}",
+            _bounded_key("stop", validated_session_id, f"g{validated_generation}"),
             validated_reason,
         )
 
@@ -1139,7 +1230,7 @@ class ACPLinkedSessionService:
         if binding is None or binding["owner_id"] is None or binding["epoch"] is None:
             raise LinkedACPError("runtime_unavailable")
 
-        operation_id = f"perm:{validated_session_id}:g{validated_generation}:{validated_request_id}"
+        operation_id = _bounded_key("perm", validated_session_id, f"g{validated_generation}", validated_request_id)
         delegation = await self._issue_delegation(
             scope="owner",
             user_id=validated_user_id,

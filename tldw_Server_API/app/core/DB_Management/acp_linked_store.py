@@ -1100,7 +1100,8 @@ class ACPLinkedStore:
                 "SELECT * FROM acp_linked_operation_receipts WHERE receipt_id = ?",
                 (validated_receipt_id,),
             ).fetchone()
-            assert updated is not None  # nosec B101
+            if updated is None:
+                raise LinkedACPError("operation_not_found")
             return self._row_to_receipt(updated, history_revision=self._history_revision_for_row(conn, updated))
 
     def mark_recovery_required(self, receipt_id: str) -> OperationReceipt:
@@ -1124,7 +1125,8 @@ class ACPLinkedStore:
                 "SELECT * FROM acp_linked_operation_receipts WHERE receipt_id = ?",
                 (validated_receipt_id,),
             ).fetchone()
-            assert updated is not None  # nosec B101
+            if updated is None:
+                raise LinkedACPError("operation_not_found")
             return self._row_to_receipt(updated, history_revision=self._history_revision_for_row(conn, updated))
 
     def mark_refs_reconciled(self, receipt_id: str) -> None:
@@ -2479,7 +2481,8 @@ class ACPLinkedStore:
                 ),
             )
             inserted = conn.execute("SELECT * FROM sessions WHERE session_id = ?", (validated_new_session_id,)).fetchone()
-            assert inserted is not None  # nosec B101
+            if inserted is None:
+                raise LinkedACPError("operation_not_found")
             data = self._db._row_to_dict(inserted)
             data["linked_mode"] = mode
             return data
@@ -2704,5 +2707,26 @@ class ACPLinkedStore:
                 "SELECT * FROM acp_linked_operation_receipts WHERE receipt_id = ?",
                 (validated_receipt_id,),
             ).fetchone()
-            assert updated is not None  # nosec B101
+            if updated is None:
+                raise LinkedACPError("operation_not_found")
             return self._row_to_receipt(updated, history_revision=self._history_revision_for_row(conn, updated))
+
+    def check_linked_token_quota(self, session_id: str) -> dict[str, Any] | None:
+        """Check budget_exhausted and per-session token quota for a linked ACP session."""
+        validated_session_id = _validate_identifier(session_id)
+        conn = self._db._get_conn()
+        row = conn.execute(
+            "SELECT budget_exhausted FROM sessions WHERE session_id = ? AND linked_run_id IS NOT NULL",
+            (validated_session_id,),
+        ).fetchone()
+        if row is not None and bool(row["budget_exhausted"]):
+            return {
+                "code": "budget_exhausted",
+                "message": "Session token budget has been exhausted",
+            }
+        return self._db.check_token_quota(validated_session_id)
+
+    def check_linked_budget_and_mark_stop(self, session_id: str) -> bool:
+        """Enforce token budget for a linked session and mark stop intent if exceeded."""
+        validated_session_id = _validate_identifier(session_id)
+        return self._db.check_budget_and_terminate(validated_session_id)

@@ -1592,3 +1592,179 @@ class TestLinkedACPEndpointRouting:
             )
         assert perm_err.value.status_code == 409
         assert perm_err.value.detail["code"] == "unsupported_owner_command"
+
+    @pytest.mark.asyncio
+    async def test_linked_rest_and_ws_review_round1_auth_status_fail_closed_and_controls(
+        self, client_user_only, mock_get_runner_client, fake_verifier, monkeypatch
+    ):
+        import tldw_Server_API.app.api.v1.endpoints.agent_client_protocol as acp_endpoints
+        from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import (
+            ACPSessionCloseRequest,
+            ACPSessionPromptRequest,
+            ACPSteerDirectiveRequest,
+        )
+        from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
+            LinkedACPError,
+            StopEvidence,
+        )
+
+        # 1. history_not_restorable maps to HTTP 409 (not 400).
+        assert acp_endpoints._linked_error_http_status("history_not_restorable") == 409
+
+        rec = self._linked_record(session_id="test-session", user_id=1, generation=2)
+        user = types.SimpleNamespace(id=1)
+
+        # 2. _get_linked_session_context fails closed (raises runtime_unavailable) when metadata lookup raises.
+        class _BrokenStore:
+            async def get_session_metadata(self, session_id: str):
+                raise RuntimeError("sqlite down /secret/path")
+
+        async def _get_broken_store():
+            return _BrokenStore()
+
+        monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_broken_store)
+        with pytest.raises(HTTPException) as broken_err:
+            await acp_endpoints.acp_session_prompt(
+                ACPSessionPromptRequest(
+                    session_id="test-session",
+                    prompt=[{"role": "user", "content": "hi"}],
+                    idempotency_key="k-broken",
+                    generation=2,
+                ),
+                user=user,
+            )
+        assert broken_err.value.status_code == 503
+        assert broken_err.value.detail["code"] == "runtime_unavailable"
+
+        # 3. PermissionError maps to sanitized 403 on REST and sanitized permission_denied on WS.
+        class _Store:
+            async def get_session_metadata(self, session_id: str):
+                return rec if session_id == rec.session_id else None
+
+            async def request_linked_session_stop(self, session_id: str, *, reason: str = "admin_close") -> bool:
+                return True
+
+        stop_calls: list[tuple[int | None, str, int, str, str]] = []
+
+        class _LinkedSvc:
+            async def prompt(self, *args, **kwargs):
+                raise PermissionError("secret-revocation-detail")
+
+            async def stop(self, user_id, session_id, generation, operation_id, reason):
+                stop_calls.append((user_id, session_id, generation, operation_id, reason))
+                return StopEvidence(
+                    operation_id=operation_id,
+                    runtime_stopped=True,
+                    resources_destroyed=True,
+                    not_created=False,
+                )
+
+            async def cancel(self, *args, **kwargs):
+                raise PermissionError("secret-revocation-detail")
+
+            async def respond_to_permission(self, *args, **kwargs):
+                raise PermissionError("secret-revocation-detail")
+
+        async def _get_store():
+            return _Store()
+
+        monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_store)
+        monkeypatch.setattr(acp_endpoints, "get_acp_linked_session_service", lambda: _LinkedSvc())
+
+        with pytest.raises(HTTPException) as perm_denied:
+            await acp_endpoints.acp_session_prompt(
+                ACPSessionPromptRequest(
+                    session_id="test-session",
+                    prompt=[{"role": "user", "content": "hi"}],
+                    idempotency_key="k-denied",
+                    generation=2,
+                ),
+                user=user,
+            )
+        assert perm_denied.value.status_code == 403
+        assert perm_denied.value.detail == {"code": "permission_denied", "message": "permission_denied"}
+
+        # 4. Explicit invalid generation (0 / negative / bool) returns 400 invalid_operation_claim.
+        for bad_gen in (0, -1):
+            with pytest.raises(HTTPException) as bad_gen_err:
+                await acp_endpoints.acp_session_prompt(
+                    ACPSessionPromptRequest(
+                        session_id="test-session",
+                        prompt=[{"role": "user", "content": "hi"}],
+                        idempotency_key="k-badgen",
+                        generation=bad_gen,
+                    ),
+                    user=user,
+                )
+            assert bad_gen_err.value.status_code == 400
+            assert bad_gen_err.value.detail["code"] == "invalid_operation_claim"
+        with pytest.raises(LinkedACPError, match="^invalid_operation_claim$"):
+            acp_endpoints._resolve_linked_generation(True, 2)
+
+        # 5. Linked steer & redirect are rejected on REST with 409 unsupported_owner_command.
+        with pytest.raises(HTTPException) as steer_err:
+            await acp_endpoints.acp_session_steer("test-session", ACPSteerDirectiveRequest(content="turn left"), user=user)
+        assert steer_err.value.status_code == 409
+        assert steer_err.value.detail["code"] == "unsupported_owner_command"
+        with pytest.raises(HTTPException) as redir_err:
+            await acp_endpoints.acp_session_redirect("test-session", ACPSteerDirectiveRequest(content="stop"), user=user)
+        assert redir_err.value.status_code == 409
+        assert redir_err.value.detail["code"] == "unsupported_owner_command"
+
+        # 6. acp_session_close enforces generation and forwards operation_id.
+        with pytest.raises(HTTPException) as stale_close:
+            await acp_endpoints.acp_session_close(
+                ACPSessionCloseRequest(session_id="test-session", generation=1, operation_id="op-stale"),
+                user=user,
+            )
+        assert stale_close.value.status_code == 409
+        assert stale_close.value.detail["code"] == "stale_branch_generation"
+        close_ok = await acp_endpoints.acp_session_close(
+            ACPSessionCloseRequest(session_id="test-session", generation=2, operation_id="op-close-2", reason="bye"),
+            user=user,
+        )
+        assert close_ok == {"status": "ok"}
+        assert stop_calls == [(1, "test-session", 2, "op-close-2", "bye")]
+
+        # 7. WS PermissionError, bad generation, steer, redirect, and ask_user_response stay sanitized and fail closed.
+        with client_user_only.websocket_connect(STREAM, headers=AUTH) as ws:
+            assert ws.receive_json()["type"] == "connected"
+            ws.send_json({
+                "type": "prompt",
+                "session_id": "test-session",
+                "idempotency_key": "ws-denied",
+                "generation": 2,
+                "prompt": [{"role": "user", "content": "hi"}],
+            })
+            err = ws.receive_json()
+            assert err["code"] == "permission_denied"
+            assert "secret" not in err["message"]
+
+            ws.send_json({
+                "type": "prompt",
+                "session_id": "test-session",
+                "idempotency_key": "ws-badgen",
+                "generation": 0,
+                "prompt": [{"role": "user", "content": "hi"}],
+            })
+            err_gen = ws.receive_json()
+            assert err_gen["code"] == "invalid_operation_claim"
+
+            ws.send_json({
+                "type": "prompt",
+                "session_id": "test-session",
+                "idempotency_key": "ws-boolgen",
+                "generation": True,
+                "prompt": [{"role": "user", "content": "hi"}],
+            })
+            err_bool_gen = ws.receive_json()
+            assert err_bool_gen["code"] == "invalid_operation_claim"
+
+            ws.send_json({"type": "steer", "session_id": "test-session", "content": "pivot"})
+            assert ws.receive_json()["code"] == "unsupported_owner_command"
+
+            ws.send_json({"type": "redirect", "session_id": "test-session", "content": "abort"})
+            assert ws.receive_json()["code"] == "unsupported_owner_command"
+
+            ws.send_json({"type": "ask_user_response", "session_id": "test-session", "request_id": "ask-1"})
+            assert ws.receive_json()["code"] == "unsupported_owner_command"
