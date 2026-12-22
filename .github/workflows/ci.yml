@@ -1715,6 +1715,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
               tldw_Server_API/tests/Claims/test_claims_api_strict_parse_mode.py
               tldw_Server_API/tests/Claims/test_claims_budget_guard.py
+              tldw_Server_API/tests/Claims/test_claims_adaptive_recovery.py
               tldw_Server_API/tests/Claims/test_claims_cluster*.py
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
@@ -3520,6 +3521,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
               tldw_Server_API/tests/Claims/test_claims_api_strict_parse_mode.py
               tldw_Server_API/tests/Claims/test_claims_budget_guard.py
+              tldw_Server_API/tests/Claims/test_claims_adaptive_recovery.py
               tldw_Server_API/tests/Claims/test_claims_cluster*.py
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
@@ -5064,6 +5066,7 @@ jobs:
               tldw_Server_API/tests/Claims/test_claims_analytics_exports_cleanup.py
               tldw_Server_API/tests/Claims/test_claims_api_strict_parse_mode.py
               tldw_Server_API/tests/Claims/test_claims_budget_guard.py
+              tldw_Server_API/tests/Claims/test_claims_adaptive_recovery.py
               tldw_Server_API/tests/Claims/test_claims_cluster*.py
               tldw_Server_API/tests/Claims/test_claims_compat_types.py
               tldw_Server_API/tests/Claims/test_claims_title_abbreviations.py
