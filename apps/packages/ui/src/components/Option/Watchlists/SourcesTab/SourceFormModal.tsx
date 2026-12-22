@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { Button, Form, Input, Modal, Select, Switch } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { useAntdModal } from "@/hooks/useAntdModal"
 import { ExternalLink } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Alert } from "@/components/ui/primitives"
@@ -244,7 +245,9 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const message = useAntdMessage()
+  const modal = useAntdModal()
   const [form] = Form.useForm()
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [testingSource, setTestingSource] = useState(false)
   const [testResult, setTestResult] = useState<JobPreviewResult | null>(null)
@@ -334,6 +337,7 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
           ...sourceSettingsToFormValues(null)
         })
       }
+      setHasUnsavedChanges(false)
       setTestResult(null)
       setTestError(null)
       setTestErrorHint(null)
@@ -363,6 +367,7 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
       }
       setSubmitting(true)
       await onSubmit(payload)
+      setHasUnsavedChanges(false)
       form.resetFields()
     } catch (err) {
       if (err && typeof err === "object" && "errorFields" in err) return
@@ -384,11 +389,30 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
   }
 
   const handleCancel = () => {
-    form.resetFields()
-    setTestResult(null)
-    setTestError(null)
-    setTestErrorHint(null)
-    onClose()
+    const finishClose = () => {
+      setHasUnsavedChanges(false)
+      form.resetFields()
+      setTestResult(null)
+      setTestError(null)
+      setTestErrorHint(null)
+      onClose()
+    }
+    if (hasUnsavedChanges && typeof modal?.confirm === "function") {
+      modal.confirm({
+        rootClassName: "watchlists-portal",
+        title: t("watchlists:forms.discardTitle", "Discard unsaved changes?"),
+        content: t(
+          "watchlists:forms.discardBody",
+          "You have unsaved edits in this form. Closing now will discard them."
+        ),
+        okText: t("watchlists:forms.discardAction", "Discard changes"),
+        okButtonProps: { danger: true },
+        cancelText: t("watchlists:forms.keepEditing", "Keep editing"),
+        onOk: finishClose
+      })
+      return
+    }
+    finishClose()
   }
 
   const handleTestSource = async () => {
@@ -469,6 +493,7 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
 
   return (
     <Modal
+      rootClassName="watchlists-portal"
       title={
         isEditing
           ? t("watchlists:sources.editSource", "Edit Source")
@@ -494,6 +519,7 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
         form={form}
         layout="vertical"
         className="mt-4"
+        onValuesChange={() => setHasUnsavedChanges(true)}
         initialValues={{
           source_type: "rss",
           tags: []
@@ -719,9 +745,15 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
         {selectedSourceType !== "site" && (
           <Form.Item
             name="skip_article_fetch"
-            label="Use feed summary only (skip full article fetch)"
+            label={t(
+              "watchlists:sources.form.skipArticleFetch",
+              "Use feed summary only (skip full article fetch)"
+            )}
             valuePropName="checked"
-            extra="Keep RSS/Atom entry summaries without downloading each linked article page."
+            extra={t(
+              "watchlists:sources.form.skipArticleFetchHelp",
+              "Keep RSS/Atom entry summaries without downloading each linked article page."
+            )}
           >
             <Switch data-testid="source-form-skip-article-fetch" />
           </Form.Item>
@@ -872,7 +904,10 @@ export const SourceFormModal: React.FC<SourceFormModalProps> = ({
         <Form.Item
           name="group_ids"
           label={t("watchlists:groups.title", "Groups")}
-          extra="Assign this feed to one or more groups."
+          extra={t(
+            "watchlists:sources.form.groupsHelp",
+            "Assign this feed to one or more groups."
+          )}
         >
           <Select
             mode="multiple"

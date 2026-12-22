@@ -129,7 +129,7 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
           <span>{t("watchlists:jobs.scope.sources", "Feeds")}</span>
           {selectedSourceCount > 0 && (
             <span
-              className="rounded-full bg-primary/15 px-1.5 text-[11px] font-medium text-primary tabular-nums"
+              className="rounded-full bg-primary/15 px-1.5 text-xs font-medium text-primary tabular-nums"
               data-testid="scope-count-sources"
             >
               ({selectedSourceCount})
@@ -165,7 +165,10 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
           />
           {inactiveSourcesCount > 0 && (
             <div className="text-xs text-text-muted" data-testid="scope-inactive-feeds-hint">
-              Inactive or paused feeds are disabled. Enable them in Feeds to include them here.
+              {t(
+                "watchlists:jobs.scope.inactiveFeedsHint",
+                "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
+              )}
             </div>
           )}
         </div>
@@ -179,7 +182,7 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
           <span>{t("watchlists:jobs.scope.groups", "Groups")}</span>
           {selectedGroupCount > 0 && (
             <span
-              className="rounded-full bg-primary/15 px-1.5 text-[11px] font-medium text-primary tabular-nums"
+              className="rounded-full bg-primary/15 px-1.5 text-xs font-medium text-primary tabular-nums"
               data-testid="scope-count-groups"
             >
               ({selectedGroupCount})
@@ -239,7 +242,7 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
           <span>{t("watchlists:jobs.scope.tags", "Tags")}</span>
           {selectedTagCount > 0 && (
             <span
-              className="rounded-full bg-primary/15 px-1.5 text-[11px] font-medium text-primary tabular-nums"
+              className="rounded-full bg-primary/15 px-1.5 text-xs font-medium text-primary tabular-nums"
               data-testid="scope-count-tags"
             >
               ({selectedTagCount})

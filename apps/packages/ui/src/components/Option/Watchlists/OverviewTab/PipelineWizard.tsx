@@ -783,7 +783,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
             : actionResult?.message || t("watchlists:overview.pipelineSetup.test.cancelled", "Test cancelled. Your draft is saved."))
       } else if (resultStatus === "running") {
         setActionMessage((!observedOutcome && actionResult?.message) ||
-          t("watchlists:overview.pipelineSetup.test.running", "Run {{runId}} is still running: {{stage}}. You can close setup and monitor it from Overview.", {
+          t("watchlists:overview.pipelineSetup.test.running", "Run {{runId}} is still running: {{stage}}. You can close setup and monitor it from Briefing.", {
             runId: observedOutcome?.runId ?? actionResult?.runId ?? "",
             stage: briefingStageLabel(observedOutcome?.stage)
           }))
@@ -1166,6 +1166,7 @@ export const PipelineWizard: React.FC<PipelineWizardProps> = ({
 
   return (
     <Modal
+      rootClassName="watchlists-portal"
       open={open}
       title={t("watchlists:overview.pipelineSetup.title", "Set up briefing")}
       onCancel={isBusy ? undefined : onCancel}

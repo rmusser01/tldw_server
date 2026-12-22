@@ -249,7 +249,7 @@ export const OverviewTab: React.FC = () => {
   const data = overviewQuery.data ?? null
   const loading = overviewQuery.isLoading
   const error = overviewQuery.isError && overviewQuery.error.name !== "AbortError"
-    ? t("watchlists:overview.fetchError", "Failed to load overview")
+    ? t("watchlists:overview.fetchError", "Failed to load Briefing")
     : null
   const { sources: pipelineSources, loading: pipelineSourcesLoading, isError: pipelineSourcesError } =
     useScopeSources(selectedWatchlistId, pipelineSetupOpen && hasSelectedWatchlist)
@@ -416,6 +416,7 @@ export const OverviewTab: React.FC = () => {
         if (!currentStage || currentStage.status === "queued" || currentStage.status === "running" ||
             (currentStage.status === "ready" && !options.regenerate)) return
         const confirmed = await modal.confirm({
+          rootClassName: "watchlists-portal",
           title: t("watchlists:overview.operation.repeatStage", "Request this step again?"),
           content: t("watchlists:overview.operation.checkStage", "Check Activity for run #{{id}} before repeating this step.", { id: runId }),
           okText: t("watchlists:overview.operation.retryAgain", "Request again"),
@@ -632,6 +633,7 @@ export const OverviewTab: React.FC = () => {
     }
     // A run is live: it sends to every configured destination.
     modal.confirm({
+      rootClassName: "watchlists-portal",
       title: repeat
         ? t("watchlists:overview.operation.repeatRun", "Start another run?")
         : t("watchlists:overview.runNow.confirmTitle", "Run and deliver this briefing?"),
@@ -976,46 +978,56 @@ export const OverviewTab: React.FC = () => {
     <div className="space-y-4">
       {modalHolder}
       {operation && (
-        <div className="flex flex-wrap items-center gap-2 rounded border border-border p-3 text-sm text-text">
-          <p role="status">
-            {operation.uncertain
-              ? t("watchlists:overview.operation.unknown", "Run request unconfirmed. Check Activity before trying again.")
-              : operation.stage
-                ? operation.regenerate
-                  ? t("watchlists:overview.operation.regenerate", "Audio regeneration requested · Run #{{id}}", { id: operation.runId })
-                  : t("watchlists:overview.operation.retry", "Retry requested · {{stage}} · Run #{{id}}", {
-                      stage: stageLabel(operation.stage, t), id: operation.runId
-                    })
-                : t("watchlists:overview.operation.run", "Run #{{id}} · {{status}}", {
-                    id: operation.runId,
-                    status: operation.status
-                      ? t(`watchlists:runs.statusLabels.${operation.status}`, operation.status)
-                      : t("watchlists:overview.operation.accepted", "Accepted")
-                  })}
-            {" · "}<time dateTime={new Date(operation.at).toISOString()}>{new Date(operation.at).toLocaleTimeString()}</time>
-          </p>
-          <Button size="small" onClick={() => operation.runId ? handleOpenRun(operation.runId) : setActiveTab("runs")}>
-            {t("watchlists:alerts.checkActivity", "Review Activity")}
-          </Button>
-        </div>
+        <DesignSystemAlert
+          variant={operation.uncertain ? "warning" : "info"}
+          title={
+            <span role="status">
+              {operation.uncertain
+                ? t("watchlists:overview.operation.unknown", "Run request unconfirmed. Check Activity before trying again.")
+                : operation.stage
+                  ? operation.regenerate
+                    ? t("watchlists:overview.operation.regenerate", "Audio regeneration requested · Run #{{id}}", { id: operation.runId })
+                    : t("watchlists:overview.operation.retry", "Retry requested · {{stage}} · Run #{{id}}", {
+                        stage: stageLabel(operation.stage, t), id: operation.runId
+                      })
+                  : t("watchlists:overview.operation.run", "Run #{{id}} · {{status}}", {
+                      id: operation.runId,
+                      status: operation.status
+                        ? t(`watchlists:runs.statusLabels.${operation.status}`, operation.status)
+                        : t("watchlists:overview.operation.accepted", "Accepted")
+                    })}
+              {" · "}<time dateTime={new Date(operation.at).toISOString()}>{new Date(operation.at).toLocaleTimeString()}</time>
+            </span>
+          }
+          action={{
+            label: t("watchlists:alerts.checkActivity", "Review Activity"),
+            onClick: () => operation.runId ? handleOpenRun(operation.runId) : setActiveTab("runs")
+          }}
+        />
       )}
       {savedBriefing && savedBriefing.watchlistId === selectedWatchlistId && (
-        <div className="flex flex-wrap items-center gap-2 rounded border border-border p-3">
-          <p role="status">
-            {savedBriefing.manual
-              ? t("watchlists:overview.manualSaved", "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.")
-              : savedBriefing.nextRun
-                ? t("watchlists:overview.scheduledNext", "Briefing scheduled. Next local check {{date}}. Find editions in Reports.", { date: new Date(savedBriefing.nextRun).toLocaleString() })
-                : t("watchlists:overview.scheduledSaved", "Briefing scheduled. Check Monitors for the next run and Reports for editions.")}
-          </p>
-          <Button onClick={() => handleReviewDeliverySettings(savedBriefing.jobId)}>
-            {t("watchlists:overview.editFuture", "Edit future briefings")}
-          </Button>
-          {savedBriefing.manual && (
-            <Button onClick={handleOpenJobs}>{t("watchlists:overview.openMonitors", "Open Monitors")}</Button>
-          )}
-          <Button onClick={() => setSavedBriefing(undefined)}>{t("watchlists:overview.dismissReceipt", "Dismiss")}</Button>
-        </div>
+        <DesignSystemAlert
+          variant="success"
+          title={
+            <span role="status">
+              {savedBriefing.manual
+                ? t("watchlists:overview.manualSaved", "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.")
+                : savedBriefing.nextRun
+                  ? t("watchlists:overview.scheduledNext", "Briefing scheduled. Next local check {{date}}. Find editions in Reports.", { date: new Date(savedBriefing.nextRun).toLocaleString() })
+                  : t("watchlists:overview.scheduledSaved", "Briefing scheduled. Check Monitors for the next run and Reports for editions.")}
+            </span>
+          }
+        >
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button size="small" onClick={() => handleReviewDeliverySettings(savedBriefing.jobId)}>
+              {t("watchlists:overview.editFuture", "Edit future briefings")}
+            </Button>
+            {savedBriefing.manual && (
+              <Button size="small" onClick={handleOpenJobs}>{t("watchlists:overview.openMonitors", "Open Monitors")}</Button>
+            )}
+            <Button size="small" type="text" onClick={() => setSavedBriefing(undefined)}>{t("watchlists:overview.dismissReceipt", "Dismiss")}</Button>
+          </div>
+        </DesignSystemAlert>
       )}
       <div
         className="sr-only"
@@ -1253,13 +1265,21 @@ export const OverviewTab: React.FC = () => {
             <OverviewStat
               icon={<Newspaper className="h-4 w-4" aria-hidden />}
               label={t("watchlists:overview.cards.items.title", "Unread Updates")}
-              value={t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.items.unread })}
+              value={
+                data.items.unread === 0
+                  ? t("watchlists:overview.stats.allCaughtUp", "All caught up")
+                  : t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.items.unread })
+              }
               onClick={handleOpenItems}
             />
             <OverviewStat
               icon={<BellRing className="h-4 w-4" aria-hidden />}
               label={t("watchlists:overview.alertHealth.contentTitle", "Open Alerts")}
-              value={t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.alerts?.unread || 0 })}
+              value={
+                (data.alerts?.unread || 0) === 0
+                  ? t("watchlists:overview.stats.noOpenAlerts", "None open")
+                  : t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.alerts?.unread || 0 })
+              }
               onClick={handleOpenAlerts}
               testId="watchlists-overview-content-alerts"
             />

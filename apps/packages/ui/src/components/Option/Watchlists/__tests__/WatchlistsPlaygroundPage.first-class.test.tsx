@@ -402,7 +402,7 @@ describe("WatchlistsPlaygroundPage first-class Watchlist shell", () => {
     expect(screen.getByRole("button", { name: "Open Watchlists settings" })).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("watchlists-help-icon"))
-    expect(screen.getByText("Overview: watchlist health at a glance")).toBeInTheDocument()
+    expect(screen.getByText("Briefing: watchlist health at a glance")).toBeInTheDocument()
     expect(within(screen.getByTestId("watchlists-help-panel")).queryByTestId("watchlists-create-container")).not.toBeInTheDocument()
   })
 

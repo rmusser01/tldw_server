@@ -125,8 +125,8 @@ const ItemsListRowInner: React.FC<ItemsListRowProps> = ({
       <div
         id={rowId}
         data-testid={`watchlists-item-row-${item.id}`}
-        className={`flex w-full items-start gap-3 rounded-xl border px-3 py-3 text-left transition ${
-          isStoryMember ? "border-s-2 border-s-border ps-4 " : ""
+        className={`flex w-full items-start gap-3 rounded-xl border px-3 py-3 text-left transition-colors ${
+          isStoryMember ? "border-s border-s-border ps-4 " : ""
         }${
           selected
             ? "border-primary bg-primary/15"
@@ -157,16 +157,9 @@ const ItemsListRowInner: React.FC<ItemsListRowProps> = ({
           >
             <div className="mt-1.5 shrink-0" aria-hidden="true">
               {item.reviewed ? (
-                <CheckCircle2
-                  className="h-3.5 w-3.5 text-text-subtle/70"
-                  aria-label={t("watchlists:items.rowStatusReviewed", "Reviewed")}
-                />
+                <CheckCircle2 className="h-3.5 w-3.5 text-text-subtle/70" />
               ) : (
-                <span
-                  className="block h-2.5 w-2.5 rounded-full bg-primary"
-                  role="img"
-                  aria-label={t("watchlists:items.rowStatusUnread", "Unread")}
-                />
+                <span className="block h-2.5 w-2.5 rounded-full bg-primary" />
               )}
             </div>
 

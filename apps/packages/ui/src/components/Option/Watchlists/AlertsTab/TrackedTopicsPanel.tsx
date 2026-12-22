@@ -67,7 +67,7 @@ export const TrackedTopicsPanel: React.FC<TrackedTopicsPanelProps> = ({
         <a
           href="#/notifications"
           onClick={onOpenNotifications}
-          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-bg px-3 py-1.5 text-sm font-medium text-primary hover:bg-surface2"
+          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-sm font-medium !text-text hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           data-testid="alerts-topics-notifications-link"
         >
           <Bell className="h-4 w-4" aria-hidden="true" />
@@ -158,13 +158,11 @@ export const TrackedTopicsPanel: React.FC<TrackedTopicsPanelProps> = ({
               key={cluster.id}
               className="flex items-start justify-between gap-3 rounded-md border border-border bg-bg p-3"
               data-testid={`alerts-topic-row-${cluster.id}`}
+              title={t("watchlists:settings.clusters.idLabel", "ID {{id}}", { id: cluster.id })}
             >
               <div className="min-w-0">
                 <div className="text-sm font-medium text-text">{label}</div>
                 <div className="mt-1 flex flex-wrap gap-3 text-xs text-text-muted">
-                  <span>
-                    {t("watchlists:settings.clusters.idLabel", "ID {{id}}", { id: cluster.id })}
-                  </span>
                   <span>
                     {t("watchlists:settings.clusters.columns.members", "Members")}:{" "}
                     {cluster.member_count ?? "-"}

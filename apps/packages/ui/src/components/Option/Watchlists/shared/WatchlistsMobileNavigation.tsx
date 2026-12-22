@@ -75,6 +75,7 @@ export const WatchlistsMobileNavigation: React.FC<WatchlistsMobileNavigationProp
         </span>
       </Button>
       <Drawer
+        rootClassName="watchlists-portal"
         title={title}
         open={open}
         onClose={() => setOpen(false)}
@@ -109,7 +110,7 @@ export const WatchlistsMobileNavigation: React.FC<WatchlistsMobileNavigationProp
                     <button
                       key={item.key}
                       type="button"
-                      className={`flex min-h-11 w-full items-start justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition ${
+                      className={`flex min-h-11 w-full items-start justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors ${
                         selected
                           ? "border-primary bg-primary/10 text-text"
                           : "border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text"

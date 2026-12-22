@@ -903,7 +903,9 @@
       "feedProblems": "{{count}} 個有問題",
       "monitorsActive": "已啟用 {{active}} 個，共 {{total}} 個",
       "unread": "{{count}} 則未讀",
-      "running": "{{count}} 個執行中"
+      "running": "{{count}} 個執行中",
+      "allCaughtUp": "All caught up",
+      "noOpenAlerts": "None open"
     },
     "manualSaved": "已儲存供手動執行，不會自動檢查。若要建立報告，請在「監控器」中選擇「立即執行」。",
     "scheduledNext": "已排定簡報。下次檢查時間為當地時間 {{date}}。可在「報告」中查看各期簡報。",
@@ -1067,7 +1069,8 @@
       "exportRuns": "匯出活動 CSV",
       "exportSources": "匯出訂閱來源 OPML",
       "discoverFeeds": "使用 AI 探索訂閱來源",
-      "browseStarterLists": "瀏覽入門訂閱來源清單"
+      "browseStarterLists": "瀏覽入門訂閱來源清單",
+      "switchWatchlist": "Switch Watchlist: {{name}}"
     },
     "keyHint": "在此頁面按 . 可開啟指令。",
     "categories": {
@@ -1083,7 +1086,8 @@
     "newEntity": "新增訂閱來源（在「監視器」中則新增監視器）",
     "refresh": "重新整理",
     "focusSearch": "移至搜尋框",
-    "showHelp": "顯示快速鍵"
+    "showHelp": "顯示快速鍵",
+    "readerTitle": "Updates reader shortcuts"
   },
   "emptyState": {
     "feeds": {
@@ -1180,7 +1184,8 @@
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
       "allStates": "All states",
-      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list."
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list.",
+      "moreFilters": "More filters"
     },
     "actions": {
       "markRead": "標為已讀",
@@ -1318,7 +1323,10 @@
     "exactHintWord": "Whole word / exact token (ignores case)",
     "inboxZeroCalm": "All clear — rules check new updates automatically as your monitors run.",
     "invalidExpiryLocal": "Choose a future local date/time or clear the end date.",
-    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions."
+    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
+    "topics": {
+      "context": "tracked topics"
+    }
   },
   "healthBar": {
     "toggleLabel": "切換狀態列",
@@ -1353,7 +1361,11 @@
     "runsSourceErrors_one": "{{count}} 個訂閱來源錯誤",
     "runsSourceErrors_other": "{{count}} 個訂閱來源錯誤",
     "runsZeroItemSourceErrors_one": "{{count}} 次零更新的訂閱來源錯誤執行",
-    "runsZeroItemSourceErrors_other": "{{count}} 次零更新的訂閱來源錯誤執行"
+    "runsZeroItemSourceErrors_other": "{{count}} 次零更新的訂閱來源錯誤執行",
+    "runsAttention": "{{count}} need review",
+    "runsAttention_one": "{{count}} needs review",
+    "runsAttention_other": "{{count}} need review",
+    "reportsCount": "{{count}} saved"
   },
   "help": {
     "docs": "監視清單文件",
@@ -1402,7 +1414,8 @@
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
     },
-    "shortLabel": "Guide"
+    "shortLabel": "Guide",
+    "startTour": "Start guided tour"
   },
   "sources": {
     "title": "訂閱來源",
@@ -1592,7 +1605,10 @@
       "topNPlaceholder": "例如：10",
       "validationDiagnostics": "驗證診斷",
       "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
-      "autoDetectedSite": "Auto-detected Website from URL."
+      "autoDetectedSite": "Auto-detected Website from URL.",
+      "skipArticleFetch": "Use feed summary only (skip full article fetch)",
+      "skipArticleFetchHelp": "Keep RSS/Atom entry summaries without downloading each linked article page.",
+      "groupsHelp": "Assign this feed to one or more groups."
     },
     "unchangedChecks": "連續 {{count}} 次檢查都沒有新項目",
     "nextCheck": "下次檢查：{{time}}",
@@ -1710,7 +1726,9 @@
       "resetSuccess_other": "已清除 {{count}} 個已見項目",
       "pausedBackoff": "Paused after errors",
       "errorBackoff": "Error backoff ({{n}})",
-      "deferredBackoff": "Deferred"
+      "deferredBackoff": "Deferred",
+      "context": "seen stats",
+      "loadError": "Failed to load seen stats"
     },
     "tableAria": "訂閱來源表格",
     "viewRuns": "檢視活動",
@@ -1731,7 +1749,20 @@
     "deleteOrDetachTitle": "Remove or delete shared feed?",
     "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
     "detachFromWatchlist": "Detach from this watchlist",
-    "deleteEverywhere": "Delete everywhere"
+    "deleteEverywhere": "Delete everywhere",
+    "filterByStatus": "Filter by status",
+    "allStatuses": "All statuses",
+    "healthOptions": {
+      "healthy": "Healthy",
+      "paused": "Paused",
+      "error": "Error / Backoff",
+      "inactive": "Inactive"
+    },
+    "resumePausedCount": "Resume paused ({{count}})",
+    "resumedPausedSuccess": "Resumed {{count}} paused feeds",
+    "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
+    "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
   },
   "groups": {
     "title": "群組",
@@ -1990,7 +2021,10 @@
       "basicFiltersTitle": "Optional content filters",
       "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
       "basicFiltersHide": "Hide filters",
-      "basicFiltersShow": "Configure filters"
+      "basicFiltersShow": "Configure filters",
+      "savedPresetsCount": "{{count}} saved",
+      "savedPresetsOptional": "Optional",
+      "topicSubscriptionError": "Failed to update tracked topic subscription"
     },
     "noFeeds": "未選取訂閱來源",
     "scope": {
@@ -2016,7 +2050,8 @@
       "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
       "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
       "resolvedFeedCount": "{{count}} unique feeds matched",
-      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed."
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed.",
+      "inactiveFeedsHint": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
     },
     "preview": {
       "button": "預覽",
@@ -2071,7 +2106,23 @@
     "tableAria": "監視器表格",
     "cloneReview": "已建立暫停中的副本，保留原有範圍、篩選條件、排程和輸出設定。已清除電子郵件收件者，並關閉電子郵件與 Chatbook 傳送功能。啟用前請先檢查。",
     "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
-    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels."
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels.",
+    "runNowAria": "Run {{name}} now",
+    "runNowDisabledAria": "Activate {{name}} to run it manually",
+    "searchPlaceholder": "Search monitors...",
+    "searchAria": "Search monitors",
+    "statusFilterAria": "Filter monitors by status",
+    "statusFilterAll": "All statuses",
+    "statusActive": "Active",
+    "statusInactive": "Inactive",
+    "clearFilters": "Clear filters",
+    "emptyNoFeeds": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule.",
+    "emptyFiltered": "No monitors match your current filter.",
+    "empty": "No monitors yet. Create one to check feeds on a schedule.",
+    "emptyGoToFeeds": "Add feeds",
+    "previewMonitorAria": "Preview {{name}}",
+    "allScheduledTasks": "All scheduled tasks",
+    "viewActivity": "View Activity"
   },
   "filters": {
     "noFilters": "未設定篩選器。將包含所有項目。",
@@ -2265,7 +2316,9 @@
       "failed": "{{count}} 次失敗。",
       "stalled": "{{count}} 次停滯。",
       "showFailedPartial": "Show failed & partial",
-      "showActive": "Show active runs"
+      "showActive": "Show active runs",
+      "partial": "{{count}} partly completed.",
+      "viewNewestProblemRun": "View newest problem run"
     },
     "autoRefreshing": "自動重新整理中",
     "lastRefreshed": "上次重新整理：{{time}}",
@@ -2454,7 +2507,13 @@
         "persistAudioScript": "Save audio script",
         "persistText": "Save report",
         "renderText": "Generate report"
-      }
+      },
+      "filterLogsPlaceholder": "Filter logs...",
+      "filterLogsAria": "Filter logs",
+      "logMatchCount": "{{matched}} / {{total}} lines",
+      "copyLogs": "Copy logs",
+      "noMatchingLogLines": "No matching log lines.",
+      "audioStatusContext": "audio status"
     },
     "sources": {
       "title": "這次執行中的訂閱來源",
@@ -2481,7 +2540,19 @@
     },
     "exportError": "匯出活動 CSV 失敗",
     "exported": "已匯出活動 CSV",
-    "cancelConfirm": "Cancel this run?"
+    "cancelConfirm": "Cancel this run?",
+    "viewDetailsAria": "View details for run #{{id}}",
+    "openReportsAria": "Open reports for run #{{id}}",
+    "cancelRunConfirm": "Stop this active run now?",
+    "cancellingAria": "Cancelling run #{{id}}",
+    "cancelFailedRetryAria": "Cancel failed for run #{{id}}. Retry.",
+    "cancelRunAria": "Cancel run #{{id}}",
+    "empty": "No monitor activity yet. Run a monitor to see results here.",
+    "emptyFiltered": "No activity runs match your current filters.",
+    "statusFailedPartial": "Failed & partial",
+    "hideAdvancedColumns": "Hide advanced columns",
+    "showAdvancedColumns": "Show advanced columns",
+    "monitorFallback": "Monitor #{{id}}"
   },
   "items": {
     "description": "檢閱各監視清單中已收集的更新、提醒比對結果和簡報候選內容。",
@@ -2612,7 +2683,7 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing",
+      "queueSelected": "Queue for report",
       "report": "以 {{count}} 項建立報告",
       "pageOnly": "切換頁面或篩選條件會清除勾選。報告佇列會保留。",
       "singleRun": "請選擇同一次執行的更新來建立報告。",
@@ -2723,7 +2794,7 @@
     "openCollections": "Open Collections",
     "saveToReadingListError": "Failed to save to Reading List.",
     "unstarItem": "Remove star / briefing queue (s)",
-    "starItem": "Star / queue for briefing (s)",
+    "starItem": "Queue for report (s)",
     "starred": "Starred",
     "star": "Star",
     "saveToReadingListHint": "Save to Reading List",
@@ -2756,7 +2827,13 @@
     "savedToNotesButton": "Saved to Notes",
     "showHidden": "Show hidden",
     "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
-    "articleImageAlt": "Article image"
+    "articleImageAlt": "Article image",
+    "moreViews": "More views",
+    "filtersAndDisplay": "Filters",
+    "markReadHint": "Mark as read (m)",
+    "markUnreadHint": "Mark as unread (m)",
+    "openOriginalHint": "Open original article (o)",
+    "moreActions": "More actions"
   },
   "reports": {
     "builder": {
@@ -2801,7 +2878,8 @@
       "queuedCount": "佇列中有 {{count}} 則更新",
       "sourceCount": "{{count}} 個來源",
       "excludedCount": "{{count}} 則更新未加入佇列",
-      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs."
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs.",
+      "open": "Create report"
     },
     "presets": {
       "cti": "威脅情資 / 開源情資",
@@ -3044,7 +3122,13 @@
     "deleteConfirmTitle": "Delete report?",
     "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
     "delete": "Delete",
-    "deleteAria": "Delete {{title}}"
+    "deleteAria": "Delete {{title}}",
+    "previewAria": "Preview {{title}}",
+    "regenerateAria": "Regenerate {{title}}",
+    "emptyFiltered": "No reports match your current filters.",
+    "empty": "No reports yet. Run a monitor or build a report from your Updates.",
+    "previewContext": "report preview",
+    "previewError": "Failed to load report content"
   },
   "templates": {
     "title": "範本",
@@ -3153,7 +3237,11 @@
       "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
       "useSampleData": "Preview with sample data",
       "runAria": "Preview run or sample data",
-      "runLabel": "Monitor"
+      "runLabel": "Monitor",
+      "context": "template preview",
+      "error": "Preview failed",
+      "flowCheckContext": "template flow check",
+      "flowCheckError": "Flow-check failed"
     },
     "docs": {
       "tab": "變數",
@@ -3326,7 +3414,11 @@
     "viewOrCopy": "View / Save as copy",
     "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
     "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
-    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}."
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}.",
+    "assignToMonitorAria": "Assign {{name}} to monitor",
+    "viewOrCopyAria": "View or copy {{name}}",
+    "editAria": "Edit {{name}}",
+    "deleteAria": "Delete {{name}}"
   },
   "settings": {
     "title": "設定",
@@ -3422,7 +3514,16 @@
     "tagsPlaceholder": "勒索軟體, 醫院",
     "updated": "已更新監視清單",
     "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
-    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more."
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more.",
+    "emptyPresets": {
+      "newsTitle": "Daily News Digest",
+      "newsDescription": "Track developing news with a scheduled written briefing and optional spoken audio.",
+      "ctiTitle": "CTI / Advisory Watch",
+      "ctiDescription": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules.",
+      "researchTitle": "Research & Release Tracker",
+      "researchDescription": "Follow releases, papers, or blogs and turn new updates into a clean written digest.",
+      "opmlDescription": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    }
   },
   "audioProvider": {
     "title": "沒有可用的語音供應商",
@@ -3593,5 +3694,14 @@
   },
   "allWatchlists": {
     "noResults": "No matching watchlists"
+  },
+  "forms": {
+    "discardTitle": "Discard unsaved changes?",
+    "discardBody": "You have unsaved edits in this form. Closing now will discard them.",
+    "discardAction": "Discard changes",
+    "keepEditing": "Keep editing"
+  },
+  "header": {
+    "moreActionsAria": "Watchlist actions"
   }
 }

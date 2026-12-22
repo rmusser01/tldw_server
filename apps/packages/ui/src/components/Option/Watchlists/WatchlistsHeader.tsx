@@ -120,16 +120,18 @@ export const WatchlistsHeader: React.FC<WatchlistsHeaderProps> = ({
             {...catalogPagination}
           />
           {!showingAll && selectedWatchlist.domain !== "general" && (
-            <Badge variant="secondary" size="sm">
+            <Badge variant="info" size="sm">
               {WATCHLIST_DOMAIN_LABELS[selectedWatchlist.domain] || selectedWatchlist.domain}
             </Badge>
           )}
           {!showingAll && selectedWatchlist.priority !== "medium" && (
             <Badge
               variant={
-                selectedWatchlist.priority === "critical" || selectedWatchlist.priority === "high"
-                  ? "warning"
-                  : "secondary"
+                selectedWatchlist.priority === "critical"
+                  ? "danger"
+                  : selectedWatchlist.priority === "high"
+                    ? "warning"
+                    : "secondary"
               }
               size="sm"
             >
@@ -156,7 +158,7 @@ export const WatchlistsHeader: React.FC<WatchlistsHeaderProps> = ({
             data-testid="watchlists-health-pill"
             aria-expanded={healthPopoverOpen}
             aria-label={t("watchlists:accessibilityHardening.health.show", "Show Watchlists health details")}
-            className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            className="inline-flex min-h-11 sm:min-h-9 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           >
             {workspaceAttentionTotal > 0 ? (
               <>
@@ -207,22 +209,30 @@ export const WatchlistsHeader: React.FC<WatchlistsHeaderProps> = ({
           </Button>
         </>
       )}
-      <Popover
-        trigger="click"
-        placement="bottomRight"
-        open={moreActionsOpen}
-        onOpenChange={onMoreActionsOpenChange}
-        content={moreActionsMenuContent}
+      <Tooltip
+        title={
+          moreActionsOpen
+            ? undefined
+            : t("watchlists:header.moreActionsAria", "Watchlist actions")
+        }
       >
-        <Button
-          type="text"
-          className="min-h-11 min-w-11"
-          icon={<MoreHorizontal className="h-5 w-5" aria-hidden />}
-          aria-label={t("watchlists:tabs.moreViews", "Watchlist actions")}
-          aria-expanded={moreActionsOpen}
-          data-testid="watchlists-more-actions"
-        />
-      </Popover>
+        <Popover
+          trigger="click"
+          placement="bottomRight"
+          open={moreActionsOpen}
+          onOpenChange={onMoreActionsOpenChange}
+          content={moreActionsMenuContent}
+        >
+          <Button
+            type="text"
+            className="min-h-11 min-w-11"
+            icon={<MoreHorizontal className="h-5 w-5" aria-hidden />}
+            aria-label={t("watchlists:header.moreActionsAria", "Watchlist actions")}
+            aria-expanded={moreActionsOpen}
+            data-testid="watchlists-more-actions"
+          />
+        </Popover>
+      </Tooltip>
       <Tooltip title={t("watchlists:accessibilityHardening.help.open", "Open Watchlists help")}>
         <Button
           id={helpTriggerId}

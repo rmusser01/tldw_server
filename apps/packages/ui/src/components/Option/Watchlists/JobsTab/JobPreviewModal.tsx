@@ -234,6 +234,7 @@ export const JobPreviewModal: React.FC<JobPreviewModalProps> = ({
 
   return (
     <Modal
+      rootClassName="watchlists-portal"
       title={t("watchlists:jobs.preview.title", "Monitor Preview")}
       open={open}
       onCancel={onClose}

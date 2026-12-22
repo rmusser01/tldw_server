@@ -57,7 +57,7 @@ const AlertInboxRowInner: React.FC<AlertInboxRowProps> = ({
 
   return (
     <article
-      className={`rounded-md border p-3 transition ${
+      className={`rounded-md border p-3 transition-colors ${
         isSelected ? "border-primary bg-primary/5" : "border-border bg-bg"
       }`}
       data-testid={`watchlists-alert-${alert.id}`}

@@ -43,6 +43,7 @@ import {
   updateWatchlistContentAlertRule
 } from "@/services/watchlists"
 import { useWatchlistsCatalog, WatchlistsCatalogPagination } from "../shared/WatchlistsCatalog"
+import { mapWatchlistsError } from "../shared/watchlists-error"
 import { useWatchlistDraftGuard } from "../shared/useWatchlistDraftGuard"
 import {
   RuleExpiry,
@@ -399,6 +400,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
       : "all"
   const [sourceFilter, setSourceFilter] = useState("all")
   const [searchText, setSearchText] = useState("")
+  const [inboxMoreFiltersOpen, setInboxMoreFiltersOpen] = useState(false)
   const [alertsPage, setAlertsPage] = useState(1)
   const [updatingAlertId, setUpdatingAlertId] = useState<number | null>(null)
   const [selectedAlertIds, setSelectedAlertIds] = useState<number[]>([])
@@ -1061,6 +1063,7 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
     async (rule: WatchlistContentAlertRule) => {
       if (selectedWatchlistId == null) return
       modal.confirm({
+        rootClassName: "watchlists-portal",
         title: t("watchlists:alerts.deleteConfirmTitle", "Delete content alert rule?"),
         content: t(
           "watchlists:alerts.deleteConfirmContent",
@@ -1474,72 +1477,105 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
           )}
 
           {/* Filter controls */}
-          <div className="mt-4 grid gap-3 lg:grid-cols-[160px_160px_minmax(180px,1fr)_160px_minmax(200px,1fr)]">
-            <Select
-              aria-label={t("watchlists:alerts.filters.status", "Alert status")}
-              value={statusFilter}
-              options={statusOptions}
-              onChange={(value) => {
-                setAlertsPage(1)
-                setStatusFilter(value as AlertStatusFilter)
-              }}
-            />
-            <Select
-              aria-label={t("watchlists:alerts.filters.severity", "Severity")}
-              value={severityFilter}
-              options={[
-                { value: "all", label: t("watchlists:alerts.filters.allSeverity", "All severity") },
-                ...severityOptions
-              ]}
-              onChange={(value) => {
-                setAlertsPage(1)
-                setSeverityFilter(value as SeverityFilter)
-              }}
-            />
-            <Select
-              aria-label={t("watchlists:alerts.filters.rule", "Rule")}
-              value={ruleFilter}
-              options={ruleOptions}
-              onChange={(value) => {
-                setAlertsPage(1)
-                if (String(value) === "all") {
-                  setSelectedRule(null)
-                  setAlertsRuleFilter?.(null)
-                  return
-                }
-                if (String(value) !== ruleFilter) {
-                  setAlertsRuleFilter?.(null)
-                  setSelectedRule(rules.find((rule) => String(rule.id) === String(value)) ?? null)
-                }
-              }}
-            />
-            <Select
-              aria-label={t("watchlists:alerts.filters.feed", "Feed")}
-              showSearch
-              optionFilterProp="label"
-              value={sourceFilter}
-              options={[
-                { value: "all", label: t("watchlists:alerts.filters.allFeeds", "All feeds") },
-                ...(sourcesPage?.items ?? []).map((source) => ({
-                  value: String(source.id),
-                  label: source.name
-                }))
-              ]}
-              onChange={(value) => {
-                setAlertsPage(1)
-                setSourceFilter(String(value))
-              }}
-            />
-            <Input
-              aria-label={t("watchlists:alerts.filters.search", "Search alerts")}
-              value={searchText}
-              onChange={(event) => {
-                setAlertsPage(1)
-                setSearchText(event.currentTarget.value)
-              }}
-              placeholder={t("watchlists:alerts.filters.search", "Search alerts")}
-            />
-          </div>
+          {(() => {
+            const extraFilterCount =
+              (severityFilter !== "all" ? 1 : 0) +
+              (ruleFilter !== "all" ? 1 : 0) +
+              (sourceFilter !== "all" ? 1 : 0)
+            const showExtraFilters = inboxMoreFiltersOpen || extraFilterCount > 0
+            return (
+              <div className="mt-4 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    aria-label={t("watchlists:alerts.filters.search", "Search alerts")}
+                    value={searchText}
+                    onChange={(event) => {
+                      setAlertsPage(1)
+                      setSearchText(event.currentTarget.value)
+                    }}
+                    placeholder={t("watchlists:alerts.filters.search", "Search alerts")}
+                    className="min-w-[200px] flex-1"
+                  />
+                  <Select
+                    aria-label={t("watchlists:alerts.filters.status", "Alert status")}
+                    value={statusFilter}
+                    options={statusOptions}
+                    className="w-40"
+                    onChange={(value) => {
+                      setAlertsPage(1)
+                      setStatusFilter(value as AlertStatusFilter)
+                    }}
+                  />
+                  <Button
+                    icon={<SlidersHorizontal className="h-4 w-4" aria-hidden />}
+                    aria-expanded={showExtraFilters}
+                    onClick={() => setInboxMoreFiltersOpen((open) => !open)}
+                    data-testid="watchlists-alerts-more-filters-toggle"
+                  >
+                    <span>{t("watchlists:alerts.filters.moreFilters", "More filters")}</span>
+                    {extraFilterCount > 0 && (
+                      <Badge variant="primary" size="sm" className="ms-1">
+                        {extraFilterCount}
+                      </Badge>
+                    )}
+                  </Button>
+                </div>
+                {showExtraFilters && (
+                  <div
+                    className="grid gap-3 rounded-lg border border-border bg-surface2/40 p-2.5 sm:grid-cols-3"
+                    data-testid="watchlists-alerts-more-filters-panel"
+                  >
+                    <Select
+                      aria-label={t("watchlists:alerts.filters.severity", "Severity")}
+                      value={severityFilter}
+                      options={[
+                        { value: "all", label: t("watchlists:alerts.filters.allSeverity", "All severity") },
+                        ...severityOptions
+                      ]}
+                      onChange={(value) => {
+                        setAlertsPage(1)
+                        setSeverityFilter(value as SeverityFilter)
+                      }}
+                    />
+                    <Select
+                      aria-label={t("watchlists:alerts.filters.rule", "Rule")}
+                      value={ruleFilter}
+                      options={ruleOptions}
+                      onChange={(value) => {
+                        setAlertsPage(1)
+                        if (String(value) === "all") {
+                          setSelectedRule(null)
+                          setAlertsRuleFilter?.(null)
+                          return
+                        }
+                        if (String(value) !== ruleFilter) {
+                          setAlertsRuleFilter?.(null)
+                          setSelectedRule(rules.find((rule) => String(rule.id) === String(value)) ?? null)
+                        }
+                      }}
+                    />
+                    <Select
+                      aria-label={t("watchlists:alerts.filters.feed", "Feed")}
+                      showSearch
+                      optionFilterProp="label"
+                      value={sourceFilter}
+                      options={[
+                        { value: "all", label: t("watchlists:alerts.filters.allFeeds", "All feeds") },
+                        ...(sourcesPage?.items ?? []).map((source) => ({
+                          value: String(source.id),
+                          label: source.name
+                        }))
+                      ]}
+                      onChange={(value) => {
+                        setAlertsPage(1)
+                        setSourceFilter(String(value))
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+            )
+          })()}
           {typeof sourcesPage?.total === "number" &&
             sourcesPage.total > (sourcesPage.items?.length ?? 0) && (
               <div
@@ -1835,7 +1871,21 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
                     ? t("watchlists:alerts.emptyRules", "No content alert rules yet.")
                     : t("watchlists:alerts.emptyFilteredRules", "No rules match these filters.")
                 }
-              />
+              >
+                {rules.length > 0 ? (
+                  <Button
+                    size="small"
+                    onClick={() => {
+                      setRuleSearchText("")
+                      setRuleSeverityFilter("all")
+                      setRuleKindFilter("all")
+                      setRuleEnabledFilter("all")
+                    }}
+                  >
+                    {t("watchlists:jobs.clearFilters", "Clear filters")}
+                  </Button>
+                ) : null}
+              </Empty>
             ) : (
               filteredRules.map((rule) => {
                 const isSelected = selectedRuleIdSet.has(rule.id)
@@ -1986,8 +2036,15 @@ export const AlertsTab: React.FC<{ onDirtyChange?: (dirty: boolean) => void }> =
             topicClustersLoading={topicClustersQuery.isFetching}
             topicClustersError={
               topicClustersQuery.isError
-                ? topicClustersQuery.error?.message ||
-                  t("watchlists:settings.clusters.fetchError", "Failed to load tracked topics")
+                ? mapWatchlistsError(topicClustersQuery.error, {
+                    t,
+                    context: t("watchlists:alerts.topics.context", "tracked topics"),
+                    fallbackMessage: t(
+                      "watchlists:settings.clusters.fetchError",
+                      "Failed to load tracked topics"
+                    ),
+                    operationLabel: t("watchlists:errors.operation.load", "load")
+                  }).description
                 : null
             }
             onRefreshClusters={() => void topicClustersQuery.refetch()}

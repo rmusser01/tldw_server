@@ -308,6 +308,7 @@ const WatchlistsPage: React.FC = () => {
   const [setupWizardConfig, setSetupWizardConfig] = React.useState<SetupWizardLaunchConfig>({})
   const [watchlistFormOpen, setWatchlistFormOpen] = React.useState(false)
   const [watchlistFormSaving, setWatchlistFormSaving] = React.useState(false)
+  const [watchlistFormNameError, setWatchlistFormNameError] = React.useState<string | null>(null)
   const [watchlistForm, setWatchlistForm] = React.useState<WatchlistFormState>(WATCHLIST_FORM_DEFAULTS)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = React.useState(false)
   const [deleting, setDeleting] = React.useState(false)
@@ -380,12 +381,14 @@ const WatchlistsPage: React.FC = () => {
 
   const openEditWatchlistForm = useCallback(() => {
     setMoreActionsOpen(false)
+    setWatchlistFormNameError(null)
     setWatchlistForm(toWatchlistFormState(selectedWatchlist))
     setWatchlistFormOpen(true)
   }, [selectedWatchlist])
 
   const closeWatchlistForm = useCallback(() => {
     if (watchlistFormSaving) return
+    setWatchlistFormNameError(null)
     setWatchlistFormOpen(false)
   }, [watchlistFormSaving])
 
@@ -393,13 +396,16 @@ const WatchlistsPage: React.FC = () => {
     if (!selectedWatchlist) return
     const name = watchlistForm.name.trim()
     if (!name) {
+      const requiredMessage = t("watchlists:containers.nameRequired", "Enter a Watchlist name")
+      setWatchlistFormNameError(requiredMessage)
       notification.error({
-        message: t("watchlists:containers.nameRequired", "Enter a Watchlist name"),
+        message: requiredMessage,
         placement: "bottomRight",
         duration: 5
       })
       return
     }
+    setWatchlistFormNameError(null)
 
     const payload = {
       name,
@@ -650,7 +656,7 @@ const WatchlistsPage: React.FC = () => {
   }, [notification, t])
 
   const tabHelpLabels = {
-    overview: t("watchlists:help.tabs.overview", "Overview guidance"),
+    overview: t("watchlists:help.tabs.overview", "Briefing guidance"),
     sources: t("watchlists:help.tabs.sources", "Feeds setup"),
     jobs: t("watchlists:help.tabs.jobs", "Monitor scheduling"),
     runs: t("watchlists:help.tabs.runs", "Activity guidance"),
@@ -663,7 +669,7 @@ const WatchlistsPage: React.FC = () => {
 
   const tabOrientation: Record<WatchlistsTabKey, TabOrientation> = {
     overview: {
-      title: t("watchlists:orientation.overview.title", "Overview: watchlist health at a glance"),
+      title: t("watchlists:orientation.overview.title", "Briefing: watchlist health at a glance"),
       description: t(
         "watchlists:orientation.overview.description",
         "Review current health and attention signals, then start by adding or refining feeds."
@@ -818,12 +824,12 @@ const WatchlistsPage: React.FC = () => {
       title: t("watchlists:orientation.settings.title", "Settings: workspace-level watchlists defaults"),
       description: t(
         "watchlists:orientation.settings.description",
-        "Adjust watchlists defaults and integration settings. Return to overview to validate health."
+        "Adjust watchlists defaults and integration settings. Return to Briefing to validate health."
       ),
       actions: [
         {
           key: "open-overview",
-          label: t("watchlists:orientation.actions.openOverview", "Open Overview"),
+          label: t("watchlists:orientation.actions.openOverview", "Open Briefing"),
           target: "overview"
         },
         {
@@ -1469,29 +1475,41 @@ const WatchlistsPage: React.FC = () => {
         },
         {
           key: "news",
-          title: "Daily News Digest",
-          description: "Track developing news with a scheduled written briefing and optional spoken audio.",
+          title: t("watchlists:containers.emptyPresets.newsTitle", "Daily News Digest"),
+          description: t(
+            "watchlists:containers.emptyPresets.newsDescription",
+            "Track developing news with a scheduled written briefing and optional spoken audio."
+          ),
           icon: <Newspaper className="h-5 w-5 text-primary" aria-hidden />,
           onClick: () => openCreateWatchlistForm({ preset: "news", includeAudio: false })
         },
         {
           key: "cti",
-          title: "CTI / Advisory Watch",
-          description: "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules.",
+          title: t("watchlists:containers.emptyPresets.ctiTitle", "CTI / Advisory Watch"),
+          description: t(
+            "watchlists:containers.emptyPresets.ctiDescription",
+            "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules."
+          ),
           icon: <ShieldAlert className="h-5 w-5 text-warn" aria-hidden />,
           onClick: () => openCreateWatchlistForm({ preset: "cti_osint", includeAudio: false })
         },
         {
           key: "research",
-          title: "Research & Release Tracker",
-          description: "Follow releases, papers, or blogs and turn new updates into a clean written digest.",
+          title: t("watchlists:containers.emptyPresets.researchTitle", "Research & Release Tracker"),
+          description: t(
+            "watchlists:containers.emptyPresets.researchDescription",
+            "Follow releases, papers, or blogs and turn new updates into a clean written digest."
+          ),
           icon: <BookOpen className="h-5 w-5 text-success" aria-hidden />,
           onClick: () => openCreateWatchlistForm({ preset: "general", includeAudio: false })
         },
         {
           key: "opml",
-          title: "Import OPML",
-          description: "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions.",
+          title: t("watchlists:sources.import", "Import OPML"),
+          description: t(
+            "watchlists:containers.emptyPresets.opmlDescription",
+            "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+          ),
           icon: <Upload className="h-5 w-5 text-text-muted" aria-hidden />,
           onClick: () => openCreateWatchlistForm({ preset: "general", importOpml: true })
         }
@@ -1580,7 +1598,7 @@ const WatchlistsPage: React.FC = () => {
         <div className="grid grid-cols-2 gap-2 text-xs">
           <button
             type="button"
-            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2"
+            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             onClick={() => {
               setHealthPopoverOpen(false)
               navigateToTab("sources")
@@ -1588,13 +1606,22 @@ const WatchlistsPage: React.FC = () => {
           >
             <div className="text-text-muted">{t("watchlists:tabs.sources", "Feeds")}</div>
             <div className="font-semibold text-text">
-              {overviewData.sources.total}
-              {overviewData.sources.degraded > 0 ? ` (${overviewData.sources.degraded})` : ""}
+              {t("watchlists:healthBar.feedsSummary", "{{count}} feeds", {
+                count: overviewData.sources.total
+              })}
+              {overviewData.sources.degraded > 0 && (
+                <span className="font-normal text-warn">
+                  {" · "}
+                  {t("watchlists:healthBar.feedsDegraded", "{{count}} need review", {
+                    count: overviewData.sources.degraded
+                  })}
+                </span>
+              )}
             </div>
           </button>
           <button
             type="button"
-            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2"
+            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             onClick={() => {
               setHealthPopoverOpen(false)
               navigateToTab("jobs")
@@ -1602,12 +1629,15 @@ const WatchlistsPage: React.FC = () => {
           >
             <div className="text-text-muted">{t("watchlists:tabs.jobs", "Monitors")}</div>
             <div className="font-semibold text-text">
-              {overviewData.jobs.active}/{overviewData.jobs.total}
+              {t("watchlists:overview.stats.monitorsActive", "{{active}} of {{total}} active", {
+                active: overviewData.jobs.active,
+                total: overviewData.jobs.total
+              })}
             </div>
           </button>
           <button
             type="button"
-            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2"
+            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             onClick={() => {
               setHealthPopoverOpen(false)
               navigateToTab("runs")
@@ -1618,20 +1648,24 @@ const WatchlistsPage: React.FC = () => {
               {overviewData.runs.failed > 0
                 ? t("watchlists:healthBar.runsFailed", "{{count}} failed", { count: overviewData.runs.failed })
                 : overviewBadges.runs > 0
-                  ? `${overviewBadges.runs}`
-                  : t("watchlists:healthBar.runsOk", "OK")}
+                  ? t("watchlists:healthBar.runsAttention", "{{count}} need review", { count: overviewBadges.runs })
+                  : t("watchlists:healthBar.runsOk", "Healthy")}
             </div>
           </button>
           <button
             type="button"
-            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2"
+            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             onClick={() => {
               setHealthPopoverOpen(false)
               navigateToTab("outputs")
             }}
           >
             <div className="text-text-muted">{t("watchlists:tabs.outputs", "Reports")}</div>
-            <div className="font-semibold text-text">{overviewData.outputs.total}</div>
+            <div className="font-semibold text-text">
+              {t("watchlists:healthBar.reportsCount", "{{count}} saved", {
+                count: overviewData.outputs.total
+              })}
+            </div>
           </button>
         </div>
       ) : (
@@ -1842,6 +1876,7 @@ const WatchlistsPage: React.FC = () => {
 
       {/* Settings drawer (desktop only; mobile renders inline tab to avoid dual containers) */}
       <Drawer
+        rootClassName="watchlists-portal"
         title={t("watchlists:tabs.settings", "Settings")}
         open={settingsDrawerOpen && !isConstrained}
         onClose={closeSettingsDrawer}
@@ -1875,7 +1910,11 @@ const WatchlistsPage: React.FC = () => {
         watchlistFormOpen={watchlistFormOpen}
         watchlistFormSaving={watchlistFormSaving}
         watchlistForm={watchlistForm}
-        onWatchlistFormChange={setWatchlistForm}
+        watchlistFormNameError={watchlistFormNameError}
+        onWatchlistFormChange={(updater) => {
+          setWatchlistFormNameError(null)
+          setWatchlistForm(updater)
+        }}
         onCloseWatchlistForm={closeWatchlistForm}
         onSaveWatchlistForm={() => void saveWatchlistForm()}
         onOpenDeleteConfirm={() => setDeleteConfirmOpen(true)}
@@ -1909,6 +1948,10 @@ const WatchlistsPage: React.FC = () => {
         activeTabHelpLabel={activeTabHelpLabel}
         activeTabOrientation={activeTabOrientation}
         onNavigateFromHelp={navigateFromHelp}
+        onStartTour={() => {
+          setShortcutsHelpOpen(false)
+          startTour()
+        }}
       />
       </PageShell>
     </WorkspaceConnectionGate>

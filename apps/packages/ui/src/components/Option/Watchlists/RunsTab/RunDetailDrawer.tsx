@@ -10,7 +10,6 @@ import {
   Switch,
   Table,
   Tabs,
-  Tag,
   Tooltip
 } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
@@ -307,7 +306,12 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
   const audioStatus = audioQuery.data ?? briefing?.audio ?? undefined
   const audioStatusLoading = audioQuery.isLoading
   const audioStatusError = audioQuery.error
-    ? audioQuery.error.message || t("watchlists:runs.detail.audioStatusError", "Failed to load audio status")
+    ? mapWatchlistsError(audioQuery.error, {
+        t,
+        context: t("watchlists:runs.detail.audioStatusContext", "audio status"),
+        fallbackMessage: t("watchlists:runs.detail.audioStatusError", "Failed to load audio status"),
+        operationLabel: t("watchlists:errors.operation.load", "load")
+      }).description
     : null
 
   const audioSummary = useMemo(() => {
@@ -1880,9 +1884,9 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
               </div>
               <div className="flex flex-wrap gap-2">
                 {Object.entries(data.filter_tallies).map(([filter, count]) => (
-                  <Tag key={filter}>
+                  <Badge key={filter} variant="secondary" size="sm">
                     {filter}: {count}
-                  </Tag>
+                  </Badge>
                 ))}
               </div>
             </div>
@@ -1956,14 +1960,17 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                         type="search"
                         value={logSearchQuery}
                         onChange={(e) => setLogSearchQuery(e.target.value)}
-                        placeholder="Filter logs..."
-                        aria-label="Filter logs"
+                        placeholder={t("watchlists:runs.detail.filterLogsPlaceholder", "Filter logs...")}
+                        aria-label={t("watchlists:runs.detail.filterLogsAria", "Filter logs")}
                         data-testid="run-logs-search-input"
-                        className="h-7 w-full max-w-xs rounded-md border border-border bg-surface px-2 text-xs text-text placeholder:text-text-subtle focus:border-primary focus:outline-none"
+                        className="h-7 w-full max-w-xs rounded-md border border-border bg-surface px-2 text-xs text-text placeholder:text-text-subtle focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
                       />
                       {normalizedQuery && (
                         <span className="text-xs text-text-muted tabular-nums" data-testid="run-logs-match-count">
-                          {filteredLines.length} / {allLines.length} lines
+                          {t("watchlists:runs.detail.logMatchCount", "{{matched}} / {{total}} lines", {
+                            matched: filteredLines.length,
+                            total: allLines.length
+                          })}
                         </span>
                       )}
                     </div>
@@ -1973,11 +1980,13 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
                       onClick={() => void handleCopyLogs()}
                       data-testid="run-logs-copy-button"
                     >
-                      Copy logs
+                      {t("watchlists:runs.detail.copyLogs", "Copy logs")}
                     </Button>
                   </div>
                   <pre className="bg-bg text-text p-4 rounded-lg font-mono text-xs max-h-96 overflow-auto whitespace-pre-wrap border border-border">
-                    {filteredLines.length > 0 ? filteredLines.join("\n") : "No matching log lines."}
+                    {filteredLines.length > 0
+                      ? filteredLines.join("\n")
+                      : t("watchlists:runs.detail.noMatchingLogLines", "No matching log lines.")}
                   </pre>
                 </div>
               )
@@ -2040,6 +2049,7 @@ export const RunDetailDrawer: React.FC<RunDetailDrawerProps> = ({
 
   return (
     <Drawer
+      rootClassName="watchlists-portal"
       title={data
         ? monitorName
           ? t("watchlists:runs.detail.titleForMonitor", "{{monitor}}, run #{{id}}", { monitor: monitorName, id: data.id })

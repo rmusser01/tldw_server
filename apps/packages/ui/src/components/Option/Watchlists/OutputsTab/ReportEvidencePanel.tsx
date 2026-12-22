@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useState } from "react"
-import { Button, Empty, Spin, Table, Tag } from "antd"
+import { Button, Empty, Spin, Table } from "antd"
 import type { ColumnsType } from "antd/es/table"
 import { useTranslation } from "react-i18next"
 import { useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
@@ -445,7 +445,7 @@ export const ReportEvidencePanel: React.FC<ReportEvidencePanelProps> = ({
                 className="flex flex-wrap items-center justify-between gap-2 text-sm"
               >
                 <span>{item.title || `Update #${item.id}`}</span>
-                <Tag>{formatExcludedReason(item.reason)}</Tag>
+                <Badge variant="secondary" size="sm">{formatExcludedReason(item.reason)}</Badge>
               </div>
             ))}
           </div>

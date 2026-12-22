@@ -262,7 +262,7 @@ describe("OutputsTab defensible reports UI", () => {
 
     render(<OutputsTab />)
 
-    fireEvent.click(await screen.findByRole("button", { name: "Preview" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Preview CTI Evidence Report" }))
     expect(openOutputPreview).toHaveBeenCalledWith(18)
   })
 })

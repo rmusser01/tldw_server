@@ -325,6 +325,7 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
       ))}
 
       <Modal
+        rootClassName="watchlists-portal"
         title={
           editorMode === "edit"
             ? t("watchlists:groups.edit", "Edit Group")

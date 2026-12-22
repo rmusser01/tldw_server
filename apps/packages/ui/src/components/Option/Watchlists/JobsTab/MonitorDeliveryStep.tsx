@@ -1,5 +1,6 @@
 import React from "react"
 import { Button, Input, InputNumber, Select, Switch } from "antd"
+import { ChevronRight } from "lucide-react"
 import type { TFunction } from "i18next"
 import type { WatchlistOutputPreset } from "@/types/watchlists"
 import { WatchlistsHelpTooltip } from "../shared"
@@ -162,82 +163,6 @@ export const MonitorDeliveryStep: React.FC<MonitorDeliveryStepProps> = ({
   <div className="space-y-4">
     <div className="rounded-lg border border-border p-3">
       <div className="mb-3 text-sm font-medium">
-        {t("watchlists:jobs.form.savedOutputPresets", "Saved output presets")}
-      </div>
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr]">
-        <Select
-          allowClear
-          aria-label={t("watchlists:jobs.form.savedOutputPresets", "Saved output presets")}
-          value={selectedSavedOutputPreset?.id}
-          loading={savedOutputPresetsLoading}
-          onChange={(value) =>
-            onSavedOutputPresetSelect(typeof value === "number" ? value : undefined)
-          }
-          options={savedOutputPresets.map((preset) => ({
-            label: preset.name,
-            value: preset.id
-          }))}
-          placeholder={t("watchlists:jobs.form.savedOutputPresetPlaceholder", "Choose saved preset")}
-          data-testid="job-form-output-preset-select"
-        />
-        <Input
-          aria-label={t("watchlists:jobs.form.outputPresetName", "Preset name")}
-          value={outputPresetName}
-          onChange={(event) => onOutputPresetNameChange(event.target.value)}
-          placeholder={t("watchlists:jobs.form.outputPresetName", "Preset name")}
-          data-testid="job-form-output-preset-name-input"
-        />
-      </div>
-      <div className="mt-3 flex flex-wrap gap-2">
-        <Button
-          onClick={onApplySavedOutputPreset}
-          disabled={!selectedSavedOutputPreset || outputPresetBusy !== null}
-          loading={outputPresetBusy === "apply"}
-          data-testid="job-form-output-preset-apply-button"
-        >
-          {t("watchlists:jobs.form.applySavedOutputPreset", "Apply saved")}
-        </Button>
-        <Button
-          onClick={onSaveOutputPreset}
-          disabled={!outputPresetName.trim() || outputPresetBusy !== null}
-          loading={outputPresetBusy === "save"}
-          data-testid="job-form-output-preset-save-button"
-        >
-          {t("watchlists:jobs.form.saveOutputPreset", "Save current setup")}
-        </Button>
-        <Button
-          onClick={onUpdateOutputPreset}
-          disabled={!selectedSavedOutputPreset || outputPresetBusy !== null}
-          loading={outputPresetBusy === "update"}
-          data-testid="job-form-output-preset-update-button"
-        >
-          {t("watchlists:jobs.form.updateOutputPreset", "Update selected")}
-        </Button>
-        <Button
-          danger
-          onClick={onDeleteOutputPreset}
-          disabled={!selectedSavedOutputPreset || outputPresetBusy !== null}
-          loading={outputPresetBusy === "delete"}
-          data-testid="job-form-output-preset-delete-button"
-        >
-          {t("watchlists:jobs.form.deleteOutputPreset", "Delete selected")}
-        </Button>
-      </div>
-      <div className="mt-2 text-xs text-text-muted">
-        {t(
-          "watchlists:jobs.form.savedOutputPresetHint",
-          "Presets reuse output, delivery, and audio settings only. Scope, filters, source rules, dedupe, and cadence stay unchanged."
-        )}
-      </div>
-      {savedOutputPresetsError && (
-        <div className="mt-2 text-xs text-danger" data-testid="job-form-output-preset-error">
-          {savedOutputPresetsError}
-        </div>
-      )}
-    </div>
-
-    <div className="rounded-lg border border-border p-3">
-      <div className="mb-3 text-sm font-medium">
         {t("watchlists:jobs.form.guidedPresets", "Guided presets")}
       </div>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_auto]">
@@ -272,6 +197,98 @@ export const MonitorDeliveryStep: React.FC<MonitorDeliveryStepProps> = ({
         )}
       </div>
     </div>
+
+    <details
+      className="group rounded-lg border border-border"
+      open={authoringMode === "advanced" || savedOutputPresets.length > 0 || Boolean(savedOutputPresetsError)}
+    >
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2.5 text-sm font-medium text-text [&::-webkit-details-marker]:hidden">
+        <span className="inline-flex items-center gap-1.5">
+          <ChevronRight
+            className="h-3.5 w-3.5 shrink-0 text-text-subtle transition-transform group-open:rotate-90"
+            aria-hidden="true"
+          />
+          <span>{t("watchlists:jobs.form.savedOutputPresets", "Saved output presets")}</span>
+        </span>
+        <span className="text-xs font-normal text-text-muted">
+          {savedOutputPresets.length > 0
+            ? t("watchlists:jobs.form.savedPresetsCount", "{{count}} saved", { count: savedOutputPresets.length })
+            : t("watchlists:jobs.form.savedPresetsOptional", "Optional")}
+        </span>
+      </summary>
+      <div className="border-t border-border p-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr]">
+          <Select
+            allowClear
+            aria-label={t("watchlists:jobs.form.savedOutputPresets", "Saved output presets")}
+            value={selectedSavedOutputPreset?.id}
+            loading={savedOutputPresetsLoading}
+            onChange={(value) =>
+              onSavedOutputPresetSelect(typeof value === "number" ? value : undefined)
+            }
+            options={savedOutputPresets.map((preset) => ({
+              label: preset.name,
+              value: preset.id
+            }))}
+            placeholder={t("watchlists:jobs.form.savedOutputPresetPlaceholder", "Choose saved preset")}
+            data-testid="job-form-output-preset-select"
+          />
+          <Input
+            aria-label={t("watchlists:jobs.form.outputPresetName", "Preset name")}
+            value={outputPresetName}
+            onChange={(event) => onOutputPresetNameChange(event.target.value)}
+            placeholder={t("watchlists:jobs.form.outputPresetName", "Preset name")}
+            data-testid="job-form-output-preset-name-input"
+          />
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button
+            onClick={onApplySavedOutputPreset}
+            disabled={!selectedSavedOutputPreset || outputPresetBusy !== null}
+            loading={outputPresetBusy === "apply"}
+            data-testid="job-form-output-preset-apply-button"
+          >
+            {t("watchlists:jobs.form.applySavedOutputPreset", "Apply saved")}
+          </Button>
+          <Button
+            onClick={onSaveOutputPreset}
+            disabled={!outputPresetName.trim() || outputPresetBusy !== null}
+            loading={outputPresetBusy === "save"}
+            data-testid="job-form-output-preset-save-button"
+          >
+            {t("watchlists:jobs.form.saveOutputPreset", "Save current setup")}
+          </Button>
+          <Button
+            onClick={onUpdateOutputPreset}
+            disabled={!selectedSavedOutputPreset || outputPresetBusy !== null}
+            loading={outputPresetBusy === "update"}
+            data-testid="job-form-output-preset-update-button"
+          >
+            {t("watchlists:jobs.form.updateOutputPreset", "Update selected")}
+          </Button>
+          <Button
+            danger
+            onClick={onDeleteOutputPreset}
+            disabled={!selectedSavedOutputPreset || outputPresetBusy !== null}
+            loading={outputPresetBusy === "delete"}
+            data-testid="job-form-output-preset-delete-button"
+          >
+            {t("watchlists:jobs.form.deleteOutputPreset", "Delete selected")}
+          </Button>
+        </div>
+        <div className="mt-2 text-xs text-text-muted">
+          {t(
+            "watchlists:jobs.form.savedOutputPresetHint",
+            "Presets reuse output, delivery, and audio settings only. Scope, filters, source rules, dedupe, and cadence stay unchanged."
+          )}
+        </div>
+        {savedOutputPresetsError && (
+          <div className="mt-2 text-xs text-danger" data-testid="job-form-output-preset-error">
+            {savedOutputPresetsError}
+          </div>
+        )}
+      </div>
+    </details>
 
     <div className="rounded-lg border border-border p-3">
       <div className="flex items-center justify-between gap-3">

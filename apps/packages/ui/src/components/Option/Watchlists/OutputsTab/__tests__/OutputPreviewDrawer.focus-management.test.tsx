@@ -412,4 +412,72 @@ describe("OutputPreviewDrawer focus management", () => {
     expect(await screen.findByText("Evidence snapshot")).toBeInTheDocument()
     expect(serviceMocks.getWatchlistOutputEvidence).toHaveBeenCalledWith(77, expect.any(AbortSignal))
   })
+
+  it("exposes WAI-ARIA tablist controls, roving tabindex, and arrow-key navigation across report sections", async () => {
+    serviceMocks.downloadWatchlistOutput.mockResolvedValue("# Morning brief")
+    serviceMocks.downloadWatchlistOutputBinary.mockResolvedValue(new ArrayBuffer(0))
+    serviceMocks.getWatchlistOutputEvidence.mockResolvedValue({
+      output_id: 77,
+      immutable_snapshot: true,
+      readiness: { state: "ready", score: 95, warnings: [] },
+      snapshot: {
+        schema_version: 1,
+        snapshot_id: "snapshot-aria-77",
+        generated_at: "2026-05-15T12:00:00Z",
+        preset: "general_research",
+        watchlist_id: 42,
+        job_id: 2,
+        run_id: 3,
+        output_id: 77,
+        included_items: [],
+        excluded_items: [],
+        source_summary: { unique_source_count: 1 },
+        included_count: 0,
+        excluded_count: 0,
+        excluded_items_truncated: false,
+        alert_count: 0,
+        critical_alert_count: 0,
+        readiness: { state: "ready", score: 95, warnings: [] }
+      }
+    })
+
+    render(
+      <OutputPreviewDrawer
+        open
+        output={buildOutput({
+          metadata: {
+            report_snapshot_path: "watchlists/snapshot-aria-77.json"
+          }
+        })}
+        onClose={vi.fn()}
+      />
+    )
+
+    const reportTab = await screen.findByTestId("output-preview-tab-report")
+    const evidenceTab = screen.getByTestId("output-preview-tab-evidence")
+    const deliveryTab = screen.getByTestId("output-preview-tab-delivery")
+
+    expect(reportTab).toHaveAttribute("aria-selected", "true")
+    expect(reportTab).toHaveAttribute("tabindex", "0")
+    expect(reportTab).toHaveAttribute("aria-controls", "output-preview-panel-report")
+    expect(evidenceTab).toHaveAttribute("tabindex", "-1")
+    expect(deliveryTab).toHaveAttribute("tabindex", "-1")
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "output-preview-panel-report")
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "output-preview-tab-report")
+
+    fireEvent.keyDown(reportTab, { key: "ArrowRight" })
+    expect(evidenceTab).toHaveAttribute("aria-selected", "true")
+    expect(evidenceTab).toHaveAttribute("tabindex", "0")
+    expect(evidenceTab).toHaveFocus()
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "output-preview-panel-evidence")
+
+    fireEvent.keyDown(evidenceTab, { key: "End" })
+    expect(deliveryTab).toHaveAttribute("aria-selected", "true")
+    expect(deliveryTab).toHaveFocus()
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("id", "output-preview-panel-delivery")
+
+    fireEvent.keyDown(deliveryTab, { key: "Home" })
+    expect(reportTab).toHaveAttribute("aria-selected", "true")
+    expect(reportTab).toHaveFocus()
+  })
 })
