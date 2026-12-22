@@ -1634,5 +1634,3 @@ def test_h2_preview_job_skips_source_on_network_error_without_500(watchlists_tes
     body = resp.json()
     assert body["items"] == []
     assert body["total"] == 0
-
-
