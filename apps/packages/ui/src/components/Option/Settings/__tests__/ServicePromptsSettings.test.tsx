@@ -1196,9 +1196,13 @@ describe("ServicePromptsSettings", () => {
       editor.focus()
       vi.mocked(window.confirm).mockReturnValue(false)
 
+      const confirmationsBeforeForward = vi.mocked(window.confirm).mock.calls.length
       await act(async () => {
         window.history.forward()
         await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      await waitFor(() => {
+        expect(window.confirm).toHaveBeenCalledTimes(confirmationsBeforeForward + 1)
       })
       await waitFor(() => expect(window.location.href).toBe(dirtyUrl))
       await expectRestoredTemplate(authoredValue)
