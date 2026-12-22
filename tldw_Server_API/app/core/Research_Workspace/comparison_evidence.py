@@ -7,18 +7,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 from uuid import uuid4
 
 from ..Claims_Extraction import artifact_verification as verifier
-from ..Claims_Extraction.output_parser import (
-    ClaimsOutputParseError,
-    coerce_llm_response_text,
-    parse_claims_llm_output,
-    resolve_claims_response_format,
-)
+from ..Claims_Extraction.output_parser import coerce_llm_response_text, resolve_claims_response_format
+from ..LLM_Calls.structured_output import StructuredOutputParseError, parse_first_json_container
 from ..RAG.rag_service.types import Document, VerificationStatus
 from .claim_evidence import Evidence, bind_source, judge_config, read_owned_media
 from .claim_ledger import Inputs, InvalidReview, Passage, ReviewUnavailable, canonical, digest
@@ -32,6 +29,7 @@ MAX_QUESTION = 1000
 WINDOW = 24_000
 OVERLAP = 1_000
 MAX_WINDOWS = 20
+MAX_REPLY_TOKENS = 8_000
 
 CoverageState = Literal["usable", "duplicate", "empty", "unavailable", "unsupported", "over_budget"]
 SearchState = Literal["found", "no_position", "incomplete"]
@@ -43,8 +41,15 @@ _SYSTEM = (
     "self-contained sentence. Use direction increase, decrease or no_change for a measured outcome, yes or no for "
     "a yes/no question, otherwise unknown. Give magnitude only if stated. Describe population, setting, period, "
     "comparator, measure, unit, denominator, definition and method using only what the excerpt states. When a "
-    "value means the same as the one in scope, copy the scope value exactly. Write 'unknown' if it is not stated "
-    f"and '{NOT_APPLICABLE}' if it cannot apply. Return only JSON with a positions list."
+    "value means the same as the one in scope, copy the scope value exactly. Write 'unknown' if it is not stated. "
+    "Return only JSON with a positions list."
+)
+# Ways a model says a value is missing. Treating one as a value would make two gaps look like a match.
+_MISSING = re.compile(
+    r"\W*(?:(?:unknown|unspecified|unstated|unreported|unclear|undisclosed|none|nil|null|n\W?a)\b.*)?"
+    r"|.*\b(?:not|never|isn't|aren't)\b(?:\s\w+)?\s(?:specified|stated|reported|mentioned|given|provided|available"
+    r"|described|disclosed|defined|indicated|noted|known|clear|applicable|relevant)\b.*",
+    re.IGNORECASE,
 )
 _TEXT_FIELDS = ("assertion", "magnitude", "limitations", *DIMENSIONS)
 _SCHEMA = {
@@ -139,10 +144,11 @@ def resolve_selection(db: Any, media_db: Any, workspace_id: str, source_ids: tup
             [
                 "comparison-v1",
                 digest(_SYSTEM),
+                digest(canonical(_SCHEMA)),
                 provider,
                 model,
                 temperature,
-                [MAX_POSITIONS, WINDOW, OVERLAP, MAX_WINDOWS],
+                [MAX_POSITIONS, WINDOW, OVERLAP, MAX_WINDOWS, MAX_REPLY_TOKENS],
                 verifier._MAX_TEXT_CHARS_BY_ARTIFACT[KIND],
             ]
         )
@@ -188,16 +194,26 @@ def _known(value: Any) -> str | None:
     if not isinstance(value, str) or not value.strip() or len(value) > 200:
         return None
     text = " ".join(value.split())
-    if text.casefold() in {"unknown", "not stated", "none"}:
-        return None
-    return NOT_APPLICABLE if text.casefold() in {NOT_APPLICABLE, "n/a"} else text
+    return None if _MISSING.fullmatch(text) else text
+
+
+def _found_scope(entry: dict, asked: Scope) -> Scope:
+    """The owner decides which dimensions do not apply. A model saying so is only a missing value."""
+    return Scope(
+        **{
+            name: NOT_APPLICABLE if getattr(asked, name) == NOT_APPLICABLE else _known(entry.get(name))
+            for name in DIMENSIONS
+        }
+    )
 
 
 def _statement(position: Position) -> str:
     """Check scope and direction with the assertion, so an invented population cannot pass as supported."""
     details = {"direction": position.direction, "magnitude": position.magnitude, **asdict(position.scope)}
     known = [f"{k.replace('_', ' ')}: {v}" for k, v in details.items() if v and v not in {"unknown", NOT_APPLICABLE}]
-    return f"{position.assertion} ({'; '.join(known)})" if known else position.assertion
+    text = f"{position.assertion} ({'; '.join(known)})" if known else position.assertion
+    # A bare yes or no means nothing to the judge without the question it answers.
+    return f"Question: {position.proposition}\nAnswer: {text}" if position.direction in {"yes", "no"} else text
 
 
 def _windows(text: str) -> tuple[list[str], bool]:
@@ -209,17 +225,27 @@ def _windows(text: str) -> tuple[list[str], bool]:
 async def _search(key: str, item: Evidence, question: str, scope: Scope, ask: Any) -> tuple[list[Position], bool]:
     """Collect candidate positions from one document. A failed window makes the search incomplete."""
     windows, complete = _windows(item.documents[key].content)
+    temperature = judge_config()[2]
     response_format = resolve_claims_response_format(item.provider, schema_name=KIND, json_schema=_SCHEMA)
     found: dict[str, Position] = {}
     # ponytail: one window at a time. Run them concurrently under the Jobs limits if long sources prove slow.
     for excerpt in windows:
         prompt = json.dumps({"question": question, "scope": asdict(scope), "excerpt": excerpt}, ensure_ascii=False)
         reply = await asyncio.to_thread(
-            ask, item.provider, "", prompt, None, _SYSTEM, model_override=item.model, response_format=response_format
+            ask,
+            item.provider,
+            "",
+            prompt,
+            None,
+            _SYSTEM,
+            temp=temperature,
+            model_override=item.model,
+            response_format=response_format,
+            max_tokens=MAX_REPLY_TOKENS,
         )
         try:
-            payload = parse_claims_llm_output(coerce_llm_response_text(reply))
-        except ClaimsOutputParseError:
+            payload = parse_first_json_container(coerce_llm_response_text(reply))
+        except StructuredOutputParseError:
             payload = None
         entries = payload.get("positions") if isinstance(payload, dict) else None
         if not isinstance(entries, list):
@@ -237,7 +263,7 @@ async def _search(key: str, item: Evidence, question: str, scope: Scope, ask: An
                 proposition=question,
                 assertion=" ".join(assertion.split()),
                 direction=direction if direction in DIRECTIONS else "unknown",
-                scope=Scope(**{name: _known(entry.get(name)) for name in DIMENSIONS}),
+                scope=_found_scope(entry, scope),
                 status=VerificationStatus.UNVERIFIED.value,
                 magnitude=_known(entry.get("magnitude")),
                 limitations=_known(entry.get("limitations")),
@@ -246,12 +272,16 @@ async def _search(key: str, item: Evidence, question: str, scope: Scope, ask: An
     return list(found.values()), complete
 
 
-async def _verify(item: Evidence, positions: list[Position]) -> list[Position]:
+async def _verify(item: Evidence, positions: list[Position], ask: Any) -> list[Position]:
     """Check positions against their own document. An unmapped answer leaves a position unsupported."""
     if not positions:
         return []
     units = [
-        verifier.ArtifactVerificationUnit(p.id, _statement(p), claims=[_statement(p)]) for p in positions
+        # Without this flag the engine shows only the opening of the document and lets quoted words settle a claim.
+        verifier.ArtifactVerificationUnit(
+            p.id, _statement(p), claims=[_statement(p)], metadata={"requires_semantic_verification": True}
+        )
+        for p in positions
     ]
     result = await verifier.verify_generated_artifact_against_sources(
         artifact_type=KIND,
@@ -261,6 +291,7 @@ async def _verify(item: Evidence, positions: list[Position]) -> list[Position]:
         generation_model=None,
         verification_provider=item.provider,
         verification_model=item.model,
+        analyze_fn=ask,
     )
     claims = result.report.get("claims") or []
     counts = Counter(claim["claim_id"] for claim in claims)
@@ -285,7 +316,7 @@ async def _verify(item: Evidence, positions: list[Position]) -> list[Position]:
         ):
             status = claim["status"]
             if not claim.get("requires_external_knowledge"):
-                passages = item.passages(claim.get("evidence", []))
+                passages = item.cited(claim)
         checked.append(_with_support(position, status, passages))
     return checked
 
@@ -312,7 +343,7 @@ async def extract_positions(
         found, complete = await _search(key, item, question, scope, ask)
         kept = [p for p in found if len(_statement(p)) <= max_text][:share]
         omitted = len(found) - len(kept)
-        positions += await _verify(item, kept)
+        positions += await _verify(item, kept, ask)
         state: SearchState = "found" if kept else "no_position"
         searches.append(Search(key, state if complete and not omitted else "incomplete", omitted))
     return Extraction(tuple(positions), tuple(searches))

@@ -78,6 +78,16 @@ class Evidence:
                 passages.append(Passage(source_id, start, end, digest(snippet)))
         return tuple(passages)
 
+    def cited(self, claim: dict) -> tuple[Passage, ...]:
+        """Passages the judge quoted. The report's evidence list is only what the judge was shown."""
+        texts = {doc.id: doc.content for doc in self.documents.values()}
+        quoted = []
+        for ref in claim.get("citations") or []:
+            text, start, end = texts.get(ref.get("doc_id")), ref.get("start"), ref.get("end")
+            if text and type(start) is int and type(end) is int and 0 <= start < end <= len(text):
+                quoted.append({"doc_id": ref["doc_id"], "snippet": text[start:end]})
+        return self.passages(quoted)
+
     def present(self, row: dict) -> dict:
         """Rehydrate only checked ranges under the current authorization."""
         raw = row["evidence_json"]

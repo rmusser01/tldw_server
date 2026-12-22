@@ -149,6 +149,8 @@ def compare(left: Position, right: Position) -> Relation:
 
 def relate(positions: tuple[Position, ...], *, limit: int = MAX_PAIRS) -> Relations:
     """Compare every same-question pair from different sources. One conflict never spreads to a group."""
+    # Supported findings first, so the pair limit drops pairs that could only be unresolved.
+    positions = tuple(sorted(positions, key=lambda p: not _supported(p)))
     pairs = [
         (a, b)
         for a, b in combinations(positions, 2)

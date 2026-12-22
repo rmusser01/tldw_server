@@ -153,10 +153,15 @@ def attributed_passages(evidence, association_id, raw):
 ### Stage 1 implementation notes
 
 - `extract_positions` returns `Extraction(positions, searches)` instead of a bare tuple. Each search is `found`, `no_position` or `incomplete` with an omission count, so silence is only reported after a complete search.
-- `relate` compares the pairs and reports how many the 500-pair limit left unchecked. Use it instead of calling `compare` in a loop.
+- `relate` compares the pairs, supported findings first, and reports how many the 500-pair limit left unchecked. Use it instead of calling `compare` in a loop.
 - Every usable source has its own `Evidence` with a single document. This narrows citations by construction and replaces the `attributed_passages` helper sketched in 1.6.
 - The verifier checks direction, magnitude and scope together with the assertion. Scope that the source does not support cannot establish a conflict.
 - All positions in a run answer the same question, so the normalized question is the proposition key. Measure and other scope differences still separate findings.
+- Support needs a passage the judge quoted (`citations`). The report's `evidence` list is only the excerpt it was shown. Units set `requires_semantic_verification`; without it the engine shows the first 480 characters and lets quoted words settle a claim.
+- The owner's scope decides which dimensions do not apply. A model reply such as "N/A" or "not specified" is a missing value.
+- Yes and no positions are checked together with the question.
+- Model replies go through `parse_first_json_container`, which refuses ambiguous or cut-off answers. The search is then incomplete, not silent.
+- **Decide before Stage 2:** the judge sees one 480-character excerpt, which must support the finding and its whole scope. Papers often state population and method elsewhere, so most real positions may stay unresolved (TASK-17058).
 - Scope values are equal only if their text matches apart from case and spacing. The prompt asks the model to copy matching values from the owner's scope. Two sources that word the same group differently are reported as a scope difference, not a conflict. Measure this on the frozen pairs in Stage 4 before enabling automation.
 - Media claim hints from 1.6 are not used. They need Claims permission and cannot change what counts as support. Add them in Stage 3 if source-local extraction misses positions.
 - Current schema heads after merging dev are SQLite 105 and PostgreSQL 111. Stage 2 needs the next free numbers.
