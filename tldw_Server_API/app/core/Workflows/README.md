@@ -79,6 +79,12 @@ Set `provide_feedback` to `true` for a short explanation in each result. Omittin
 - Recurring schedules live in `services/workflows_scheduler.py` and `Workflows_Scheduler_DB.py`; they resolve a target and enqueue `workflow_run` or `watchlist_run` into the core Scheduler.
 - `adapters.py` is the integration boundary for Chat/LLM, RAG, media, MCP, TTS, webhook, notification, and knowledge operations. Endpoint code should not call those providers directly for workflow steps.
 
+### Workflow model tools
+
+The `llm_with_tools` step accepts catalog tool definitions or OpenAI function objects. Supplied `messages` take precedence over `prompt`. Set `max_tool_rounds` from 1 to 20. It defaults to five. The legacy `max_tool_calls` alias also accepts zero for a single text-only request. One assistant response can contain several tool calls. Each execution returns a separate tool message with its original call ID. A final text-only turn cannot execute additional tools. `iterations` counts model requests.
+
+Automatic execution uses the stored run owner. The tool must be declared, allowed by the workflow MCP policy and permitted by MCP. Set `auto_execute` to false or `tool_choice` to `none` to stop after the first model response. Invalid arguments or denied dispatches yield `tool_execution_error` without exposing backend details.
+
 ### State And Data
 
 - Definitions, versions, runs, step runs, events, artifacts, idempotency keys, cancellation flags, and run metadata are workflow DB state.
