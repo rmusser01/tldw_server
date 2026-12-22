@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { Button, Collapse, Drawer, Form, Input, Modal, Radio, Switch } from "antd"
+import { Button, Collapse, Drawer, Form, Input, Radio, Switch } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { useAntdModal } from "@/hooks/useAntdModal"
 import { useTranslation } from "react-i18next"
 import {
   applyWatchlistOutputPreset,
@@ -285,6 +286,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
   const message = useAntdMessage()
+  const modal = useAntdModal()
   const [form] = Form.useForm<FormValues>()
   const [submitting, setSubmitting] = useState(false)
 
@@ -316,6 +318,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
 
   useLayoutEffect(() => {
     if (open) {
+      setHasUnsavedChanges(false)
       if (!wasOpenRef.current) {
         restoreFocusTargetRef.current = getFocusableActiveElement()
       }
@@ -330,6 +333,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   }, [open])
 
   // Managed state for complex fields
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
+  const [baselineSyncToken, setBaselineSyncToken] = useState(0)
+  const configBaselineRef = useRef<string | null>(null)
   const [scope, setScope] = useState<JobScope>({})
   const [authoringMode, setAuthoringMode] = useState<AuthoringMode>("basic")
   const [basicStep, setBasicStep] = useState<BasicStepId>("scope")
@@ -465,7 +471,9 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       )
     } catch (err) {
       console.error("Failed to update cluster subscription:", err)
-      message.error("Failed to update tracked topic subscription")
+      message.error(
+        t("watchlists:jobs.form.topicSubscriptionError", "Failed to update tracked topic subscription")
+      )
     } finally {
       setClusterMutatingIds((prev) => prev.filter((id) => id !== clusterId))
     }
@@ -499,7 +507,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       if (!name) continue
       const formatSuffix = item.format ? ` (${String(item.format).toUpperCase()})` : ""
       optionsByName.set(name, {
-        label: `${name}${formatSuffix} · ${t("watchlists:jobs.form.templateSource.outputs", "Outputs template")}`,
+        label: `${name}${formatSuffix} · ${t("watchlists:jobs.form.templateSource.outputs", "Reports template")}`,
         value: name
       })
     }
@@ -997,7 +1005,8 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   const handleDeleteOutputPreset = async () => {
     if (!selectedSavedOutputPreset) return
     const confirmed = await new Promise<boolean>((resolve) => {
-      Modal.confirm({
+      modal.confirm({
+        rootClassName: "watchlists-portal",
         title: t("watchlists:jobs.form.deleteOutputPresetTitle", "Delete output preset?"),
         content: t(
           "watchlists:jobs.form.deleteOutputPresetDescription",
@@ -1112,9 +1121,72 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
     }
   }
 
+  const monitorConfigSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        scope,
+        filters,
+        requireInclude,
+        pendingClusterIds,
+        schedule,
+        timezone,
+        outputTemplateName: outputTemplateName ?? null,
+        outputTemplateVersion,
+        outputTemplateFormat: outputTemplateFormat ?? null,
+        retentionDefaultDuration,
+        retentionTemporaryDuration,
+        deliveryEmailEnabled,
+        deliveryEmailRecipients,
+        deliveryEmailSubject,
+        deliveryEmailAttachFile,
+        deliveryEmailBodyFormat,
+        deliveryChatbookEnabled,
+        deliveryChatbookTitle,
+        deliveryChatbookDescription,
+        deliveryChatbookConversationId,
+        audioBriefingEnabled,
+        audioVoice,
+        audioSpeed,
+        audioTargetMinutes,
+        audioBackgroundUri,
+        audioVoiceMapText
+      }),
+    [
+      scope,
+      filters,
+      requireInclude,
+      pendingClusterIds,
+      schedule,
+      timezone,
+      outputTemplateName,
+      outputTemplateVersion,
+      outputTemplateFormat,
+      retentionDefaultDuration,
+      retentionTemporaryDuration,
+      deliveryEmailEnabled,
+      deliveryEmailRecipients,
+      deliveryEmailSubject,
+      deliveryEmailAttachFile,
+      deliveryEmailBodyFormat,
+      deliveryChatbookEnabled,
+      deliveryChatbookTitle,
+      deliveryChatbookDescription,
+      deliveryChatbookConversationId,
+      audioBriefingEnabled,
+      audioVoice,
+      audioSpeed,
+      audioTargetMinutes,
+      audioBackgroundUri,
+      audioVoiceMapText
+    ]
+  )
+
   // Reset form when modal opens/closes or initialValues change
   useEffect(() => {
     if (open) {
+      configBaselineRef.current = null
+      setHasUnsavedChanges(false)
+      setBaselineSyncToken((token) => token + 1)
       setPresetMutationError(null)
       setAudioTestError(null)
       setAudioTestLoading(false)
@@ -1184,6 +1256,18 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
       }
     }
   }, [open, initialValues, form, applyOutputPrefsState])
+
+  useEffect(() => {
+    if (!open) {
+      configBaselineRef.current = null
+      return
+    }
+    if (baselineSyncToken > 0) {
+      configBaselineRef.current = monitorConfigSnapshot
+    }
+    // Capture the hydrated snapshot whenever the hydration effect increments baselineSyncToken.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, baselineSyncToken])
 
   useEffect(() => {
     return () => {
@@ -1335,7 +1419,8 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
 
       if (confirmationItems.length > 0) {
         const confirmed = await new Promise<boolean>((resolve) => {
-          Modal.confirm({
+          modal.confirm({
+            rootClassName: "watchlists-portal",
             title: t(
               "watchlists:jobs.form.confirmationTitle",
               "Confirm recurring delivery settings"
@@ -1402,7 +1487,11 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         context: authoringContext
       })
 
-      if (isCurrentAccount()) onSuccess()
+      if (isCurrentAccount()) {
+        configBaselineRef.current = null
+        setHasUnsavedChanges(false)
+        onSuccess()
+      }
     } catch (err) {
       if (err && typeof err === "object" && "errorFields" in err) {
         // Validation error - handled by form
@@ -1456,8 +1545,32 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
   }
 
   const handleCancel = () => {
-    form.resetFields()
-    onClose()
+    const finishClose = () => {
+      configBaselineRef.current = null
+      setHasUnsavedChanges(false)
+      form.resetFields()
+      onClose()
+    }
+    const isMonitorDirty =
+      hasUnsavedChanges ||
+      (configBaselineRef.current !== null &&
+        monitorConfigSnapshot !== configBaselineRef.current)
+    if (isMonitorDirty && typeof modal?.confirm === "function") {
+      modal.confirm({
+        rootClassName: "watchlists-portal",
+        title: t("watchlists:forms.discardTitle", "Discard unsaved changes?"),
+        content: t(
+          "watchlists:forms.discardBody",
+          "You have unsaved edits in this form. Closing now will discard them."
+        ),
+        okText: t("watchlists:forms.discardAction", "Discard changes"),
+        okButtonProps: { danger: true },
+        cancelText: t("watchlists:forms.keepEditing", "Keep editing"),
+        onOk: finishClose
+      })
+      return
+    }
+    finishClose()
   }
 
   const retentionUnitOptions = RETENTION_UNITS.map((unit) => ({
@@ -1921,6 +2034,7 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
 
   return (
     <Drawer
+      rootClassName="watchlists-portal"
       title={
         isEditing
           ? t("watchlists:jobs.editJob", "Edit Monitor")
@@ -1946,54 +2060,63 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
         </div>
       }
     >
-      <Form form={form} layout="vertical" className="mt-4">
-        <div className="mb-4 rounded-lg border border-border bg-surface p-3">
-          <div className="mb-2 text-sm font-medium text-text">
-            {t("watchlists:jobs.form.modeLabel", "Setup mode")}
-          </div>
-          <Radio.Group
-            value={authoringMode}
-            onChange={(event) => handleAuthoringModeChange(event.target.value as AuthoringMode)}
-            optionType="button"
-            buttonStyle="solid"
-            size="small"
-          >
-            <Radio.Button
-              value="basic"
-              data-testid="job-form-mode-basic"
-              className={
-                authoringMode !== "basic"
-                  ? "dark:!bg-surface2 dark:!text-text dark:!border-border"
-                  : undefined
-              }
+      <Form
+        form={form}
+        layout="vertical"
+        className="mt-2"
+        onValuesChange={() => setHasUnsavedChanges(true)}
+      >
+        <div className="mb-3 rounded-lg border border-border bg-surface2/40 px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-text">
+                {t("watchlists:jobs.form.modeLabel", "Setup mode")}
+              </div>
+              <div className="text-xs text-text-muted">
+                {authoringMode === "basic"
+                  ? t(
+                    "watchlists:jobs.form.modeHelpBasic",
+                    "Basic mode hides optional filters and delivery fine-tuning so you can set up a monitor faster."
+                  )
+                  : t(
+                    "watchlists:jobs.form.modeHelpAdvanced",
+                    "Advanced mode exposes all scheduling, filtering, retention, and delivery controls."
+                  )}
+              </div>
+            </div>
+            <Radio.Group
+              value={authoringMode}
+              onChange={(event) => handleAuthoringModeChange(event.target.value as AuthoringMode)}
+              optionType="button"
+              buttonStyle="solid"
+              size="small"
             >
-              {t("watchlists:jobs.form.modeBasic", "Basic")}
-            </Radio.Button>
-            <Radio.Button
-              value="advanced"
-              data-testid="job-form-mode-advanced"
-              className={
-                authoringMode !== "advanced"
-                  ? "dark:!bg-surface2 dark:!text-text dark:!border-border"
-                  : undefined
-              }
-            >
-              {t("watchlists:jobs.form.modeAdvanced", "Advanced")}
-            </Radio.Button>
-          </Radio.Group>
-          <div className="mt-2 text-xs text-text-muted">
-            {authoringMode === "basic"
-              ? t(
-                "watchlists:jobs.form.modeHelpBasic",
-                "Basic mode hides optional filters and delivery fine-tuning so you can set up a monitor faster."
-              )
-              : t(
-                "watchlists:jobs.form.modeHelpAdvanced",
-                "Advanced mode exposes all scheduling, filtering, retention, and delivery controls."
-              )}
+              <Radio.Button
+                value="basic"
+                data-testid="job-form-mode-basic"
+                className={
+                  authoringMode !== "basic"
+                    ? "dark:!bg-surface2 dark:!text-text dark:!border-border"
+                    : undefined
+                }
+              >
+                {t("watchlists:jobs.form.modeBasic", "Basic")}
+              </Radio.Button>
+              <Radio.Button
+                value="advanced"
+                data-testid="job-form-mode-advanced"
+                className={
+                  authoringMode !== "advanced"
+                    ? "dark:!bg-surface2 dark:!text-text dark:!border-border"
+                    : undefined
+                }
+              >
+                {t("watchlists:jobs.form.modeAdvanced", "Advanced")}
+              </Radio.Button>
+            </Radio.Group>
           </div>
           {authoringMode === "basic" && hasAdvancedConfiguration && (
-            <div className="mt-2 text-xs text-text-muted">
+            <div className="mt-1.5 text-xs text-text-muted">
               {t(
                 "watchlists:jobs.form.modeHiddenSettingsNotice",
                 "Advanced settings are preserved and will still apply, but they are hidden in Basic mode."
@@ -2002,24 +2125,34 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
           )}
         </div>
 
-        <Form.Item
-          name="name"
-          label={t("watchlists:jobs.form.name", "Name")}
-          rules={[
-            {
-              required: true,
-              message: t("watchlists:jobs.form.nameRequired", "Please enter a name")
-            },
-            {
-              max: 200,
-              message: t("watchlists:jobs.form.nameTooLong", "Name must be less than 200 characters")
-            }
-          ]}
-        >
-          <Input
-            placeholder={t("watchlists:jobs.form.namePlaceholder", "e.g., Daily Tech News")}
-          />
-        </Form.Item>
+        <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-[1fr_auto]">
+          <Form.Item
+            name="name"
+            label={t("watchlists:jobs.form.name", "Name")}
+            rules={[
+              {
+                required: true,
+                message: t("watchlists:jobs.form.nameRequired", "Please enter a name")
+              },
+              {
+                max: 200,
+                message: t("watchlists:jobs.form.nameTooLong", "Name must be less than 200 characters")
+              }
+            ]}
+          >
+            <Input
+              placeholder={t("watchlists:jobs.form.namePlaceholder", "e.g., Daily Tech News")}
+            />
+          </Form.Item>
+
+          <Form.Item
+            name="active"
+            label={t("watchlists:jobs.form.active", "Active")}
+            valuePropName="checked"
+          >
+            <Switch />
+          </Form.Item>
+        </div>
 
         <Form.Item
           name="description"
@@ -2032,14 +2165,6 @@ export const JobFormModal: React.FC<JobFormModalProps> = ({
             )}
             rows={2}
           />
-        </Form.Item>
-
-        <Form.Item
-          name="active"
-          label={t("watchlists:jobs.form.active", "Active")}
-          valuePropName="checked"
-        >
-          <Switch />
         </Form.Item>
       </Form>
 

@@ -9,8 +9,13 @@ import {
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, defaultValue?: unknown) =>
-      typeof defaultValue === "string" ? defaultValue : _key
+    t: (_key: string, defaultValue?: unknown, params?: Record<string, unknown>) => {
+      const base = typeof defaultValue === "string" ? defaultValue : _key
+      if (!params) return base
+      return base.replace(/\{\{(\w+)\}\}/g, (_match, token) =>
+        params[token] != null ? String(params[token]) : `{{${token}}}`
+      )
+    }
   })
 }))
 
@@ -130,7 +135,7 @@ describe("WatchlistsCommandPalette command coverage", () => {
       (command) => command.id === "action-browse-starter-lists"
     )
     expect(starterListsCmd).toBeDefined()
-    expect(starterListsCmd?.label).toBe("Browse starter feed lists")
+    expect(starterListsCmd?.label).toBe("Browse starter packs")
     expect(starterListsCmd?.category).toBe("action")
     expect(starterListsCmd?.keywords).toEqual(
       expect.arrayContaining([

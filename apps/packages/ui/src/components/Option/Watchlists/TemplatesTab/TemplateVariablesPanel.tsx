@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react"
-import { Button, Input, Tag } from "antd"
+import { Button, Input } from "antd"
+import { Badge } from "@/components/ui/primitives"
 import { useTranslation } from "react-i18next"
 import { TEMPLATE_VARIABLES, CATEGORY_LABELS, CATEGORY_ORDER, type TemplateVariable } from "./template-context-schema"
 
@@ -59,7 +60,7 @@ export const TemplateVariablesPanel: React.FC<TemplateVariablesPanelProps> = ({ 
                 <span>
                   {t(`watchlists:templates.variables.categories.${cat}`, CATEGORY_LABELS[cat] ?? cat)}
                 </span>
-                <Tag className="ml-1">{grouped[cat].length}</Tag>
+                <Badge variant="secondary" size="sm" className="ms-1">{grouped[cat].length}</Badge>
               </button>
               {isExpanded && (
                 <div className="ml-3 mt-1 space-y-1">
@@ -69,13 +70,13 @@ export const TemplateVariablesPanel: React.FC<TemplateVariablesPanelProps> = ({ 
                       className="flex items-center justify-between gap-2 rounded px-2 py-1 hover:bg-surface text-xs"
                     >
                       <div className="min-w-0 flex-1">
-                        <code className="text-primary font-mono text-[11px]">{v.key}</code>
+                        <code className="text-primary font-mono text-xs">{v.key}</code>
                         <span className="ml-2 text-text-muted">{v.description}</span>
                       </div>
                       <Button
                         size="small"
                         type="link"
-                        className="shrink-0 text-[11px]"
+                        className="shrink-0 text-xs"
                         onClick={() => onInsert(v.insertText)}
                       >
                         {t("watchlists:templates.insert", "Insert")}

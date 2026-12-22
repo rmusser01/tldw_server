@@ -146,6 +146,11 @@ export const SettingsTab: React.FC = () => {
           <Alert
             variant="warning"
             title={t("watchlists:settings.unavailable", "Settings unavailable")}
+            action={{
+              label: t("watchlists:errors.retry", "Retry"),
+              onClick: () => void settingsQuery.refetch(),
+              loading: settingsLoading
+            }}
           >
             {t("watchlists:settings.unavailableDesc", "Could not load server settings. Make sure the server is running.")}
           </Alert>

@@ -1720,6 +1720,34 @@ describe("JobFormModal live summary", () => {
     expect(servicesMock.createWatchlistJob).not.toHaveBeenCalled()
   })
 
+  it("prompts to discard unsaved changes when non-Form monitor config is edited", async () => {
+    const onClose = vi.fn()
+    const confirmSpy = vi.spyOn(Modal, "confirm").mockImplementationOnce((config: ConfirmConfig) => {
+      config?.onOk?.()
+      return {
+        destroy: vi.fn(),
+        update: vi.fn()
+      } as ConfirmResult
+    })
+
+    render(<JobFormModal open onClose={onClose} onSuccess={vi.fn()} />)
+
+    await waitFor(() => {
+      expect(servicesMock.fetchWatchlistSources).toHaveBeenCalled()
+      expect(servicesMock.fetchWatchlistGroups).toHaveBeenCalled()
+    })
+
+    // Modify scope (React state outside AntD <Form>) without touching name/description
+    fireEvent.click(screen.getByTestId("scope-setter"))
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    const confirmConfig = confirmSpy.mock.calls[0][0]
+    expect(confirmConfig.title).toBe("Discard unsaved changes?")
+    expect(confirmConfig.rootClassName).toBe("watchlists-portal")
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it("restores focus to the launch control after modal close", async () => {
     const trigger = document.createElement("button")
     trigger.type = "button"

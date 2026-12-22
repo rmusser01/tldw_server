@@ -12,6 +12,7 @@ export interface SmartFeedRowItem {
   label: string
   count: number
   icon: React.ReactNode
+  tier?: "primary" | "secondary"
 }
 
 export interface ItemsSidebarProps {
@@ -95,6 +96,7 @@ export const ItemsSidebar: React.FC<ItemsSidebarProps> = ({
     <div className="xl:hidden">
       <Button
         block
+        className="min-h-11"
         aria-expanded={filtersOpen}
         onClick={onToggleFiltersOpen}
         data-testid="watchlists-items-filters-toggle"
@@ -110,32 +112,70 @@ export const ItemsSidebar: React.FC<ItemsSidebarProps> = ({
           {t("watchlists:items.smartFeeds", "Smart Feeds")}
         </p>
         <div className="space-y-1">
-          {smartFeedRows.map((row) => {
-            const isActive = smartFilter === row.key
-            return (
-              <button
-                key={row.key}
-                type="button"
-                aria-pressed={isActive}
-                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
-                  isActive
-                    ? "bg-primary/15 text-text"
-                    : "text-text-muted hover:bg-surface2 hover:text-text"
-                }`}
-                onClick={() => onSmartFilterChange(row.key)}
-                data-testid={`watchlists-items-smart-feed-${row.key}`}
-              >
-                <span className="flex items-center gap-2">
-                  {row.icon}
-                  <span>{row.label}</span>
-                </span>
-                <span className="text-xs font-semibold tabular-nums text-text-subtle">
-                  {row.count}
-                </span>
-              </button>
-            )
-          })}
+          {smartFeedRows
+            .filter((row) => row.tier !== "secondary")
+            .map((row) => {
+              const isActive = smartFilter === row.key
+              return (
+                <button
+                  key={row.key}
+                  type="button"
+                  aria-pressed={isActive}
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+                    isActive
+                      ? "bg-primary/15 font-medium text-text"
+                      : "text-text-muted hover:bg-surface2 hover:text-text"
+                  }`}
+                  onClick={() => onSmartFilterChange(row.key)}
+                  data-testid={`watchlists-items-smart-feed-${row.key}`}
+                >
+                  <span className="flex items-center gap-2">
+                    {row.icon}
+                    <span>{row.label}</span>
+                  </span>
+                  <span className="text-xs font-semibold tabular-nums text-text-subtle">
+                    {row.count}
+                  </span>
+                </button>
+              )
+            })}
         </div>
+        {smartFeedRows.some((row) => row.tier === "secondary") && (
+          <div className="mt-2.5 border-t border-border/70 pt-2">
+            <p className="mb-1 px-1 text-xs font-medium uppercase tracking-wide text-text-subtle">
+              {t("watchlists:items.moreViews", "More views")}
+            </p>
+            <div className="space-y-0.5">
+              {smartFeedRows
+                .filter((row) => row.tier === "secondary")
+                .map((row) => {
+                  const isActive = smartFilter === row.key
+                  return (
+                    <button
+                      key={row.key}
+                      type="button"
+                      aria-pressed={isActive}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+                        isActive
+                          ? "bg-primary/15 font-medium text-text"
+                          : "text-text-muted hover:bg-surface2 hover:text-text"
+                      }`}
+                      onClick={() => onSmartFilterChange(row.key)}
+                      data-testid={`watchlists-items-smart-feed-${row.key}`}
+                    >
+                      <span className="flex items-center gap-2">
+                        {row.icon}
+                        <span>{row.label}</span>
+                      </span>
+                      <span className="text-xs font-medium tabular-nums text-text-subtle">
+                        {row.count}
+                      </span>
+                    </button>
+                  )
+                })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Saved Views in the left navigation rail */}
@@ -166,15 +206,16 @@ export const ItemsSidebar: React.FC<ItemsSidebarProps> = ({
                 ? t("watchlists:items.savedViews.update", "Update view")
                 : t("watchlists:items.savedViews.save", "Save view")}
             </Button>
-            <Button
-              size="small"
-              danger
-              disabled={!activePresetId || activePresetIsSystem}
-              onClick={onDeleteActiveView}
-              data-testid="watchlists-items-view-delete"
-            >
-              {t("watchlists:items.savedViews.delete", "Delete view")}
-            </Button>
+            {activePresetId && !activePresetIsSystem && (
+              <Button
+                size="small"
+                danger
+                onClick={onDeleteActiveView}
+                data-testid="watchlists-items-view-delete"
+              >
+                {t("watchlists:items.savedViews.delete", "Delete view")}
+              </Button>
+            )}
           </div>
           {canImportLocalViews && (
             <Button
@@ -201,7 +242,7 @@ export const ItemsSidebar: React.FC<ItemsSidebarProps> = ({
               type="button"
               aria-pressed={selectedGroupId === null}
               data-testid="watchlists-items-group-row-all"
-              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
                 selectedGroupId === null
                   ? "bg-primary/15 text-text"
                   : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -223,7 +264,7 @@ export const ItemsSidebar: React.FC<ItemsSidebarProps> = ({
                   type="button"
                   aria-pressed={active}
                   data-testid={`watchlists-items-group-row-${group.id}`}
-                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
                     active
                       ? "bg-primary/15 text-text"
                       : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -261,7 +302,7 @@ export const ItemsSidebar: React.FC<ItemsSidebarProps> = ({
             type="button"
             aria-pressed={selectedSourceId === null}
             data-testid="watchlists-items-source-row-all"
-            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
               selectedSourceId === null
                 ? "bg-primary/15 text-text"
                 : "text-text-muted hover:bg-surface2 hover:text-text"
@@ -293,7 +334,7 @@ export const ItemsSidebar: React.FC<ItemsSidebarProps> = ({
                   type="button"
                   aria-pressed={selected}
                   data-testid={`watchlists-items-source-row-${source.id}`}
-                  className={`w-full rounded-lg px-2.5 py-2 text-left text-sm transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+                  className={`w-full rounded-lg px-2.5 py-2 text-left text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
                     selected
                       ? "bg-primary/15 text-text"
                       : "text-text-muted hover:bg-surface2 hover:text-text"

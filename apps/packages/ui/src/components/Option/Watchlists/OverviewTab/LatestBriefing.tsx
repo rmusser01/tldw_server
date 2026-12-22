@@ -798,13 +798,6 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 </ul>
               )}
             </div>
-          ) : textReady ? (
-            <p
-              className="m-0 rounded-lg border border-border/70 bg-bg/50 p-3 text-sm text-text-muted"
-              data-testid="latest-briefing-excerpt"
-            >
-              {t("watchlists:overview.latest.actions.openReport", "Open {{report}}", { report: reportNoun })}
-            </p>
           ) : null}
 
           {audioLoading && audioArtifactPath && !audioObjectUrl && (
@@ -899,7 +892,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             className="rounded-lg border border-border bg-bg/40 px-3 py-2 text-text"
             data-testid="latest-briefing-pipeline-status"
           >
-            <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium text-text">
+            <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium text-text [&::-webkit-details-marker]:hidden">
               <span className="inline-flex items-center gap-1.5">
                 <ChevronRight
                   className={`h-4 w-4 text-text-muted transition-transform ${pipelineDetailsOpen ? "rotate-90" : ""}`}
@@ -999,24 +992,26 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
               <p>{t("watchlists:overview.latest.provenance.sources", "{{count}} tracked feeds", { count: sourceCount })}</p>
             )}
             {nextRunLabel && (
-              <div>
-                <p className="font-medium text-text">
+              <div className="space-y-0.5">
+                <p className="m-0 font-medium text-text">
                   {t("watchlists:overview.latest.nextRun", "Next run: {{date}}", { date: nextRunLabel })}
                 </p>
-                {effectiveNextRun && relativeDate(effectiveNextRun, locale) && (
-                  <p className="text-xs">
-                    {isOverdue(effectiveNextRun)
-                      ? describeNextRun(effectiveNextRun, t)
-                      : t("watchlists:overview.latest.nextRunRelative", "Next run: {{relative}}", {
-                          relative: relativeDate(effectiveNextRun, locale)
-                        })}
+                {(effectiveNextRun && relativeDate(effectiveNextRun, locale)) || readerNextRun ? (
+                  <p className="m-0 text-xs text-text-muted">
+                    {[
+                      effectiveNextRun && relativeDate(effectiveNextRun, locale)
+                        ? isOverdue(effectiveNextRun)
+                          ? describeNextRun(effectiveNextRun, t)
+                          : relativeDate(effectiveNextRun, locale)
+                        : null,
+                      readerNextRun
+                        ? t("watchlists:overview.nextRunReaderTime", "{{time}} your time", { time: readerNextRun })
+                        : null
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </p>
-                )}
-                {readerNextRun && (
-                  <p className="text-xs">
-                    {t("watchlists:overview.nextRunReaderTime", "{{time}} your time", { time: readerNextRun })}
-                  </p>
-                )}
+                ) : null}
               </div>
             )}
           </div>
@@ -1117,6 +1112,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
       </div>
     </section>
     <Modal
+      rootClassName="watchlists-portal"
       open={Boolean(deliveryReview)}
       title={deliveryReview
         ? t(
@@ -1195,6 +1191,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
       )}
     </Modal>
     <Modal
+      rootClassName="watchlists-portal"
       open={scriptOpen}
       title={scriptArtifact?.title || t("watchlists:overview.latest.script", "Audio script")}
       onCancel={() => setScriptOpen(false)}

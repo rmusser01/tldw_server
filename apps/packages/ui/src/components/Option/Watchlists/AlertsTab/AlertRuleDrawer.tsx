@@ -103,6 +103,7 @@ export const AlertRuleDrawer: React.FC<AlertRuleDrawerProps> = ({
   const { isConstrained } = useWatchlistsViewport()
   return (
   <Drawer
+    rootClassName="watchlists-portal"
     open={open}
     onClose={onCancel}
     size={isConstrained ? "100%" : 560}

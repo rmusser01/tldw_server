@@ -6,7 +6,7 @@ import React, {
   useRef,
   useState
 } from "react"
-import { Button, Drawer, Input, Select, Tag, Tooltip } from "antd"
+import { Button, Drawer, Input, Select, Tooltip } from "antd"
 import type { TextAreaRef } from "antd/es/input/TextArea"
 import {
   AlertCircle,
@@ -415,13 +415,14 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
   const renderTargetWatchlistControl = () => {
     if (selectedWatchlistId != null && targetWatchlist) {
       return (
-        <Tag
-          color="blue"
-          className="m-0 max-w-[180px] truncate"
+        <Badge
+          variant="info"
+          size="sm"
+          className="max-w-[180px] truncate"
           data-testid="discovery-target-watchlist-badge"
         >
           {targetWatchlist.name}
-        </Tag>
+        </Badge>
       )
     }
 
@@ -446,13 +447,13 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
     }
 
     return (
-      <Tag
-        color="default"
-        className="m-0"
+      <Badge
+        variant="secondary"
+        size="sm"
         data-testid="discovery-target-watchlist-badge"
       >
         {t("watchlists:discoveryChat.defaultWatchlistBadge", "Default Watchlist")}
-      </Tag>
+      </Badge>
     )
   }
 
@@ -486,30 +487,32 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
                 key={activity.id}
                 title={activity.error || activity.summary || activity.rawName}
               >
-                <Tag
-                  className="m-0 inline-flex items-center gap-1 text-xs"
-                  color={
-                    activity.status === "error"
-                      ? "error"
-                      : activity.status === "success"
-                        ? "success"
-                        : "processing"
-                  }
-                  data-testid="discovery-tool-activity"
-                  data-status={activity.status}
-                >
-                  {activity.status === "running" ? (
-                    <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden />
-                  ) : activity.status === "success" ? (
-                    <CheckCircle2 className="h-3 w-3" aria-hidden />
-                  ) : (
-                    <AlertCircle className="h-3 w-3" aria-hidden />
-                  )}
-                  <span>{getToolActivityLabel(activity)}</span>
-                  {activity.summary ? (
-                    <span className="opacity-75">· {activity.summary}</span>
-                  ) : null}
-                </Tag>
+                <span className="inline-flex">
+                  <Badge
+                    variant={
+                      activity.status === "error"
+                        ? "danger"
+                        : activity.status === "success"
+                          ? "success"
+                          : "info"
+                    }
+                    size="sm"
+                    data-testid="discovery-tool-activity"
+                    data-status={activity.status}
+                  >
+                    {activity.status === "running" ? (
+                      <LoaderCircle className="h-3 w-3 animate-spin" aria-hidden />
+                    ) : activity.status === "success" ? (
+                      <CheckCircle2 className="h-3 w-3" aria-hidden />
+                    ) : (
+                      <AlertCircle className="h-3 w-3" aria-hidden />
+                    )}
+                    <span>{getToolActivityLabel(activity)}</span>
+                    {activity.summary ? (
+                      <span className="opacity-75">· {activity.summary}</span>
+                    ) : null}
+                  </Badge>
+                </span>
               </Tooltip>
             ))}
           </div>
@@ -592,6 +595,7 @@ export const WatchlistsDiscoveryChatDrawer: React.FC<
 
   return (
     <Drawer
+      rootClassName="watchlists-portal"
       open={open}
       onClose={onClose}
       placement="right"

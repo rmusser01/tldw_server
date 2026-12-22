@@ -131,6 +131,7 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
 
   return (
     <Modal
+      rootClassName="watchlists-portal"
       open={open}
       onCancel={onClose}
       afterClose={() => setQuery("")}
@@ -255,7 +256,9 @@ export const useWatchlistsCommands = (actions: {
             },
             ...actions.watchlists.map((watchlist) => ({
               id: `switch-watchlist-${watchlist.id}`,
-              label: `Switch Watchlist: ${watchlist.name}`,
+              label: t("watchlists:commandPalette.commands.switchWatchlist", "Switch Watchlist: {{name}}", {
+                name: watchlist.name
+              }),
               icon: <FolderKanban className="h-4 w-4" aria-hidden />,
               category: "navigate" as const,
               keywords: ["switch", "watchlist", watchlist.name, ...(watchlist.tags || [])],
@@ -265,7 +268,7 @@ export const useWatchlistsCommands = (actions: {
         : []
 
     return [
-      navigate("nav-overview", "overview", t("watchlists:commandPalette.commands.openOverview", "Open Overview"), <LayoutDashboard className="h-4 w-4" aria-hidden />, ["home", "health", "briefing"]),
+      navigate("nav-overview", "overview", t("watchlists:commandPalette.commands.openOverview", "Open Briefing"), <LayoutDashboard className="h-4 w-4" aria-hidden />, ["home", "health", "briefing", "overview"]),
       navigate("nav-feeds", "sources", t("watchlists:commandPalette.commands.openFeeds", "Open Feeds"), <Rss className="h-4 w-4" aria-hidden />, ["sources", "rss", "setup", "health"]),
       navigate("nav-monitors", "jobs", t("watchlists:commandPalette.commands.openMonitors", "Open Monitors"), <CalendarClock className="h-4 w-4" aria-hidden />, ["jobs", "schedule", "setup"]),
       navigate("nav-articles", "items", t("watchlists:commandPalette.commands.openArticles", "Open Updates"), <Newspaper className="h-4 w-4" aria-hidden />, ["items", "articles", "content"]),
@@ -332,8 +335,8 @@ export const useWatchlistsCommands = (actions: {
         ? [
             {
               id: "action-browse-starter-lists",
-              label: t("watchlists:commandPalette.commands.browseStarterLists", "Browse starter feed lists"),
-              icon: <BookOpen className="h-4 w-4" />,
+              label: t("watchlists:commandPalette.commands.browseStarterLists", "Browse starter packs"),
+              icon: <BookOpen className="h-4 w-4" aria-hidden />,
               category: "action" as const,
               keywords: ["starter", "curated", "packs", "news", "rss", "feeds", "onboarding"],
               onExecute: actions.openStarterLists

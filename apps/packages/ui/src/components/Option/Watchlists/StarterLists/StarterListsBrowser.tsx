@@ -7,8 +7,7 @@ import {
   Radio,
   Select,
   Spin,
-  Switch,
-  Tag
+  Switch
 } from "antd"
 import {
   ArrowLeft,
@@ -347,7 +346,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
       >
         <Spin />
         <span className="text-xs text-text-muted">
-          {t("watchlists:starterLists.loading", "Loading starter feed lists...")}
+          {t("watchlists:starterLists.loading", "Loading starter packs...")}
         </span>
       </div>
     )
@@ -355,7 +354,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
 
   if (starterListsQuery.isError) {
     const mapped = mapWatchlistsError(starterListsQuery.error, {
-      context: t("watchlists:starterLists.errorContext", "starter feed lists"),
+      context: t("watchlists:starterLists.errorContext", "starter packs"),
       t
     })
     return (
@@ -387,7 +386,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
         <Empty
           description={t(
             "watchlists:starterLists.emptyCatalog",
-            "No starter feed lists are available."
+            "No starter packs are available."
           )}
         />
         {onCancel && (
@@ -541,7 +540,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
               className="px-0 h-auto"
               data-testid="starter-pack-back"
             >
-              {t("watchlists:starterLists.backToLists", "Back to starter lists")}
+              {t("watchlists:starterLists.backToLists", "Back to starter packs")}
             </Button>
             <div className="flex items-center gap-2">
               {renderPackIcon(selectedPack.icon)}
@@ -709,7 +708,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                       "Timezone"
                     )}
                     data-testid="starter-pack-timezone"
-                    className="h-8 w-full rounded-md border border-border bg-surface px-2.5 text-sm text-text focus:border-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                    className="h-8 w-full rounded-md border border-border bg-surface px-2.5 text-sm text-text focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {Array.from(
                       new Set([
@@ -834,7 +833,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                         </Badge>
                       )}
                       {feed.region && (
-                        <Tag className="m-0 text-xs">{feed.region}</Tag>
+                        <Badge variant="secondary" size="sm">{feed.region}</Badge>
                       )}
                     </div>
                   </div>
@@ -920,11 +919,11 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
           prefix={<Search className="h-4 w-4 text-text-muted" aria-hidden />}
           placeholder={t(
             "watchlists:starterLists.searchPlaceholder",
-            "Search starter lists or feeds..."
+            "Search starter packs or feeds..."
           )}
           aria-label={t(
             "watchlists:starterLists.searchLabel",
-            "Search starter lists"
+            "Search starter packs"
           )}
           data-testid="starter-lists-search"
         />
@@ -960,7 +959,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
           <Empty
             description={t(
               "watchlists:starterLists.noMatchingPacks",
-              "No starter lists match your filter."
+              "No starter packs match your filter."
             )}
           >
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -1012,7 +1011,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                         {pack.name}
                       </span>
                     </div>
-                    <Tag className="m-0 shrink-0 text-xs">
+                    <Badge variant="secondary" size="sm" className="shrink-0">
                       {t(
                         "watchlists:starterLists.feedCount",
                         pack.feed_count === 1
@@ -1020,7 +1019,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                           : "{{count}} feeds",
                         { count: pack.feed_count }
                       )}
-                    </Tag>
+                    </Badge>
                   </div>
                   <p className="m-0 text-xs text-text-muted line-clamp-2">
                     {pack.description}
@@ -1041,9 +1040,9 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                     </Badge>
                   )}
                   {pack.tags.map((tag) => (
-                    <Tag key={tag} className="m-0 text-xs">
+                    <Badge key={tag} variant="secondary" size="sm">
                       {tag}
-                    </Tag>
+                    </Badge>
                   ))}
                 </div>
               </button>

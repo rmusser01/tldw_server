@@ -1,6 +1,7 @@
 import React from "react"
 import { Button, Collapse } from "antd"
 import type { CollapseProps } from "antd"
+import { ChevronRight } from "lucide-react"
 import type { TFunction } from "i18next"
 import type { WatchlistFilter } from "@/types/watchlists"
 import { Badge } from "@/components/ui/primitives/Badge"
@@ -46,71 +47,84 @@ export const MonitorLiveSummaryCard: React.FC<MonitorLiveSummaryCardProps> = ({
   audioSummaryText,
   hasHiddenAdvancedInBasic
 }) => (
-  <div
-    className="mt-4 rounded-lg border border-border bg-surface p-3 space-y-2"
+  <details
+    className="group mt-3 rounded-lg border border-border bg-surface/80"
     data-testid="job-form-live-summary"
   >
-    <div className="text-sm font-medium">
-      {t("watchlists:jobs.form.liveSummaryTitle", "Live setup summary")}
-    </div>
-    <div className="text-xs text-text-muted" data-testid="job-form-summary-name">
-      {t("watchlists:jobs.form.liveSummary.name", "Monitor")}:{" "}
-      {String(watchedName || "").trim() || t("watchlists:jobs.form.liveSummary.unnamed", "Untitled monitor")}
-    </div>
-    <div className="grid grid-cols-1 gap-2 text-xs text-text-muted md:grid-cols-3">
-      <div>
-        <div className="font-medium text-text">{t("watchlists:jobs.form.liveSummary.scope", "Scope")}</div>
-        <div data-testid="job-form-summary-scope">{scopeSummary}</div>
+    <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs [&::-webkit-details-marker]:hidden">
+      <span className="inline-flex items-center gap-1.5 font-medium text-text">
+        <ChevronRight
+          className="h-3.5 w-3.5 shrink-0 text-text-subtle transition-transform group-open:rotate-90"
+          aria-hidden="true"
+        />
+        <span>{t("watchlists:jobs.form.liveSummaryTitle", "Live setup summary")}</span>
+      </span>
+      <span className="truncate text-text-muted">
+        {scopeSummary}
+        {" · "}
+        {deliverySummaryText}
+      </span>
+    </summary>
+    <div className="space-y-2 border-t border-border px-3 py-2.5">
+      <div className="text-xs text-text-muted" data-testid="job-form-summary-name">
+        {t("watchlists:jobs.form.liveSummary.name", "Monitor")}:{" "}
+        {String(watchedName || "").trim() || t("watchlists:jobs.form.liveSummary.unnamed", "Untitled monitor")}
       </div>
-      <div>
-        <div className="font-medium text-text">{t("watchlists:jobs.form.liveSummary.schedule", "Schedule")}</div>
-        <div data-testid="job-form-summary-schedule">
-          {schedule ? (
-            <CronDisplay expression={schedule} showIcon={false} />
-          ) : (
-            t("watchlists:jobs.form.liveSummary.notScheduled", "Not scheduled")
+      <div className="grid grid-cols-1 gap-2 text-xs text-text-muted md:grid-cols-3">
+        <div>
+          <div className="font-medium text-text">{t("watchlists:jobs.form.liveSummary.scope", "Scope")}</div>
+          <div data-testid="job-form-summary-scope">{scopeSummary}</div>
+        </div>
+        <div>
+          <div className="font-medium text-text">{t("watchlists:jobs.form.liveSummary.schedule", "Schedule")}</div>
+          <div data-testid="job-form-summary-schedule">
+            {schedule ? (
+              <CronDisplay expression={schedule} showIcon={false} />
+            ) : (
+              t("watchlists:jobs.form.liveSummary.notScheduled", "Not scheduled")
+            )}
+          </div>
+        </div>
+        <div>
+          <div className="font-medium text-text">{t("watchlists:jobs.form.liveSummary.filters", "Filters")}</div>
+          <div data-testid="job-form-summary-filters">
+            {filtersCount > 0
+              ? t("watchlists:jobs.form.liveSummary.filtersConfigured", "{{count}} filters configured", {
+                  count: filtersCount
+                })
+              : t("watchlists:jobs.form.liveSummary.noFilters", "No filters configured")}
+          </div>
+        </div>
+      </div>
+      <div className="text-xs text-text-muted" data-testid="job-form-summary-scope-lines">
+        {scopeSummaryLines.join(" · ")}
+      </div>
+      <div className="text-xs text-text-muted" data-testid="job-form-summary-preview">
+        {filterPreviewSummaryText}
+      </div>
+      <div className="text-xs text-text-muted" data-testid="job-form-summary-output">
+        {t("watchlists:jobs.form.liveSummary.output", "Output")}:{" "}
+        {outputScheduleSummaryText}
+        {" • "}
+        {t("watchlists:jobs.form.liveSummary.outputTemplate", "Template")}:{" "}
+        {outputTemplateName || t("watchlists:jobs.form.defaultTemplateVersionAuto", "Latest")}
+      </div>
+      <div className="text-xs text-text-muted" data-testid="job-form-summary-delivery">
+        {t("watchlists:jobs.form.liveSummary.delivery", "Delivery")}: {deliverySummaryText}
+      </div>
+      <div className="text-xs text-text-muted" data-testid="job-form-summary-audio">
+        {t("watchlists:jobs.form.liveSummary.audio", "Audio briefing")}: {audioSummaryText}
+      </div>
+      {hasHiddenAdvancedInBasic && (
+        <div className="text-xs text-text-muted" data-testid="job-form-summary-hidden-advanced">
+          {t(
+            "watchlists:jobs.form.liveSummary.hiddenAdvanced",
+            "Advanced settings are active and hidden in Basic mode."
           )}
         </div>
-      </div>
-      <div>
-        <div className="font-medium text-text">{t("watchlists:jobs.form.liveSummary.filters", "Filters")}</div>
-        <div data-testid="job-form-summary-filters">
-          {filtersCount > 0
-            ? t("watchlists:jobs.form.liveSummary.filtersConfigured", "{{count}} filters configured", {
-                count: filtersCount
-              })
-            : t("watchlists:jobs.form.liveSummary.noFilters", "No filters configured")}
-        </div>
-      </div>
+      )}
     </div>
-    <div className="text-xs text-text-muted" data-testid="job-form-summary-scope-lines">
-      {scopeSummaryLines.join(" · ")}
-    </div>
-    <div className="text-xs text-text-muted" data-testid="job-form-summary-preview">
-      {filterPreviewSummaryText}
-    </div>
-    <div className="text-xs text-text-muted" data-testid="job-form-summary-output">
-      {t("watchlists:jobs.form.liveSummary.output", "Output")}:{" "}
-      {outputScheduleSummaryText}
-      {" • "}
-      {t("watchlists:jobs.form.liveSummary.outputTemplate", "Template")}:{" "}
-      {outputTemplateName || t("watchlists:jobs.form.defaultTemplateVersionAuto", "Latest")}
-    </div>
-    <div className="text-xs text-text-muted" data-testid="job-form-summary-delivery">
-      {t("watchlists:jobs.form.liveSummary.delivery", "Delivery")}: {deliverySummaryText}
-    </div>
-    <div className="text-xs text-text-muted" data-testid="job-form-summary-audio">
-      {t("watchlists:jobs.form.liveSummary.audio", "Audio briefing")}: {audioSummaryText}
-    </div>
-    {hasHiddenAdvancedInBasic && (
-      <div className="text-xs text-text-muted" data-testid="job-form-summary-hidden-advanced">
-        {t(
-          "watchlists:jobs.form.liveSummary.hiddenAdvanced",
-          "Advanced settings are active and hidden in Basic mode."
-        )}
-      </div>
-    )}
-  </div>
+  </details>
 )
 
 export interface MonitorConfidencePanelProps {
@@ -131,29 +145,36 @@ export const MonitorConfidencePanel: React.FC<MonitorConfidencePanelProps> = ({
   confidenceRisks
 }) => (
   <div
-    className="mt-3 rounded-lg border border-border bg-surface p-3 space-y-2"
+    className="mt-2.5 rounded-lg border border-border bg-surface px-3 py-2 space-y-1.5"
     data-testid="job-form-confidence-panel"
   >
-    <div className="flex items-center justify-between gap-2">
-      <div className="text-sm font-medium">
-        {t("watchlists:jobs.form.confidenceTitle", "Configuration confidence")}
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-medium text-text">
+          {t("watchlists:jobs.form.confidenceTitle", "Configuration confidence")}
+        </span>
+        <span className="text-text-muted" data-testid="job-form-confidence-checks">
+          {t(
+            "watchlists:jobs.form.confidenceChecks",
+            "{{complete}}/{{total}} checks complete",
+            {
+              complete: confidenceCompletedChecks,
+              total: totalConfidenceChecks
+            }
+          )}
+        </span>
+        {confidenceRisks.length === 0 && (
+          <span className="text-text-muted" data-testid="job-form-confidence-no-risks">
+            · {t("watchlists:jobs.form.confidenceNoRisks", "No unresolved risks.")}
+          </span>
+        )}
       </div>
       <Badge variant={tagColorToBadgeVariant(confidenceStatusColor)} size="sm" data-testid="job-form-confidence-status">
         {confidenceStatusLabel}
       </Badge>
     </div>
-    <div className="text-xs text-text-muted" data-testid="job-form-confidence-checks">
-      {t(
-        "watchlists:jobs.form.confidenceChecks",
-        "{{complete}}/{{total}} checks complete",
-        {
-          complete: confidenceCompletedChecks,
-          total: totalConfidenceChecks
-        }
-      )}
-    </div>
-    {confidenceRisks.length > 0 ? (
-      <div className="space-y-1">
+    {confidenceRisks.length > 0 && (
+      <div className="space-y-1 border-t border-border/70 pt-1.5">
         {confidenceRisks.map((risk) => (
           <div
             key={risk.id}
@@ -163,10 +184,6 @@ export const MonitorConfidencePanel: React.FC<MonitorConfidencePanelProps> = ({
             {risk.message}
           </div>
         ))}
-      </div>
-    ) : (
-      <div className="text-xs text-text-muted" data-testid="job-form-confidence-no-risks">
-        {t("watchlists:jobs.form.confidenceNoRisks", "No unresolved risks.")}
       </div>
     )}
   </div>

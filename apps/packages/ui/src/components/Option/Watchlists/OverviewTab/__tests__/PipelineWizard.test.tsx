@@ -776,7 +776,7 @@ describe("PipelineWizard", () => {
 
     fireEvent.click(inDialog().getByRole("button", { name: "Generate 60-second sample" }))
 
-    expect(await inDialog().findByText("Run 88 is still running: Create audio. You can close setup and monitor it from Overview.")).toBeInTheDocument()
+    expect(await inDialog().findByText("Run 88 is still running: Create audio. You can close setup and monitor it from Briefing.")).toBeInTheDocument()
     expect(inDialog().queryByText(/Test started/)).not.toBeInTheDocument()
   })
 

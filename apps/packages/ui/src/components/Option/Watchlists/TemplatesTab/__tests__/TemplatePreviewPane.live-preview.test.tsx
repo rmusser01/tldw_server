@@ -291,7 +291,7 @@ describe("TemplatePreviewPane preview clarity", () => {
     expect(
       screen.getByText("Check template syntax or choose another run, then try live preview again.")
     ).toBeInTheDocument()
-    expect(screen.getByText("Template renderer unavailable")).toBeInTheDocument()
+    expect(screen.getByText(/Template renderer unavailable/)).toBeInTheDocument()
     expect(
       screen.getByText("No preview content yet. The template will render after a short delay.")
     ).toBeInTheDocument()
@@ -327,12 +327,12 @@ describe("TemplatePreviewPane preview clarity", () => {
     fireEvent.click(screen.getByRole("button", { name: "Run flow-check" }))
 
     await waitFor(() => {
-      expect(screen.getByText("Flow-check service unavailable")).toBeInTheDocument()
+      expect(screen.getByText(/Flow-check service unavailable/)).toBeInTheDocument()
     })
 
     expect(
       screen
-        .getByText("Flow-check service unavailable")
+        .getByText(/Flow-check service unavailable/)
         .closest('[data-ds-component="Alert"]')
     ).not.toBeNull()
   })

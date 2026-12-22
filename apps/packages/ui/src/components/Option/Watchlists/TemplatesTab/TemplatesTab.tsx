@@ -7,10 +7,10 @@ import {
   Space,
   Spin,
   Table,
-  Tag,
   Tooltip
 } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { Alert, Badge } from "@/components/ui/primitives"
 import type { ColumnsType } from "antd/es/table"
 import { Edit, Link2, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -244,6 +244,7 @@ export const TemplatesTab: React.FC = () => {
 
     const usageCount = activeUsage.length
     modalApi.confirm({
+      rootClassName: "watchlists-portal",
       title: usageCount > 0
         ? t(
             "watchlists:templates.deleteConfirmInUseTitle",
@@ -312,12 +313,12 @@ export const TemplatesTab: React.FC = () => {
     return (
       <div className="flex flex-wrap gap-1" data-testid={`template-used-by-${template.name}`}>
         {visible.map((job) => (
-          <Tag key={job.id}>{job.name}</Tag>
+          <Badge key={job.id} variant="secondary" size="sm">{job.name}</Badge>
         ))}
         {remaining > 0 && (
-          <Tag>
+          <Badge variant="secondary" size="sm">
             {t("watchlists:templates.usedByMore", "+{{count}} more", { count: remaining })}
-          </Tag>
+          </Badge>
         )}
       </div>
     )
@@ -334,7 +335,7 @@ export const TemplatesTab: React.FC = () => {
           <span className="font-medium">{getTemplateDisplay(record, t).name}</span>
           {record.read_only && (
             <span
-              className="rounded border border-border bg-surface2 px-1.5 py-0.5 text-[11px] font-medium text-text-muted"
+              className="rounded border border-border bg-surface2 px-1.5 py-0.5 text-xs font-medium text-text-muted"
               data-testid={`template-readonly-badge-${record.name}`}
             >
               {t("watchlists:templates.readOnlyDefaultBadge", "Read-only default — Save as copy")}
@@ -388,13 +389,15 @@ export const TemplatesTab: React.FC = () => {
       key: "actions",
       width: 180,
       align: "center",
-      render: (_, record) => (
+      render: (_, record) => {
+        const displayName = getTemplateDisplay(record, t).name
+        return (
         <Space size="small">
           <Tooltip title={t("watchlists:templates.assignToMonitor", "Assign to monitor")}>
             <Button
               type="text"
               size="small"
-              aria-label={t("watchlists:templates.assignToMonitor", "Assign to monitor")}
+              aria-label={t("watchlists:templates.assignToMonitorAria", "Assign {{name}} to monitor", { name: displayName })}
               icon={<Link2 className="h-4 w-4" />}
               data-testid={`template-assign-${record.name}`}
               onClick={() => handleOpenAssign(record)}
@@ -410,7 +413,11 @@ export const TemplatesTab: React.FC = () => {
             <Button
               type="text"
               size="small"
-              aria-label={t("watchlists:templates.edit", "Edit")}
+              aria-label={
+                record.read_only
+                  ? t("watchlists:templates.viewOrCopyAria", "View or copy {{name}}", { name: displayName })
+                  : t("watchlists:templates.editAria", "Edit {{name}}", { name: displayName })
+              }
               icon={<Edit className="h-4 w-4" />}
               onClick={() => handleEdit(record)}
             />
@@ -430,14 +437,15 @@ export const TemplatesTab: React.FC = () => {
               size="small"
               danger
               disabled={Boolean(record.read_only)}
-              aria-label={t("watchlists:templates.delete", "Delete")}
+              aria-label={t("watchlists:templates.deleteAria", "Delete {{name}}", { name: displayName })}
               icon={<Trash2 className="h-4 w-4" />}
               loading={checkingTemplateDeleteName === record.name}
               onClick={() => void requestDeleteConfirmation(record)}
             />
           </Tooltip>
         </Space>
-      )
+        )
+      }
     }
   ]
 
@@ -458,7 +466,7 @@ export const TemplatesTab: React.FC = () => {
                   <span>{getTemplateDisplay(template, t).name}</span>
                   {template.read_only && (
                     <span
-                      className="rounded border border-border bg-surface2 px-1.5 py-0.5 text-[11px] font-medium text-text-muted"
+                      className="rounded border border-border bg-surface2 px-1.5 py-0.5 text-xs font-medium text-text-muted"
                       data-testid={`template-readonly-badge-${template.name}`}
                     >
                       {t("watchlists:templates.readOnlyDefaultBadge", "Read-only default — Save as copy")}
@@ -510,33 +518,50 @@ export const TemplatesTab: React.FC = () => {
             </div>
 
             <div className="mt-3 flex flex-wrap justify-end gap-2">
-              <Button
-                type="text"
-                size="small"
-                className="min-h-11 min-w-11"
-                aria-label={t("watchlists:templates.assignToMonitor", "Assign to monitor")}
-                icon={<Link2 className="h-4 w-4" />}
-                onClick={() => handleOpenAssign(template)}
-              />
-              <Button
-                type="text"
-                size="small"
-                className="min-h-11 min-w-11"
-                aria-label={t("watchlists:templates.edit", "Edit")}
-                icon={<Edit className="h-4 w-4" />}
-                onClick={() => handleEdit(template)}
-              />
-              <Button
-                type="text"
-                size="small"
-                danger
-                disabled={Boolean(template.read_only)}
-                className="min-h-11 min-w-11"
-                aria-label={t("watchlists:templates.delete", "Delete")}
-                icon={<Trash2 className="h-4 w-4" />}
-                loading={checkingTemplateDeleteName === template.name}
-                onClick={() => void requestDeleteConfirmation(template)}
-              />
+              {(() => {
+                const displayName = getTemplateDisplay(template, t).name
+                return (
+                  <>
+                    <Button
+                      type="text"
+                      size="small"
+                      className="min-h-11 min-w-11"
+                      aria-label={t("watchlists:templates.assignToMonitorAria", "Assign {{name}} to monitor", {
+                        name: displayName
+                      })}
+                      icon={<Link2 className="h-4 w-4" />}
+                      onClick={() => handleOpenAssign(template)}
+                    />
+                    <Button
+                      type="text"
+                      size="small"
+                      className="min-h-11 min-w-11"
+                      aria-label={
+                        template.read_only
+                          ? t("watchlists:templates.viewOrCopyAria", "View or copy {{name}}", {
+                              name: displayName
+                            })
+                          : t("watchlists:templates.editAria", "Edit {{name}}", { name: displayName })
+                      }
+                      icon={<Edit className="h-4 w-4" />}
+                      onClick={() => handleEdit(template)}
+                    />
+                    <Button
+                      type="text"
+                      size="small"
+                      danger
+                      disabled={Boolean(template.read_only)}
+                      className="min-h-11 min-w-11"
+                      aria-label={t("watchlists:templates.deleteAria", "Delete {{name}}", {
+                        name: displayName
+                      })}
+                      icon={<Trash2 className="h-4 w-4" />}
+                      loading={checkingTemplateDeleteName === template.name}
+                      onClick={() => void requestDeleteConfirmation(template)}
+                    />
+                  </>
+                )
+              })()}
             </div>
           </article>
         )
@@ -577,8 +602,20 @@ export const TemplatesTab: React.FC = () => {
         </div>
       </div>
 
+      {templatesQuery.isError && (
+        <Alert
+          variant="error"
+          title={t("watchlists:templates.fetchError", "Failed to load templates")}
+          action={{
+            label: t("watchlists:errors.retry", "Retry"),
+            onClick: () => void templatesQuery.refetch(),
+            loading: templatesLoading
+          }}
+        />
+      )}
+
       {/* Table */}
-      {safeTemplates.length === 0 && !templatesLoading ? (
+      {safeTemplates.length === 0 && !templatesLoading && !templatesQuery.isError ? (
         <Empty
           description={t("watchlists:templates.empty", "No templates yet")}
           image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -622,6 +659,7 @@ export const TemplatesTab: React.FC = () => {
       {/* Assign Template to Monitor Modal */}
       {Modal && typeof Modal === "function" ? (
         <Modal
+          rootClassName="watchlists-portal"
           open={Boolean(assignTemplate)}
           title={t("watchlists:templates.assignModalTitle", "Assign template to monitor")}
           onCancel={() => {

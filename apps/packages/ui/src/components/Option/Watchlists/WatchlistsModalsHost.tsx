@@ -97,6 +97,7 @@ export interface WatchlistsModalsHostProps {
   watchlistFormOpen: boolean
   watchlistFormSaving: boolean
   watchlistForm: WatchlistFormState
+  watchlistFormNameError?: string | null
   onWatchlistFormChange: React.Dispatch<React.SetStateAction<WatchlistFormState>>
   onCloseWatchlistForm: () => void
   onSaveWatchlistForm: () => void
@@ -124,6 +125,7 @@ export interface WatchlistsModalsHostProps {
   activeTabHelpLabel: string
   activeTabOrientation: TabOrientation
   onNavigateFromHelp: (target: WatchlistsTabKey) => void
+  onStartTour?: () => void
 }
 
 export const WatchlistsModalsHost: React.FC<WatchlistsModalsHostProps> = ({
@@ -146,6 +148,7 @@ export const WatchlistsModalsHost: React.FC<WatchlistsModalsHostProps> = ({
   watchlistFormOpen,
   watchlistFormSaving,
   watchlistForm,
+  watchlistFormNameError,
   onWatchlistFormChange,
   onCloseWatchlistForm,
   onSaveWatchlistForm,
@@ -172,7 +175,8 @@ export const WatchlistsModalsHost: React.FC<WatchlistsModalsHostProps> = ({
   activeTabHelpHref,
   activeTabHelpLabel,
   activeTabOrientation,
-  onNavigateFromHelp
+  onNavigateFromHelp,
+  onStartTour
 }) => (
   <>
     <WatchlistSetupWizard
@@ -190,6 +194,7 @@ export const WatchlistsModalsHost: React.FC<WatchlistsModalsHostProps> = ({
     />
 
     <Modal
+      rootClassName="watchlists-portal"
       open={watchlistFormOpen}
       onCancel={onCloseWatchlistForm}
       onOk={onSaveWatchlistForm}
@@ -207,6 +212,9 @@ export const WatchlistsModalsHost: React.FC<WatchlistsModalsHostProps> = ({
           <Input
             id="watchlist-container-name"
             aria-label={t("watchlists:containers.nameLabel", "Name")}
+            aria-invalid={Boolean(watchlistFormNameError)}
+            aria-describedby={watchlistFormNameError ? "watchlist-container-name-error" : undefined}
+            status={watchlistFormNameError ? "error" : undefined}
             value={watchlistForm.name}
             onChange={(event) =>
               onWatchlistFormChange((previous) => ({
@@ -216,6 +224,16 @@ export const WatchlistsModalsHost: React.FC<WatchlistsModalsHostProps> = ({
             }
             placeholder={t("watchlists:containers.namePlaceholder", "Healthcare ransomware")}
           />
+          {watchlistFormNameError && (
+            <p
+              id="watchlist-container-name-error"
+              role="alert"
+              className="mt-1 mb-0 text-xs text-danger"
+              data-testid="watchlist-container-name-error"
+            >
+              {watchlistFormNameError}
+            </p>
+          )}
         </div>
         <div>
           <label htmlFor="watchlist-container-objective" className="mb-1 block text-sm font-medium text-text">
@@ -359,6 +377,7 @@ export const WatchlistsModalsHost: React.FC<WatchlistsModalsHostProps> = ({
     </Modal>
 
     <Modal
+      rootClassName="watchlists-portal"
       open={deleteConfirmOpen}
       title={t("watchlists:containers.deleteTitle", "Delete {{name}}?", {
         name: selectedWatchlist?.name ?? ""
@@ -409,6 +428,7 @@ export const WatchlistsModalsHost: React.FC<WatchlistsModalsHostProps> = ({
     )}
 
     <Modal
+      rootClassName="watchlists-portal"
       open={shortcutsHelpOpen}
       onCancel={onCloseShortcutsHelp}
       afterOpenChange={onHelpAfterOpenChange}
@@ -475,6 +495,15 @@ export const WatchlistsModalsHost: React.FC<WatchlistsModalsHostProps> = ({
                 {action.label}
               </Button>
             ))}
+            {onStartTour && (
+              <Button
+                className="min-h-11"
+                data-testid="watchlists-help-start-tour"
+                onClick={onStartTour}
+              >
+                {t("watchlists:help.startTour", "Start guided tour")}
+              </Button>
+            )}
           </div>
         </div>
 
@@ -495,6 +524,27 @@ export const WatchlistsModalsHost: React.FC<WatchlistsModalsHostProps> = ({
             { keys: "R", label: t("watchlists:keyboardShortcuts.refresh", "Refresh") },
             { keys: "/", label: t("watchlists:keyboardShortcuts.focusSearch", "Focus search") },
             { keys: "?", label: t("watchlists:keyboardShortcuts.showHelp", "Show shortcuts") }
+          ].map((shortcut) => (
+            <div key={shortcut.keys} className="flex items-center justify-between gap-3">
+              <span>{shortcut.label}</span>
+              <kbd className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-xs">
+                {shortcut.keys}
+              </kbd>
+            </div>
+          ))}
+        </div>
+
+        <div className="space-y-2 border-t border-border pt-3">
+          <div className="font-medium text-text">
+            {t("watchlists:keyboardShortcuts.readerTitle", "Updates reader shortcuts")}
+          </div>
+          {[
+            { keys: "j / k", label: t("watchlists:items.shortcuts.nextPrevious", "Move to next or previous update in the list.") },
+            { keys: "m", label: t("watchlists:items.shortcuts.toggleReviewed", "Mark the selected update read or unread.") },
+            { keys: "s", label: t("watchlists:items.shortcuts.toggleQueue", "Star or toggle report queue for the selected update.") },
+            { keys: "c", label: t("watchlists:items.shortcuts.chat", "Open Chat about the selected update.") },
+            { keys: "o", label: t("watchlists:items.shortcuts.openOriginal", "Open the selected update in a new tab.") },
+            { keys: "Shift + A", label: t("watchlists:items.shortcuts.markPageRead", "Mark all visible updates on this page as read.") }
           ].map((shortcut) => (
             <div key={shortcut.keys} className="flex items-center justify-between gap-3">
               <span>{shortcut.label}</span>

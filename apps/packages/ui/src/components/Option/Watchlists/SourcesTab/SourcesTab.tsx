@@ -8,7 +8,6 @@ import {
   Space,
   Switch,
   Table,
-  Tag,
   Tooltip
 } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
@@ -201,6 +200,8 @@ export const SourcesTab: React.FC = () => {
   const [seenDrawerSourceId, setSeenDrawerSourceId] = useState<number | null>(null)
   const [feedToolsOpen, setFeedToolsOpen] = useState(false)
   const feedToolsRef = useRef<HTMLDivElement | null>(null)
+  const feedToolsTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const feedToolsMenuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (!feedToolsOpen) return
@@ -210,7 +211,11 @@ export const SourcesTab: React.FC = () => {
       }
     }
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setFeedToolsOpen(false)
+      if (event.key === "Escape") {
+        event.preventDefault()
+        setFeedToolsOpen(false)
+        feedToolsTriggerRef.current?.focus()
+      }
     }
     document.addEventListener("mousedown", handlePointerDown)
     document.addEventListener("keydown", handleKeyDown)
@@ -219,6 +224,30 @@ export const SourcesTab: React.FC = () => {
       document.removeEventListener("keydown", handleKeyDown)
     }
   }, [feedToolsOpen])
+
+  const handleFeedToolsMenuKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      feedToolsMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? []
+    )
+    if (items.length === 0) return
+    const currentIndex = items.findIndex((item) => item === document.activeElement)
+    let nextIndex: number | null = null
+    if (event.key === "ArrowDown") {
+      nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length
+    } else if (event.key === "ArrowUp") {
+      nextIndex = currentIndex < 0 ? items.length - 1 : (currentIndex - 1 + items.length) % items.length
+    } else if (event.key === "Home") {
+      nextIndex = 0
+    } else if (event.key === "End") {
+      nextIndex = items.length - 1
+    } else if (event.key === "Tab") {
+      setFeedToolsOpen(false)
+      return
+    }
+    if (nextIndex == null) return
+    event.preventDefault()
+    items[nextIndex]?.focus()
+  }, [])
   const [showAdvancedColumns, setShowAdvancedColumns] = useState<boolean>(() => {
     const stored = readStoredDisclosureState(SOURCES_ADVANCED_COLUMNS_STORAGE_KEY)
     return stored ?? false
@@ -490,6 +519,7 @@ export const SourcesTab: React.FC = () => {
       source.watchlist_ids.length > 1
     let confirmModalRef: { destroy: () => void } | null = null
     confirmModalRef = modal.confirm({
+      rootClassName: "watchlists-portal",
       title: sharedAcrossWatchlists
         ? t("watchlists:sources.deleteOrDetachTitle", "Remove or delete shared feed?")
         : usageCount > 0
@@ -776,6 +806,7 @@ export const SourcesTab: React.FC = () => {
     if (selectedSources.length === 0) return
     const impacted = countToggleImpact(selectedSources, active)
     modal.confirm({
+      rootClassName: "watchlists-portal",
       title: active
         ? t("watchlists:sources.bulkEnableConfirmTitle", "Enable selected feeds?")
         : t("watchlists:sources.bulkDisableConfirmTitle", "Disable selected feeds?"),
@@ -822,6 +853,7 @@ export const SourcesTab: React.FC = () => {
     )
 
     modal.confirm({
+      rootClassName: "watchlists-portal",
       title: t(
         "watchlists:sources.bulkDeleteConfirmTitle",
         "Delete {{count}} selected feeds?",
@@ -999,6 +1031,7 @@ export const SourcesTab: React.FC = () => {
         t("watchlists:sources.moveUnknownGroup", "Selected group")
 
     modal.confirm({
+      rootClassName: "watchlists-portal",
       title: t(
         "watchlists:sources.bulkMoveConfirmTitle",
         "Move {{count}} selected feeds?",
@@ -1099,6 +1132,7 @@ export const SourcesTab: React.FC = () => {
 
     if (shouldConfirmMultiSourceCheck(normalizedIds)) {
       modal.confirm({
+        rootClassName: "watchlists-portal",
         title: t(
           "watchlists:sources.checkNowMultiConfirmTitle",
           "Check {{count}} sources now?",
@@ -1174,9 +1208,19 @@ export const SourcesTab: React.FC = () => {
         void refreshSourceCatalog()
       }
       if (failed === 0) {
-        message.success(`Resumed ${succeeded} paused ${succeeded === 1 ? "feed" : "feeds"}`)
+        message.success(
+          t("watchlists:sources.resumedPausedSuccess", "Resumed {{count}} paused feeds", {
+            count: succeeded
+          })
+        )
       } else if (succeeded > 0) {
-        message.warning(`Resumed ${succeeded} paused feeds, ${failed} failed`)
+        message.warning(
+          t(
+            "watchlists:sources.resumedPausedPartial",
+            "Resumed {{succeeded}} paused feeds, {{failed}} failed",
+            { succeeded, failed }
+          )
+        )
       } else {
         message.error(t("watchlists:sources.toggleError", "Failed to update source"))
       }
@@ -1293,12 +1337,12 @@ export const SourcesTab: React.FC = () => {
     render: (tags: string[]) => (
       <div className="flex flex-wrap gap-1">
         {tags.slice(0, 3).map((tag) => (
-          <Tag key={tag} className="text-xs">
+          <Badge key={tag} variant="secondary" size="sm">
             {tag}
-          </Tag>
+          </Badge>
         ))}
         {tags.length > 3 && (
-          <Tag className="text-xs">+{tags.length - 3}</Tag>
+          <Badge variant="secondary" size="sm">+{tags.length - 3}</Badge>
         )}
       </div>
     )
@@ -1501,11 +1545,11 @@ export const SourcesTab: React.FC = () => {
           </span>
         </Badge>
         {consecutiveNotModified >= 5 && (
-          <Tag>
+          <Badge variant="secondary" size="sm">
             {t("watchlists:sources.unchangedChecks", "No new items in {{count}} checks", {
               count: consecutiveNotModified
             })}
-          </Tag>
+          </Badge>
         )}
         {hasBackoff && (
           <Tooltip title={new Date(deferUntil).toLocaleString()}>
@@ -1531,8 +1575,44 @@ export const SourcesTab: React.FC = () => {
     )
   }
 
+  const clearAllSourceFilters = useCallback(() => {
+    setSelectedGroupId(null)
+    setSelectedTagName(null)
+    setSelectedTypeFilter(null)
+    setSelectedHealthFilter(null)
+    setSourcesSearch("")
+    setSourcesPage(1)
+  }, [setSelectedGroupId, setSelectedTagName, setSourcesPage, setSourcesSearch])
+
+  const renderSourcesEmptyState = () => (
+    <Empty
+      image={Empty.PRESENTED_IMAGE_SIMPLE}
+      description={t(
+        hasActiveFilters
+          ? "watchlists:sources.emptyTableFiltered"
+          : "watchlists:sources.emptyTableDescription",
+        tableEmptyDescription
+      )}
+    >
+      {hasActiveFilters ? (
+        <Button size="small" onClick={clearAllSourceFilters}>
+          {t("watchlists:jobs.clearFilters", "Clear filters")}
+        </Button>
+      ) : (
+        <Button type="primary" size="small" onClick={handleOpenNewSourceForm}>
+          {t("watchlists:sources.addFeed", "Add Feed")}
+        </Button>
+      )}
+    </Empty>
+  )
+
   const renderConstrainedSourceList = () => (
     <div className="space-y-3" data-testid="watchlists-sources-constrained-list">
+      {!sourcesLoading && (!Array.isArray(sources) || sources.length === 0) ? (
+        <div className="rounded-lg border border-border bg-surface p-4">
+          {renderSourcesEmptyState()}
+        </div>
+      ) : null}
       {(Array.isArray(sources) ? sources : []).map((source) => {
         const groupCount = toNormalizedGroupIds(source).length
         const sourceTags = Array.isArray(source.tags) ? source.tags : []
@@ -1592,12 +1672,12 @@ export const SourcesTab: React.FC = () => {
 
             <div className="mt-3 flex flex-wrap gap-1.5">
               {sourceTags.slice(0, 4).map((tag) => (
-                <Tag key={tag}>{tag}</Tag>
+                <Badge key={tag} variant="secondary" size="sm">{tag}</Badge>
               ))}
-              {sourceTags.length > 4 ? <Tag>+{sourceTags.length - 4}</Tag> : null}
-              <Tag>
+              {sourceTags.length > 4 ? <Badge variant="secondary" size="sm">+{sourceTags.length - 4}</Badge> : null}
+              <Badge variant="secondary" size="sm">
                 {t("watchlists:sources.groupCount", "{{count}} groups", { count: groupCount })}
-              </Tag>
+              </Badge>
             </div>
 
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
@@ -1727,14 +1807,14 @@ export const SourcesTab: React.FC = () => {
             allowClear
             className="w-36"
             options={[
-              { label: "RSS", value: "rss" },
-              { label: "Site", value: "site" },
-              { label: "Forum", value: "forum" }
+              { label: t("watchlists:sources.types.rss", "RSS"), value: "rss" },
+              { label: t("watchlists:sources.types.site", "Site"), value: "site" },
+              { label: t("watchlists:sources.types.forum", "Forum"), value: "forum" }
             ]}
           />
           <Select
-            aria-label="Filter by status"
-            placeholder="All statuses"
+            aria-label={t("watchlists:sources.filterByStatus", "Filter by status")}
+            placeholder={t("watchlists:sources.allStatuses", "All statuses")}
             value={selectedHealthFilter}
             onChange={(value) => {
               setSelectedHealthFilter((value as SourceHealthCategory | null) ?? null)
@@ -1744,10 +1824,10 @@ export const SourcesTab: React.FC = () => {
             className="w-40"
             data-testid="watchlists-sources-health-filter"
             options={[
-              { label: "Healthy", value: "healthy" },
-              { label: "Paused", value: "paused" },
-              { label: "Error / Backoff", value: "error" },
-              { label: "Inactive", value: "inactive" }
+              { label: t("watchlists:sources.healthOptions.healthy", "Healthy"), value: "healthy" },
+              { label: t("watchlists:sources.healthOptions.paused", "Paused"), value: "paused" },
+              { label: t("watchlists:sources.healthOptions.error", "Error / Backoff"), value: "error" },
+              { label: t("watchlists:sources.healthOptions.inactive", "Inactive"), value: "inactive" }
             ]}
           />
         </div>
@@ -1759,7 +1839,9 @@ export const SourcesTab: React.FC = () => {
               onClick={() => void handleResumeAllPaused()}
               data-testid="watchlists-sources-resume-paused"
             >
-              {`Resume paused (${serverPausedCount})`}
+              {t("watchlists:sources.resumePausedCount", "Resume paused ({{count}})", {
+                count: serverPausedCount
+              })}
             </Button>
           )}
           <Button
@@ -1767,14 +1849,7 @@ export const SourcesTab: React.FC = () => {
             onClick={openStarterLists}
             data-testid="watchlists-sources-starter-lists"
           >
-            {t("watchlists:starterLists.toolbarButton", "Starter Lists")}
-          </Button>
-          <Button
-            icon={<Compass className="h-4 w-4" />}
-            onClick={openDiscoveryChat}
-            data-testid="watchlists-sources-discover-ai"
-          >
-            {t("watchlists:discoveryChat.discoverWithAi", "Discover with AI")}
+            {t("watchlists:starterLists.toolbarButton", "Starter Packs")}
           </Button>
           <Tooltip title={t("watchlists:sources.importTooltip", "Import feeds from an OPML file (standard RSS reader export format)")}>
             <Button
@@ -1786,24 +1861,53 @@ export const SourcesTab: React.FC = () => {
           </Tooltip>
           <div ref={feedToolsRef} className="relative">
             <Button
+              ref={feedToolsTriggerRef}
               icon={<MoreHorizontal className="h-4 w-4" aria-hidden />}
               aria-label={t("watchlists:sources.feedTools", "Feed tools")}
               aria-haspopup="menu"
               aria-expanded={feedToolsOpen}
               data-testid="watchlists-sources-tools-menu"
               onClick={() => setFeedToolsOpen((open) => !open)}
+              onKeyDown={(event) => {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault()
+                  setFeedToolsOpen(true)
+                  requestAnimationFrame(() => {
+                    feedToolsMenuRef.current
+                      ?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')
+                      ?.focus()
+                  })
+                }
+              }}
             >
               {t("watchlists:sources.feedTools", "Feed tools")}
             </Button>
             {feedToolsOpen && (
               <div
+                ref={feedToolsMenuRef}
                 role="menu"
                 aria-label={t("watchlists:sources.feedTools", "Feed tools")}
                 data-testid="watchlists-sources-tools-popover"
-                className="absolute right-0 top-full z-30 mt-1 flex w-56 flex-col gap-1 rounded-lg border border-border bg-surface p-1.5 shadow-lg"
+                onKeyDown={handleFeedToolsMenuKeyDown}
+                className="absolute end-0 top-full z-30 mt-1 flex w-56 flex-col gap-1 rounded-lg border border-border bg-surface p-1.5 shadow-lg"
               >
                 <Button
                   type="text"
+                  role="menuitem"
+                  block
+                  className="justify-start"
+                  icon={<Compass className="h-4 w-4" />}
+                  data-testid="watchlists-sources-discover-ai"
+                  onClick={() => {
+                    setFeedToolsOpen(false)
+                    openDiscoveryChat()
+                  }}
+                >
+                  {t("watchlists:discoveryChat.discoverWithAi", "Discover with AI")}
+                </Button>
+                <Button
+                  type="text"
+                  role="menuitem"
                   block
                   className="justify-start"
                   icon={<RefreshCw className="h-4 w-4" />}
@@ -1817,6 +1921,7 @@ export const SourcesTab: React.FC = () => {
                 </Button>
                 <Button
                   type="text"
+                  role="menuitem"
                   block
                   className="justify-start"
                   icon={<Download className="h-4 w-4" />}
@@ -1829,6 +1934,7 @@ export const SourcesTab: React.FC = () => {
                 </Button>
                 <Button
                   type="text"
+                  role="menuitem"
                   block
                   className="justify-start"
                   data-testid="watchlists-sources-advanced-toggle"
@@ -1985,7 +2091,7 @@ export const SourcesTab: React.FC = () => {
                   onClick={openStarterLists}
                   data-testid="watchlists-sources-empty-starter-lists"
                 >
-                  {t("watchlists:starterLists.emptyStateButton", "Browse starter lists")}
+                  {t("watchlists:starterLists.emptyStateButton", "Browse starter packs")}
                 </Button>
                 <Button
                   size="large"
@@ -2044,17 +2150,7 @@ export const SourcesTab: React.FC = () => {
                 aria-label={t("watchlists:sources.tableAria", "Feeds table")}
                 loading={sourcesLoading}
                 locale={{
-                  emptyText: (
-                    <Empty
-                      image={Empty.PRESENTED_IMAGE_SIMPLE}
-                      description={t(
-                        hasActiveFilters
-                          ? "watchlists:sources.emptyTableFiltered"
-                          : "watchlists:sources.emptyTableDescription",
-                        tableEmptyDescription
-                      )}
-                    />
-                  )
+                  emptyText: renderSourcesEmptyState()
                 }}
                 rowSelection={{
                   selectedRowKeys,

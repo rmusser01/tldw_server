@@ -1,6 +1,6 @@
 import React from "react"
 import { Button, Checkbox, Progress } from "antd"
-import { MessageSquare } from "lucide-react"
+import { ChevronRight, MessageSquare } from "lucide-react"
 import type { TFunction } from "i18next"
 import { Badge } from "@/components/ui/primitives"
 
@@ -73,18 +73,22 @@ export const ItemsBulkBar: React.FC<ItemsBulkBarProps> = ({
   t
 }) => (
   <details
-    className="sticky top-0 z-10 rounded-lg border border-border bg-surface/95 backdrop-blur-sm"
+    className="group sticky top-0 z-10 rounded-lg border border-border bg-surface/95 backdrop-blur-sm"
     open={toolsOpen}
     data-testid="watchlists-items-tools"
   >
     <summary
-      className="flex cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-sm text-text-muted"
+      className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-1.5 text-sm text-text-muted [&::-webkit-details-marker]:hidden"
       onClick={(event) => {
         event.preventDefault()
         onToggleToolsOpen()
       }}
     >
-      <span className="flex items-center gap-2">
+      <span className="flex items-center gap-1.5">
+        <ChevronRight
+          className="h-3.5 w-3.5 shrink-0 text-text-subtle transition-transform group-open:rotate-90"
+          aria-hidden="true"
+        />
         <span>{t("watchlists:items.bulkToolsToggle", "Bulk actions")}</span>
         {selectedCount > 0 && !toolsOpen && (
           <Badge variant="primary" size="sm">
@@ -119,73 +123,83 @@ export const ItemsBulkBar: React.FC<ItemsBulkBarProps> = ({
         {!isConstrained && reportAction}
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center gap-2">
+      <div className="mt-2 space-y-1.5">
         {selectedCount > 0 && (
-          <p role="status" className="text-xs text-text-muted">
+          <p role="status" className="m-0 text-xs text-text-muted">
             {canReport
               ? t("watchlists:items.batch.pageOnly", "Changing page or filters clears checks. Your report queue stays saved.")
               : t("watchlists:items.batch.chooseScope", "Choose a Watchlist before combining updates across runs.")}
           </p>
         )}
-        <Button
-          size="small"
-          onClick={onMarkSelectedReviewed}
-          disabled={selectedUnreviewedCount === 0 || batchReviewScope !== null || collectingAllFiltered}
-          loading={batchReviewScope === "selected"}
-          data-testid="watchlists-items-mark-selected"
-        >
-          {t("watchlists:items.batch.markSelected", "Mark selected as reviewed")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="small"
+            onClick={onMarkSelectedReviewed}
+            disabled={selectedUnreviewedCount === 0 || batchReviewScope !== null || collectingAllFiltered}
+            loading={batchReviewScope === "selected"}
+            data-testid="watchlists-items-mark-selected"
+          >
+            {t("watchlists:items.batch.markSelected", "Mark selected as reviewed")}
+          </Button>
 
-        <Button
-          size="small"
-          onClick={onMarkSelectedUnread}
-          disabled={selectedReviewedCount === 0 || batchReviewScope !== null || collectingAllFiltered}
-          data-testid="watchlists-items-mark-selected-unread"
-        >
-          {t("watchlists:items.batch.markSelectedUnread", "Mark selected unread")}
-        </Button>
+          <Button
+            size="small"
+            onClick={onMarkSelectedUnread}
+            disabled={selectedReviewedCount === 0 || batchReviewScope !== null || collectingAllFiltered}
+            data-testid="watchlists-items-mark-selected-unread"
+          >
+            {t("watchlists:items.batch.markSelectedUnread", "Mark selected unread")}
+          </Button>
 
-        <Button
-          size="small"
-          onClick={onQueueSelectedForBriefing}
-          disabled={selectedUnqueuedCount === 0 || batchReviewScope !== null || collectingAllFiltered}
-          data-testid="watchlists-items-queue-selected"
-        >
-          {t("watchlists:items.batch.queueSelected", "Queue for briefing")}
-        </Button>
+          <Button
+            size="small"
+            onClick={onQueueSelectedForBriefing}
+            disabled={selectedUnqueuedCount === 0 || batchReviewScope !== null || collectingAllFiltered}
+            data-testid="watchlists-items-queue-selected"
+          >
+            {t("watchlists:items.batch.queueSelected", "Queue for report")}
+          </Button>
+        </div>
 
-        <Button
-          size="small"
-          onClick={onMarkPageReviewed}
-          disabled={pageUnreviewedCount === 0 || batchReviewScope !== null || collectingAllFiltered}
-          loading={batchReviewScope === "page"}
-          data-testid="watchlists-items-mark-page"
-        >
-          {t("watchlists:items.batch.markPage", "Mark page as reviewed")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-1.5">
+          <Button
+            size="small"
+            onClick={onMarkPageReviewed}
+            disabled={pageUnreviewedCount === 0 || batchReviewScope !== null || collectingAllFiltered}
+            loading={batchReviewScope === "page"}
+            data-testid="watchlists-items-mark-page"
+          >
+            {t("watchlists:items.batch.markPage", "Mark page as reviewed")}
+          </Button>
 
-        <Button
-          size="small"
-          onClick={onMarkAllFilteredReviewed}
-          disabled={batchReviewScope !== null}
-          loading={batchReviewScope === "allFiltered" || collectingAllFiltered}
-          data-testid="watchlists-items-mark-all-filtered"
-        >
-          {t("watchlists:items.batch.markAllFiltered", "Mark all filtered updates")}
-        </Button>
+          <Button
+            size="small"
+            type="text"
+            onClick={onMarkAllFilteredReviewed}
+            disabled={
+              (allFilteredUnreadEstimate === 0 && pageUnreviewedCount === 0) ||
+              batchReviewScope !== null ||
+              collectingAllFiltered
+            }
+            loading={batchReviewScope === "allFiltered" || collectingAllFiltered}
+            data-testid="watchlists-items-mark-all-filtered"
+          >
+            {t("watchlists:items.batch.markAllFiltered", "Mark all filtered updates")}
+          </Button>
 
-        <Button
-          size="small"
-          icon={<MessageSquare className="h-3.5 w-3.5" />}
-          onClick={onChatAboutSelected}
-          disabled={selectedCount === 0}
-          data-testid="watchlists-items-chat-selected"
-        >
-          {t("watchlists:items.batch.chatSelected", "Chat about selected ({{count}})", {
-            count: selectedCount
-          })}
-        </Button>
+          <Button
+            size="small"
+            type="text"
+            icon={<MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={onChatAboutSelected}
+            disabled={selectedCount === 0}
+            data-testid="watchlists-items-chat-selected"
+          >
+            {t("watchlists:items.batch.chatSelected", "Chat about selected ({{count}})", {
+              count: selectedCount
+            })}
+          </Button>
+        </div>
       </div>
 
       {collectingAllFiltered && (

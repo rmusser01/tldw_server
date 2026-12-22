@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Button, Modal, Select, Space, Switch, Table, Tag, Upload } from "antd"
+import { Button, Modal, Select, Space, Switch, Table, Upload } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import type { RcFile } from "antd/es/upload/interface"
 import { UploadCloud } from "lucide-react"
@@ -764,6 +764,7 @@ export const SourcesBulkImport: React.FC<SourcesBulkImportProps> = ({
 
   return (
     <Modal
+      rootClassName="watchlists-portal"
       title={t("watchlists:sources.importTitle", "Import OPML")}
       open={open}
       onCancel={onClose}

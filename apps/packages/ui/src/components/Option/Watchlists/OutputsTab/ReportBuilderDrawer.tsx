@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { Button, Checkbox, Drawer, Empty, Input, Select, Spin, Tag } from "antd"
+import { Button, Checkbox, Drawer, Empty, Input, Select, Spin } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { useTranslation } from "react-i18next"
 import { useAssertCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
@@ -422,6 +422,7 @@ export const ReportBuilderDrawer: React.FC<ReportBuilderDrawerProps> = ({
 
   return (
     <Drawer
+      rootClassName="watchlists-portal"
       title={t("watchlists:reports.builder.title", "Create report")}
       placement="right"
       open={open}

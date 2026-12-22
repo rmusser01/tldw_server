@@ -414,7 +414,7 @@ describe("WatchlistsPlaygroundPage help surfaces", () => {
       href: string
       label: string
     }> = [
-      { tab: "overview", href: WATCHLISTS_TAB_HELP_DOCS.overview, label: "Overview guidance" },
+      { tab: "overview", href: WATCHLISTS_TAB_HELP_DOCS.overview, label: "Briefing guidance" },
       { tab: "sources", href: WATCHLISTS_TAB_HELP_DOCS.sources, label: "Feeds setup" },
       { tab: "jobs", href: WATCHLISTS_TAB_HELP_DOCS.jobs, label: "Monitor scheduling" },
       { tab: "runs", href: WATCHLISTS_TAB_HELP_DOCS.runs, label: "Activity guidance" },

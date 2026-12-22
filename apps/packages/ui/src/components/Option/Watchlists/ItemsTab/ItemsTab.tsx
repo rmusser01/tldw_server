@@ -30,9 +30,11 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  Inbox,
   Keyboard,
+  Layers,
   RefreshCw,
-  Rss,
   SlidersHorizontal,
   Sun
 } from "lucide-react"
@@ -56,7 +58,7 @@ import {
   updateScrapedItem
 } from "@/services/watchlists"
 import type { FetchItemsParams } from "@/services/watchlists"
-import { Badge, type BadgeVariant } from "@/components/ui/primitives"
+import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
 import {
   useCancelWatchlistsQuery,
   useInvalidateWatchlists,
@@ -1780,6 +1782,7 @@ export const ItemsTab: React.FC = () => {
     }
     const scopeLabel = getBatchScopeLabel(scope, count)
     modal.confirm({
+      rootClassName: "watchlists-portal",
       title,
       content: t(
         "watchlists:items.batch.confirmDescriptionScoped",
@@ -2157,6 +2160,7 @@ export const ItemsTab: React.FC = () => {
     const preset = viewPresets.find((candidate) => candidate.id === activePresetId)
     if (!preset) return
     modal.confirm({
+      rootClassName: "watchlists-portal",
       title: t("watchlists:items.savedViews.deleteTitle", "Delete saved view?"),
       content: t(
         "watchlists:items.savedViews.deleteDescription",
@@ -2317,6 +2321,7 @@ export const ItemsTab: React.FC = () => {
       const totalChars = getWatchlistChatTotalChars(payload)
       if (totalChars > WATCHLIST_CHAT_CONTENT_WARN_THRESHOLD) {
         modal.confirm({
+          rootClassName: "watchlists-portal",
           title: t("watchlists:items.chatSizeWarningTitle", "Large content warning"),
           content: t(
             "watchlists:items.chatSizeWarningContent",
@@ -2509,50 +2514,68 @@ export const ItemsTab: React.FC = () => {
     onQuickCreate: openQuickCreateFlow
   })
 
-  const smartFeedRows: Array<{ key: SmartFeedFilter; label: string; count: number; icon: React.ReactNode }> = [
+  const smartFeedRows: Array<{
+    key: SmartFeedFilter
+    label: string
+    count: number
+    icon: React.ReactNode
+    tier: "primary" | "secondary"
+  }> = [
     {
       key: "todayUnread",
       label: t("watchlists:items.unreadToday", "New today"),
       count: smartCounts.todayUnread,
-      icon: <Sun className="h-4 w-4" />
+      icon: <Sun className="h-4 w-4" aria-hidden="true" />,
+      tier: "primary"
     },
     {
       key: "unread",
       label: t("watchlists:items.unread", "All Unread"),
       count: smartCounts.unread,
-      icon: <Rss className="h-4 w-4" />
-    },
-    {
-      key: "today",
-      label: t("watchlists:items.today", "Collected today"),
-      count: smartCounts.today,
-      icon: <Rss className="h-4 w-4" />
+      icon: <Inbox className="h-4 w-4" aria-hidden="true" />,
+      tier: "primary"
     },
     {
       key: "alertMatches",
       label: t("watchlists:items.alertMatches", "Alert matches"),
       count: smartCounts.alertMatches,
-      icon: <Bell className="h-4 w-4" />
-    },
-    {
-      key: "reviewed",
-      label: t("watchlists:items.reviewedOnly", "Reviewed"),
-      count: smartCounts.reviewed,
-      icon: <CheckCircle2 className="h-4 w-4" />
+      icon: <Bell className="h-4 w-4" aria-hidden="true" />,
+      tier: "primary"
     },
     {
       key: "queued",
       label: t("watchlists:items.reportQueue", "Report queue"),
       count: smartCounts.queued,
-      icon: <Bookmark className="h-4 w-4" />
+      icon: <Bookmark className="h-4 w-4" aria-hidden="true" />,
+      tier: "primary"
+    },
+    {
+      key: "today",
+      label: t("watchlists:items.today", "Collected today"),
+      count: smartCounts.today,
+      icon: <Clock className="h-3.5 w-3.5" aria-hidden="true" />,
+      tier: "secondary"
+    },
+    {
+      key: "reviewed",
+      label: t("watchlists:items.reviewedOnly", "Reviewed"),
+      count: smartCounts.reviewed,
+      icon: <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />,
+      tier: "secondary"
     },
     {
       key: "all",
       label: t("watchlists:items.filters.all", "All"),
       count: smartCounts.all,
-      icon: <RefreshCw className="h-4 w-4" />
+      icon: <Layers className="h-3.5 w-3.5" aria-hidden="true" />,
+      tier: "secondary"
     }
   ]
+
+  const activeListFilterCount =
+    (statusFilter !== "all" ? 1 : 0) +
+    (groupStories ? 1 : 0) +
+    (showHiddenNoise ? 1 : 0)
 
   const selectedItemIndex = useMemo(
     () => (selectedItem ? displayedItems.findIndex((entry) => entry.id === selectedItem.id) : -1),
@@ -2686,7 +2709,7 @@ export const ItemsTab: React.FC = () => {
       <div
         className="overflow-hidden rounded-2xl border border-border bg-surface"
         data-testid="watchlists-items-layout">
-        <div className="grid grid-cols-1 lg:h-[calc(100dvh-7rem)] lg:min-h-[560px] lg:grid-cols-[minmax(340px,40%)_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)] xl:grid-cols-[240px_minmax(360px,34%)_minmax(0,1fr)] xl:grid-rows-1">
+        <div className="grid grid-cols-1 lg:h-[calc(100dvh-14.5rem)] lg:min-h-[540px] lg:grid-cols-[minmax(340px,40%)_minmax(0,1fr)] lg:grid-rows-[auto_minmax(0,1fr)] xl:grid-cols-[240px_minmax(360px,34%)_minmax(0,1fr)] xl:grid-rows-1">
           <ItemsSidebar
             filtersOpen={filtersOpen}
             onToggleFiltersOpen={() => setFiltersOpen((open) => !open)}
@@ -2734,7 +2757,7 @@ export const ItemsTab: React.FC = () => {
             className="flex min-h-0 flex-col border-b border-border p-3 lg:border-b-0 lg:border-r"
             aria-label={t("watchlists:items.articleListRegionAria", "Updates list and triage controls")}
             data-testid="watchlists-items-list-pane">
-            <div className="mb-2 space-y-2 lg:max-h-[55%] lg:overflow-y-auto">
+            <div className="mb-2 space-y-2 pb-1 lg:max-h-[75%] lg:overflow-y-auto">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-baseline gap-2">
                   <h2 className="truncate text-lg font-semibold text-text">{selectedSourceName}</h2>
@@ -2767,7 +2790,7 @@ export const ItemsTab: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Search
                   ref={searchInputRef}
                   placeholder={t("watchlists:items.searchPlaceholder", "Search updates...")}
@@ -2777,6 +2800,7 @@ export const ItemsTab: React.FC = () => {
                     setItemsPage(1)
                   }}
                   allowClear
+                  className="min-w-[160px] flex-1"
                 />
                 <Select<ReaderSortMode>
                   size="small"
@@ -2800,102 +2824,124 @@ export const ItemsTab: React.FC = () => {
                     }
                   ]}
                   onChange={(nextSortMode) => handleSortModeChange(nextSortMode)}
-                  className="min-w-[150px]"
+                  className="min-w-[132px]"
                   aria-label={t("watchlists:items.sort.label", "Sort")}
                   data-testid="watchlists-items-sort-select"
                 />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-text-muted">
-                      {t("watchlists:items.descriptionRows", "Description rows")}
-                    </span>
-                    <Select<number>
-                      aria-label={t("watchlists:items.descriptionRows", "Description rows")}
-                      size="small"
-                      className="min-w-[3.5rem]"
-                      virtual={false}
-                      options={DESCRIPTION_ROW_OPTIONS}
-                      value={descriptionRows}
-                      onChange={(value) => {
-                        setDescriptionRows(value)
-                        try {
-                          window.localStorage.setItem(DESCRIPTION_ROWS_STORAGE_KEY, String(value))
-                        } catch {
-                          // The display setting also works when browser storage is unavailable.
-                        }
-                      }}
-                    />
-                  </div>
-                  <Checkbox
-                    checked={groupStories}
-                    onChange={(event) => {
-                      setGroupStories(event.target.checked)
-                      try {
-                        window.localStorage.setItem(ITEMS_GROUP_STORIES_STORAGE_KEY, event.target.checked ? "1" : "0")
-                      } catch {
-                        // Ignore storage write errors (private browsing, quota, etc.)
-                      }
-                    }}
-                  >
-                    {t("watchlists:items.stories.group", "Group by story")}
-                  </Checkbox>
-                  <Tooltip
-                    title={t(
-                      "watchlists:items.showHiddenTooltip",
-                      "Include filtered and duplicate items excluded from the default feed"
-                    )}
-                  >
-                    <Checkbox
-                      checked={showHiddenNoise}
-                      onChange={(event) => {
-                        setShowHiddenNoise(event.target.checked)
-                        setItemsPage(1)
-                      }}
-                      data-testid="watchlists-items-show-hidden"
-                    >
-                      {t("watchlists:items.showHidden", "Show hidden")}
-                    </Checkbox>
-                  </Tooltip>
-                  {groupStories && storiesQuery.isError ? (
-                    <span className="text-xs text-text-muted" role="status">
-                      {t("watchlists:items.stories.error", "Stories could not be grouped. Showing every update.")}
-                    </span>
-                  ) : groupStories && stories && arranged.feedsByFirstItem.size === 0 ? (
-                    <span className="text-xs text-text-muted" role="status">
-                      {t("watchlists:items.stories.none", "No story on this page is in more than one feed.")}
-                    </span>
-                  ) : null}
-                </div>
                 <Button
                   size="small"
-                  type="text"
+                  type={pipelineFiltersOpen || activeListFilterCount > 0 ? "default" : "text"}
                   icon={<SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />}
                   aria-expanded={pipelineFiltersOpen || statusFilter !== "all"}
-                  onClick={() => setPipelineFiltersOpen((open) => !open)}
+                  onClick={() =>
+                    setPipelineFiltersOpen((open) => {
+                      const next = !open
+                      if (next && selectedItemIds.length === 0) {
+                        setToolsOpen(false)
+                      }
+                      return next
+                    })
+                  }
                   data-testid="watchlists-items-pipeline-filters-toggle"
                 >
-                  {t("watchlists:items.showPipelineFilters", "Show pipeline filters")}
+                  <span>{t("watchlists:items.filtersAndDisplay", "Filters")}</span>
+                  {activeListFilterCount > 0 && (
+                    <Badge variant="primary" size="sm" className="ms-1">
+                      {activeListFilterCount}
+                    </Badge>
+                  )}
                 </Button>
               </div>
 
+              {(groupStories && storiesQuery.isError) ||
+              (groupStories && stories && arranged.feedsByFirstItem.size === 0) ? (
+                <div className="text-xs text-text-muted" role="status">
+                  {groupStories && storiesQuery.isError
+                    ? t(
+                        "watchlists:items.stories.error",
+                        "Stories could not be grouped. Showing every update."
+                      )
+                    : t(
+                        "watchlists:items.stories.none",
+                        "No story on this page is in more than one feed."
+                      )}
+                </div>
+              ) : null}
+
               {(pipelineFiltersOpen || statusFilter !== "all") && (
-                <Segmented<ReaderStatusFilter>
-                  block
-                  size="small"
-                  aria-label={t("watchlists:items.filters.label", "Collected text")}
-                  value={statusFilter}
-                  onChange={(value) => handleStatusChange(value)}
-                  data-testid="watchlists-items-pipeline-filters"
-                  options={[
-                    { label: t("watchlists:items.filters.all", "All"), value: "all" },
-                    { label: t("watchlists:items.filters.ingested", "Full text"), value: "ingested" },
-                    { label: t("watchlists:items.filters.summary", "Summary"), value: "error" },
-                    { label: t("watchlists:items.filters.filtered", "Filtered out"), value: "filtered" },
-                    { label: t("watchlists:items.filters.duplicates", "Duplicates"), value: "duplicate" }
-                  ]}
-                />
+                <div className="space-y-2.5 rounded-lg border border-border bg-surface2/50 p-2.5">
+                  <div className="overflow-x-auto pb-0.5">
+                    <Segmented<ReaderStatusFilter>
+                      size="small"
+                      style={{ width: "max-content" }}
+                      className="min-w-max"
+                      aria-label={t("watchlists:items.filters.label", "Collected text")}
+                      value={statusFilter}
+                      onChange={(value) => handleStatusChange(value)}
+                      data-testid="watchlists-items-pipeline-filters"
+                      options={[
+                        { label: t("watchlists:items.filters.all", "All"), value: "all" },
+                        { label: t("watchlists:items.filters.ingested", "Full text"), value: "ingested" },
+                        { label: t("watchlists:items.filters.summary", "Summary"), value: "error" },
+                        { label: t("watchlists:items.filters.filtered", "Filtered out"), value: "filtered" },
+                        { label: t("watchlists:items.filters.duplicates", "Duplicates"), value: "duplicate" }
+                      ]}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs text-text-muted">
+                        {t("watchlists:items.descriptionRows", "Description rows")}
+                      </span>
+                      <Select<number>
+                        aria-label={t("watchlists:items.descriptionRows", "Description rows")}
+                        size="small"
+                        className="min-w-[3.5rem]"
+                        virtual={false}
+                        options={DESCRIPTION_ROW_OPTIONS}
+                        value={descriptionRows}
+                        onChange={(value) => {
+                          setDescriptionRows(value)
+                          try {
+                            window.localStorage.setItem(DESCRIPTION_ROWS_STORAGE_KEY, String(value))
+                          } catch {
+                            // The display setting also works when browser storage is unavailable.
+                          }
+                        }}
+                      />
+                    </div>
+                    <Checkbox
+                      checked={groupStories}
+                      onChange={(event) => {
+                        setGroupStories(event.target.checked)
+                        try {
+                          window.localStorage.setItem(ITEMS_GROUP_STORIES_STORAGE_KEY, event.target.checked ? "1" : "0")
+                        } catch {
+                          // Ignore storage write errors (private browsing, quota, etc.)
+                        }
+                      }}
+                    >
+                      {t("watchlists:items.stories.group", "Group by story")}
+                    </Checkbox>
+                    <Tooltip
+                      title={t(
+                        "watchlists:items.showHiddenTooltip",
+                        "Include filtered and duplicate items excluded from the default feed"
+                      )}
+                    >
+                      <Checkbox
+                        checked={showHiddenNoise}
+                        onChange={(event) => {
+                          setShowHiddenNoise(event.target.checked)
+                          setItemsPage(1)
+                        }}
+                        data-testid="watchlists-items-show-hidden"
+                      >
+                        {t("watchlists:items.showHidden", "Show hidden")}
+                      </Checkbox>
+                    </Tooltip>
+                  </div>
+                </div>
               )}
 
               {smartFilter === "queued" && (
@@ -3003,24 +3049,63 @@ export const ItemsTab: React.FC = () => {
                 <div className="flex items-center justify-center py-12">
                   <Spin />
                 </div>
+              ) : itemsQuery.isError ? (
+                <div className="p-2" data-testid="watchlists-items-load-error">
+                  <Alert
+                    variant="error"
+                    title={t("watchlists:items.fetchError", "Failed to load updates")}
+                    action={{
+                      label: t("watchlists:errors.retry", "Retry"),
+                      onClick: refreshItemsView,
+                      loading: itemsQuery.isFetching
+                    }}
+                  />
+                </div>
               ) : displayedItems.length === 0 ? (
-                <Empty
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={
-                    trulyEmptyWatchlists
-                      ? t(
-                          "watchlists:items.emptyNoWatchlists",
-                          "No watchlist feeds yet. Create a watchlist to start collecting updates."
-                        )
-                      : t("watchlists:items.empty", "No updates found")
-                  }
-                >
-                  {trulyEmptyWatchlists ? (
-                    <Button type="primary" onClick={openQuickCreateFlow}>
-                      {t("watchlists:items.createWatchlist", "Create a watchlist")}
-                    </Button>
-                  ) : null}
-                </Empty>
+                (() => {
+                  const hasActiveItemFilter = Boolean(
+                    itemsSearch.trim() ||
+                      statusFilter !== "all" ||
+                      selectedSourceId != null ||
+                      selectedGroupId != null ||
+                      smartFilter !== "all" ||
+                      showHiddenNoise
+                  )
+                  return (
+                    <Empty
+                      image={Empty.PRESENTED_IMAGE_SIMPLE}
+                      description={
+                        trulyEmptyWatchlists
+                          ? t(
+                              "watchlists:items.emptyNoWatchlists",
+                              "No watchlist feeds yet. Create a watchlist to start collecting updates."
+                            )
+                          : t("watchlists:items.empty", "No updates found")
+                      }
+                    >
+                      {trulyEmptyWatchlists ? (
+                        <Button type="primary" onClick={openQuickCreateFlow}>
+                          {t("watchlists:items.createWatchlist", "Create a watchlist")}
+                        </Button>
+                      ) : hasActiveItemFilter ? (
+                        <Button
+                          size="small"
+                          onClick={() => {
+                            setStoreItemsSearch("")
+                            handleStatusChange("all")
+                            handleSourceSelect(null)
+                            handleGroupSelect(null)
+                            handleSmartFilterChange("all")
+                            setShowHiddenNoise(false)
+                            setItemsPage(1)
+                          }}
+                        >
+                          {t("watchlists:jobs.clearFilters", "Clear filters")}
+                        </Button>
+                      ) : null}
+                    </Empty>
+                  )
+                })()
               ) : (() => {
                 const renderItemRow = (item: ScrapedItem) => {
                   const sourceLabel =
@@ -3155,6 +3240,7 @@ export const ItemsTab: React.FC = () => {
 
       {/* Mobile / Narrow-viewport Slide-Over Article Drawer (< 1024px) */}
       <Drawer
+        rootClassName="watchlists-portal"
         open={mobileReaderOpen && Boolean(selectedItem)}
         onClose={() => setMobileReaderOpen(false)}
         size="100%"
@@ -3240,6 +3326,7 @@ export const ItemsTab: React.FC = () => {
           )}
 
       <Modal
+        rootClassName="watchlists-portal"
         title={t("watchlists:items.savedViews.saveTitle", "Save current view")}
         open={saveViewModalOpen}
         onCancel={() => {
@@ -3271,6 +3358,7 @@ export const ItemsTab: React.FC = () => {
       </Modal>
 
       <Modal
+        rootClassName="watchlists-portal"
         title={t("watchlists:items.shortcuts.title", "Keyboard shortcuts")}
         open={shortcutsOpen}
         onCancel={closeShortcuts}

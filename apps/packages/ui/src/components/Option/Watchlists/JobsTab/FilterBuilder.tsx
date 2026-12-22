@@ -1,6 +1,6 @@
 import React from "react"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
-import { Button, Input, InputNumber, Select, Switch, Tag, Tooltip } from "antd"
+import { Button, Input, InputNumber, Select, Switch, Tooltip } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { ArrowDown, ArrowUp, Code2, Plus, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
