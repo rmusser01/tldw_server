@@ -1582,6 +1582,7 @@ jobs:
           - name: chat-character-unit-chat
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_completion_precheck.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_auto_summary_coverage.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_dictionary_estimate_tokens_shim_removed.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_dictionary_unit.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_grammar_unit.py
@@ -1620,6 +1621,7 @@ jobs:
           - name: chat-character-integration-chat
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_auto_summary_coverage_api.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_images.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_stream_and_persist.py
           - name: chat-character-integration-context
@@ -3387,6 +3389,7 @@ jobs:
           - name: chat-character-unit-chat
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_completion_precheck.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_auto_summary_coverage.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_dictionary_estimate_tokens_shim_removed.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_dictionary_unit.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_grammar_unit.py
@@ -3425,6 +3428,7 @@ jobs:
           - name: chat-character-integration-chat
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_auto_summary_coverage_api.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_images.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_stream_and_persist.py
           - name: chat-character-integration-context
@@ -4931,6 +4935,7 @@ jobs:
           - name: chat-character-unit-chat
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_completion_precheck.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_auto_summary_coverage.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_dictionary_estimate_tokens_shim_removed.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_dictionary_unit.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_grammar_unit.py
@@ -4969,6 +4974,7 @@ jobs:
           - name: chat-character-integration-chat
             paths: >-
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_auto_routing.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_auto_summary_coverage_api.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_images.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_chat_stream_and_persist.py
           - name: chat-character-integration-context
