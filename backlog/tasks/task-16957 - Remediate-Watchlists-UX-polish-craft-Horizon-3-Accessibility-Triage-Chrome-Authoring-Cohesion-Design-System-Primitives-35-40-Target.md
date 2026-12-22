@@ -1,5 +1,5 @@
 ---
-id: TASK-16955
+id: TASK-16957
 title: "Remediate Watchlists UX polish & craft \u2014 Horizon 3 (Accessibility, Triage\
   \ Chrome, Authoring Cohesion, Design-System Primitives, \u226535/40 Target)"
 status: Done
@@ -9,7 +9,7 @@ labels:
 - webui
 - horizon-3
 dependencies:
-- TASK-16953
+- TASK-16956
 ---
 
 ## Description
@@ -31,6 +31,7 @@ Horizon 3 follow-on polish from the post-H2 dual-agent Impeccable re-critique (b
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR check: ADR required: no. Operates inside Accepted ADR-141 (5-tab cadence IA + opt-in Flat tab bar), ADR-325 (strict:true new TS/TSX modules), ADR-006 (Bandit touched-scope gate), and ADR-059/ADR-084 (Backlog tracking) without changing backend routes, schemas, or durable architecture boundaries.
+Renumbered from TASK-16955 to TASK-16957 after folding stacked Watchlists PRs #5953/#5952/#5950 into PR #5947 (H1 holds TASK-16955, H2 holds TASK-16956).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
