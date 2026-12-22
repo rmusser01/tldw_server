@@ -365,22 +365,6 @@ def _normalize_payload(payload: Any) -> dict[str, Any]:
     return {}
 
 
-def _parse_job_created_at(value: Any) -> datetime | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value
-    if isinstance(value, str):
-        raw = value.strip()
-        if raw.endswith("Z"):
-            raw = raw[:-1] + "+00:00"
-        try:
-            return datetime.fromisoformat(raw)
-        except ValueError:
-            return None
-    return None
-
-
 def _is_truthy(value: str | None) -> bool:
     if value is None:
         return False
@@ -571,68 +555,49 @@ def _collect_jobs_for_batch(
     batch_id: str,
     owner_filter: str | None,
     limit: int = 500,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
-    if not batch_id:
+    """Page indexed and historical candidates together in database order."""
+    if not batch_id or limit <= 0:
         return []
 
-    matched = jm.list_jobs(
-        domain="media_ingest",
-        owner_user_id=owner_filter,
-        batch_group=batch_id,
-        limit=limit,
-        sort_by="created_at",
-        sort_order="desc",
-    )
-    if len(matched) >= limit:
-        return matched[:limit]
-
-    # Jobs created before the indexed ``batch_group`` column carry their batch
-    # only in its payload. They are the only ones the index cannot find, so this
-    # scan reads just those rows: one indexed, empty page when there are none.
-    page_limit = min(500, max(limit, 100))
-    seen_ids = {int(job.get("id")) for job in matched if job.get("id") is not None}
-    cursor_created_at: datetime | None = None
+    matched = []
+    cursor_time: datetime | str | None = None
     cursor_id: int | None = None
-    last_cursor: tuple[datetime, int] | None = None
-
-    while len(matched) < limit:
+    page_size = min(500, offset + limit)
+    while True:
         jobs = jm.list_jobs(
             domain="media_ingest",
             owner_user_id=owner_filter,
-            missing_batch_group=True,
-            limit=page_limit,
-            created_before=cursor_created_at,
+            batch_group=batch_id,
+            include_ungrouped=True,
+            limit=page_size,
+            created_before=cursor_time,
             before_id=cursor_id,
             sort_by="created_at",
             sort_order="desc",
         )
-        if not jobs:
-            break
         for job in jobs:
-            raw_job_id = job.get("id")
-            if raw_job_id is not None and int(raw_job_id) in seen_ids:
+            # Only ungrouped rows need their decrypted payload inspected.
+            if not job.get("batch_group"):
+                payload = _normalize_payload(job.get("payload"))
+                if str(payload.get("batch_id") or "") != batch_id:
+                    continue
+            if offset:
+                offset -= 1
                 continue
-            payload = _normalize_payload(job.get("payload"))
-            if str(payload.get("batch_id") or "") == batch_id:
-                matched.append(job)
-                if raw_job_id is not None:
-                    seen_ids.add(int(raw_job_id))
-                if len(matched) >= limit:
-                    return matched[:limit]
-        if len(jobs) < page_limit:
-            break
-        last_job = jobs[-1]
-        next_created_at = _parse_job_created_at(last_job.get("created_at"))
-        next_id_raw = last_job.get("id")
-        if next_created_at is None or next_id_raw is None:
-            break
-        next_cursor = (next_created_at, int(next_id_raw))
-        if last_cursor == next_cursor:
-            break
-        last_cursor = next_cursor
-        cursor_created_at, cursor_id = next_cursor
-
-    return matched[:limit]
+            matched.append(job)
+            if len(matched) == limit:
+                return matched
+        if len(jobs) < page_size:
+            return matched
+        # Keep SQLite's exact persisted timestamp including trailing zeros.
+        stamp, row_id = jobs[-1].get("created_at"), jobs[-1].get("id")
+        if not stamp or row_id is None or (stamp, int(row_id)) == (cursor_time, cursor_id):
+            return matched
+        cursor_time, cursor_id = stamp, int(row_id)
+        # Avoid a one-row round trip per unrelated historical job on small pages.
+        page_size = max(100, page_size)
 
 
 def _batch_exists_for_any_owner(
@@ -1050,16 +1015,16 @@ async def list_media_ingest_jobs(
     owner_filter = None if _principal_has_admin_claims(principal) else str(current_user.id)
     # Backward compatibility: legacy rows may only have payload.batch_id, so the
     # shared batch collector remains the source of truth for both storage forms.
-    window_end = offset + limit
     collected_jobs = _collect_jobs_for_batch(
         jm=jm,
         batch_id=batch_id,
         owner_filter=owner_filter,
-        limit=window_end + 1,
+        limit=limit + 1,
+        offset=offset,
     )
-    page_jobs = collected_jobs[offset:window_end]
+    page_jobs = collected_jobs[:limit]
     statuses = [_job_to_status(job) for job in page_jobs]
-    has_more = len(collected_jobs) > window_end
+    has_more = len(collected_jobs) > limit
     pagination = build_offset_pagination_meta(
         limit=limit,
         offset=offset,
