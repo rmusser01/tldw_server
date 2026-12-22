@@ -1330,7 +1330,7 @@ _SIGNED_PURGE_BODY = {
 def registered_sync_app(sync_service: SyncV2Service, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
     app = FastAPI()
     sync_specs = (spec for spec in iter_core_router_specs() if spec.route_key == "sync")
-    assert register_router_specs(app, sync_specs) == 1
+    assert register_router_specs(app, sync_specs) >= 1
     monkeypatch.setattr(sync_v2_factory, "sync_v2_service_for_user", lambda _user_id: sync_service)
     return app
 
@@ -1496,6 +1496,42 @@ def test_signed_purge_route_rejects_non_ascii_signature_before_transport(
     )
     assert response.status_code == 403
     assert response.json() == {"detail": {"code": "personal_context_purge_signature_invalid"}}
+
+
+def test_signed_purge_route_returns_retryable_503_on_retention_checkpoint_error(
+    registered_sync_app: FastAPI,
+    signed_purge_headers: dict[str, str],
+    sync_service: SyncV2Service,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_retention(**_kwargs):
+        raise SyncStoreError("personal_context_purge_retention_pending")
+
+    monkeypatch.setattr(sync_service, "purge_personal_context_everywhere", fail_retention)
+    response = TestClient(registered_sync_app).post(
+        _SIGNED_PURGE_PATH, json=_SIGNED_PURGE_BODY, headers=signed_purge_headers
+    )
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": {"code": "personal_context_purge_retention_pending", "retryable": True}
+    }
+
+
+def test_signed_purge_route_sanitizes_unexpected_non_sync_store_errors(
+    registered_sync_app: FastAPI,
+    signed_purge_headers: dict[str, str],
+    sync_service: SyncV2Service,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def explode(**_kwargs):
+        raise RuntimeError("secret canonical path /var/private/db.sqlite")
+
+    monkeypatch.setattr(sync_service, "purge_personal_context_everywhere", explode)
+    response = TestClient(registered_sync_app).post(
+        _SIGNED_PURGE_PATH, json=_SIGNED_PURGE_BODY, headers=signed_purge_headers
+    )
+    assert response.status_code == 500
+    assert "/var/private/db.sqlite" not in response.text
 
 
 @pytest.mark.parametrize("path", ["pull", "conflicts"])

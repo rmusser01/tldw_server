@@ -253,6 +253,14 @@ class SyncV2Store:
             barrier=barrier, connection=self._connection,
         )
 
+    def _release_completed_signed_personal_context_fence(
+        self, *, user_id: str, dataset_id: str, barrier: SignedPurgeBarrierState,
+    ) -> None:
+        self.db._release_completed_signed_personal_context_fence(
+            user_id=user_id, dataset_id=dataset_id, barrier=barrier,
+            connection=self._connection,
+        )
+
     def commit_personal_context_authority(self) -> None:
         """Commit the authority transaction while its external source guard is held."""
 

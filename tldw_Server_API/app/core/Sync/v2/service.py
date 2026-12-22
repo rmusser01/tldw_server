@@ -4466,12 +4466,17 @@ class SyncV2Service:
         )
         if signed is None or signed.server_cursor is None:
             return receipt
-        result = canonical.finish_signed_purge_cleanup(
-            identity, verified_signature_digest=signature_digest, barrier=signed,
-            user_id=user_id, dataset_id=dataset.dataset_id,
-            store=self.store, database=self.store.db,
-            cleanup=self.shred_authorized_personal_context_history,
-        )
+        from tldw_Server_API.app.core.exceptions import PersonalContextError
+
+        try:
+            result = canonical.finish_signed_purge_cleanup(
+                identity, verified_signature_digest=signature_digest, barrier=signed,
+                user_id=user_id, dataset_id=dataset.dataset_id,
+                store=self.store, database=self.store.db,
+                cleanup=self.shred_authorized_personal_context_history,
+            )
+        except (PermissionError, PersonalContextError) as exc:
+            raise SyncStoreError("personal_context_purge_retention_pending") from exc
         if result.state == "acknowledged":
             self.store.db._release_completed_signed_personal_context_fence(
                 user_id=user_id, dataset_id=dataset.dataset_id, barrier=signed,

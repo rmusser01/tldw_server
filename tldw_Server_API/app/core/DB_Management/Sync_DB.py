@@ -15,17 +15,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import UUID, uuid4
 
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Sync_Contracts.errors import (
-    SyncConflictNotFoundError,
-    SyncDatasetNotFoundError,
-    SyncHeadConflictError,
-    SyncIdempotencyConflictError,
-    SyncInvalidDomainError,
-    SyncMaterializationBusyError,
-    SyncMaterializationPredecessorError,
-    SyncStoreError,
-)
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, PRODUCT_SELECTIONS
 
 if typing.TYPE_CHECKING:
@@ -10340,12 +10329,17 @@ class SyncDatabase:
             )
 
     def _release_completed_signed_personal_context_fence(
-        self, *, user_id: str, dataset_id: str, barrier: SignedPurgeBarrierState,
+        self,
+        *,
+        user_id: str,
+        dataset_id: str,
+        barrier: SignedPurgeBarrierState,
+        connection: Any = None,
     ) -> None:
         """Release the rebind veto only after both owners' retention checkpoints."""
 
-        with self.backend.transaction() as connection:
-            row = self._require_dataset_owner_for_update(dataset_id, user_id, connection=connection)
+        def _release(active_conn: Any) -> None:
+            row = self._require_dataset_owner_for_update(dataset_id, user_id, connection=active_conn)
             metadata = decode_json(row.get("metadata_json"), default=None)
             state = metadata.get("personal_context") if isinstance(metadata, dict) else None
             fence = state.get("signed_purge_fence") if isinstance(state, dict) else None
@@ -10358,8 +10352,14 @@ class SyncDatabase:
                 """UPDATE sync_datasets SET metadata_json = ?, updated_at = ?
                    WHERE dataset_id = ? AND owner_user_id = ?""",
                 (encode_json(metadata, default={}), utcnow_iso(), dataset_id, user_id),
-                connection=connection,
+                connection=active_conn,
             )
+
+        if connection is not None:
+            _release(connection)
+            return
+        with self.backend.transaction() as active_conn:
+            _release(active_conn)
 
     def _shred_authorized_personal_context_profile_history(
         self,

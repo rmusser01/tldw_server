@@ -615,6 +615,22 @@ class SyncV2ProfileManager:
                         integrity_key_id=integrity_key_id, barrier=signed,
                     )
                 else:
+                    if (
+                        signed is not None
+                        and signed.cleanup_completed
+                        and signed.initiating_dataset_id == dataset.dataset_id
+                    ):
+                        bootstrap_store._release_completed_signed_personal_context_fence(
+                            user_id=user_id,
+                            dataset_id=dataset.dataset_id,
+                            barrier=signed,
+                        )
+                        refreshed = bootstrap_store.get_dataset(
+                            dataset.dataset_id,
+                            owner_user_id=user_id,
+                        )
+                        if refreshed is not None:
+                            dataset = refreshed
                     dataset = self._bind_personal_context_dataset(
                         user_id=user_id,
                         manifest=manifest,

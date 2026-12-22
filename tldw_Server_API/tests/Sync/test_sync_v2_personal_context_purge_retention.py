@@ -2093,3 +2093,234 @@ def test_cleanup_is_idempotent_and_rejects_wrong_profile_or_generation(
     assert SyncV2Store(sync_db).get_dataset("dataset-a").metadata[
         "personal_context"
     ]["purge_generation"] == 1
+
+
+def test_bootstrap_releases_completed_signed_purge_fence_after_crash(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = AuthorityHarness(tmp_path, monkeypatch)
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode()
+    manifest = runtime.canonical.get_manifest()
+    runtime.service.register_device(
+        user_id="user-a",
+        device_id="signer",
+        display_name="signer",
+        client_type="chatbook",
+        capabilities={
+            "supported_adapter_versions": {"personal_context.purge": [1]},
+            "personal_context_wrapping_public_key": public_key,
+            "personal_context_signed_purge_ack_version": 1,
+        },
+    )
+    runtime.store.complete_personal_context_link_receipt(
+        user_id="user-a",
+        dataset_id="dataset-a",
+        device_id="signer",
+        profile_id=manifest.profile_id,
+        integrity_key_id=runtime.integrity_key_id,
+        purge_generation=0,
+        bootstrap_cursor="fixture-cursor",
+    )
+    runtime.store.store_key_record(
+        SyncKeyRecordCreate(
+            key_record_id="bootstrap-key-signer",
+            user_id="user-a",
+            dataset_id="dataset-a",
+            device_id="signer",
+            key_purpose="personal_context_integrity",
+            wrapped_key_blob="test-wrapped-key",
+            encryption_policy="device_wrapped_v1",
+            wrapped_for="device",
+            rewrap_status="complete",
+            kdf_metadata={
+                "bootstrap_cursor": "fixture-cursor",
+                "integrity_key_id": runtime.integrity_key_id,
+                "wrapping_key_fingerprint": purge_signing_key_fingerprint(public_key),
+            },
+        )
+    )
+    _drain(runtime)
+    identity = PurgeRequestIdentity(
+        dataset_id="dataset-a",
+        device_id="signer",
+        request_id="signed-purge-crash",
+        expected_purge_generation=0,
+        expected_manifest_version=manifest.current_version_id,
+        idempotency_key="signed-purge-crash-key",
+    )
+    signature = "rsa-pss-sha256:" + base64.urlsafe_b64encode(
+        private_key.sign(
+            purge_signature_message(identity),
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32),
+            hashes.SHA256(),
+        )
+    ).decode()
+    receipt = runtime.service.purge_personal_context_everywhere(
+        user_id="user-a", identity=identity, signature=signature,
+    )
+    assert receipt.state == "barrier_pending"
+    _drain(runtime)
+    # Revoke the single replica so owner retry completes cleanup, then simulate crash
+    # right between canonical cleanup settlement and Sync fence release.
+    runtime.service.revoke_device(user_id="user-a", device_id="signer", revoke_key_records=True)
+    with monkeypatch.context() as crash_scope:
+        def fail_release(**_kwargs):
+            raise RuntimeError("simulated crash before Sync fence release")
+
+        crash_scope.setattr(
+            runtime.store.db, "_release_completed_signed_personal_context_fence", fail_release
+        )
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            runtime.service.purge_personal_context_everywhere(
+                user_id="user-a", identity=identity, signature=signature,
+            )
+
+    signed = runtime.canonical.current_signed_purge_barrier(
+        manifest.profile_id, purge_generation=1
+    )
+    assert signed is not None and signed.cleanup_completed is True
+    fence = runtime.store.get_dataset("dataset-a").metadata["personal_context"]["signed_purge_fence"]
+    assert fence["history_shredded"] is False
+
+    # A brand new device should now be able to bootstrap because cleanup already completed.
+    new_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    new_pub = new_key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode()
+    runtime.service.register_device(
+        user_id="user-a",
+        device_id="recovered-device",
+        display_name="recovered",
+        client_type="chatbook",
+        capabilities={
+            "supported_adapter_versions": {
+                "personal_context.scope": [1],
+                "personal_context.record": [1],
+                "personal_context.proposal": [1],
+                "personal_context.manifest": [1],
+                "personal_context.purge": [1],
+            },
+            "personal_context_wrapping_public_key": new_pub,
+            "personal_context_signed_purge_ack_version": 1,
+        },
+    )
+    manager = runtime.service._profile_manager()
+    monkeypatch.setattr(
+        manager,
+        "capabilities_factory",
+        lambda: SimpleNamespace(
+            personal_context=SimpleNamespace(available=True, min_schema_version=1, max_schema_version=1),
+        ),
+    )
+    monkeypatch.setattr(runtime.service, "_personal_context_domains_ready", lambda: True)
+    monkeypatch.setattr(
+        runtime.service,
+        "personal_context_key_fingerprint",
+        lambda *, device: purge_signing_key_fingerprint(new_pub),
+    )
+    monkeypatch.setattr(
+        runtime.service,
+        "personal_context_key_wrapper",
+        lambda *, device, integrity_key, integrity_key_id: "wrapped-recovered-key",
+    )
+    monkeypatch.setattr(
+        runtime.service,
+        "_pull_token_secret",
+        lambda: b"test-pull-token-secret-32-bytes!",
+    )
+    bootstrapped = manager.bootstrap_personal_context(
+        user_id="user-a",
+        device_id="recovered-device",
+        authority_id=runtime.service.personal_context_authority_id,
+    )
+    assert bootstrapped.purge_generation == 1
+    rebound = runtime.store.get_dataset("dataset-a").metadata["personal_context"]
+    assert rebound["purge_generation"] == 1
+    assert "signed_purge_fence" not in rebound
+
+
+def test_purge_personal_context_everywhere_translates_cleanup_personal_context_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.exceptions import PersonalContextError
+
+    runtime = AuthorityHarness(tmp_path, monkeypatch)
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode()
+    manifest = runtime.canonical.get_manifest()
+    runtime.service.register_device(
+        user_id="user-a",
+        device_id="signer",
+        display_name="signer",
+        client_type="chatbook",
+        capabilities={
+            "supported_adapter_versions": {"personal_context.purge": [1]},
+            "personal_context_wrapping_public_key": public_key,
+            "personal_context_signed_purge_ack_version": 1,
+        },
+    )
+    runtime.store.complete_personal_context_link_receipt(
+        user_id="user-a",
+        dataset_id="dataset-a",
+        device_id="signer",
+        profile_id=manifest.profile_id,
+        integrity_key_id=runtime.integrity_key_id,
+        purge_generation=0,
+        bootstrap_cursor="fixture-cursor",
+    )
+    runtime.store.store_key_record(
+        SyncKeyRecordCreate(
+            key_record_id="bootstrap-key-signer",
+            user_id="user-a",
+            dataset_id="dataset-a",
+            device_id="signer",
+            key_purpose="personal_context_integrity",
+            wrapped_key_blob="test-wrapped-key",
+            encryption_policy="device_wrapped_v1",
+            wrapped_for="device",
+            rewrap_status="complete",
+            kdf_metadata={
+                "bootstrap_cursor": "fixture-cursor",
+                "integrity_key_id": runtime.integrity_key_id,
+                "wrapping_key_fingerprint": purge_signing_key_fingerprint(public_key),
+            },
+        )
+    )
+    _drain(runtime)
+    identity = PurgeRequestIdentity(
+        dataset_id="dataset-a",
+        device_id="signer",
+        request_id="signed-purge-err",
+        expected_purge_generation=0,
+        expected_manifest_version=manifest.current_version_id,
+        idempotency_key="signed-purge-err-key",
+    )
+    signature = "rsa-pss-sha256:" + base64.urlsafe_b64encode(
+        private_key.sign(
+            purge_signature_message(identity),
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32),
+            hashes.SHA256(),
+        )
+    ).decode()
+
+    receipt = runtime.service.purge_personal_context_everywhere(
+        user_id="user-a", identity=identity, signature=signature,
+    )
+    assert receipt.state == "barrier_pending"
+    _drain(runtime)
+
+    def raise_pc_error(*_args, **_kwargs):
+        raise PersonalContextError("checkpoint busy")
+
+    monkeypatch.setattr(runtime.canonical, "finish_signed_purge_cleanup", raise_pc_error)
+    with pytest.raises(SyncStoreError, match="personal_context_purge_retention_pending"):
+        runtime.service.purge_personal_context_everywhere(
+            user_id="user-a", identity=identity, signature=signature,
+        )

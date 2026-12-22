@@ -1,4 +1,4 @@
-# ADR-121: Signed Personal Context purge authority
+# ADR-343: Signed Personal Context purge authority
 
 **Status:** Accepted
 **Date:** 2026-12-04
