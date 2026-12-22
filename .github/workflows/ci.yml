@@ -1332,6 +1332,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_cache_invalidation_core.py
               tldw_Server_API/tests/RAG_NEW/unit/test_chromadb*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_chroma_filter_operations.py
               tldw_Server_API/tests/RAG_NEW/unit/test_embedding*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_pgvector_adapter_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_rewrite_cache.py
@@ -3157,6 +3158,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_cache_invalidation_core.py
               tldw_Server_API/tests/RAG_NEW/unit/test_chromadb*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_chroma_filter_operations.py
               tldw_Server_API/tests/RAG_NEW/unit/test_embedding*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_pgvector_adapter_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_rewrite_cache.py
@@ -4701,6 +4703,7 @@ jobs:
             paths: >-
               tldw_Server_API/tests/RAG_NEW/unit/test_cache_invalidation_core.py
               tldw_Server_API/tests/RAG_NEW/unit/test_chromadb*.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_chroma_filter_operations.py
               tldw_Server_API/tests/RAG_NEW/unit/test_embedding*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_pgvector_adapter_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_rewrite_cache.py
