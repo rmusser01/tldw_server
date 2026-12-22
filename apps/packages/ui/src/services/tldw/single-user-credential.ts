@@ -2,7 +2,10 @@ import type {
   ServicePromptTargetConfig,
   TldwConfig
 } from "@/services/tldw/TldwApiClient"
-import { isExactOriginCookieSessionConfig } from "@/services/tldw/browser-networking"
+import {
+  getQuickstartWebUiServerUrl,
+  isExactOriginCookieSessionConfig
+} from "@/services/tldw/browser-networking"
 import { normalizeHttpBase } from "@/services/tldw/recipe-request-snapshot"
 import { servicePromptTargetsMatch } from "@/services/tldw/service-prompt-scope-error"
 import { deriveScopedUserId } from "@/utils/media-navigation-scope"
@@ -517,6 +520,31 @@ export const isCompleteDeviceCredential = (
   }
   const origin = normalizeServerOrigin(config.serverUrl)
   return Boolean(origin && origin === config.apiKeyServerOrigin)
+}
+
+/** A server and key the user saved, while quickstart serves this WebUI from another origin. */
+export const isForeignQuickstartCredential = (
+  config: TldwConfig | null | undefined
+): boolean => {
+  if (config?.authMode !== "single-user" || config.credentialSource !== "manual") return false
+  const origin = normalizeServerOrigin(config.serverUrl)
+  const webUiUrl = getQuickstartWebUiServerUrl()
+  return Boolean(
+    webUiUrl &&
+      origin &&
+      origin === config.apiKeyServerOrigin &&
+      origin !== normalizeServerOrigin(webUiUrl)
+  )
+}
+
+/**
+ * Quickstart sends every request to the WebUI origin whatever server is saved, so a key
+ * saved for another server must not reach request code. It stays in storage.
+ */
+export const withholdForeignQuickstartKey = <T extends TldwConfig | null>(config: T): T => {
+  if (!config || !isForeignQuickstartCredential(config)) return config
+  const { apiKey: _apiKey, ...withheld } = config
+  return withheld as T
 }
 
 const isCompleteSessionRecord = (

@@ -14,12 +14,13 @@ vi.mock("@plasmohq/storage", async () =>
   import("../../../../../../../tldw-frontend/extension/shims/plasmo-storage")
 )
 
-const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), logout: vi.fn(), bgRequest: vi.fn(), testApiKey: vi.fn(), saveManualSingleUserCredential: vi.fn() }))
+const mocks = vi.hoisted(() => ({ getConfig: vi.fn(), hydrateManualSingleUserCredential: vi.fn(), logout: vi.fn(), bgRequest: vi.fn(), testApiKey: vi.fn(), saveManualSingleUserCredential: vi.fn() }))
 vi.mock("@/services/background-proxy", () => ({ bgRequest: mocks.bgRequest }))
 vi.mock("@/services/tldw/TldwApiClient", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/services/tldw/TldwApiClient")>(),
   tldwClient: {
   getConfig: mocks.getConfig,
+  hydrateManualSingleUserCredential: mocks.hydrateManualSingleUserCredential,
   initialize: vi.fn(), updateConfig: vi.fn(), ragHealth: vi.fn(), saveManualSingleUserCredential: mocks.saveManualSingleUserCredential
 } }))
 vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: { logout: mocks.logout, testApiKey: mocks.testApiKey } }))
@@ -103,6 +104,27 @@ it("prefills a fresh URL hint while keeping credentials absent", async () => {
   const field = await screen.findByRole("textbox", { name: "Server URL" })
   await waitFor(() => expect(field).toHaveValue("https://initial-api.example.test"))
   expect(localStorage.getItem("tldwConfig")).toBeNull()
+})
+
+it("fills in the withheld key saved for another server so it can still be checked", async () => {
+  vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "quickstart")
+  const withheld: TldwConfig = {
+    serverUrl: "https://remote.example.test", authMode: "single-user", authSource: "manual",
+    credentialSource: "manual", apiKeyPersistence: "device", apiKeyServerOrigin: "https://remote.example.test"
+  }
+  mocks.getConfig.mockResolvedValue(withheld)
+  mocks.hydrateManualSingleUserCredential.mockResolvedValue({ ...withheld, apiKey: "remote-key" })
+  vi.mocked(probeServerHealth).mockResolvedValue({ ok: true, status: 200 })
+  try {
+    mount()
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Server URL" })).toHaveValue(withheld.serverUrl))
+    fireEvent.click(screen.getAllByRole("button", { name: /^(Recheck|Test Connection)$/ })[0])
+    await waitFor(() => expect(probeServerHealth).toHaveBeenCalledWith({
+      serverUrl: withheld.serverUrl, authMode: "single-user", apiKey: "remote-key"
+    }))
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
 
 it("loads the actual form before applying async configuration values", async () => {

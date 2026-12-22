@@ -9,7 +9,7 @@ import {
   getSessionAccessToken
 } from "../authStorage"
 import { AUTH_CREDENTIALS_CHANGED_EVENT } from "@web/lib/auth-events"
-import { REFRESH_ROTATION_KEY } from "@/services/tldw/single-user-credential"
+import { MANUAL_SESSION_KEY, REFRESH_ROTATION_KEY } from "@/services/tldw/single-user-credential"
 
 const originalApiKey = process.env.NEXT_PUBLIC_X_API_KEY
 const originalApiBearer = process.env.NEXT_PUBLIC_API_BEARER
@@ -61,6 +61,29 @@ describe("authStorage read caching", () => {
     sessionStorage.clear()
     clearRuntimeAuth()
     restoreEnv()
+  })
+
+  it.each(["device", "session"])("never sends a %s key saved for another server to a quickstart WebUI", async (persistence) => {
+    const config = { ...singleUserConfigWithKey("remote-key"), apiKeyPersistence: persistence }
+    if (persistence === "session") {
+      const { apiKey, ...persisted } = config
+      localStorage.setItem("tldwConfig", JSON.stringify(persisted))
+      sessionStorage.setItem(MANUAL_SESSION_KEY, JSON.stringify({
+        apiKey,
+        credentialSource: "manual",
+        apiKeyPersistence: "session",
+        apiKeyServerOrigin: config.apiKeyServerOrigin
+      }))
+    } else {
+      localStorage.setItem("tldwConfig", JSON.stringify(config))
+    }
+    expect(getApiKey()).toBe("remote-key")
+
+    process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "quickstart"
+    __clearAuthStorageCacheForTests()
+    expect(getApiKey()).toBeNull()
+    const { buildAuthHeaders } = await loadApiHelpers()
+    expect(JSON.stringify(buildAuthHeaders("GET"))).not.toContain("remote-key")
   })
 
   it("reads stored auth state once across a 50-call header burst", async () => {

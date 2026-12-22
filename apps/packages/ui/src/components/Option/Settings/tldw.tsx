@@ -16,6 +16,7 @@ import { connectionAuthoritiesMatch } from "@/services/chat-surface-scope"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { assertAuthConnectionAttempt, type AuthConnectionAttempt } from "@/services/tldw/auth-connection-target"
 import { createServicePromptScopeChangedError, isRequestConfigScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import { isForeignQuickstartCredential } from "@/services/tldw/single-user-credential"
 import { tldwAuth } from "@/services/tldw/TldwAuth"
 import { SettingsSkeleton } from "@/components/Common/Settings/SettingsSkeleton"
 import { DEFAULT_TLDW_API_KEY } from "@/services/tldw-server"
@@ -232,6 +233,10 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
     setInitializingError(null)
     try {
       const config = await tldwClient.getConfig()
+      // getConfig withholds a key saved for a server other than a quickstart WebUI.
+      const apiKey = isForeignQuickstartCredential(config)
+        ? (await tldwClient.hydrateManualSingleUserCredential())?.apiKey
+        : config?.apiKey
       if (generation !== configLoadGeneration.current) return
       if (config) {
         setAuthMode(config.authMode)
@@ -259,7 +264,7 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
         setTimeoutPreset(determinePreset(nextTimeouts))
         setLoadedFormValues({
           serverUrl: config.serverUrl,
-          apiKey: config.apiKey,
+          apiKey,
           authMode: config.authMode,
           rememberApiKey: config.apiKeyPersistence !== 'session'
         })

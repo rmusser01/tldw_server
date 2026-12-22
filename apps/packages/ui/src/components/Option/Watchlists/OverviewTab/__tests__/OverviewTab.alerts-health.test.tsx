@@ -431,7 +431,11 @@ describe("OverviewTab alert and health summary", () => {
     const trigger = await screen.findByRole("button", { name: "Run now" })
     fireEvent.click(trigger)
     expect(await screen.findByText(/Run request unconfirmed/)).toBeVisible()
-    await waitFor(() => expect(trigger).toBeEnabled())
+    // A loading Ant button stays enabled but ignores clicks.
+    await waitFor(() => {
+      expect(trigger).toBeEnabled()
+      expect(trigger).not.toHaveClass("ant-btn-loading")
+    })
     fireEvent.click(trigger)
     expect(await screen.findByText(/Run #105/)).toBeVisible()
     expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledTimes(1)

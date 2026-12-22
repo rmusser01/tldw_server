@@ -5,6 +5,7 @@ import type { TldwConfig } from "@/services/tldw/TldwApiClient";
 import { isCookieSessionConfigInvalidated } from "@/services/tldw/runtime-auth-override";
 import {
   applyRefreshRotation,
+  isForeignQuickstartCredential,
   MANUAL_SESSION_KEY,
   resolveManualSessionCredential,
   refreshSessionInvalidationReadKeys,
@@ -291,6 +292,9 @@ export const getApiKey = (): string | null => {
     ? null
     : normalizeApiKeyValue(process.env.NEXT_PUBLIC_X_API_KEY || null);
   if (configuredValue && !suppressEnvApiKeyForSession) return configuredValue;
+
+  // Quickstart requests go to the WebUI, so never use a key saved for another server.
+  if (isForeignQuickstartCredential(storedConfig as TldwConfig | null)) return null;
 
   const storedMode = normalizeValue(String(storedConfig?.authMode || ""));
   if (storedMode === "single-user") {

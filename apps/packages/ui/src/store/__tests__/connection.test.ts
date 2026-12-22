@@ -59,7 +59,8 @@ vi.mock("@/services/tldw/config-service", () => ({
     getConfig: vi.fn(),
     initialize: vi.fn(),
     updateConfig: vi.fn(),
-    clearManualSingleUserCredentials: vi.fn()
+    clearManualSingleUserCredentials: vi.fn(),
+    signedOutOfCookieSession: false
   }
 }))
 
@@ -276,6 +277,7 @@ describe("connection store stability", () => {
         : (undefined as never))
     mockedRuntimeApiKey.mockReturnValue(null)
     vi.mocked(isCookieSessionConfigInvalidated).mockReturnValue(false)
+    Object.assign(mockedConfigService, { signedOutOfCookieSession: false })
   })
 
   afterEach(() => {
@@ -1222,6 +1224,48 @@ describe("connection store stability", () => {
     expect(useConnectionStore.getState().state).toMatchObject({ serverUrl: window.location.origin, isConnected: true })
     expect(mockedConfigService.updateConfig).toHaveBeenCalledTimes(1)
     expect(connectionProbeCalls()).toHaveLength(1)
+  })
+
+  it.each(["device", "session"] as const)("leaves a server saved with a %s key alone after quickstart sign-out and asks for sign-in", async (apiKeyPersistence) => {
+    process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "quickstart"
+    vi.mocked(isCookieSessionConfigInvalidated).mockReturnValue(true)
+    Object.assign(mockedConfigService, { signedOutOfCookieSession: true })
+    // getConfig withholds the other server's key; only its binding is visible.
+    mockedConfigService.getConfig.mockResolvedValue({
+      serverUrl: "https://remote.test",
+      authMode: "single-user",
+      authSource: "manual",
+      credentialSource: "manual",
+      apiKeyPersistence,
+      apiKeyServerOrigin: "https://remote.test"
+    })
+    await useConnectionStore.getState().checkOnce({ force: true })
+    expect(mockedConfigService.updateConfig).not.toHaveBeenCalled()
+    expect(mockedApiSend).not.toHaveBeenCalled()
+    expect(useConnectionStore.getState().state).toMatchObject({
+      phase: ConnectionPhase.UNCONFIGURED, configStep: "auth", serverUrl: window.location.origin, isConnected: false
+    })
+  })
+
+  it.each(["runtime key", "mismatched owner", "failed automatic sign-in"])("still normalizes a saved server in quickstart mode with a %s", async (kind) => {
+    process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "quickstart"
+    // Page load invalidates the cookie config until automatic sign-in succeeds.
+    vi.mocked(isCookieSessionConfigInvalidated).mockReturnValue(true)
+    Object.assign(mockedConfigService, { signedOutOfCookieSession: kind !== "failed automatic sign-in" })
+    if (kind === "runtime key") mockedRuntimeApiKey.mockReturnValue("webui-runtime-key")
+    mockedConfigService.getConfig.mockResolvedValue({
+      serverUrl: "https://remote.test",
+      authMode: "single-user",
+      authSource: "manual",
+      credentialSource: "manual",
+      apiKeyPersistence: "device",
+      apiKeyServerOrigin: kind === "mismatched owner" ? "https://other.test" : "https://remote.test",
+      apiKey: "remote-key"
+    })
+    mockedApiSend.mockResolvedValue({ ok: true, status: 200, data: {} })
+    await useConnectionStore.getState().checkOnce({ force: true })
+    expect(mockedConfigService.updateConfig).toHaveBeenCalledWith({ serverUrl: window.location.origin })
+    expect(useConnectionStore.getState().state.serverUrl).toBe(window.location.origin)
   })
 
   it("does not normalize foreign cookie metadata into local authority during revalidation", async () => {

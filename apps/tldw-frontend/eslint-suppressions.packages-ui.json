@@ -98,11 +98,6 @@
       "count": 1
     }
   },
-  "packages/ui/src/components/Common/PageHelpModal.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
   "packages/ui/src/components/Common/PageHelpModalHost.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 2

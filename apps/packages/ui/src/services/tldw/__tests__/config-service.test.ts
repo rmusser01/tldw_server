@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   storage: new Map<string, unknown>()
@@ -25,6 +25,7 @@ import * as browserNetworking from "../browser-networking"
 import { clearRuntimeAuthOverride, setRuntimeSingleUserApiKeyOverride } from "../runtime-auth-override"
 import { TldwApiClient, tldwClient } from "../TldwApiClient"
 import { TldwConfigService, tldwConfigService, type TldwConfig } from "../config-service"
+import { resolveDirectBrowserConfig } from "../direct-browser-config"
 
 const storedConfig = (serverUrl: string): TldwConfig => ({
   serverUrl,
@@ -56,6 +57,67 @@ describe("TldwConfigService", () => {
       clearRuntimeAuthOverride()
       target.mockRestore()
     }
+  })
+
+  describe("a key saved for another server while the WebUI is in quickstart mode", () => {
+    const saved: TldwConfig = {
+      serverUrl: "https://remote.example.test",
+      authMode: "single-user",
+      authSource: "manual",
+      credentialSource: "manual",
+      apiKeyPersistence: "device",
+      apiKeyServerOrigin: "https://remote.example.test",
+      apiKey: "remote-key"
+    }
+    const { apiKey: _apiKey, ...withheld } = saved
+    const quickstart = (origin: string | null) =>
+      vi.spyOn(browserNetworking, "getQuickstartWebUiServerUrl").mockReturnValue(origin)
+    beforeEach(() => { mocks.storage.set("tldwConfig", saved) })
+    afterEach(() => { vi.restoreAllMocks() })
+
+    it("is withheld from every request path but kept in storage", async () => {
+      quickstart("https://webui.example.test")
+      const service = new TldwConfigService()
+      await expect(service.getConfig()).resolves.toStrictEqual(withheld)
+      expect(service.current).toStrictEqual(withheld)
+      await expect(service.ensureConfigForRequest(true)).rejects.toThrow(/API key is missing/)
+      await expect(resolveDirectBrowserConfig({
+        get: async (key) => mocks.storage.get(key) as never,
+        set: async () => undefined,
+        remove: async () => undefined
+      })).resolves.toStrictEqual(withheld)
+      expect(mocks.storage.get("tldwConfig")).toStrictEqual(saved)
+    })
+
+    it("is available to an explicit request for the saved credential", async () => {
+      quickstart("https://webui.example.test")
+      await expect(new TldwConfigService().hydrateManualSingleUserCredential()).resolves.toStrictEqual(saved)
+    })
+
+    it("survives an unrelated settings update", async () => {
+      quickstart("https://webui.example.test")
+      await new TldwConfigService().updateConfig({ requestTimeoutMs: 5000 } as Partial<TldwConfig>)
+      expect(mocks.storage.get("tldwConfig")).toStrictEqual({ ...saved, requestTimeoutMs: 5000 })
+    })
+
+    it("records a sign-out until the user saves a key again", async () => {
+      quickstart("https://webui.example.test")
+      const service = new TldwConfigService()
+      await service.getConfig()
+      expect(service.signedOutOfCookieSession).toBe(false)
+      await service.clearCookieSingleUserSession()
+      expect(service.signedOutOfCookieSession).toBe(true)
+      expect(mocks.storage.get("tldwConfig")).toStrictEqual(saved)
+      await service.saveManualSingleUserCredential({
+        serverUrl: "http://127.0.0.1:8000", apiKey: "local-key", persistence: "device"
+      })
+      expect(service.signedOutOfCookieSession).toBe(false)
+    })
+
+    it.each([["the WebUI's own origin", "https://remote.example.test"], ["advanced mode", null]])("is not withheld for %s", async (_name, origin) => {
+      quickstart(origin)
+      expect((await new TldwConfigService().getConfig())?.apiKey).toBe("remote-key")
+    })
   })
 
   it("gives each ad-hoc client its own config state and the exported client the shared one", () => {

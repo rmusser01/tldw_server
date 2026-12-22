@@ -864,7 +864,10 @@ describe("runtime-bootstrap chrome shim", () => {
     await importAndAwaitBootstrap()
     const config = await client.getConfig()
 
-    expect(config).toEqual(manualConfig)
+    // Requests go to the WebUI, so they must not see the other server's key.
+    const { apiKey: _apiKey, ...withheld } = manualConfig
+    expect(config).toStrictEqual(withheld)
+    await expect(client.hydrateManualSingleUserCredential()).resolves.toEqual(manualConfig)
     expect(readStoredValue("tldwConfig")).toEqual(manualConfig)
     expect(remove).toHaveBeenCalledWith("tldwCookieSessionConfig")
     expect(readStoredValue("tldwCookieSessionConfig")).not.toBeNull()

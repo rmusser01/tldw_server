@@ -5,7 +5,10 @@ import { tldwConfigService, type TldwConfig } from "@/services/tldw/config-servi
 import { getStoredTldwServerURL } from "@/services/tldw-server-url"
 import { apiSend } from "@/services/api-send"
 import { connectionAuthoritiesMatch } from "@/services/chat-surface-scope"
-import { REFRESH_SESSION_INVALIDATION_PREFIX } from "@/services/tldw/single-user-credential"
+import {
+  REFRESH_SESSION_INVALIDATION_PREFIX,
+  isForeignQuickstartCredential
+} from "@/services/tldw/single-user-credential"
 import { createSafeStorage } from "@/utils/safe-storage"
 import {
   resolveWebUiQuickstartServerUrl,
@@ -714,9 +717,17 @@ export const useConnectionStore = createWithEqualityFn<ConnectionStore>((set, ge
         const recoveryProbeSourceServerUrl = cfg?.serverUrl ?? currentState.serverUrl ?? null
         let serverUrl = quickstartWebUiServerUrl ?? cfg?.serverUrl ?? null
 
+        // Changing the server URL deletes its saved key. Signing out of the WebUI session
+        // must not do that, so this check asks for sign-in to the WebUI instead.
+        const keepSavedServer =
+          tldwConfigService.signedOutOfCookieSession &&
+          !getRuntimeSingleUserApiKeyOverride() &&
+          isForeignQuickstartCredential(cfg)
+
         if (
           cfg &&
           quickstartWebUiServerUrl &&
+          !keepSavedServer &&
           cfg.serverUrl !== quickstartWebUiServerUrl &&
           (cfg?.authSource !== "cookie-session" || hasCookieSessionAuth || hasSingleUserApiKey(cfg))
         ) {

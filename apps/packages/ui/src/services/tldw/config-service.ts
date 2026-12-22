@@ -35,13 +35,15 @@ import {
   hasInvalidatedRefreshSession,
   invalidateRefreshSessionIfCurrent,
   isCompleteDeviceCredential,
+  isForeignQuickstartCredential,
   MANUAL_SESSION_KEY,
   REFRESH_ROTATION_KEY,
   normalizeServerOrigin,
   resolveEffectiveTldwConfig,
   resolveManualCredential,
   storeRefreshRotationIfCurrent,
-  toPersistedTldwConfig
+  toPersistedTldwConfig,
+  withholdForeignQuickstartKey
 } from "@/services/tldw/single-user-credential"
 import {
   createServicePromptScopeChangedError,
@@ -106,6 +108,7 @@ export class TldwConfigService {
   private baseUrl = ""
   private host: TldwConfigLifecycleHost | null = null
   private baseUrlChangeListeners = new Set<() => void>()
+  private signedOut = false
 
   constructor() {
     this.storage = createSafeStorage({
@@ -120,7 +123,15 @@ export class TldwConfigService {
 
   /** The hydrated config, without triggering initialization. */
   get current(): TldwConfig | null {
-    return this.config
+    return withholdForeignQuickstartKey(this.config)
+  }
+
+  /**
+   * True after an explicit sign-out of the WebUI session, until the user signs in again or
+   * saves a key. Unlike cookie invalidation, a page load or failed sign-in never sets it.
+   */
+  get signedOutOfCookieSession(): boolean {
+    return this.signedOut
   }
 
   /** Routes the lifecycle's own entry-point calls through `host` from now on. */
@@ -328,6 +339,7 @@ export class TldwConfigService {
     )
       ? storedCookieSession
       : null
+    if (activeCookieSession) this.signedOut = false
     if (storedManual) {
       const origin = normalizeServerOrigin(storedManual.serverUrl)
       const hasOwn = (key: keyof TldwConfig) =>
@@ -456,6 +468,7 @@ export class TldwConfigService {
     firstConnection: boolean,
     initialSetup?: InitialChatSetupAttempt
   ): Promise<void> {
+    this.signedOut = false
     this.config = config
     this.applyConfigState()
     this.publishConfigUpdated(previousConfig, true, initialSetup?.token, firstConnection)
@@ -529,7 +542,7 @@ export class TldwConfigService {
       if (!hasManualSessionCredentialLock() || !(await this.entry.hasNoWebUiConnectionConfiguration())) throw createServicePromptScopeChangedError()
       initialSetup.assertCurrent()
     }
-    const previousConfig = await this.entry.getConfig()
+    const previousConfig = await this.getUnwithheldConfig()
     input.assertCurrent?.(previousConfig)
     let qualifiedInitialSetup = initialSetup
     let firstConnection = false
@@ -618,6 +631,7 @@ export class TldwConfigService {
   async clearCookieSingleUserSession(): Promise<void> {
     cancelRuntimeAuthBootstrapRecovery()
     invalidateCookieSessionConfig()
+    this.signedOut = true
     const previousConfig = this.config
     let failure: unknown
     try {
@@ -708,7 +722,13 @@ export class TldwConfigService {
     if (this.config === null || hasNewerAccessToken || sessionInvalidated) {
       await this.entry.initialize().catch(() => null)
     }
-    return this.config
+    return this.current
+  }
+
+  /** The config including a key getConfig withholds, for the lifecycle's own writes. */
+  private async getUnwithheldConfig(): Promise<TldwConfig | null> {
+    const config = await this.entry.getConfig()
+    return isForeignQuickstartCredential(config) ? this.config : config
   }
 
   async invalidateRefreshSession(checked: TldwConfig): Promise<boolean> {
@@ -749,7 +769,7 @@ export class TldwConfigService {
   ): Promise<void> {
     cancelRuntimeAuthBootstrapRecovery()
     await this.entry.initialize()
-    let currentConfig = (await this.entry.getConfig()) || ({} as TldwConfig)
+    let currentConfig = (await this.getUnwithheldConfig()) || ({} as TldwConfig)
     assertCurrent?.(currentConfig)
     const previousConfig = currentConfig
     const targetAuthMode = config.authMode || currentConfig.authMode
@@ -767,7 +787,7 @@ export class TldwConfigService {
         persistence: config.apiKeyPersistence || "device",
         ...(assertCurrent ? { assertCurrent: (current: TldwConfig | null) => assertCurrent(current || {}) } : {})
       })
-      assertCommitted?.((await this.entry.getConfig()) || {})
+      assertCommitted?.((await this.getUnwithheldConfig()) || {})
       return
     }
 
