@@ -259,12 +259,10 @@ async def get_chat_metrics_endpoint() -> dict[str, Any]:
     """
     Get detailed chat-specific metrics.
 
-    This endpoint provides metrics specifically related to the chat
-    functionality, including:
-    - Request counts by provider and model
-    - Token usage and costs
-    - Streaming statistics
-    - Character and conversation metrics
+    Counter count, sum and cumulative_total cover this process since startup
+    or the last metrics reset. Histogram count and sum cover the last 256
+    observations. For every series, window_count, window_sum, window_p95
+    (nearest rank) and all other distribution statistics use that same window.
     """
     try:
         collector = get_chat_metrics()
@@ -295,7 +293,8 @@ async def reset_metrics() -> dict[str, str]:
     Reset registry-backed runtime data and replay persistent metric definitions.
 
     WARNING: This clears in-process registry aggregates and recreates
-    persistent registry definitions. It does not reset
+    persistent registry definitions. It also clears the process-local chat
+    counters and sample windows. It does not reset
     Prometheus client metrics or OpenTelemetry exporters.
     This endpoint should be protected with admin authentication in production.
     """
