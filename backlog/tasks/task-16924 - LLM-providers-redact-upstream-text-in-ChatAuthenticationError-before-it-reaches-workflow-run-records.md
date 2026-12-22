@@ -2,7 +2,7 @@
 id: TASK-16924
 title: 'LLM providers: redact upstream text in ChatAuthenticationError before it reaches
   workflow run records'
-status: To Do
+status: Done
 labels:
 - llm
 - security
@@ -17,8 +17,8 @@ Found in the TASK-16535.29 whole-branch review (#5842). The Google, Mistral and 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Google, Mistral and Qwen build ChatAuthenticationError with a fixed or sanitized message, as the OpenAI-family adapters do, and keep any upstream detail out of the exception message
-- [ ] #2 A test per adapter shows an upstream 401 body containing a key-like string does not appear in the raised error's message
+- [x] #1 Google, Mistral, Qwen and DeepSeek report an upstream 401 as the fixed ChatAuthenticationError, with no upstream text in the message (amended: they already did; their own normalize_error bodies had been unreachable since f8f10bde54, 2026-07-18, behind an early return to the shared policy, so the fix deletes the dead code)
+- [x] #2 A test per adapter shows a 401 whose URL, body and exception text hold key-like strings comes back from both normalize_error and _raise_sanitized_provider_failure with none of them, and fails when an old body is restored
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -29,14 +29,15 @@ Found in the TASK-16535.29 whole-branch review (#5842). The Google, Mistral and 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Premise false: the four overrides delegated to the shared bounded policy before any of their own code ran. #5961 deletes them (and DeepSeek's constant and imports used only by them) and adds test_a_rejected_key_is_reported_without_upstream_text, parametrized over the four. It passed on dev before the deletion; with Google's early return removed it fails with the raw upstream text.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
