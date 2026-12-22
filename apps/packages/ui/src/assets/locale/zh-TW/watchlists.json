@@ -649,7 +649,8 @@
         },
         "turnOffAudio": "關閉音訊",
         "manualReady": "測試完成。儲存為手動模式，然後在監控器選擇立即執行。",
-        "manualReview": "儲存不會自動執行。在監控器選擇立即執行，即可依所選傳送設定產生報告。"
+        "manualReview": "儲存不會自動執行。在監控器選擇立即執行，即可依所選傳送設定產生報告。",
+        "sendDisabledHint": "請在步驟 4 啟用電子郵件或 Chatbook 發佈以傳送測試發佈。"
       },
       "activate": {
         "ready": "排程已啟用。",
@@ -683,9 +684,11 @@
         "audio": "語音服務 {{provider}} · 模型 {{model}} · 試聽最長 60 秒。只需文字時請關閉音訊。",
         "default": "伺服器預設值",
         "noSpeech": "純文字測試不使用語音合成。",
-        "unknown": "費用與記憶體用量未知。服務可用性和本機處理尚未驗證。外部服務可能收到來源內容。"
+        "unknown": "費用與記憶體用量未知。服務可用性和本機處理尚未驗證。外部服務可能收到來源內容。",
+        "guidance": "產生摘要或音訊時，託管供應商可能會收到來源摘錄。請在下方執行測試以驗證伺服器設定的供應商。"
       },
-      "manualSave": "儲存為手動模式"
+      "manualSave": "儲存為手動模式",
+      "newMonitor": "新增簡報監控"
     },
     "setupComplete": {
       "title": "設定完成",
@@ -815,7 +818,10 @@
         "downloadAudioAria": "下載音訊：{{name}}",
         "retryExactAria": "重試 {{stage}}: {{name}}",
         "reviewScript": "檢查音訊腳本",
-        "reviewScriptAria": "檢查音訊腳本：{{name}}"
+        "reviewScriptAria": "檢查音訊腳本：{{name}}",
+        "runDeliverHint": "立即執行此監控並傳送已設定的發佈。",
+        "runDeliverNow": "立即執行並發佈",
+        "runNowHint": "立即執行此監控以產生新的簡報。"
       },
       "announcements": {
         "blockingFailure": "{{name}}失敗。請檢查執行 {{runId}} 以進行復原。",
@@ -890,20 +896,41 @@
     },
     "allClear": {
       "scheduled": "未發現問題。{{nextRun}}。",
-      "manual": "未發現問題。目前沒有已排程的監視器。"
+      "manual": "未發現問題。目前沒有已排程的監視器。",
+      "healthy": "All feeds and monitors are healthy."
     },
     "stats": {
       "feedProblems": "{{count}} 個有問題",
       "monitorsActive": "已啟用 {{active}} 個，共 {{total}} 個",
       "unread": "{{count}} 則未讀",
-      "running": "{{count}} 個執行中"
+      "running": "{{count}} 個執行中",
+      "allCaughtUp": "All caught up",
+      "noOpenAlerts": "None open"
     },
     "manualSaved": "已儲存供手動執行，不會自動檢查。若要建立報告，請在「監控器」中選擇「立即執行」。",
     "scheduledNext": "已排定簡報。下次檢查時間為當地時間 {{date}}。可在「報告」中查看各期簡報。",
     "scheduledSaved": "已排定簡報。請在「監控器」中查看下次執行時間，在「報告」中查看各期簡報。",
     "editFuture": "編輯後續簡報",
     "openMonitors": "開啟監控器",
-    "dismissReceipt": "關閉"
+    "dismissReceipt": "關閉",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    },
+    "noMonitorBanner": {
+      "cta": "Create daily monitor for these feeds",
+      "description": "Set a daily schedule and report format in one guided step.",
+      "title": "You have {{count}} feeds ready — create a monitor to start collecting updates"
+    }
   },
   "guide": {
     "title": "監視清單導覽",
@@ -1002,7 +1029,8 @@
       "delete": "刪除",
       "cancel": "取消",
       "update": "更新",
-      "apply": "套用"
+      "apply": "套用",
+      "validate": "validate"
     },
     "title": "無法{{operation}}{{context}}。",
     "details": "詳細資訊：{{message}}",
@@ -1016,7 +1044,8 @@
       "network": "請檢查伺服器連線後再試一次。",
       "server": "請稍後重試。如果持續失敗，請檢查伺服器記錄。",
       "notFound": "請重新整理清單，並確認所要求的記錄仍然存在。",
-      "generic": "請重試該請求。如果問題持續，請檢查伺服器診斷資訊。"
+      "generic": "請重試該請求。如果問題持續，請檢查伺服器診斷資訊。",
+      "publishedTemplateReadOnly": "Published default templates are read-only. Use Save as copy to create an editable template."
     }
   },
   "commandPalette": {
@@ -1040,7 +1069,8 @@
       "exportRuns": "匯出活動 CSV",
       "exportSources": "匯出訂閱來源 OPML",
       "discoverFeeds": "使用 AI 探索訂閱來源",
-      "browseStarterLists": "瀏覽入門訂閱來源清單"
+      "browseStarterLists": "瀏覽入門訂閱來源清單",
+      "switchWatchlist": "Switch Watchlist: {{name}}"
     },
     "keyHint": "在此頁面按 . 可開啟指令。",
     "categories": {
@@ -1056,7 +1086,8 @@
     "newEntity": "新增訂閱來源（在「監視器」中則新增監視器）",
     "refresh": "重新整理",
     "focusSearch": "移至搜尋框",
-    "showHelp": "顯示快速鍵"
+    "showHelp": "顯示快速鍵",
+    "readerTitle": "Updates reader shortcuts"
   },
   "emptyState": {
     "feeds": {
@@ -1135,7 +1166,8 @@
       "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
       "invalidRegexBadge": "Invalid regex",
       "sampleMatched": "Matches: {{match}}",
-      "sampleNoMatch": "No match"
+      "sampleNoMatch": "No match",
+      "advancedOptions": "Advanced scope, testing & lifecycle"
     },
     "filters": {
       "status": "提醒狀態",
@@ -1151,7 +1183,9 @@
       "ruleKind": "Filter rules by kind",
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
-      "allStates": "All states"
+      "allStates": "All states",
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list.",
+      "moreFilters": "More filters"
     },
     "actions": {
       "markRead": "標為已讀",
@@ -1178,7 +1212,8 @@
       "entity": "Entity",
       "ioc": "IOC",
       "cve": "CVE",
-      "regex": "Regex"
+      "regex": "Regex",
+      "phrase": "Phrase"
     },
     "ruleGuidance": {
       "keywordPlaceholder": "e.g., supply chain compromise",
@@ -1194,7 +1229,8 @@
       "cvePlaceholder": "e.g., CVE-2026-12345",
       "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
       "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
-      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+      "regexHelper": "Matches using a regular expression (always uses regex match mode).",
+      "phrasePlaceholder": "e.g., supply chain compromise"
     },
     "matchModes": {
       "contains": "Contains",
@@ -1277,7 +1313,20 @@
     },
     "invalidExpiry": "請選擇未來的 UTC 時間或清除結束日期。",
     "exactHint": "比對合併後的完整文字，區分大小寫",
-    "caseHint": "預設不區分大小寫。"
+    "caseHint": "預設不區分大小寫。",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.",
+    "allWatchlistsInboxTitle": "All Watchlists alert inbox",
+    "editRuleTitle": "Edit alert rule",
+    "exactHintWord": "Whole word / exact token (ignores case)",
+    "inboxZeroCalm": "All clear — rules check new updates automatically as your monitors run.",
+    "invalidExpiryLocal": "Choose a future local date/time or clear the end date.",
+    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
+    "topics": {
+      "context": "tracked topics"
+    }
   },
   "healthBar": {
     "toggleLabel": "切換狀態列",
@@ -1312,7 +1361,11 @@
     "runsSourceErrors_one": "{{count}} 個訂閱來源錯誤",
     "runsSourceErrors_other": "{{count}} 個訂閱來源錯誤",
     "runsZeroItemSourceErrors_one": "{{count}} 次零更新的訂閱來源錯誤執行",
-    "runsZeroItemSourceErrors_other": "{{count}} 次零更新的訂閱來源錯誤執行"
+    "runsZeroItemSourceErrors_other": "{{count}} 次零更新的訂閱來源錯誤執行",
+    "runsAttention": "{{count}} need review",
+    "runsAttention_one": "{{count}} needs review",
+    "runsAttention_other": "{{count}} need review",
+    "reportsCount": "{{count}} saved"
   },
   "help": {
     "docs": "監視清單文件",
@@ -1360,7 +1413,9 @@
       "clusters": {
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
-    }
+    },
+    "shortLabel": "Guide",
+    "startTour": "Start guided tour"
   },
   "sources": {
     "title": "訂閱來源",
@@ -1548,7 +1603,12 @@
       "topN": "連結數量上限",
       "topNHelp": "對於沒有擷取規則的網站，選擇要檢查的已發現連結數量。",
       "topNPlaceholder": "例如：10",
-      "validationDiagnostics": "驗證診斷"
+      "validationDiagnostics": "驗證診斷",
+      "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
+      "autoDetectedSite": "Auto-detected Website from URL.",
+      "skipArticleFetch": "Use feed summary only (skip full article fetch)",
+      "skipArticleFetchHelp": "Keep RSS/Atom entry summaries without downloading each linked article page.",
+      "groupsHelp": "Assign this feed to one or more groups."
     },
     "unchangedChecks": "連續 {{count}} 次檢查都沒有新項目",
     "nextCheck": "下次檢查：{{time}}",
@@ -1663,7 +1723,12 @@
       "seenCount": "已見數量",
       "targetUserId": "使用者 ID",
       "resetSuccess_one": "已清除 {{count}} 個已見項目",
-      "resetSuccess_other": "已清除 {{count}} 個已見項目"
+      "resetSuccess_other": "已清除 {{count}} 個已見項目",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred",
+      "context": "seen stats",
+      "loadError": "Failed to load seen stats"
     },
     "tableAria": "訂閱來源表格",
     "viewRuns": "檢視活動",
@@ -1672,7 +1737,32 @@
     "checkNowMultiConfirmTitle_one": "要立即檢查 {{count}} 個訂閱來源嗎？",
     "checkNowMultiConfirmTitle_other": "要立即檢查 {{count}} 個訂閱來源嗎？",
     "checkNowSelectedTooltip_one": "立即檢查所選的 {{count}} 個訂閱來源",
-    "checkNowSelectedTooltip_other": "立即檢查所選的 {{count}} 個訂閱來源"
+    "checkNowSelectedTooltip_other": "立即檢查所選的 {{count}} 個訂閱來源",
+    "addFeed": "Add Feed",
+    "feedTools": "Feed tools",
+    "importFailedTableAria": "Failed OPML imports table",
+    "importPreviewTableAria": "OPML preflight feeds table",
+    "importPreviewTruncated": "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+    "detachedTitle": "Removed {{name}} from this watchlist",
+    "detachedDescription": "The feed remains active in its other watchlists. Undo re-attaches it here.",
+    "detachError": "Failed to remove feed from this watchlist",
+    "deleteOrDetachTitle": "Remove or delete shared feed?",
+    "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+    "detachFromWatchlist": "Detach from this watchlist",
+    "deleteEverywhere": "Delete everywhere",
+    "filterByStatus": "Filter by status",
+    "allStatuses": "All statuses",
+    "healthOptions": {
+      "healthy": "Healthy",
+      "paused": "Paused",
+      "error": "Error / Backoff",
+      "inactive": "Inactive"
+    },
+    "resumePausedCount": "Resume paused ({{count}})",
+    "resumedPausedSuccess": "Resumed {{count}} paused feeds",
+    "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
+    "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
   },
   "groups": {
     "title": "群組",
@@ -1925,7 +2015,16 @@
         "outputs": "報告範本"
       },
       "updateOutputPreset": "更新所選",
-      "templateResolution": "排程報告會依名稱載入範本。即使先前已儲存版本，變更該範本仍會影響後續報告。"
+      "templateResolution": "排程報告會依名稱載入範本。即使先前已儲存版本，變更該範本仍會影響後續報告。",
+      "retentionDefaultUnit": "Default retention unit",
+      "retentionTemporaryUnit": "Temporary retention unit",
+      "basicFiltersTitle": "Optional content filters",
+      "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
+      "basicFiltersHide": "Hide filters",
+      "basicFiltersShow": "Configure filters",
+      "savedPresetsCount": "{{count}} saved",
+      "savedPresetsOptional": "Optional",
+      "topicSubscriptionError": "Failed to update tracked topic subscription"
     },
     "noFeeds": "未選取訂閱來源",
     "scope": {
@@ -1946,7 +2045,13 @@
         "tagCount_one": "{{count}} 個標籤",
         "tagCount_other": "{{count}} 個標籤"
       },
-      "incomplete": "部分訂閱來源無法載入，清單可能不完整。"
+      "incomplete": "部分訂閱來源無法載入，清單可能不完整。",
+      "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
+      "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
+      "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
+      "resolvedFeedCount": "{{count}} unique feeds matched",
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed.",
+      "inactiveFeedsHint": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
     },
     "preview": {
       "button": "預覽",
@@ -1960,7 +2065,9 @@
         "source": "來源",
         "reason": "原因"
       },
-      "loadError": "無法載入監視器預覽。"
+      "loadError": "無法載入監視器預覽。",
+      "tableAria": "Monitor preview items table",
+      "showingSample": "Showing {{shown}} of {{total}} candidates in preview."
     },
     "outputLinkage": {
       "label": "輸出",
@@ -1997,7 +2104,25 @@
       }
     },
     "tableAria": "監視器表格",
-    "cloneReview": "已建立暫停中的副本，保留原有範圍、篩選條件、排程和輸出設定。已清除電子郵件收件者，並關閉電子郵件與 Chatbook 傳送功能。啟用前請先檢查。"
+    "cloneReview": "已建立暫停中的副本，保留原有範圍、篩選條件、排程和輸出設定。已清除電子郵件收件者，並關閉電子郵件與 Chatbook 傳送功能。啟用前請先檢查。",
+    "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels.",
+    "runNowAria": "Run {{name}} now",
+    "runNowDisabledAria": "Activate {{name}} to run it manually",
+    "searchPlaceholder": "Search monitors...",
+    "searchAria": "Search monitors",
+    "statusFilterAria": "Filter monitors by status",
+    "statusFilterAll": "All statuses",
+    "statusActive": "Active",
+    "statusInactive": "Inactive",
+    "clearFilters": "Clear filters",
+    "emptyNoFeeds": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule.",
+    "emptyFiltered": "No monitors match your current filter.",
+    "empty": "No monitors yet. Create one to check feeds on a schedule.",
+    "emptyGoToFeeds": "Add feeds",
+    "previewMonitorAria": "Preview {{name}}",
+    "allScheduledTasks": "All scheduled tasks",
+    "viewActivity": "View Activity"
   },
   "filters": {
     "noFilters": "未設定篩選器。將包含所有項目。",
@@ -2064,7 +2189,22 @@
     "require": "必須符合納入規則",
     "optional": "允許不符合規則的項目",
     "policyHelp": "依優先順序套用第一個符合的規則。加上旗標不算納入。停用的納入規則仍會觸發原則。本機估算只使用樣本欄位。伺服器的規則運算式與日期比對結果可能不同。",
-    "policyUnknown": "Depends on inherited policy"
+    "policyUnknown": "Depends on inherited policy",
+    "includeGatingLabel": "Include-only gating",
+    "includeGatingOn": "Require match (job override)",
+    "includeGatingOff": "Optional (job override)",
+    "includeGatingInheritOn": "Inherit (currently: On)",
+    "includeGatingInheritOff": "Inherit (currently: Off)",
+    "includeGatingInherit": "Inherit default",
+    "includeGatingOptionOn": "Require match",
+    "includeGatingOptionOff": "Optional",
+    "sampleTitlePlaceholder": "Sample article title...",
+    "sampleTitleAria": "Test filters on sample title",
+    "sampleSummaryPlaceholder": "Sample summary or body text (optional)...",
+    "sampleSummaryAria": "Test filters on sample text",
+    "sampleAuthorPlaceholder": "Sample author (optional)...",
+    "sampleAuthorAria": "Test filters on sample author",
+    "sampleDateAria": "Test filters on sample published date"
   },
   "schedule": {
     "presets": "排程預設值",
@@ -2138,7 +2278,12 @@
     "intervalValue": "每隔",
     "intervalValueA11y": "間隔值",
     "minuteA11y": "分鐘",
-    "weekdayA11y": "星期"
+    "weekdayA11y": "星期",
+    "intervalUnitOption": {
+      "hours": "hours",
+      "minutes": "minutes"
+    },
+    "unappliedWarning": "Unapplied cron changes — click Apply to update the schedule."
   },
   "runs": {
     "title": "活動",
@@ -2169,7 +2314,11 @@
       "viewFailedRun": "查看最新的失敗執行",
       "filterFailed": "顯示失敗的執行",
       "failed": "{{count}} 次失敗。",
-      "stalled": "{{count}} 次停滯。"
+      "stalled": "{{count}} 次停滯。",
+      "showFailedPartial": "Show failed & partial",
+      "showActive": "Show active runs",
+      "partial": "{{count}} partly completed.",
+      "viewNewestProblemRun": "View newest problem run"
     },
     "autoRefreshing": "自動重新整理中",
     "lastRefreshed": "上次重新整理：{{time}}",
@@ -2340,7 +2489,31 @@
       "retryDelivery": "重試傳送",
       "talliesEmpty": "沒有可匯出的統計資料",
       "talliesExportError": "匯出統計 CSV 失敗",
-      "talliesExported": "已匯出統計 CSV"
+      "talliesExported": "已匯出統計 CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available.",
+      "briefingPipelineSubtitle": "Inspect or retry individual report, audio, and delivery stages without re-running feed collection.",
+      "briefingPipelineTitle": "Briefing pipeline stages",
+      "retryStageAction": "Retry {{stage}}",
+      "stageRetryError": "Failed to retry briefing stage",
+      "stageRetrySkipped": "Stage retry was not started.",
+      "stageRetryStarted": "Retry started for {{stage}}.",
+      "stages": {
+        "composeAudioScript": "Compose audio script",
+        "deliverChatbook": "Chatbook delivery",
+        "deliverEmail": "Email delivery",
+        "generateAudio": "Generate audio",
+        "persistAudio": "Save audio",
+        "persistAudioScript": "Save audio script",
+        "persistText": "Save report",
+        "renderText": "Generate report"
+      },
+      "filterLogsPlaceholder": "Filter logs...",
+      "filterLogsAria": "Filter logs",
+      "logMatchCount": "{{matched}} / {{total}} lines",
+      "copyLogs": "Copy logs",
+      "noMatchingLogLines": "No matching log lines.",
+      "audioStatusContext": "audio status"
     },
     "sources": {
       "title": "這次執行中的訂閱來源",
@@ -2352,7 +2525,8 @@
       "unknown": "未知的訂閱來源",
       "count": "{{ingested}} 則，共 {{found}} 則",
       "edit": "編輯訂閱來源",
-      "editAria": "編輯訂閱來源：{{name}}"
+      "editAria": "編輯訂閱來源：{{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "{{total}} 次執行",
     "totalItems_other": "{{total}} 次執行",
@@ -2365,7 +2539,20 @@
       "standard": "標準 CSV"
     },
     "exportError": "匯出活動 CSV 失敗",
-    "exported": "已匯出活動 CSV"
+    "exported": "已匯出活動 CSV",
+    "cancelConfirm": "Cancel this run?",
+    "viewDetailsAria": "View details for run #{{id}}",
+    "openReportsAria": "Open reports for run #{{id}}",
+    "cancelRunConfirm": "Stop this active run now?",
+    "cancellingAria": "Cancelling run #{{id}}",
+    "cancelFailedRetryAria": "Cancel failed for run #{{id}}. Retry.",
+    "cancelRunAria": "Cancel run #{{id}}",
+    "empty": "No monitor activity yet. Run a monitor to see results here.",
+    "emptyFiltered": "No activity runs match your current filters.",
+    "statusFailedPartial": "Failed & partial",
+    "hideAdvancedColumns": "Hide advanced columns",
+    "showAdvancedColumns": "Show advanced columns",
+    "monitorFallback": "Monitor #{{id}}"
   },
   "items": {
     "description": "檢閱各監視清單中已收集的更新、提醒比對結果和簡報候選內容。",
@@ -2496,7 +2683,7 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing",
+      "queueSelected": "Queue for report",
       "report": "以 {{count}} 項建立報告",
       "pageOnly": "切換頁面或篩選條件會清除勾選。報告佇列會保留。",
       "singleRun": "請選擇同一次執行的更新來建立報告。",
@@ -2532,7 +2719,8 @@
       "imported_one": "已匯入 {{count}} 個已儲存的檢視。",
       "imported_other": "已匯入 {{count}} 個已儲存的檢視。",
       "importPartialError_one": "{{count}} 個已儲存的檢視無法匯入，可以重試。",
-      "importPartialError_other": "{{count}} 個已儲存的檢視無法匯入，可以重試。"
+      "importPartialError_other": "{{count}} 個已儲存的檢視無法匯入，可以重試。",
+      "nameAria": "Saved view name"
     },
     "shortcuts": {
       "button": "快速鍵",
@@ -2558,7 +2746,11 @@
     },
     "live": {
       "selectionChanged": "已選取來自 {{source}} 的 {{title}}（{{state}}）。",
-      "selectionCleared": "未選取更新。"
+      "selectionCleared": "未選取更新。",
+      "markedReviewed": "Marked {{title}} as read.",
+      "markedUnreviewed": "Marked {{title}} as unread.",
+      "queuedForReport": "Added {{title}} to the report queue.",
+      "removedFromReport": "Removed {{title}} from the report queue."
     },
     "alertSummary": {
       "openAlerts": "開啟提醒",
@@ -2602,7 +2794,7 @@
     "openCollections": "Open Collections",
     "saveToReadingListError": "Failed to save to Reading List.",
     "unstarItem": "Remove star / briefing queue (s)",
-    "starItem": "Star / queue for briefing (s)",
+    "starItem": "Queue for report (s)",
     "starred": "Starred",
     "star": "Star",
     "saveToReadingListHint": "Save to Reading List",
@@ -2622,7 +2814,26 @@
     "removeFromReportQueue": "從報告佇列移除",
     "addToReportQueue": "加入報告佇列",
     "seedAlert": "從文章建立提醒",
-    "descriptionRows": "說明列數"
+    "descriptionRows": "說明列數",
+    "openNotes": "Open Notes",
+    "openReadingList": "Open Reading List",
+    "queueForReport": "Queue for report",
+    "queueForReportHint": "Queue for report (s)",
+    "removeFromReportQueueHint": "Remove from report queue (s)",
+    "saveToNotes": "Save to Notes",
+    "saveToNotesError": "Failed to save to Notes.",
+    "saveToNotesHint": "Save article to Notes",
+    "savedToNotes": "Saved to Notes.",
+    "savedToNotesButton": "Saved to Notes",
+    "showHidden": "Show hidden",
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
+    "articleImageAlt": "Article image",
+    "moreViews": "More views",
+    "filtersAndDisplay": "Filters",
+    "markReadHint": "Mark as read (m)",
+    "markUnreadHint": "Mark as unread (m)",
+    "openOriginalHint": "Open original article (o)",
+    "moreActions": "More actions"
   },
   "reports": {
     "builder": {
@@ -2666,7 +2877,9 @@
       "queueUnavailable": "Queued updates unavailable",
       "queuedCount": "佇列中有 {{count}} 則更新",
       "sourceCount": "{{count}} 個來源",
-      "excludedCount": "{{count}} 則更新未加入佇列"
+      "excludedCount": "{{count}} 則更新未加入佇列",
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs.",
+      "open": "Create report"
     },
     "presets": {
       "cti": "威脅情資 / 開源情資",
@@ -2770,7 +2983,8 @@
       "regenerated": "已重新產生 {{title}}。",
       "regenerateError": "重新產生 {{title}} 失敗。",
       "deliveryChangedSingle": "{{title}} 的傳送狀態已更新。",
-      "deliveryChangedMultiple": "{{count}} 份報告的傳送狀態已更新。"
+      "deliveryChangedMultiple": "{{count}} 份報告的傳送狀態已更新。",
+      "deleted": "Deleted {{title}}."
     },
     "deliveryOverflowTitle": "其他傳送狀態",
     "deliveryOverflowAria": "顯示其他傳送狀態",
@@ -2876,7 +3090,45 @@
     "missingOriginals": "無法使用原始輸入。請重新選擇更新以建立新報告。",
     "reselect": "選擇更新",
     "sameInputs": "原始更新 {{count}} 則 · 無增刪 · {{format}} · 範本版本 {{version}}",
-    "latest": "最新／預設"
+    "latest": "最新／預設",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}",
+    "audioSkipBack": "Back 15 seconds",
+    "audioSkipForward": "Forward 15 seconds",
+    "audioSpeedAria": "Playback speed",
+    "audioSpeedLabel": "Speed",
+    "inlineAudioError": "Could not play audio inline. Open preview for details.",
+    "searchAria": "Search reports",
+    "searchPlaceholder": "Search reports...",
+    "stageRecoveryAvailable": "Stage recovery available",
+    "tabs": {
+      "aria": "Report sections",
+      "audio": "Audio",
+      "deliveryStages": "Delivery & Stages",
+      "evidence": "Evidence",
+      "report": "Report"
+    },
+    "typeFilter": {
+      "all": "All",
+      "audio": "Audio",
+      "written": "Written"
+    },
+    "typeFilterAria": "Filter by report type",
+    "deletedTitle": "Deleted {{title}}",
+    "deletedUndoDescription": "Undo restores this report to Reports.",
+    "deleteError": "Failed to delete report",
+    "deleteConfirmTitle": "Delete report?",
+    "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+    "delete": "Delete",
+    "deleteAria": "Delete {{title}}",
+    "previewAria": "Preview {{title}}",
+    "regenerateAria": "Regenerate {{title}}",
+    "emptyFiltered": "No reports match your current filters.",
+    "empty": "No reports yet. Run a monitor or build a report from your Updates.",
+    "previewContext": "report preview",
+    "previewError": "Failed to load report content"
   },
   "templates": {
     "title": "範本",
@@ -2983,7 +3235,13 @@
       "liveEmpty": "尚無預覽內容。範本將在片刻後算繪。",
       "sampleDataOption": "Sample briefing data (built-in)",
       "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
-      "useSampleData": "Preview with sample data"
+      "useSampleData": "Preview with sample data",
+      "runAria": "Preview run or sample data",
+      "runLabel": "Monitor",
+      "context": "template preview",
+      "error": "Preview failed",
+      "flowCheckContext": "template flow check",
+      "flowCheckError": "Flow-check failed"
     },
     "docs": {
       "tab": "變數",
@@ -3058,7 +3316,7 @@
       "title": "Visual block composer",
       "addBlock": "Add {{label}}",
       "addRawCode": "Add Raw Code",
-      "sectionGeneration": "Manual section generation",
+      "sectionGeneration": "Run-backed section draft (deterministic)",
       "selectRunPlaceholder": "Select run for section generation",
       "emptyTitle": "No visual blocks yet",
       "emptyDescription": "Add blocks above to start building this template.",
@@ -3076,7 +3334,20 @@
         "long": "Long"
       },
       "sourcePlaceholder": "Block content/Jinja source",
-      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+      "generateDisabledHint": "Select a completed run above to generate this section with AI.",
+      "blocks": {
+        "CtaFooterBlock": "CTA Footer",
+        "FinalFlowCheckBlock": "Final Flow Check",
+        "GroupSectionBlock": "Group Section",
+        "HeaderBlock": "Header",
+        "IntroSummaryBlock": "Intro Summary",
+        "ItemLoopBlock": "Item Loop",
+        "RawCodeBlock": "Raw Code"
+      },
+      "lengthAria": "{{label}} length",
+      "promptAria": "{{label}} prompt",
+      "sourceAria": "{{label}} content source",
+      "styleAria": "{{label}} style hint"
     },
     "flowCheck": {
       "title": "Final flow-check",
@@ -3090,19 +3361,34 @@
       "reject": "Reject",
       "revert": "Revert",
       "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
-      "run": "Run flow-check"
+      "run": "Run flow-check",
+      "selectCompletedRunTooltip": "Select a completed run to run structural lint"
     },
     "hideReferencePanel": "Hide variables & snippets",
     "showReferencePanel": "Show variables & snippets",
     "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
     "snippets": {
       "searchPlaceholder": "Search snippets…",
-      "empty": "No matching snippets found."
+      "empty": "No matching snippets found.",
+      "categories": {
+        "basic": "Basic",
+        "conditional": "Conditional",
+        "groups": "Groups",
+        "summary": "Summary"
+      }
     },
     "insert": "Insert",
     "variables": {
       "searchPlaceholder": "Search variables…",
-      "empty": "No matching variables found."
+      "empty": "No matching variables found.",
+      "categories": {
+        "conditional": "Conditional / Summary",
+        "groups": "Groups",
+        "item": "Item (inside loop)",
+        "job": "Job",
+        "run": "Run",
+        "top_level": "Top-level"
+      }
     },
     "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
     "assignError": "Failed to assign template to monitor.",
@@ -3111,8 +3397,28 @@
     "assignToMonitor": "Assign to monitor",
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
-    "assignModalDescription": "Choose a monitor to use \\",
-    "assignMonitorPlaceholder": "Select a monitor"
+    "assignModalDescription": "Choose a monitor to use \"{{name}}\" for its written briefings.",
+    "assignMonitorPlaceholder": "Select a monitor",
+    "context": "template",
+    "readOnlyCannotDelete": "Published default templates are read-only",
+    "readOnlyDefaultBadge": "Read-only default — Save as copy",
+    "readOnlyDefaultDescription": "Published default templates cannot be overwritten in place. Save a copy to customize this template.",
+    "readOnlySaveError": "Published default templates are read-only. Click \"Save as copy\" to save your changes under a new name.",
+    "saveAsCopy": "Save as copy",
+    "saveAsCopyNotice": "Saving as a new editable copy ({{name}}). You can customize the name before saving.",
+    "saveCopyAction": "Save copy",
+    "validationContext": "template syntax",
+    "validationUnavailable": "Template syntax check could not reach the server.",
+    "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
+    "validationWarningTitle": "Syntax verification unavailable",
+    "viewOrCopy": "View / Save as copy",
+    "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
+    "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}.",
+    "assignToMonitorAria": "Assign {{name}} to monitor",
+    "viewOrCopyAria": "View or copy {{name}}",
+    "editAria": "Edit {{name}}",
+    "deleteAria": "Delete {{name}}"
   },
   "settings": {
     "title": "設定",
@@ -3154,7 +3460,10 @@
         "subscribed": "已納入",
         "topic": "Tracked topic"
       },
-      "trackedTopicsTitle": "Tracked topics"
+      "trackedTopicsTitle": "Tracked topics",
+      "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
+      "openInAlerts": "Open Tracked topics in Alerts",
+      "showingMonitorsOfTotal": "Showing {{shown}} of {{total}} monitors."
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3203,12 +3512,27 @@
     "statusLabel": "狀態",
     "tagsLabel": "標籤",
     "tagsPlaceholder": "勒索軟體, 醫院",
-    "updated": "已更新監視清單"
+    "updated": "已更新監視清單",
+    "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more.",
+    "emptyPresets": {
+      "newsTitle": "Daily News Digest",
+      "newsDescription": "Track developing news with a scheduled written briefing and optional spoken audio.",
+      "ctiTitle": "CTI / Advisory Watch",
+      "ctiDescription": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules.",
+      "researchTitle": "Research & Release Tracker",
+      "researchDescription": "Follow releases, papers, or blogs and turn new updates into a clean written digest.",
+      "opmlDescription": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    }
   },
   "audioProvider": {
     "title": "沒有可用的語音供應商",
     "action": "開啟語音設定",
-    "description": "在此伺服器設定好可用的語音供應商之前，音訊產生會失敗。文字簡報不受影響。"
+    "description": "在此伺服器設定好可用的語音供應商之前，音訊產生會失敗。文字簡報不受影響。",
+    "noVoicesDescription": "The speech service is reachable, but no voices are configured for audio briefings. Written briefings are not affected.",
+    "noVoicesTitle": "No speech voices available",
+    "unknownDescription": "Audio briefings may fail if a speech provider is not configured on this server. Written briefings are not affected.",
+    "unknownTitle": "Speech provider status could not be verified"
   },
   "setupRequired": "監視清單需要已連線的 tldw 伺服器來監控訂閱來源、執行排程監視器並儲存報告。",
   "catalog": {
@@ -3331,7 +3655,8 @@
     "appliedSummary_other": "已將 {{count}} 個訂閱來源新增至 {{name}}。",
     "appliedSummaryWithExisting_one": "已將 {{count}} 個新訂閱來源新增至 {{name}}（{{existing}} 個已在追蹤）。",
     "appliedSummaryWithExisting_other": "已將 {{count}} 個新訂閱來源新增至 {{name}}（{{existing}} 個已在追蹤）。",
-    "discoverMoreWithAi": "使用 AI 探索更多"
+    "discoverMoreWithAi": "使用 AI 探索更多",
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
   },
   "setup": {
     "scheduledSuccess": "已排定簡報。可在「監控器」中編輯訂閱來源、篩選條件或傳送設定。",
@@ -3366,5 +3691,310 @@
     "saved": "草稿已於 {{date}} 儲存。",
     "reportFields": "儲存標題與報告設定。重新開啟本次執行或勾選相同的文章即可繼續。產生報告前請檢查目前的輸入內容。",
     "briefingFields": "儲存已選取的現有訂閱來源、排程與寫作設定。還原後請檢查訂閱來源。網址、傳送設定、語音、服務供應商及測試結果不會儲存。新增前，請在「監控器」中查看已測試的草稿。"
+  },
+  "allWatchlists": {
+    "noResults": "No matching watchlists"
+  },
+  "forms": {
+    "discardTitle": "Discard unsaved changes?",
+    "discardBody": "You have unsaved edits in this form. Closing now will discard them.",
+    "discardAction": "Discard changes",
+    "keepEditing": "Keep editing"
+  },
+  "header": {
+    "moreActionsAria": "Watchlist actions"
+  },
+  "radarTrends": {
+    "original": "開啟原始論文",
+    "unavailable": "無法取得此論文。",
+    "loadingPaper": "正在載入論文…",
+    "metadata": "僅能取得標題和日期。",
+    "days": "每個期間的天數",
+    "failed": "無法載入此比較。",
+    "retry": "重試",
+    "loading": "正在比較發表情形…",
+    "scope": "以已結束的 UTC 整日計算。占比是指該主題在此監視清單所有使用中主題的不重複論文中所占的比例。",
+    "period": "發表期間",
+    "topic": "主題",
+    "total": "監視清單",
+    "share": "占比",
+    "current": "最新",
+    "previous": "前一期",
+    "withheld": "不顯示變化值",
+    "coverage": "{{providers}} 的涵蓋範圍或歷史回填不完整。",
+    "zero": "前一期間沒有此主題的論文。",
+    "small": "每個期間至少需要 {{minimum}} 篇論文。",
+    "excluded": "因日期或身分不確定而排除 · {{total}}",
+    "change": "主題論文變化",
+    "papers": "納入統計的論文",
+    "prev": "上一批論文",
+    "next": "下一批論文",
+    "heading": "發表趨勢"
+  },
+  "radarRanking": {
+    "conflict": "身分衝突尚未解決。此論文無法評分，也不會計入排序。",
+    "ranked": "依相關性顯示最近 {{total}} 篇未評分論文中的 {{shown}} 篇。",
+    "insufficient": "需要更多評分。目前依日期顯示論文。",
+    "unavailable": "無法使用排序功能。目前依日期顯示論文。",
+    "none": "沒有可排序的未評分論文。目前依日期顯示論文。",
+    "regressed": "相關性排序的精確度低於日期排序。維持日期排序。",
+    "samples": "訓練評分 {{trained}} · 保留驗證 {{tested}} · 工作區標題 {{titles}}",
+    "precision": "保留評分的前 10 名精確率 · 相關性 {{ranked}} · 日期 {{baseline}}",
+    "reasons": "分數 {{score}} · 回饋相符度 {{feedback}} · 新穎度 {{novelty}}",
+    "workspaceMatch": " · 工作區相符度 {{score}}",
+    "confirm": "要清除此監視清單中所有頁面上的全部論文評分嗎？此動作無法復原。",
+    "cleared": "已清除回饋 · {{total}} 筆評分",
+    "saved": "回饋已更新。目前依日期顯示論文。",
+    "explain": "使用本機標題嵌入向量，從最近 50 篇未評分論文中最多排出 10 篇。可選擇納入某個私人研究工作區中最多 10 個來源標題。",
+    "gate": "以最近發現的 20 篇已評分論文測試排序效果。訓練使用 5–30 筆較早的評分。兩組都必須同時包含相關與不相關的論文。",
+    "rank": "依相關性排序",
+    "date": "回到日期排序",
+    "choose": "選擇私人研究工作區",
+    "workspace": "私人研究工作區",
+    "without": "不使用工作區標題",
+    "empty": "沒有使用中的研究工作區。",
+    "reset": "重設所有回饋",
+    "why": "下列標題得分較高：較接近相關論文而非不相關論文、與訓練標題不同，且與所使用的任一工作區標題相似。",
+    "forPaper": "對《{{title}}》的回饋",
+    "relevant": "相關",
+    "irrelevant": "不相關",
+    "clear": "清除回饋"
+  },
+  "radarCitation": {
+    "ineligible": "此版本的論文必須具有 OpenAlex 作品 ID，才能監視引用。",
+    "action": "監視引用",
+    "paused": "引用監視已暫停。請在「監視器」中選擇「恢復」以重新啟動。",
+    "deleted": "引用監視已刪除。請在「監視器」中選擇「還原」以找回。",
+    "pending": "引用監視正在等待排程。請在「監視器」中查看狀態。",
+    "saved": "已儲存引用監視。請在「監視器」中管理。",
+    "expired": "無法使用此預覽。請重新預覽後再確認。",
+    "conflict": "重試前，請先在「監視器」中檢查是否已有引用監視。",
+    "direction": "僅監視直接引用此作品的論文（深度 1）。結果絕不會啟動新的監視。",
+    "cost": "預覽和每次每日檢查都會以一個請求將作品 ID 傳送給 OpenAlex。第一個時間區段只記錄歷史，不發出提醒。之後的檢查在發表日期上重疊 2 天。較晚出現的引用可能會遺漏。",
+    "saving": "正在儲存引用監視…",
+    "loading": "正在查詢 OpenAlex…",
+    "source": "監視清單 #{{list}} · OpenAlex {{seed}} · 證據 {{version}}",
+    "incomplete": "涵蓋範圍不完整。此次檢查之外可能還有更多論文。",
+    "empty": "此時間區段內找不到引用論文。",
+    "preview": "預覽引用",
+    "confirm": "確認引用監視",
+    "coverage": "{{seed}} 的直接引用 · 每次檢查向 OpenAlex 請求一次 · 最多 {{limit}} 篇論文",
+    "limit": "每次檢查的記錄數（1–50）",
+    "missing": "無法取得原始論文。請先恢復存取權，再檢查引用。",
+    "disabled": "伺服器已停用檢查"
+  },
+  "radarInspect": {
+    "action": "查驗段落",
+    "error": "無法檢查此段落。請重新搜尋您的媒體庫。",
+    "local": "搜尋您的媒體庫全程在本伺服器上進行。結果僅保留在此對話框中。",
+    "search": "搜尋我的媒體庫",
+    "loading": "正在檢查段落…",
+    "checked": "已針對同一版本重新核對段落。",
+    "disclosure": "按下「搜尋 Firecrawl」會將論文識別碼、您的問題和結果數量上限傳送給 Firecrawl。Firecrawl 可能會保留這些資訊。結果僅為未經查證的線索。",
+    "external": "搜尋 Firecrawl",
+    "media": "我的媒體庫",
+    "paper": "Firecrawl · 論文 {{id}}",
+    "yield": "此問題的已查證段落 · {{total}}",
+    "time": "擷取時間 {{time}}",
+    "partial": "僅有部分結果。可能缺少某些段落。",
+    "unavailable": "無法取得來源或段落。",
+    "missing": "找不到相符的段落。",
+    "caution": "缺乏證據不代表可以排除某項發現。",
+    "location": "媒體 {{id}} · 版本 {{version}} · 位移 {{start}}–{{end}}",
+    "lead": "未經查證的線索 · 無法取得版本和位置",
+    "recheck": "重新核對段落 {{rank}}"
+  },
+  "radarExplore": {
+    "unlinked_one": "有 {{count}} 篇論文因沒有支援的識別碼而省略。",
+    "unlinked_other": "有 {{count}} 篇論文因沒有支援的識別碼而省略。",
+    "invalid": "請檢查您的問題。最多使用 256 個字元，並移除所有控制字元。",
+    "action": "探索論文",
+    "similar": "相似論文",
+    "citers": "引用本文的論文",
+    "references": "參考文獻",
+    "related": "這些論文可能探討相似主題，但彼此並未引用。",
+    "incoming": "尋找引用此論文的論文。",
+    "outgoing": "尋找此論文所引用的論文。",
+    "offline": "暫時無法使用論文探索功能。請稍後再試。",
+    "disclosure": "搜尋時，Firecrawl Research Index 會收到論文識別碼、您的問題和所選方向。結果僅保留在此對話框中。",
+    "intent": "研究問題",
+    "direction": "方向",
+    "retry": "再試一次",
+    "find": "尋找論文",
+    "loading": "正在尋找論文…",
+    "unsupported": "此論文沒有支援的識別碼。需要 DOI、arXiv ID、PMID 或 PMCID。",
+    "notIndexed": "Firecrawl 尚未收錄此論文。",
+    "partial": "僅有部分結果。可能缺少某些論文。",
+    "empty": "找不到與此問題相關的論文。",
+    "caution": "下結論前請查閱原始論文。僅憑引用無法證實某項發現。",
+    "noLink": "沒有可用的出版連結。請核對論文識別碼。"
+  },
+  "radarHandoff": {
+    "versionConflict": "已選取此論文的另一個版本。請單獨重試此版本。",
+    "sourceFailed": "已附加來源。請在研究工作區中重試處理。",
+    "add": "新增至研究工作區",
+    "select": "選取《{{title}}》",
+    "retry": "重試《{{title}}》",
+    "selected": "已選取 {{total}} 項（上限 20 項）",
+    "view": "檢視《{{title}}》的證據",
+    "denied": "存取權已過期或無法使用。請選擇私人工作區並檢查您的權限。",
+    "existing": "既有 · 就緒",
+    "added": "已新增 · 就緒",
+    "processing": "處理中",
+    "metadata": "僅中繼資料",
+    "restricted": "受限",
+    "failed": "失敗",
+    "reload": "重新載入工作區",
+    "loading": "正在載入工作區…",
+    "empty": "請先建立私人研究工作區。",
+    "destination": "目的地工作區",
+    "choose": "選擇工作區",
+    "download": "下載符合條件的全文",
+    "explain": "請選擇私人工作區。若不下載，只能新增既有的媒體。下載時會將識別碼傳送給 OpenAlex 或 arXiv，以尋找獲准使用的 PDF。",
+    "blocked": "存取權限或供應商政策不允許此次匯入。",
+    "noPdf": "找不到符合條件的 PDF。該論文仍保留在「更新」中。",
+    "attach": "無法附加來源。請重試以完成匯入。",
+    "active": "另一項匯入作業正在進行中。重試前請先檢查工作區。",
+    "consent": "必須允許擷取全文，才能匯入此論文。",
+    "working": "正在匯入論文…",
+    "open": "開啟研究工作區",
+    "done": "完成",
+    "cancel": "取消",
+    "confirm": "確認匯入",
+    "retryPapers": "重新載入論文"
+  },
+  "radarReading": {
+    "abstractOnly": "僅摘要 · ",
+    "unanalyzed": "未分析",
+    "unknown": "未知 · {{fields}}",
+    "partial": "部分涵蓋",
+    "activity": "查看監視器活動",
+    "oldest": "最早的待處理項目自 {{date}} 起",
+    "question": "研究問題",
+    "method": "方法",
+    "finding": "主要發現",
+    "limitations": "研究限制",
+    "pending": "等待分析",
+    "failed": "分析失敗",
+    "deferred": "已達每日分析上限",
+    "ready": "已查證的摘錄",
+    "metadata": "僅中繼資料",
+    "live": "即時卡片",
+    "frozen": "簡報產生時儲存",
+    "discovered": "發現日期 {{date}}",
+    "published": "發表日期 {{date}}",
+    "match": "符合搜尋「{{query}}」",
+    "restricted": " · 沒有獲准使用的摘要",
+    "confirm": " · 請在「訂閱來源和監視器」中確認模型",
+    "unavailable": "無法取得證據",
+    "suggestions": "建議問題",
+    "abstract": "來源摘要",
+    "date": "學術簡報 · {{date}}",
+    "uncertain": "傳送狀態不確定。重新傳送前請檢查目的地。",
+    "delivery": "傳送未完成。請在「活動」中檢查傳送情況。",
+    "artifact": "報告建立失敗。請在「活動」中檢查該次執行。",
+    "empty": "此次選取範圍內沒有新論文。",
+    "omitted": "「更新」中的其他論文 · {{total}}",
+    "view": "查看所有學術更新",
+    "loading": "正在載入證據…",
+    "retry": "重試分析",
+    "counts": "待處理 {{pending}} · 已延後 {{deferred}} · 失敗 {{failed}}",
+    "noPapers": "尚未發現任何論文。",
+    "previous": "上一批論文",
+    "next": "更多論文",
+    "updates": "學術更新",
+    "papers": "Research Radar",
+    "search": "學術搜尋",
+    "waiting": "正在等待第一次每日選取。"
+  },
+  "radar": {
+    "pagination": "論文監視器在此管理，並計入下方的監視器總數。",
+    "abstract": "僅摘要",
+    "active": "啟用中",
+    "add": "監視學術論文",
+    "ambiguous": "身分不明確。請檢查 ORCID 或 ISSN。",
+    "analysis": "模型分析",
+    "approve": "確認確切身分",
+    "audio": "將簡報文字傳送給伺服器設定的語音供應商以產生音訊",
+    "baseline": "初始歷史",
+    "blocked": "遭伺服器政策封鎖",
+    "briefing": "每日應用程式內簡報",
+    "budget": "已達執行上限",
+    "busy": "要求過多。請稍候再重試。",
+    "cards": "每日卡片預算（上限 {{cap}}）",
+    "catchingUp": "補查中",
+    "category": "arXiv 分類",
+    "chatbook": "儲存副本到我的 Chatbooks",
+    "checkFailed": "搜尋失敗",
+    "choose": "選擇監視清單",
+    "complete": "完成",
+    "conflict": "監視器或監視清單已變更。請重新開啟以檢視目前的修訂版本。",
+    "consent": "將符合條件的摘要傳送給 {{provider}}（{{model}}）進行分析",
+    "cost": "每天最多產生 {{cards}} 張模型卡片。供應商可能收取費用。",
+    "counts": "{{total}} 筆記錄中新增 {{added}} 筆",
+    "create": "監視論文搜尋",
+    "days": "歷史天數（1–31）",
+    "delete": "刪除監視器",
+    "deleteWarning": "停止檢查，並取消尚未送出論文的傳送。在您清除歷史記錄之前，「更新」中的內容仍可使用。",
+    "deleted": "已刪除",
+    "denied": "存取權已過期或無法使用。請檢查您的帳號和監視清單。",
+    "destination": "監視清單",
+    "disclosure": "預覽會將主題和篩選條件傳送給勾選的供應商。每個供應商最多顯示五篇論文。受授權限制或缺少摘要時，結果可能僅有中繼資料。",
+    "edit": "編輯論文監視器",
+    "email": "將簡報寄到我帳號的電子郵件地址",
+    "empty": "請先在「訂閱來源和監視器」中建立啟用中的監視清單。",
+    "failed": "供應商無法使用",
+    "filters": "使用 ORCID 和 ISSN 時只能選 OpenAlex。使用分類時只能選 arXiv。",
+    "history": "最初 {{days}} 天的內容會以歷史記錄填入「更新」，每次檢查最多 {{works}} 筆記錄。歷史內容不發出提醒，也不下載 PDF。",
+    "incomplete": "時間區段不完整",
+    "invalid": "請檢查篩選條件、時區和上限，然後重新預覽。",
+    "limited": "受到速率限制",
+    "loading": "正在載入監視清單…",
+    "maxItems": "每份簡報的論文數（1–20）",
+    "metadata": "僅中繼資料",
+    "missed": "錯過了 {{date}} 的檢查。請立即檢查以補回。",
+    "modelOff": "模型分析已關閉",
+    "more": "還有更多結果",
+    "new": "{{total}} 篇新論文",
+    "next": "下次檢查",
+    "noCoverage": "沒有任何供應商完成預覽。請檢查設定後重試。",
+    "noPapers": "沒有新論文",
+    "noSample": "此時間區段內沒有論文。",
+    "now": "立即檢查",
+    "offline": "無法連線至伺服器。請檢查網路連線後重試。",
+    "overdue": "自 {{date}} 起逾期。等待補查。",
+    "partial": "部分涵蓋",
+    "partialPreview": "涵蓋範圍不完整。儲存時仍會保留所有已選取的供應商。",
+    "pause": "暫停",
+    "paused": "已暫停",
+    "pending": "等待排程",
+    "preview": "預覽搜尋",
+    "previewing": "正在檢查供應商…",
+    "purge": "清除歷史記錄",
+    "purgeWarning": "永久移除此監視器的歷史記錄。共用的論文和已匯入的內容會保留。",
+    "reload": "重新載入監視器",
+    "remove": "移除不支援的來源",
+    "restore": "還原",
+    "resume": "恢復",
+    "retryAt": "請於 {{time}} 後重試",
+    "retryLists": "重新載入監視清單",
+    "revision": "修訂版本 {{number}}",
+    "sample": "搜尋預覽",
+    "save": "儲存監視器",
+    "saving": "正在儲存監視器…",
+    "start": "透過每日檢查追蹤 OpenAlex 或 arXiv 上的主題。",
+    "time": "每日檢查時間",
+    "timeout": "供應商回應逾時",
+    "title": "Research Radar",
+    "topic": "主題",
+    "unavailable": "此伺服器無法使用模型分析。",
+    "unconfigured": "尚未設定供應商",
+    "unresolved": "沒有經過驗證的身分。請檢查 ID 或擴大時間區段。",
+    "unsupported": "{{sources}} 不支援每日監視。",
+    "viewRun": "查看上次檢查",
+    "watch": "監視此搜尋",
+    "working": "正在更新監視器…",
+    "works": "每次檢查的記錄數（1–500）",
+    "zone": "時區"
   }
 }

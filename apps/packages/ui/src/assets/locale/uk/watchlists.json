@@ -655,7 +655,8 @@
         },
         "turnOffAudio": "Вимкнути аудіо",
         "manualReady": "Тест завершено. Збережіть для ручного запуску та виберіть «Запустити» в Моніторах.",
-        "manualReview": "Збереження не запускає перевірку. Команда «Запустити» в Моніторах створить звіт із вибраною доставкою."
+        "manualReview": "Збереження не запускає перевірку. Команда «Запустити» в Моніторах створить звіт із вибраною доставкою.",
+        "sendDisabledHint": "Увімкніть доставку електронною поштою або Chatbook на кроці 4, щоб надіслати тестову доставку."
       },
       "activate": {
         "ready": "Розклад активовано.",
@@ -689,9 +690,11 @@
         "audio": "Сервіс мовлення {{provider}} · Модель {{model}} · Зразок до 60 с. Для тексту вимкніть звук у зведенні.",
         "default": "Типове значення сервера",
         "noSpeech": "Текстові тести не використовують синтез мовлення.",
-        "unknown": "Вартість і обсяг пам’яті невідомі. Доступність і локальну обробку не перевірено. Зовнішні сервіси можуть отримати вміст джерел."
+        "unknown": "Вартість і обсяг пам’яті невідомі. Доступність і локальну обробку не перевірено. Зовнішні сервіси можуть отримати вміст джерел.",
+        "guidance": "Хмарні постачальники можуть отримувати фрагменти джерел під час створення підсумків або аудіо. Запустіть тест нижче, щоб перевірити налаштованого постачальника."
       },
-      "manualSave": "Зберегти для ручного запуску"
+      "manualSave": "Зберегти для ручного запуску",
+      "newMonitor": "Новий монітор оглядів"
     },
     "setupComplete": {
       "title": "Налаштування завершено",
@@ -821,7 +824,10 @@
         "downloadAudioAria": "Завантажити аудіо: {{name}}",
         "retryExactAria": "Повторити {{stage}}: {{name}}",
         "reviewScript": "Перевірити аудіо звіт",
-        "reviewScriptAria": "Перевірити аудіо звіт: {{name}}"
+        "reviewScriptAria": "Перевірити аудіо звіт: {{name}}",
+        "runDeliverHint": "Запускає цей монітор зараз і надсилає налаштовані доставки.",
+        "runDeliverNow": "Запустити й доставити зараз",
+        "runNowHint": "Запускає цей монітор зараз для створення нового огляду."
       },
       "announcements": {
         "blockingFailure": "{{name}}: помилка. Перевірте запуск {{runId}}, щоб виправити її.",
@@ -896,20 +902,41 @@
     },
     "allClear": {
       "scheduled": "Проблем не знайдено. {{nextRun}}.",
-      "manual": "Проблем не знайдено. Запланованих моніторів немає."
+      "manual": "Проблем не знайдено. Запланованих моніторів немає.",
+      "healthy": "All feeds and monitors are healthy."
     },
     "stats": {
       "feedProblems": "З проблемами: {{count}}",
       "monitorsActive": "Активно: {{active}} з {{total}}",
       "unread": "Непрочитаних: {{count}}",
-      "running": "Виконується: {{count}}"
+      "running": "Виконується: {{count}}",
+      "allCaughtUp": "All caught up",
+      "noOpenAlerts": "None open"
     },
     "manualSaved": "Збережено для ручного запуску без автоматичних перевірок. Щоб створити звіт, виберіть «Запустити зараз» у розділі «Монітори».",
     "scheduledNext": "Огляд заплановано. Наступна перевірка за місцевим часом — {{date}}. Випуски доступні в розділі «Звіти».",
     "scheduledSaved": "Огляд заплановано. Час наступного запуску дивіться в розділі «Монітори», а випуски — у розділі «Звіти».",
     "editFuture": "Змінити майбутні огляди",
     "openMonitors": "Відкрити «Монітори»",
-    "dismissReceipt": "Закрити"
+    "dismissReceipt": "Закрити",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    },
+    "noMonitorBanner": {
+      "cta": "Create daily monitor for these feeds",
+      "description": "Set a daily schedule and report format in one guided step.",
+      "title": "You have {{count}} feeds ready — create a monitor to start collecting updates"
+    }
   },
   "guide": {
     "title": "Оглядовий тур списками спостереження",
@@ -1016,7 +1043,8 @@
       "delete": "видалення",
       "cancel": "скасування",
       "update": "оновлення",
-      "apply": "застосування"
+      "apply": "застосування",
+      "validate": "validate"
     },
     "title": "Помилка ({{operation}}): {{context}}.",
     "details": "Подробиці: {{message}}",
@@ -1030,7 +1058,8 @@
       "network": "Перевірте з’єднання із сервером і спробуйте ще раз.",
       "server": "Спробуйте ще раз трохи згодом. Якщо помилка не зникає, перевірте журнали сервера.",
       "notFound": "Оновіть список і переконайтеся, що потрібні записи ще існують.",
-      "generic": "Повторіть запит. Якщо проблема не зникає, перегляньте діагностику сервера."
+      "generic": "Повторіть запит. Якщо проблема не зникає, перегляньте діагностику сервера.",
+      "publishedTemplateReadOnly": "Published default templates are read-only. Use Save as copy to create an editable template."
     }
   },
   "commandPalette": {
@@ -1054,7 +1083,8 @@
       "exportRuns": "Експорт активності в CSV",
       "exportSources": "Експорт стрічок в OPML",
       "discoverFeeds": "Знайти стрічки за допомогою ШІ",
-      "browseStarterLists": "Переглянути стартові списки стрічок"
+      "browseStarterLists": "Переглянути стартові списки стрічок",
+      "switchWatchlist": "Switch Watchlist: {{name}}"
     },
     "keyHint": "Натисніть . на цій сторінці, щоб відкрити команди.",
     "categories": {
@@ -1070,7 +1100,8 @@
     "newEntity": "Додати стрічку (або монітор у розділі «Монітори»)",
     "refresh": "Оновити",
     "focusSearch": "Перейти до пошуку",
-    "showHelp": "Показати комбінації клавіш"
+    "showHelp": "Показати комбінації клавіш",
+    "readerTitle": "Updates reader shortcuts"
   },
   "emptyState": {
     "feeds": {
@@ -1149,7 +1180,8 @@
       "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
       "invalidRegexBadge": "Invalid regex",
       "sampleMatched": "Matches: {{match}}",
-      "sampleNoMatch": "No match"
+      "sampleNoMatch": "No match",
+      "advancedOptions": "Advanced scope, testing & lifecycle"
     },
     "filters": {
       "status": "Статус сповіщення",
@@ -1165,7 +1197,9 @@
       "ruleKind": "Filter rules by kind",
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
-      "allStates": "All states"
+      "allStates": "All states",
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list.",
+      "moreFilters": "More filters"
     },
     "actions": {
       "markRead": "Позначити прочитаним",
@@ -1194,7 +1228,8 @@
       "entity": "Entity",
       "ioc": "IOC",
       "cve": "CVE",
-      "regex": "Regex"
+      "regex": "Regex",
+      "phrase": "Phrase"
     },
     "ruleGuidance": {
       "keywordPlaceholder": "e.g., supply chain compromise",
@@ -1210,7 +1245,8 @@
       "cvePlaceholder": "e.g., CVE-2026-12345",
       "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
       "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
-      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+      "regexHelper": "Matches using a regular expression (always uses regex match mode).",
+      "phrasePlaceholder": "e.g., supply chain compromise"
     },
     "matchModes": {
       "contains": "Contains",
@@ -1293,7 +1329,20 @@
     },
     "invalidExpiry": "Виберіть майбутній час за UTC або очистьте дату завершення.",
     "exactHint": "Увесь об’єднаний текст з урахуванням регістру",
-    "caseHint": "Типово регістр ігнорується."
+    "caseHint": "Типово регістр ігнорується.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.",
+    "allWatchlistsInboxTitle": "All Watchlists alert inbox",
+    "editRuleTitle": "Edit alert rule",
+    "exactHintWord": "Whole word / exact token (ignores case)",
+    "inboxZeroCalm": "All clear — rules check new updates automatically as your monitors run.",
+    "invalidExpiryLocal": "Choose a future local date/time or clear the end date.",
+    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
+    "topics": {
+      "context": "tracked topics"
+    }
   },
   "healthBar": {
     "toggleLabel": "Показати або сховати панель стану",
@@ -1311,7 +1360,7 @@
     "monitorsAttention": "Потребують виправлення: {{count}}",
     "runsRunning": "Виконується: {{count}}",
     "runsFailed": "З помилкою: {{count}}",
-    "runsOk": "OK",
+    "runsOk": "Healthy",
     "runsFailedDetail": "Нещодавніх збоїв: {{count}}",
     "openActivityFailures": "Відкрити «Активність» (з помилкою: {{count}})",
     "articlesUnread": "непрочитано",
@@ -1340,7 +1389,11 @@
     "runsZeroItemSourceErrors_one": "{{count}} запуск без матеріалів через помилку стрічки",
     "runsZeroItemSourceErrors_few": "{{count}} запуски без матеріалів через помилки стрічок",
     "runsZeroItemSourceErrors_many": "{{count}} запусків без матеріалів через помилки стрічок",
-    "runsZeroItemSourceErrors_other": "{{count}} запуску без матеріалів через помилки стрічок"
+    "runsZeroItemSourceErrors_other": "{{count}} запуску без матеріалів через помилки стрічок",
+    "runsAttention": "{{count}} need review",
+    "runsAttention_one": "{{count}} needs review",
+    "runsAttention_other": "{{count}} need review",
+    "reportsCount": "{{count}} saved"
   },
   "help": {
     "docs": "Документація списків спостереження",
@@ -1388,7 +1441,9 @@
       "clusters": {
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
-    }
+    },
+    "shortLabel": "Guide",
+    "startTour": "Start guided tour"
   },
   "sources": {
     "title": "Стрічки",
@@ -1580,7 +1635,12 @@
       "topN": "Ліміт перших посилань",
       "topNHelp": "Для сайтів без правил збирання вкажіть, скільки знайдених посилань перевіряти.",
       "topNPlaceholder": "наприклад, 10",
-      "validationDiagnostics": "Діагностика перевірки"
+      "validationDiagnostics": "Діагностика перевірки",
+      "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
+      "autoDetectedSite": "Auto-detected Website from URL.",
+      "skipArticleFetch": "Use feed summary only (skip full article fetch)",
+      "skipArticleFetchHelp": "Keep RSS/Atom entry summaries without downloading each linked article page.",
+      "groupsHelp": "Assign this feed to one or more groups."
     },
     "unchangedChecks": "Перевірок без нових матеріалів: {{count}}",
     "nextCheck": "Наступна перевірка {{time}}",
@@ -1735,7 +1795,12 @@
       "resetSuccess_one": "Очищено {{count}} бачений матеріал",
       "resetSuccess_few": "Очищено {{count}} бачені матеріали",
       "resetSuccess_many": "Очищено {{count}} бачених матеріалів",
-      "resetSuccess_other": "Очищено {{count}} баченого матеріалу"
+      "resetSuccess_other": "Очищено {{count}} баченого матеріалу",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred",
+      "context": "seen stats",
+      "loadError": "Failed to load seen stats"
     },
     "tableAria": "Таблиця стрічок",
     "viewRuns": "Переглянути запуски",
@@ -1748,7 +1813,32 @@
     "checkNowSelectedTooltip_one": "Перевірити зараз {{count}} вибрану стрічку",
     "checkNowSelectedTooltip_few": "Перевірити зараз {{count}} вибрані стрічки",
     "checkNowSelectedTooltip_many": "Перевірити зараз {{count}} вибраних стрічок",
-    "checkNowSelectedTooltip_other": "Перевірити зараз {{count}} вибраної стрічки"
+    "checkNowSelectedTooltip_other": "Перевірити зараз {{count}} вибраної стрічки",
+    "addFeed": "Add Feed",
+    "feedTools": "Feed tools",
+    "importFailedTableAria": "Failed OPML imports table",
+    "importPreviewTableAria": "OPML preflight feeds table",
+    "importPreviewTruncated": "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+    "detachedTitle": "Removed {{name}} from this watchlist",
+    "detachedDescription": "The feed remains active in its other watchlists. Undo re-attaches it here.",
+    "detachError": "Failed to remove feed from this watchlist",
+    "deleteOrDetachTitle": "Remove or delete shared feed?",
+    "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+    "detachFromWatchlist": "Detach from this watchlist",
+    "deleteEverywhere": "Delete everywhere",
+    "filterByStatus": "Filter by status",
+    "allStatuses": "All statuses",
+    "healthOptions": {
+      "healthy": "Healthy",
+      "paused": "Paused",
+      "error": "Error / Backoff",
+      "inactive": "Inactive"
+    },
+    "resumePausedCount": "Resume paused ({{count}})",
+    "resumedPausedSuccess": "Resumed {{count}} paused feeds",
+    "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
+    "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
   },
   "groups": {
     "title": "Групи",
@@ -2005,7 +2095,16 @@
         "outputs": "Шаблон звітів"
       },
       "updateOutputPreset": "Оновити вибраний",
-      "templateResolution": "Заплановані звіти завантажують шаблон за назвою. Зміни шаблону впливають на майбутні звіти, навіть якщо версію було збережено раніше."
+      "templateResolution": "Заплановані звіти завантажують шаблон за назвою. Зміни шаблону впливають на майбутні звіти, навіть якщо версію було збережено раніше.",
+      "retentionDefaultUnit": "Default retention unit",
+      "retentionTemporaryUnit": "Temporary retention unit",
+      "basicFiltersTitle": "Optional content filters",
+      "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
+      "basicFiltersHide": "Hide filters",
+      "basicFiltersShow": "Configure filters",
+      "savedPresetsCount": "{{count}} saved",
+      "savedPresetsOptional": "Optional",
+      "topicSubscriptionError": "Failed to update tracked topic subscription"
     },
     "noFeeds": "Стрічки не вибрано",
     "scope": {
@@ -2032,7 +2131,13 @@
         "tagCount_many": "{{count}} тегів",
         "tagCount_other": "{{count}} тегу"
       },
-      "incomplete": "Деякі стрічки не вдалося завантажити. Список може бути неповним."
+      "incomplete": "Деякі стрічки не вдалося завантажити. Список може бути неповним.",
+      "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
+      "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
+      "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
+      "resolvedFeedCount": "{{count}} unique feeds matched",
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed.",
+      "inactiveFeedsHint": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
     },
     "preview": {
       "button": "Перегляд",
@@ -2046,7 +2151,9 @@
         "source": "Джерело",
         "reason": "Причина"
       },
-      "loadError": "Не вдалося завантажити попередній перегляд монітора."
+      "loadError": "Не вдалося завантажити попередній перегляд монітора.",
+      "tableAria": "Monitor preview items table",
+      "showingSample": "Showing {{shown}} of {{total}} candidates in preview."
     },
     "outputLinkage": {
       "label": "Результат",
@@ -2087,7 +2194,25 @@
       }
     },
     "tableAria": "Таблиця моніторів",
-    "cloneReview": "Створено призупинену копію з тими самими джерелами, фільтрами, розкладом і параметрами звіту. Адреси отримувачів видалено, а доставку електронною поштою та через Chatbook вимкнено. Перевірте копію перед увімкненням."
+    "cloneReview": "Створено призупинену копію з тими самими джерелами, фільтрами, розкладом і параметрами звіту. Адреси отримувачів видалено, а доставку електронною поштою та через Chatbook вимкнено. Перевірте копію перед увімкненням.",
+    "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels.",
+    "runNowAria": "Run {{name}} now",
+    "runNowDisabledAria": "Activate {{name}} to run it manually",
+    "searchPlaceholder": "Search monitors...",
+    "searchAria": "Search monitors",
+    "statusFilterAria": "Filter monitors by status",
+    "statusFilterAll": "All statuses",
+    "statusActive": "Active",
+    "statusInactive": "Inactive",
+    "clearFilters": "Clear filters",
+    "emptyNoFeeds": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule.",
+    "emptyFiltered": "No monitors match your current filter.",
+    "empty": "No monitors yet. Create one to check feeds on a schedule.",
+    "emptyGoToFeeds": "Add feeds",
+    "previewMonitorAria": "Preview {{name}}",
+    "allScheduledTasks": "All scheduled tasks",
+    "viewActivity": "View Activity"
   },
   "filters": {
     "noFilters": "Фільтри не налаштовано. Буде включено всі матеріали.",
@@ -2154,7 +2279,22 @@
     "require": "Вимагати збігу з правилом включення",
     "optional": "Дозволити матеріали без збігів",
     "policyHelp": "Діє перший збіг за пріоритетом. Позначка не зараховується як включення. Навіть вимкнені правила включення активують політику. Локальна оцінка враховує лише поля вибірки. Результати перевірки регулярних виразів і дат на сервері можуть відрізнятися.",
-    "policyUnknown": "Depends on inherited policy"
+    "policyUnknown": "Depends on inherited policy",
+    "includeGatingLabel": "Include-only gating",
+    "includeGatingOn": "Require match (job override)",
+    "includeGatingOff": "Optional (job override)",
+    "includeGatingInheritOn": "Inherit (currently: On)",
+    "includeGatingInheritOff": "Inherit (currently: Off)",
+    "includeGatingInherit": "Inherit default",
+    "includeGatingOptionOn": "Require match",
+    "includeGatingOptionOff": "Optional",
+    "sampleTitlePlaceholder": "Sample article title...",
+    "sampleTitleAria": "Test filters on sample title",
+    "sampleSummaryPlaceholder": "Sample summary or body text (optional)...",
+    "sampleSummaryAria": "Test filters on sample text",
+    "sampleAuthorPlaceholder": "Sample author (optional)...",
+    "sampleAuthorAria": "Test filters on sample author",
+    "sampleDateAria": "Test filters on sample published date"
   },
   "schedule": {
     "presets": "Готові розклади",
@@ -2228,7 +2368,12 @@
     "intervalValue": "Кожні",
     "intervalValueA11y": "Значення інтервалу",
     "minuteA11y": "Хвилина",
-    "weekdayA11y": "День тижня"
+    "weekdayA11y": "День тижня",
+    "intervalUnitOption": {
+      "hours": "hours",
+      "minutes": "minutes"
+    },
+    "unappliedWarning": "Unapplied cron changes — click Apply to update the schedule."
   },
   "runs": {
     "title": "Активність",
@@ -2259,7 +2404,11 @@
       "viewFailedRun": "Відкрити останній невдалий запуск",
       "filterFailed": "Показати невдалі запуски",
       "failed": "З помилкою: {{count}}.",
-      "stalled": "Зависло: {{count}}."
+      "stalled": "Зависло: {{count}}.",
+      "showFailedPartial": "Show failed & partial",
+      "showActive": "Show active runs",
+      "partial": "{{count}} partly completed.",
+      "viewNewestProblemRun": "View newest problem run"
     },
     "autoRefreshing": "Автооновлення",
     "lastRefreshed": "Оновлено {{time}}",
@@ -2436,7 +2585,31 @@
       "retryDelivery": "Повторити доставку",
       "talliesEmpty": "Немає статистики для експорту",
       "talliesExportError": "Не вдалося експортувати статистику в CSV",
-      "talliesExported": "Статистику експортовано в CSV"
+      "talliesExported": "Статистику експортовано в CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available.",
+      "briefingPipelineSubtitle": "Inspect or retry individual report, audio, and delivery stages without re-running feed collection.",
+      "briefingPipelineTitle": "Briefing pipeline stages",
+      "retryStageAction": "Retry {{stage}}",
+      "stageRetryError": "Failed to retry briefing stage",
+      "stageRetrySkipped": "Stage retry was not started.",
+      "stageRetryStarted": "Retry started for {{stage}}.",
+      "stages": {
+        "composeAudioScript": "Compose audio script",
+        "deliverChatbook": "Chatbook delivery",
+        "deliverEmail": "Email delivery",
+        "generateAudio": "Generate audio",
+        "persistAudio": "Save audio",
+        "persistAudioScript": "Save audio script",
+        "persistText": "Save report",
+        "renderText": "Generate report"
+      },
+      "filterLogsPlaceholder": "Filter logs...",
+      "filterLogsAria": "Filter logs",
+      "logMatchCount": "{{matched}} / {{total}} lines",
+      "copyLogs": "Copy logs",
+      "noMatchingLogLines": "No matching log lines.",
+      "audioStatusContext": "audio status"
     },
     "sources": {
       "title": "Стрічки в цьому запуску",
@@ -2448,7 +2621,8 @@
       "unknown": "Невідома стрічка",
       "count": "{{ingested}} з {{found}}",
       "edit": "Змінити стрічку",
-      "editAria": "Змінити стрічку: {{name}}"
+      "editAria": "Змінити стрічку: {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_few": "{{total}} запуски",
     "totalItems_many": "{{total}} запусків",
@@ -2463,7 +2637,20 @@
       "standard": "Стандартний CSV"
     },
     "exportError": "Не вдалося експортувати активність у CSV",
-    "exported": "Активність експортовано в CSV"
+    "exported": "Активність експортовано в CSV",
+    "cancelConfirm": "Cancel this run?",
+    "viewDetailsAria": "View details for run #{{id}}",
+    "openReportsAria": "Open reports for run #{{id}}",
+    "cancelRunConfirm": "Stop this active run now?",
+    "cancellingAria": "Cancelling run #{{id}}",
+    "cancelFailedRetryAria": "Cancel failed for run #{{id}}. Retry.",
+    "cancelRunAria": "Cancel run #{{id}}",
+    "empty": "No monitor activity yet. Run a monitor to see results here.",
+    "emptyFiltered": "No activity runs match your current filters.",
+    "statusFailedPartial": "Failed & partial",
+    "hideAdvancedColumns": "Hide advanced columns",
+    "showAdvancedColumns": "Show advanced columns",
+    "monitorFallback": "Monitor #{{id}}"
   },
   "items": {
     "description": "Переглядайте зібрані оновлення, збіги сповіщень і кандидатів до зведення з усіх списків спостереження.",
@@ -2600,7 +2787,7 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing",
+      "queueSelected": "Queue for report",
       "report": "Звіт із вибраних ({{count}})",
       "pageOnly": "Зміна сторінки або фільтрів знімає позначки. Черга звіту зберігається.",
       "singleRun": "Щоб створити звіт, виберіть оновлення з одного запуску.",
@@ -2640,7 +2827,8 @@
       "importPartialError_one": "Не вдалося імпортувати {{count}} збережене подання. Можна повторити.",
       "importPartialError_few": "Не вдалося імпортувати {{count}} збережені подання. Можна повторити.",
       "importPartialError_many": "Не вдалося імпортувати {{count}} збережених подань. Можна повторити.",
-      "importPartialError_other": "Не вдалося імпортувати {{count}} збереженого подання. Можна повторити."
+      "importPartialError_other": "Не вдалося імпортувати {{count}} збереженого подання. Можна повторити.",
+      "nameAria": "Saved view name"
     },
     "shortcuts": {
       "button": "Клавіші",
@@ -2666,7 +2854,11 @@
     },
     "live": {
       "selectionChanged": "Вибрано: {{title}} з {{source}} ({{state}}).",
-      "selectionCleared": "Оновлення не вибрано."
+      "selectionCleared": "Оновлення не вибрано.",
+      "markedReviewed": "Marked {{title}} as read.",
+      "markedUnreviewed": "Marked {{title}} as unread.",
+      "queuedForReport": "Added {{title}} to the report queue.",
+      "removedFromReport": "Removed {{title}} from the report queue."
     },
     "alertSummary": {
       "openAlerts": "Відкрити «Сповіщення»",
@@ -2714,7 +2906,7 @@
     "openCollections": "Open Collections",
     "saveToReadingListError": "Failed to save to Reading List.",
     "unstarItem": "Remove star / briefing queue (s)",
-    "starItem": "Star / queue for briefing (s)",
+    "starItem": "Queue for report (s)",
     "starred": "Starred",
     "star": "Star",
     "saveToReadingListHint": "Save to Reading List",
@@ -2734,7 +2926,26 @@
     "removeFromReportQueue": "Вилучити з черги звіту",
     "addToReportQueue": "Додати до черги звіту",
     "seedAlert": "Створити сповіщення зі статті",
-    "descriptionRows": "Рядки опису"
+    "descriptionRows": "Рядки опису",
+    "openNotes": "Open Notes",
+    "openReadingList": "Open Reading List",
+    "queueForReport": "Queue for report",
+    "queueForReportHint": "Queue for report (s)",
+    "removeFromReportQueueHint": "Remove from report queue (s)",
+    "saveToNotes": "Save to Notes",
+    "saveToNotesError": "Failed to save to Notes.",
+    "saveToNotesHint": "Save article to Notes",
+    "savedToNotes": "Saved to Notes.",
+    "savedToNotesButton": "Saved to Notes",
+    "showHidden": "Show hidden",
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
+    "articleImageAlt": "Article image",
+    "moreViews": "More views",
+    "filtersAndDisplay": "Filters",
+    "markReadHint": "Mark as read (m)",
+    "markUnreadHint": "Mark as unread (m)",
+    "openOriginalHint": "Open original article (o)",
+    "moreActions": "More actions"
   },
   "reports": {
     "builder": {
@@ -2784,7 +2995,9 @@
       "queueUnavailable": "Queued updates unavailable",
       "queuedCount": "Оновлень у черзі: {{count}}",
       "sourceCount": "Джерел: {{count}}",
-      "excludedCount": "Оновлень поза чергою: {{count}}"
+      "excludedCount": "Оновлень поза чергою: {{count}}",
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs.",
+      "open": "Create report"
     },
     "presets": {
       "cti": "Кіберрозвідка (CTI / OSINT)",
@@ -2892,7 +3105,8 @@
       "regenerated": "Створено знову: {{title}}.",
       "regenerateError": "Не вдалося створити знову: {{title}}.",
       "deliveryChangedSingle": "Статус доставки оновлено: {{title}}.",
-      "deliveryChangedMultiple": "Статус доставки оновлено. Звітів: {{count}}."
+      "deliveryChangedMultiple": "Статус доставки оновлено. Звітів: {{count}}.",
+      "deleted": "Deleted {{title}}."
     },
     "deliveryOverflowTitle": "Інші статуси доставки",
     "deliveryOverflowAria": "Показати інші статуси доставки",
@@ -3002,7 +3216,45 @@
     "missingOriginals": "Початкові матеріали недоступні. Щоб створити новий звіт, знову виберіть оновлення.",
     "reselect": "Вибрати оновлення",
     "sameInputs": "Початкових оновлень {{count}} · Нічого не додано й не вилучено · {{format}} · Версія шаблону {{version}}",
-    "latest": "остання/типова"
+    "latest": "остання/типова",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}",
+    "audioSkipBack": "Back 15 seconds",
+    "audioSkipForward": "Forward 15 seconds",
+    "audioSpeedAria": "Playback speed",
+    "audioSpeedLabel": "Speed",
+    "inlineAudioError": "Could not play audio inline. Open preview for details.",
+    "searchAria": "Search reports",
+    "searchPlaceholder": "Search reports...",
+    "stageRecoveryAvailable": "Stage recovery available",
+    "tabs": {
+      "aria": "Report sections",
+      "audio": "Audio",
+      "deliveryStages": "Delivery & Stages",
+      "evidence": "Evidence",
+      "report": "Report"
+    },
+    "typeFilter": {
+      "all": "All",
+      "audio": "Audio",
+      "written": "Written"
+    },
+    "typeFilterAria": "Filter by report type",
+    "deletedTitle": "Deleted {{title}}",
+    "deletedUndoDescription": "Undo restores this report to Reports.",
+    "deleteError": "Failed to delete report",
+    "deleteConfirmTitle": "Delete report?",
+    "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+    "delete": "Delete",
+    "deleteAria": "Delete {{title}}",
+    "previewAria": "Preview {{title}}",
+    "regenerateAria": "Regenerate {{title}}",
+    "emptyFiltered": "No reports match your current filters.",
+    "empty": "No reports yet. Run a monitor or build a report from your Updates.",
+    "previewContext": "report preview",
+    "previewError": "Failed to load report content"
   },
   "templates": {
     "title": "Шаблони",
@@ -3109,7 +3361,13 @@
       "liveEmpty": "Перегляду поки немає. Шаблон відобразиться за кілька секунд.",
       "sampleDataOption": "Sample briefing data (built-in)",
       "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
-      "useSampleData": "Preview with sample data"
+      "useSampleData": "Preview with sample data",
+      "runAria": "Preview run or sample data",
+      "runLabel": "Monitor",
+      "context": "template preview",
+      "error": "Preview failed",
+      "flowCheckContext": "template flow check",
+      "flowCheckError": "Flow-check failed"
     },
     "docs": {
       "tab": "Змінні",
@@ -3190,7 +3448,7 @@
       "title": "Visual block composer",
       "addBlock": "Add {{label}}",
       "addRawCode": "Add Raw Code",
-      "sectionGeneration": "Manual section generation",
+      "sectionGeneration": "Run-backed section draft (deterministic)",
       "selectRunPlaceholder": "Select run for section generation",
       "emptyTitle": "No visual blocks yet",
       "emptyDescription": "Add blocks above to start building this template.",
@@ -3208,7 +3466,20 @@
         "long": "Long"
       },
       "sourcePlaceholder": "Block content/Jinja source",
-      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+      "generateDisabledHint": "Select a completed run above to generate this section with AI.",
+      "blocks": {
+        "CtaFooterBlock": "CTA Footer",
+        "FinalFlowCheckBlock": "Final Flow Check",
+        "GroupSectionBlock": "Group Section",
+        "HeaderBlock": "Header",
+        "IntroSummaryBlock": "Intro Summary",
+        "ItemLoopBlock": "Item Loop",
+        "RawCodeBlock": "Raw Code"
+      },
+      "lengthAria": "{{label}} length",
+      "promptAria": "{{label}} prompt",
+      "sourceAria": "{{label}} content source",
+      "styleAria": "{{label}} style hint"
     },
     "flowCheck": {
       "title": "Final flow-check",
@@ -3222,19 +3493,34 @@
       "reject": "Reject",
       "revert": "Revert",
       "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
-      "run": "Run flow-check"
+      "run": "Run flow-check",
+      "selectCompletedRunTooltip": "Select a completed run to run structural lint"
     },
     "hideReferencePanel": "Hide variables & snippets",
     "showReferencePanel": "Show variables & snippets",
     "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
     "snippets": {
       "searchPlaceholder": "Search snippets…",
-      "empty": "No matching snippets found."
+      "empty": "No matching snippets found.",
+      "categories": {
+        "basic": "Basic",
+        "conditional": "Conditional",
+        "groups": "Groups",
+        "summary": "Summary"
+      }
     },
     "insert": "Insert",
     "variables": {
       "searchPlaceholder": "Search variables…",
-      "empty": "No matching variables found."
+      "empty": "No matching variables found.",
+      "categories": {
+        "conditional": "Conditional / Summary",
+        "groups": "Groups",
+        "item": "Item (inside loop)",
+        "job": "Job",
+        "run": "Run",
+        "top_level": "Top-level"
+      }
     },
     "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
     "assignError": "Failed to assign template to monitor.",
@@ -3243,8 +3529,28 @@
     "assignToMonitor": "Assign to monitor",
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
-    "assignModalDescription": "Choose a monitor to use \\",
-    "assignMonitorPlaceholder": "Select a monitor"
+    "assignModalDescription": "Choose a monitor to use \"{{name}}\" for its written briefings.",
+    "assignMonitorPlaceholder": "Select a monitor",
+    "context": "template",
+    "readOnlyCannotDelete": "Published default templates are read-only",
+    "readOnlyDefaultBadge": "Read-only default — Save as copy",
+    "readOnlyDefaultDescription": "Published default templates cannot be overwritten in place. Save a copy to customize this template.",
+    "readOnlySaveError": "Published default templates are read-only. Click \"Save as copy\" to save your changes under a new name.",
+    "saveAsCopy": "Save as copy",
+    "saveAsCopyNotice": "Saving as a new editable copy ({{name}}). You can customize the name before saving.",
+    "saveCopyAction": "Save copy",
+    "validationContext": "template syntax",
+    "validationUnavailable": "Template syntax check could not reach the server.",
+    "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
+    "validationWarningTitle": "Syntax verification unavailable",
+    "viewOrCopy": "View / Save as copy",
+    "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
+    "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}.",
+    "assignToMonitorAria": "Assign {{name}} to monitor",
+    "viewOrCopyAria": "View or copy {{name}}",
+    "editAria": "Edit {{name}}",
+    "deleteAria": "Delete {{name}}"
   },
   "settings": {
     "title": "Налаштування",
@@ -3286,7 +3592,10 @@
         "subscribed": "Включено",
         "topic": "Tracked topic"
       },
-      "trackedTopicsTitle": "Tracked topics"
+      "trackedTopicsTitle": "Tracked topics",
+      "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
+      "openInAlerts": "Open Tracked topics in Alerts",
+      "showingMonitorsOfTotal": "Showing {{shown}} of {{total}} monitors."
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3337,12 +3646,27 @@
     "statusLabel": "Статус",
     "tagsLabel": "Теги",
     "tagsPlaceholder": "програми-вимагачі, лікарні",
-    "updated": "Список спостереження оновлено"
+    "updated": "Список спостереження оновлено",
+    "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more.",
+    "emptyPresets": {
+      "newsTitle": "Daily News Digest",
+      "newsDescription": "Track developing news with a scheduled written briefing and optional spoken audio.",
+      "ctiTitle": "CTI / Advisory Watch",
+      "ctiDescription": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules.",
+      "researchTitle": "Research & Release Tracker",
+      "researchDescription": "Follow releases, papers, or blogs and turn new updates into a clean written digest.",
+      "opmlDescription": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    }
   },
   "audioProvider": {
     "title": "Немає готового постачальника синтезу мовлення",
     "action": "Відкрити налаштування мовлення",
-    "description": "Аудіо не створюватиметься, доки на цьому сервері не з’явиться робочий постачальник синтезу мовлення. На текстові зведення це не впливає."
+    "description": "Аудіо не створюватиметься, доки на цьому сервері не з’явиться робочий постачальник синтезу мовлення. На текстові зведення це не впливає.",
+    "noVoicesDescription": "The speech service is reachable, but no voices are configured for audio briefings. Written briefings are not affected.",
+    "noVoicesTitle": "No speech voices available",
+    "unknownDescription": "Audio briefings may fail if a speech provider is not configured on this server. Written briefings are not affected.",
+    "unknownTitle": "Speech provider status could not be verified"
   },
   "setupRequired": "Щоб відстежувати стрічки, виконувати завдання за розкладом і зберігати результати, спискам спостереження потрібен під’єднаний сервер tldw.",
   "catalog": {
@@ -3473,7 +3797,8 @@
     "appliedSummaryWithExisting_few": "Додано {{count}} нові стрічки ({{existing}} вже відстежується) до {{name}}.",
     "appliedSummaryWithExisting_many": "Додано {{count}} нових стрічок ({{existing}} вже відстежується) до {{name}}.",
     "appliedSummaryWithExisting_other": "Додано {{count}} нових стрічок ({{existing}} вже відстежується) до {{name}}.",
-    "discoverMoreWithAi": "Знайти більше з ШІ"
+    "discoverMoreWithAi": "Знайти більше з ШІ",
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
   },
   "setup": {
     "scheduledSuccess": "Огляд заплановано. Змінити стрічки, фільтри або доставку можна в розділі «Монітори».",
@@ -3508,5 +3833,312 @@
     "saved": "Чернетку збережено {{date}}.",
     "reportFields": "Зберігає заголовок і налаштування звіту. Щоб продовжити, знову відкрийте цей запуск або позначте ті самі статті. Перед створенням звіту перегляньте поточні матеріали.",
     "briefingFields": "Збережіть вибрані стрічки, розклад і налаштування тексту. Після відновлення перевірте стрічки. URL-адреси, параметри доставки, голоси, постачальники й результати тестів не зберігаються. Перш ніж створювати нову чернетку, перевірте вже протестовані в розділі «Монітори»."
+  },
+  "allWatchlists": {
+    "noResults": "No matching watchlists"
+  },
+  "forms": {
+    "discardTitle": "Discard unsaved changes?",
+    "discardBody": "You have unsaved edits in this form. Closing now will discard them.",
+    "discardAction": "Discard changes",
+    "keepEditing": "Keep editing"
+  },
+  "header": {
+    "moreActionsAria": "Watchlist actions"
+  },
+  "radarTrends": {
+    "original": "Відкрити оригінальну статтю",
+    "unavailable": "Стаття недоступна.",
+    "loadingPaper": "Завантаження статті…",
+    "metadata": "Доступні лише назва й дата.",
+    "days": "Днів у періоді",
+    "failed": "Не вдалося завантажити це порівняння.",
+    "retry": "Повторити",
+    "loading": "Порівняння публікацій…",
+    "scope": "Завершені доби за UTC. Частка — це частка теми серед унікальних статей за всіма активними темами в цьому списку спостереження.",
+    "period": "Період публікації",
+    "topic": "Тема",
+    "total": "Список спостереження",
+    "share": "Частка",
+    "current": "Останній",
+    "previous": "Попередній",
+    "withheld": "Зміну не показано",
+    "coverage": "Неповне охоплення або заповнення історії: {{providers}}.",
+    "zero": "У попередньому періоді немає статей за темою.",
+    "small": "Мінімальна кількість статей у кожному періоді: {{minimum}}.",
+    "excluded": "Виключено через непевні дати чи ідентичність · {{total}}",
+    "change": "Зміна кількості статей за темою",
+    "papers": "Враховані статті",
+    "prev": "Попередні статті",
+    "next": "Наступні статті",
+    "heading": "Тенденції публікацій"
+  },
+  "radarRanking": {
+    "conflict": "Нерозв’язаний конфлікт ідентичності. Цю статтю не можна оцінити, і вона не враховується в ранжуванні.",
+    "ranked": "Показано {{shown}} із {{total}} нещодавніх неоцінених статей за релевантністю.",
+    "insufficient": "Потрібно більше оцінок. Статті показано за датою.",
+    "unavailable": "Ранжування недоступне. Статті показано за датою.",
+    "none": "Немає неоцінених статей для ранжування. Статті показано за датою.",
+    "regressed": "Ранжування за релевантністю виявилося менш точним, ніж порядок за датою. Залишено порядок за датою.",
+    "samples": "Навчальні оцінки {{trained}} · Відкладені для перевірки {{tested}} · Назви з робочого простору {{titles}}",
+    "precision": "Точність у топ-10 на відкладених оцінках · Релевантність {{ranked}} · Дата {{baseline}}",
+    "reasons": "Бал {{score}} · Збіг з оцінками {{feedback}} · Новизна {{novelty}}",
+    "workspaceMatch": " · Збіг із робочим простором {{score}}",
+    "confirm": "Очистити всі оцінки статей у цьому списку спостереження на всіх сторінках? Цю дію не можна скасувати.",
+    "cleared": "Оцінки очищено · Кількість: {{total}}",
+    "saved": "Оцінку оновлено. Статті показано за датою.",
+    "explain": "Локальні векторні подання назв дають змогу ранжувати до 10 із 50 нещодавніх неоцінених статей. За бажанням додайте до 10 назв джерел із приватного Research Workspace.",
+    "gate": "Ранжування перевіряється на 20 оцінених статтях, виявлених найпізніше. Для навчання використовується 5–30 давніших оцінок. В обох наборах мають бути релевантні й нерелевантні статті.",
+    "rank": "Ранжувати за релевантністю",
+    "date": "Повернути порядок за датою",
+    "choose": "Виберіть приватний Research Workspace",
+    "workspace": "Приватний Research Workspace",
+    "without": "Без назв із робочого простору",
+    "empty": "Немає активних Research Workspace.",
+    "reset": "Скинути всі оцінки",
+    "why": "Вищі бали отримують назви, ближчі до релевантних статей, ніж до нерелевантних, відмінні від навчальних назв і подібні до використаних назв із робочого простору.",
+    "forPaper": "Оцінка для {{title}}",
+    "relevant": "Релевантна",
+    "irrelevant": "Нерелевантна",
+    "clear": "Очистити оцінку"
+  },
+  "radarCitation": {
+    "ineligible": "Щоб стежити за цитуваннями, ця версія статті повинна мати ID роботи в OpenAlex.",
+    "action": "Стежити за цитуваннями",
+    "paused": "Стеження за цитуваннями призупинено. Щоб поновити його, виберіть «Відновити» в розділі «Монітори».",
+    "deleted": "Стеження за цитуваннями видалено. Щоб повернути його, виберіть «Відновити» в розділі «Монітори».",
+    "pending": "Стеження за цитуваннями очікує на розклад. Перевірте його стан у розділі «Монітори».",
+    "saved": "Стеження за цитуваннями збережено. Керуйте ним у розділі «Монітори».",
+    "expired": "Попередній перегляд недоступний. Перегляньте ще раз, перш ніж підтверджувати.",
+    "conflict": "Перш ніж повторити спробу, перевірте в розділі «Монітори», чи вже є стеження за цитуваннями.",
+    "direction": "Відстежуються лише статті, що цитують цю роботу безпосередньо (глибина 1). Результати ніколи не запускають нових стежень.",
+    "cost": "Попередній перегляд і кожна щоденна перевірка надсилають ID роботи до OpenAlex одним запитом. Перше вікно записує історію без сповіщень. Наступні перевірки перекриваються на 2 дні за датами публікації. Пізні цитування можуть бути пропущені.",
+    "saving": "Збереження стеження за цитуваннями…",
+    "loading": "Перевірка в OpenAlex…",
+    "source": "Список спостереження №{{list}} · OpenAlex {{seed}} · Докази {{version}}",
+    "incomplete": "Неповне охоплення. Після цієї перевірки можуть залишитися ще статті.",
+    "empty": "У цьому вікні не знайдено статей, що цитують.",
+    "preview": "Переглянути цитування",
+    "confirm": "Підтвердити стеження за цитуваннями",
+    "coverage": "Прямі цитування {{seed}} · Один запит до OpenAlex за перевірку · Максимум статей: {{limit}}",
+    "limit": "Записів за перевірку (1–50)",
+    "missing": "Оригінальна стаття недоступна. Відновіть доступ, перш ніж перевіряти цитування.",
+    "disabled": "Перевірки вимкнені сервером"
+  },
+  "radarInspect": {
+    "action": "Перевірити фрагмент",
+    "error": "Не вдалося перевірити цей фрагмент. Повторіть пошук у своїх Медіа.",
+    "local": "Пошук у ваших Медіа не виходить за межі цього сервера. Результати залишаються в цьому діалоговому вікні.",
+    "search": "Шукати в моїх Медіа",
+    "loading": "Перевірка фрагментів…",
+    "checked": "Фрагмент повторно перевірено за тією самою версією.",
+    "disclosure": "Під час пошуку через Firecrawl до Firecrawl надсилаються ідентифікатор статті, ваше запитання та обмеження кількості результатів. Firecrawl може зберігати цю інформацію. Результати — це неперевірені зачіпки.",
+    "external": "Шукати через Firecrawl",
+    "media": "Мої Медіа",
+    "paper": "Firecrawl · Стаття {{id}}",
+    "yield": "Перевірені фрагменти для цього запитання · {{total}}",
+    "time": "Отримано {{time}}",
+    "partial": "Часткові результати. Деяких фрагментів може бракувати.",
+    "unavailable": "Джерело або фрагмент недоступні.",
+    "missing": "Відповідного фрагмента не знайдено.",
+    "caution": "Відсутність доказів не спростовує висновок.",
+    "location": "Медіа {{id}} · Версія {{version}} · Позиції {{start}}–{{end}}",
+    "lead": "Неперевірена зачіпка · Версія та розташування недоступні",
+    "recheck": "Перевірити фрагмент {{rank}} ще раз"
+  },
+  "radarExplore": {
+    "unlinked_one": "Пропущено {{count}} статтю, оскільки вона не має підтримуваного ідентифікатора.",
+    "unlinked_other": "Пропущено {{count}} статті, оскільки вони не мають підтримуваного ідентифікатора.",
+    "unlinked_few": "Пропущено {{count}} статті, оскільки вони не мають підтримуваного ідентифікатора.",
+    "unlinked_many": "Пропущено {{count}} статей, оскільки вони не мають підтримуваного ідентифікатора.",
+    "invalid": "Перевірте запитання. Використовуйте не більше 256 символів і приберіть керувальні символи.",
+    "action": "Дослідити статті",
+    "similar": "Схожі статті",
+    "citers": "Статті, що цитують",
+    "references": "Посилання на джерела",
+    "related": "Ці статті можуть охоплювати схожі теми, не цитуючи одна одну.",
+    "incoming": "Знайти статті, що цитують цю статтю.",
+    "outgoing": "Знайти статті, які цитує ця стаття.",
+    "offline": "Дослідження статей тимчасово недоступне. Спробуйте пізніше.",
+    "disclosure": "Під час пошуку Firecrawl Research Index отримує ідентифікатор статті, ваше запитання та вибраний напрямок. Результати залишаються в цьому діалоговому вікні.",
+    "intent": "Дослідницьке запитання",
+    "direction": "Напрямок",
+    "retry": "Спробувати ще раз",
+    "find": "Знайти статті",
+    "loading": "Пошук статей…",
+    "unsupported": "Ця стаття не має підтримуваного ідентифікатора. Потрібен DOI, ID arXiv, PMID або PMCID.",
+    "notIndexed": "Firecrawl не проіндексував цю статтю.",
+    "partial": "Часткові результати. Деяких статей може бракувати.",
+    "empty": "За цим запитанням статей не знайдено.",
+    "caution": "Перевірте оригінальні статті, перш ніж робити висновки. Саме по собі цитування не доводить результат.",
+    "noLink": "Посилання на публікацію недоступне. Перевірте ідентифікатор статті."
+  },
+  "radarHandoff": {
+    "versionConflict": "Було вибрано іншу версію цієї статті. Повторіть спробу для цієї версії окремо.",
+    "sourceFailed": "Джерело долучено. Повторіть обробку в Research Workspace.",
+    "add": "Додати до Research Workspace",
+    "select": "Вибрати {{title}}",
+    "retry": "Повторити: {{title}}",
+    "selected": "Вибрано {{total}} з 20",
+    "view": "Переглянути докази для {{title}}",
+    "denied": "Доступ прострочений або недоступний. Виберіть приватний робочий простір і перевірте свої дозволи.",
+    "existing": "Уже є · Готово",
+    "added": "Додано · Готово",
+    "processing": "Обробляється",
+    "metadata": "Лише метадані",
+    "restricted": "Обмежено",
+    "failed": "Помилка",
+    "reload": "Повторити завантаження робочих просторів",
+    "loading": "Завантаження робочих просторів…",
+    "empty": "Спершу створіть приватний Research Workspace.",
+    "destination": "Робочий простір призначення",
+    "choose": "Виберіть робочий простір",
+    "download": "Завантажити доступний повний текст",
+    "explain": "Виберіть приватний робочий простір. Без завантажень можна додати лише наявні Медіа. Під час завантаження ідентифікатори надсилаються до OpenAlex або arXiv для пошуку дозволених PDF.",
+    "blocked": "Доступ або політика провайдера не дозволяють цей імпорт.",
+    "noPdf": "Придатного PDF не знайдено. Стаття залишається в розділі «Оновлення».",
+    "attach": "Не вдалося долучити джерело. Повторіть спробу, щоб завершити імпорт.",
+    "active": "Триває інший імпорт. Перевірте робочий простір, перш ніж повторити спробу.",
+    "consent": "Дозвольте отримання повного тексту, щоб імпортувати цю статтю.",
+    "working": "Імпорт статей…",
+    "open": "Відкрити Research Workspace",
+    "done": "Готово",
+    "cancel": "Скасувати",
+    "confirm": "Підтвердити імпорт",
+    "retryPapers": "Повторити завантаження статей"
+  },
+  "radarReading": {
+    "abstractOnly": "Лише анотація · ",
+    "unanalyzed": "Без аналізу",
+    "unknown": "Невідомо · {{fields}}",
+    "partial": "Часткове охоплення",
+    "activity": "Переглянути активність монітора",
+    "oldest": "Найдавніше очікування з {{date}}",
+    "question": "Дослідницьке запитання",
+    "method": "Метод",
+    "finding": "Основний результат",
+    "limitations": "Обмеження",
+    "pending": "Очікує аналізу",
+    "failed": "Аналіз не вдався",
+    "deferred": "Досягнуто денного ліміту аналізу",
+    "ready": "Перевірені уривки",
+    "metadata": "Лише метадані",
+    "live": "Актуальна картка",
+    "frozen": "Збережено на момент зведення",
+    "discovered": "Виявлено {{date}}",
+    "published": "Опубліковано {{date}}",
+    "match": "Відповідає пошуку «{{query}}»",
+    "restricted": " · Немає дозволеної анотації",
+    "confirm": " · Підтвердьте модель у розділі «Стрічки й монітори»",
+    "unavailable": "Докази недоступні",
+    "suggestions": "Запропоновані запитання",
+    "abstract": "Анотація з джерела",
+    "date": "Академічне зведення · {{date}}",
+    "uncertain": "Доставка не підтверджена. Перевірте місце призначення, перш ніж надсилати повторно.",
+    "delivery": "Доставка неповна. Перевірте її в розділі «Активність».",
+    "artifact": "Не вдалося створити звіт. Перевірте запуск у розділі «Активність».",
+    "empty": "У цій добірці немає нових статей.",
+    "omitted": "Інші статті в розділі «Оновлення» · {{total}}",
+    "view": "Переглянути всі академічні оновлення",
+    "loading": "Завантаження доказів…",
+    "retry": "Повторити аналіз",
+    "counts": "Очікують {{pending}} · Відкладено {{deferred}} · З помилкою {{failed}}",
+    "noPapers": "Статей ще не виявлено.",
+    "previous": "Попередні статті",
+    "next": "Ще статті",
+    "updates": "Академічні оновлення",
+    "papers": "Research Radar",
+    "search": "Академічний пошук",
+    "waiting": "Очікування першої щоденної добірки."
+  },
+  "radar": {
+    "pagination": "Тут керують моніторами статей; їх враховано в загальній кількості моніторів нижче.",
+    "abstract": "Лише анотація",
+    "active": "Активний",
+    "add": "Стежити за науковими статтями",
+    "ambiguous": "Неоднозначна ідентичність. Перевірте ORCID або ISSN.",
+    "analysis": "Аналіз моделлю",
+    "approve": "Підтвердити точні ідентичності",
+    "audio": "Надсилати текст зведення налаштованому на сервері провайдеру синтезу мовлення для створення аудіо",
+    "baseline": "Початкова історія",
+    "blocked": "Заблоковано політикою сервера",
+    "briefing": "Щоденне зведення в застосунку",
+    "budget": "Досягнуто ліміту запуску",
+    "busy": "Забагато запитів. Зачекайте трохи й повторіть.",
+    "cards": "Денний ліміт карток (максимум {{cap}})",
+    "catchingUp": "Надолужування",
+    "category": "Категорія arXiv",
+    "chatbook": "Зберегти копію в моїх Chatbooks",
+    "checkFailed": "Пошук не вдався",
+    "choose": "Виберіть список спостереження",
+    "complete": "Завершено",
+    "conflict": "Монітор або список спостереження змінився. Відкрийте його знову, щоб переглянути поточну редакцію.",
+    "consent": "Надсилати придатні анотації до {{provider}} ({{model}}) для аналізу",
+    "cost": "Карток від моделі за день: не більше {{cards}}. Провайдер може стягувати плату.",
+    "counts": "Нових: {{added}} із {{total}} записів",
+    "create": "Стежити за пошуком статей",
+    "days": "Історія в днях (1–31)",
+    "delete": "Видалити монітор",
+    "deleteWarning": "Перевірки буде зупинено, а доставку ще не доставлених статей скасовано. Оновлення залишаться доступними, доки ви не очистите історію.",
+    "deleted": "Видалено",
+    "denied": "Доступ прострочений або недоступний. Перевірте свій обліковий запис і список спостереження.",
+    "destination": "Список спостереження",
+    "disclosure": "Під час попереднього перегляду тема й фільтри надсилаються позначеним провайдерам. Показується до п’яти статей на провайдера. Через ліцензії або відсутність анотацій результати можуть обмежуватися метаданими.",
+    "edit": "Редагувати монітор статей",
+    "email": "Надсилати зведення на електронну адресу мого облікового запису",
+    "empty": "Спершу створіть активний список спостереження в розділі «Стрічки й монітори».",
+    "failed": "Провайдер недоступний",
+    "filters": "ORCID та ISSN потребують лише OpenAlex. Категорії потребують лише arXiv.",
+    "history": "Статті за перші {{days}} дн. потрапляють до розділу «Оновлення» як історія, до {{works}} записів за перевірку. Без історичних сповіщень і завантажень PDF.",
+    "incomplete": "Неповне вікно",
+    "invalid": "Перевірте фільтри, часовий пояс і ліміти, а тоді повторіть попередній перегляд.",
+    "limited": "Обмеження частоти",
+    "loading": "Завантаження списків спостереження…",
+    "maxItems": "Статей у зведенні (1–20)",
+    "metadata": "Лише метадані",
+    "missed": "Пропущено перевірку {{date}}. Перевірте зараз, щоб надолужити.",
+    "modelOff": "Аналіз моделлю вимкнено",
+    "more": "Доступні ще результати",
+    "new": "Нових статей: {{total}}",
+    "next": "Наступна перевірка",
+    "noCoverage": "Жоден провайдер не виконав попередній перегляд. Перевірте налаштування й повторіть.",
+    "noPapers": "Немає нових статей",
+    "noSample": "У цьому вікні немає статей.",
+    "now": "Перевірити зараз",
+    "offline": "Не вдалося з’єднатися із сервером. Перевірте з’єднання й повторіть.",
+    "overdue": "Прострочено з {{date}}. Надолужування очікується.",
+    "partial": "Часткове охоплення",
+    "partialPreview": "Часткове охоплення. Під час збереження залишаються всі вибрані провайдери.",
+    "pause": "Призупинити",
+    "paused": "Призупинено",
+    "pending": "Очікує на розклад",
+    "preview": "Переглянути пошук",
+    "previewing": "Перевірка провайдерів…",
+    "purge": "Очистити історію",
+    "purgeWarning": "Історію цього монітора буде видалено назавжди. Спільні статті та імпортовані матеріали зберігаються.",
+    "reload": "Повторити завантаження моніторів",
+    "remove": "Вилучити непідтримувані джерела",
+    "restore": "Відновити",
+    "resume": "Відновити",
+    "retryAt": "Повторити після {{time}}",
+    "retryLists": "Повторити завантаження списків спостереження",
+    "revision": "Редакція {{number}}",
+    "sample": "Попередній перегляд пошуку",
+    "save": "Зберегти монітор",
+    "saving": "Збереження монітора…",
+    "start": "Стежте за темою в OpenAlex або arXiv зі щоденною перевіркою.",
+    "time": "Щоденна перевірка",
+    "timeout": "Час очікування провайдера минув",
+    "title": "Research Radar",
+    "topic": "Тема",
+    "unavailable": "Аналіз моделлю недоступний на цьому сервері.",
+    "unconfigured": "Провайдер не налаштований",
+    "unresolved": "Немає перевіреної ідентичності. Перевірте ID або розширте вікно.",
+    "unsupported": "Щоденне стеження недоступне для {{sources}}.",
+    "viewRun": "Переглянути останню перевірку",
+    "watch": "Стежити за цим пошуком",
+    "working": "Оновлення монітора…",
+    "works": "Записів за перевірку (1–500)",
+    "zone": "Часовий пояс"
   }
 }

@@ -84,7 +84,7 @@ function ExplorationDialog({ title, matchId, observationId, close }: Seed & { cl
     }
   }
 
-  return <Modal open title={t("watchlists:radarExplore.action", "Explore papers")} footer={null}
+  return <Modal open rootClassName="watchlists-portal" title={t("watchlists:radarExplore.action", "Explore papers")} footer={null}
     onCancel={dismiss} afterOpenChange={open => { if (open && !enteredForm.current) question.current?.focus() }}>
     <form className="space-y-3 [overflow-wrap:anywhere]" onSubmit={submit}
       onFocusCapture={() => { enteredForm.current = true }}>

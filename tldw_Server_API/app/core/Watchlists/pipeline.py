@@ -52,6 +52,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_reposi
 from tldw_Server_API.app.core.DB_Management.Personalization_DB import PersonalizationDB
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, SourceRow, WatchlistsDatabase
+from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
 from tldw_Server_API.app.core.feature_flags import is_personalization_enabled
 from tldw_Server_API.app.core.Personalization.companion_activity import build_watchlist_item_added_activity
 from tldw_Server_API.app.core.testing import env_flag_enabled, is_test_mode
@@ -77,11 +78,13 @@ _WATCHLISTS_PIPELINE_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
     AttributeError,
     ConnectionError,
+    EgressPolicyError,
     FileNotFoundError,
     ImportError,
     IndexError,
     KeyError,
     LookupError,
+    NetworkError,
     OSError,
     PermissionError,
     RuntimeError,

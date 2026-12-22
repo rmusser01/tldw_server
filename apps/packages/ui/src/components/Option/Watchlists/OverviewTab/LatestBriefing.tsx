@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react"
-import { Button, Checkbox, Modal, Popover } from "antd"
+import { Button, Checkbox, Modal, Popover, Tooltip } from "antd"
 import {
   AlertCircle,
   ChevronRight,
@@ -69,6 +69,7 @@ export interface LatestBriefingProps {
   onTestNow: (jobId?: number) => void
   onViewReports: () => void
   onReviewDeliverySettings: (jobId: number) => void
+  onSetupBriefing?: () => void
 }
 
 const ACTION_CLASS = "min-h-11 whitespace-normal text-start"
@@ -278,7 +279,8 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
   pendingStage = null,
   onTestNow,
   onViewReports,
-  onReviewDeliverySettings
+  onReviewDeliverySettings,
+  onSetupBriefing
 }) => {
   const { t, i18n } = useTranslation(["watchlists", "common"])
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -447,6 +449,16 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 ? t("watchlists:overview.latest.actions.testNow", "Run now")
                 : t("watchlists:overview.pipelineSetup.open", "Set up briefing")}
             </Button>
+            {emptyJobId && onSetupBriefing && (
+              <Button
+                type="text"
+                className={ACTION_CLASS}
+                onClick={onSetupBriefing}
+                data-testid="watchlists-overview-setup-briefing"
+              >
+                {t("watchlists:overview.pipelineSetup.newMonitor", "New briefing monitor")}
+              </Button>
+            )}
           </div>
         </div>
       </section>
@@ -794,13 +806,6 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                 </ul>
               )}
             </div>
-          ) : textReady ? (
-            <p
-              className="m-0 rounded-lg border border-border/70 bg-bg/50 p-3 text-sm text-text-muted"
-              data-testid="latest-briefing-excerpt"
-            >
-              {t("watchlists:overview.latest.actions.openReport", "Open {{report}}", { report: reportNoun })}
-            </p>
           ) : null}
 
           {audioLoading && audioArtifactPath && !audioObjectUrl && (
@@ -895,7 +900,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             className="rounded-lg border border-border bg-bg/40 px-3 py-2 text-text"
             data-testid="latest-briefing-pipeline-status"
           >
-            <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium text-text">
+            <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium text-text [&::-webkit-details-marker]:hidden">
               <span className="inline-flex items-center gap-1.5">
                 <ChevronRight
                   className={`h-4 w-4 text-text-muted transition-transform ${pipelineDetailsOpen ? "rotate-90" : ""}`}
@@ -995,24 +1000,26 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
               <p>{t("watchlists:overview.latest.provenance.sources", "{{count}} tracked feeds", { count: sourceCount })}</p>
             )}
             {nextRunLabel && (
-              <div>
-                <p className="font-medium text-text">
+              <div className="space-y-0.5">
+                <p className="m-0 font-medium text-text">
                   {t("watchlists:overview.latest.nextRun", "Next run: {{date}}", { date: nextRunLabel })}
                 </p>
-                {effectiveNextRun && relativeDate(effectiveNextRun, locale) && (
-                  <p className="text-xs">
-                    {isOverdue(effectiveNextRun)
-                      ? describeNextRun(effectiveNextRun, t)
-                      : t("watchlists:overview.latest.nextRunRelative", "Next run: {{relative}}", {
-                          relative: relativeDate(effectiveNextRun, locale)
-                        })}
+                {(effectiveNextRun && relativeDate(effectiveNextRun, locale)) || readerNextRun ? (
+                  <p className="m-0 text-xs text-text-muted">
+                    {[
+                      effectiveNextRun && relativeDate(effectiveNextRun, locale)
+                        ? isOverdue(effectiveNextRun)
+                          ? describeNextRun(effectiveNextRun, t)
+                          : relativeDate(effectiveNextRun, locale)
+                        : null,
+                      readerNextRun
+                        ? t("watchlists:overview.nextRunReaderTime", "{{time}} your time", { time: readerNextRun })
+                        : null
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </p>
-                )}
-                {readerNextRun && (
-                  <p className="text-xs">
-                    {t("watchlists:overview.nextRunReaderTime", "{{time}} your time", { time: readerNextRun })}
-                  </p>
-                )}
+                ) : null}
               </div>
             )}
           </div>
@@ -1053,16 +1060,32 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             </Button>
           ))}
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Button
-              className={`flex-1 ${ACTION_CLASS}`}
-              aria-label={`${t("watchlists:overview.latest.actions.testNow", "Run now")}: ${objectName}`}
-              loading={startingRun}
-              disabled={startingRun || !!pendingStage}
-              aria-busy={startingRun}
-              onClick={() => onTestNow(projection.job_id)}
+            <Tooltip
+              title={
+                deliveryRows.length > 0
+                  ? t(
+                      "watchlists:overview.latest.actions.runDeliverHint",
+                      "Runs this monitor now and sends configured deliveries."
+                    )
+                  : t(
+                      "watchlists:overview.latest.actions.runNowHint",
+                      "Runs this monitor now to generate a fresh briefing."
+                    )
+              }
             >
-              {t("watchlists:overview.latest.actions.testNow", "Run now")}
-            </Button>
+              <Button
+                className={`flex-1 ${ACTION_CLASS}`}
+                aria-label={`${t("watchlists:overview.latest.actions.testNow", "Run now")}: ${objectName}`}
+                loading={startingRun}
+                disabled={startingRun || !!pendingStage}
+                aria-busy={startingRun}
+                onClick={() => onTestNow(projection.job_id)}
+              >
+                {deliveryRows.length > 0
+                  ? t("watchlists:overview.latest.actions.runDeliverNow", "Run & deliver now")
+                  : t("watchlists:overview.latest.actions.testNow", "Run now")}
+              </Button>
+            </Tooltip>
             <Popover
               trigger="click"
               placement="bottomRight"
@@ -1081,10 +1104,23 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
           <Button block type="text" className={`${ACTION_CLASS} !text-primaryStrong dark:!text-primary hover:underline`} onClick={onViewReports}>
             {t("watchlists:overview.latest.actions.viewReports", "View all reports")}
           </Button>
+          {onSetupBriefing && (
+            <Button
+              block
+              type="text"
+              size="small"
+              className="whitespace-normal text-start text-text-muted hover:text-text"
+              onClick={onSetupBriefing}
+              data-testid="watchlists-overview-setup-briefing"
+            >
+              {t("watchlists:overview.pipelineSetup.newMonitor", "New briefing monitor")}
+            </Button>
+          )}
         </aside>
       </div>
     </section>
     <Modal
+      rootClassName="watchlists-portal"
       open={Boolean(deliveryReview)}
       title={deliveryReview
         ? t(
@@ -1163,6 +1199,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
       )}
     </Modal>
     <Modal
+      rootClassName="watchlists-portal"
       open={scriptOpen}
       title={scriptArtifact?.title || t("watchlists:overview.latest.script", "Audio script")}
       onCancel={() => setScriptOpen(false)}
@@ -1177,7 +1214,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             : t("watchlists:overview.latest.scriptAccessError", "Script access failed. Check your sign-in and server connection.")}
         </p>
       ) : (
-        <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words text-sm">{scriptText}</pre>
+        <pre className="max-h-[60dvh] overflow-auto whitespace-pre-wrap break-words text-sm">{scriptText}</pre>
       )}
     </Modal>
     </>

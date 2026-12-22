@@ -652,7 +652,8 @@
         },
         "turnOffAudio": "Désactiver l'audio",
         "manualReady": "Test terminé. Enregistrez pour un usage manuel puis choisissez Exécuter maintenant dans Moniteurs.",
-        "manualReview": "Aucune vérification automatique à l’enregistrement. Exécuter maintenant dans Moniteurs crée le rapport avec la diffusion choisie."
+        "manualReview": "Aucune vérification automatique à l’enregistrement. Exécuter maintenant dans Moniteurs crée le rapport avec la diffusion choisie.",
+        "sendDisabledHint": "Activez la diffusion par e-mail ou Chatbook à l'étape 4 pour envoyer un test."
       },
       "activate": {
         "ready": "Planification activée.",
@@ -686,9 +687,11 @@
         "audio": "Fournisseur vocal {{provider}} · Modèle {{model}} · Extrait de 60 s maximum. Désactivez l’audio dans Synthèse pour le texte seul.",
         "default": "Valeur par défaut du serveur",
         "noSpeech": "Les tests de texte seul n’utilisent pas la synthèse vocale.",
-        "unknown": "Coût et mémoire inconnus. Disponibilité et traitement local non vérifiés. Les prestataires externes peuvent recevoir le contenu des sources."
+        "unknown": "Coût et mémoire inconnus. Disponibilité et traitement local non vérifiés. Les prestataires externes peuvent recevoir le contenu des sources.",
+        "guidance": "Les fournisseurs hébergés peuvent recevoir des extraits de sources lors de la génération des résumés ou de l'audio. Lancez un test ci-dessous pour vérifier le fournisseur configuré."
       },
-      "manualSave": "Enregistrer pour un usage manuel"
+      "manualSave": "Enregistrer pour un usage manuel",
+      "newMonitor": "Nouveau moniteur de briefing"
     },
     "setupComplete": {
       "title": "Configuration terminée",
@@ -818,7 +821,10 @@
         "downloadAudioAria": "Télécharger audio: {{name}}",
         "retryExactAria": "Réessayer {{stage}}: {{name}}",
         "reviewScript": "Vérifier audio rapport",
-        "reviewScriptAria": "Vérifier audio rapport: {{name}}"
+        "reviewScriptAria": "Vérifier audio rapport: {{name}}",
+        "runDeliverHint": "Exécute ce moniteur maintenant et envoie les diffusions configurées.",
+        "runDeliverNow": "Exécuter et diffuser maintenant",
+        "runNowHint": "Exécute ce moniteur maintenant pour générer un nouveau briefing."
       },
       "announcements": {
         "blockingFailure": "Échec de {{name}}. Inspectez l’exécution {{runId}} pour y remédier.",
@@ -893,20 +899,41 @@
     },
     "allClear": {
       "scheduled": "Aucun problème détecté. {{nextRun}}.",
-      "manual": "Aucun problème détecté. Aucun moniteur n’est planifié."
+      "manual": "Aucun problème détecté. Aucun moniteur n’est planifié.",
+      "healthy": "All feeds and monitors are healthy."
     },
     "stats": {
       "feedProblems": "{{count}} avec problèmes",
       "monitorsActive": "{{active}} actifs sur {{total}}",
       "unread": "Non lus : {{count}}",
-      "running": "{{count}} en cours"
+      "running": "{{count}} en cours",
+      "allCaughtUp": "All caught up",
+      "noOpenAlerts": "None open"
     },
     "manualSaved": "Enregistré pour utilisation manuelle. Aucune vérification automatique. Choisissez « Exécuter maintenant » dans Moniteurs pour créer un rapport.",
     "scheduledNext": "Bulletin planifié. Prochaine vérification en heure locale {{date}}. Retrouvez les éditions dans Rapports.",
     "scheduledSaved": "Bulletin planifié. Consultez la prochaine exécution dans Moniteurs et les éditions dans Rapports.",
     "editFuture": "Modifier les prochains bulletins",
     "openMonitors": "Ouvrir Moniteurs",
-    "dismissReceipt": "Fermer"
+    "dismissReceipt": "Fermer",
+    "operation": {
+      "repeatStage": "Request this step again?",
+      "checkStage": "Check Activity for run #{{id}} before repeating this step.",
+      "retryAgain": "Request again",
+      "repeatRun": "Start another run?",
+      "repeatWarning": "A previous request may already have run. Another run can produce duplicate reports or deliveries.",
+      "runAgain": "Run again",
+      "unknown": "Run request unconfirmed. Check Activity before trying again.",
+      "regenerate": "Audio regeneration requested · Run #{{id}}",
+      "retry": "Retry requested · {{stage}} · Run #{{id}}",
+      "run": "Run #{{id}} · {{status}}",
+      "accepted": "Accepted"
+    },
+    "noMonitorBanner": {
+      "cta": "Create daily monitor for these feeds",
+      "description": "Set a daily schedule and report format in one guided step.",
+      "title": "You have {{count}} feeds ready — create a monitor to start collecting updates"
+    }
   },
   "guide": {
     "title": "Visite guidée des listes de veille",
@@ -1005,7 +1032,8 @@
       "delete": "suppression",
       "cancel": "annulation",
       "update": "mise à jour",
-      "apply": "application"
+      "apply": "application",
+      "validate": "validate"
     },
     "title": "Échec de l’opération « {{operation}} » : {{context}}.",
     "details": "Détails : {{message}}",
@@ -1019,7 +1047,8 @@
       "network": "Vérifiez la connexion au serveur et réessayez.",
       "server": "Réessayez dans un instant. Si l’échec persiste, consultez les journaux du serveur.",
       "notFound": "Actualisez la liste et vérifiez que les éléments demandés existent toujours.",
-      "generic": "Relancez la requête. Si le problème persiste, consultez les diagnostics du serveur."
+      "generic": "Relancez la requête. Si le problème persiste, consultez les diagnostics du serveur.",
+      "publishedTemplateReadOnly": "Published default templates are read-only. Use Save as copy to create an editable template."
     }
   },
   "commandPalette": {
@@ -1043,7 +1072,8 @@
       "exportRuns": "Exporter l’activité en CSV",
       "exportSources": "Exporter les flux en OPML",
       "discoverFeeds": "Découvrir des flux avec l'IA",
-      "browseStarterLists": "Parcourir les listes de flux de démarrage"
+      "browseStarterLists": "Parcourir les listes de flux de démarrage",
+      "switchWatchlist": "Switch Watchlist: {{name}}"
     },
     "keyHint": "Appuyez sur . sur cette page pour ouvrir les commandes.",
     "categories": {
@@ -1059,7 +1089,8 @@
     "newEntity": "Ajouter un flux (ou un moniteur, dans Moniteurs)",
     "refresh": "Actualiser",
     "focusSearch": "Aller à la recherche",
-    "showHelp": "Afficher les raccourcis"
+    "showHelp": "Afficher les raccourcis",
+    "readerTitle": "Updates reader shortcuts"
   },
   "emptyState": {
     "feeds": {
@@ -1138,7 +1169,8 @@
       "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
       "invalidRegexBadge": "Invalid regex",
       "sampleMatched": "Matches: {{match}}",
-      "sampleNoMatch": "No match"
+      "sampleNoMatch": "No match",
+      "advancedOptions": "Advanced scope, testing & lifecycle"
     },
     "filters": {
       "status": "État de l’alerte",
@@ -1154,7 +1186,9 @@
       "ruleKind": "Filter rules by kind",
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
-      "allStates": "All states"
+      "allStates": "All states",
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list.",
+      "moreFilters": "More filters"
     },
     "actions": {
       "markRead": "Marquer comme lue",
@@ -1181,7 +1215,8 @@
       "entity": "Entity",
       "ioc": "IOC",
       "cve": "CVE",
-      "regex": "Regex"
+      "regex": "Regex",
+      "phrase": "Phrase"
     },
     "ruleGuidance": {
       "keywordPlaceholder": "e.g., supply chain compromise",
@@ -1197,7 +1232,8 @@
       "cvePlaceholder": "e.g., CVE-2026-12345",
       "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
       "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
-      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+      "regexHelper": "Matches using a regular expression (always uses regex match mode).",
+      "phrasePlaceholder": "e.g., supply chain compromise"
     },
     "matchModes": {
       "contains": "Contains",
@@ -1280,7 +1316,20 @@
     },
     "invalidExpiry": "Choisissez une heure future en UTC ou effacez la date de fin.",
     "exactHint": "Tout le texte combiné, en respectant la casse",
-    "caseHint": "Ignore la casse par défaut."
+    "caseHint": "Ignore la casse par défaut.",
+    "showAllAlerts": "Show all alerts",
+    "noRecordedAlerts": "No alerts recorded for this Watchlist.",
+    "finishDraft": "Finish or cancel your current rule before starting one from an update.",
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.",
+    "allWatchlistsInboxTitle": "All Watchlists alert inbox",
+    "editRuleTitle": "Edit alert rule",
+    "exactHintWord": "Whole word / exact token (ignores case)",
+    "inboxZeroCalm": "All clear — rules check new updates automatically as your monitors run.",
+    "invalidExpiryLocal": "Choose a future local date/time or clear the end date.",
+    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
+    "topics": {
+      "context": "tracked topics"
+    }
   },
   "healthBar": {
     "toggleLabel": "Afficher ou masquer la barre d’état",
@@ -1298,7 +1347,7 @@
     "monitorsAttention": "{{count}} à corriger",
     "runsRunning": "{{count}} en cours",
     "runsFailed": "{{count}} en échec",
-    "runsOk": "OK",
+    "runsOk": "Healthy",
     "runsFailedDetail": "{{count}} échecs récents",
     "openActivityFailures": "Ouvrir Activité ({{count}} en échec)",
     "articlesUnread": "non lues",
@@ -1315,7 +1364,11 @@
     "runsSourceErrors_one": "{{count}} erreur de flux",
     "runsSourceErrors_other": "{{count}} erreurs de flux",
     "runsZeroItemSourceErrors_one": "{{count}} exécution sans élément (erreur de flux)",
-    "runsZeroItemSourceErrors_other": "{{count}} exécutions sans élément (erreur de flux)"
+    "runsZeroItemSourceErrors_other": "{{count}} exécutions sans élément (erreur de flux)",
+    "runsAttention": "{{count}} need review",
+    "runsAttention_one": "{{count}} needs review",
+    "runsAttention_other": "{{count}} need review",
+    "reportsCount": "{{count}} saved"
   },
   "help": {
     "docs": "Documentation des listes de veille",
@@ -1363,7 +1416,9 @@
       "clusters": {
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
-    }
+    },
+    "shortLabel": "Guide",
+    "startTour": "Start guided tour"
   },
   "sources": {
     "title": "Flux",
@@ -1551,7 +1606,12 @@
       "topN": "Limite de liens principaux",
       "topNHelp": "Pour les sites web sans règles d’extraction, choisissez combien de liens découverts examiner.",
       "topNPlaceholder": "ex. : 10",
-      "validationDiagnostics": "Diagnostics de validation"
+      "validationDiagnostics": "Diagnostics de validation",
+      "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
+      "autoDetectedSite": "Auto-detected Website from URL.",
+      "skipArticleFetch": "Use feed summary only (skip full article fetch)",
+      "skipArticleFetchHelp": "Keep RSS/Atom entry summaries without downloading each linked article page.",
+      "groupsHelp": "Assign this feed to one or more groups."
     },
     "unchangedChecks": "Aucun nouvel élément en {{count}} vérifications",
     "nextCheck": "Prochaine vérification : {{time}}",
@@ -1666,7 +1726,12 @@
       "seenCount": "Nombre d’éléments vus",
       "targetUserId": "ID utilisateur",
       "resetSuccess_one": "{{count}} élément vu effacé",
-      "resetSuccess_other": "{{count}} éléments vus effacés"
+      "resetSuccess_other": "{{count}} éléments vus effacés",
+      "pausedBackoff": "Paused after errors",
+      "errorBackoff": "Error backoff ({{n}})",
+      "deferredBackoff": "Deferred",
+      "context": "seen stats",
+      "loadError": "Failed to load seen stats"
     },
     "tableAria": "Tableau des flux",
     "viewRuns": "Voir les exécutions",
@@ -1675,7 +1740,32 @@
     "checkNowMultiConfirmTitle_one": "Vérifier {{count}} flux maintenant ?",
     "checkNowMultiConfirmTitle_other": "Vérifier {{count}} flux maintenant ?",
     "checkNowSelectedTooltip_one": "Vérifier maintenant {{count}} flux sélectionné",
-    "checkNowSelectedTooltip_other": "Vérifier maintenant {{count}} flux sélectionnés"
+    "checkNowSelectedTooltip_other": "Vérifier maintenant {{count}} flux sélectionnés",
+    "addFeed": "Add Feed",
+    "feedTools": "Feed tools",
+    "importFailedTableAria": "Failed OPML imports table",
+    "importPreviewTableAria": "OPML preflight feeds table",
+    "importPreviewTruncated": "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+    "detachedTitle": "Removed {{name}} from this watchlist",
+    "detachedDescription": "The feed remains active in its other watchlists. Undo re-attaches it here.",
+    "detachError": "Failed to remove feed from this watchlist",
+    "deleteOrDetachTitle": "Remove or delete shared feed?",
+    "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+    "detachFromWatchlist": "Detach from this watchlist",
+    "deleteEverywhere": "Delete everywhere",
+    "filterByStatus": "Filter by status",
+    "allStatuses": "All statuses",
+    "healthOptions": {
+      "healthy": "Healthy",
+      "paused": "Paused",
+      "error": "Error / Backoff",
+      "inactive": "Inactive"
+    },
+    "resumePausedCount": "Resume paused ({{count}})",
+    "resumedPausedSuccess": "Resumed {{count}} paused feeds",
+    "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
+    "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
   },
   "groups": {
     "title": "Groupes",
@@ -1928,7 +2018,16 @@
         "outputs": "Modèle de rapports"
       },
       "updateOutputPreset": "Mettre à jour la sélection",
-      "templateResolution": "Les rapports planifiés chargent le modèle par son nom. Toute modification du modèle s’applique aux futurs rapports, même si une version a déjà été enregistrée."
+      "templateResolution": "Les rapports planifiés chargent le modèle par son nom. Toute modification du modèle s’applique aux futurs rapports, même si une version a déjà été enregistrée.",
+      "retentionDefaultUnit": "Default retention unit",
+      "retentionTemporaryUnit": "Temporary retention unit",
+      "basicFiltersTitle": "Optional content filters",
+      "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
+      "basicFiltersHide": "Hide filters",
+      "basicFiltersShow": "Configure filters",
+      "savedPresetsCount": "{{count}} saved",
+      "savedPresetsOptional": "Optional",
+      "topicSubscriptionError": "Failed to update tracked topic subscription"
     },
     "noFeeds": "Aucun flux sélectionné",
     "scope": {
@@ -1949,7 +2048,13 @@
         "tagCount_one": "{{count}} étiquette",
         "tagCount_other": "{{count}} étiquettes"
       },
-      "incomplete": "Certains flux n’ont pas pu être chargés. La liste peut être incomplète."
+      "incomplete": "Certains flux n’ont pas pu être chargés. La liste peut être incomplète.",
+      "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
+      "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
+      "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
+      "resolvedFeedCount": "{{count}} unique feeds matched",
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed.",
+      "inactiveFeedsHint": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
     },
     "preview": {
       "button": "Aperçu",
@@ -1963,7 +2068,9 @@
         "source": "Source",
         "reason": "Raison"
       },
-      "loadError": "Impossible de charger l’aperçu du moniteur."
+      "loadError": "Impossible de charger l’aperçu du moniteur.",
+      "tableAria": "Monitor preview items table",
+      "showingSample": "Showing {{shown}} of {{total}} candidates in preview."
     },
     "outputLinkage": {
       "label": "Sortie",
@@ -2000,7 +2107,25 @@
       }
     },
     "tableAria": "Tableau des moniteurs",
-    "cloneReview": "Copie créée en pause avec le même périmètre, les mêmes filtres, la même planification et la même sortie. Les destinataires ont été retirés et les envois par e-mail et Chatbook désactivés. Vérifiez la copie avant de l’activer."
+    "cloneReview": "Copie créée en pause avec le même périmètre, les mêmes filtres, la même planification et la même sortie. Les destinataires ont été retirés et les envois par e-mail et Chatbook désactivés. Vérifiez la copie avant de l’activer.",
+    "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels.",
+    "runNowAria": "Run {{name}} now",
+    "runNowDisabledAria": "Activate {{name}} to run it manually",
+    "searchPlaceholder": "Search monitors...",
+    "searchAria": "Search monitors",
+    "statusFilterAria": "Filter monitors by status",
+    "statusFilterAll": "All statuses",
+    "statusActive": "Active",
+    "statusInactive": "Inactive",
+    "clearFilters": "Clear filters",
+    "emptyNoFeeds": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule.",
+    "emptyFiltered": "No monitors match your current filter.",
+    "empty": "No monitors yet. Create one to check feeds on a schedule.",
+    "emptyGoToFeeds": "Add feeds",
+    "previewMonitorAria": "Preview {{name}}",
+    "allScheduledTasks": "All scheduled tasks",
+    "viewActivity": "View Activity"
   },
   "filters": {
     "noFilters": "Aucun filtre configuré. Tous les éléments seront inclus.",
@@ -2067,7 +2192,22 @@
     "require": "Exiger une correspondance avec une règle d’inclusion",
     "optional": "Autoriser les éléments sans correspondance",
     "policyHelp": "La première correspondance par ordre de priorité l’emporte. Un marquage ne vaut pas inclusion. Même les règles d’inclusion désactivées déclenchent cette politique. L’estimation locale se limite aux champs de l’échantillon. Le serveur peut traiter différemment les dates et les expressions régulières.",
-    "policyUnknown": "Depends on inherited policy"
+    "policyUnknown": "Depends on inherited policy",
+    "includeGatingLabel": "Include-only gating",
+    "includeGatingOn": "Require match (job override)",
+    "includeGatingOff": "Optional (job override)",
+    "includeGatingInheritOn": "Inherit (currently: On)",
+    "includeGatingInheritOff": "Inherit (currently: Off)",
+    "includeGatingInherit": "Inherit default",
+    "includeGatingOptionOn": "Require match",
+    "includeGatingOptionOff": "Optional",
+    "sampleTitlePlaceholder": "Sample article title...",
+    "sampleTitleAria": "Test filters on sample title",
+    "sampleSummaryPlaceholder": "Sample summary or body text (optional)...",
+    "sampleSummaryAria": "Test filters on sample text",
+    "sampleAuthorPlaceholder": "Sample author (optional)...",
+    "sampleAuthorAria": "Test filters on sample author",
+    "sampleDateAria": "Test filters on sample published date"
   },
   "schedule": {
     "presets": "Préréglages de planification",
@@ -2141,7 +2281,12 @@
     "intervalValue": "Toutes les",
     "intervalValueA11y": "Valeur de l’intervalle",
     "minuteA11y": "Minute",
-    "weekdayA11y": "Jour de la semaine"
+    "weekdayA11y": "Jour de la semaine",
+    "intervalUnitOption": {
+      "hours": "hours",
+      "minutes": "minutes"
+    },
+    "unappliedWarning": "Unapplied cron changes — click Apply to update the schedule."
   },
   "runs": {
     "title": "Activité",
@@ -2172,7 +2317,11 @@
       "viewFailedRun": "Voir le dernier échec d’exécution",
       "filterFailed": "Afficher les exécutions en échec",
       "failed": "Échecs : {{count}}.",
-      "stalled": "Bloquées : {{count}}."
+      "stalled": "Bloquées : {{count}}.",
+      "showFailedPartial": "Show failed & partial",
+      "showActive": "Show active runs",
+      "partial": "{{count}} partly completed.",
+      "viewNewestProblemRun": "View newest problem run"
     },
     "autoRefreshing": "Actualisation automatique",
     "lastRefreshed": "Dernière actualisation {{time}}",
@@ -2343,7 +2492,31 @@
       "retryDelivery": "Relancer la livraison",
       "talliesEmpty": "Aucun décompte à exporter",
       "talliesExportError": "Impossible d’exporter les décomptes en CSV",
-      "talliesExported": "Décomptes exportés en CSV"
+      "talliesExported": "Décomptes exportés en CSV",
+      "cancelledTitle": "Cancelled by user",
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available.",
+      "briefingPipelineSubtitle": "Inspect or retry individual report, audio, and delivery stages without re-running feed collection.",
+      "briefingPipelineTitle": "Briefing pipeline stages",
+      "retryStageAction": "Retry {{stage}}",
+      "stageRetryError": "Failed to retry briefing stage",
+      "stageRetrySkipped": "Stage retry was not started.",
+      "stageRetryStarted": "Retry started for {{stage}}.",
+      "stages": {
+        "composeAudioScript": "Compose audio script",
+        "deliverChatbook": "Chatbook delivery",
+        "deliverEmail": "Email delivery",
+        "generateAudio": "Generate audio",
+        "persistAudio": "Save audio",
+        "persistAudioScript": "Save audio script",
+        "persistText": "Save report",
+        "renderText": "Generate report"
+      },
+      "filterLogsPlaceholder": "Filter logs...",
+      "filterLogsAria": "Filter logs",
+      "logMatchCount": "{{matched}} / {{total}} lines",
+      "copyLogs": "Copy logs",
+      "noMatchingLogLines": "No matching log lines.",
+      "audioStatusContext": "audio status"
     },
     "sources": {
       "title": "Flux de cette exécution",
@@ -2355,7 +2528,8 @@
       "unknown": "Flux inconnu",
       "count": "{{ingested}} sur {{found}}",
       "edit": "Modifier le flux",
-      "editAria": "Modifier le flux : {{name}}"
+      "editAria": "Modifier le flux : {{name}}",
+      "resumed": "Resumed"
     },
     "totalItems_one": "{{total}} exécution",
     "totalItems_other": "{{total}} exécutions",
@@ -2368,7 +2542,20 @@
       "standard": "CSV standard"
     },
     "exportError": "Impossible d’exporter l’activité en CSV",
-    "exported": "Activité exportée en CSV"
+    "exported": "Activité exportée en CSV",
+    "cancelConfirm": "Cancel this run?",
+    "viewDetailsAria": "View details for run #{{id}}",
+    "openReportsAria": "Open reports for run #{{id}}",
+    "cancelRunConfirm": "Stop this active run now?",
+    "cancellingAria": "Cancelling run #{{id}}",
+    "cancelFailedRetryAria": "Cancel failed for run #{{id}}. Retry.",
+    "cancelRunAria": "Cancel run #{{id}}",
+    "empty": "No monitor activity yet. Run a monitor to see results here.",
+    "emptyFiltered": "No activity runs match your current filters.",
+    "statusFailedPartial": "Failed & partial",
+    "hideAdvancedColumns": "Hide advanced columns",
+    "showAdvancedColumns": "Show advanced columns",
+    "monitorFallback": "Monitor #{{id}}"
   },
   "items": {
     "description": "Examinez les mises à jour collectées, les correspondances d’alertes et les candidats au briefing de toutes vos listes de veille.",
@@ -2499,7 +2686,7 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing",
+      "queueSelected": "Queue for report",
       "report": "Rapport à partir de {{count}} éléments",
       "pageOnly": "Changer de page ou de filtres décoche les éléments. La file du rapport reste enregistrée.",
       "singleRun": "Sélectionnez les nouveautés d’une seule exécution pour créer un rapport.",
@@ -2535,7 +2722,8 @@
       "imported_one": "{{count}} vue enregistrée importée.",
       "imported_other": "{{count}} vues enregistrées importées.",
       "importPartialError_one": "{{count}} vue enregistrée n’a pas pu être importée ; vous pouvez réessayer.",
-      "importPartialError_other": "{{count}} vues enregistrées n’ont pas pu être importées ; vous pouvez réessayer."
+      "importPartialError_other": "{{count}} vues enregistrées n’ont pas pu être importées ; vous pouvez réessayer.",
+      "nameAria": "Saved view name"
     },
     "shortcuts": {
       "button": "Raccourcis",
@@ -2561,7 +2749,11 @@
     },
     "live": {
       "selectionChanged": "{{title}} de {{source}} sélectionné ({{state}}).",
-      "selectionCleared": "Aucune mise à jour sélectionnée."
+      "selectionCleared": "Aucune mise à jour sélectionnée.",
+      "markedReviewed": "Marked {{title}} as read.",
+      "markedUnreviewed": "Marked {{title}} as unread.",
+      "queuedForReport": "Added {{title}} to the report queue.",
+      "removedFromReport": "Removed {{title}} from the report queue."
     },
     "alertSummary": {
       "openAlerts": "Ouvrir Alertes",
@@ -2605,7 +2797,7 @@
     "openCollections": "Open Collections",
     "saveToReadingListError": "Failed to save to Reading List.",
     "unstarItem": "Remove star / briefing queue (s)",
-    "starItem": "Star / queue for briefing (s)",
+    "starItem": "Queue for report (s)",
     "starred": "Starred",
     "star": "Star",
     "saveToReadingListHint": "Save to Reading List",
@@ -2625,7 +2817,26 @@
     "removeFromReportQueue": "Retirer de la file du rapport",
     "addToReportQueue": "Ajouter à la file du rapport",
     "seedAlert": "Créer une alerte à partir de l’article",
-    "descriptionRows": "Lignes de description"
+    "descriptionRows": "Lignes de description",
+    "openNotes": "Open Notes",
+    "openReadingList": "Open Reading List",
+    "queueForReport": "Queue for report",
+    "queueForReportHint": "Queue for report (s)",
+    "removeFromReportQueueHint": "Remove from report queue (s)",
+    "saveToNotes": "Save to Notes",
+    "saveToNotesError": "Failed to save to Notes.",
+    "saveToNotesHint": "Save article to Notes",
+    "savedToNotes": "Saved to Notes.",
+    "savedToNotesButton": "Saved to Notes",
+    "showHidden": "Show hidden",
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
+    "articleImageAlt": "Article image",
+    "moreViews": "More views",
+    "filtersAndDisplay": "Filters",
+    "markReadHint": "Mark as read (m)",
+    "markUnreadHint": "Mark as unread (m)",
+    "openOriginalHint": "Open original article (o)",
+    "moreActions": "More actions"
   },
   "reports": {
     "builder": {
@@ -2669,7 +2880,9 @@
       "queueUnavailable": "Queued updates unavailable",
       "queuedCount": "{{count}} nouveautés en attente",
       "sourceCount": "{{count}} sources",
-      "excludedCount": "{{count}} nouveautés hors file"
+      "excludedCount": "{{count}} nouveautés hors file",
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs.",
+      "open": "Create report"
     },
     "presets": {
       "cti": "CTI / OSINT",
@@ -2773,7 +2986,8 @@
       "regenerated": "{{title}} régénéré.",
       "regenerateError": "Impossible de régénérer {{title}}.",
       "deliveryChangedSingle": "Statut de livraison mis à jour pour {{title}}.",
-      "deliveryChangedMultiple": "Statut de livraison mis à jour pour {{count}} rapports."
+      "deliveryChangedMultiple": "Statut de livraison mis à jour pour {{count}} rapports.",
+      "deleted": "Deleted {{title}}."
     },
     "deliveryOverflowTitle": "Autres statuts de livraison",
     "deliveryOverflowAria": "Afficher les autres statuts de livraison",
@@ -2879,7 +3093,45 @@
     "missingOriginals": "Données initiales indisponibles. Sélectionnez à nouveau les nouveautés pour créer un autre rapport.",
     "reselect": "Sélectionner les nouveautés",
     "sameInputs": "{{count}} nouveautés initiales · Aucun ajout ni retrait · {{format}} · Version du modèle {{version}}",
-    "latest": "dernière/par défaut"
+    "latest": "dernière/par défaut",
+    "untitledReplacement": "Untitled report",
+    "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
+    "cancelReplacement": "Cancel replacement",
+    "createReplacement": "New report from {{count}}",
+    "audioSkipBack": "Back 15 seconds",
+    "audioSkipForward": "Forward 15 seconds",
+    "audioSpeedAria": "Playback speed",
+    "audioSpeedLabel": "Speed",
+    "inlineAudioError": "Could not play audio inline. Open preview for details.",
+    "searchAria": "Search reports",
+    "searchPlaceholder": "Search reports...",
+    "stageRecoveryAvailable": "Stage recovery available",
+    "tabs": {
+      "aria": "Report sections",
+      "audio": "Audio",
+      "deliveryStages": "Delivery & Stages",
+      "evidence": "Evidence",
+      "report": "Report"
+    },
+    "typeFilter": {
+      "all": "All",
+      "audio": "Audio",
+      "written": "Written"
+    },
+    "typeFilterAria": "Filter by report type",
+    "deletedTitle": "Deleted {{title}}",
+    "deletedUndoDescription": "Undo restores this report to Reports.",
+    "deleteError": "Failed to delete report",
+    "deleteConfirmTitle": "Delete report?",
+    "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+    "delete": "Delete",
+    "deleteAria": "Delete {{title}}",
+    "previewAria": "Preview {{title}}",
+    "regenerateAria": "Regenerate {{title}}",
+    "emptyFiltered": "No reports match your current filters.",
+    "empty": "No reports yet. Run a monitor or build a report from your Updates.",
+    "previewContext": "report preview",
+    "previewError": "Failed to load report content"
   },
   "templates": {
     "title": "Modèles",
@@ -2986,7 +3238,13 @@
       "liveEmpty": "Aucun contenu d’aperçu pour l’instant. Le modèle sera rendu après un court délai.",
       "sampleDataOption": "Sample briefing data (built-in)",
       "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
-      "useSampleData": "Preview with sample data"
+      "useSampleData": "Preview with sample data",
+      "runAria": "Preview run or sample data",
+      "runLabel": "Monitor",
+      "context": "template preview",
+      "error": "Preview failed",
+      "flowCheckContext": "template flow check",
+      "flowCheckError": "Flow-check failed"
     },
     "docs": {
       "tab": "Variables",
@@ -3061,7 +3319,7 @@
       "title": "Visual block composer",
       "addBlock": "Add {{label}}",
       "addRawCode": "Add Raw Code",
-      "sectionGeneration": "Manual section generation",
+      "sectionGeneration": "Run-backed section draft (deterministic)",
       "selectRunPlaceholder": "Select run for section generation",
       "emptyTitle": "No visual blocks yet",
       "emptyDescription": "Add blocks above to start building this template.",
@@ -3079,7 +3337,20 @@
         "long": "Long"
       },
       "sourcePlaceholder": "Block content/Jinja source",
-      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+      "generateDisabledHint": "Select a completed run above to generate this section with AI.",
+      "blocks": {
+        "CtaFooterBlock": "CTA Footer",
+        "FinalFlowCheckBlock": "Final Flow Check",
+        "GroupSectionBlock": "Group Section",
+        "HeaderBlock": "Header",
+        "IntroSummaryBlock": "Intro Summary",
+        "ItemLoopBlock": "Item Loop",
+        "RawCodeBlock": "Raw Code"
+      },
+      "lengthAria": "{{label}} length",
+      "promptAria": "{{label}} prompt",
+      "sourceAria": "{{label}} content source",
+      "styleAria": "{{label}} style hint"
     },
     "flowCheck": {
       "title": "Final flow-check",
@@ -3093,19 +3364,34 @@
       "reject": "Reject",
       "revert": "Revert",
       "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
-      "run": "Run flow-check"
+      "run": "Run flow-check",
+      "selectCompletedRunTooltip": "Select a completed run to run structural lint"
     },
     "hideReferencePanel": "Hide variables & snippets",
     "showReferencePanel": "Show variables & snippets",
     "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
     "snippets": {
       "searchPlaceholder": "Search snippets…",
-      "empty": "No matching snippets found."
+      "empty": "No matching snippets found.",
+      "categories": {
+        "basic": "Basic",
+        "conditional": "Conditional",
+        "groups": "Groups",
+        "summary": "Summary"
+      }
     },
     "insert": "Insert",
     "variables": {
       "searchPlaceholder": "Search variables…",
-      "empty": "No matching variables found."
+      "empty": "No matching variables found.",
+      "categories": {
+        "conditional": "Conditional / Summary",
+        "groups": "Groups",
+        "item": "Item (inside loop)",
+        "job": "Job",
+        "run": "Run",
+        "top_level": "Top-level"
+      }
     },
     "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
     "assignError": "Failed to assign template to monitor.",
@@ -3114,8 +3400,28 @@
     "assignToMonitor": "Assign to monitor",
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
-    "assignModalDescription": "Choose a monitor to use \\",
-    "assignMonitorPlaceholder": "Select a monitor"
+    "assignModalDescription": "Choose a monitor to use \"{{name}}\" for its written briefings.",
+    "assignMonitorPlaceholder": "Select a monitor",
+    "context": "template",
+    "readOnlyCannotDelete": "Published default templates are read-only",
+    "readOnlyDefaultBadge": "Read-only default — Save as copy",
+    "readOnlyDefaultDescription": "Published default templates cannot be overwritten in place. Save a copy to customize this template.",
+    "readOnlySaveError": "Published default templates are read-only. Click \"Save as copy\" to save your changes under a new name.",
+    "saveAsCopy": "Save as copy",
+    "saveAsCopyNotice": "Saving as a new editable copy ({{name}}). You can customize the name before saving.",
+    "saveCopyAction": "Save copy",
+    "validationContext": "template syntax",
+    "validationUnavailable": "Template syntax check could not reach the server.",
+    "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
+    "validationWarningTitle": "Syntax verification unavailable",
+    "viewOrCopy": "View / Save as copy",
+    "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
+    "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}.",
+    "assignToMonitorAria": "Assign {{name}} to monitor",
+    "viewOrCopyAria": "View or copy {{name}}",
+    "editAria": "Edit {{name}}",
+    "deleteAria": "Delete {{name}}"
   },
   "settings": {
     "title": "Paramètres",
@@ -3157,7 +3463,10 @@
         "subscribed": "Inclus",
         "topic": "Tracked topic"
       },
-      "trackedTopicsTitle": "Tracked topics"
+      "trackedTopicsTitle": "Tracked topics",
+      "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
+      "openInAlerts": "Open Tracked topics in Alerts",
+      "showingMonitorsOfTotal": "Showing {{shown}} of {{total}} monitors."
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3206,12 +3515,27 @@
     "statusLabel": "Statut",
     "tagsLabel": "Étiquettes",
     "tagsPlaceholder": "rançongiciel, hôpitaux",
-    "updated": "Liste de veille mise à jour"
+    "updated": "Liste de veille mise à jour",
+    "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more.",
+    "emptyPresets": {
+      "newsTitle": "Daily News Digest",
+      "newsDescription": "Track developing news with a scheduled written briefing and optional spoken audio.",
+      "ctiTitle": "CTI / Advisory Watch",
+      "ctiDescription": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules.",
+      "researchTitle": "Research & Release Tracker",
+      "researchDescription": "Follow releases, papers, or blogs and turn new updates into a clean written digest.",
+      "opmlDescription": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    }
   },
   "audioProvider": {
     "title": "Aucun fournisseur vocal n’est prêt",
     "action": "Ouvrir les paramètres de la voix",
-    "description": "L’audio échouera tant que ce serveur n’aura pas de fournisseur vocal opérationnel. Les briefings écrits ne sont pas concernés."
+    "description": "L’audio échouera tant que ce serveur n’aura pas de fournisseur vocal opérationnel. Les briefings écrits ne sont pas concernés.",
+    "noVoicesDescription": "The speech service is reachable, but no voices are configured for audio briefings. Written briefings are not affected.",
+    "noVoicesTitle": "No speech voices available",
+    "unknownDescription": "Audio briefings may fail if a speech provider is not configured on this server. Written briefings are not affected.",
+    "unknownTitle": "Speech provider status could not be verified"
   },
   "setupRequired": "Les listes de veille dépendent de votre serveur tldw connecté pour surveiller les flux, exécuter les tâches planifiées et enregistrer les rapports.",
   "catalog": {
@@ -3334,7 +3658,8 @@
     "appliedSummary_other": "{{count}} flux ajoutés à {{name}}.",
     "appliedSummaryWithExisting_one": "{{count}} nouveau flux ajouté ({{existing}} déjà suivis) à {{name}}.",
     "appliedSummaryWithExisting_other": "{{count}} nouveaux flux ajoutés ({{existing}} déjà suivis) à {{name}}.",
-    "discoverMoreWithAi": "Découvrir plus avec l'IA"
+    "discoverMoreWithAi": "Découvrir plus avec l'IA",
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
   },
   "setup": {
     "scheduledSuccess": "Bulletin planifié. Modifiez les flux, les filtres ou les envois dans Moniteurs.",
@@ -3369,5 +3694,310 @@
     "saved": "Brouillon enregistré le {{date}}.",
     "reportFields": "Enregistre le titre et les paramètres du rapport. Rouvrez cette exécution ou cochez les mêmes articles pour reprendre. Vérifiez les données actuelles avant de générer le rapport.",
     "briefingFields": "Enregistre les flux existants sélectionnés, la planification et les paramètres de rédaction. Vérifiez les flux après restauration. Les URL, les options d’envoi, les voix, les fournisseurs et les résultats des tests sont exclus. Consultez les brouillons déjà testés dans Moniteurs avant d’en créer un autre."
+  },
+  "allWatchlists": {
+    "noResults": "No matching watchlists"
+  },
+  "forms": {
+    "discardTitle": "Discard unsaved changes?",
+    "discardBody": "You have unsaved edits in this form. Closing now will discard them.",
+    "discardAction": "Discard changes",
+    "keepEditing": "Keep editing"
+  },
+  "header": {
+    "moreActionsAria": "Watchlist actions"
+  },
+  "radarTrends": {
+    "original": "Ouvrir l’article original",
+    "unavailable": "Article indisponible.",
+    "loadingPaper": "Chargement de l’article…",
+    "metadata": "Seuls le titre et la date sont disponibles.",
+    "days": "Jours par période",
+    "failed": "Impossible de charger cette comparaison.",
+    "retry": "Réessayer",
+    "loading": "Comparaison des publications…",
+    "scope": "Jours UTC complets. La part correspond à la fraction d’articles distincts du sujet parmi les sujets actifs de cette liste de veille.",
+    "period": "Période de publication",
+    "topic": "Sujet",
+    "total": "Liste de veille",
+    "share": "Part",
+    "current": "Dernière",
+    "previous": "Précédente",
+    "withheld": "Variation non affichée",
+    "coverage": "Couverture ou rattrapage incomplets pour {{providers}}.",
+    "zero": "Aucun article sur le sujet pendant la période précédente.",
+    "small": "Chaque période nécessite au moins {{minimum}} articles.",
+    "excluded": "Exclus pour dates ou identité incertaines · {{total}}",
+    "change": "Évolution des articles sur le sujet",
+    "papers": "Articles pris en compte",
+    "prev": "Articles précédents",
+    "next": "Articles suivants",
+    "heading": "Tendances de publication"
+  },
+  "radarRanking": {
+    "conflict": "Conflit d’identité non résolu. Cet article ne peut pas être évalué et ne compte pas dans le classement.",
+    "ranked": "Affichage de {{shown}} sur {{total}} articles récents non évalués, par pertinence.",
+    "insufficient": "Davantage d’évaluations sont nécessaires. Articles affichés par date.",
+    "unavailable": "Classement indisponible. Articles affichés par date.",
+    "none": "Aucun article non évalué à classer. Articles affichés par date.",
+    "regressed": "La pertinence s’est révélée moins précise que l’ordre par date. L’ordre par date est conservé.",
+    "samples": "Évaluations d’entraînement {{trained}} · Réservées au test {{tested}} · Titres de l’espace de travail {{titles}}",
+    "precision": "Précision à 10 sur les évaluations réservées au test · Pertinence {{ranked}} · Date {{baseline}}",
+    "reasons": "Score {{score}} · Proximité avec vos retours {{feedback}} · Nouveauté {{novelty}}",
+    "workspaceMatch": " · Proximité avec l’espace de travail {{score}}",
+    "confirm": "Effacer toutes les évaluations d’articles de cette liste de veille, sur toutes les pages ? Cette action est irréversible.",
+    "cleared": "Retours effacés · {{total}} évaluations",
+    "saved": "Retour mis à jour. Articles affichés par date.",
+    "explain": "Utilisez des plongements de titres calculés localement pour classer jusqu’à 10 des 50 articles récents non évalués. Vous pouvez inclure jusqu’à 10 titres de sources d’un Research Workspace privé.",
+    "gate": "Les 20 articles évalués découverts le plus récemment servent à tester le classement. L’entraînement utilise 5–30 évaluations plus anciennes. Les deux ensembles doivent contenir des articles pertinents et non pertinents.",
+    "rank": "Classer par pertinence",
+    "date": "Revenir à l’ordre par date",
+    "choose": "Choisir un Research Workspace privé",
+    "workspace": "Research Workspace privé",
+    "without": "Sans les titres de l’espace de travail",
+    "empty": "Aucun Research Workspace actif.",
+    "reset": "Réinitialiser tous les retours",
+    "why": "Les scores élevés favorisent les titres plus proches des articles pertinents que des non pertinents, différents des titres d’entraînement et semblables aux titres de l’espace de travail éventuellement utilisés.",
+    "forPaper": "Retour sur {{title}}",
+    "relevant": "Pertinent",
+    "irrelevant": "Non pertinent",
+    "clear": "Effacer le retour"
+  },
+  "radarCitation": {
+    "ineligible": "La veille des citations nécessite un identifiant d’œuvre OpenAlex sur cette version de l’article.",
+    "action": "Surveiller les citations",
+    "paused": "Veille des citations en pause. Choisissez Reprendre dans Moniteurs pour la relancer.",
+    "deleted": "Veille des citations supprimée. Choisissez Restaurer dans Moniteurs pour la récupérer.",
+    "pending": "La veille des citations attend une planification. Vérifiez son état dans Moniteurs.",
+    "saved": "Veille des citations enregistrée. Gérez-la dans Moniteurs.",
+    "expired": "Aperçu indisponible. Relancez l’aperçu avant de confirmer.",
+    "conflict": "Vérifiez dans Moniteurs s’il existe déjà une veille des citations avant de réessayer.",
+    "direction": "Surveiller uniquement les articles qui citent directement cette œuvre (profondeur 1). Les résultats ne lancent jamais de nouvelles veilles.",
+    "cost": "L’aperçu et chaque vérification quotidienne envoient l’identifiant de l’œuvre à OpenAlex en une requête. La première fenêtre enregistre l’historique sans alertes. Les vérifications suivantes se chevauchent sur 2 jours de dates de publication. Des citations tardives peuvent être manquées.",
+    "saving": "Enregistrement de la veille des citations…",
+    "loading": "Vérification d’OpenAlex…",
+    "source": "Liste de veille #{{list}} · OpenAlex {{seed}} · Preuve {{version}}",
+    "incomplete": "Couverture incomplète. D’autres articles peuvent subsister après cette vérification.",
+    "empty": "Aucun article citant trouvé dans cette fenêtre.",
+    "preview": "Aperçu des citations",
+    "confirm": "Confirmer la veille des citations",
+    "coverage": "Citations directes de {{seed}} · Une requête OpenAlex par vérification · Jusqu’à {{limit}} articles",
+    "limit": "Enregistrements par vérification (1–50)",
+    "missing": "Article original indisponible. Rétablissez l’accès avant de rechercher des citations.",
+    "disabled": "Vérifications désactivées par le serveur"
+  },
+  "radarInspect": {
+    "action": "Examiner un passage",
+    "error": "Impossible de vérifier ce passage. Relancez la recherche dans vos Médias.",
+    "local": "La recherche dans vos Médias reste sur ce serveur. Les résultats restent dans cette boîte de dialogue.",
+    "search": "Rechercher dans mes médias",
+    "loading": "Vérification des passages…",
+    "checked": "Passage revérifié sur la même version.",
+    "disclosure": "Lancer la recherche Firecrawl envoie à Firecrawl l’identifiant de l’article, votre question et une limite de résultats. Firecrawl peut conserver ces informations. Les résultats sont des pistes non vérifiées.",
+    "external": "Rechercher avec Firecrawl",
+    "media": "Mes médias",
+    "paper": "Firecrawl · Article {{id}}",
+    "yield": "Passages vérifiés pour cette question · {{total}}",
+    "time": "Récupéré {{time}}",
+    "partial": "Résultats partiels. Certains passages peuvent manquer.",
+    "unavailable": "La source ou le passage est indisponible.",
+    "missing": "Aucun passage correspondant trouvé.",
+    "caution": "L’absence de preuve n’exclut pas un résultat.",
+    "location": "Média {{id}} · Version {{version}} · Positions {{start}}–{{end}}",
+    "lead": "Piste non vérifiée · Version et emplacement indisponibles",
+    "recheck": "Revérifier le passage {{rank}}"
+  },
+  "radarExplore": {
+    "unlinked_one": "{{count}} article a été omis, car il n’a aucun identifiant pris en charge.",
+    "unlinked_other": "{{count}} articles ont été omis, car ils n’ont aucun identifiant pris en charge.",
+    "invalid": "Vérifiez votre question. Utilisez 256 caractères au maximum et supprimez les caractères de contrôle.",
+    "action": "Explorer des articles",
+    "similar": "Articles similaires",
+    "citers": "Articles citants",
+    "references": "Références",
+    "related": "Ces articles peuvent traiter de sujets similaires sans se citer mutuellement.",
+    "incoming": "Trouver les articles qui citent celui-ci.",
+    "outgoing": "Trouver les articles cités par celui-ci.",
+    "offline": "L’exploration d’articles est temporairement indisponible. Réessayez plus tard.",
+    "disclosure": "Lors d’une recherche, Firecrawl Research Index reçoit l’identifiant de l’article, votre question et la direction choisie. Les résultats restent dans cette boîte de dialogue.",
+    "intent": "Question de recherche",
+    "direction": "Direction",
+    "retry": "Réessayer",
+    "find": "Trouver des articles",
+    "loading": "Recherche d’articles…",
+    "unsupported": "Cet article n’a aucun identifiant pris en charge. Un DOI, un identifiant arXiv, un PMID ou un PMCID est requis.",
+    "notIndexed": "Firecrawl n’a pas indexé cet article.",
+    "partial": "Résultats partiels. Certains articles peuvent manquer.",
+    "empty": "Aucun article trouvé pour cette question.",
+    "caution": "Vérifiez les articles originaux avant de tirer des conclusions. Une citation seule n’établit pas un résultat.",
+    "noLink": "Lien vers la publication indisponible. Vérifiez l’identifiant de l’article."
+  },
+  "radarHandoff": {
+    "versionConflict": "Une autre version de cet article a été sélectionnée. Réessayez cette version séparément.",
+    "sourceFailed": "Source jointe. Relancez le traitement dans Research Workspace.",
+    "add": "Ajouter à Research Workspace",
+    "select": "Sélectionner {{title}}",
+    "retry": "Réessayer {{title}}",
+    "selected": "Sélection : {{total}} sur 20",
+    "view": "Voir les preuves pour {{title}}",
+    "denied": "Accès expiré ou indisponible. Choisissez un espace de travail privé et vérifiez vos autorisations.",
+    "existing": "Déjà présent · Prêt",
+    "added": "Ajouté · Prêt",
+    "processing": "Traitement",
+    "metadata": "Métadonnées seules",
+    "restricted": "Restreint",
+    "failed": "Échec",
+    "reload": "Recharger les espaces de travail",
+    "loading": "Chargement des espaces de travail…",
+    "empty": "Créez d’abord un Research Workspace privé.",
+    "destination": "Espace de travail de destination",
+    "choose": "Choisir un espace de travail",
+    "download": "Télécharger le texte intégral admissible",
+    "explain": "Choisissez un espace de travail privé. Sans téléchargement, seuls les médias existants peuvent être ajoutés. Le téléchargement envoie des identifiants à OpenAlex ou arXiv pour trouver les PDF autorisés.",
+    "blocked": "L’accès ou la politique du fournisseur empêche cette importation.",
+    "noPdf": "Aucun PDF admissible trouvé. L’article reste dans Mises à jour.",
+    "attach": "Impossible de joindre la source. Réessayez pour terminer l’importation.",
+    "active": "Une autre importation est en cours. Vérifiez l’espace de travail avant de réessayer.",
+    "consent": "Autorisez la récupération du texte intégral pour importer cet article.",
+    "working": "Importation des articles…",
+    "open": "Ouvrir Research Workspace",
+    "done": "Terminé",
+    "cancel": "Annuler",
+    "confirm": "Confirmer l’importation",
+    "retryPapers": "Recharger les articles"
+  },
+  "radarReading": {
+    "abstractOnly": "Résumé seul · ",
+    "unanalyzed": "Aucune analyse",
+    "unknown": "Inconnu · {{fields}}",
+    "partial": "Couverture partielle",
+    "activity": "Voir l’activité du moniteur",
+    "oldest": "Plus ancien en attente depuis {{date}}",
+    "question": "Question de recherche",
+    "method": "Méthode",
+    "finding": "Résultat principal",
+    "limitations": "Limites",
+    "pending": "Analyse en attente",
+    "failed": "Échec de l’analyse",
+    "deferred": "Limite quotidienne d’analyses atteinte",
+    "ready": "Extraits vérifiés",
+    "metadata": "Métadonnées seules",
+    "live": "Fiche en direct",
+    "frozen": "Enregistré au moment du briefing",
+    "discovered": "Découvert le {{date}}",
+    "published": "Publié le {{date}}",
+    "match": "Correspond à la recherche « {{query}} »",
+    "restricted": " · Aucun résumé autorisé",
+    "confirm": " · Confirmez le modèle dans Flux et moniteurs",
+    "unavailable": "Preuves indisponibles",
+    "suggestions": "Questions suggérées",
+    "abstract": "Résumé de la source",
+    "date": "Briefing académique · {{date}}",
+    "uncertain": "Livraison incertaine. Vérifiez la destination avant de renvoyer.",
+    "delivery": "Livraison incomplète. Examinez la livraison dans Activité.",
+    "artifact": "Échec de la création du rapport. Examinez l’exécution dans Activité.",
+    "empty": "Aucun nouvel article dans cette sélection.",
+    "omitted": "Autres articles dans Mises à jour · {{total}}",
+    "view": "Voir toutes les mises à jour académiques",
+    "loading": "Chargement des preuves…",
+    "retry": "Relancer l’analyse",
+    "counts": "En attente {{pending}} · Reportées {{deferred}} · Échouées {{failed}}",
+    "noPapers": "Aucun article découvert pour le moment.",
+    "previous": "Articles précédents",
+    "next": "Plus d’articles",
+    "updates": "Mises à jour académiques",
+    "papers": "Research Radar",
+    "search": "Recherche académique",
+    "waiting": "En attente de la première sélection quotidienne."
+  },
+  "radar": {
+    "pagination": "Les moniteurs d’articles sont gérés ici et comptés dans les totaux de moniteurs ci-dessous.",
+    "abstract": "Résumé seul",
+    "active": "Actif",
+    "add": "Surveiller des articles académiques",
+    "ambiguous": "Identité ambiguë. Vérifiez l’ORCID ou l’ISSN.",
+    "analysis": "Analyse par modèle",
+    "approve": "Confirmer les identités exactes",
+    "audio": "Envoyer le texte du briefing au fournisseur de synthèse vocale configuré sur le serveur pour générer l’audio",
+    "baseline": "Historique initial",
+    "blocked": "Bloqué par la politique du serveur",
+    "briefing": "Briefing quotidien dans l’application",
+    "budget": "Limite d’exécution atteinte",
+    "busy": "Trop de requêtes. Patientez un instant et réessayez.",
+    "cards": "Budget quotidien de fiches (maximum {{cap}})",
+    "catchingUp": "Rattrapage en cours",
+    "category": "Catégorie arXiv",
+    "chatbook": "Enregistrer une copie dans mes Chatbooks",
+    "checkFailed": "Échec de la recherche",
+    "choose": "Choisir une liste de veille",
+    "complete": "Terminé",
+    "conflict": "Le moniteur ou la liste de veille a changé. Rouvrez-le pour consulter la révision actuelle.",
+    "consent": "Envoyer les résumés admissibles à {{provider}} ({{model}}) pour analyse",
+    "cost": "Jusqu’à {{cards}} fiches générées par modèle par jour. Des frais du fournisseur peuvent s’appliquer.",
+    "counts": "{{added}} nouveaux sur {{total}} enregistrements",
+    "create": "Surveiller une recherche d’articles",
+    "days": "Historique en jours (1–31)",
+    "delete": "Supprimer le moniteur",
+    "deleteWarning": "Arrête les vérifications et annule la livraison des articles en attente. Les mises à jour restent disponibles jusqu’à ce que vous purgiez l’historique.",
+    "deleted": "Supprimé",
+    "denied": "Accès expiré ou indisponible. Vérifiez votre compte et la liste de veille.",
+    "destination": "Liste de veille",
+    "disclosure": "L’aperçu envoie le sujet et les filtres aux fournisseurs cochés. Jusqu’à cinq articles par fournisseur sont affichés. Les licences ou l’absence de résumé peuvent limiter les résultats aux métadonnées.",
+    "edit": "Modifier le moniteur d’articles",
+    "email": "Envoyer le briefing par e-mail à l’adresse de mon compte",
+    "empty": "Créez d’abord une liste de veille active dans Flux et moniteurs.",
+    "failed": "Fournisseur indisponible",
+    "filters": "ORCID et ISSN nécessitent OpenAlex seul. Les catégories nécessitent arXiv seul.",
+    "history": "Les {{days}} premiers jours alimentent Mises à jour en tant qu’historique, jusqu’à {{works}} enregistrements par vérification. Aucune alerte historique ni aucun téléchargement de PDF.",
+    "incomplete": "Fenêtre incomplète",
+    "invalid": "Vérifiez vos filtres, le fuseau horaire et les limites, puis relancez l’aperçu.",
+    "limited": "Débit limité",
+    "loading": "Chargement des listes de veille…",
+    "maxItems": "Articles par briefing (1–20)",
+    "metadata": "Métadonnées seules",
+    "missed": "Vérification manquée le {{date}}. Vérifiez maintenant pour rattraper.",
+    "modelOff": "Analyse par modèle désactivée",
+    "more": "Autres résultats disponibles",
+    "new": "{{total}} nouveaux articles",
+    "next": "Prochaine vérification",
+    "noCoverage": "Aucun fournisseur n’a terminé l’aperçu. Vérifiez les paramètres et réessayez.",
+    "noPapers": "Aucun nouvel article",
+    "noSample": "Aucun article dans cette fenêtre.",
+    "now": "Vérifier maintenant",
+    "offline": "Impossible de joindre le serveur. Vérifiez votre connexion et réessayez.",
+    "overdue": "En retard depuis le {{date}}. Rattrapage en attente.",
+    "partial": "Couverture partielle",
+    "partialPreview": "Couverture partielle. L’enregistrement conserve tous les fournisseurs sélectionnés.",
+    "pause": "Mettre en pause",
+    "paused": "En pause",
+    "pending": "En attente de planification",
+    "preview": "Aperçu de la recherche",
+    "previewing": "Vérification des fournisseurs…",
+    "purge": "Purger l’historique",
+    "purgeWarning": "Supprime définitivement l’historique de ce moniteur. Les articles partagés et les importations sont conservés.",
+    "reload": "Recharger les moniteurs",
+    "remove": "Retirer les sources non prises en charge",
+    "restore": "Restaurer",
+    "resume": "Reprendre",
+    "retryAt": "Réessayez après {{time}}",
+    "retryLists": "Recharger les listes de veille",
+    "revision": "Révision {{number}}",
+    "sample": "Aperçu de la recherche",
+    "save": "Enregistrer le moniteur",
+    "saving": "Enregistrement du moniteur…",
+    "start": "Suivez un sujet sur OpenAlex ou arXiv avec une vérification quotidienne.",
+    "time": "Vérification quotidienne",
+    "timeout": "Délai du fournisseur dépassé",
+    "title": "Research Radar",
+    "topic": "Sujet",
+    "unavailable": "L’analyse par modèle n’est pas disponible sur ce serveur.",
+    "unconfigured": "Fournisseur non configuré",
+    "unresolved": "Aucune identité vérifiée. Vérifiez l’identifiant ou élargissez la fenêtre.",
+    "unsupported": "La surveillance quotidienne n’est pas disponible pour {{sources}}.",
+    "viewRun": "Voir la dernière vérification",
+    "watch": "Surveiller cette recherche",
+    "working": "Mise à jour du moniteur…",
+    "works": "Enregistrements par vérification (1–500)",
+    "zone": "Fuseau horaire"
   }
 }

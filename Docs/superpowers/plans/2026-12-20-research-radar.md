@@ -424,6 +424,16 @@ ADR required — no. The work tests existing worker ownership, delivery and priv
 
 **Local checks complete. Release held.** Independent screen-reader review, elapsed-time evidence, target deployment checks and explicit authorization remain open. The pilot is paused.
 
+### TASK-17012 — Delivery retry, audio recovery and dev integration
+
+ADR required — no. The work corrects recovery inside the worker ownership and delivery boundaries of proposed ADRs 343 and 344.
+
+- [x] Review 90d8faa7667. Keep a refused delivery pending for a later health sweep and restore a consumer for queued briefing audio.
+- [x] Merge dev at the revision named in the [rehearsal log](../../Runbooks/research_radar_rehearsal_2026-12-21.md#review-and-dev-integration--task-17012), regenerate the API contract and repeat the release suites.
+- [x] Recheck task and ADR numbers against dev and open PRs. Renumber at landing, once the merge order is known.
+
+**Release held.** The gates listed under TASK-16953 remain open. TASK-17013 tracks refused audio.
+
 ## Verification and rollback
 
 Commands are for the implementation branch after each named test exists. Run from repository root with the project environment. Run each new test red before its implementation and green afterward. Use existing PostgreSQL fixtures, report unavailable backends and repeat on a provisioned runner before claiming parity.

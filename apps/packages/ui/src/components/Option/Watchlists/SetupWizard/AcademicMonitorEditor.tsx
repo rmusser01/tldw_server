@@ -187,7 +187,7 @@ export function AcademicMonitorEditor({
   }
 
   return (
-    <Modal open title={monitor ? t("watchlists:radar.edit", "Edit paper monitor") : t("watchlists:radar.create", "Watch a paper search")}
+    <Modal open rootClassName="watchlists-portal" title={monitor ? t("watchlists:radar.edit", "Edit paper monitor") : t("watchlists:radar.create", "Watch a paper search")}
       width={620} footer={null} onCancel={cancel} closable={busy !== "saving"} maskClosable={false}>
       <form onSubmit={event => void preview(event)} className="space-y-4">
         <fieldset disabled={Boolean(busy)} onChange={clear} className="space-y-3">

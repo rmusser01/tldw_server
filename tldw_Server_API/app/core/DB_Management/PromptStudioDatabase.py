@@ -1410,6 +1410,10 @@ class PromptStudioDatabase:
     def get_project(self, project_id: int, include_deleted: bool = False) -> Optional[dict[str, Any]]:
         return ProjectsRepository(self._impl).get(project_id, include_deleted)
 
+    def get_project_stats(self, project_id: int) -> dict[str, Any]:
+        """Read the project totals from a single database snapshot."""
+        return ProjectsRepository(self._impl).stats(project_id)
+
     def list_projects(
         self,
         user_id: Optional[str] = None,
@@ -1726,6 +1730,10 @@ class PromptStudioDatabase:
     def get_test_run(self, run_id: int) -> Optional[dict[str, Any]]:
         """Read a saved execution snapshot with its original prompt version."""
         return TestRunsRepository(self._impl).get(run_id)
+
+    def get_report_runs(self, project_id: int, run_ids: list[int]) -> list[dict[str, Any]]:
+        """Read the stored runs referenced by an evaluation in this project."""
+        return TestRunsRepository(self._impl).for_report(project_id, run_ids)
 
     def list_test_runs(self, project_id: int, *, page: int = 1, per_page: int = 20) -> dict[str, Any]:
         """Read a bounded, stable project history page without executing tests."""

@@ -327,6 +327,45 @@ def test_sources_check_now_preserves_source_failure_status(client_with_user, mon
     assert payload["items"][0]["status"] == "error"  # nosec B101 - Pytest source-failure regression assertion.
 
 
+def test_sources_check_now_respects_watchlist_id_scope(client_with_user):
+    c = client_with_user
+    wl1 = c.post("/api/v1/watchlists", json={"name": "Watchlist One", "domain": "general"})
+    assert wl1.status_code == 201, wl1.text
+    wl1_id = int(wl1.json()["id"])
+
+    wl2 = c.post("/api/v1/watchlists", json={"name": "Watchlist Two", "domain": "cti_osint"})
+    assert wl2.status_code == 201, wl2.text
+    wl2_id = int(wl2.json()["id"])
+
+    src2 = c.post(
+        "/api/v1/watchlists/sources",
+        json={
+            "name": "Second Watchlist Feed",
+            "url": "https://example.com/wl2-feed.xml",
+            "source_type": "rss",
+            "watchlist_id": wl2_id,
+        },
+    )
+    assert src2.status_code == 200, src2.text
+    src2_id = int(src2.json()["id"])
+
+    checked = c.post(
+        "/api/v1/watchlists/sources/check-now",
+        json={"source_ids": [src2_id], "watchlist_id": wl2_id},
+    )
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["success"] == 1
+
+    wl2_items = c.get("/api/v1/watchlists/items", params={"watchlist_id": wl2_id, "source_id": src2_id})
+    assert wl2_items.status_code == 200, wl2_items.text
+    assert wl2_items.json()["total"] >= 1
+    assert any(int(item["source_id"]) == src2_id for item in wl2_items.json()["items"])
+
+    wl1_items = c.get("/api/v1/watchlists/items", params={"watchlist_id": wl1_id, "source_id": src2_id})
+    assert wl1_items.status_code == 200, wl1_items.text
+    assert wl1_items.json()["total"] == 0
+
+
 def test_source_group_validation_and_idempotent_create(client_with_user):
 
     c = client_with_user

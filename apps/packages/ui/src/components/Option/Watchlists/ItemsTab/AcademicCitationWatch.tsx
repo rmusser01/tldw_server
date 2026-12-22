@@ -102,7 +102,7 @@ function CitationDialog({ title, seed, close }: { title: string; seed: CitationS
     }
   }
   const preview = review?.preview
-  return <Modal open title={t("watchlists:radarCitation.action", "Watch citations")} footer={null}
+  return <Modal open rootClassName="watchlists-portal" title={t("watchlists:radarCitation.action", "Watch citations")} footer={null}
     closable={busy !== "save"} onCancel={dismiss}
     afterOpenChange={open => { if (open && !enteredForm.current) time.current?.focus() }}>
     <form className="space-y-3 [overflow-wrap:anywhere]" onFocusCapture={() => { enteredForm.current = true }}

@@ -83,7 +83,7 @@ function InspectionDialog({ title, matchId, observationId, external, close }: Se
     }
   }
 
-  return <Modal open title={t("watchlists:radarInspect.action", "Inspect a passage")} footer={null}
+  return <Modal open rootClassName="watchlists-portal" title={t("watchlists:radarInspect.action", "Inspect a passage")} footer={null}
     onCancel={dismiss} afterOpenChange={open => { if (open && !enteredForm.current) input.current?.focus() }}>
     <div className="space-y-3 [overflow-wrap:anywhere]" onFocusCapture={() => { enteredForm.current = true }}>
       <p className="font-medium">{title}</p>

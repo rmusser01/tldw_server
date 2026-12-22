@@ -180,7 +180,7 @@ function AcademicHandoffDialog({ papers, close }: { papers: Selection[]; close: 
   }
   const done = results.length > 0
   const dismiss = () => { if (!submitting.current) close(results) }
-  return <Modal open title={t("watchlists:radarHandoff.add", "Add to Research Workspace")}
+  return <Modal open rootClassName="watchlists-portal" title={t("watchlists:radarHandoff.add", "Add to Research Workspace")}
     onCancel={dismiss} closable={!busy} footer={null} maskClosable={false}>
     <div className="space-y-4">
       {loadError ? <div role="alert">{radarError(loadError.cause, t)}

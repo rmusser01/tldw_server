@@ -133,6 +133,43 @@ The automated checks do not establish what VoiceOver actually speaks. The native
 
 The focused runs passed 89 backend cases and 22 UI component cases. ESLint, fast local CI and Bandit on the changed Python files passed. The temporary services stopped. All four private worksheet hashes were unchanged. No pilot day was recorded.
 
+## Review and dev integration · TASK-17012
+
+**Decision: hold.** On 2026-12-22 the TASK-16953 changes were reviewed and dev `b2cc4bcd42d` was merged into the branch. All data was synthetic. No provider, model or external recipient was contacted.
+
+### Findings
+
+| Finding | Result |
+| --- | --- |
+| Refused delivery was lost | When the worker pool was full, delivery was refused before any channel ran, but the handoff was still retired. It now stays pending. A test shows a later health sweep sends it once. |
+| Queued audio had no consumer after restart | Recovery restored the collection and `watchlists` queues but not `workflows`, so audio and its dependent delivery stayed blocked. All three are now restored. |
+| Radar dialogs missed a dev rule | Dev requires `watchlists-portal` on every Watchlists dialog. It was added to the five Radar dialogs. |
+| Missing translations | Dev requires every Watchlists string in all 17 other languages. The 277 Radar strings were added. They are machine-written and have had no native review. |
+| Extension copy out of date | The English review-changes strings were missing from the extension messages. They were synced with the repository script. |
+| Refused audio | Still open. Audio refused for lack of workers needs an explicit stage retry. Found by reading the code and tracked in TASK-17013. |
+
+### Checks on the merged code
+
+| Check | Result |
+| --- | --- |
+| Radar release suites | 575 passed |
+| Other Watchlists tests | 1,200 passed, 4 failed, 5 skipped. The same four fail on an unmodified export of the dev revision. |
+| Other backend tests changed by the branch, and the API contract | 230 passed |
+| Watchlists UI | Every test passed at least once. Under heavy load five hit their own time limits and passed when repeated, two of them only with a longer limit. |
+| Browser workflow, Chromium | 7 of 7 passed in each authentication mode |
+| Type check | No errors when reading this checkout's API types. The shared `node_modules` link points at another checkout and reports two false errors. |
+| ruff and mypy ratchets, Bandit, shared UI lint | No new findings |
+
+The four dev failures are `test_output_with_broken_template`, `test_spool_write_failure_closes_cursor_and_tempfile_before_response`, `test_large_export_bounds_memory_and_releases_spool_on_disconnect` and `test_legacy_for_user_still_initializes_storage`.
+
+The repository's PostgreSQL fixtures used a local server that was already running, and no Radar case was skipped. This does not qualify a PostgreSQL worker deployment.
+
+### Numbers to change at landing
+
+Dev uses none of this branch's numbers. Open pull requests already use 14 of its 18 task numbers (TASK-16928–16930, 16933, 16935–16937, 16940–16944, 16952 and 16953) and all six ADR numbers (343–348). The scan covered 756 open pull requests, 19 of them only in part because they change more than 100 files. Repeat it at landing and renumber with backlog-py.
+
+The pilot stayed paused, with consent and launch approval unset. The test servers were stopped and their ports closed.
+
 ## Still required before expansion
 
 Use a new [candidate decision record](research_radar.md#first-release-decision-record) on the integrated build. The local checks above complement the existing fixture runs.
