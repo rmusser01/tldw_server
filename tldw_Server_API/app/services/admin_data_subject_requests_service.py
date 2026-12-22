@@ -16,6 +16,14 @@ from tldw_Server_API.app.core.AuthNZ.repos.data_subject_requests_repo import (
     DataSubjectRequestConflict,
 )
 from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
+from tldw_Server_API.app.core.DB_Management.chacha.study_dsr import (
+    count_study_data,
+    count_study_data_sqlite,
+    erase_study_data,
+    erase_study_data_sqlite,
+    export_study_data,
+    export_study_data_sqlite,
+)
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_privacy import (
     count_workspace_chat_startup_messages,
     erase_workspace_chat_startup_chats,
@@ -29,6 +37,7 @@ _CATEGORY_DEFS: tuple[dict[str, str], ...] = (
     {"key": "media_records", "label": "Media records"},
     {"key": "chat_messages", "label": "Chat sessions/messages"},
     {"key": "notes", "label": "Notes"},
+    {"key": "study_data", "label": "Study & flashcards"},
     {"key": "audit_events", "label": "Audit log events"},
     {"key": "embeddings", "label": "Vector embeddings"},
 )
@@ -181,6 +190,64 @@ async def _count_notes(user_id: int) -> int:
     )
 
 
+def _open_study_chacha_db(user_id: int, *, backend: Any | None = None):
+    """Open an owner-bound ChaCha DB for study DSR operations without creating missing SQLite files."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    if backend is not None:
+        return CharactersRAGDB(db_path=":memory:", client_id=str(user_id), backend=backend)
+
+    is_postgres = _notes_content_backend_is_postgres()
+    path = DatabasePaths.get_chacha_db_path(user_id)
+    if not is_postgres and not path.exists():
+        return None
+    return CharactersRAGDB(
+        db_path=str(path),
+        client_id=str(user_id),
+        require_existing_sqlite=not is_postgres,
+    )
+
+
+def _close_study_chacha_db(db: Any, *, shared_backend: bool = False) -> None:
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+
+    if shared_backend or db.backend_type == BackendType.POSTGRESQL:
+        db.close_connection()
+    else:
+        db.close_all_connections()
+
+
+def _count_study_data_sync(user_id: int, *, backend: Any | None = None) -> int:
+    if backend is None and not _notes_content_backend_is_postgres():
+        path = DatabasePaths.get_chacha_db_path(user_id)
+        try:
+            return count_study_data_sqlite(path)
+        except sqlite3.Error as exc:
+            raise DataSubjectRequestCoverageUnavailableError(
+                f"DSR study count failed for {path}: {exc}"
+            ) from exc
+    try:
+        db = _open_study_chacha_db(user_id, backend=backend)
+    except Exception as exc:  # noqa: BLE001
+        raise DataSubjectRequestCoverageUnavailableError(
+            f"DSR study store unavailable for user {user_id}: {exc}"
+        ) from exc
+    if db is None:
+        return 0
+    try:
+        return count_study_data(db)
+    except Exception as exc:  # noqa: BLE001
+        raise DataSubjectRequestCoverageUnavailableError(
+            f"DSR study count failed for user {user_id}: {exc}"
+        ) from exc
+    finally:
+        _close_study_chacha_db(db, shared_backend=backend is not None)
+
+
+async def _count_study_data(user_id: int, *, backend: Any | None = None) -> int:
+    return await asyncio.to_thread(_count_study_data_sync, user_id, backend=backend)
+
+
 def _has_workspace_chat_startup_receipts(path: Path) -> bool:
     """Keep chat erasure compatible with ChaCha databases predating receipts."""
     try:
@@ -298,6 +365,7 @@ async def _build_summary_for_user(
         "media_records": _count_media_records,
         "chat_messages": _count_chat_messages,
         "notes": _count_notes,
+        "study_data": _count_study_data,
         "audit_events": _count_audit_events,
         "embeddings": _count_embeddings,
     }
@@ -675,13 +743,175 @@ async def _erase_audit_events(user_id: int) -> int:
     )
 
 
+def _erase_study_data_sync(user_id: int, *, backend: Any | None = None) -> int:
+    if backend is None and not _notes_content_backend_is_postgres():
+        counts = erase_study_data_sqlite(DatabasePaths.get_chacha_db_path(user_id))
+        return sum(counts.values())
+    db = _open_study_chacha_db(user_id, backend=backend)
+    if db is None:
+        return 0
+    try:
+        counts = erase_study_data(db)
+        return sum(counts.values())
+    finally:
+        _close_study_chacha_db(db, shared_backend=backend is not None)
+
+
+async def _erase_study_data(user_id: int, *, backend: Any | None = None) -> int:
+    """Hard-delete all ChaCha study table rows owned by a user on SQLite or PostgreSQL."""
+    return await asyncio.to_thread(_erase_study_data_sync, user_id, backend=backend)
+
+
+def _export_study_data_sync(user_id: int, *, backend: Any | None = None) -> dict[str, list[dict[str, Any]]]:
+    if backend is None and not _notes_content_backend_is_postgres():
+        return export_study_data_sqlite(DatabasePaths.get_chacha_db_path(user_id))
+    db = _open_study_chacha_db(user_id, backend=backend)
+    if db is None:
+        return {}
+    try:
+        return export_study_data(db)
+    finally:
+        _close_study_chacha_db(db, shared_backend=backend is not None)
+
+
+async def _export_study_data(user_id: int, *, backend: Any | None = None) -> dict[str, list[dict[str, Any]]]:
+    """Export every ChaCha study table row owned by a user on SQLite or PostgreSQL."""
+    return await asyncio.to_thread(_export_study_data_sync, user_id, backend=backend)
+
+
+def _sqlite_select_all_sync(path: Path, query: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+
+async def _export_media_records(user_id: int) -> list[dict[str, Any]]:
+    return await asyncio.to_thread(
+        _sqlite_select_all_sync,
+        DatabasePaths.get_media_db_path(user_id),
+        "SELECT * FROM Media WHERE deleted = 0 AND is_trash = 0",
+    )
+
+
+async def _export_chat_messages(user_id: int) -> dict[str, list[dict[str, Any]]]:
+    path = DatabasePaths.get_chacha_db_path(user_id)
+    conversations = await asyncio.to_thread(
+        _sqlite_select_all_sync,
+        path,
+        "SELECT * FROM conversations WHERE client_id = ? AND deleted = 0",
+        (str(user_id),),
+    )
+    messages = await asyncio.to_thread(
+        _sqlite_select_all_sync,
+        path,
+        "SELECT m.* FROM messages m JOIN conversations c ON m.conversation_id = c.id "
+        "WHERE c.client_id = ? AND c.deleted = 0 AND m.deleted = 0",
+        (str(user_id),),
+    )
+    return {"conversations": conversations, "messages": messages}
+
+
+async def _export_notes(user_id: int) -> list[dict[str, Any]]:
+    return await asyncio.to_thread(
+        _sqlite_select_all_sync,
+        DatabasePaths.get_chacha_db_path(user_id),
+        "SELECT * FROM notes WHERE deleted = 0",
+    )
+
+
+async def _export_audit_events(user_id: int) -> list[dict[str, Any]]:
+    from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import _resolve_audit_storage_mode
+
+    shared_mode = _resolve_audit_storage_mode() == "shared"
+    path = (
+        DatabasePaths.get_shared_audit_db_path()
+        if shared_mode
+        else DatabasePaths.get_audit_db_path(user_id)
+    )
+    if shared_mode:
+        return await asyncio.to_thread(
+            _sqlite_select_all_sync,
+            path,
+            "SELECT * FROM audit_events WHERE tenant_user_id = ?",
+            (str(user_id),),
+        )
+    return await asyncio.to_thread(_sqlite_select_all_sync, path, "SELECT * FROM audit_events")
+
+
+async def _export_embeddings(user_id: int) -> list[dict[str, Any]]:
+    count = await _count_embeddings(user_id)
+    return [{"collection_embedding_count": count}] if count else []
+
+
+_EXPORT_HANDLERS: dict[str, Any] = {
+    "media_records": _export_media_records,
+    "chat_messages": _export_chat_messages,
+    "notes": _export_notes,
+    "study_data": _export_study_data,
+    "embeddings": _export_embeddings,
+    "audit_events": _export_audit_events,
+}
+
+
 _ERASURE_HANDLERS: dict[str, Any] = {
     "media_records": _erase_media_records,
     "chat_messages": _erase_chat_messages,
     "notes": _erase_notes,
+    "study_data": _erase_study_data,
     "embeddings": _erase_embeddings,
     "audit_events": _erase_audit_events,
 }
+
+
+async def execute_dsr_export(
+    *,
+    request_id: int,
+    user_id: int,
+    selected_categories: list[str],
+    dsr_repo: AuthnzDataSubjectRequestsRepo,
+    principal: AuthPrincipal | None = None,
+) -> dict[str, Any]:
+    """Orchestrate DSR data export across all selected categories."""
+    await dsr_repo.update_request_status(request_id, "executing")
+
+    executed_by = (
+        getattr(principal, "principal_id", None) or getattr(principal, "user_id", None)
+        if principal is not None
+        else None
+    )
+    logger.info(
+        "DSR export started: request_id={} user_id={} executed_by={} categories={}",
+        request_id, user_id, executed_by, selected_categories,
+    )
+
+    data: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+
+    for category in selected_categories:
+        handler = _EXPORT_HANDLERS.get(category)
+        if handler is None:
+            errors[category] = f"No export handler for category '{category}'"
+            continue
+        try:
+            data[category] = await handler(user_id)
+        except Exception:
+            logger.error("DSR export failed for category '{}' user {}", category, user_id)
+            errors[category] = "Export handler failed"
+
+    final_status = "completed" if not errors else "failed"
+    notes_text = f"Export errors: {errors}" if errors else None
+    await dsr_repo.update_request_status(request_id, final_status, notes=notes_text)
+
+    return {
+        "request_id": request_id,
+        "user_id": user_id,
+        "status": final_status,
+        "categories": data,
+        "errors": errors,
+    }
 
 
 async def execute_dsr_erasure(

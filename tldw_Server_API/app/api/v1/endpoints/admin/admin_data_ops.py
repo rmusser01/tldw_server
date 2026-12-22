@@ -55,6 +55,9 @@ from tldw_Server_API.app.services.admin_data_subject_requests_service import (
     execute_dsr_erasure as svc_execute_dsr_erasure,
 )
 from tldw_Server_API.app.services.admin_data_subject_requests_service import (
+    execute_dsr_export as svc_execute_dsr_export,
+)
+from tldw_Server_API.app.services.admin_data_subject_requests_service import (
     list_data_subject_requests as svc_list_data_subject_requests,
 )
 from tldw_Server_API.app.services.admin_data_subject_requests_service import (
@@ -775,10 +778,11 @@ async def execute_data_subject_request(
         if record is None:
             raise HTTPException(status_code=404, detail="request_not_found")
 
-        if record.get("request_type") != "erasure":
+        request_type = record.get("request_type")
+        if request_type not in {"erasure", "export"}:
             raise HTTPException(
                 status_code=400,
-                detail="only_erasure_requests_can_be_executed",
+                detail="only_erasure_or_export_requests_can_be_executed",
             )
 
         current_status = record.get("status", "")
@@ -802,7 +806,8 @@ async def execute_data_subject_request(
         if not selected_categories:
             raise HTTPException(status_code=400, detail="no_categories_selected")
 
-        result = await svc_execute_dsr_erasure(
+        executor = svc_execute_dsr_export if request_type == "export" else svc_execute_dsr_erasure
+        result = await executor(
             request_id=request_id,
             user_id=int(resolved_user_id),
             selected_categories=selected_categories,

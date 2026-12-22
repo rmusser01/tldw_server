@@ -1,0 +1,226 @@
+"""DSR export and erasure cover every ChaCha study table on SQLite and PostgreSQL."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+import pytest
+
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
+from tldw_Server_API.app.core.DB_Management.chacha.study_dsr import (
+    STUDY_DSR_TABLES_DELETE_ORDER,
+    count_study_data,
+    erase_study_data,
+    export_study_data,
+)
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.services import admin_data_subject_requests_service as service
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+def _seed_all_study_tables(db: CharactersRAGDB, label: str) -> None:
+    """Seed at least one owned row in every table of STUDY_DSR_TABLES_DELETE_ORDER."""
+    deck = db.flashcard_store.add_deck(f"{label} private deck")
+    card_uuid = db.flashcard_store.add_flashcard(
+        {
+            "deck_id": deck,
+            "front": f"{label} secret question",
+            "back": f"{label} secret answer",
+            "tags": [f"{label.lower()}-study-tag"],
+        }
+    )
+    db.flashcard_store.review_flashcard(card_uuid, 3)
+    db.flashcard_store.add_flashcard_asset(
+        image_bytes=f"{label}-binary-png".encode("utf-8"),
+        mime_type="image/png",
+    )
+    db.flashcard_store.add_flashcard_template(
+        name=f"{label} template",
+        model_type="basic",
+        front_template=f"{label} front",
+        back_template=f"{label} back",
+    )
+    db.flashcard_store.upsert_deck_share(deck, user_id=4, shared_by=int(db.client_id))
+    pack = db.flashcard_store.create_study_pack(
+        title=f"{label} study pack",
+        workspace_id=None,
+        deck_id=deck,
+        source_bundle_json={"items": [{"source_type": "note", "source_id": f"{label}-note"}]},
+        generation_options_json={"deck_mode": "new"},
+    )
+    db.flashcard_store.publish_study_pack_job(
+        db.client_id,
+        f"uuid:{label.lower()}-job",
+        lambda: {"pack_id": pack},
+    )
+    db.flashcard_store.add_study_pack_cards(pack, [card_uuid])
+    db.flashcard_store.add_flashcard_citations(
+        card_uuid,
+        [{"source_type": "note", "source_id": f"{label}-note", "citation_text": f"{label} citation"}],
+    )
+    db.workspace_store.create_source_review_plan(
+        title=f"{label} review plan",
+        starts_on="2026-12-22",
+        timezone_name="UTC",
+        source_bundle_json={"items": [{"source_type": "note", "source_id": f"{label}-note"}]},
+        schedule=[
+            {
+                "offset_value": 1,
+                "offset_unit": "day",
+                "activity_type": "flashcards",
+                "due_at": "2026-12-25T00:00:00Z",
+            }
+        ],
+    )
+    snapshot_id = db.flashcard_store.create_suggestion_snapshot(
+        service="flashcards",
+        activity_type="flashcard_review_session",
+        anchor_type="flashcard_review_session",
+        anchor_id=101,
+        suggestion_type="study_suggestions",
+        payload_json={"topics": [{"display_label": f"{label} topic"}]},
+    )
+    db.flashcard_store.create_suggestion_generation_link(
+        snapshot_id=snapshot_id,
+        target_service="flashcards",
+        target_type="deck",
+        target_id=f"deck:{deck}",
+        selection_fingerprint=f"{label.lower()}-fp",
+    )
+
+
+async def test_sqlite_dsr_export_and_erasure_cover_every_study_table(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SQLite DSR preview, export, and erasure cover all 16 study tables and preserve other users."""
+    monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setattr(service, "_notes_content_backend_is_postgres", lambda: False)
+
+    alice_db = CharactersRAGDB(tmp_path / "study-701.db", client_id="701")
+    bob_db = CharactersRAGDB(tmp_path / "study-702.db", client_id="702")
+    dbs = {701: alice_db, 702: bob_db}
+    monkeypatch.setattr(service.DatabasePaths, "get_chacha_db_path", lambda uid: dbs[uid].db_path)
+
+    try:
+        _seed_all_study_tables(alice_db, "Alice")
+        _seed_all_study_tables(bob_db, "Bob")
+
+        alice_count = await service._count_study_data(701)
+        bob_count_before = await service._count_study_data(702)
+        assert alice_count >= len(STUDY_DSR_TABLES_DELETE_ORDER)
+        assert bob_count_before >= len(STUDY_DSR_TABLES_DELETE_ORDER)
+
+        # Export via execute_dsr_export covers every study table as JSON-serializable data.
+        export_repo = AsyncMock()
+        export_result = await service.execute_dsr_export(
+            request_id=10,
+            user_id=701,
+            selected_categories=["study_data"],
+            dsr_repo=export_repo,
+        )
+        assert export_result["status"] == "completed"
+        assert export_result["errors"] == {}
+        exported_study = export_result["categories"]["study_data"]
+        assert set(exported_study.keys()) == set(STUDY_DSR_TABLES_DELETE_ORDER)
+        for table in STUDY_DSR_TABLES_DELETE_ORDER:
+            assert len(exported_study[table]) >= 1, f"SQLite DSR export missed table {table}"
+
+        # Payload must serialize cleanly to JSON (including binary flashcard_assets.image_data).
+        serialized = json.dumps(exported_study)
+        assert "Alice private deck" in serialized
+        assert "Alice secret question" in serialized
+        assert "Bob private deck" not in serialized
+
+        # Erasure via execute_dsr_erasure removes every study table row for Alice only.
+        erasure_repo = AsyncMock()
+        erasure_result = await service.execute_dsr_erasure(
+            request_id=11,
+            user_id=701,
+            selected_categories=["study_data"],
+            dsr_repo=erasure_repo,
+        )
+        assert erasure_result["status"] == "completed"
+        assert erasure_result["errors"] == {}
+        assert erasure_result["categories"]["study_data"]["deleted_count"] == alice_count
+
+        assert await service._count_study_data(701) == 0
+        post_export = await service._export_study_data(701)
+        assert all(rows == [] for rows in post_export.values())
+
+        # Bob's study data is completely untouched.
+        assert await service._count_study_data(702) == bob_count_before
+        bob_export = await service._export_study_data(702)
+        assert all(len(bob_export[table]) >= 1 for table in STUDY_DSR_TABLES_DELETE_ORDER)
+    finally:
+        alice_db.close_all_connections()
+        bob_db.close_all_connections()
+
+
+@pytest.mark.postgres
+@pytest.mark.owner_isolation
+async def test_postgres_dsr_export_and_erasure_cover_every_study_table_and_preserve_other_tenant(
+    pg_restricted_backend: DatabaseBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PostgreSQL DSR export and erasure cover all 16 study tables under a restricted role without touching other tenants."""
+    alice_db = CharactersRAGDB(db_path=":memory:", client_id="940001", backend=pg_restricted_backend)
+    bob_db = CharactersRAGDB(db_path=":memory:", client_id="940002", backend=pg_restricted_backend)
+    try:
+        _seed_all_study_tables(alice_db, "AlicePG")
+        _seed_all_study_tables(bob_db, "BobPG")
+
+        monkeypatch.setattr(service, "_notes_content_backend_is_postgres", lambda: True)
+        monkeypatch.setattr(
+            service,
+            "_open_study_chacha_db",
+            lambda uid, *, backend=None: CharactersRAGDB(
+                db_path=":memory:", client_id=str(uid), backend=pg_restricted_backend
+            ),
+        )
+
+        alice_count = await service._count_study_data(940001)
+        bob_count_before = await service._count_study_data(940002)
+        assert alice_count >= len(STUDY_DSR_TABLES_DELETE_ORDER)
+        assert bob_count_before >= len(STUDY_DSR_TABLES_DELETE_ORDER)
+
+        # Export Alice on shared PostgreSQL: every study table present, zero Bob rows.
+        export_result = await service.execute_dsr_export(
+            request_id=20,
+            user_id=940001,
+            selected_categories=["study_data"],
+            dsr_repo=AsyncMock(),
+        )
+        assert export_result["status"] == "completed"
+        exported_study = export_result["categories"]["study_data"]
+        assert set(exported_study.keys()) == set(STUDY_DSR_TABLES_DELETE_ORDER)
+        for table in STUDY_DSR_TABLES_DELETE_ORDER:
+            assert len(exported_study[table]) >= 1, f"PostgreSQL DSR export missed table {table}"
+
+        serialized = json.dumps(exported_study)
+        assert "AlicePG private deck" in serialized
+        assert "BobPG private deck" not in serialized
+
+        # Erase Alice on shared PostgreSQL: zero Alice study rows left, Bob intact.
+        erasure_result = await service.execute_dsr_erasure(
+            request_id=21,
+            user_id=940001,
+            selected_categories=["study_data"],
+            dsr_repo=AsyncMock(),
+        )
+        assert erasure_result["status"] == "completed"
+        assert erasure_result["categories"]["study_data"]["deleted_count"] == alice_count
+
+        assert count_study_data(alice_db) == 0
+        assert all(rows == [] for rows in export_study_data(alice_db).values())
+        assert count_study_data(bob_db) == bob_count_before
+        bob_exported = export_study_data(bob_db)
+        assert all(len(bob_exported[table]) >= 1 for table in STUDY_DSR_TABLES_DELETE_ORDER)
+        assert erase_study_data(alice_db) == dict.fromkeys(STUDY_DSR_TABLES_DELETE_ORDER, 0)
+    finally:
+        alice_db.close_connection()
+        bob_db.close_connection()

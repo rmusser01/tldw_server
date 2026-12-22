@@ -343,6 +343,7 @@ async def test_create_records_request_and_reuses_client_request_id(monkeypatch, 
         "media_records",
         "chat_messages",
         "notes",
+        "study_data",
         "audit_events",
         "embeddings",
     ]
@@ -355,6 +356,7 @@ async def test_create_records_request_and_reuses_client_request_id(monkeypatch, 
         "media_records": 3,
         "chat_messages": 4,
         "notes": 2,
+        "study_data": 0,
         "audit_events": 5,
         "embeddings": 0,
     }
@@ -590,7 +592,7 @@ async def test_media_only_preview_and_intake_reject_non_equivalent_replay(monkey
         pytest.fail("An unselected data store was opened")
 
     monkeypatch.setattr(service, "_count_media_records", media)
-    for name in ("notes", "chat_messages", "audit_events", "embeddings"):
+    for name in ("notes", "study_data", "chat_messages", "audit_events", "embeddings"):
         monkeypatch.setattr(service, "_count_" + name, unrelated)
     payload = {"requester_identifier": "first@example.test", "request_type": "export", "categories": ["media_records"]}
     url = "/api/v1/admin/data-subject-requests"
