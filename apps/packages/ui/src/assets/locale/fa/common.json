@@ -1006,5 +1006,12 @@
     "failed": "نتوانستیم پاسخ ادامه‌یافته را تأیید کنیم. تبادل اصلی و پیش‌نویس شما حفظ شده‌اند. پیش از تلاش دوباره، این گفتگو را دوباره بارگذاری کنید و پاسخ ذخیره‌شده را بررسی کنید."
   },
   "saveToNotesUnavailable": "یادداشت‌ها روی این سرور در دسترس نیست.",
-  "openNote": "باز کردن یادداشت"
+  "openNote": "باز کردن یادداشت",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }
