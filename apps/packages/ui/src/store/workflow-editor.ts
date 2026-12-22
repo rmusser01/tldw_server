@@ -160,6 +160,8 @@ interface CanvasActions {
   // Workflow operations
   newWorkflow: () => void
   loadWorkflow: (workflow: ServerWorkflowDefinition) => void
+  /** Load a canvas from a file: a new draft, with required defaults filled. */
+  importWorkflow: (workflow: ServerWorkflowDefinition) => void
   saveWorkflow: () => ServerWorkflowDefinition
   setWorkflowMeta: (name: string, description: string) => void
   clearCanvas: () => void
@@ -326,6 +328,33 @@ const initialState = {
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** The state a loaded canvas starts from: a clean editor, no run, no history. */
+const loadedWorkflowState = (workflow: ServerWorkflowDefinition, viewRevision: number): Partial<WorkflowEditorState> => ({
+  ...initialExecutionState,
+  viewRevision: viewRevision + 1,
+  nodes: workflow.nodes,
+  edges: workflow.edges,
+  workflowId: workflow.id || null,
+  workflowVersion: workflow.version || null,
+  savedCanvasKey: null,
+  workflowName: workflow.name,
+  workflowDescription: workflow.description || "",
+  isDirty: false,
+  selectedNodeIds: [],
+  selectedEdgeIds: [],
+  past: [],
+  future: []
+})
+
+/** Fill each node's required defaults; returns `nodes` itself when nothing changes. */
+const seedRequiredDefaults = (nodes: WorkflowNode[], schemas: Record<string, WorkflowStepSchema>): WorkflowNode[] => {
+  const seeded = nodes.map((node) => {
+    const config = withRequiredDefaults(node.data.config, schemas[node.data.stepType])
+    return config === node.data.config ? node : { ...node, data: { ...node.data, config } }
+  })
+  return seeded.some((node, index) => node !== nodes[index]) ? seeded : nodes
+}
+
 const generateId = () =>
   `node-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
 
@@ -416,24 +445,11 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
         set((state) => {
           // Nodes added before the schemas arrived get their required defaults now.
           // A clean canvas is the saved one: filling it would leave it unsaved yet not dirty.
-          const nodes = state.isDirty
-            ? state.nodes.map((node) => {
-                const config = withRequiredDefaults(
-                  node.data.config,
-                  schemas[node.data.stepType]
-                )
-                return config === node.data.config
-                  ? node
-                  : { ...node, data: { ...node.data, config } }
-              })
-            : state.nodes
           return {
             stepRegistry: registry,
             stepSchemas: schemas,
             stepTypesStatus: "ready",
-            nodes: nodes.some((node, index) => node !== state.nodes[index])
-              ? nodes
-              : state.nodes
+            nodes: state.isDirty ? seedRequiredDefaults(state.nodes, schemas) : state.nodes
           }
         })
       } catch (error) {
@@ -626,24 +642,14 @@ export const useWorkflowEditorStore = createWithEqualityFn<WorkflowEditorState>(
       })
     },
 
-    loadWorkflow: (workflow) => {
+    loadWorkflow: (workflow) => set(loadedWorkflowState(workflow, get().viewRevision)),
+
+    importWorkflow: (workflow) =>
       set({
-        ...initialExecutionState,
-        viewRevision: get().viewRevision + 1,
-        nodes: workflow.nodes,
-        edges: workflow.edges,
-        workflowId: workflow.id || null,
-        workflowVersion: workflow.version || null,
-        savedCanvasKey: null,
-        workflowName: workflow.name,
-        workflowDescription: workflow.description || "",
-        isDirty: false,
-        selectedNodeIds: [],
-        selectedEdgeIds: [],
-        past: [],
-        future: []
-      })
-    },
+        ...loadedWorkflowState(workflow, get().viewRevision),
+        nodes: seedRequiredDefaults(workflow.nodes, get().stepSchemas),
+        isDirty: true
+      }),
 
     saveWorkflow: () => {
       const { nodes, edges, workflowId, workflowName, workflowDescription } =

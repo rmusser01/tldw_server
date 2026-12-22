@@ -228,8 +228,7 @@ export const WorkflowEditor = ({ className = "", validateInputs }: WorkflowEdito
           message.warning("Workflow changed during import. Review your draft before importing again.")
           return
         }
-        current.loadWorkflow({ ...workflow, id: undefined, version: undefined })
-        useWorkflowEditorStore.setState({ isDirty: true })
+        current.importWorkflow({ ...workflow, id: undefined, version: undefined })
         message.success("Workflow imported")
       } catch {
         if (revision === importRevision.current) message.error("Failed to import workflow")
