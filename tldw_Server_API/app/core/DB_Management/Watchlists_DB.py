@@ -2267,11 +2267,14 @@ class WatchlistsDatabase:
                 out.append(int(value))
         return out
 
-    def ensure_default_watchlist(self) -> WatchlistRow:
+    def ensure_default_watchlist(self, *, connection: Any | None = None) -> WatchlistRow:
         """Resolve the per-owner import destination even after it has been renamed."""
+        if connection is not None:
+            target = self._default_watchlist_id(connection)
+            return self.get_watchlist(target, connection=connection)
         with self.transaction() as conn:
             target = self._default_watchlist_id(conn)
-        return self.get_watchlist(target)
+            return self.get_watchlist(target, connection=conn)
 
     def _default_watchlist_id(self, conn: Any) -> int:
         """Resolve or provision the default in the caller's transaction."""

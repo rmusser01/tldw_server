@@ -348,7 +348,7 @@ async def create_feed_subscription(
     failure_log = "collections_feeds_create_source_failed"
     try:
         with db.transaction() as conn:
-            watchlist_id = db._default_watchlist_id(conn)
+            watchlist_id = db.ensure_default_watchlist(connection=conn).id
             source = db.create_collection_feed_source(
                 name=name,
                 url=str(payload.url),

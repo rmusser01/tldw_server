@@ -94,7 +94,7 @@ def _source_row(*, settings: dict | None = None, tags: list[str] | None = None) 
 
 
 class _CreatingFeedDb:
-    def ensure_default_watchlist(self):
+    def ensure_default_watchlist(self, *, connection=None):
         return SimpleNamespace(id=1)
 
     def transaction(self):
