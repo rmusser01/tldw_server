@@ -371,8 +371,8 @@ def test_find_matching_workflow_run_rejects_legacy_run_when_request_id_is_active
         def get_run_by_idempotency(self, tenant_id: str, user_id: str, idempotency_key: str):
             return None
 
-        def list_runs(self, **kwargs: Any):
-            return [legacy_run]
+        def get_watchlist_audio_run(self, **kwargs: Any):
+            return legacy_run
 
     assert (
         find_matching_workflow_run(
