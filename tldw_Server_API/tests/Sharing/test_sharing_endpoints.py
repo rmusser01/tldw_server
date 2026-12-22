@@ -203,7 +203,7 @@ async def test_shared_with_me_uses_authoritative_active_share_listing(
         workspace_store = property(lambda self: self)  # PR I1: the fake serves its own workspace methods
         def get_workspace(self, workspace_id: str):
             events.append(f"workspace:{workspace_id}")
-            return {"name": "Authoritative workspace"}
+            return {"id": workspace_id, "name": "Authoritative workspace"}  # real rows are SELECT *
 
     async def _owner_db(owner_user_id: int):
         events.append(f"owner-db:{owner_user_id}")
@@ -555,6 +555,7 @@ def mock_repo(repo, tmp_path):
         return _LiveWorkspaces
 
     with patch("tldw_Server_API.app.api.v1.endpoints.sharing._get_repo", return_value=repo), \
+         patch("tldw_Server_API.app.api.v1.endpoints.sharing._cached_audit_service", None), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing.rbac_rate_limit", _no_rate_limit), \
          patch("tldw_Server_API.app.api.v1.endpoints.sharing._verify_workspace_ownership", _noop_verify), \
          patch("tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps.get_chacha_db_for_owner", _owner_db), \
