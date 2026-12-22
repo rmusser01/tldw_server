@@ -12,7 +12,6 @@ from typing import Any
 from tldw_Server_API.app.core.http_client import (
     DEFAULT_MAX_REDIRECTS,
     RetryPolicy,
-    _clear_client_cookie_jar,
     _cookies_for_hop,
     _is_cross_origin,
     _resolve_redirect_url,
@@ -214,6 +213,10 @@ def fetch_image_bytes(
     current_url = url
     try:
         if deadline is not None:
+            if validate_url is not None or credential_origin is not None:
+                raise ImageGenerationError(
+                    "image fetch cannot combine deadline with validate_url or credential_origin"
+                )
             # The shared client bounds redirects and body reads by wall time.
             # As in the stream path, a failed result download is not retried.
             response = fetch(
@@ -256,7 +259,7 @@ def fetch_image_bytes(
                             raise ImageGenerationError("image fetch failed: invalid redirect")
                         # A response cookie can cover sibling hosts or different ports.
                         if _is_cross_origin(current_url, next_url):
-                            _clear_client_cookie_jar(client)
+                            client.cookies.clear()
                         current_url = next_url
                         continue
                     if status >= 400:
