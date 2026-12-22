@@ -1319,6 +1319,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Media/test_upload_sink_security.py",
             "tldw_Server_API/tests/Media/test_video_summary_service_prompt.py",
             "tldw_Server_API/tests/Media/test_web_summary_service_prompt.py",
+            "tldw_Server_API/tests/Media/test_xhtml_document_processing.py",
             "tldw_Server_API/tests/Media/unit",
         }
         assert shard_path_sets["media-ingestion-new-ocr"] == {

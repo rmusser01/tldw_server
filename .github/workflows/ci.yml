@@ -1449,6 +1449,7 @@ jobs:
               tldw_Server_API/tests/Media/test_upload_sink_security.py
               tldw_Server_API/tests/Media/test_video_summary_service_prompt.py
               tldw_Server_API/tests/Media/test_web_summary_service_prompt.py
+              tldw_Server_API/tests/Media/test_xhtml_document_processing.py
               tldw_Server_API/tests/Media/unit
               tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
               tldw_Server_API/tests/Media/test_navigation_snapshots.py
@@ -3274,6 +3275,7 @@ jobs:
               tldw_Server_API/tests/Media/test_upload_sink_security.py
               tldw_Server_API/tests/Media/test_video_summary_service_prompt.py
               tldw_Server_API/tests/Media/test_web_summary_service_prompt.py
+              tldw_Server_API/tests/Media/test_xhtml_document_processing.py
               tldw_Server_API/tests/Media/unit
               tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
               tldw_Server_API/tests/Media/test_navigation_snapshots.py
@@ -4818,6 +4820,7 @@ jobs:
               tldw_Server_API/tests/Media/test_upload_sink_security.py
               tldw_Server_API/tests/Media/test_video_summary_service_prompt.py
               tldw_Server_API/tests/Media/test_web_summary_service_prompt.py
+              tldw_Server_API/tests/Media/test_xhtml_document_processing.py
               tldw_Server_API/tests/Media/unit
               tldw_Server_API/tests/Media/test_atomic_media_reprocess.py
               tldw_Server_API/tests/Media/test_navigation_snapshots.py
