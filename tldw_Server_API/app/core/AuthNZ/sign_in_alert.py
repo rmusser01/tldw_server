@@ -77,6 +77,8 @@ def caller_may_silence(row: UserNotificationRow, caller_session_id: int | None, 
     created = CollectionsDatabase._parse_iso_utc(row.created_at)
     if created is not None and (now or datetime.now(timezone.utc)) - created >= NEW_SIGN_IN_OPEN_AFTER:
         return True
+    if row.source_job_id is None:
+        return False
     try:
         # sessions.id is monotonic and never reused, so a lower id is an earlier session.
         return caller_session_id < int(row.source_job_id)

@@ -148,6 +148,17 @@ drain. There is no separate idempotency lock-TTL environment variable. Lock TTL
 is derived as the greater of the replay TTL and twice the module timeout plus
 the finalization bound, with a hard maximum of 604800 seconds.
 
+## Note task pagination
+
+`notes.tasks.list` filters tasks across all permitted notes before applying
+`offset` and `limit`. Tasks appear oldest first, with task ID breaking ties.
+An empty explicit note scope returns no tasks.
+
+For a list restricted to explicit note IDs, `reconcile_limit` caps how many
+notes the tool checks for checklist changes in note ID order. Tasks already
+stored for other permitted notes remain eligible for the same page. Use
+`reconcile_limit=0` for a read-only list.
+
 ## Internal Bounded Model Completion
 
 The default runtime dependency bundle supplies a lazy
@@ -235,6 +246,12 @@ Managed external MCP servers now follow a brokered runtime model instead of stat
 - Effective policy and MCP Hub credential bindings are resolved at call time.
 - Managed secret refs and legacy encrypted slot secrets are translated into transient execution headers/env only for the active tool call.
 - Transport adapters must not persist brokered secret values in long-lived state, config snapshots, telemetry, or logs.
+
+Calls to different servers can proceed concurrently. Each server queues calls,
+discovery and adapter replacement together. Queued calls recheck current policy
+before dispatch. A call waiting on a replaced adapter must be retried against the
+new catalog. Status probes can run during calls. Shutdown stops new calls and
+drains each adapter independently before closing it.
 
 Current enterprise support matrix for this path:
 

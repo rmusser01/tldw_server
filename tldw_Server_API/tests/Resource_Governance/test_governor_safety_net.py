@@ -470,14 +470,15 @@ async def test_memory_ops_purge_runs_at_most_once_per_interval():
     clock = FakeTime()
     gov, _ = _gov("memory", {"p": {"requests": {"rpm": 600}, "scopes": ["user"]}}, clock)
     await gov.reserve(_req("user:1", "p"), op_id="old")
+    old_key = next(iter(gov._ops))
     clock.advance(gov._op_ttl - 1)
     await gov.reserve(_req("user:1", "p"), op_id="t1")  # purges; "old" not yet expired
     clock.advance(2)
     await gov.reserve(_req("user:1", "p"), op_id="t2")  # "old" expired, but within the interval
-    assert "reserve:old" in gov._ops
+    assert old_key in gov._ops
     clock.advance(_OPS_PURGE_INTERVAL_SEC)
     await gov.reserve(_req("user:1", "p"), op_id="t3")
-    assert "reserve:old" not in gov._ops
+    assert old_key not in gov._ops
 
 
 # --- Redis tokens window: one ZSET member per quantum of max(1, per_min // 1000) tokens ---

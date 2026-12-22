@@ -481,7 +481,10 @@ async def test_durable_daily_charge_survives_missing_redis_receipt_and_memory_fa
     assert owner[0].allowed and owner[1]
     await first.commit(owner[1])
     client = await first._client_get()
-    await client.delete(first._keys.op(first._op_key("reserve", "stable")))
+    from tldw_Server_API.app.core.Resource_Governance.operation_replay import reservation_identity
+
+    key, _ = reservation_identity(req, "stable")
+    assert await client.delete(first._keys.op(key)) == 1
 
     # Losing the Redis receipt loses its handle. Both a newly connected worker
     # and its memory fallback can still recognize the charged durable identity.
@@ -491,3 +494,24 @@ async def test_durable_daily_charge_survives_missing_redis_receipt_and_memory_fa
         decision, handle = await worker.reserve(req, op_id="stable")
         assert decision.allowed and handle
         assert await ledger.total_for_day("user", "durable", "requests") == 1
+
+
+@pytest.mark.asyncio
+async def test_real_redis_retries_across_workers_share_one_charge(real_redis, rg_unique_ns):
+    class Policy:
+        def get_policy(self, policy_id):
+            return {"requests": {"rpm": 3}, "scopes": ["user"]}
+
+    clients = [RedisResourceGovernor(policy_loader=Policy(), ns=rg_unique_ns) for _ in range(4)]
+    request = RGRequest(entity="user:1", categories={"requests": {"units": 1}}, tags={"policy_id": "op"})
+    results = await asyncio.gather(*(gov.reserve(request, op_id="retry") for gov in clients))
+    assert results[0][0].allowed and results[0][1]
+    assert all(result == results[0] for result in results)
+    redis = await clients[0]._client_get()
+    assert await redis.zcard(f"{rg_unique_ns}:win:op:requests:user:1") == 1
+    other = RGRequest(entity="user:2", categories=request.categories, tags=request.tags)
+    _, handle = await clients[1].reserve(other, op_id="retry")
+    assert handle and handle != results[0][1]
+    changed = RGRequest(entity="user:1", categories={"requests": {"units": 2}}, tags=request.tags)
+    with pytest.raises(ValueError, match="different"):
+        await clients[2].reserve(changed, op_id="retry")

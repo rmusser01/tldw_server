@@ -413,7 +413,7 @@ When the environment flag `PROMPT_STUDIO_ENABLE_CODE_EVAL=true` is set, the Test
 #### Evaluations
 - `POST /evaluations/create` - Create evaluation
 - `GET /evaluations/{id}` - Get results
-- `GET /evaluations/{id}/report` - Get report
+- Generate reports using the Python `ReportManager` helper below. There is no mounted evaluation report route.
 - `POST /evaluations/compare` - Compare prompts
 
 #### Optimizations
@@ -421,6 +421,12 @@ When the environment flag `PROMPT_STUDIO_ENABLE_CODE_EVAL=true` is set, the Test
 - `GET /optimizations/{id}` - Get status
 - `POST /optimizations/cancel/{id}` - Cancel
 - `GET /optimizations/strategies` - List strategies
+
+Cancellation is cooperative. A provider request already in flight may finish. MIPRO and
+standard Bootstrap stop before the next request and retain the observed baseline or best
+completed comparison in `final_metrics.score`. A partially evaluated candidate cannot
+replace the baseline. Held-out Bootstrap keeps its checkpoint report. Cancelled MCTS
+runs do not publish an `optimization_completed` event.
 
 ### Authentication
 
@@ -509,17 +515,23 @@ async def optimize_customer_support_prompt():
     print(f"Final score: {final.overall_score:.2f}")
     print(f"Improvement: {(final.overall_score - baseline.overall_score)*100:.1f}%")
 
-    # Generate report
-    report = await studio.generate_report(
-        evaluation_id=final.id,
-        format="pdf"
-    )
-
-    print(f"Report saved to: {report.path}")
-
 # Run
 asyncio.run(optimize_customer_support_prompt())
 ```
+
+### Reports for stored evaluations
+
+Use the Prompt Studio database containing the evaluation. Report success refers to execution, so a completed run with a zero grade is still a successful execution.
+
+```python
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.evaluation_reports import ReportManager
+
+reports = ReportManager(db)
+text = reports.generate_report(evaluation_id)  # Also accepts "csv" and "json".
+pdf_path = reports.generate_report(evaluation_id, "pdf", output_dir=".")
+```
+
+PDF generation requires Matplotlib and an existing destination directory. Each invocation returns a unique path after the file closes. Missing dependencies and rendering errors raise exceptions. The caller owns the resulting file and its cleanup.
 
 ### WebSocket Real-time Updates
 

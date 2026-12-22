@@ -93,6 +93,19 @@ Invalid card fields yield a row error while other valid cards can import.
 `FLASHCARDS_IMPORT_MAX_FIELD_LENGTH` measures UTF-8 bytes. For a list of
 tags, the budget includes one space between adjacent tags.
 
+## Importing APKG archives
+
+`POST /api/v1/flashcards/import/apkg` skips invalid notes and reports their
+indices in `errors`. The server validates referenced images before writing.
+`FLASHCARDS_APKG_MAX_MEDIA_BYTES` limits both mapped archive bytes and the
+total image bytes stored for accepted cards. An image used in multiple fields
+of one card counts once. Each additional card gets its own copy.
+
+The accepted cards, new decks, images and tag links commit together. Invalid
+archive or media content returns HTTP 400. A database write failure rolls back
+the import, so retrying a failed write leaves no partial set to clean up.
+Uploading a successfully imported archive again creates additional cards.
+
 ## Testing
 
 - APKG package behavior: `tests/Flashcards/test_apkg_exporter.py` and

@@ -25,12 +25,13 @@ import itertools
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Generic, TypedDict, TypeVar
 
 from loguru import logger
 
 from .daily_caps import check_daily_cap, consume_daily_cap, discard_unpublished_daily_cap, reconcile_daily_cap
 from .metrics_rg import _labels, ensure_rg_metrics_registered, rg_metrics_entity_label_enabled
+from .operation_replay import callback_key, check_replay, reservation_identity
 from .policy_eval import (
     clamp_token_units,
     effective_policy,
@@ -315,6 +316,16 @@ class _ReserveOperationLock:
     users: int = 0
 
 
+class _HeadroomArgs(TypedDict):
+    policy_id: str
+    policy: dict[str, Any]
+    category: str
+    entity_scope: str
+    entity_value: str
+    units: int
+    now: float
+
+
 class MemoryResourceGovernor(ResourceGovernor):
     """
     In-memory Resource Governor implementation.
@@ -507,10 +518,6 @@ class MemoryResourceGovernor(ResourceGovernor):
         for key in self._op_deadlines.due(now, inclusive=False):
             self._ops.pop(key, None)
 
-    @staticmethod
-    def _op_key(phase: str, op_id: str) -> str:
-        return f"{phase}:{op_id}"
-
     # --- Core evaluation ---
     def _category_limits(self, policy: dict[str, Any], category: str) -> dict[str, Any]:
         return dict(policy.get(category, {}))
@@ -610,7 +617,7 @@ class MemoryResourceGovernor(ResourceGovernor):
         entity_scope: str, entity_value: str, now: float,
     ) -> tuple[bool, int, dict[str, Any]]:
         """Inspect the live buckets/leases using just the current in-process state."""
-        args = {
+        args: _HeadroomArgs = {
             "policy_id": policy_id, "policy": policy, "category": category, "entity_scope": entity_scope,
             "entity_value": entity_value, "units": int(cfg.get("units") or 0), "now": now,
         }
@@ -715,7 +722,7 @@ class MemoryResourceGovernor(ResourceGovernor):
         if not op_id:
             return await self._reserve_once(req, op_id)
 
-        reserve_key = self._op_key("reserve", op_id)
+        reserve_key, fingerprint = reservation_identity(req, op_id)
         operation = self._reserve_locks.get(reserve_key)
         if operation is None:
             operation = _ReserveOperationLock()
@@ -723,7 +730,19 @@ class MemoryResourceGovernor(ResourceGovernor):
         operation.users += 1
         try:
             async with operation.lock:
-                return await self._reserve_once(req, op_id)
+                previous = self._live_op(reserve_key, self._time())
+                if previous is not None:
+                    check_replay(previous["fingerprint"], fingerprint)
+                    return previous["decision"], previous["handle_id"]
+                decision, handle_id = await self._reserve_once(req, op_id)
+                self._remember_op(reserve_key, {
+                    "type": "reserve",
+                    "fingerprint": fingerprint,
+                    "decision": decision,
+                    "handle_id": handle_id,
+                    "created_at": self._time(),
+                })
+                return decision, handle_id
         finally:
             # Count queued callers too, so a cancelled waiter cannot replace an
             # owner's lock. The final participant removes the registry entry.
@@ -732,28 +751,12 @@ class MemoryResourceGovernor(ResourceGovernor):
                 self._reserve_locks.pop(reserve_key, None)
 
     async def _reserve_once(self, req: RGRequest, op_id: str | None) -> tuple[RGDecision, str | None]:
-        """Admit and publish with any operation lock already held by the caller."""
+        """Admit with any operation lock already held by the caller."""
         now_purge = self._time()
         self._purge_expired(now_purge)
-        # Idempotency: return previous outcome for same op_id
-        reserve_key = self._op_key("reserve", op_id) if op_id else None
-        rec = self._live_op(reserve_key, now_purge)
-        if rec is not None:
-            return rec.get("decision"), rec.get("handle_id")  # type: ignore[return-value]
-
         daily_req = req
         dec = await self.check(req)
         if not dec.allowed:
-            if reserve_key:
-                self._remember_op(
-                    reserve_key,
-                    {
-                        "type": "reserve",
-                        "decision": dec,
-                        "handle_id": None,
-                        "created_at": self._time(),
-                    },
-                )
             return dec, None
 
         # Consume from buckets / acquire leases
@@ -783,16 +786,6 @@ class MemoryResourceGovernor(ResourceGovernor):
             daily_caps=h.daily_caps,
         )
         if daily_denial is not None:
-            if reserve_key:
-                self._remember_op(
-                    reserve_key,
-                    {
-                        "type": "reserve",
-                        "decision": daily_denial,
-                        "handle_id": None,
-                        "created_at": self._time(),
-                    },
-                )
             return daily_denial, None
 
         # Daily I/O may outlast the TTL; start handle/result lifetime only once
@@ -817,8 +810,6 @@ class MemoryResourceGovernor(ResourceGovernor):
         if denied_retry:
             dec = RGDecision(allowed=False, retry_after=denied_retry, details=dec.details)
             await self._undo_daily_admission(h.daily_caps, entity_scope, entity_value)
-            if reserve_key:
-                self._remember_op(reserve_key, {"type": "reserve", "decision": dec, "handle_id": None, "created_at": self._time()})
             return dec, None
 
         for category, cfg in req.categories.items():
@@ -856,15 +847,13 @@ class MemoryResourceGovernor(ResourceGovernor):
 
         self._handles[handle_id] = h
         self._handle_deadlines.schedule(handle_id, h.expires_at)
-        if reserve_key:
-            self._remember_op(reserve_key, {"type": "reserve", "decision": dec, "handle_id": handle_id, "created_at": now})
         return dec, handle_id
 
     async def commit(self, handle_id: str, actuals: dict[str, int] | None = None, op_id: str | None = None) -> None:
         now_purge = self._time()
         self._purge_expired(now_purge)
         # Idempotent per op_id
-        commit_key = self._op_key("commit", op_id) if op_id else None
+        commit_key = callback_key("commit", handle_id, op_id) if op_id else None
         rec = self._live_op(commit_key, now_purge)
         if rec is not None and rec.get("type") == "commit" and rec.get("handle_id") == handle_id:
             return
@@ -957,7 +946,7 @@ class MemoryResourceGovernor(ResourceGovernor):
         now_purge = self._time()
         self._purge_expired(now_purge)
         # Idempotent per op_id
-        refund_key = self._op_key("refund", op_id) if op_id else None
+        refund_key = callback_key("refund", handle_id, op_id) if op_id else None
         rec = self._live_op(refund_key, now_purge)
         if rec is not None and rec.get("type") == "refund" and rec.get("handle_id") == handle_id:
             return
