@@ -22,6 +22,7 @@ class FVAAdjudicationResult(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    budget_exhausted: bool = Field(default=False, description="Incomplete evidence due to a request budget limit.")
     support_score: float = Field(..., description="Aggregate supporting evidence score.")
     contradict_score: float = Field(..., description="Aggregate contradicting evidence score.")
     contestation_score: float = Field(..., description="Evidence balance (0=one-sided, 1=balanced).")
