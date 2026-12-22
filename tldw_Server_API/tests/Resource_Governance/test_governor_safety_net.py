@@ -553,3 +553,34 @@ async def test_redis_tokens_small_per_min_keeps_one_member_per_token():
     assert await _token_members(gov) == 400
     assert (await _reserve_tokens(gov, 100))[0] is True
     assert (await _reserve_tokens(gov, 1))[0] is False
+
+
+async def test_redis_renew_continues_live_categories_after_shorter_lease_expires():
+    """An expired concurrency category must not abort renewal of remaining live categories."""
+    clock = FakeTime()
+    policies = {
+        "p": {
+            "streams": {"max_concurrent": 1, "ttl_sec": 10},
+            "jobs": {"max_concurrent": 1, "ttl_sec": 60},
+            "scopes": ["user"],
+        }
+    }
+    gov, _ = _gov("redis", policies, clock)
+    dec, handle = await gov.reserve(
+        _req("user:1", "p", streams={"units": 1}, jobs={"units": 1}),
+        op_id=f"mixed-{next(_ns)}",
+    )
+    assert dec.allowed and handle
+
+    # Expire streams (ttl=10) while jobs (ttl=60) is still live, then renew for +60s.
+    clock.advance(20)
+    await gov.renew(handle, ttl_s=60)
+
+    # Expired streams lease must NOT be resurrected (a fresh streams request succeeds).
+    dec_stream, _ = await gov.reserve(_req("user:1", "p", streams={"units": 1}), op_id=f"s2-{next(_ns)}")
+    assert dec_stream.allowed is True
+
+    # Live jobs lease MUST have been renewed past its original 60s expiry (now at t=80).
+    clock.advance(50)  # t=70: past original jobs ttl=60, before renewed t=80
+    dec_job, _ = await gov.reserve(_req("user:1", "p", jobs={"units": 1}), op_id=f"j2-{next(_ns)}")
+    assert dec_job.allowed is False

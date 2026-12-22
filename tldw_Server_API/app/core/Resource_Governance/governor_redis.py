@@ -2728,11 +2728,14 @@ class RedisResourceGovernor(ResourceGovernor):
                         if not members_list:
                             members_list = [f"{handle_id}:{sc}:{ev}"]
                         ttl = max(1, int(ttl_s))
+                        renewed = True
                         with contextlib.suppress(_RG_NONCRITICAL_EXCEPTIONS):
-                            if reachable and not await self._renew_lease(
-                                client, key, hkey, members_list, now, ttl, persisted=persisted
-                            ):
-                                return
+                            if reachable:
+                                renewed = await self._renew_lease(
+                                    client, key, hkey, members_list, now, ttl, persisted=persisted
+                                )
+                        if not renewed:
+                            continue
                         if handle_id in self._local_handles:
                             self._local_handles[handle_id]["lease_until"] = now + ttl
                             rate_until = self._local_handles[handle_id]["rate_until"]
