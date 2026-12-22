@@ -90,9 +90,7 @@ async def _get_backup_schedules_repo():
     )
 
     pool = await get_db_pool()
-    repo = AuthnzBackupSchedulesRepo(pool)
-    await repo.ensure_schema()
-    return repo
+    return AuthnzBackupSchedulesRepo(pool)
 
 
 async def _get_admin_monitoring_repo():
