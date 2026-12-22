@@ -82,14 +82,15 @@ async def test_gc_pages_progress_past_retained_rows(workflows_dual_backend_db, m
         pages.append((len(rows), threading.get_ident() != main))
         return rows
 
-    def remove(key, *args):
+    def remove(key, *args, observed):
+        assert observed["artifact_id"] == key
         attempted.append(key)
         if key == "a":
             raise OSError("retry later")
         if key == "b" and boundary == "stop":
             loop.call_soon_threadsafe(request_stop)
             assert stopped.wait(3)
-        return clean(key, *args)
+        return clean(key, *args, observed=observed)
 
     async def finish(waiter, timeout):
         waiter.close()

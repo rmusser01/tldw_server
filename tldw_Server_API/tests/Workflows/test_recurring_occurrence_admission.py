@@ -436,6 +436,8 @@ async def test_early_slot_finishing_last_preserves_later_skip(tmp_path, monkeypa
         submitted.append(scheduled_for)
 
     monkeypatch.setattr(service, "_run_schedule", attempt)
+    # This manually driven, paused executor represents the elected owner.
+    monkeypatch.setattr(service, "_may_submit_cron", AsyncMock(return_value=True))
     service._cron_executor = RecurringCronExecutor(service._confirm_cron_batch)
     service._aps = AsyncIOScheduler(timezone="UTC", executors={"default": service._cron_executor})
     service._aps.start(paused=True)

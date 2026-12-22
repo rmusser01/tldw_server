@@ -25,6 +25,23 @@ Examples:
 - IndexTTS2 (deps + create checkpoints directory):
   python Helper_Scripts/TTS_Installers/install_tts_index_tts2.py
 
+- OmniVoice requires a local model directory and a dedicated sidecar environment.
+
+  ```bash
+  python Helper_Scripts/TTS_Installers/install_tts_omnivoice_sidecar.py --model-path models/OmniVoice
+  ```
+
+  Git is needed only to clone missing source. Use `--source-dir` for a staged checkout.
+  To verify a prepared environment offline, pass `--skip-clone --skip-install`.
+  Without a checkout, the sidecar environment must already contain OmniVoice and its dependencies.
+  The installer checks imports before enabling the provider. It does not load model weights.
+  `--skip-model-check` defers only the directory check.
+
+  To rebuild an existing environment, pass `--recreate-venv` with an installable checkout.
+  The installer retains the old `.venv` under `.omnivoice-backup-*/` inside the runtime base
+  and restores it if setup fails. It refuses linked runtime directories and unrecognized
+  virtual environments. Repair incomplete source checkouts or select a new source path.
+
 - Chatterbox (deps only):
   python Helper_Scripts/TTS_Installers/install_tts_chatterbox.py
 

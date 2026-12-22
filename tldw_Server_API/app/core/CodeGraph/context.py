@@ -49,32 +49,34 @@ class CodeGraphContextBuilder:
                 skipped_files += 1
                 continue
 
+            errors: list[str] = []
+            snippets: list[dict[str, Any]] = []
             file_context = {
                 "path": file_path,
                 "language": _dominant_language(file_nodes),
                 "exists": resolved.exists(),
-                "snippets": [],
-                "errors": [],
+                "snippets": snippets,
+                "errors": errors,
             }
             if not resolved.exists():
-                file_context["errors"].append("source file not found")
+                errors.append("source file not found")
                 files.append(file_context)
                 continue
 
             if not resolved.is_file():
-                file_context["errors"].append("source path is not a file")
+                errors.append("source path is not a file")
                 files.append(file_context)
                 continue
 
             try:
                 size = resolved.stat().st_size
             except OSError as exc:
-                file_context["errors"].append(f"source file stat failed: {exc.strerror or exc.__class__.__name__}")
+                errors.append(f"source file stat failed: {exc.strerror or exc.__class__.__name__}")
                 files.append(file_context)
                 continue
 
             if size > self.max_file_size_bytes:
-                file_context["errors"].append("source file exceeds max_file_size_bytes")
+                errors.append("source file exceeds max_file_size_bytes")
                 files.append(file_context)
                 continue
 
@@ -85,11 +87,11 @@ class CodeGraphContextBuilder:
                     else:
                         lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
                 except (SyntaxError, LookupError, ValueError) as exc:
-                    file_context["errors"].append(f"source file decoding failed: {exc}")
+                    errors.append(f"source file decoding failed: {exc}")
                     files.append(file_context)
                     continue
                 except OSError as exc:
-                    file_context["errors"].append(f"source file read failed: {exc.strerror or exc.__class__.__name__}")
+                    errors.append(f"source file read failed: {exc.strerror or exc.__class__.__name__}")
                     files.append(file_context)
                     continue
                 for node in file_nodes:
@@ -100,7 +102,7 @@ class CodeGraphContextBuilder:
                         snippet["truncated"] = True
                         truncated = True
                     used_chars += len(snippet["text"])
-                    file_context["snippets"].append(snippet)
+                    snippets.append(snippet)
                     if truncated:
                         break
             files.append(file_context)

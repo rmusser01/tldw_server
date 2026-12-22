@@ -90,7 +90,7 @@ def migration_foreign_keys(conn: sqlite3.Connection, *, disable: bool) -> Iterat
 
 
 def _recorded_version(conn: sqlite3.Connection) -> int:
-    return conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0]
+    return int(conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0])
 
 
 def _verify_ownership(check: Optional[Callable[[], None]]) -> None:

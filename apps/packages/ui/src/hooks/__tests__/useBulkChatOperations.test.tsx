@@ -17,8 +17,10 @@ vi.mock("antd", () => ({
   }
 }))
 
-const t = ((_key: string, fallback?: string) =>
-  fallback || _key) as unknown as TFunction<"translation", undefined>
+const t = ((key: string, options?: string | { defaultValue?: string; deleted?: number; total?: number }) =>
+  typeof options === "string" ? options : (options?.defaultValue ?? key)
+    .replace("{{deleted}}", String(options?.deleted ?? ""))
+    .replace("{{total}}", String(options?.total ?? ""))) as unknown as TFunction<"translation", undefined>
 
 describe("runBulkDelete", () => {
   beforeEach(() => {
@@ -69,8 +71,8 @@ describe("runBulkDelete", () => {
     expect(Array.from(deleteResult?.failedConversationIds || [])).toEqual([
       "chat-2"
     ])
-    expect(mocks.messageError).toHaveBeenCalledWith(
-      "Some chats could not be moved to trash."
+    expect(mocks.messageWarning).toHaveBeenCalledWith(
+      "Moved 2 of 3 chats to Trash. Could not confirm the move to Trash. Refresh Chat history and check Trash before trying again."
     )
     expect(mocks.messageSuccess).not.toHaveBeenCalled()
   })
@@ -107,7 +109,7 @@ describe("runBulkDelete", () => {
       "chat-2"
     ])
     expect(mocks.messageError).toHaveBeenCalledWith(
-      "Unable to move selected chats to trash."
+      "Could not confirm the move to Trash. Refresh Chat history and check Trash before trying again."
     )
     expect(mocks.messageSuccess).not.toHaveBeenCalled()
   })
