@@ -649,7 +649,8 @@
         },
         "turnOffAudio": "오디오 끄기",
         "manualReady": "테스트 완료. 수동으로 저장한 후 모니터에서 지금 실행을 선택하세요.",
-        "manualReview": "저장해도 자동으로 실행되지 않습니다. 모니터에서 지금 실행을 선택하면 지정한 전송 설정으로 보고서를 만듭니다."
+        "manualReview": "저장해도 자동으로 실행되지 않습니다. 모니터에서 지금 실행을 선택하면 지정한 전송 설정으로 보고서를 만듭니다.",
+        "sendDisabledHint": "테스트 전달을 보내려면 4단계에서 이메일 또는 Chatbook 전달을 활성화하세요."
       },
       "activate": {
         "ready": "일정이 활성화되었습니다.",
@@ -683,9 +684,11 @@
         "audio": "음성 제공자 {{provider}} · 모델 {{model}} · 샘플 최대 60초. 텍스트만 보려면 오디오를 끄세요.",
         "default": "서버 기본값",
         "noSpeech": "텍스트 테스트에는 음성 합성을 사용하지 않습니다.",
-        "unknown": "비용과 메모리 사용량은 알 수 없습니다. 가용성과 로컬 처리 여부는 미확인입니다. 외부 서비스로 원문이 전송될 수 있습니다."
+        "unknown": "비용과 메모리 사용량은 알 수 없습니다. 가용성과 로컬 처리 여부는 미확인입니다. 외부 서비스로 원문이 전송될 수 있습니다.",
+        "guidance": "요약이나 오디오를 생성할 때 호스팅 공급자가 출처 발췌본을 수신할 수 있습니다. 아래에서 테스트를 실행해 서버에 설정된 공급자를 확인하세요."
       },
-      "manualSave": "수동으로 저장"
+      "manualSave": "수동으로 저장",
+      "newMonitor": "새 브리핑 모니터"
     },
     "setupComplete": {
       "title": "설정 완료",
@@ -815,7 +818,10 @@
         "downloadAudioAria": "다운로드 오디오: {{name}}",
         "retryExactAria": "다시 시도 {{stage}}: {{name}}",
         "reviewScript": "대본 검토",
-        "reviewScriptAria": "{{name}} 대본 검토"
+        "reviewScriptAria": "{{name}} 대본 검토",
+        "runDeliverHint": "지금 이 모니터를 실행하고 설정된 전달을 전송합니다.",
+        "runDeliverNow": "지금 실행 및 전달",
+        "runNowHint": "지금 이 모니터를 실행하여 새 브리핑을 생성합니다."
       },
       "announcements": {
         "blockingFailure": "{{name}} 실패. 복구하려면 실행 {{runId}}을(를) 검사하세요.",
@@ -890,13 +896,16 @@
     },
     "allClear": {
       "scheduled": "문제가 없습니다. {{nextRun}}.",
-      "manual": "문제가 없습니다. 실행 예정인 모니터가 없습니다."
+      "manual": "문제가 없습니다. 실행 예정인 모니터가 없습니다.",
+      "healthy": "All feeds and monitors are healthy."
     },
     "stats": {
       "feedProblems": "문제 {{count}}개",
       "monitorsActive": "{{total}}개 중 {{active}}개 활성",
       "unread": "읽지 않음 {{count}}개",
-      "running": "실행 중 {{count}}개"
+      "running": "실행 중 {{count}}개",
+      "allCaughtUp": "All caught up",
+      "noOpenAlerts": "None open"
     },
     "manualSaved": "수동 실행용으로 저장했습니다. 자동 확인은 하지 않습니다. 보고서를 만들려면 모니터에서 ‘지금 실행’을 선택하세요.",
     "scheduledNext": "브리핑을 예약했습니다. 다음 확인 시각은 현지 시간 {{date}}입니다. 각 호는 보고서에서 볼 수 있습니다.",
@@ -916,6 +925,11 @@
       "retry": "Retry requested · {{stage}} · Run #{{id}}",
       "run": "Run #{{id}} · {{status}}",
       "accepted": "Accepted"
+    },
+    "noMonitorBanner": {
+      "cta": "Create daily monitor for these feeds",
+      "description": "Set a daily schedule and report format in one guided step.",
+      "title": "You have {{count}} feeds ready — create a monitor to start collecting updates"
     }
   },
   "guide": {
@@ -1015,7 +1029,8 @@
       "delete": "삭제",
       "cancel": "취소",
       "update": "업데이트",
-      "apply": "적용"
+      "apply": "적용",
+      "validate": "validate"
     },
     "title": "{{context}}을(를) {{operation}}할 수 없습니다.",
     "details": "세부정보: {{message}}",
@@ -1029,7 +1044,8 @@
       "network": "서버 연결을 확인하고 다시 시도하세요.",
       "server": "잠시 후 다시 시도하세요. 계속 실패하면 서버 로그를 확인하세요.",
       "notFound": "목록을 새로 고치고 요청한 레코드가 아직 있는지 확인하세요.",
-      "generic": "요청을 다시 시도하세요. 문제가 계속되면 서버 진단 정보를 확인하세요."
+      "generic": "요청을 다시 시도하세요. 문제가 계속되면 서버 진단 정보를 확인하세요.",
+      "publishedTemplateReadOnly": "Published default templates are read-only. Use Save as copy to create an editable template."
     }
   },
   "commandPalette": {
@@ -1053,7 +1069,8 @@
       "exportRuns": "활동 CSV 내보내기",
       "exportSources": "피드 OPML 내보내기",
       "discoverFeeds": "AI로 피드 찾기",
-      "browseStarterLists": "스타터 피드 목록 찾아보기"
+      "browseStarterLists": "스타터 피드 목록 찾아보기",
+      "switchWatchlist": "Switch Watchlist: {{name}}"
     },
     "keyHint": "이 페이지에서 . 키를 누르면 명령이 열립니다.",
     "categories": {
@@ -1069,7 +1086,8 @@
     "newEntity": "피드 추가(모니터 화면에서는 모니터 추가)",
     "refresh": "새로 고침",
     "focusSearch": "검색에 포커스",
-    "showHelp": "단축키 표시"
+    "showHelp": "단축키 표시",
+    "readerTitle": "Updates reader shortcuts"
   },
   "emptyState": {
     "feeds": {
@@ -1148,7 +1166,8 @@
       "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
       "invalidRegexBadge": "Invalid regex",
       "sampleMatched": "Matches: {{match}}",
-      "sampleNoMatch": "No match"
+      "sampleNoMatch": "No match",
+      "advancedOptions": "Advanced scope, testing & lifecycle"
     },
     "filters": {
       "status": "알림 상태",
@@ -1164,7 +1183,9 @@
       "ruleKind": "Filter rules by kind",
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
-      "allStates": "All states"
+      "allStates": "All states",
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list.",
+      "moreFilters": "More filters"
     },
     "actions": {
       "markRead": "읽음으로 표시",
@@ -1191,7 +1212,8 @@
       "entity": "Entity",
       "ioc": "IOC",
       "cve": "CVE",
-      "regex": "Regex"
+      "regex": "Regex",
+      "phrase": "Phrase"
     },
     "ruleGuidance": {
       "keywordPlaceholder": "e.g., supply chain compromise",
@@ -1207,7 +1229,8 @@
       "cvePlaceholder": "e.g., CVE-2026-12345",
       "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
       "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
-      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+      "regexHelper": "Matches using a regular expression (always uses regex match mode).",
+      "phrasePlaceholder": "e.g., supply chain compromise"
     },
     "matchModes": {
       "contains": "Contains",
@@ -1294,7 +1317,16 @@
     "showAllAlerts": "Show all alerts",
     "noRecordedAlerts": "No alerts recorded for this Watchlist.",
     "finishDraft": "Finish or cancel your current rule before starting one from an update.",
-    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.",
+    "allWatchlistsInboxTitle": "All Watchlists alert inbox",
+    "editRuleTitle": "Edit alert rule",
+    "exactHintWord": "Whole word / exact token (ignores case)",
+    "inboxZeroCalm": "All clear — rules check new updates automatically as your monitors run.",
+    "invalidExpiryLocal": "Choose a future local date/time or clear the end date.",
+    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
+    "topics": {
+      "context": "tracked topics"
+    }
   },
   "healthBar": {
     "toggleLabel": "상태 표시줄 전환",
@@ -1329,7 +1361,11 @@
     "runsSourceErrors_one": "피드 오류 {{count}}건",
     "runsSourceErrors_other": "피드 오류 {{count}}건",
     "runsZeroItemSourceErrors_one": "업데이트 0건 피드 오류 실행 {{count}}건",
-    "runsZeroItemSourceErrors_other": "업데이트 0건 피드 오류 실행 {{count}}건"
+    "runsZeroItemSourceErrors_other": "업데이트 0건 피드 오류 실행 {{count}}건",
+    "runsAttention": "{{count}} need review",
+    "runsAttention_one": "{{count}} needs review",
+    "runsAttention_other": "{{count}} need review",
+    "reportsCount": "{{count}} saved"
   },
   "help": {
     "docs": "관심 목록 문서",
@@ -1377,7 +1413,9 @@
       "clusters": {
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
-    }
+    },
+    "shortLabel": "Guide",
+    "startTour": "Start guided tour"
   },
   "sources": {
     "title": "피드",
@@ -1565,7 +1603,12 @@
       "topN": "상위 링크 수 한도",
       "topNHelp": "수집 규칙이 없는 웹사이트에서 확인할 발견 링크 수를 선택하세요.",
       "topNPlaceholder": "예: 10",
-      "validationDiagnostics": "검증 진단"
+      "validationDiagnostics": "검증 진단",
+      "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
+      "autoDetectedSite": "Auto-detected Website from URL.",
+      "skipArticleFetch": "Use feed summary only (skip full article fetch)",
+      "skipArticleFetchHelp": "Keep RSS/Atom entry summaries without downloading each linked article page.",
+      "groupsHelp": "Assign this feed to one or more groups."
     },
     "unchangedChecks": "{{count}}회 확인에서 새 항목 없음",
     "nextCheck": "다음 확인 {{time}}",
@@ -1683,7 +1726,9 @@
       "resetSuccess_other": "확인한 항목 {{count}}개를 지웠습니다",
       "pausedBackoff": "Paused after errors",
       "errorBackoff": "Error backoff ({{n}})",
-      "deferredBackoff": "Deferred"
+      "deferredBackoff": "Deferred",
+      "context": "seen stats",
+      "loadError": "Failed to load seen stats"
     },
     "tableAria": "피드 표",
     "viewRuns": "활동 보기",
@@ -1692,7 +1737,32 @@
     "checkNowMultiConfirmTitle_one": "피드 {{count}}개를 지금 확인할까요?",
     "checkNowMultiConfirmTitle_other": "피드 {{count}}개를 지금 확인할까요?",
     "checkNowSelectedTooltip_one": "선택한 피드 {{count}}개 지금 확인",
-    "checkNowSelectedTooltip_other": "선택한 피드 {{count}}개 지금 확인"
+    "checkNowSelectedTooltip_other": "선택한 피드 {{count}}개 지금 확인",
+    "addFeed": "Add Feed",
+    "feedTools": "Feed tools",
+    "importFailedTableAria": "Failed OPML imports table",
+    "importPreviewTableAria": "OPML preflight feeds table",
+    "importPreviewTruncated": "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+    "detachedTitle": "Removed {{name}} from this watchlist",
+    "detachedDescription": "The feed remains active in its other watchlists. Undo re-attaches it here.",
+    "detachError": "Failed to remove feed from this watchlist",
+    "deleteOrDetachTitle": "Remove or delete shared feed?",
+    "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+    "detachFromWatchlist": "Detach from this watchlist",
+    "deleteEverywhere": "Delete everywhere",
+    "filterByStatus": "Filter by status",
+    "allStatuses": "All statuses",
+    "healthOptions": {
+      "healthy": "Healthy",
+      "paused": "Paused",
+      "error": "Error / Backoff",
+      "inactive": "Inactive"
+    },
+    "resumePausedCount": "Resume paused ({{count}})",
+    "resumedPausedSuccess": "Resumed {{count}} paused feeds",
+    "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
+    "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
   },
   "groups": {
     "title": "그룹",
@@ -1945,7 +2015,16 @@
         "outputs": "보고서 템플릿"
       },
       "updateOutputPreset": "선택 항목 업데이트",
-      "templateResolution": "예약 보고서는 이름으로 템플릿을 불러옵니다. 이전에 버전을 저장했더라도 템플릿을 변경하면 향후 보고서에 반영됩니다."
+      "templateResolution": "예약 보고서는 이름으로 템플릿을 불러옵니다. 이전에 버전을 저장했더라도 템플릿을 변경하면 향후 보고서에 반영됩니다.",
+      "retentionDefaultUnit": "Default retention unit",
+      "retentionTemporaryUnit": "Temporary retention unit",
+      "basicFiltersTitle": "Optional content filters",
+      "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
+      "basicFiltersHide": "Hide filters",
+      "basicFiltersShow": "Configure filters",
+      "savedPresetsCount": "{{count}} saved",
+      "savedPresetsOptional": "Optional",
+      "topicSubscriptionError": "Failed to update tracked topic subscription"
     },
     "noFeeds": "선택한 피드 없음",
     "scope": {
@@ -1966,7 +2045,13 @@
         "tagCount_one": "태그 {{count}}개",
         "tagCount_other": "태그 {{count}}개"
       },
-      "incomplete": "일부 피드를 불러올 수 없습니다. 목록이 불완전할 수 있습니다."
+      "incomplete": "일부 피드를 불러올 수 없습니다. 목록이 불완전할 수 있습니다.",
+      "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
+      "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
+      "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
+      "resolvedFeedCount": "{{count}} unique feeds matched",
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed.",
+      "inactiveFeedsHint": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
     },
     "preview": {
       "button": "미리 보기",
@@ -1980,7 +2065,9 @@
         "source": "소스",
         "reason": "사유"
       },
-      "loadError": "모니터 미리 보기를 불러올 수 없습니다."
+      "loadError": "모니터 미리 보기를 불러올 수 없습니다.",
+      "tableAria": "Monitor preview items table",
+      "showingSample": "Showing {{shown}} of {{total}} candidates in preview."
     },
     "outputLinkage": {
       "label": "출력",
@@ -2017,7 +2104,25 @@
       }
     },
     "tableAria": "모니터 표",
-    "cloneReview": "범위, 필터, 일정, 출력이 같은 복사본을 일시 중지 상태로 만들었습니다. 이메일 수신자를 지우고 이메일 및 Chatbook 전송을 껐습니다. 활성화 전에 검토하세요."
+    "cloneReview": "범위, 필터, 일정, 출력이 같은 복사본을 일시 중지 상태로 만들었습니다. 이메일 수신자를 지우고 이메일 및 Chatbook 전송을 껐습니다. 활성화 전에 검토하세요.",
+    "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels.",
+    "runNowAria": "Run {{name}} now",
+    "runNowDisabledAria": "Activate {{name}} to run it manually",
+    "searchPlaceholder": "Search monitors...",
+    "searchAria": "Search monitors",
+    "statusFilterAria": "Filter monitors by status",
+    "statusFilterAll": "All statuses",
+    "statusActive": "Active",
+    "statusInactive": "Inactive",
+    "clearFilters": "Clear filters",
+    "emptyNoFeeds": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule.",
+    "emptyFiltered": "No monitors match your current filter.",
+    "empty": "No monitors yet. Create one to check feeds on a schedule.",
+    "emptyGoToFeeds": "Add feeds",
+    "previewMonitorAria": "Preview {{name}}",
+    "allScheduledTasks": "All scheduled tasks",
+    "viewActivity": "View Activity"
   },
   "filters": {
     "noFilters": "구성된 필터가 없습니다. 모든 항목이 포함됩니다.",
@@ -2084,7 +2189,22 @@
     "require": "포함 규칙 일치 필수",
     "optional": "일치하지 않는 항목 허용",
     "policyHelp": "우선순위에 따라 처음 일치한 규칙이 적용됩니다. 플래그는 포함으로 간주되지 않습니다. 비활성화된 포함 규칙도 정책을 적용합니다. 이 로컬 추정치는 표본의 필드만 사용합니다. 서버의 정규식 및 날짜 검사 결과는 다를 수 있습니다.",
-    "policyUnknown": "Depends on inherited policy"
+    "policyUnknown": "Depends on inherited policy",
+    "includeGatingLabel": "Include-only gating",
+    "includeGatingOn": "Require match (job override)",
+    "includeGatingOff": "Optional (job override)",
+    "includeGatingInheritOn": "Inherit (currently: On)",
+    "includeGatingInheritOff": "Inherit (currently: Off)",
+    "includeGatingInherit": "Inherit default",
+    "includeGatingOptionOn": "Require match",
+    "includeGatingOptionOff": "Optional",
+    "sampleTitlePlaceholder": "Sample article title...",
+    "sampleTitleAria": "Test filters on sample title",
+    "sampleSummaryPlaceholder": "Sample summary or body text (optional)...",
+    "sampleSummaryAria": "Test filters on sample text",
+    "sampleAuthorPlaceholder": "Sample author (optional)...",
+    "sampleAuthorAria": "Test filters on sample author",
+    "sampleDateAria": "Test filters on sample published date"
   },
   "schedule": {
     "presets": "일정 사전 설정",
@@ -2158,7 +2278,12 @@
     "intervalValue": "간격",
     "intervalValueA11y": "간격 값",
     "minuteA11y": "분",
-    "weekdayA11y": "요일"
+    "weekdayA11y": "요일",
+    "intervalUnitOption": {
+      "hours": "hours",
+      "minutes": "minutes"
+    },
+    "unappliedWarning": "Unapplied cron changes — click Apply to update the schedule."
   },
   "runs": {
     "title": "활동",
@@ -2189,7 +2314,11 @@
       "viewFailedRun": "최근 실패한 실행 보기",
       "filterFailed": "실패한 실행 표시",
       "failed": "{{count}}개 실패.",
-      "stalled": "{{count}}개 멈춤."
+      "stalled": "{{count}}개 멈춤.",
+      "showFailedPartial": "Show failed & partial",
+      "showActive": "Show active runs",
+      "partial": "{{count}} partly completed.",
+      "viewNewestProblemRun": "View newest problem run"
     },
     "autoRefreshing": "자동 새로 고침 중",
     "lastRefreshed": "마지막 새로 고침 {{time}}",
@@ -2362,7 +2491,29 @@
       "talliesExportError": "집계 CSV를 내보내지 못했습니다",
       "talliesExported": "집계 CSV를 내보냈습니다",
       "cancelledTitle": "Cancelled by user",
-      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available.",
+      "briefingPipelineSubtitle": "Inspect or retry individual report, audio, and delivery stages without re-running feed collection.",
+      "briefingPipelineTitle": "Briefing pipeline stages",
+      "retryStageAction": "Retry {{stage}}",
+      "stageRetryError": "Failed to retry briefing stage",
+      "stageRetrySkipped": "Stage retry was not started.",
+      "stageRetryStarted": "Retry started for {{stage}}.",
+      "stages": {
+        "composeAudioScript": "Compose audio script",
+        "deliverChatbook": "Chatbook delivery",
+        "deliverEmail": "Email delivery",
+        "generateAudio": "Generate audio",
+        "persistAudio": "Save audio",
+        "persistAudioScript": "Save audio script",
+        "persistText": "Save report",
+        "renderText": "Generate report"
+      },
+      "filterLogsPlaceholder": "Filter logs...",
+      "filterLogsAria": "Filter logs",
+      "logMatchCount": "{{matched}} / {{total}} lines",
+      "copyLogs": "Copy logs",
+      "noMatchingLogLines": "No matching log lines.",
+      "audioStatusContext": "audio status"
     },
     "sources": {
       "title": "이 실행의 피드",
@@ -2389,7 +2540,19 @@
     },
     "exportError": "활동 CSV를 내보내지 못했습니다",
     "exported": "활동 CSV를 내보냈습니다",
-    "cancelConfirm": "Cancel this run?"
+    "cancelConfirm": "Cancel this run?",
+    "viewDetailsAria": "View details for run #{{id}}",
+    "openReportsAria": "Open reports for run #{{id}}",
+    "cancelRunConfirm": "Stop this active run now?",
+    "cancellingAria": "Cancelling run #{{id}}",
+    "cancelFailedRetryAria": "Cancel failed for run #{{id}}. Retry.",
+    "cancelRunAria": "Cancel run #{{id}}",
+    "empty": "No monitor activity yet. Run a monitor to see results here.",
+    "emptyFiltered": "No activity runs match your current filters.",
+    "statusFailedPartial": "Failed & partial",
+    "hideAdvancedColumns": "Hide advanced columns",
+    "showAdvancedColumns": "Show advanced columns",
+    "monitorFallback": "Monitor #{{id}}"
   },
   "items": {
     "description": "관심 목록 전체에서 수집된 업데이트, 알림 일치 항목, 브리핑 후보를 검토합니다.",
@@ -2520,7 +2683,7 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing",
+      "queueSelected": "Queue for report",
       "report": "{{count}}개로 보고서 만들기",
       "pageOnly": "페이지나 필터를 바꾸면 체크가 해제됩니다. 보고서 대기열은 유지됩니다.",
       "singleRun": "보고서를 만들려면 한 실행에서 업데이트를 선택하세요.",
@@ -2556,7 +2719,8 @@
       "imported_one": "저장된 보기 {{count}}개를 가져왔습니다.",
       "imported_other": "저장된 보기 {{count}}개를 가져왔습니다.",
       "importPartialError_one": "저장된 보기 {{count}}개를 가져오지 못했습니다. 다시 시도할 수 있습니다.",
-      "importPartialError_other": "저장된 보기 {{count}}개를 가져오지 못했습니다. 다시 시도할 수 있습니다."
+      "importPartialError_other": "저장된 보기 {{count}}개를 가져오지 못했습니다. 다시 시도할 수 있습니다.",
+      "nameAria": "Saved view name"
     },
     "shortcuts": {
       "button": "단축키",
@@ -2582,7 +2746,11 @@
     },
     "live": {
       "selectionChanged": "{{source}}의 {{title}}을(를) 선택했습니다({{state}}).",
-      "selectionCleared": "선택한 업데이트가 없습니다."
+      "selectionCleared": "선택한 업데이트가 없습니다.",
+      "markedReviewed": "Marked {{title}} as read.",
+      "markedUnreviewed": "Marked {{title}} as unread.",
+      "queuedForReport": "Added {{title}} to the report queue.",
+      "removedFromReport": "Removed {{title}} from the report queue."
     },
     "alertSummary": {
       "openAlerts": "알림 열기",
@@ -2626,7 +2794,7 @@
     "openCollections": "Open Collections",
     "saveToReadingListError": "Failed to save to Reading List.",
     "unstarItem": "Remove star / briefing queue (s)",
-    "starItem": "Star / queue for briefing (s)",
+    "starItem": "Queue for report (s)",
     "starred": "Starred",
     "star": "Star",
     "saveToReadingListHint": "Save to Reading List",
@@ -2646,7 +2814,26 @@
     "removeFromReportQueue": "보고서 대기열에서 제거",
     "addToReportQueue": "보고서 대기열에 추가",
     "seedAlert": "기사에서 알림 만들기",
-    "descriptionRows": "설명 행"
+    "descriptionRows": "설명 행",
+    "openNotes": "Open Notes",
+    "openReadingList": "Open Reading List",
+    "queueForReport": "Queue for report",
+    "queueForReportHint": "Queue for report (s)",
+    "removeFromReportQueueHint": "Remove from report queue (s)",
+    "saveToNotes": "Save to Notes",
+    "saveToNotesError": "Failed to save to Notes.",
+    "saveToNotesHint": "Save article to Notes",
+    "savedToNotes": "Saved to Notes.",
+    "savedToNotesButton": "Saved to Notes",
+    "showHidden": "Show hidden",
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
+    "articleImageAlt": "Article image",
+    "moreViews": "More views",
+    "filtersAndDisplay": "Filters",
+    "markReadHint": "Mark as read (m)",
+    "markUnreadHint": "Mark as unread (m)",
+    "openOriginalHint": "Open original article (o)",
+    "moreActions": "More actions"
   },
   "reports": {
     "builder": {
@@ -2690,7 +2877,9 @@
       "queueUnavailable": "Queued updates unavailable",
       "queuedCount": "대기열의 업데이트 {{count}}개",
       "sourceCount": "출처 {{count}}개",
-      "excludedCount": "대기열에 없는 업데이트 {{count}}개"
+      "excludedCount": "대기열에 없는 업데이트 {{count}}개",
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs.",
+      "open": "Create report"
     },
     "presets": {
       "cti": "CTI / OSINT(위협 정보)",
@@ -2794,7 +2983,8 @@
       "regenerated": "{{title}}을(를) 다시 생성했습니다.",
       "regenerateError": "{{title}}을(를) 다시 생성하지 못했습니다.",
       "deliveryChangedSingle": "{{title}}의 전송 상태가 업데이트되었습니다.",
-      "deliveryChangedMultiple": "보고서 {{count}}개의 전송 상태가 업데이트되었습니다."
+      "deliveryChangedMultiple": "보고서 {{count}}개의 전송 상태가 업데이트되었습니다.",
+      "deleted": "Deleted {{title}}."
     },
     "deliveryOverflowTitle": "추가 전송 상태",
     "deliveryOverflowAria": "추가 전송 상태 표시",
@@ -2904,7 +3094,41 @@
     "untitledReplacement": "Untitled report",
     "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
     "cancelReplacement": "Cancel replacement",
-    "createReplacement": "New report from {{count}}"
+    "createReplacement": "New report from {{count}}",
+    "audioSkipBack": "Back 15 seconds",
+    "audioSkipForward": "Forward 15 seconds",
+    "audioSpeedAria": "Playback speed",
+    "audioSpeedLabel": "Speed",
+    "inlineAudioError": "Could not play audio inline. Open preview for details.",
+    "searchAria": "Search reports",
+    "searchPlaceholder": "Search reports...",
+    "stageRecoveryAvailable": "Stage recovery available",
+    "tabs": {
+      "aria": "Report sections",
+      "audio": "Audio",
+      "deliveryStages": "Delivery & Stages",
+      "evidence": "Evidence",
+      "report": "Report"
+    },
+    "typeFilter": {
+      "all": "All",
+      "audio": "Audio",
+      "written": "Written"
+    },
+    "typeFilterAria": "Filter by report type",
+    "deletedTitle": "Deleted {{title}}",
+    "deletedUndoDescription": "Undo restores this report to Reports.",
+    "deleteError": "Failed to delete report",
+    "deleteConfirmTitle": "Delete report?",
+    "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+    "delete": "Delete",
+    "deleteAria": "Delete {{title}}",
+    "previewAria": "Preview {{title}}",
+    "regenerateAria": "Regenerate {{title}}",
+    "emptyFiltered": "No reports match your current filters.",
+    "empty": "No reports yet. Run a monitor or build a report from your Updates.",
+    "previewContext": "report preview",
+    "previewError": "Failed to load report content"
   },
   "templates": {
     "title": "템플릿",
@@ -3011,7 +3235,13 @@
       "liveEmpty": "아직 미리 보기 내용이 없습니다. 잠시 후 템플릿이 렌더링됩니다.",
       "sampleDataOption": "Sample briefing data (built-in)",
       "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
-      "useSampleData": "Preview with sample data"
+      "useSampleData": "Preview with sample data",
+      "runAria": "Preview run or sample data",
+      "runLabel": "Monitor",
+      "context": "template preview",
+      "error": "Preview failed",
+      "flowCheckContext": "template flow check",
+      "flowCheckError": "Flow-check failed"
     },
     "docs": {
       "tab": "변수",
@@ -3086,7 +3316,7 @@
       "title": "Visual block composer",
       "addBlock": "Add {{label}}",
       "addRawCode": "Add Raw Code",
-      "sectionGeneration": "Manual section generation",
+      "sectionGeneration": "Run-backed section draft (deterministic)",
       "selectRunPlaceholder": "Select run for section generation",
       "emptyTitle": "No visual blocks yet",
       "emptyDescription": "Add blocks above to start building this template.",
@@ -3104,7 +3334,20 @@
         "long": "Long"
       },
       "sourcePlaceholder": "Block content/Jinja source",
-      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+      "generateDisabledHint": "Select a completed run above to generate this section with AI.",
+      "blocks": {
+        "CtaFooterBlock": "CTA Footer",
+        "FinalFlowCheckBlock": "Final Flow Check",
+        "GroupSectionBlock": "Group Section",
+        "HeaderBlock": "Header",
+        "IntroSummaryBlock": "Intro Summary",
+        "ItemLoopBlock": "Item Loop",
+        "RawCodeBlock": "Raw Code"
+      },
+      "lengthAria": "{{label}} length",
+      "promptAria": "{{label}} prompt",
+      "sourceAria": "{{label}} content source",
+      "styleAria": "{{label}} style hint"
     },
     "flowCheck": {
       "title": "Final flow-check",
@@ -3118,19 +3361,34 @@
       "reject": "Reject",
       "revert": "Revert",
       "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
-      "run": "Run flow-check"
+      "run": "Run flow-check",
+      "selectCompletedRunTooltip": "Select a completed run to run structural lint"
     },
     "hideReferencePanel": "Hide variables & snippets",
     "showReferencePanel": "Show variables & snippets",
     "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
     "snippets": {
       "searchPlaceholder": "Search snippets…",
-      "empty": "No matching snippets found."
+      "empty": "No matching snippets found.",
+      "categories": {
+        "basic": "Basic",
+        "conditional": "Conditional",
+        "groups": "Groups",
+        "summary": "Summary"
+      }
     },
     "insert": "Insert",
     "variables": {
       "searchPlaceholder": "Search variables…",
-      "empty": "No matching variables found."
+      "empty": "No matching variables found.",
+      "categories": {
+        "conditional": "Conditional / Summary",
+        "groups": "Groups",
+        "item": "Item (inside loop)",
+        "job": "Job",
+        "run": "Run",
+        "top_level": "Top-level"
+      }
     },
     "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
     "assignError": "Failed to assign template to monitor.",
@@ -3139,8 +3397,28 @@
     "assignToMonitor": "Assign to monitor",
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
-    "assignModalDescription": "Choose a monitor to use \\",
-    "assignMonitorPlaceholder": "Select a monitor"
+    "assignModalDescription": "Choose a monitor to use \"{{name}}\" for its written briefings.",
+    "assignMonitorPlaceholder": "Select a monitor",
+    "context": "template",
+    "readOnlyCannotDelete": "Published default templates are read-only",
+    "readOnlyDefaultBadge": "Read-only default — Save as copy",
+    "readOnlyDefaultDescription": "Published default templates cannot be overwritten in place. Save a copy to customize this template.",
+    "readOnlySaveError": "Published default templates are read-only. Click \"Save as copy\" to save your changes under a new name.",
+    "saveAsCopy": "Save as copy",
+    "saveAsCopyNotice": "Saving as a new editable copy ({{name}}). You can customize the name before saving.",
+    "saveCopyAction": "Save copy",
+    "validationContext": "template syntax",
+    "validationUnavailable": "Template syntax check could not reach the server.",
+    "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
+    "validationWarningTitle": "Syntax verification unavailable",
+    "viewOrCopy": "View / Save as copy",
+    "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
+    "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}.",
+    "assignToMonitorAria": "Assign {{name}} to monitor",
+    "viewOrCopyAria": "View or copy {{name}}",
+    "editAria": "Edit {{name}}",
+    "deleteAria": "Delete {{name}}"
   },
   "settings": {
     "title": "설정",
@@ -3182,7 +3460,10 @@
         "subscribed": "포함",
         "topic": "Tracked topic"
       },
-      "trackedTopicsTitle": "Tracked topics"
+      "trackedTopicsTitle": "Tracked topics",
+      "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
+      "openInAlerts": "Open Tracked topics in Alerts",
+      "showingMonitorsOfTotal": "Showing {{shown}} of {{total}} monitors."
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3231,12 +3512,27 @@
     "statusLabel": "상태",
     "tagsLabel": "태그",
     "tagsPlaceholder": "랜섬웨어, 병원",
-    "updated": "관심 목록을 업데이트했습니다"
+    "updated": "관심 목록을 업데이트했습니다",
+    "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more.",
+    "emptyPresets": {
+      "newsTitle": "Daily News Digest",
+      "newsDescription": "Track developing news with a scheduled written briefing and optional spoken audio.",
+      "ctiTitle": "CTI / Advisory Watch",
+      "ctiDescription": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules.",
+      "researchTitle": "Research & Release Tracker",
+      "researchDescription": "Follow releases, papers, or blogs and turn new updates into a clean written digest.",
+      "opmlDescription": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    }
   },
   "audioProvider": {
     "title": "준비된 음성 제공자가 없습니다",
     "action": "음성 설정 열기",
-    "description": "이 서버에 작동하는 음성 제공자가 없으면 오디오 생성이 실패합니다. 텍스트 브리핑에는 영향이 없습니다."
+    "description": "이 서버에 작동하는 음성 제공자가 없으면 오디오 생성이 실패합니다. 텍스트 브리핑에는 영향이 없습니다.",
+    "noVoicesDescription": "The speech service is reachable, but no voices are configured for audio briefings. Written briefings are not affected.",
+    "noVoicesTitle": "No speech voices available",
+    "unknownDescription": "Audio briefings may fail if a speech provider is not configured on this server. Written briefings are not affected.",
+    "unknownTitle": "Speech provider status could not be verified"
   },
   "setupRequired": "관심 목록은 연결된 tldw 서버를 통해 피드를 모니터링하고, 예약된 모니터를 실행하고, 보고서를 저장합니다.",
   "catalog": {
@@ -3359,7 +3655,8 @@
     "appliedSummary_other": "{{name}}에 피드 {{count}}개를 추가했습니다.",
     "appliedSummaryWithExisting_one": "{{name}}에 새 피드 {{count}}개({{existing}}개 이미 추적 중)를 추가했습니다.",
     "appliedSummaryWithExisting_other": "{{name}}에 새 피드 {{count}}개({{existing}}개 이미 추적 중)를 추가했습니다.",
-    "discoverMoreWithAi": "AI로 더 찾기"
+    "discoverMoreWithAi": "AI로 더 찾기",
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
   },
   "setup": {
     "scheduledSuccess": "브리핑을 예약했습니다. 모니터에서 피드, 필터 또는 전송 설정을 편집하세요.",
@@ -3394,5 +3691,17 @@
     "saved": "{{date}}에 초안을 저장했습니다.",
     "reportFields": "제목과 보고서 설정을 저장합니다. 이어서 작성하려면 이 실행을 다시 열거나 같은 기사를 체크하세요. 생성 전에 현재 입력을 검토하세요.",
     "briefingFields": "기존 피드 선택, 일정, 작성 설정을 저장합니다. 복원 후 피드를 확인하세요. URL, 전송 설정, 음성, 제공업체, 테스트 결과는 저장되지 않습니다. 새로 만들기 전에 모니터에서 이전에 테스트한 초안을 확인하세요."
+  },
+  "allWatchlists": {
+    "noResults": "No matching watchlists"
+  },
+  "forms": {
+    "discardTitle": "Discard unsaved changes?",
+    "discardBody": "You have unsaved edits in this form. Closing now will discard them.",
+    "discardAction": "Discard changes",
+    "keepEditing": "Keep editing"
+  },
+  "header": {
+    "moreActionsAria": "Watchlist actions"
   }
 }

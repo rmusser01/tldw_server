@@ -5,6 +5,7 @@ import {
   BookOpen,
   CalendarClock,
   Columns3,
+  Compass,
   Download,
   FileOutput,
   FileText,
@@ -16,11 +17,11 @@ import {
   RefreshCw,
   Rss,
   Search,
-  Settings,
-  Sparkles
+  Settings
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { WatchlistContainer } from "@/types/watchlists"
+import { useRestoreFocusOnClose } from "./focus-management"
 
 export interface CommandPaletteCommand {
   id: string
@@ -53,16 +54,35 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
 }) => {
   const { t } = useTranslation(["watchlists"])
   const [query, setQuery] = useState("")
+  const [activeIndex, setActiveIndex] = useState(0)
+  const [prevOpen, setPrevOpen] = useState(open)
   const inputRef = useRef<InputRef | null>(null)
+
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+    if (open) {
+      setQuery("")
+      setActiveIndex(0)
+    }
+  }
+
+  useRestoreFocusOnClose(open)
 
   useEffect(() => {
     if (!open) return
-    const timer = window.setTimeout(() => {
-      inputRef.current?.focus?.()
-    }, 0)
-    return () => window.clearTimeout(timer)
+    inputRef.current?.focus?.()
+    const frame =
+      typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(() => {
+            inputRef.current?.focus?.()
+          })
+        : null
+    return () => {
+      if (frame !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(frame)
+      }
+    }
   }, [open])
-  const [activeIndex, setActiveIndex] = useState(0)
 
   // Grouped order is also keyboard order.
   const results = useMemo(() => {
@@ -74,8 +94,6 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
       : commands
     return CATEGORIES.flatMap((category) => matches.filter((command) => command.category === category))
   }, [commands, query])
-
-  useEffect(() => setActiveIndex(0), [query, open])
 
   const active = results[Math.min(activeIndex, results.length - 1)]
 
@@ -113,6 +131,7 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
 
   return (
     <Modal
+      rootClassName="watchlists-portal"
       open={open}
       onCancel={onClose}
       afterClose={() => setQuery("")}
@@ -130,14 +149,16 @@ export const WatchlistsCommandPalette: React.FC<WatchlistsCommandPaletteProps> =
           placeholder={t("watchlists:commandPalette.placeholder", "Type a command or search...")}
           aria-label={t("watchlists:commandPalette.placeholder", "Type a command or search...")}
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            setActiveIndex(0)
+          }}
           onKeyDown={handleKeyDown}
           role="combobox"
           aria-autocomplete="list"
           aria-expanded
           aria-controls={LISTBOX_ID}
           aria-activedescendant={active ? optionId(active) : undefined}
-          autoFocus
           allowClear
           data-testid="watchlists-command-palette-input"
         />
@@ -235,7 +256,9 @@ export const useWatchlistsCommands = (actions: {
             },
             ...actions.watchlists.map((watchlist) => ({
               id: `switch-watchlist-${watchlist.id}`,
-              label: `Switch Watchlist: ${watchlist.name}`,
+              label: t("watchlists:commandPalette.commands.switchWatchlist", "Switch Watchlist: {{name}}", {
+                name: watchlist.name
+              }),
               icon: <FolderKanban className="h-4 w-4" aria-hidden />,
               category: "navigate" as const,
               keywords: ["switch", "watchlist", watchlist.name, ...(watchlist.tags || [])],
@@ -245,7 +268,7 @@ export const useWatchlistsCommands = (actions: {
         : []
 
     return [
-      navigate("nav-overview", "overview", t("watchlists:commandPalette.commands.openOverview", "Open Overview"), <LayoutDashboard className="h-4 w-4" aria-hidden />, ["home", "health", "briefing"]),
+      navigate("nav-overview", "overview", t("watchlists:commandPalette.commands.openOverview", "Open Briefing"), <LayoutDashboard className="h-4 w-4" aria-hidden />, ["home", "health", "briefing", "overview"]),
       navigate("nav-feeds", "sources", t("watchlists:commandPalette.commands.openFeeds", "Open Feeds"), <Rss className="h-4 w-4" aria-hidden />, ["sources", "rss", "setup", "health"]),
       navigate("nav-monitors", "jobs", t("watchlists:commandPalette.commands.openMonitors", "Open Monitors"), <CalendarClock className="h-4 w-4" aria-hidden />, ["jobs", "schedule", "setup"]),
       navigate("nav-articles", "items", t("watchlists:commandPalette.commands.openArticles", "Open Updates"), <Newspaper className="h-4 w-4" aria-hidden />, ["items", "articles", "content"]),
@@ -267,7 +290,7 @@ export const useWatchlistsCommands = (actions: {
             {
               id: "create-briefing",
               label: t("watchlists:overview.pipelineSetup.open", "Set up briefing"),
-              icon: <Sparkles className="h-4 w-4" aria-hidden />,
+              icon: <FileOutput className="h-4 w-4" aria-hidden />,
               category: "create" as const,
               keywords: ["briefing", "wizard", "pipeline", "digest", "audio"],
               onExecute: actions.openBriefingSetup
@@ -301,7 +324,7 @@ export const useWatchlistsCommands = (actions: {
             {
               id: "action-discover-feeds",
               label: t("watchlists:commandPalette.commands.discoverFeeds", "Discover feeds with AI"),
-              icon: <Sparkles className="h-4 w-4" />,
+              icon: <Compass className="h-4 w-4" aria-hidden />,
               category: "action" as const,
               keywords: ["ai", "discover", "find", "rss", "feeds", "chat", "assistant"],
               onExecute: actions.openDiscoveryChat
@@ -312,8 +335,8 @@ export const useWatchlistsCommands = (actions: {
         ? [
             {
               id: "action-browse-starter-lists",
-              label: t("watchlists:commandPalette.commands.browseStarterLists", "Browse starter feed lists"),
-              icon: <BookOpen className="h-4 w-4" />,
+              label: t("watchlists:commandPalette.commands.browseStarterLists", "Browse starter packs"),
+              icon: <BookOpen className="h-4 w-4" aria-hidden />,
               category: "action" as const,
               keywords: ["starter", "curated", "packs", "news", "rss", "feeds", "onboarding"],
               onExecute: actions.openStarterLists

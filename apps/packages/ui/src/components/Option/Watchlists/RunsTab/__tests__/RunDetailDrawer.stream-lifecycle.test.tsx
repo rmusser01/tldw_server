@@ -1493,6 +1493,54 @@ describe("RunDetailDrawer stream lifecycle", () => {
     expect(MockWebSocket.instances).toHaveLength(0)
   })
 
+  it("renders briefing pipeline stages and lets users retry render_text even when zero outputs exist", async () => {
+    mocks.getRunDetailsMock.mockResolvedValue({
+      ...baseRunDetails,
+      status: "partial",
+      finished_at: "2026-02-01T00:05:00Z"
+    })
+    mocks.fetchWatchlistOutputsMock.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      size: 1,
+      has_more: false
+    })
+    mocks.getWatchlistRunBriefingMock.mockResolvedValue({
+      occurrence_id: 1,
+      run_id: 10,
+      job_id: 1,
+      artifact_status: "failed",
+      delivery_status: "failed",
+      stages: {
+        render_text: { status: "failed", retryable: true, code: "template_timeout" },
+        persist_text: { status: "skipped", retryable: false },
+        "deliver:email": { status: "failed", retryable: true, code: "smtp_unavailable" }
+      }
+    })
+    mocks.retryWatchlistBriefingStageMock.mockResolvedValue({
+      occurrence_id: 1,
+      run_id: 10,
+      job_id: 1,
+      artifact_status: "running",
+      delivery_status: "waiting_for_artifacts",
+      stages: {
+        render_text: { status: "running", retryable: false }
+      }
+    })
+
+    render(<RunDetailDrawer open runId={10} onClose={vi.fn()} />)
+
+    expect(await screen.findByTestId("watchlists-run-briefing-stages")).toBeInTheDocument()
+    expect(screen.getByText("Generate report")).toBeInTheDocument()
+    expect(screen.getByText("template_timeout")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("run-detail-retry-stage-render_text"))
+
+    await waitFor(() => {
+      expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledWith(10, "render_text")
+    })
+  })
+
   it("renders a user-cancelled run neutrally without red error recovery callouts", async () => {
     mocks.getRunDetailsMock.mockResolvedValue({
       ...baseRunDetails,

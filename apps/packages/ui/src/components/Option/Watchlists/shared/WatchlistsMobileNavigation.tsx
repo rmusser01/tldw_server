@@ -3,6 +3,7 @@ import { Button, Drawer } from "antd"
 import { Menu } from "lucide-react"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives/Badge"
 import type { WatchlistTab } from "@/types/watchlists"
+import { useRestoreFocusOnClose } from "./focus-management"
 
 export interface WatchlistsMobileNavigationItem {
   key: WatchlistTab
@@ -20,6 +21,7 @@ export interface WatchlistsMobileNavigationGroup {
 
 interface WatchlistsMobileNavigationProps {
   activeKey: WatchlistTab
+  attentionCount?: number
   fallbackLabel: string
   groups: WatchlistsMobileNavigationGroup[]
   navigationLabel: string
@@ -29,6 +31,7 @@ interface WatchlistsMobileNavigationProps {
 
 export const WatchlistsMobileNavigation: React.FC<WatchlistsMobileNavigationProps> = ({
   activeKey,
+  attentionCount = 0,
   fallbackLabel,
   groups,
   navigationLabel,
@@ -36,6 +39,7 @@ export const WatchlistsMobileNavigation: React.FC<WatchlistsMobileNavigationProp
   title
 }) => {
   const [open, setOpen] = useState(false)
+  useRestoreFocusOnClose(open)
   const activeItem = useMemo(
     () => groups.flatMap((group) => group.items).find((item) => item.key === activeKey),
     [activeKey, groups]
@@ -57,15 +61,27 @@ export const WatchlistsMobileNavigation: React.FC<WatchlistsMobileNavigationProp
         aria-expanded={open}
         data-testid="watchlists-constrained-nav-trigger"
       >
-        {activeItem?.label || fallbackLabel}
+        <span className="inline-flex items-center gap-2">
+          <span>{activeItem?.label || fallbackLabel}</span>
+          {attentionCount > 0 && (
+            <Badge
+              variant="warning"
+              size="sm"
+              data-testid="watchlists-constrained-nav-attention-badge"
+            >
+              {attentionCount > 99 ? "99+" : attentionCount}
+            </Badge>
+          )}
+        </span>
       </Button>
       <Drawer
+        rootClassName="watchlists-portal"
         title={title}
         open={open}
         onClose={() => setOpen(false)}
         destroyOnHidden
         placement="bottom"
-        size="min(86vh, 680px)"
+        size="min(86dvh, 680px)"
         data-testid="watchlists-constrained-nav-drawer"
       >
         <nav
@@ -94,7 +110,7 @@ export const WatchlistsMobileNavigation: React.FC<WatchlistsMobileNavigationProp
                     <button
                       key={item.key}
                       type="button"
-                      className={`flex min-h-11 w-full items-start justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition ${
+                      className={`flex min-h-11 w-full items-start justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors ${
                         selected
                           ? "border-primary bg-primary/10 text-text"
                           : "border-border bg-surface text-text-muted hover:bg-surface2 hover:text-text"

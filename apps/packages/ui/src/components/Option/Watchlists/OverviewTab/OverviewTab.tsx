@@ -11,8 +11,7 @@ import {
   BellRing,
   CalendarClock,
   CheckCircle2,
-  Newspaper,
-  Sparkles
+  Newspaper
 } from "lucide-react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
@@ -250,7 +249,7 @@ export const OverviewTab: React.FC = () => {
   const data = overviewQuery.data ?? null
   const loading = overviewQuery.isLoading
   const error = overviewQuery.isError && overviewQuery.error.name !== "AbortError"
-    ? t("watchlists:overview.fetchError", "Failed to load overview")
+    ? t("watchlists:overview.fetchError", "Failed to load Briefing")
     : null
   const { sources: pipelineSources, loading: pipelineSourcesLoading, isError: pipelineSourcesError } =
     useScopeSources(selectedWatchlistId, pipelineSetupOpen && hasSelectedWatchlist)
@@ -417,6 +416,7 @@ export const OverviewTab: React.FC = () => {
         if (!currentStage || currentStage.status === "queued" || currentStage.status === "running" ||
             (currentStage.status === "ready" && !options.regenerate)) return
         const confirmed = await modal.confirm({
+          rootClassName: "watchlists-portal",
           title: t("watchlists:overview.operation.repeatStage", "Request this step again?"),
           content: t("watchlists:overview.operation.checkStage", "Check Activity for run #{{id}} before repeating this step.", { id: runId }),
           okText: t("watchlists:overview.operation.retryAgain", "Request again"),
@@ -550,7 +550,13 @@ export const OverviewTab: React.FC = () => {
 
   useEffect(() => {
     if (typeof window === "undefined") return
+    const win = window as { __tldwWatchlistsOpenBriefingSetup?: boolean }
+    if (win.__tldwWatchlistsOpenBriefingSetup) {
+      delete win.__tldwWatchlistsOpenBriefingSetup
+      openPipelineSetup()
+    }
     const handleOpenEvent = () => {
+      delete win.__tldwWatchlistsOpenBriefingSetup
       openPipelineSetup()
     }
     window.addEventListener("tldw-watchlists-open-briefing-setup", handleOpenEvent)
@@ -627,6 +633,7 @@ export const OverviewTab: React.FC = () => {
     }
     // A run is live: it sends to every configured destination.
     modal.confirm({
+      rootClassName: "watchlists-portal",
       title: repeat
         ? t("watchlists:overview.operation.repeatRun", "Start another run?")
         : t("watchlists:overview.runNow.confirmTitle", "Run and deliver this briefing?"),
@@ -806,7 +813,7 @@ export const OverviewTab: React.FC = () => {
       update: updateWatchlistSource,
       savePartial: (partial) => { pipelineSourceBindingRef.current = partial }
     })
-    if (wizardDraft.sourceMode === "new") void invalidate("overview", "sources")
+    if (binding.ids.length > 0) void invalidate("overview", "sources")
     pipelineSourceBindingRef.current = binding
     const sourceIds = binding.ids
 
@@ -926,6 +933,13 @@ export const OverviewTab: React.FC = () => {
     setActiveTab("sources")
     openSourceForm()
   }
+  const handleImportFeeds = () => {
+    if (typeof window !== "undefined") {
+      ;(window as { __tldwWatchlistsOpenOpmlImport?: boolean }).__tldwWatchlistsOpenOpmlImport = true
+      window.dispatchEvent(new Event("tldw-watchlists-open-opml-import"))
+    }
+    setActiveTab("sources")
+  }
 
   if (!hasSelectedWatchlist) {
     return (
@@ -964,46 +978,56 @@ export const OverviewTab: React.FC = () => {
     <div className="space-y-4">
       {modalHolder}
       {operation && (
-        <div className="flex flex-wrap items-center gap-2 rounded border border-border p-3 text-sm text-text">
-          <p role="status">
-            {operation.uncertain
-              ? t("watchlists:overview.operation.unknown", "Run request unconfirmed. Check Activity before trying again.")
-              : operation.stage
-                ? operation.regenerate
-                  ? t("watchlists:overview.operation.regenerate", "Audio regeneration requested · Run #{{id}}", { id: operation.runId })
-                  : t("watchlists:overview.operation.retry", "Retry requested · {{stage}} · Run #{{id}}", {
-                      stage: stageLabel(operation.stage, t), id: operation.runId
-                    })
-                : t("watchlists:overview.operation.run", "Run #{{id}} · {{status}}", {
-                    id: operation.runId,
-                    status: operation.status
-                      ? t(`watchlists:runs.statusLabels.${operation.status}`, operation.status)
-                      : t("watchlists:overview.operation.accepted", "Accepted")
-                  })}
-            {" · "}<time dateTime={new Date(operation.at).toISOString()}>{new Date(operation.at).toLocaleTimeString()}</time>
-          </p>
-          <Button size="small" onClick={() => operation.runId ? handleOpenRun(operation.runId) : setActiveTab("runs")}>
-            {t("watchlists:alerts.checkActivity", "Review Activity")}
-          </Button>
-        </div>
+        <DesignSystemAlert
+          variant={operation.uncertain ? "warning" : "info"}
+          title={
+            <span role="status">
+              {operation.uncertain
+                ? t("watchlists:overview.operation.unknown", "Run request unconfirmed. Check Activity before trying again.")
+                : operation.stage
+                  ? operation.regenerate
+                    ? t("watchlists:overview.operation.regenerate", "Audio regeneration requested · Run #{{id}}", { id: operation.runId })
+                    : t("watchlists:overview.operation.retry", "Retry requested · {{stage}} · Run #{{id}}", {
+                        stage: stageLabel(operation.stage, t), id: operation.runId
+                      })
+                  : t("watchlists:overview.operation.run", "Run #{{id}} · {{status}}", {
+                      id: operation.runId,
+                      status: operation.status
+                        ? t(`watchlists:runs.statusLabels.${operation.status}`, operation.status)
+                        : t("watchlists:overview.operation.accepted", "Accepted")
+                    })}
+              {" · "}<time dateTime={new Date(operation.at).toISOString()}>{new Date(operation.at).toLocaleTimeString()}</time>
+            </span>
+          }
+          action={{
+            label: t("watchlists:alerts.checkActivity", "Review Activity"),
+            onClick: () => operation.runId ? handleOpenRun(operation.runId) : setActiveTab("runs")
+          }}
+        />
       )}
       {savedBriefing && savedBriefing.watchlistId === selectedWatchlistId && (
-        <div className="flex flex-wrap items-center gap-2 rounded border border-border p-3">
-          <p role="status">
-            {savedBriefing.manual
-              ? t("watchlists:overview.manualSaved", "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.")
-              : savedBriefing.nextRun
-                ? t("watchlists:overview.scheduledNext", "Briefing scheduled. Next local check {{date}}. Find editions in Reports.", { date: new Date(savedBriefing.nextRun).toLocaleString() })
-                : t("watchlists:overview.scheduledSaved", "Briefing scheduled. Check Monitors for the next run and Reports for editions.")}
-          </p>
-          <Button onClick={() => handleReviewDeliverySettings(savedBriefing.jobId)}>
-            {t("watchlists:overview.editFuture", "Edit future briefings")}
-          </Button>
-          {savedBriefing.manual && (
-            <Button onClick={handleOpenJobs}>{t("watchlists:overview.openMonitors", "Open Monitors")}</Button>
-          )}
-          <Button onClick={() => setSavedBriefing(undefined)}>{t("watchlists:overview.dismissReceipt", "Dismiss")}</Button>
-        </div>
+        <DesignSystemAlert
+          variant="success"
+          title={
+            <span role="status">
+              {savedBriefing.manual
+                ? t("watchlists:overview.manualSaved", "Saved for manual use. No automatic checks. Choose Run now in Monitors to create a report.")
+                : savedBriefing.nextRun
+                  ? t("watchlists:overview.scheduledNext", "Briefing scheduled. Next local check {{date}}. Find editions in Reports.", { date: new Date(savedBriefing.nextRun).toLocaleString() })
+                  : t("watchlists:overview.scheduledSaved", "Briefing scheduled. Check Monitors for the next run and Reports for editions.")}
+            </span>
+          }
+        >
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button size="small" onClick={() => handleReviewDeliverySettings(savedBriefing.jobId)}>
+              {t("watchlists:overview.editFuture", "Edit future briefings")}
+            </Button>
+            {savedBriefing.manual && (
+              <Button size="small" onClick={handleOpenJobs}>{t("watchlists:overview.openMonitors", "Open Monitors")}</Button>
+            )}
+            <Button size="small" type="text" onClick={() => setSavedBriefing(undefined)}>{t("watchlists:overview.dismissReceipt", "Dismiss")}</Button>
+          </div>
+        </DesignSystemAlert>
       )}
       <div
         className="sr-only"
@@ -1030,7 +1054,6 @@ export const OverviewTab: React.FC = () => {
           emptyJobId={data.jobs.nextActiveJob?.id}
           nextRunAt={data.jobs.nextActiveJob?.nextRunAt}
           timezone={data.jobs.nextActiveJob?.timezone}
-          unreadCount={data.items.unread}
           onPlay={() => undefined}
           onOpenReport={handleOpenBriefingReport}
           onInspectRun={handleOpenRun}
@@ -1041,6 +1064,7 @@ export const OverviewTab: React.FC = () => {
           onTestNow={handleTestLatest}
           onViewReports={handleOpenAttentionOutputs}
           onReviewDeliverySettings={handleReviewDeliverySettings}
+          onSetupBriefing={(data.jobs.nextActiveJob || data.latestBriefing) ? openPipelineSetup : undefined}
         />
       )}
 
@@ -1066,8 +1090,39 @@ export const OverviewTab: React.FC = () => {
           <Button onClick={handleAddFirstFeed}>
             {t("watchlists:overview.firstRun.addFeed", "Add a feed")}
           </Button>
-          <Button onClick={handleOpenSources}>
+          <Button onClick={handleImportFeeds} data-testid="watchlists-overview-import-feeds">
             {t("watchlists:overview.firstRun.importFeeds", "Import feeds")}
+          </Button>
+        </section>
+      )}
+
+      {data && !isNewWatchlist && data.sources.total > 0 && data.jobs.total === 0 && (
+        <section
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/5 p-4"
+          data-testid="watchlists-overview-create-monitor-banner"
+        >
+          <div className="space-y-0.5">
+            <p className="m-0 text-sm font-semibold text-text">
+              {t(
+                "watchlists:overview.noMonitorBanner.title",
+                "You have {{count}} feeds ready — create a monitor to start collecting updates",
+                { count: data.sources.total }
+              )}
+            </p>
+            <p className="m-0 text-xs text-text-muted">
+              {t(
+                "watchlists:overview.noMonitorBanner.description",
+                "Set a daily schedule and report format in one guided step."
+              )}
+            </p>
+          </div>
+          <Button
+            type="primary"
+            icon={<CalendarClock className="h-4 w-4" aria-hidden />}
+            onClick={openPipelineSetup}
+            data-testid="watchlists-overview-create-monitor-cta"
+          >
+            {t("watchlists:overview.noMonitorBanner.cta", "Create daily monitor for these feeds")}
           </Button>
         </section>
       )}
@@ -1201,9 +1256,7 @@ export const OverviewTab: React.FC = () => {
             >
               <CheckCircle2 className="h-4 w-4 text-success" aria-hidden />
               {data.jobs.nextRunAt
-                ? t("watchlists:overview.allClear.scheduled", "No problems found. {{nextRun}}.", {
-                    nextRun: describeNextRun(data.jobs.nextRunAt, t)
-                  })
+                ? t("watchlists:overview.allClear.healthy", "All feeds and monitors are healthy.")
                 : t("watchlists:overview.allClear.manual", "No problems found. No monitor is scheduled to run.")}
             </p>
           )}
@@ -1212,13 +1265,21 @@ export const OverviewTab: React.FC = () => {
             <OverviewStat
               icon={<Newspaper className="h-4 w-4" aria-hidden />}
               label={t("watchlists:overview.cards.items.title", "Unread Updates")}
-              value={t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.items.unread })}
+              value={
+                data.items.unread === 0
+                  ? t("watchlists:overview.stats.allCaughtUp", "All caught up")
+                  : t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.items.unread })
+              }
               onClick={handleOpenItems}
             />
             <OverviewStat
               icon={<BellRing className="h-4 w-4" aria-hidden />}
               label={t("watchlists:overview.alertHealth.contentTitle", "Open Alerts")}
-              value={t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.alerts?.unread || 0 })}
+              value={
+                (data.alerts?.unread || 0) === 0
+                  ? t("watchlists:overview.stats.noOpenAlerts", "None open")
+                  : t("watchlists:overview.stats.unread", "{{count}} unread", { count: data.alerts?.unread || 0 })
+              }
               onClick={handleOpenAlerts}
               testId="watchlists-overview-content-alerts"
             />
@@ -1235,19 +1296,6 @@ export const OverviewTab: React.FC = () => {
               onClick={handleOpenJobs}
             />
           </div>
-
-          {(data.jobs.nextActiveJob || data.latestBriefing) && (
-            <div className="flex justify-end">
-              <Button
-                className="min-h-11"
-                icon={<Sparkles className="h-4 w-4" aria-hidden />}
-                onClick={openPipelineSetup}
-                data-testid="watchlists-overview-setup-briefing"
-              >
-                {t("watchlists:overview.pipelineSetup.open", "Set up briefing")}
-              </Button>
-            </div>
-          )}
         </>
       )}
 

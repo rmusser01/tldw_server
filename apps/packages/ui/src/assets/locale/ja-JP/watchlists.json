@@ -649,7 +649,8 @@
         },
         "turnOffAudio": "音声をオフにする",
         "manualReady": "テスト完了。手動用に保存し、モニターで「今すぐ実行」を選択してください。",
-        "manualReview": "保存しても自動実行されません。モニターで「今すぐ実行」を選ぶと、指定した配信設定でレポートを作成します。"
+        "manualReview": "保存しても自動実行されません。モニターで「今すぐ実行」を選ぶと、指定した配信設定でレポートを作成します。",
+        "sendDisabledHint": "テスト配信を送るには、ステップ4でメールまたはChatbook配信を有効にしてください。"
       },
       "activate": {
         "ready": "スケジュールを有効化しました。",
@@ -683,9 +684,11 @@
         "audio": "音声サービス {{provider}} · モデル {{model}} · 試聴は最大60秒。テキストのみの場合は音声をオフにしてください。",
         "default": "サーバーの既定値",
         "noSpeech": "テキストのみのテストでは音声合成を使いません。",
-        "unknown": "費用とメモリ使用量は不明です。利用可否とローカル処理は未確認です。外部サービスにソース内容が送信される場合があります。"
+        "unknown": "費用とメモリ使用量は不明です。利用可否とローカル処理は未確認です。外部サービスにソース内容が送信される場合があります。",
+        "guidance": "要約や音声の生成時に、ホスト型プロバイダーへソース抜粋が送信される場合があります。下でテストを実行してサーバー設定を確認してください。"
       },
-      "manualSave": "手動用に保存"
+      "manualSave": "手動用に保存",
+      "newMonitor": "新しいブリーフィングモニター"
     },
     "setupComplete": {
       "title": "設定完了",
@@ -815,7 +818,10 @@
         "downloadAudioAria": "音声をダウンロード：{{name}}",
         "retryExactAria": "再試行 {{stage}}: {{name}}",
         "reviewScript": "音声台本を確認",
-        "reviewScriptAria": "音声台本を確認：{{name}}"
+        "reviewScriptAria": "音声台本を確認：{{name}}",
+        "runDeliverHint": "このモニターを今すぐ実行し、設定済みの配信を送信します。",
+        "runDeliverNow": "今すぐ実行して配信",
+        "runNowHint": "このモニターを今すぐ実行して新しいブリーフィングを作成します。"
       },
       "announcements": {
         "blockingFailure": "{{name}}が失敗しました。実行 {{runId}} を確認して復旧してください。",
@@ -890,13 +896,16 @@
     },
     "allClear": {
       "scheduled": "問題は見つかりませんでした。{{nextRun}}。",
-      "manual": "問題は見つかりませんでした。実行予定のモニターはありません。"
+      "manual": "問題は見つかりませんでした。実行予定のモニターはありません。",
+      "healthy": "All feeds and monitors are healthy."
     },
     "stats": {
       "feedProblems": "問題あり {{count}} 件",
       "monitorsActive": "{{total}} 件中 {{active}} 件が有効",
       "unread": "未読 {{count}} 件",
-      "running": "実行中 {{count}} 件"
+      "running": "実行中 {{count}} 件",
+      "allCaughtUp": "All caught up",
+      "noOpenAlerts": "None open"
     },
     "manualSaved": "手動実行用に保存しました。自動チェックは行いません。レポートを作成するには「モニター」で「今すぐ実行」を選択してください。",
     "scheduledNext": "ブリーフィングを予約しました。次回のチェックは現地時間 {{date}} です。各号は「レポート」で確認できます。",
@@ -916,6 +925,11 @@
       "retry": "Retry requested · {{stage}} · Run #{{id}}",
       "run": "Run #{{id}} · {{status}}",
       "accepted": "Accepted"
+    },
+    "noMonitorBanner": {
+      "cta": "Create daily monitor for these feeds",
+      "description": "Set a daily schedule and report format in one guided step.",
+      "title": "You have {{count}} feeds ready — create a monitor to start collecting updates"
     }
   },
   "guide": {
@@ -1015,7 +1029,8 @@
       "delete": "削除",
       "cancel": "キャンセル",
       "update": "更新",
-      "apply": "適用"
+      "apply": "適用",
+      "validate": "validate"
     },
     "title": "{{context}}を{{operation}}できませんでした。",
     "details": "詳細: {{message}}",
@@ -1029,7 +1044,8 @@
       "network": "サーバーへの接続を確認して、もう一度お試しください。",
       "server": "しばらくしてから再試行してください。失敗が続く場合は、サーバーのログを確認してください。",
       "notFound": "一覧を更新し、対象のレコードがまだ存在するか確認してください。",
-      "generic": "リクエストを再試行してください。問題が続く場合は、サーバーの診断情報を確認してください。"
+      "generic": "リクエストを再試行してください。問題が続く場合は、サーバーの診断情報を確認してください。",
+      "publishedTemplateReadOnly": "Published default templates are read-only. Use Save as copy to create an editable template."
     }
   },
   "commandPalette": {
@@ -1053,7 +1069,8 @@
       "exportRuns": "アクティビティを CSV でエクスポート",
       "exportSources": "フィードを OPML でエクスポート",
       "discoverFeeds": "AI でフィードを探す",
-      "browseStarterLists": "スターターフィードリストを参照"
+      "browseStarterLists": "スターターフィードリストを参照",
+      "switchWatchlist": "Switch Watchlist: {{name}}"
     },
     "keyHint": "このページで . を押すとコマンドが開きます。",
     "categories": {
@@ -1069,7 +1086,8 @@
     "newEntity": "フィードを追加（モニター画面ではモニターを追加）",
     "refresh": "再読み込み",
     "focusSearch": "検索にフォーカス",
-    "showHelp": "ショートカットを表示"
+    "showHelp": "ショートカットを表示",
+    "readerTitle": "Updates reader shortcuts"
   },
   "emptyState": {
     "feeds": {
@@ -1148,7 +1166,8 @@
       "testSamplePlaceholder": "Paste a sample headline or snippet to preview matches...",
       "invalidRegexBadge": "Invalid regex",
       "sampleMatched": "Matches: {{match}}",
-      "sampleNoMatch": "No match"
+      "sampleNoMatch": "No match",
+      "advancedOptions": "Advanced scope, testing & lifecycle"
     },
     "filters": {
       "status": "アラートの状態",
@@ -1164,7 +1183,9 @@
       "ruleKind": "Filter rules by kind",
       "allKinds": "All kinds",
       "ruleState": "Filter rules by state",
-      "allStates": "All states"
+      "allStates": "All states",
+      "showingFeedsOfTotal": "Showing {{shown}} of {{total}} feeds in filter list.",
+      "moreFilters": "More filters"
     },
     "actions": {
       "markRead": "既読にする",
@@ -1191,7 +1212,8 @@
       "entity": "Entity",
       "ioc": "IOC",
       "cve": "CVE",
-      "regex": "Regex"
+      "regex": "Regex",
+      "phrase": "Phrase"
     },
     "ruleGuidance": {
       "keywordPlaceholder": "e.g., supply chain compromise",
@@ -1207,7 +1229,8 @@
       "cvePlaceholder": "e.g., CVE-2026-12345",
       "cveHelper": "Matches CVE vulnerability identifiers (exact or prefix match).",
       "regexPlaceholder": "e.g., CVE-202[56]-\\\\d{4,}",
-      "regexHelper": "Matches using a regular expression (always uses regex match mode)."
+      "regexHelper": "Matches using a regular expression (always uses regex match mode).",
+      "phrasePlaceholder": "e.g., supply chain compromise"
     },
     "matchModes": {
       "contains": "Contains",
@@ -1294,7 +1317,16 @@
     "showAllAlerts": "Show all alerts",
     "noRecordedAlerts": "No alerts recorded for this Watchlist.",
     "finishDraft": "Finish or cancel your current rule before starting one from an update.",
-    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters."
+    "historyUnavailable": "Evaluation history unavailable. Check Activity for recent feed runs or review your rules and filters.",
+    "allWatchlistsInboxTitle": "All Watchlists alert inbox",
+    "editRuleTitle": "Edit alert rule",
+    "exactHintWord": "Whole word / exact token (ignores case)",
+    "inboxZeroCalm": "All clear — rules check new updates automatically as your monitors run.",
+    "invalidExpiryLocal": "Choose a future local date/time or clear the end date.",
+    "matchHelpHonest": "Matches against item title, summary, content, URL, and tags. Keyword/Phrase match text (whole-word in Exact mode), CVE/IOC enforce token boundaries, and Regex runs case-insensitive regular expressions.",
+    "topics": {
+      "context": "tracked topics"
+    }
   },
   "healthBar": {
     "toggleLabel": "状態バーの表示を切り替え",
@@ -1329,7 +1361,11 @@
     "runsSourceErrors_one": "フィードのエラー {{count}} 件",
     "runsSourceErrors_other": "フィードのエラー {{count}} 件",
     "runsZeroItemSourceErrors_one": "フィードのエラーで項目 0 件の実行 {{count}} 件",
-    "runsZeroItemSourceErrors_other": "フィードのエラーで項目 0 件の実行 {{count}} 件"
+    "runsZeroItemSourceErrors_other": "フィードのエラーで項目 0 件の実行 {{count}} 件",
+    "runsAttention": "{{count}} need review",
+    "runsAttention_one": "{{count}} needs review",
+    "runsAttention_other": "{{count}} need review",
+    "reportsCount": "{{count}} saved"
   },
   "help": {
     "docs": "ウォッチリストのドキュメント",
@@ -1377,7 +1413,9 @@
       "clusters": {
         "description": "Subscribe to claim clusters to follow how the same claim evolves across feeds without manual tagging."
       }
-    }
+    },
+    "shortLabel": "Guide",
+    "startTour": "Start guided tour"
   },
   "sources": {
     "title": "フィード",
@@ -1565,7 +1603,12 @@
       "topN": "上位リンクの上限",
       "topNHelp": "収集ルールのないウェブサイトで、検出したリンクをいくつ調べるかを指定します。",
       "topNPlaceholder": "例: 10",
-      "validationDiagnostics": "検証の診断情報"
+      "validationDiagnostics": "検証の診断情報",
+      "autoDetectedRss": "Auto-detected RSS/Atom feed from URL.",
+      "autoDetectedSite": "Auto-detected Website from URL.",
+      "skipArticleFetch": "Use feed summary only (skip full article fetch)",
+      "skipArticleFetchHelp": "Keep RSS/Atom entry summaries without downloading each linked article page.",
+      "groupsHelp": "Assign this feed to one or more groups."
     },
     "unchangedChecks": "{{count}} 回の確認で新着なし",
     "nextCheck": "次回確認 {{time}}",
@@ -1683,7 +1726,9 @@
       "resetSuccess_other": "取得済み項目 {{count}} 件をクリアしました",
       "pausedBackoff": "Paused after errors",
       "errorBackoff": "Error backoff ({{n}})",
-      "deferredBackoff": "Deferred"
+      "deferredBackoff": "Deferred",
+      "context": "seen stats",
+      "loadError": "Failed to load seen stats"
     },
     "tableAria": "フィードの表",
     "viewRuns": "実行を表示",
@@ -1692,7 +1737,32 @@
     "checkNowMultiConfirmTitle_one": "{{count}} 件のフィードを今すぐ確認しますか？",
     "checkNowMultiConfirmTitle_other": "{{count}} 件のフィードを今すぐ確認しますか？",
     "checkNowSelectedTooltip_one": "選択した {{count}} 件のフィードを今すぐ確認",
-    "checkNowSelectedTooltip_other": "選択した {{count}} 件のフィードを今すぐ確認"
+    "checkNowSelectedTooltip_other": "選択した {{count}} 件のフィードを今すぐ確認",
+    "addFeed": "Add Feed",
+    "feedTools": "Feed tools",
+    "importFailedTableAria": "Failed OPML imports table",
+    "importPreviewTableAria": "OPML preflight feeds table",
+    "importPreviewTruncated": "Showing {{shown}} of {{total}} feeds in preview. All {{ready}} ready feeds will still be imported.",
+    "detachedTitle": "Removed {{name}} from this watchlist",
+    "detachedDescription": "The feed remains active in its other watchlists. Undo re-attaches it here.",
+    "detachError": "Failed to remove feed from this watchlist",
+    "deleteOrDetachTitle": "Remove or delete shared feed?",
+    "sharedAcrossWatchlistsNotice": "This feed belongs to {{count}} watchlists. You can detach it from this watchlist only, or delete it everywhere.",
+    "detachFromWatchlist": "Detach from this watchlist",
+    "deleteEverywhere": "Delete everywhere",
+    "filterByStatus": "Filter by status",
+    "allStatuses": "All statuses",
+    "healthOptions": {
+      "healthy": "Healthy",
+      "paused": "Paused",
+      "error": "Error / Backoff",
+      "inactive": "Inactive"
+    },
+    "resumePausedCount": "Resume paused ({{count}})",
+    "resumedPausedSuccess": "Resumed {{count}} paused feeds",
+    "resumedPausedSuccess_one": "Resumed {{count}} paused feed",
+    "resumedPausedSuccess_other": "Resumed {{count}} paused feeds",
+    "resumedPausedPartial": "Resumed {{succeeded}} paused feeds, {{failed}} failed"
   },
   "groups": {
     "title": "グループ",
@@ -1945,7 +2015,16 @@
         "outputs": "レポートのテンプレート"
       },
       "updateOutputPreset": "選択したものを更新",
-      "templateResolution": "定期レポートは名前でテンプレートを読み込みます。以前にバージョンを保存していても、テンプレートの変更は今後のレポートに反映されます。"
+      "templateResolution": "定期レポートは名前でテンプレートを読み込みます。以前にバージョンを保存していても、テンプレートの変更は今後のレポートに反映されます。",
+      "retentionDefaultUnit": "Default retention unit",
+      "retentionTemporaryUnit": "Temporary retention unit",
+      "basicFiltersTitle": "Optional content filters",
+      "basicFiltersHint": "Include, exclude, or flag matching items without leaving Basic setup.",
+      "basicFiltersHide": "Hide filters",
+      "basicFiltersShow": "Configure filters",
+      "savedPresetsCount": "{{count}} saved",
+      "savedPresetsOptional": "Optional",
+      "topicSubscriptionError": "Failed to update tracked topic subscription"
     },
     "noFeeds": "フィードが選択されていません",
     "scope": {
@@ -1966,7 +2045,13 @@
         "tagCount_one": "タグ {{count}} 件",
         "tagCount_other": "タグ {{count}} 件"
       },
-      "incomplete": "一部のフィードを読み込めませんでした。一覧に漏れがある可能性があります。"
+      "incomplete": "一部のフィードを読み込めませんでした。一覧に漏れがある可能性があります。",
+      "showingGroupsOfTotal": "Showing {{shown}} of {{total}} groups.",
+      "showingTagsOfTotal": "Showing {{shown}} of {{total}} tags.",
+      "unionHelp": "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection.",
+      "resolvedFeedCount": "{{count}} unique feeds matched",
+      "pausedSelectionWarning": "{{count}} matched feed(s) are paused and will be skipped until resumed.",
+      "inactiveFeedsHint": "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
     },
     "preview": {
       "button": "プレビュー",
@@ -1980,7 +2065,9 @@
         "source": "ソース",
         "reason": "理由"
       },
-      "loadError": "モニターのプレビューを読み込めませんでした。"
+      "loadError": "モニターのプレビューを読み込めませんでした。",
+      "tableAria": "Monitor preview items table",
+      "showingSample": "Showing {{shown}} of {{total}} candidates in preview."
     },
     "outputLinkage": {
       "label": "出力",
@@ -2017,7 +2104,25 @@
       }
     },
     "tableAria": "モニターの表",
-    "cloneReview": "対象範囲、フィルター、スケジュール、出力を引き継いだコピーを一時停止状態で作成しました。メールの宛先は消去し、メールと Chatbook への配信はオフにしました。有効にする前に確認してください。"
+    "cloneReview": "対象範囲、フィルター、スケジュール、出力を引き継いだコピーを一時停止状態で作成しました。メールの宛先は消去し、メールと Chatbook への配信はオフにしました。有効にする前に確認してください。",
+    "scopeCatalogTruncated": "Showing {{shown}} of {{total}} feed labels.",
+    "groupCatalogTruncated": "Showing {{shown}} of {{total}} group labels.",
+    "runNowAria": "Run {{name}} now",
+    "runNowDisabledAria": "Activate {{name}} to run it manually",
+    "searchPlaceholder": "Search monitors...",
+    "searchAria": "Search monitors",
+    "statusFilterAria": "Filter monitors by status",
+    "statusFilterAll": "All statuses",
+    "statusActive": "Active",
+    "statusInactive": "Inactive",
+    "clearFilters": "Clear filters",
+    "emptyNoFeeds": "Add feeds to this Watchlist first, then create a monitor to check them on a schedule.",
+    "emptyFiltered": "No monitors match your current filter.",
+    "empty": "No monitors yet. Create one to check feeds on a schedule.",
+    "emptyGoToFeeds": "Add feeds",
+    "previewMonitorAria": "Preview {{name}}",
+    "allScheduledTasks": "All scheduled tasks",
+    "viewActivity": "View Activity"
   },
   "filters": {
     "noFilters": "フィルターは設定されていません。すべての項目が含まれます。",
@@ -2084,7 +2189,22 @@
     "require": "取り込みルールへの一致を必須にする",
     "optional": "一致しない項目も許可",
     "policyHelp": "優先順に最初に一致したルールを適用します。フラグは取り込みに含まれません。無効な取り込みルールがあっても方針は適用されます。この端末での推定にはサンプルの項目のみを使用します。サーバーでは正規表現や日付の照合結果が異なる場合があります。",
-    "policyUnknown": "Depends on inherited policy"
+    "policyUnknown": "Depends on inherited policy",
+    "includeGatingLabel": "Include-only gating",
+    "includeGatingOn": "Require match (job override)",
+    "includeGatingOff": "Optional (job override)",
+    "includeGatingInheritOn": "Inherit (currently: On)",
+    "includeGatingInheritOff": "Inherit (currently: Off)",
+    "includeGatingInherit": "Inherit default",
+    "includeGatingOptionOn": "Require match",
+    "includeGatingOptionOff": "Optional",
+    "sampleTitlePlaceholder": "Sample article title...",
+    "sampleTitleAria": "Test filters on sample title",
+    "sampleSummaryPlaceholder": "Sample summary or body text (optional)...",
+    "sampleSummaryAria": "Test filters on sample text",
+    "sampleAuthorPlaceholder": "Sample author (optional)...",
+    "sampleAuthorAria": "Test filters on sample author",
+    "sampleDateAria": "Test filters on sample published date"
   },
   "schedule": {
     "presets": "スケジュールのプリセット",
@@ -2158,7 +2278,12 @@
     "intervalValue": "間隔",
     "intervalValueA11y": "間隔の値",
     "minuteA11y": "分",
-    "weekdayA11y": "曜日"
+    "weekdayA11y": "曜日",
+    "intervalUnitOption": {
+      "hours": "hours",
+      "minutes": "minutes"
+    },
+    "unappliedWarning": "Unapplied cron changes — click Apply to update the schedule."
   },
   "runs": {
     "title": "アクティビティ",
@@ -2189,7 +2314,11 @@
       "viewFailedRun": "最新の失敗した実行を表示",
       "filterFailed": "失敗した実行を表示",
       "failed": "{{count}} 件が失敗。",
-      "stalled": "{{count}} 件が停滞。"
+      "stalled": "{{count}} 件が停滞。",
+      "showFailedPartial": "Show failed & partial",
+      "showActive": "Show active runs",
+      "partial": "{{count}} partly completed.",
+      "viewNewestProblemRun": "View newest problem run"
     },
     "autoRefreshing": "自動更新中",
     "lastRefreshed": "最終更新 {{time}}",
@@ -2362,7 +2491,29 @@
       "talliesExportError": "集計を CSV でエクスポートできませんでした",
       "talliesExported": "集計を CSV でエクスポートしました",
       "cancelledTitle": "Cancelled by user",
-      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available."
+      "cancelledDescription": "This run was stopped before finishing. Items already collected remain available.",
+      "briefingPipelineSubtitle": "Inspect or retry individual report, audio, and delivery stages without re-running feed collection.",
+      "briefingPipelineTitle": "Briefing pipeline stages",
+      "retryStageAction": "Retry {{stage}}",
+      "stageRetryError": "Failed to retry briefing stage",
+      "stageRetrySkipped": "Stage retry was not started.",
+      "stageRetryStarted": "Retry started for {{stage}}.",
+      "stages": {
+        "composeAudioScript": "Compose audio script",
+        "deliverChatbook": "Chatbook delivery",
+        "deliverEmail": "Email delivery",
+        "generateAudio": "Generate audio",
+        "persistAudio": "Save audio",
+        "persistAudioScript": "Save audio script",
+        "persistText": "Save report",
+        "renderText": "Generate report"
+      },
+      "filterLogsPlaceholder": "Filter logs...",
+      "filterLogsAria": "Filter logs",
+      "logMatchCount": "{{matched}} / {{total}} lines",
+      "copyLogs": "Copy logs",
+      "noMatchingLogLines": "No matching log lines.",
+      "audioStatusContext": "audio status"
     },
     "sources": {
       "title": "この実行のフィード",
@@ -2389,7 +2540,19 @@
     },
     "exportError": "アクティビティを CSV でエクスポートできませんでした",
     "exported": "アクティビティを CSV でエクスポートしました",
-    "cancelConfirm": "Cancel this run?"
+    "cancelConfirm": "Cancel this run?",
+    "viewDetailsAria": "View details for run #{{id}}",
+    "openReportsAria": "Open reports for run #{{id}}",
+    "cancelRunConfirm": "Stop this active run now?",
+    "cancellingAria": "Cancelling run #{{id}}",
+    "cancelFailedRetryAria": "Cancel failed for run #{{id}}. Retry.",
+    "cancelRunAria": "Cancel run #{{id}}",
+    "empty": "No monitor activity yet. Run a monitor to see results here.",
+    "emptyFiltered": "No activity runs match your current filters.",
+    "statusFailedPartial": "Failed & partial",
+    "hideAdvancedColumns": "Hide advanced columns",
+    "showAdvancedColumns": "Show advanced columns",
+    "monitorFallback": "Monitor #{{id}}"
   },
   "items": {
     "description": "ウォッチリスト全体で、収集した更新、アラートの一致、ブリーフィングの候補を確認します。",
@@ -2520,7 +2683,7 @@
       "confirmSelectedUnreadTitle": "Mark selected updates as unread?",
       "queuedSelected": "Queued {{count}} selected updates for briefing.",
       "markSelectedUnread": "Mark selected unread",
-      "queueSelected": "Queue for briefing",
+      "queueSelected": "Queue for report",
       "report": "{{count}} 件からレポートを作成",
       "pageOnly": "ページやフィルターを変更するとチェックは解除されます。レポートキューは保持されます。",
       "singleRun": "レポートを作成するには、同じ実行の更新項目を選択してください。",
@@ -2556,7 +2719,8 @@
       "imported_one": "保存済みビューを {{count}} 件インポートしました。",
       "imported_other": "保存済みビューを {{count}} 件インポートしました。",
       "importPartialError_one": "保存済みビュー {{count}} 件をインポートできませんでした。再試行できます。",
-      "importPartialError_other": "保存済みビュー {{count}} 件をインポートできませんでした。再試行できます。"
+      "importPartialError_other": "保存済みビュー {{count}} 件をインポートできませんでした。再試行できます。",
+      "nameAria": "Saved view name"
     },
     "shortcuts": {
       "button": "ショートカット",
@@ -2582,7 +2746,11 @@
     },
     "live": {
       "selectionChanged": "{{source}}の{{title}}を選択しました（{{state}}）。",
-      "selectionCleared": "更新が選択されていません。"
+      "selectionCleared": "更新が選択されていません。",
+      "markedReviewed": "Marked {{title}} as read.",
+      "markedUnreviewed": "Marked {{title}} as unread.",
+      "queuedForReport": "Added {{title}} to the report queue.",
+      "removedFromReport": "Removed {{title}} from the report queue."
     },
     "alertSummary": {
       "openAlerts": "アラートを開く",
@@ -2626,7 +2794,7 @@
     "openCollections": "Open Collections",
     "saveToReadingListError": "Failed to save to Reading List.",
     "unstarItem": "Remove star / briefing queue (s)",
-    "starItem": "Star / queue for briefing (s)",
+    "starItem": "Queue for report (s)",
     "starred": "Starred",
     "star": "Star",
     "saveToReadingListHint": "Save to Reading List",
@@ -2646,7 +2814,26 @@
     "removeFromReportQueue": "レポートキューから削除",
     "addToReportQueue": "レポートキューに追加",
     "seedAlert": "記事からアラートを作成",
-    "descriptionRows": "説明の行数"
+    "descriptionRows": "説明の行数",
+    "openNotes": "Open Notes",
+    "openReadingList": "Open Reading List",
+    "queueForReport": "Queue for report",
+    "queueForReportHint": "Queue for report (s)",
+    "removeFromReportQueueHint": "Remove from report queue (s)",
+    "saveToNotes": "Save to Notes",
+    "saveToNotesError": "Failed to save to Notes.",
+    "saveToNotesHint": "Save article to Notes",
+    "savedToNotes": "Saved to Notes.",
+    "savedToNotesButton": "Saved to Notes",
+    "showHidden": "Show hidden",
+    "showHiddenTooltip": "Include filtered and duplicate items excluded from the default feed",
+    "articleImageAlt": "Article image",
+    "moreViews": "More views",
+    "filtersAndDisplay": "Filters",
+    "markReadHint": "Mark as read (m)",
+    "markUnreadHint": "Mark as unread (m)",
+    "openOriginalHint": "Open original article (o)",
+    "moreActions": "More actions"
   },
   "reports": {
     "builder": {
@@ -2690,7 +2877,9 @@
       "queueUnavailable": "Queued updates unavailable",
       "queuedCount": "キュー内の更新 {{count}} 件",
       "sourceCount": "ソース {{count}} 件",
-      "excludedCount": "キューに未追加の更新 {{count}} 件"
+      "excludedCount": "キューに未追加の更新 {{count}} 件",
+      "showingRunsOfTotal": "Showing {{shown}} of {{total}} recent runs.",
+      "open": "Create report"
     },
     "presets": {
       "cti": "CTI / OSINT（脅威情報）",
@@ -2794,7 +2983,8 @@
       "regenerated": "{{title}}を再生成しました。",
       "regenerateError": "{{title}}を再生成できませんでした。",
       "deliveryChangedSingle": "{{title}}の配信状態が更新されました。",
-      "deliveryChangedMultiple": "{{count}} 件のレポートの配信状態が更新されました。"
+      "deliveryChangedMultiple": "{{count}} 件のレポートの配信状態が更新されました。",
+      "deleted": "Deleted {{title}}."
     },
     "deliveryOverflowTitle": "その他の配信状態",
     "deliveryOverflowAria": "その他の配信状態を表示",
@@ -2904,7 +3094,41 @@
     "untitledReplacement": "Untitled report",
     "replacementHelp": "Original inputs for “{{title}}” are unavailable. Choose updates for a new report.",
     "cancelReplacement": "Cancel replacement",
-    "createReplacement": "New report from {{count}}"
+    "createReplacement": "New report from {{count}}",
+    "audioSkipBack": "Back 15 seconds",
+    "audioSkipForward": "Forward 15 seconds",
+    "audioSpeedAria": "Playback speed",
+    "audioSpeedLabel": "Speed",
+    "inlineAudioError": "Could not play audio inline. Open preview for details.",
+    "searchAria": "Search reports",
+    "searchPlaceholder": "Search reports...",
+    "stageRecoveryAvailable": "Stage recovery available",
+    "tabs": {
+      "aria": "Report sections",
+      "audio": "Audio",
+      "deliveryStages": "Delivery & Stages",
+      "evidence": "Evidence",
+      "report": "Report"
+    },
+    "typeFilter": {
+      "all": "All",
+      "audio": "Audio",
+      "written": "Written"
+    },
+    "typeFilterAria": "Filter by report type",
+    "deletedTitle": "Deleted {{title}}",
+    "deletedUndoDescription": "Undo restores this report to Reports.",
+    "deleteError": "Failed to delete report",
+    "deleteConfirmTitle": "Delete report?",
+    "deleteConfirmDescription": "\"{{title}}\" will be removed from Reports. You can undo right after deleting.",
+    "delete": "Delete",
+    "deleteAria": "Delete {{title}}",
+    "previewAria": "Preview {{title}}",
+    "regenerateAria": "Regenerate {{title}}",
+    "emptyFiltered": "No reports match your current filters.",
+    "empty": "No reports yet. Run a monitor or build a report from your Updates.",
+    "previewContext": "report preview",
+    "previewError": "Failed to load report content"
   },
   "templates": {
     "title": "テンプレート",
@@ -3011,7 +3235,13 @@
       "liveEmpty": "プレビューの内容はまだありません。少し待つとテンプレートがレンダリングされます。",
       "sampleDataOption": "Sample briefing data (built-in)",
       "sampleNote": "Live preview is rendering locally with built-in sample briefing data.",
-      "useSampleData": "Preview with sample data"
+      "useSampleData": "Preview with sample data",
+      "runAria": "Preview run or sample data",
+      "runLabel": "Monitor",
+      "context": "template preview",
+      "error": "Preview failed",
+      "flowCheckContext": "template flow check",
+      "flowCheckError": "Flow-check failed"
     },
     "docs": {
       "tab": "変数",
@@ -3086,7 +3316,7 @@
       "title": "Visual block composer",
       "addBlock": "Add {{label}}",
       "addRawCode": "Add Raw Code",
-      "sectionGeneration": "Manual section generation",
+      "sectionGeneration": "Run-backed section draft (deterministic)",
       "selectRunPlaceholder": "Select run for section generation",
       "emptyTitle": "No visual blocks yet",
       "emptyDescription": "Add blocks above to start building this template.",
@@ -3104,7 +3334,20 @@
         "long": "Long"
       },
       "sourcePlaceholder": "Block content/Jinja source",
-      "generateDisabledHint": "Select a completed run above to generate this section with AI."
+      "generateDisabledHint": "Select a completed run above to generate this section with AI.",
+      "blocks": {
+        "CtaFooterBlock": "CTA Footer",
+        "FinalFlowCheckBlock": "Final Flow Check",
+        "GroupSectionBlock": "Group Section",
+        "HeaderBlock": "Header",
+        "IntroSummaryBlock": "Intro Summary",
+        "ItemLoopBlock": "Item Loop",
+        "RawCodeBlock": "Raw Code"
+      },
+      "lengthAria": "{{label}} length",
+      "promptAria": "{{label}} prompt",
+      "sourceAria": "{{label}} content source",
+      "styleAria": "{{label}} style hint"
     },
     "flowCheck": {
       "title": "Final flow-check",
@@ -3118,19 +3361,34 @@
       "reject": "Reject",
       "revert": "Revert",
       "sampleEmptySections": "Add at least one section to run flow-check against sample data.",
-      "run": "Run flow-check"
+      "run": "Run flow-check",
+      "selectCompletedRunTooltip": "Select a completed run to run structural lint"
     },
     "hideReferencePanel": "Hide variables & snippets",
     "showReferencePanel": "Show variables & snippets",
     "formatLockedHint": "Format is locked after creation to keep template keys consistent.",
     "snippets": {
       "searchPlaceholder": "Search snippets…",
-      "empty": "No matching snippets found."
+      "empty": "No matching snippets found.",
+      "categories": {
+        "basic": "Basic",
+        "conditional": "Conditional",
+        "groups": "Groups",
+        "summary": "Summary"
+      }
     },
     "insert": "Insert",
     "variables": {
       "searchPlaceholder": "Search variables…",
-      "empty": "No matching variables found."
+      "empty": "No matching variables found.",
+      "categories": {
+        "conditional": "Conditional / Summary",
+        "groups": "Groups",
+        "item": "Item (inside loop)",
+        "job": "Job",
+        "run": "Run",
+        "top_level": "Top-level"
+      }
     },
     "assignedSuccess": "Assigned {{template}} to {{monitor}}.",
     "assignError": "Failed to assign template to monitor.",
@@ -3139,8 +3397,28 @@
     "assignToMonitor": "Assign to monitor",
     "assignModalTitle": "Assign template to monitor",
     "assignAction": "Assign",
-    "assignModalDescription": "Choose a monitor to use \\",
-    "assignMonitorPlaceholder": "Select a monitor"
+    "assignModalDescription": "Choose a monitor to use \"{{name}}\" for its written briefings.",
+    "assignMonitorPlaceholder": "Select a monitor",
+    "context": "template",
+    "readOnlyCannotDelete": "Published default templates are read-only",
+    "readOnlyDefaultBadge": "Read-only default — Save as copy",
+    "readOnlyDefaultDescription": "Published default templates cannot be overwritten in place. Save a copy to customize this template.",
+    "readOnlySaveError": "Published default templates are read-only. Click \"Save as copy\" to save your changes under a new name.",
+    "saveAsCopy": "Save as copy",
+    "saveAsCopyNotice": "Saving as a new editable copy ({{name}}). You can customize the name before saving.",
+    "saveCopyAction": "Save copy",
+    "validationContext": "template syntax",
+    "validationUnavailable": "Template syntax check could not reach the server.",
+    "validationUnavailableWarning": "Server syntax check was unavailable; proceeding to save.",
+    "validationWarningTitle": "Syntax verification unavailable",
+    "viewOrCopy": "View / Save as copy",
+    "sharedWithCollectionsNotice": "Templates are shared across your Watchlists and Collections outputs.",
+    "assignCurrentTemplate": "Currently using: {{current}}. Assigning updates the monitor format to {{format}} and clears any pinned version.",
+    "assignNoCurrentTemplate": "Currently using default briefing template. Assigning sets format to {{format}}.",
+    "assignToMonitorAria": "Assign {{name}} to monitor",
+    "viewOrCopyAria": "View or copy {{name}}",
+    "editAria": "Edit {{name}}",
+    "deleteAria": "Delete {{name}}"
   },
   "settings": {
     "title": "設定",
@@ -3182,7 +3460,10 @@
         "subscribed": "含める",
         "topic": "Tracked topic"
       },
-      "trackedTopicsTitle": "Tracked topics"
+      "trackedTopicsTitle": "Tracked topics",
+      "movedHint": "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics.",
+      "openInAlerts": "Open Tracked topics in Alerts",
+      "showingMonitorsOfTotal": "Showing {{shown}} of {{total}} monitors."
     },
     "notificationsLink": "Notification preferences"
   },
@@ -3231,12 +3512,27 @@
     "statusLabel": "状態",
     "tagsLabel": "タグ",
     "tagsPlaceholder": "ランサムウェア, 病院",
-    "updated": "ウォッチリストを更新しました"
+    "updated": "ウォッチリストを更新しました",
+    "showingOfTotal": "Showing {{shown}} of {{total}} watchlists — type to filter or switch pages.",
+    "morePagesHint": "Showing {{shown}} watchlists on this page — use page controls to browse more.",
+    "emptyPresets": {
+      "newsTitle": "Daily News Digest",
+      "newsDescription": "Track developing news with a scheduled written briefing and optional spoken audio.",
+      "ctiTitle": "CTI / Advisory Watch",
+      "ctiDescription": "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules.",
+      "researchTitle": "Research & Release Tracker",
+      "researchDescription": "Follow releases, papers, or blogs and turn new updates into a clean written digest.",
+      "opmlDescription": "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+    }
   },
   "audioProvider": {
     "title": "利用できる音声プロバイダーがありません",
     "action": "音声設定を開く",
-    "description": "このサーバーで音声プロバイダーが使えるようになるまで、音声の生成は失敗します。テキストのブリーフィングには影響しません。"
+    "description": "このサーバーで音声プロバイダーが使えるようになるまで、音声の生成は失敗します。テキストのブリーフィングには影響しません。",
+    "noVoicesDescription": "The speech service is reachable, but no voices are configured for audio briefings. Written briefings are not affected.",
+    "noVoicesTitle": "No speech voices available",
+    "unknownDescription": "Audio briefings may fail if a speech provider is not configured on this server. Written briefings are not affected.",
+    "unknownTitle": "Speech provider status could not be verified"
   },
   "setupRequired": "ウォッチリストでフィードの監視、スケジュールされたジョブの実行、出力の保存を行うには、接続済みの tldw サーバーが必要です。",
   "catalog": {
@@ -3359,7 +3655,8 @@
     "appliedSummary_other": "{{count}} 件のフィードを {{name}} に追加しました。",
     "appliedSummaryWithExisting_one": "{{count}} 件の新しいフィード（{{existing}} 件は追跡済み）を {{name}} に追加しました。",
     "appliedSummaryWithExisting_other": "{{count}} 件の新しいフィード（{{existing}} 件は追跡済み）を {{name}} に追加しました。",
-    "discoverMoreWithAi": "AI でさらに探す"
+    "discoverMoreWithAi": "AI でさらに探す",
+    "emptyCardDescription": "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
   },
   "setup": {
     "scheduledSuccess": "ブリーフィングを予約しました。フィード、フィルター、配信は「モニター」で編集できます。",
@@ -3394,5 +3691,17 @@
     "saved": "下書きの保存日時は {{date}} です。",
     "reportFields": "タイトルとレポート設定を保存します。再開するにはこの実行を開き直すか、同じ記事にチェックを入れてください。生成前に現在の入力内容を確認してください。",
     "briefingFields": "選択済みの既存フィード、スケジュール、執筆設定を保存します。復元後にフィードを確認してください。URL、配信、音声、提供元、テスト結果は保存されません。新規作成前に、テスト済みの下書きが「モニター」にないか確認してください。"
+  },
+  "allWatchlists": {
+    "noResults": "No matching watchlists"
+  },
+  "forms": {
+    "discardTitle": "Discard unsaved changes?",
+    "discardBody": "You have unsaved edits in this form. Closing now will discard them.",
+    "discardAction": "Discard changes",
+    "keepEditing": "Keep editing"
+  },
+  "header": {
+    "moreActionsAria": "Watchlist actions"
   }
 }

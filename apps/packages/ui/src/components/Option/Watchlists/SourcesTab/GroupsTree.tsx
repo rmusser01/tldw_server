@@ -14,6 +14,7 @@ import {
   isGroupParentAssignmentCyclic
 } from "./group-hierarchy"
 import { trackWatchlistsPreventionTelemetry } from "@/utils/watchlists-prevention-telemetry"
+import { useRestoreFocusOnClose } from "../shared/focus-management"
 
 interface GroupsTreeProps {
   groups: WatchlistGroup[]
@@ -84,6 +85,7 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
   const { t } = useTranslation(["watchlists", "common"])
   const message = useAntdMessage()
   const [editorOpen, setEditorOpen] = useState(false)
+  useRestoreFocusOnClose(editorOpen)
   const [editorMode, setEditorMode] = useState<"create" | "edit">("create")
   const [saving, setSaving] = useState(false)
   const [compactViewport, setCompactViewport] = useState<boolean>(isBelowXlViewport)
@@ -323,6 +325,7 @@ export const GroupsTree: React.FC<GroupsTreeProps> = ({
       ))}
 
       <Modal
+        rootClassName="watchlists-portal"
         title={
           editorMode === "edit"
             ? t("watchlists:groups.edit", "Edit Group")

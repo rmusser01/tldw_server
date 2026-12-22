@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => ({
   restoreWatchlistSourceMock: vi.fn(),
   updateWatchlistSourceMock: vi.fn(),
   sourceFormModalProps: { current: null as any },
+  groupsTreeProps: { current: null as any },
   showUndoNotificationMock: vi.fn(),
   i18nRef: { current: null as ReturnType<typeof i18next.createInstance> | null },
   translate: (key: string, defaultValue?: unknown, options?: Record<string, unknown>) => {
@@ -240,7 +241,10 @@ vi.mock("../SourceFormModal", () => ({
 }))
 
 vi.mock("../GroupsTree", () => ({
-  GroupsTree: () => null
+  GroupsTree: (props: any) => {
+    mocks.groupsTreeProps.current = props
+    return null
+  }
 }))
 
 vi.mock("../SourcesBulkImport", () => ({
@@ -378,7 +382,8 @@ describe("SourcesTab advanced details disclosure", () => {
       .find(Boolean)
     expect(healthyBadge).toHaveAttribute("data-ds-variant", "success")
 
-    fireEvent.click(screen.getByTestId("watchlists-sources-advanced-toggle"))
+    fireEvent.click(screen.getByTestId("watchlists-sources-tools-menu"))
+    fireEvent.click(await screen.findByTestId("watchlists-sources-advanced-toggle"))
 
     await waitFor(() => {
       expect(screen.getByText("tech")).toBeInTheDocument()
@@ -519,7 +524,8 @@ describe("SourcesTab advanced details disclosure", () => {
       })
       expect(document.querySelectorAll("[data-testid^='source-compact-summary-']")).toHaveLength(feedCount)
 
-      fireEvent.click(screen.getByTestId("watchlists-sources-advanced-toggle"))
+      fireEvent.click(screen.getByTestId("watchlists-sources-tools-menu"))
+    fireEvent.click(await screen.findByTestId("watchlists-sources-advanced-toggle"))
 
       await waitFor(() => {
         expect(screen.getAllByText("tech").length).toBeGreaterThan(0)
@@ -707,5 +713,82 @@ describe("SourcesTab advanced details disclosure", () => {
 
     await waitFor(() => expect(mocks.updateWatchlistSourceMock).toHaveBeenCalledWith(101, { active: true }))
     expect(mocks.getSourceSeenStatsMock).not.toHaveBeenCalled()
+  })
+
+  it("wires server health_status filtering, paused_count bulk resume across pages, and server group source counts", async () => {
+    const activeFeed = buildSource(101)
+    const pausedPageTwoFeed = { ...buildSource(202), active: false, status: "paused:404", consec_errors: 6 }
+    mocks.storeStateRef.current = baseState({
+      sources: [activeFeed],
+      sourcesTotal: 25,
+      selectedWatchlistId: 9,
+      groups: [
+        { id: 7, name: "Security", description: null, parent_group_id: null, source_count: 14 }
+      ]
+    })
+    mocks.fetchWatchlistSourcesMock.mockImplementation(async (params: any) => {
+      if (params?.health_status === "paused") {
+        return {
+          items: [pausedPageTwoFeed],
+          total: 1,
+          paused_count: 1,
+          page: 1,
+          size: params.size ?? 20,
+          has_more: false
+        }
+      }
+      return {
+        items: [activeFeed],
+        total: 25,
+        paused_count: 3,
+        page: 1,
+        size: params?.size ?? 20,
+        has_more: true
+      }
+    })
+    mocks.fetchWatchlistGroupsMock.mockResolvedValue({
+      items: [{ id: 7, name: "Security", description: null, parent_group_id: null, source_count: 14 }],
+      total: 1
+    })
+    mocks.updateWatchlistSourceMock.mockResolvedValue({ ...pausedPageTwoFeed, active: true })
+
+    render(<SourcesTab />)
+
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistGroupsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ watchlist_id: 9 }),
+        expect.any(AbortSignal)
+      )
+    })
+    await waitFor(() => {
+      expect(mocks.groupsTreeProps.current?.sourceCountsByGroupId).toEqual({ 7: 14 })
+    })
+
+    // Server-provided paused_count appears even when page 1 only contains active sources
+    const resumePausedBtn = await screen.findByTestId("watchlists-sources-resume-paused")
+    expect(resumePausedBtn).toHaveTextContent("Resume paused (3)")
+
+    // Clicking Resume paused fetches server-filtered paused sources across pages and resumes them
+    fireEvent.click(resumePausedBtn)
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistSourcesMock).toHaveBeenCalledWith(
+        expect.objectContaining({ health_status: "paused", watchlist_id: 9 })
+      )
+    })
+    await waitFor(() => {
+      expect(mocks.updateWatchlistSourceMock).toHaveBeenCalledWith(202, { active: true })
+    })
+
+    // Selecting "Error / Backoff" sends health_status: "error" to the server
+    mocks.fetchWatchlistSourcesMock.mockClear()
+    fireEvent.change(screen.getByTestId("watchlists-sources-health-filter"), {
+      target: { value: "error" }
+    })
+    await waitFor(() => {
+      expect(mocks.fetchWatchlistSourcesMock).toHaveBeenCalledWith(
+        expect.objectContaining({ health_status: "error", watchlist_id: 9 }),
+        expect.any(AbortSignal)
+      )
+    })
   })
 })

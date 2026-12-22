@@ -1,10 +1,11 @@
 import React from "react"
 import { smoothScrollBehavior } from "@/utils/reduced-motion"
-import { Button, Input, InputNumber, Select, Switch, Tag, Tooltip } from "antd"
+import { Button, Input, InputNumber, Select, Switch, Tooltip } from "antd"
 import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { ArrowDown, ArrowUp, Code2, Plus, Trash2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/primitives/Badge"
+import { tagColorToBadgeVariant } from "../shared/StatusTag"
 import type { FilterAction, FilterType, WatchlistFilter } from "@/types/watchlists"
 import {
   evaluatePreviewItems,
@@ -16,6 +17,7 @@ interface FilterBuilderProps {
   value: WatchlistFilter[]
   onChange: (filters: WatchlistFilter[]) => void
   requireInclude?: boolean | null
+  inheritedRequireInclude?: boolean | null
   onRequireIncludeChange?: (value: boolean | null) => void
   preview?: {
     loading?: boolean
@@ -136,10 +138,22 @@ const getRegexValidationError = (pattern: unknown, flags: unknown): string | nul
   }
 }
 
+// Stable client-side keys per filter rule object (not persisted to API payloads).
+const FILTER_RULE_KEYS = new WeakMap<WatchlistFilter, string>()
+let nextFilterRuleKeyId = 1
+const getFilterKey = (filter: WatchlistFilter): string => {
+  const existing = FILTER_RULE_KEYS.get(filter)
+  if (existing) return existing
+  const assigned = `filter-rule-${nextFilterRuleKeyId++}`
+  FILTER_RULE_KEYS.set(filter, assigned)
+  return assigned
+}
+
 export const FilterBuilder: React.FC<FilterBuilderProps> = ({
   value,
   onChange,
   requireInclude = null,
+  inheritedRequireInclude = null,
   onRequireIncludeChange,
   preview
 }) => {
@@ -151,11 +165,22 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
   const [advancedError, setAdvancedError] = React.useState<string | null>(null)
   const [sampleTitle, setSampleTitle] = React.useState("")
   const [sampleSummary, setSampleSummary] = React.useState("")
+  const [sampleAuthor, setSampleAuthor] = React.useState("")
+  const [samplePublishedAt, setSamplePublishedAt] = React.useState("")
+
+  const effectiveRequireInclude =
+    requireInclude !== null
+      ? requireInclude
+      : typeof inheritedRequireInclude === "boolean"
+        ? inheritedRequireInclude
+        : null
 
   const sampleTestResult = React.useMemo(() => {
     const trimmedTitle = sampleTitle.trim()
     const trimmedSummary = sampleSummary.trim()
-    if (!trimmedTitle && !trimmedSummary) return null
+    const trimmedAuthor = sampleAuthor.trim()
+    const trimmedDate = samplePublishedAt.trim()
+    if (!trimmedTitle && !trimmedSummary && !trimmedAuthor && !trimmedDate) return null
     const outcome = evaluatePreviewItems(
       [
         {
@@ -163,14 +188,16 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
           source_type: "rss",
           title: trimmedTitle || null,
           summary: trimmedSummary || null,
+          author: trimmedAuthor || null,
+          published_at: trimmedDate || null,
           decision: "ingest"
         }
       ],
       value,
-      { requireInclude }
+      { requireInclude: effectiveRequireInclude }
     )
     return outcome.items[0] ?? null
-  }, [sampleTitle, sampleSummary, value, requireInclude])
+  }, [sampleTitle, sampleSummary, sampleAuthor, samplePublishedAt, value, effectiveRequireInclude])
 
   const getFilterSummary = React.useCallback(
     (filter: WatchlistFilter): string => {
@@ -256,7 +283,15 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
 
   const handleUpdateFilter = (index: number, updates: Partial<WatchlistFilter>) => {
     const newFilters = [...value]
-    newFilters[index] = { ...newFilters[index], ...updates }
+    const previous = newFilters[index]
+    const updated: WatchlistFilter = { ...previous, ...updates }
+    if (previous) {
+      const existingKey = FILTER_RULE_KEYS.get(previous)
+      if (existingKey) {
+        FILTER_RULE_KEYS.set(updated, existingKey)
+      }
+    }
+    newFilters[index] = updated
     onChange(newFilters)
   }
 
@@ -386,6 +421,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
           <div className="flex-1 space-y-2">
             <Select
               mode="tags"
+              aria-label={`Filter ${index + 1} keywords`}
               placeholder={t("watchlists:filters.keywordsPlaceholder", "Enter keywords")}
               value={(filterValue.keywords as string[]) || []}
               onChange={(keywords) =>
@@ -397,6 +433,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
               tokenSeparators={[","]}
             />
             <Select
+              aria-label={`Filter ${index + 1} keyword match mode`}
               value={(filterValue.match as string) || (filterValue.mode as string) || "any"}
               onChange={(match) =>
                 handleUpdateFilter(index, {
@@ -417,6 +454,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
         return (
           <Select
             mode="tags"
+            aria-label={`Filter ${index + 1} authors`}
             placeholder={t("watchlists:filters.authorsPlaceholder", "Enter author names")}
             value={(filterValue.names as string[]) || (filterValue.authors as string[]) || []}
             onChange={(names) =>
@@ -435,6 +473,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
           <div className="flex-1 space-y-2">
             <div className="flex gap-2">
               <Input
+                aria-label={`Filter ${index + 1} regex pattern`}
                 placeholder={t("watchlists:filters.regexPlaceholder", "Regular expression pattern")}
                 value={(filterValue.pattern as string) || ""}
                 onChange={(e) =>
@@ -445,6 +484,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                 className="flex-1"
               />
               <Select
+                aria-label={`Filter ${index + 1} regex field`}
                 value={(filterValue.field as string) || "title"}
                 onChange={(field) =>
                   handleUpdateFilter(index, {
@@ -460,6 +500,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                 ]}
               />
               <Input
+                aria-label={`Filter ${index + 1} regex flags`}
                 placeholder={t("watchlists:filters.regexFlags", "Flags")}
                 value={(filterValue.flags as string) || ""}
                 onChange={(e) =>
@@ -492,6 +533,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
           <div className="flex-1 flex gap-2 items-center">
             <Input
               type="date"
+              aria-label={`Filter ${index + 1} start date`}
               placeholder={t("watchlists:filters.startDate", "Start date")}
               value={(filterValue.since as string) || (filterValue.start as string) || ""}
               onChange={(e) =>
@@ -504,6 +546,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
             <span className="text-text-subtle">to</span>
             <Input
               type="date"
+              aria-label={`Filter ${index + 1} end date`}
               placeholder={t("watchlists:filters.endDate", "End date")}
               value={(filterValue.until as string) || (filterValue.end as string) || ""}
               onChange={(e) =>
@@ -534,6 +577,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
             </div>
             <Switch
               size="small"
+              aria-label={t("watchlists:filters.advancedMode", "Advanced JSON")}
               checked={advancedMode}
               onChange={(checked) => {
                 setAdvancedMode(checked)
@@ -548,6 +592,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <Select
             className="min-w-56 flex-1"
+            aria-label={t("watchlists:filters.selectPreset", "Select a preset")}
             value={selectedPresetId}
             onChange={setSelectedPresetId}
             allowClear
@@ -581,38 +626,80 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
 
       {onRequireIncludeChange && (
         <div
-          className="rounded-lg border border-border bg-surface p-3 space-y-1.5"
+          className="rounded-lg border border-border bg-surface p-3 space-y-2"
           data-testid="filter-require-include-section"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-medium">Include-only gating</span>
-              <Badge variant={requireInclude === true ? "primary" : requireInclude === false ? "secondary" : "info"} size="sm">
+              <span className="text-sm font-medium">
+                {t("watchlists:filters.includeGatingLabel", "Include-only gating")}
+              </span>
+              <Badge
+                variant={requireInclude === true ? "primary" : requireInclude === false ? "secondary" : "info"}
+                size="sm"
+              >
                 {requireInclude === true
-                  ? "On (job override)"
+                  ? t("watchlists:filters.includeGatingOn", "Require match (job override)")
                   : requireInclude === false
-                    ? "Off (job override)"
-                    : "Inherit default"}
+                    ? t("watchlists:filters.includeGatingOff", "Optional (job override)")
+                    : inheritedRequireInclude === true
+                      ? t("watchlists:filters.includeGatingInheritOn", "Inherit (currently: On)")
+                      : inheritedRequireInclude === false
+                        ? t("watchlists:filters.includeGatingInheritOff", "Inherit (currently: Off)")
+                        : t("watchlists:filters.includeGatingInherit", "Inherit default")}
               </Badge>
             </div>
-            <div className="flex items-center gap-2">
-              {requireInclude !== null && (
-                <Button
-                  size="small"
-                  type="text"
-                  onClick={() => onRequireIncludeChange(null)}
-                  data-testid="filter-require-include-reset"
-                >
-                  Use default
-                </Button>
-              )}
-              <Switch
-                size="small"
-                checked={requireInclude === true}
-                aria-label="Include-only gating"
-                data-testid="filter-require-include-switch"
-                onChange={(checked) => onRequireIncludeChange(checked)}
-              />
+            <div
+              className="inline-flex flex-wrap items-center gap-1 rounded-md border border-border bg-bg p-0.5 text-xs"
+              role="group"
+              aria-label={t("watchlists:filters.includeGatingLabel", "Include-only gating")}
+              data-testid="filter-require-include-segmented"
+            >
+              {(
+                [
+                  {
+                    key: "inherit",
+                    val: null as boolean | null,
+                    testId: "filter-require-include-inherit",
+                    label:
+                      inheritedRequireInclude === true
+                        ? t("watchlists:filters.includeGatingInheritOn", "Inherit (currently: On)")
+                        : inheritedRequireInclude === false
+                          ? t("watchlists:filters.includeGatingInheritOff", "Inherit (currently: Off)")
+                          : t("watchlists:filters.includeGatingInherit", "Inherit default")
+                  },
+                  {
+                    key: "on",
+                    val: true as boolean | null,
+                    testId: "filter-require-include-on",
+                    label: t("watchlists:filters.includeGatingOptionOn", "Require match")
+                  },
+                  {
+                    key: "off",
+                    val: false as boolean | null,
+                    testId: "filter-require-include-off",
+                    label: t("watchlists:filters.includeGatingOptionOff", "Optional")
+                  }
+                ] as const
+              ).map((option) => {
+                const selected = requireInclude === option.val
+                return (
+                  <button
+                    key={option.key}
+                    type="button"
+                    aria-pressed={selected}
+                    data-testid={option.testId}
+                    onClick={() => onRequireIncludeChange(option.val)}
+                    className={
+                      selected
+                        ? "rounded px-2 py-1 font-medium bg-primary text-primary-foreground"
+                        : "rounded px-2 py-1 text-text-muted hover:text-text"
+                    }
+                  >
+                    {option.label}
+                  </button>
+                )
+              })}
             </div>
           </div>
           <div className="text-xs text-text-muted">
@@ -627,6 +714,7 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
             {t("watchlists:filters.advancedHelp", "Edit filters as raw JSON")}
           </div>
           <Input.TextArea
+            aria-label={t("watchlists:filters.advancedHelp", "Edit filters as raw JSON")}
             value={advancedJson}
             onChange={(e) => {
               setAdvancedJson(e.target.value)
@@ -669,7 +757,8 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
       ) : (
         value.map((filter, index) => (
           <div
-            key={index}
+            key={getFilterKey(filter)}
+            data-testid={`filter-rule-row-${index}`}
             className="space-y-2 border border-border rounded-lg bg-surface p-3"
           >
             <div className="flex flex-wrap items-start gap-3">
@@ -691,9 +780,9 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                 options={FILTER_ACTIONS.map((a) => ({
                   ...a,
                   label: (
-                    <Tag color={a.color} className="m-0">
+                    <Badge variant={tagColorToBadgeVariant(a.color)} size="sm">
                       {a.label}
-                    </Tag>
+                    </Badge>
                   )
                 }))}
               />
@@ -788,17 +877,33 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
             size="small"
             value={sampleTitle}
             onChange={(e) => setSampleTitle(e.target.value)}
-            placeholder="Sample article title..."
-            aria-label="Test filters on sample title"
+            placeholder={t("watchlists:filters.sampleTitlePlaceholder", "Sample article title...")}
+            aria-label={t("watchlists:filters.sampleTitleAria", "Test filters on sample title")}
             data-testid="filter-sample-title-input"
           />
           <Input
             size="small"
             value={sampleSummary}
             onChange={(e) => setSampleSummary(e.target.value)}
-            placeholder="Sample summary or body text (optional)..."
-            aria-label="Test filters on sample text"
+            placeholder={t("watchlists:filters.sampleSummaryPlaceholder", "Sample summary or body text (optional)...")}
+            aria-label={t("watchlists:filters.sampleSummaryAria", "Test filters on sample text")}
             data-testid="filter-sample-summary-input"
+          />
+          <Input
+            size="small"
+            value={sampleAuthor}
+            onChange={(e) => setSampleAuthor(e.target.value)}
+            placeholder={t("watchlists:filters.sampleAuthorPlaceholder", "Sample author (optional)...")}
+            aria-label={t("watchlists:filters.sampleAuthorAria", "Test filters on sample author")}
+            data-testid="filter-sample-author-input"
+          />
+          <Input
+            type="date"
+            size="small"
+            value={samplePublishedAt}
+            onChange={(e) => setSamplePublishedAt(e.target.value)}
+            aria-label={t("watchlists:filters.sampleDateAria", "Test filters on sample published date")}
+            data-testid="filter-sample-date-input"
           />
         </div>
         {sampleTestResult && (
@@ -882,9 +987,9 @@ export const FilterBuilder: React.FC<FilterBuilderProps> = ({
                           {item.title || item.url || t("watchlists:runs.detail.itemsUntitled", "Untitled")}
                         </div>
                         <div className="shrink-0 flex items-center gap-1">
-                          <Tag color={item.preview_decision === "depends" ? "gold" : item.preview_decision === "ingest" ? "green" : "red"} className="m-0">
+                          <Badge variant={item.preview_decision === "depends" ? "warning" : item.preview_decision === "ingest" ? "success" : "danger"} size="sm">
                             {item.preview_decision}
-                          </Tag>
+                          </Badge>
                           <span className="text-text-subtle">{reason}</span>
                         </div>
                       </div>

@@ -6541,6 +6541,34 @@ class CollectionsDatabase:
             self.update_audiobook_output_usage(-size_bytes, connection=connection)
         return ok
 
+    def restore_output_artifact(self, output_id: int) -> bool:
+        with self.transaction() as conn:
+            candidate = self.backend.execute(
+                "SELECT id, type, metadata_json, storage_path, deleted FROM outputs WHERE id = ? AND user_id = ? AND purge_state IS NULL",
+                (output_id, self.user_id),
+                connection=conn,
+            ).first
+            if not candidate or int(candidate["deleted"] or 0) == 0:
+                return False
+            output_type = candidate["type"]
+            should_increment = _is_audiobook_output_type(output_type)
+            if should_increment:
+                self.lock_audiobook_usage(conn)
+            size_bytes = None
+            if should_increment:
+                size_bytes = _extract_output_byte_size(candidate["metadata_json"])
+                if size_bytes is None:
+                    size_bytes = _resolve_output_size_bytes(self.user_id, candidate["storage_path"])
+            res = self.backend.execute(
+                "UPDATE outputs SET deleted = 0, deleted_at = NULL WHERE id = ? AND user_id = ? AND deleted = 1 AND purge_state IS NULL",
+                (output_id, self.user_id),
+                connection=conn,
+            )
+            ok = res.rowcount > 0
+            if ok and should_increment and size_bytes:
+                self.update_audiobook_output_usage(size_bytes, connection=conn)
+            return ok
+
     def get_output_artifact_by_title(self, title: str, format_: str | None = None, include_deleted: bool = False, *, connection: Any | None = None) -> CollectionsDatabase.OutputArtifactRow:
         where = ["user_id = ?", "title = ?"]
         params: list[Any] = [self.user_id, title]

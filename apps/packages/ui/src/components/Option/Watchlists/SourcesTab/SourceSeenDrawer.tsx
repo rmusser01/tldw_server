@@ -23,6 +23,8 @@ import { useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQu
 import type { WatchlistSource, WebSubStatus } from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
+import { useRestoreFocusOnClose } from "../shared/focus-management"
+import { mapWatchlistsError } from "../shared/watchlists-error"
 import { SourceHealthSummary } from "./SourceHealthSummary"
 
 interface SourceSeenDrawerProps {
@@ -69,6 +71,7 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
   const { t } = useTranslation(["watchlists", "common"])
   const message = useAntdMessage()
   const { isConstrained } = useWatchlistsViewport()
+  useRestoreFocusOnClose(open)
   const [resetting, setResetting] = useState(false)
   const [webSubMutating, setWebSubMutating] = useState(false)
   const [targetUserId, setTargetUserId] = useState<number | null>(null)
@@ -86,7 +89,12 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
   const stats = statsQuery.data
   const loading = statsQuery.isFetching
   const error = statsQuery.error
-    ? statsQuery.error.message || "Failed to load seen stats"
+    ? mapWatchlistsError(statsQuery.error, {
+        t,
+        context: t("watchlists:sources.seen.context", "seen stats"),
+        fallbackMessage: t("watchlists:sources.seen.loadError", "Failed to load seen stats"),
+        operationLabel: t("watchlists:errors.operation.load", "load")
+      }).description
     : null
   const loadStats = () => void statsQuery.refetch()
 
@@ -189,6 +197,7 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
 
   return (
     <Drawer
+      rootClassName="watchlists-portal"
       title={title}
       placement="right"
       onClose={onClose}
@@ -394,6 +403,7 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
               </div>
               <Space>
                 <InputNumber
+                  aria-label={t("watchlists:sources.seen.targetUserId", "User ID")}
                   placeholder={t("watchlists:sources.seen.targetUserId", "User ID")}
                   value={targetUserId}
                   onChange={(val) => setTargetUserId(val)}
