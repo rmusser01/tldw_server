@@ -629,12 +629,66 @@ def test_published_v93_postgres_reviews_upgrade_and_write(db_factory, collided_c
 
 
 def test_chat_macro_branch_linked_columns_upgrade_parity(db_factory, monkeypatch):
+    linked_columns = (
+        "execution_strategy",
+        "fallback_reason",
+        "retention_intent",
+        "retention_source",
+        "acp_root_session_id",
+        "acp_latest_session_id",
+        "acp_generation",
+        "acp_history_revision",
+        "acp_history_status",
+        "acp_runtime_status",
+        "acp_active_receipt_id",
+        "acp_cleanup_receipt_id",
+        "acp_history_expires_at",
+    )
     with monkeypatch.context() as historical:
         historical.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 104)
         historical.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 110)
         old = db_factory()
     postgres = old.backend_type.value == "postgresql"
     with old.transaction() as connection:
+        if postgres:
+            for column in linked_columns:
+                old.backend.execute(
+                    f"ALTER TABLE chat_macro_run_branches DROP COLUMN IF EXISTS {column}",  # nosec B608
+                    connection=connection,
+                )
+        else:
+            old.backend.execute("DROP TABLE chat_macro_run_branches", connection=connection)
+            old.backend.execute(
+                """
+                CREATE TABLE chat_macro_run_branches (
+                  branch_id            TEXT PRIMARY KEY,
+                  run_id               TEXT NOT NULL REFERENCES chat_macro_runs(run_id) ON DELETE CASCADE,
+                  step_id              TEXT NOT NULL,
+                  label                TEXT,
+                  status               TEXT NOT NULL DEFAULT 'pending',
+                  attempt_count        INTEGER NOT NULL DEFAULT 0,
+                  prompt_digest        TEXT,
+                  output_text          TEXT,
+                  citations            TEXT NOT NULL DEFAULT '[]',
+                  usage                TEXT NOT NULL DEFAULT '{}',
+                  acp_child_session_id TEXT,
+                  retained             BOOLEAN NOT NULL DEFAULT 0,
+                  error_code           TEXT,
+                  error_message        TEXT,
+                  created_at           DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  completed_at         DATETIME
+                )
+                """,
+                connection=connection,
+            )
+            old.backend.execute(
+                "CREATE UNIQUE INDEX idx_chat_macro_run_branches_run_step ON chat_macro_run_branches(run_id, step_id)",
+                connection=connection,
+            )
+        pre_columns = {
+            row["name"] for row in old.backend.get_table_info("chat_macro_run_branches", connection=connection)
+        }
+        assert pre_columns.isdisjoint(linked_columns)
         old.backend.execute(
             "INSERT INTO chat_macro_runs (run_id, user_id, macro_name, macro_command) VALUES (?, ?, ?, ?)",
             ("r-linked", "7", "wrapup", "wrapup"),
@@ -658,21 +712,7 @@ def test_chat_macro_branch_linked_columns_upgrade_parity(db_factory, monkeypatch
             row["name"]
             for row in upgraded.backend.get_table_info("chat_macro_run_branches", connection=connection)
         }
-        assert {
-            "execution_strategy",
-            "fallback_reason",
-            "retention_intent",
-            "retention_source",
-            "acp_root_session_id",
-            "acp_latest_session_id",
-            "acp_generation",
-            "acp_history_revision",
-            "acp_history_status",
-            "acp_runtime_status",
-            "acp_active_receipt_id",
-            "acp_cleanup_receipt_id",
-            "acp_history_expires_at",
-        }.issubset(columns)
+        assert set(linked_columns).issubset(columns)
         row = upgraded.backend.execute(
             "SELECT retained, acp_history_status, acp_runtime_status, acp_generation, acp_history_revision "
             "FROM chat_macro_run_branches WHERE branch_id = ?",

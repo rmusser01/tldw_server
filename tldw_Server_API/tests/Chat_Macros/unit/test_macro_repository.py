@@ -590,11 +590,52 @@ def test_legacy_retained_branch_is_not_saved_history(repo):
 def test_sqlite_v104_to_v105_upgrade_preserves_existing_branches(tmp_path, monkeypatch):
     from tldw_Server_API.app.core.DB_Management.chacha.migrations import sqlite_steps
 
+    linked_columns = {
+        "execution_strategy",
+        "fallback_reason",
+        "retention_intent",
+        "retention_source",
+        "acp_root_session_id",
+        "acp_latest_session_id",
+        "acp_generation",
+        "acp_history_revision",
+        "acp_history_status",
+        "acp_runtime_status",
+        "acp_active_receipt_id",
+        "acp_cleanup_receipt_id",
+        "acp_history_expires_at",
+    }
     db_path = tmp_path / "v104.db"
     with monkeypatch.context() as old_ctx:
         old_ctx.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 104)
         old_db = CharactersRAGDB(str(db_path), client_id="test_client")
     with old_db.transaction() as conn:
+        conn.execute("DROP TABLE chat_macro_run_branches")
+        conn.execute(
+            """
+            CREATE TABLE chat_macro_run_branches (
+              branch_id            TEXT PRIMARY KEY,
+              run_id               TEXT NOT NULL REFERENCES chat_macro_runs(run_id) ON DELETE CASCADE,
+              step_id              TEXT NOT NULL,
+              label                TEXT,
+              status               TEXT NOT NULL DEFAULT 'pending',
+              attempt_count        INTEGER NOT NULL DEFAULT 0,
+              prompt_digest        TEXT,
+              output_text          TEXT,
+              citations            TEXT NOT NULL DEFAULT '[]',
+              usage                TEXT NOT NULL DEFAULT '{}',
+              acp_child_session_id TEXT,
+              retained             BOOLEAN NOT NULL DEFAULT 0,
+              error_code           TEXT,
+              error_message        TEXT,
+              created_at           DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              completed_at         DATETIME
+            )
+            """
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX idx_chat_macro_run_branches_run_step ON chat_macro_run_branches(run_id, step_id)"
+        )
         conn.execute(
             "INSERT INTO chat_macro_runs (run_id, user_id, macro_name, macro_command) VALUES ('r1', '7', 'm', 'm')"
         )
@@ -606,6 +647,8 @@ def test_sqlite_v104_to_v105_upgrade_preserves_existing_branches(tmp_path, monke
             "UPDATE db_schema_version SET version = 104 WHERE schema_name = ?",
             (CharactersRAGDB._SCHEMA_NAME,),
         )
+        pre_cols = {row["name"] for row in conn.execute("PRAGMA table_info('chat_macro_run_branches')").fetchall()}
+        assert pre_cols.isdisjoint(linked_columns)
     old_db.close_connection()
 
     assert sqlite_steps.SQLITE_STEPS[104] == "_migrate_from_v104_to_v105_sqlite"
@@ -614,21 +657,7 @@ def test_sqlite_v104_to_v105_upgrade_preserves_existing_branches(tmp_path, monke
         assert _schema_version(upgraded) == CharactersRAGDB._CURRENT_SCHEMA_VERSION
         with upgraded.transaction() as conn:
             cols = {row["name"] for row in conn.execute("PRAGMA table_info('chat_macro_run_branches')").fetchall()}
-            assert {
-                "execution_strategy",
-                "fallback_reason",
-                "retention_intent",
-                "retention_source",
-                "acp_root_session_id",
-                "acp_latest_session_id",
-                "acp_generation",
-                "acp_history_revision",
-                "acp_history_status",
-                "acp_runtime_status",
-                "acp_active_receipt_id",
-                "acp_cleanup_receipt_id",
-                "acp_history_expires_at",
-            }.issubset(cols)
+            assert linked_columns.issubset(cols)
         branches = ChatMacroRepository(upgraded).list_branches("r1")
         assert len(branches) == 1
         assert branches[0].retained is True

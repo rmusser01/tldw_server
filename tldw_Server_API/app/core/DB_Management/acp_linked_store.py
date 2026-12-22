@@ -258,7 +258,17 @@ class ACPLinkedStore:
             else:  # kind == "stop"
                 if current_gen < 1:
                     raise LinkedACPError("invalid_operation_claim")
-                session_id = fence["latest_session_id"]
+                bound_create = conn.execute(
+                    """
+                    SELECT session_id
+                    FROM acp_linked_operation_receipts
+                    WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                      AND kind IN ('create', 'reopen') AND session_id IS NOT NULL
+                    LIMIT 1
+                    """,
+                    (validated.user_id, validated.run_id, validated.branch_id, current_gen),
+                ).fetchone()
+                session_id = bound_create["session_id"] if bound_create is not None else None
                 runtime_state = "stopping"
 
             conn.execute(
@@ -322,25 +332,31 @@ class ACPLinkedStore:
             """,
             (branch.user_id, branch.run_id, branch.branch_id),
         ).fetchone()
-        if blocking_create is not None:
-            if blocking_create["state"] == "recovery_required":
+        if blocking_create is not None and blocking_create["state"] == "recovery_required":
+            raise LinkedACPError("recovery_required")
+
+        rows: list[sqlite3.Row] = []
+        if current_gen >= 1:
+            rows = conn.execute(
+                """
+                SELECT kind, state, runtime_stopped, resources_destroyed, not_created
+                FROM acp_linked_operation_receipts
+                WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                  AND kind IN ('create', 'reopen', 'stop')
+                """,
+                (branch.user_id, branch.run_id, branch.branch_id, current_gen),
+            ).fetchall()
+            if any(row["state"] == "recovery_required" for row in rows):
                 raise LinkedACPError("recovery_required")
+            if any(row["kind"] == "stop" and row["state"] == "pending" for row in rows):
+                raise LinkedACPError("cleanup_pending")
+
+        if blocking_create is not None:
             if blocking_create["runtime_state"] in {"active", "stopping", "unknown"}:
                 raise LinkedACPError("cleanup_pending")
             raise LinkedACPError("operation_in_progress")
         if current_gen < 1:
             return
-        rows = conn.execute(
-            """
-            SELECT kind, state, runtime_stopped, resources_destroyed, not_created
-            FROM acp_linked_operation_receipts
-            WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
-              AND kind IN ('create', 'reopen', 'stop')
-            """,
-            (branch.user_id, branch.run_id, branch.branch_id, current_gen),
-        ).fetchall()
-        if any(row["state"] == "recovery_required" for row in rows):
-            raise LinkedACPError("recovery_required")
         if any(_is_receipt_stopped(row) for row in rows):
             return
         raise LinkedACPError("cleanup_pending")
@@ -349,19 +365,22 @@ class ACPLinkedStore:
     def _check_can_claim_prompt(conn: sqlite3.Connection, branch: BranchRef, current_gen: int) -> None:
         rows = conn.execute(
             """
-            SELECT kind, state, runtime_state, runtime_stopped, resources_destroyed, not_created
+            SELECT kind, state, runtime_state, session_id, runtime_stopped, resources_destroyed, not_created
             FROM acp_linked_operation_receipts
             WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
             """,
             (branch.user_id, branch.run_id, branch.branch_id, current_gen),
         ).fetchall()
+        if any(row["state"] == "recovery_required" or row["runtime_state"] == "unknown" for row in rows):
+            raise LinkedACPError("recovery_required")
         if any(row["kind"] == "stop" for row in rows):
             raise LinkedACPError("cleanup_pending")
-        for row in rows:
-            if row["kind"] in {"create", "reopen"} and (row["runtime_state"] == "stopped" or _is_receipt_stopped(row)):
+        create_rows = [row for row in rows if row["kind"] in {"create", "reopen"}]
+        for row in create_rows:
+            if row["runtime_state"] in {"stopping", "stopped"} or _is_receipt_stopped(row):
                 raise LinkedACPError("cleanup_pending")
-        if any(row["kind"] == "prompt" and row["state"] == "recovery_required" for row in rows):
-            raise LinkedACPError("recovery_required")
+        if not create_rows or any(row["runtime_state"] != "active" or row["session_id"] is None for row in create_rows):
+            raise LinkedACPError("operation_in_progress")
         if any(row["kind"] == "prompt" and row["state"] == "pending" for row in rows):
             raise LinkedACPError("prompt_in_progress")
 
@@ -380,7 +399,14 @@ class ACPLinkedStore:
             ).fetchone()
             if row is None:
                 raise LinkedACPError("operation_not_found")
-            if row["runtime_state"] == "stopped" or _is_receipt_stopped(row):
+            if (
+                row["state"] == "recovery_required"
+                or bool(row["runtime_stopped"])
+                or bool(row["resources_destroyed"])
+                or bool(row["not_created"])
+                or row["runtime_state"] in {"stopped", "unknown"}
+                or (row["kind"] != "stop" and row["runtime_state"] == "stopping")
+            ):
                 raise LinkedACPError("invalid_operation_claim")
 
             fence = conn.execute(
@@ -394,26 +420,39 @@ class ACPLinkedStore:
             if fence is not None and int(fence["current_generation"]) > int(row["generation"]):
                 raise LinkedACPError("stale_branch_generation")
 
+            gen_rows = conn.execute(
+                """
+                SELECT kind, state, session_id, owner_id, epoch
+                FROM acp_linked_operation_receipts
+                WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                """,
+                (row["user_id"], row["run_id"], row["branch_id"], row["generation"]),
+            ).fetchall()
+            if any(gen_row["state"] == "recovery_required" for gen_row in gen_rows):
+                raise LinkedACPError("recovery_required")
+            if row["kind"] != "stop" and any(gen_row["kind"] == "stop" for gen_row in gen_rows):
+                raise LinkedACPError("cleanup_pending")
+
             current_epoch = row["epoch"]
             if current_epoch is not None and validated_epoch < int(current_epoch):
                 raise LinkedACPError("stale_owner_epoch")
             if row["owner_id"] is not None and row["owner_id"] != validated_owner_id:
                 if current_epoch is not None and validated_epoch <= int(current_epoch):
                     raise LinkedACPError("stale_owner_epoch")
-            max_gen_epoch = conn.execute(
-                """
-                SELECT MAX(epoch) AS max_epoch
-                FROM acp_linked_operation_receipts
-                WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
-                """,
-                (row["user_id"], row["run_id"], row["branch_id"], row["generation"]),
-            ).fetchone()
-            if (
-                max_gen_epoch is not None
-                and max_gen_epoch["max_epoch"] is not None
-                and validated_epoch < int(max_gen_epoch["max_epoch"])
-            ):
-                raise LinkedACPError("stale_owner_epoch")
+
+            max_gen_epoch = max(
+                (int(gen_row["epoch"]) for gen_row in gen_rows if gen_row["epoch"] is not None), default=None
+            )
+            if max_gen_epoch is not None:
+                if validated_epoch < max_gen_epoch:
+                    raise LinkedACPError("stale_owner_epoch")
+                if validated_epoch == max_gen_epoch and any(
+                    gen_row["epoch"] == max_gen_epoch
+                    and gen_row["owner_id"] is not None
+                    and gen_row["owner_id"] != validated_owner_id
+                    for gen_row in gen_rows
+                ):
+                    raise LinkedACPError("stale_owner_epoch")
 
             if row["session_id"] is not None and row["session_id"] != validated_session_id:
                 raise LinkedACPError("invalid_operation_claim")
@@ -445,6 +484,13 @@ class ACPLinkedStore:
                     ),
                 )
             else:
+                bound_sessions = {
+                    gen_row["session_id"]
+                    for gen_row in gen_rows
+                    if gen_row["kind"] in {"create", "reopen"} and gen_row["session_id"] is not None
+                }
+                if not bound_sessions or validated_session_id not in bound_sessions:
+                    raise LinkedACPError("invalid_operation_claim")
                 conn.execute(
                     """
                     UPDATE acp_linked_operation_receipts
@@ -453,6 +499,19 @@ class ACPLinkedStore:
                     """,
                     (validated_session_id, validated_owner_id, validated_epoch, now, validated_receipt_id),
                 )
+
+    @staticmethod
+    def _validate_stop_evidence_for_row(row: sqlite3.Row, evidence: StopEvidence) -> None:
+        if evidence.not_created and (
+            row["session_id"] is not None or bool(row["runtime_stopped"]) or bool(row["resources_destroyed"])
+        ):
+            raise LinkedACPError("stop_evidence_mismatch")
+        if bool(row["not_created"]) and not evidence.not_created:
+            raise LinkedACPError("stop_evidence_mismatch")
+        if bool(row["runtime_stopped"]) and not evidence.runtime_stopped:
+            raise LinkedACPError("stop_evidence_mismatch")
+        if bool(row["resources_destroyed"]) and not evidence.resources_destroyed:
+            raise LinkedACPError("stop_evidence_mismatch")
 
     def mark_stop(self, receipt_id: str, evidence: StopEvidence) -> bool:
         """Persist stop evidence and return True only when stop completion is proven."""
@@ -468,31 +527,33 @@ class ACPLinkedStore:
             ).fetchone()
             if row is None:
                 raise LinkedACPError("operation_not_found")
+            if row["kind"] not in {"create", "reopen", "stop"}:
+                raise LinkedACPError("invalid_operation_claim")
 
-            if evidence.not_created and row["session_id"] is not None:
-                raise LinkedACPError("stop_evidence_mismatch")
-            if bool(row["not_created"]) and not evidence.not_created:
-                raise LinkedACPError("stop_evidence_mismatch")
-            if (
-                bool(row["runtime_stopped"])
-                and bool(row["resources_destroyed"])
-                and not (evidence.runtime_stopped and evidence.resources_destroyed)
-            ):
-                raise LinkedACPError("stop_evidence_mismatch")
+            self._validate_stop_evidence_for_row(row, evidence)
 
-            if row["kind"] == "stop" and evidence.not_created:
-                gen_has_session = conn.execute(
-                    """
-                    SELECT 1
-                    FROM acp_linked_operation_receipts
-                    WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
-                      AND kind IN ('create', 'reopen') AND session_id IS NOT NULL
-                    LIMIT 1
-                    """,
-                    (row["user_id"], row["run_id"], row["branch_id"], row["generation"]),
-                ).fetchone()
-                if gen_has_session is not None:
-                    raise LinkedACPError("stop_evidence_mismatch")
+            sibling_rows = conn.execute(
+                """
+                SELECT *
+                FROM acp_linked_operation_receipts
+                WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                  AND receipt_id != ?
+                  AND kind IN ('create', 'reopen', 'stop')
+                """,
+                (row["user_id"], row["run_id"], row["branch_id"], row["generation"], validated_receipt_id),
+            ).fetchall()
+
+            if row["kind"] == "stop":
+                cascade_targets = [sib for sib in sibling_rows if sib["kind"] in {"create", "reopen"}]
+            else:
+                cascade_targets = [sib for sib in sibling_rows if sib["kind"] == "stop"]
+            for sib in cascade_targets:
+                if (
+                    row["kind"] == "stop"
+                    or evidence.not_created
+                    or (evidence.runtime_stopped and evidence.resources_destroyed)
+                ):
+                    self._validate_stop_evidence_for_row(sib, evidence)
 
             is_stopped = evidence.not_created or (evidence.runtime_stopped and evidence.resources_destroyed)
             if is_stopped:
@@ -517,39 +578,36 @@ class ACPLinkedStore:
                         validated_receipt_id,
                     ),
                 )
-                if row["kind"] == "stop":
-                    conn.execute(
-                        """
-                        UPDATE acp_linked_operation_receipts
-                        SET runtime_stopped = ?,
-                            resources_destroyed = ?,
-                            not_created = ?,
-                            runtime_state = 'stopped',
-                            state = 'completed',
-                            completed_at = COALESCE(completed_at, ?),
-                            updated_at = ?
-                        WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
-                          AND kind IN ('create', 'reopen')
-                        """,
-                        (
-                            int(evidence.runtime_stopped),
-                            int(evidence.resources_destroyed),
-                            int(evidence.not_created),
-                            now,
-                            now,
-                            row["user_id"],
-                            row["run_id"],
-                            row["branch_id"],
-                            row["generation"],
-                        ),
-                    )
+                for sib in cascade_targets:
+                    if row["kind"] == "stop" or sib["state"] == "pending":
+                        conn.execute(
+                            """
+                            UPDATE acp_linked_operation_receipts
+                            SET runtime_stopped = ?,
+                                resources_destroyed = ?,
+                                not_created = ?,
+                                runtime_state = 'stopped',
+                                state = 'completed',
+                                completed_at = COALESCE(completed_at, ?),
+                                updated_at = ?
+                            WHERE receipt_id = ?
+                            """,
+                            (
+                                int(evidence.runtime_stopped),
+                                int(evidence.resources_destroyed),
+                                int(evidence.not_created),
+                                now,
+                                now,
+                                sib["receipt_id"],
+                            ),
+                        )
                 return True
 
             conn.execute(
                 """
                 UPDATE acp_linked_operation_receipts
-                SET runtime_stopped = CASE WHEN runtime_stopped = 1 OR ? = 1 THEN 1 ELSE 0 END,
-                    resources_destroyed = CASE WHEN resources_destroyed = 1 OR ? = 1 THEN 1 ELSE 0 END,
+                SET runtime_stopped = ?,
+                    resources_destroyed = ?,
                     not_created = 0,
                     runtime_state = 'unknown',
                     state = 'recovery_required',
@@ -610,6 +668,8 @@ class ACPLinkedStore:
                 raise LinkedACPError("operation_not_found")
             if row["state"] == "recovery_required":
                 raise LinkedACPError("recovery_required")
+            if row["kind"] == "stop" and not _is_receipt_stopped(row):
+                raise LinkedACPError("stop_evidence_mismatch")
             conn.execute(
                 """
                 UPDATE acp_linked_operation_receipts
@@ -639,6 +699,8 @@ class ACPLinkedStore:
             ).fetchone()
             if row is None:
                 raise LinkedACPError("operation_not_found")
+            if row["runtime_state"] == "stopped" or _is_receipt_stopped(row):
+                raise LinkedACPError("invalid_operation_claim")
             conn.execute(
                 "UPDATE acp_linked_operation_receipts SET state = 'recovery_required', updated_at = ? WHERE receipt_id = ?",
                 (now, validated_receipt_id),
