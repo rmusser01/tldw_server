@@ -23,6 +23,7 @@ from tldw_Server_API.app.api.v1.API_Deps.media_route_deps import (
     media_create_dependencies,
 )
 from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
+from tldw_Server_API.app.api.v1.API_Deps.validations_deps import resolve_media_file_validator
 from tldw_Server_API.app.api.v1.endpoints import media as media_mod
 from tldw_Server_API.app.api.v1.schemas.media_request_models import ProcessEmailsForm
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
@@ -129,13 +130,7 @@ async def process_emails_endpoint(
             media_type="email",
         )
 
-    # Resolve validator via media exports so tests that monkeypatch
-    # media.file_validator_instance continue to work.
-    validator: FileValidator = getattr(
-        media_mod,
-        "file_validator_instance",
-        FileValidator(),
-    )
+    validator: FileValidator = resolve_media_file_validator(media_mod)
 
     # Determine allowed extensions based on form toggles.
     allowed_exts: list[str] = [".eml"]
