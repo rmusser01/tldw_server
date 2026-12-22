@@ -121,6 +121,10 @@ def _normalize_bedrock_base_url(raw_url: str, *, runtime_endpoint: bool = False)
     is_aws_mantle_host = _is_aws_bedrock_mantle_host(host)
 
     strip_suffixes = ["/v1/chat/completions", "/chat/completions"]
+    if runtime_endpoint:
+        # Strip the full runtime suffix before its shorter /v1 match. The
+        # runtime branch below always appends the canonical /openai segment.
+        strip_suffixes.insert(0, "/openai/v1/chat/completions")
     if runtime_endpoint or is_aws_runtime_host or is_aws_mantle_host:
         strip_suffixes.extend(("/openai/v1", "/openai"))
 

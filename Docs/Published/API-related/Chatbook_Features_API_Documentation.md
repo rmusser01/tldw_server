@@ -644,6 +644,12 @@ GET `/api/v1/chat/documents/jobs/{job_id}`
 #### 6. Cancel Generation Job
 DELETE `/api/v1/chat/documents/jobs/{job_id}`
 
+A pending or in-progress job can be cancelled. HTTP 200 confirms the job is
+`cancelled`. Late worker updates cannot replace that state. If completion or
+failure wins the race, HTTP 400 reports the stored status and the original result
+or error remains available through GET. Repeating a successful cancellation also
+returns HTTP 400. Missing jobs and jobs owned by someone else return HTTP 404.
+
 #### 7. Save Prompt Configuration
 POST `/api/v1/chat/documents/prompts`
 
