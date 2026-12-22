@@ -60,19 +60,19 @@ class FakeMembershipDB:
     def get_conversation_for_workspace_membership(self, conversation_id: str) -> dict[str, object] | None:
         return self.conversations.get(conversation_id)
 
-    def add_workspace_resource_membership(
+    def add_workspace_resource_membership_with_transition(
         self,
         workspace_id: str,
         data: dict[str, object],
         *,
         user_id: str | None = None,
-    ) -> dict[str, object]:
+    ) -> tuple[dict[str, object], str | None]:
         key = (workspace_id, str(data["resource_type"]), str(data["resource_id"]))
         existing = self.memberships.get(key)
         if existing is not None:
             if existing.get("deleted"):
                 if data.get("restore_deleted") is not True:
-                    return dict(existing)
+                    return dict(existing), None
                 existing.update(
                     {
                         "role": data.get("role", "member"),
@@ -86,14 +86,14 @@ class FakeMembershipDB:
                         "deleted": False,
                     }
                 )
-                return dict(existing)
+                return dict(existing), "restored"
             if (
                 existing.get("role") != data.get("role", "member")
                 or existing.get("label") != data.get("label")
                 or existing.get("transfer_policy") != data.get("transfer_policy", "link")
             ):
                 raise ConflictError(entity="workspace_resource_memberships")
-            return dict(existing)
+            return dict(existing), None
 
         now = self._timestamp()
         row = {
@@ -113,7 +113,7 @@ class FakeMembershipDB:
             "updated_by_user_id": user_id,
         }
         self.memberships[key] = row
-        return dict(row)
+        return dict(row), "created"
 
     def get_workspace_resource_membership(
         self,
