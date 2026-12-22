@@ -59,6 +59,37 @@ STEP_FAILING_LLM_ERRORS: tuple[type[BaseException], ...] = (
     ChatConfigurationError,
 )
 
+# Summarization codes that need a configuration change, as the chat API's ChatConfigurationError does.
+_SUMMARY_CONFIGURATION_CODES = frozenset({"configuration", "missing_model", "adapter_unavailable", "invalid_provider"})
+
+
+def llm_error_for_summary_failure(exc: BaseException) -> BaseException | None:
+    """The chat error the engine maps for a summarization library failure, or None for a transient one.
+
+    Reads ``SummaryProviderError.code`` and ``.provider`` by name, so this module does not load the library.
+    """
+    code = getattr(exc, "code", None)
+    provider = getattr(exc, "provider", None)
+    if code == "authentication":
+        # A missing OpenAI key arrives as "authentication" too (its model listing runs first), so this
+        # must not say the key was rejected.
+        return ChatAuthenticationError(
+            provider=provider, message="The provider did not accept the API key, or none is configured."
+        )
+    if code == "missing_credentials":
+        return ChatConfigurationError(
+            provider=provider,
+            message="An API key is required for this provider.",
+            error_code="missing_provider_credentials",
+        )
+    if code in _SUMMARY_CONFIGURATION_CODES:
+        return ChatConfigurationError(
+            provider=provider,
+            message="The provider is not configured for this step.",
+            error_code="provider_configuration_invalid",
+        )
+    return None
+
 
 def extract_openai_content(response: Any) -> str | None:
     """Extract text content from an OpenAI-style response.

@@ -13,6 +13,7 @@ from loguru import logger
 from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.Workflows.adapters._common import llm_error_for_summary_failure
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.content._config import SummarizeConfig
 
@@ -93,9 +94,10 @@ async def run_summarize_adapter(config: dict[str, Any], context: dict[str, Any])
             "simulated": True,
         }
 
-    try:
-        from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
+    # Imported before the try, so a failed import is not hidden behind an unbound name below.
+    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError, analyze
 
+    try:
         # analyze is synchronous, wrap with asyncio.to_thread
         result = await asyncio.to_thread(
             analyze,
@@ -110,9 +112,10 @@ async def run_summarize_adapter(config: dict[str, Any], context: dict[str, Any])
             chunked_summarization=chunked_summarization,
             chunk_options=chunk_options,
             llm_surface="workflows.step",
+            raise_on_error=True,
         )
 
-        # Check for error
+        # Failures that are not the provider's (no text, both chunk modes) still come back as "Error:" text.
         if isinstance(result, str) and result.startswith("Error:"):
             return {"error": result, "summary": "", "text": ""}
 
@@ -127,6 +130,13 @@ async def run_summarize_adapter(config: dict[str, Any], context: dict[str, Any])
 
     except (LLMQuotaExceededError, LLMPolicyRefusal):
         raise  # the limit or a moderation refusal fails the step (the engine does not retry a 400)
+    except SummaryProviderError as exc:
+        # A missing or rejected key, or another configuration error, fails the step with the code the
+        # engine reads; a transient failure keeps an error output (TASK-16535.30).
+        error = llm_error_for_summary_failure(exc)
+        if error is not None:
+            raise error from None
+        return {"error": f"summarize_{exc.code}", "summary": "", "text": ""}
     except Exception:
         logger.exception("Summarize adapter error")
         return {"error": "summarize_error"}

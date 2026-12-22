@@ -282,3 +282,136 @@ async def test_a_step_with_no_provider_fails() -> None:
     """No provider is a configuration error from the real chat gateway, so the step fails (TASK-16535.29)."""
     with pytest.raises(ChatConfigurationError, match="LLM provider is required"):
         await nlp.run_sentiment_analyze_adapter({"text": TEXT}, {})
+
+
+# TASK-16535.30: the summarize step through the real summarization library, with a stub chat adapter.
+_LONG_TEXT = " ".join(f"Sentence {i} says plants turn light, water and air into sugar." for i in range(40))
+
+
+class _ChatAdapter:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def _use_native_http(self) -> bool:
+        return True
+
+    def chat(self, request, timeout=None):
+        raise self.error
+
+
+@pytest.fixture
+def summarize_with(monkeypatch):
+    """Run the summarize step against a chat adapter that raises ``error``."""
+    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as sgl
+
+    monkeypatch.setenv("DEFAULT_MODEL_OPENAI", "m")
+    monkeypatch.setenv("OPENAI_API_KEY", "k")
+    monkeypatch.setattr(summarize, "is_test_mode", lambda: False)
+
+    async def run(error: Exception, **config):
+        adapter = _ChatAdapter(error)
+        monkeypatch.setattr(sgl, "get_registry", lambda: type("R", (), {"get_adapter": lambda self, _p: adapter})())
+        return await summarize.run_summarize_adapter({"text": _LONG_TEXT, "api_name": "openai", **config}, {})
+
+    return run
+
+
+_MODES = pytest.mark.parametrize(
+    "mode",
+    [{}, {"chunked_summarization": True, "chunk_options": {"method": "words", "max_size": 60, "overlap": 0}}, {"recursive_summarization": True, "chunk_options": {"method": "words", "max_size": 60, "overlap": 0}}],
+    ids=["plain", "chunked", "recursive"],
+)
+
+
+@pytest.mark.asyncio
+@_MODES
+async def test_summarize_fails_on_a_rejected_key(summarize_with, mode) -> None:
+    with pytest.raises(ChatAuthenticationError):
+        await summarize_with(ChatAuthenticationError(provider="openai"), **mode)
+
+
+@pytest.mark.asyncio
+async def test_summarize_fails_on_a_missing_openai_key(summarize_with) -> None:
+    error = ChatAuthenticationError(provider="openai", message="The provider rejected the credential while listing its models.")
+    with pytest.raises(ChatAuthenticationError) as raised:
+        await summarize_with(error)
+    assert raised.value.message == "The provider did not accept the API key, or none is configured."
+
+
+@pytest.mark.asyncio
+async def test_summarize_fails_on_a_missing_key_without_a_model_listing(summarize_with) -> None:
+    with pytest.raises(ChatConfigurationError) as raised:
+        await summarize_with(ChatConfigurationError(provider="zai", message="Z.AI API Key is required but not found."))
+    assert raised.value.error_code == "missing_provider_credentials"
+
+
+@pytest.mark.asyncio
+async def test_summarize_fails_on_a_denied_model(summarize_with) -> None:
+    from tldw_Server_API.app.core.Workflows.failures import normalize_reason_code
+
+    with pytest.raises(ChatConfigurationError) as raised:
+        await summarize_with(ChatConfigurationError(message="Model is denied by the administrator.", error_code="model_denied"))
+    assert normalize_reason_code(raised.value) == "runtime_error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (ChatProviderError(provider="openai", message="upstream down", status_code=502), "provider_failure"),
+        (ChatRateLimitError(provider="openai", message="slow down"), "rate_limit"),
+        (ChatBadRequestError(provider="openai", message="prompt too long"), "request_rejected"),
+    ],
+    ids=["provider_failure", "rate_limit", "request_rejected"],
+)
+async def test_summarize_keeps_its_error_output_on_a_transient_failure(summarize_with, error, code) -> None:
+    assert await summarize_with(error) == {"error": f"summarize_{code}", "summary": "", "text": ""}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_chunk_gives_an_error_output(summarize_with) -> None:
+    error = ChatProviderError(provider="openai", message="upstream down", status_code=502)
+    result = await summarize_with(error, chunked_summarization=True, chunk_options={"method": "words", "max_size": 60, "overlap": 0})
+    assert result == {"error": "summarize_provider_failure", "summary": "", "text": ""}
+
+
+@pytest.mark.asyncio
+async def test_summarize_keeps_the_library_text_for_a_non_provider_error() -> None:
+    text = "Error: Cannot perform both recursive and chunked summarization simultaneously."
+    with patch.object(summarize, "is_test_mode", return_value=False), patch(ANALYZE, return_value=text):
+        result = await summarize.run_summarize_adapter({"text": TEXT, "api_name": "openai"}, {})
+    assert result == {"error": text, "summary": "", "text": ""}
+
+
+@pytest.mark.parametrize(
+    ("code", "error_type", "error_code"),
+    [
+        ("authentication", ChatAuthenticationError, None),
+        ("missing_credentials", ChatConfigurationError, "missing_provider_credentials"),
+        ("configuration", ChatConfigurationError, "provider_configuration_invalid"),
+        ("missing_model", ChatConfigurationError, "provider_configuration_invalid"),
+        ("adapter_unavailable", ChatConfigurationError, "provider_configuration_invalid"),
+        ("invalid_provider", ChatConfigurationError, "provider_configuration_invalid"),
+    ],
+)
+def test_a_summary_failure_maps_to_the_error_the_engine_reads(code, error_type, error_code) -> None:
+    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError
+    from tldw_Server_API.app.core.Workflows.adapters._common import llm_error_for_summary_failure
+    from tldw_Server_API.app.core.Workflows.failures import normalize_reason_code
+
+    error = llm_error_for_summary_failure(SummaryProviderError(code=code, provider="openai"))
+
+    assert type(error) is error_type
+    assert error.provider == "openai"
+    if error_code:
+        assert error.error_code == error_code
+    expected = "provider_credential_error" if code in {"authentication", "missing_credentials"} else "runtime_error"
+    assert normalize_reason_code(error) == expected
+
+
+@pytest.mark.parametrize("code", ["provider_failure", "rate_limit", "provider_quota_exhausted", "request_rejected"])
+def test_a_transient_summary_failure_maps_to_nothing(code) -> None:
+    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError
+    from tldw_Server_API.app.core.Workflows.adapters._common import llm_error_for_summary_failure
+
+    assert llm_error_for_summary_failure(SummaryProviderError(code=code, provider="openai")) is None

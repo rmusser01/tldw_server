@@ -243,3 +243,45 @@ async def test_translate_without_a_key_fails_the_run_with_the_credential_code(tm
     assert investigation["primary_failure"]["retryable"] is False
     assert len(investigation["attempts"]) == 1
     assert chat_call.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_summarize_without_a_key_fails_the_run_with_the_credential_code(tmp_path, monkeypatch):
+    """A real summarize step with no key fails once with the credential code, not an "Error:" output (TASK-16535.30)."""
+    from tldw_Server_API.app.core.LLM_Calls import Summarization_General_Lib as sgl
+    from tldw_Server_API.app.core.Workflows.adapters.content import summarize
+
+    db = WorkflowsDatabase(str(tmp_path / "wf.db"))
+    run_id = "run-summarize-without-key"
+    db.create_run(
+        run_id=run_id,
+        tenant_id="default",
+        user_id="1",
+        inputs={},
+        workflow_id=None,
+        definition_version=1,
+        definition_snapshot={
+            "name": "summarize-without-key",
+            "version": 1,
+            "steps": [{"id": "s1", "type": "summarize", "retry": 2, "config": {"text": "Plants make sugar.", "api_name": "openai"}}],
+        },
+    )
+    calls: list[dict] = []
+
+    def chat(request, timeout=None):
+        calls.append(request)
+        raise ChatAuthenticationError(provider="openai", message=_PROSE)
+
+    adapter = type("Adapter", (), {"chat": staticmethod(chat), "_use_native_http": lambda self: True})()
+    monkeypatch.setenv("DEFAULT_MODEL_OPENAI", "m")
+    monkeypatch.setattr(sgl, "get_registry", lambda: type("R", (), {"get_adapter": lambda self, _p: adapter})())
+    monkeypatch.setattr(summarize, "is_test_mode", lambda: False)
+
+    await engine_mod.WorkflowEngine(db).start_run(run_id)
+
+    assert db.get_run(run_id).status == "failed"
+    investigation = build_run_investigation(db, run_id=run_id)
+    assert investigation["primary_failure"]["reason_code_core"] == "provider_credential_error"
+    assert investigation["primary_failure"]["retryable"] is False
+    assert len(investigation["attempts"]) == 1
+    assert len(calls) == 1
