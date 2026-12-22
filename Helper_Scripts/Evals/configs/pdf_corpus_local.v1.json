@@ -16,7 +16,9 @@
     "modes": [
       "hybrid"
     ],
-    "top_k": 8,
+    "top_k": 80,
+    "rerank_top_k": 12,
+    "rerank_keep_top": 8,
     "hybrid_alpha": 0.5
   }
 }

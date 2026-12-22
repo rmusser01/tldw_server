@@ -100,10 +100,13 @@ def load_plan(config_path: Path) -> dict:
                 number = page["pdf_page"]
                 if type(number) is not int or not 1 <= number <= len(pdf) or digest(pdf[number - 1].get_text().encode()) != page["extracted_page_sha256"]:
                     raise ValueError("Frozen reference-page fingerprint mismatch")
-    fields(config["retrieval"], "modes top_k hybrid_alpha")
+    fields(config["retrieval"], "modes top_k hybrid_alpha rerank_top_k rerank_keep_top")
     retrieval = config["retrieval"]
     if not retrieval["modes"] or set(retrieval["modes"]) - {"text", "vector", "hybrid"} or not 1 <= retrieval["top_k"] <= 100 or not 0 <= retrieval["hybrid_alpha"] <= 1:
         raise ValueError("Invalid retrieval configuration")
+    limit, keep = retrieval.get("rerank_top_k", 0), retrieval.get("rerank_keep_top", 0)
+    if type(limit) is not int or type(keep) is not int or not 0 <= keep <= limit <= retrieval["top_k"]:
+        raise ValueError("Invalid retrieval configuration: rerank_keep_top <= rerank_top_k <= top_k is required")
     fields(config["qa"], "contexts retrieval_mode brief_pipeline frozen_briefs")
     briefs = config["qa"].get("brief_pipeline", False)
     if type(briefs) is not bool or (briefs and not verification.get("required")):
@@ -694,6 +697,10 @@ class Runner:
                     "enable_evidence_accumulation", "enable_gap_analysis", "enable_hyde", "enable_intent_routing",
                     "enable_post_verification", "enable_prf", "enable_query_decomposition", "enable_query_rewriting_loop",
                     "enable_web_fallback", "expand_query", "spell_check", "enable_pre_retrieval_clarification"), False)}
+        if limit := self.config["retrieval"].get("rerank_top_k"):
+            # Keep the best search hits and fill the other slots from a wider, locally reranked pool.
+            body.update(enable_reranking=True, reranking_strategy="flashrank", rerank_top_k=limit,
+                        rerank_keep_top=self.config["retrieval"].get("rerank_keep_top", 0))
         return self.request(f"retrieval:{case['id']}:{mode}", "retrieval", "POST", "/api/v1/rag/search", body=body,
             metadata={"case_id": case["id"], "mode": mode}, checks=lambda payload: retrieval_checks(payload, case, self.config["source"]["media_id"], self.config["source"]["pdf_pages"]))
 

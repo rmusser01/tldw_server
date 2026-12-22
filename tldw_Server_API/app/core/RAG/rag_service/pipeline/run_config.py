@@ -192,6 +192,7 @@ class RerankOptions:
     enable_reranking: bool = True
     reranking_strategy: Literal['flashrank', 'cross_encoder', 'hybrid', 'llama_cpp', 'llm_scoring', 'two_tier', 'none'] = 'flashrank'
     rerank_top_k: Optional[int] = None
+    rerank_keep_top: int = 0
     reranking_model: Optional[str] = None
     rerank_min_relevance_prob: Optional[float] = None
     rerank_sentinel_margin: Optional[float] = None

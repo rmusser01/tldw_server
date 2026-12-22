@@ -4103,6 +4103,7 @@
           "enable_reranking": false,
           "reranking_strategy": "flashrank",
           "rerank_top_k": null,
+          "rerank_keep_top": 0,
           "reranking_model": null,
           "rerank_min_relevance_prob": null,
           "rerank_sentinel_margin": null,

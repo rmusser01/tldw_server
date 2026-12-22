@@ -2,8 +2,10 @@
 
 import asyncio
 import time
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any
 
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
 from .run_config import RagRunConfig
@@ -315,18 +317,25 @@ async def run_gap_analysis(rcfg: RagRunConfig, state: "PipelineState") -> None:
         # A failed parent read must not return evidence that bypassed the
         # filters below when the outer pipeline handler reports the error.
         state.result.documents = []
-        state.result.documents, context_metadata = await up.expand_media_context(
-            context_seeds,
-            media_db=rcfg.runtime.media_db,
-            media_db_path=state.media_db_path,
-            enable_parent_expansion=state.enable_parent_expansion,
-            parent_context_size=state.parent_context_size,
-            include_sibling_chunks=rcfg.processing.include_sibling_chunks,
-            sibling_window=rcfg.processing.sibling_window,
-            verify_locations=verify_vector_locations,
-            query=state.query,
-            finish_pdf_sentences=verify_vector_locations and len(rcfg.scope.include_media_ids or []) == 1,
-        )
+        # Background jobs have no request scope, and this step hides sources it cannot
+        # attribute to a reader. Run it with the job owner's own access.
+        owner = str(rcfg.scope.user_id or "")
+        authority: AbstractContextManager[Any] = nullcontext()
+        if up.get_scope() is None and owner.isdigit():
+            authority = scoped_context(user_id=int(owner))
+        with authority:
+            state.result.documents, context_metadata = await up.expand_media_context(
+                context_seeds,
+                media_db=rcfg.runtime.media_db,
+                media_db_path=state.media_db_path,
+                enable_parent_expansion=state.enable_parent_expansion,
+                parent_context_size=state.parent_context_size,
+                include_sibling_chunks=rcfg.processing.include_sibling_chunks,
+                sibling_window=rcfg.processing.sibling_window,
+                verify_locations=verify_vector_locations,
+                query=state.query,
+                finish_pdf_sentences=verify_vector_locations and len(rcfg.scope.include_media_ids or []) == 1,
+            )
         state.result.metadata.update(context_metadata)
         state.result.timings["context_expansion"] = time.time() - context_start
         state.apply_workspace_filtering_to_result()

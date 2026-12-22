@@ -1566,7 +1566,7 @@ async def process_section_summary(
         if quota_exhausted:
             raise ChatRateLimitError(provider=settings.provider, quota_exhausted=True)
         try:
-            return await perform_chat_api_call_async(**kwargs)
+            return await perform_chat_api_call_async(**kwargs, llm_surface="research")
         except ChatRateLimitError as exc:
             rate_limits += 1
             if exc.quota_exhausted:

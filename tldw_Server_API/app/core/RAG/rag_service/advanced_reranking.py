@@ -545,9 +545,10 @@ class FlashRankReranker(_LocalModelReranker):
                 for i, doc in enumerate(documents)
             ]
 
-        # Prepare passages for reranking
+        # The model reads 512 tokens, more than a 1,500-character chunk. Cut only
+        # text it cannot reach, so the end of a chunk still counts.
         passages = [
-            {"id": i, "text": doc.content[:1000]}  # Limit content length
+            {"id": i, "text": doc.content[:4000]}
             for i, doc in enumerate(documents)
         ]
 

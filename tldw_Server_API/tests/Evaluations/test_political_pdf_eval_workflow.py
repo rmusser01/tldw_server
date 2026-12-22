@@ -1514,3 +1514,32 @@ def test_strict_comparison_prompts_review_the_exact_passages_given_to_verificati
         run.execute(["qa"])
     # The strict fixture runs both reference-page and retrieved contexts.
     assert verified == [[("P1", claims[0]), ("P2", claims[1])]] * 2
+
+
+@pytest.mark.parametrize("keep", [None, 12])
+def test_search_reranks_a_wider_pool_only_when_configured(runner_module, config_file, tmp_path, keep):
+    """Earlier frozen settings keep their search; the new setting keeps the best of a wider pool."""
+    config = json.loads(config_file.read_text())
+    config["retrieval"].update({"top_k": 80, "rerank_top_k": keep, "rerank_keep_top": 8} if keep else {})
+    config_file.write_text(json.dumps(config))
+    sent = []
+
+    def server(**kwargs):
+        sent.append(kwargs["json"])
+        return httpx.Response(200, json={"documents": []})
+
+    with runner_module.Runner(runner_module.load_plan(config_file), tmp_path / "run", fetch=server) as run:
+        run.retrieve(run.plan["cases"][0], "text")
+    assert sent[0]["enable_reranking"] is bool(keep)
+    assert [sent[0].get(key) for key in ("top_k", "rerank_top_k", "rerank_keep_top")] == (
+        [80, 12, 8] if keep else [3, None, None]
+    )
+
+
+@pytest.mark.parametrize("limits", [{"rerank_top_k": 4}, {"rerank_keep_top": 2}, {"rerank_top_k": 2, "rerank_keep_top": 3}])
+def test_rerank_limits_must_fit_the_pool(runner_module, config_file, limits):
+    config = json.loads(config_file.read_text())
+    config["retrieval"].update(limits)
+    config_file.write_text(json.dumps(config))
+    with pytest.raises(ValueError, match="Invalid retrieval configuration"):
+        runner_module.load_plan(config_file)

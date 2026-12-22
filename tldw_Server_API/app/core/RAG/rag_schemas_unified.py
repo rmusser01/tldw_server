@@ -986,6 +986,13 @@ class UnifiedRAGRequest(BaseModel):
         description="Number of documents to rerank (defaults to top_k)",
         example=20
     )
+    rerank_keep_top: int = Field(
+        default=0,
+        ge=0,
+        le=100,
+        description="Always return this many of the best search hits; reranking a larger top_k pool fills the remaining rerank_top_k slots",
+        example=8,
+    )
     # Optional reranker model identifier/path (e.g., GGUF path for llama.cpp)
     reranking_model: Optional[str] = Field(
         default=None,
@@ -2062,6 +2069,7 @@ class UnifiedBatchRequest(BaseModel):
     enable_reranking: bool = Field(default=True)
     reranking_strategy: Literal["flashrank", "cross_encoder", "hybrid", "llama_cpp", "llm_scoring", "two_tier", "none"] = Field(default="flashrank")
     rerank_top_k: Optional[int] = Field(default=None, ge=1, le=100)
+    rerank_keep_top: int = Field(default=0, ge=0, le=100)
     reranking_model: Optional[str] = Field(default=None)
     rerank_min_relevance_prob: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     rerank_sentinel_margin: Optional[float] = Field(default=None, ge=0.0, le=1.0)

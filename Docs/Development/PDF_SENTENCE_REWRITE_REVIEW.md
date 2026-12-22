@@ -1,8 +1,8 @@
 # One rewrite for each disputed sentence
 
-21 December 2026 · [PR #3480](https://github.com/rmusser01/tldw_server/pull/3480) · TASK-15505.58
+21 December 2026 · [PR #3480](https://github.com/rmusser01/tldw_server/pull/3480) · TASK-15505.58, search update TASK-15505.59
 
-**First answers did not improve. Mandate stayed at 77 usable out of 90. Rewriting the sentences the citation check disputed raised it to 83.** On five fresh PDFs, 30 of 60 answers were usable before and after rewriting. Search missed a required fact for five of those ten questions, and a rewrite cannot supply it.
+**First answers did not improve. Mandate stayed at 77 usable out of 90. Rewriting the sentences the citation check disputed raised it to 83.** On five fresh PDFs, 30 of 60 answers were usable before and after rewriting. Five of those ten questions lacked a required fact that search had missed, and a rewrite cannot supply it. [Search has since been changed](#search-fix-after-the-trial), but no answers have been written with it yet.
 
 ## Results
 
@@ -60,11 +60,11 @@ Both writers had the same result on every question. Each cell counts usable firs
 | ADA service animal FAQ | 6 | 0 | Animals must be harnessed, leashed or tethered, with two exceptions |
 | NIDDK kidney stone diet guide | 0 | 6 | The list telling calcium oxalate stone formers to reduce sodium and animal protein |
 | Copyright Office works made for hire | 6 | 6 | |
-| IRS charitable contribution guide | 0 | 0 | The $10 and $5,000 disclosure penalty; what a record must show and an example of a bank record |
+| IRS charitable contribution guide | 0 | 0 | Comparison: the $10 and $5,000 disclosure penalty. Summary: an example of a bank record |
 | FDIC deposit insurance brochure | 6 | 0 | The list of uninsured products |
 | **Total** | **18/30** | **12/30** | |
 
-**Search, not writing, limited this panel.** Each missing sentence is in the indexed text of its PDF. None appears in any request sent to a writer. Preflight found 26 of 30 anchors in the search hits, and three of the four misses predicted failures. One DeepSeek animal summary stated the leash rule anyway and cited a passage that does not contain it, so it failed on support.
+**Missing evidence, not writing, limited this panel.** The IRS summary also lacked what a record must show. Search did return that passage, but the summary outline left it out, so the writer never received it. Each missing sentence is in the indexed text of its PDF. None appears in any request sent to a writer. Preflight found 26 of 30 anchors in the search hits, and three of the four misses predicted failures. One DeepSeek animal summary stated the leash rule anyway and cited a passage that does not contain it, so it failed on support.
 
 ## What citation verification caught
 
@@ -111,9 +111,35 @@ CI skips most backend suites on this PR. Running them locally found four problem
 - Older embedding tests tried to download a tokenizer.
 - GPT-6 Luna's token limit was converted later than two existing tests expect. Requests sent to OpenAI were already correct.
 
+## Search fix after the trial
+
+**Cause.** The missing passages were usually found but ranked too low. Keyword and vector search cut a document differently, so the same text often filled several of the eight result slots.
+
+**Change.** The multi-PDF settings now collect up to 80 candidates across both searches. The best eight stay. A small local model picks four more and skips text that is already at least 80% covered. The model previously read only the first 1,000 characters of a passage. It now reads the whole passage. Other searches keep their settings unless a caller sets the new `rerank_keep_top` option.
+
+Each number counts required facts found by real search requests. No answers were written.
+
+| Questions | Before, 8 results | 16 results, no other change | New, 8 kept and 4 added |
+| --- | ---: | ---: | ---: |
+| The five facts missed in this trial | 0/5 | 2/5 | 4/5 |
+| Mandate, required pages | 21/21 | 21/21 | 21/21 |
+| This panel and the one before, 20 questions | 58/62 | 60/62 | 61/62 |
+| Earlier panels, 44 questions | 197/197 | 197/197 | 197/197 |
+| New questions, first set of 18 | 83/93 | 86/93 | 89/93 |
+| New questions, second set of 24 | 107/120 | 112/120 | 115/120 |
+
+- No fact that the old search found was lost. The writer receives about 60% more text than before, roughly the same as with 16 results.
+- The $5,000 penalty in the IRS comparison is still missed.
+- The new questions were written by separate agents from the source text alone, and they cover PDFs from earlier panels. Their first use rejected one design. They also helped choose the final one, so they are no longer unseen.
+
+**Two designs were rejected.** Splitting a question into parts found three of the five missed facts, but on the first new set it found 72 facts where plain search found 83. Letting the local model choose all 12 results lost six facts from earlier panels and four Mandate pages that plain search had found.
+
+**A regression was fixed.** An earlier commit on this branch made evaluation jobs lose document results, because those jobs run without a signed-in user. They now search with the job owner's own access.
+
 ## What to try next
 
-- Improve search for questions with several parts. Five of the ten fresh questions failed on one missing passage, and four of them asked for the missing detail by name.
+- Repeat the paid Luna and DeepSeek trial with the new search on PDFs that neither trial has used.
+- Stop the summary outline from dropping a passage that answers part of the question, as it did for the IRS summary.
 - Do not use sentence rewriting in the app yet. It should first repair answers on unseen documents where the evidence is complete.
 - Reject a rewrite that adds a condition the first answer did not have. That would have stopped both H05 errors.
 - Log why a provider reply was rejected, without its content.

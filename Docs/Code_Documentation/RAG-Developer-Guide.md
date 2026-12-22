@@ -191,7 +191,7 @@ Stable request field groups:
 - Strategy and profiles: `strategy` and `rag_profile`.
 - Retrieval knobs: `top_k`, score thresholds, hybrid/FTS/vector choices, filters, temporal/selection controls, and advanced retrieval feature toggles.
 - Cache knobs: `enable_cache`, `cache_threshold`, `adaptive_cache`, semantic cache and agentic cache controls.
-- Reranking knobs: `enable_reranking`, `reranking_strategy`, `rerank_top_k`, `reranking_model`, and relevance thresholds.
+- Reranking knobs: `enable_reranking`, `reranking_strategy`, `rerank_top_k`, `reranking_model`, and relevance thresholds. Reranking only reorders the `top_k` results it receives. To let it bring in passages that search ranked lower, request a larger `top_k`, set `rerank_top_k` to the number you want back, and set `rerank_keep_top` to the number of best search hits that must stay.
 - Generation knobs: `enable_generation`, model/provider options, answer style, citation/grounding controls, pre-retrieval clarification, post-verification, numeric fidelity, and strict extractive behavior.
 - Observability and evaluation knobs: debug flags, monitoring, tracing, retrieval metrics inputs, and quality gate inputs.
 

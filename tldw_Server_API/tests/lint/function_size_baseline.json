@@ -650,9 +650,9 @@
     "reason": null
   },
   "tldw_Server_API.app.core.RAG.rag_service.unified_pipeline:unified_rag_pipeline": {
-    "lines": 341,
-    "params": 234,
-    "reason": "TASK-13950.24 PR L: now the kwargs shim (signature + docstring + one return); run_rag_pipeline holds the orchestration"
+    "lines": 342,
+    "params": 235,
+    "reason": "TASK-15505.59: rerank_keep_top is one more request option on the kwargs shim (signature + docstring + one return)"
   },
   "tldw_Server_API.app.core.Research.discovery.executor:execute_discovery_plan": {
     "lines": 357,

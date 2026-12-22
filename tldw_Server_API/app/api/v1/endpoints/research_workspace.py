@@ -163,7 +163,7 @@ async def get_citation_analyzer(
         with llm_call_context(user_id=user_id):
             response = await chat_service.perform_chat_api_call_async(
                 api_endpoint=provider, model=model, messages_payload=[{"role": "user", "content": prompt}],
-                system_message=system_message, temp=0, streaming=False,
+                system_message=system_message, temp=0, streaming=False, llm_surface="research",
                 **verification_options(provider, model, 4096),
                 **{PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: credentials},
                 **({"response_format": kwargs["response_format"]} if kwargs.get("response_format") else {}),

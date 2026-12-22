@@ -47,7 +47,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
 from tldw_Server_API.app.core.DB_Management.scope_context import (
     ScopeContext,  # noqa: F401 - read as up.<name> by pipeline/prepare.py
     content_authorization_cache_scope,  # noqa: F401 - read as up.<name> by pipeline/prepare.py
-    get_scope,  # noqa: F401 - read as up.<name> by pipeline/prepare.py
+    get_scope,  # noqa: F401 - read as up.<name> by pipeline/prepare.py and augment.py
 )
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError  # noqa: F401 - patched here; pipeline/augment.py reads up.LLMQuotaExceededError
 from tldw_Server_API.app.core.LLM_Calls.structured_output import (
@@ -2114,6 +2114,7 @@ async def unified_rag_pipeline(
         "flashrank", "cross_encoder", "hybrid", "llama_cpp", "llm_scoring", "two_tier", "none"
     ] = "flashrank",
     rerank_top_k: Optional[int] = None,  # Defaults to top_k if not specified
+    rerank_keep_top: int = 0,  # Best search hits that reranking may reorder but not drop
     reranking_model: Optional[str] = None,  # Optional model id/path for rerankers (GGUF path or HF model id)
     # Two-tier specific: request-level gating overrides (optional)
     rerank_min_relevance_prob: Optional[float] = None,
