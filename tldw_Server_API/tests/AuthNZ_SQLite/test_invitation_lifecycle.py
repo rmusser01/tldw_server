@@ -153,9 +153,12 @@ async def test_cancelled_registration_returns_invitation_after_rollback(
             assert release.wait(timeout=10)
         return role
 
-    payload = dict(
-        username="cancelled", email=address, password=two_user_client.password, invitation_token=invitation["token"]
-    )
+    payload = {
+        "username": "cancelled",
+        "email": address,
+        "password": two_user_client.password,
+        "invitation_token": invitation["token"],
+    }
     with monkeypatch.context() as patch:
         patch.setattr(ops, "registration_invitation_role", delayed_acceptance)
         task = asyncio.create_task(service.register_user(**payload))
