@@ -113,7 +113,7 @@ def _command():
 def test_sqlite_upgrade_preserves_untrusted_card_and_refuses_incomplete_schema(tmp_path, monkeypatch):
     path = tmp_path / "upgrade.db"
     with _scope(), monkeypatch.context() as patch:
-        patch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 103)
+        patch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 104)
         old = CharactersRAGDB(path, "101")
         try:
             _create(old)
@@ -319,9 +319,9 @@ def test_failed_upgrade_rolls_back_and_can_retry(request, engine, tmp_path, monk
 
     def old_db(patch):
         if backend is None:
-            patch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 103)
+            patch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 104)
         else:
-            patch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 109)
+            patch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 110)
         return CharactersRAGDB(path, "101", backend=backend)
 
     def fail(*args):

@@ -41,7 +41,7 @@ import yt_dlp
 #
 # Local Imports
 from tldw_Server_API.app.core.config import MAX_STANDARD_MEDIA_UPLOAD_MIB, loaded_config_data
-from tldw_Server_API.app.core.exceptions import TranscriptionCancelled, LLMPolicyRefusal
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, TranscriptionCancelled
 from tldw_Server_API.app.core.http_client import RetryPolicy
 from tldw_Server_API.app.core.http_client import download as http_download
 
@@ -167,7 +167,12 @@ def _resolve_audio_download_path(save_dir: Path, filename: str) -> Path:
 #
 
 
-def _enforce_download_quota(user_id: int | None, file_path: Path) -> None:
+def _enforce_download_quota(
+    user_id: int | None,
+    file_path: Path,
+    *,
+    event_loop: Optional[asyncio.AbstractEventLoop] = None,
+) -> None:
     """Raise ValueError when a downloaded URL payload would exceed storage quota."""
     if user_id is None:
         return
@@ -192,7 +197,10 @@ def _enforce_download_quota(user_id: int | None, file_path: Path) -> None:
             f"Available: {info['available_mb']}MB"
         )
 
-    asyncio.run(_check_quota())
+    if event_loop is not None and event_loop.is_running():
+        asyncio.run_coroutine_threadsafe(_check_quota(), event_loop).result()
+    else:
+        asyncio.run(_check_quota())
 
 def check_transcription_model_status(model_name: str) -> dict[str, Any]:
     """
@@ -758,6 +766,7 @@ def process_audio_files(
     cancel_check: Optional[Callable[[], bool]] = None,
     *,
     prompts_resolved: bool = False,
+    event_loop: Optional[asyncio.AbstractEventLoop] = None,
 ) -> dict[str, Any]:
     """
     Processes a list of audio inputs (URLs or local file paths).
@@ -1106,7 +1115,7 @@ def process_audio_files(
                 if is_url:
                     downloaded_audio_path = Path(current_audio_path)
                     _validate_downloaded_url_audio_file(downloaded_audio_path)
-                    _enforce_download_quota(user_id, downloaded_audio_path)
+                    _enforce_download_quota(user_id, downloaded_audio_path, event_loop=event_loop)
 
                 # 2. Convert to WAV using the library function (skip if already WAV)
                 if Path(current_audio_path).suffix.lower() == '.wav':

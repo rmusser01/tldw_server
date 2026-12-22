@@ -37,10 +37,11 @@ class LlamaCppRuntimeReconciler:
     async def reconcile_once(self) -> list[LlamaCppRuntime]:
         """Start eligible autostart profiles and persist bounded failures."""
         runtimes: list[LlamaCppRuntime] = []
-        for profile in self.supervisor.list_profiles():
+        profiles = await asyncio.to_thread(self.supervisor.list_profiles)
+        for profile in profiles:
             if not self._should_reconcile(profile):
                 continue
-            runtime = self.supervisor.get_runtime(profile.profile_id)
+            runtime = self.supervisor.runtime_for_profile(profile)
             if runtime.state in {LlamaCppRuntimeState.STARTING, LlamaCppRuntimeState.RUNNING}:
                 continue
             if self._restart_limit_reached(profile):
@@ -70,7 +71,7 @@ class LlamaCppRuntimeReconciler:
             runtime = await self.supervisor.start_profile(profile.profile_id)
         except Exception as exc:  # noqa: BLE001 - reconciler must isolate per-profile startup failures.
             logger.warning("Failed to reconcile llama.cpp profile {}: {}", profile.profile_id, exc)
-            runtime = self._current_runtime_or_none(profile.profile_id)
+            runtime = self._current_runtime_or_none(profile)
             return await self.supervisor.record_runtime_failure(
                 profile.profile_id,
                 runtime=runtime,
@@ -80,9 +81,9 @@ class LlamaCppRuntimeReconciler:
         await self.supervisor.clear_runtime_failure(profile.profile_id)
         return runtime
 
-    def _current_runtime_or_none(self, profile_id: str) -> LlamaCppRuntime | None:
+    def _current_runtime_or_none(self, profile: LlamaCppProfile) -> LlamaCppRuntime | None:
         try:
-            return self.supervisor.get_runtime(profile_id)
+            return self.supervisor.runtime_for_profile(profile)
         except Exception:  # noqa: BLE001 - failure recording should still preserve the original error.
             return None
 

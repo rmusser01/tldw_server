@@ -26,12 +26,14 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import tempfile
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from graphlib import TopologicalSorter
 from pathlib import Path, PurePosixPath
+from collections import deque
 from collections.abc import Callable, Set
 from typing import Any, TextIO
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -129,6 +131,7 @@ from .openwebui_hydration import (
     MAX_PREVIEW_WARNING_ITEMS,
     OpenWebUIHydrationScope,
     extract_openwebui_hydration_references,
+    extract_registered_openwebui_original,
     hydrate_image_reference,
     iter_openwebui_import_metadata,
     register_non_image_reference,
@@ -632,7 +635,7 @@ class ChatbookService:
 
     @staticmethod
     def _resolve_template_settings(manifest: ChatbookManifest) -> dict[str, Any]:
-        metadata = dict((manifest.metadata or {}))
+        metadata = dict(manifest.metadata or {})
         mode = str(metadata.get("template_mode", "pass_through")).strip().lower()
         if mode not in _CHATBOOK_TEMPLATE_MODES:
             mode = "pass_through"
@@ -702,12 +705,11 @@ class ChatbookService:
         if not safe_name:
             safe_name = "chatbook"
         suffix = f"_{timestamp}_{uuid4().hex[:8]}.zip"
-        max_len = 255
-        if len(safe_name) + len(suffix) > max_len:
-            safe_name = safe_name[: max_len - len(suffix)]
-            if not safe_name:
-                safe_name = "chatbook"
-        return f"{safe_name}{suffix}"
+        # Reserve the full unique suffix. Only the final UTF-8 character can
+        # be incomplete after slicing a freshly encoded string.
+        budget = 255 - len(suffix.encode("utf-8"))
+        stem = safe_name.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+        return f"{stem}{suffix}"
 
     @staticmethod
     def _safe_path_component(value: object, *, fallback: str) -> str:
@@ -1855,93 +1857,13 @@ class ChatbookService:
             return cursor_or_list
 
     def _get_conversation_by_name(self, name: str) -> dict[str, Any] | None:
-        """Get conversation by name/title - wrapper for search method."""
-        try:
-            # First try FTS search
-            if hasattr(self.db, 'search_conversations_by_title'):
-                results = self.db.search_conversations_by_title(
-                    name,
-                    limit=10,
-                    client_id=getattr(self.db, "client_id", None),
-                )
-                logger.debug(f"FTS search for conversation '{name}', found {len(results)} results")
-                # Look for exact match
-                for conv in results:
-                    conv_title = conv.get('title')
-                    conv_name = conv.get('name')
-                    logger.debug(f"  Checking: title='{conv_title}', name='{conv_name}'")
-                    if conv_title == name or conv_name == name:
-                        logger.debug("  Found exact match via FTS!")
-                        return conv
-
-            # If FTS didn't find it, try direct query (FTS might not be updated yet)
-            if hasattr(self.db, 'execute_query'):
-                logger.debug(f"FTS failed, trying direct query for '{name}'")
-                cursor = self.db.execute_query(
-                    "SELECT * FROM conversations WHERE title = ? AND deleted = 0 LIMIT 1",
-                    (name,)
-                )
-                # Fetch results from cursor
-                if cursor:
-                    results = cursor.fetchall() if hasattr(cursor, 'fetchall') else []
-                    logger.debug(f"Direct query returned {len(results)} results")
-                    if results and len(results) > 0:
-                        logger.debug(f"Found conversation via direct query: {results[0]}")
-                        # Convert tuple to dict if needed
-                        if isinstance(results[0], tuple):
-                            # Assume standard column order
-                            return {'id': results[0][0], 'title': results[0][1] if len(results[0]) > 1 else name}
-                        return results[0]
-                else:
-                    logger.debug("Direct query returned None/empty cursor")
-
-            logger.debug(f"No match found for '{name}' via FTS or direct query")
-            return None
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Error searching for conversation by name: {e}")
-            return None
+        """Find one live, exact title using the same owner scope as Chatbook imports."""
+        rows = self.db.conversation_store.recent_chats_with_title(name, limit=1)
+        return {"id": rows[0]["id"], "title": name} if rows else None
 
     def _get_note_by_title(self, title: str) -> dict[str, Any] | None:
-        """Get note by title - wrapper for search method."""
-        try:
-            # First try FTS search
-            if hasattr(self.db, 'search_notes'):
-                results = self.db.search_notes(title, limit=10)
-                logger.debug(f"FTS search for note '{title}', found {len(results)} results")
-                # Look for exact match
-                for note in results:
-                    note_title = note.get('title')
-                    logger.debug(f"  Checking note: title='{note_title}'")
-                    if note_title == title:
-                        logger.debug("  Found exact match via FTS!")
-                        return note
-
-            # If FTS didn't find it, try direct query (FTS might not be updated yet)
-            if hasattr(self.db, 'execute_query'):
-                logger.debug(f"FTS failed, trying direct query for note '{title}'")
-                cursor = self.db.execute_query(
-                    "SELECT * FROM notes WHERE title = ? AND deleted = 0 LIMIT 1",
-                    (title,)
-                )
-                # Fetch results from cursor
-                if cursor:
-                    results = cursor.fetchall() if hasattr(cursor, 'fetchall') else []
-                    logger.debug(f"Direct query returned {len(results)} results for note")
-                    if results and len(results) > 0:
-                        logger.debug(f"Found note via direct query: {results[0]}")
-                        # Convert tuple to dict if needed
-                        if isinstance(results[0], tuple):
-                            # Assume standard column order
-                            return {'id': results[0][0], 'title': results[0][1] if len(results[0]) > 1 else title}
-                        return results[0]
-                else:
-                    logger.debug("Direct query returned None/empty cursor for note")
-
-            logger.debug(f"No match found for note '{title}' via FTS or direct query")
-            return None
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Error searching for note by title: {e}")
-            return None
+        """Look up conflicts without loading or ranking note contents."""
+        return self.db.note_store.find_live_title(title)
 
     def _init_job_tables(self):
         """Initialize database tables for job tracking."""
@@ -2045,7 +1967,7 @@ class ChatbookService:
         if 'content_types' in kwargs:
             content_types = kwargs.pop('content_types')
             # Convert simple list to dict format
-            content_selections = {}
+            content_selections: dict[ContentType, list[str]] = {}
             for ct in content_types:
                 if ct == "conversations":
                     # Get all conversation IDs when none specified
@@ -2056,9 +1978,9 @@ class ChatbookService:
                         )
                         rows = self._fetch_results(cursor)
                         conv_ids = [
-                            (row.get("id") if isinstance(row, dict) else row[0])
+                            row["id"] if isinstance(row, dict) else row[0]
                             for row in (rows or [])
-                            if row is not None
+                            if row is not None and (not isinstance(row, dict) or row.get("id") is not None)
                         ]
                     except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
                         logger.warning(f"Error getting conversations for export: {e}")
@@ -2088,9 +2010,9 @@ class ChatbookService:
                         )
                         rows = self._fetch_results(cursor)
                         note_ids = [
-                            (row.get("id") if isinstance(row, dict) else row[0])
+                            row["id"] if isinstance(row, dict) else row[0]
                             for row in (rows or [])
-                            if row is not None
+                            if row is not None and (not isinstance(row, dict) or row.get("id") is not None)
                         ]
                     except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
                         logger.warning(f"Error getting notes for export: {e}")
@@ -2223,7 +2145,7 @@ class ChatbookService:
             if content_selections is None or content_selections == {}
             else "allowlist"
         )
-        if selection_mode == "allowlist" and sum(len(ids or []) for ids in content_selections.values()) == 0:
+        if content_selections and not any(content_selections.values()):
             return False, "Export allowlist contains no exportable items.", None
 
         job_limits = await self._resolve_job_limits()
@@ -2258,7 +2180,7 @@ class ChatbookService:
                     "selection_mode": selection_mode,
                     "content_selections": (
                         None
-                        if selection_mode == FULL_ACCOUNT_EXPORT_MODE
+                        if not content_selections
                         else {k.value if hasattr(k, 'value') else str(k): v for k, v in content_selections.items()}
                     ),
                     "author": author,
@@ -2421,24 +2343,11 @@ class ChatbookService:
 
             manifest.total_evaluations = len(manifest.content_items)
 
-            # Write manifest
-            manifest_path = work_dir / "manifest.json"
-            async with aiofiles.open(manifest_path, 'w', encoding='utf-8') as f:
-                await f.write(json.dumps(manifest.to_dict(), indent=2, ensure_ascii=False))
-
-            # Create archive
             output_path = self._resolve_export_path(cont_name, timestamp)
-            await self._create_zip_archive_async(work_dir, output_path)
-
-            manifest.total_size_bytes = output_path.stat().st_size
-            async with aiofiles.open(manifest_path, 'w', encoding='utf-8') as f:
-                await f.write(json.dumps(manifest.to_dict(), indent=2, ensure_ascii=False))
-            await self._create_zip_archive_async(work_dir, output_path)
-
-            await asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
+            await self._finish_export_archive(work_dir, output_path, manifest, purge_epoch)
             return True, "Continuation chatbook created successfully", str(output_path)
 
-        except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, sqlite3.Error, BackendDatabaseError) as e:
+        except (_CHATBOOK_NONCRITICAL_EXCEPTIONS + (sqlite3.Error, BackendDatabaseError)) as e:
             logger.error(f"Error creating continuation chatbook: {e}")
             if output_path and output_path.exists():
                 try:
@@ -2683,28 +2592,6 @@ class ChatbookService:
             "total_items": total_items,
         }
 
-    async def _stabilize_archive_size(
-        self,
-        work_dir: Path,
-        output_path: Path,
-        manifest: ChatbookManifest,
-        content: ChatbookContent,
-        write_manifest: Callable[[], Any],
-    ) -> None:
-        for _ in range(10):
-            archive_size = output_path.stat().st_size
-            if manifest.total_size_bytes == archive_size:
-                break
-            manifest.total_size_bytes = archive_size
-            manifest.account_inventory_summary = self._build_account_inventory_summary(
-                content,
-                archive_size_bytes=archive_size,
-                post_write_verification=bool(manifest.account_inventory_summary.get("post_write_verification")),
-                metadata=manifest.metadata,
-            )
-            await write_manifest()
-            await self._create_zip_archive_async(work_dir, output_path)
-
     async def _create_chatbook_sync_wrapper(
         self,
         name: str,
@@ -2879,46 +2766,12 @@ class ChatbookService:
                 metadata=manifest.metadata,
             )
 
-            # Write manifest asynchronously
-            manifest_path = work_dir / "manifest.json"
-            async def _write_manifest() -> None:
-                """Write the current manifest to disk as formatted JSON."""
-                async with aiofiles.open(manifest_path, 'w', encoding='utf-8') as f:
-                    await f.write(json.dumps(manifest.to_dict(), indent=2, ensure_ascii=False))
-            await _write_manifest()
-
-            # Create README asynchronously
             await self._create_readme_async(work_dir, manifest)
             if manifest.version == ChatbookVersion.V1_1:
                 manifest.file_inventory = await asyncio.to_thread(build_file_inventory, work_dir)
-                await _write_manifest()
 
-            # Create archive in secure export directory
             output_path = self._resolve_export_path(name, timestamp)
-            await self._create_zip_archive_async(work_dir, output_path)
-
-            # Update manifest with final archive size; re-zip if manifest changes size.
-            await self._stabilize_archive_size(work_dir, output_path, manifest, content, _write_manifest)
-            verified, verification_error = self._verify_export_archive(output_path)
-            if not verified:
-                raise ExportError(f"Chatbook archive verification failed: {verification_error}")
-            manifest.account_inventory_summary = self._build_account_inventory_summary(
-                content,
-                archive_size_bytes=manifest.total_size_bytes,
-                post_write_verification=True,
-                metadata=manifest.metadata,
-            )
-            await _write_manifest()
-            await self._create_zip_archive_async(work_dir, output_path)
-            await self._stabilize_archive_size(work_dir, output_path, manifest, content, _write_manifest)
-            verified, verification_error = self._verify_export_archive(output_path)
-            if not verified:
-                raise ExportError(f"Chatbook archive verification failed: {verification_error}")
-
-            # Store file path in job record (will be retrieved by job_id)
-            # No direct filename access for security
-
-            await asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
+            await self._finish_export_archive(work_dir, output_path, manifest, purge_epoch)
             return True, "Chatbook created successfully", str(output_path)
 
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
@@ -4019,11 +3872,9 @@ class ChatbookService:
                 )
 
         summary = self._openwebui_hydration_summary(items)
-        summary["referenced_files"] = len(items)
-        summary["warning_count"] = len(warnings) + sum(1 for item in items if item.get("warning_code"))
-        returned_items, omitted_items = self._cap_openwebui_hydration_items(items)
-        summary["returned_items"] = len(returned_items)
-        summary["omitted_items"] = omitted_items
+        returned_items = self._finalize_openwebui_hydration_items(
+            summary, items, warnings, preview.omitted_unsupported, include_item_warnings=False
+        )
         return {
             "scope": resolved_scope,
             "process_supported_files": bool(process_supported_files),
@@ -4051,6 +3902,16 @@ class ChatbookService:
         media_db = self._get_media_db()
         storage_root = self._openwebui_attachment_storage_root()
         run_dedupe_cache: dict[tuple[str, str], int] = {}
+
+        processed_files = 0
+
+        def process_original(**kwargs: Any) -> str:
+            """Count successful extractions in this run independently of persisted completion."""
+            nonlocal processed_files
+            outcome = extract_registered_openwebui_original(storage_root=storage_root, **kwargs)
+            if outcome == "completed":
+                processed_files += 1
+            return outcome
 
         items: list[dict[str, Any]] = []
         warnings: list[str] = []
@@ -4147,6 +4008,7 @@ class ChatbookService:
                         storage_root=storage_root,
                         job_id=job_id,
                         process_supported_files=bool(process_supported_files),
+                        processing_hook=process_original,
                         run_dedupe_cache=run_dedupe_cache,
                     )
                 items.append(self._openwebui_hydration_item_to_dict(item))
@@ -4156,18 +4018,11 @@ class ChatbookService:
             resolved_files=resolved_files,
             image_files=image_files,
             media_files=media_files,
+            processed_files=processed_files,
         )
-        item_warnings = [
-            f"{item.get('file_id') or 'unknown'}:{item.get('warning_code')}"
-            for item in items
-            if item.get("warning_code")
-        ]
-        total_warning_count = len(warnings) + len(item_warnings)
-        warnings.extend(item_warnings[:MAX_PREVIEW_WARNING_ITEMS])
-        summary["warning_count"] = total_warning_count
-        returned_items, omitted_items = self._cap_openwebui_hydration_items(items)
-        summary["returned_items"] = len(returned_items)
-        summary["omitted_items"] = omitted_items
+        returned_items = self._finalize_openwebui_hydration_items(
+            summary, items, warnings, preview.omitted_unsupported, include_item_warnings=True
+        )
         return {
             "scope": resolved_scope,
             "process_supported_files": bool(process_supported_files),
@@ -4299,6 +4154,7 @@ class ChatbookService:
         resolved_files: int,
         image_files: int,
         media_files: int,
+        processed_files: int,
     ) -> dict[str, int]:
         """Build final hydration execution counts."""
         statuses = [str(item.get("status") or "") for item in items]
@@ -4329,19 +4185,34 @@ class ChatbookService:
             "hydrated_images": statuses.count("hydrated_image"),
             "registered_media_files": statuses.count("registered_media"),
             "already_hydrated": statuses.count("already_hydrated") + statuses.count("already_registered_media"),
-            "processed_files": sum(1 for item in items if item.get("processing_status") == "completed"),
+            "processed_files": processed_files,
             "warning_count": 0,
         }
 
     @staticmethod
-    def _cap_openwebui_hydration_items(
+    def _finalize_openwebui_hydration_items(
+        summary: dict[str, int],
         items: list[dict[str, Any]],
-    ) -> tuple[list[dict[str, Any]], int]:
-        """Return a bounded hydration item list and omitted-item count."""
+        warnings: list[str],
+        omitted_unsupported: int,
+        *,
+        include_item_warnings: bool,
+    ) -> list[dict[str, Any]]:
+        """Count unsupported references dropped at extraction separately from response truncation."""
+        summary["referenced_files"] += omitted_unsupported
+        summary["unsupported_files"] += omitted_unsupported
+        summary["warning_count"] = len(warnings) + omitted_unsupported
+        for item in items:
+            if code := item.get("warning_code"):
+                summary["warning_count"] += 1
+                if include_item_warnings and len(warnings) < MAX_PREVIEW_WARNING_ITEMS:
+                    warnings.append(f"{item.get('file_id') or 'unknown'}:{code}")
+
         limit = max(0, int(MAX_OPENWEBUI_HYDRATION_RESPONSE_ITEMS))
-        if len(items) <= limit:
-            return list(items), 0
-        return list(items[:limit]), len(items) - limit
+        returned = items[:limit]
+        summary["returned_items"] = len(returned)
+        summary["omitted_items"] = summary["referenced_files"] - len(returned)
+        return returned
 
     @staticmethod
     def _openwebui_timestamp_to_iso(value: Any) -> tuple[str, str | None]:
@@ -4364,36 +4235,34 @@ class ChatbookService:
     def _ordered_openwebui_messages(
         chat: OpenWebUIConversationPlan,
     ) -> tuple[list[OpenWebUIMessagePlan], list[str]]:
-        """Order messages so parents are inserted before children."""
+        """Visit roots and then their children, keeping siblings in source order."""
         remaining = {message.source_id: message for message in chat.messages}
-        ordered: list[OpenWebUIMessagePlan] = []
-        inserted: set[str] = set()
+        children: dict[str, list[str]] = {}
+        ready: deque[str] = deque()
         warnings: list[str] = []
 
-        while remaining:
-            progressed = False
-            for source_id, message in list(remaining.items()):
-                parent_id = message.parent_source_id
-                if not parent_id or (parent_id not in remaining and parent_id in inserted):
-                    ordered.append(message)
-                    inserted.add(source_id)
-                    del remaining[source_id]
-                    progressed = True
-                    continue
-                if parent_id and parent_id not in remaining and parent_id not in inserted:
-                    warnings.append(
-                        f"OpenWebUI message {source_id} references missing parent {parent_id}; importing as root."
-                    )
-                    ordered.append(message)
-                    inserted.add(source_id)
-                    del remaining[source_id]
-                    progressed = True
-                    continue
-            if not progressed:
-                skipped_ids = ", ".join(sorted(remaining))
-                warnings.append(f"OpenWebUI message cycle or unresolved parent dependency skipped: {skipped_ids}")
-                break
+        # Each message has at most one parent, so enqueuing its parent's
+        # children is sufficient to release every dependency.
+        for source_id, message in remaining.items():
+            parent_id = message.parent_source_id
+            if parent_id and parent_id in remaining:
+                children.setdefault(parent_id, []).append(source_id)
+                continue
+            if parent_id:
+                warnings.append(
+                    f"OpenWebUI message {source_id} references missing parent {parent_id}; importing as root."
+                )
+            ready.append(source_id)
 
+        ordered: list[OpenWebUIMessagePlan] = []
+        while ready:
+            source_id = ready.popleft()
+            ordered.append(remaining.pop(source_id))
+            ready.extend(children.get(source_id, ()))
+
+        if remaining:
+            skipped_ids = ", ".join(sorted(remaining))
+            warnings.append(f"OpenWebUI message cycle or unresolved parent dependency skipped: {skipped_ids}")
         return ordered, warnings
 
     @staticmethod
@@ -4621,6 +4490,7 @@ class ChatbookService:
 
                 ordered_messages, order_warnings = self._ordered_openwebui_messages(chat)
                 chat_warnings.extend(order_warnings)
+                chat_skipped_messages += len(chat.messages) - len(ordered_messages)
                 importable_messages = [
                     message
                     for message in ordered_messages
@@ -4826,6 +4696,7 @@ class ChatbookService:
 
                 ordered_messages, order_warnings = self._ordered_openwebui_messages(chat)
                 chat_warnings.extend(order_warnings)
+                chat_skipped_messages += len(chat.messages) - len(ordered_messages)
                 importable_messages = [
                     message
                     for message in ordered_messages
@@ -5134,7 +5005,7 @@ class ChatbookService:
         """Get export job status."""
         job = self._get_export_job(job_id)
         if job and getattr(self, "_jobs_adapter", None) is not None:
-            with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 self._jobs_adapter.apply_export_status(job)
         if job:
             self._normalize_job_timestamps_for_api(job)
@@ -5144,7 +5015,7 @@ class ChatbookService:
         """Get import job status."""
         job = self._get_import_job(job_id)
         if job and getattr(self, "_jobs_adapter", None) is not None:
-            with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 self._jobs_adapter.apply_import_status(job)
         if job:
             self._normalize_job_timestamps_for_api(job)
@@ -5482,87 +5353,58 @@ class ChatbookService:
             return 0
 
     def cleanup_expired_exports(self, batch_size: int = 100) -> int:
-        """Clean up expired export files. Returns number of files deleted.
+        """Expire downloads and retry unresolved paths once per pass. Count only actual unlinks."""
+        from ..DB_Management import chatbook_export_cleanup as cleanup
 
-        Args:
-            batch_size: Number of jobs to process per batch to prevent memory issues
-        """
-        try:
-            # Get expired jobs in batches to prevent memory issues with large result sets
-            # Use the same timestamp format as stored in the jobs table for lexicographic compare
-            now = datetime.now(timezone.utc).replace(tzinfo=None)
-            now_str = now.strftime('%Y-%m-%d %H:%M:%S.%f')
-            deleted_count = 0
-            no_progress_batches = 0
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S.%f")
+        limit = max(1, batch_size)
+        after = ""
+        deleted = 0
+        errors: tuple[type[BaseException], ...] = (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, CharactersRAGDBError)
+        while True:
+            try:
+                rows = self._fetch_results(cleanup.expired_page(self.db, self.user_id, cutoff, after, limit))
+            except errors as exc:
+                logger.error("Could not read expired Chatbook exports ({})", type(exc).__name__)
+                break
+            if not rows:
+                break
 
-            while True:
-                cursor = self.db.execute_query(
-                    "SELECT * FROM export_jobs WHERE user_id = ? AND expires_at < ? AND status = ? LIMIT ?",
-                    (self.user_id, now_str, ExportStatus.COMPLETED.value, batch_size)
-                )
-                results = self._fetch_results(cursor)
-
-                if not results:
-                    break
-
-                updated_status_count = 0
-                for row in results:
-                    # Support both dict and tuple rows
-                    if isinstance(row, dict):
-                        output_path = row.get('output_path')
-                        job_id = row.get('job_id')
-                    else:
-                        # tuple field order: job_id, user_id, status, chatbook_name, output_path, ...
-                        output_path = row[4] if len(row) > 4 else None
-                        job_id = row[0]
-
-                    if output_path:
-                        try:
-                            file_path = Path(output_path).resolve()
-                            expected_base = Path(self.export_dir).resolve()
-                            if os.path.commonpath([str(file_path), str(expected_base)]) != str(expected_base):
-                                logger.warning(f"Refusing to delete export outside export dir: {file_path}")
-                            elif file_path.exists() and file_path.is_file():
-                                file_path.unlink()
-                                deleted_count += 1
-                        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-                            logger.error(f"Error deleting expired export: {e}")
-
-                    # Update job status
-                    try:
-                        self.db.execute_query(
-                            "UPDATE export_jobs SET status = ? WHERE job_id = ?",
-                            ('expired', job_id),
-                            commit=True,
-                        )
-                        updated_status_count += 1
-                    except _CHATBOOK_NONCRITICAL_EXCEPTIONS as _e:
-                        logger.warning(f"Failed to mark job {job_id} expired: {_e}")
-
-                if updated_status_count == 0:
-                    no_progress_batches += 1
-                    logger.warning(
-                        f"cleanup_expired_exports made no progress for user={self.user_id} "
-                        f"(batch_size={len(results)}, attempt={no_progress_batches})"
-                    )
+            for row in rows:
+                if isinstance(row, dict):
+                    job_id, output_path = row["job_id"], row.get("output_path")
                 else:
-                    no_progress_batches = 0
+                    job_id, output_path = row
+                try:
+                    if not cleanup.expire_export(self.db, self.user_id, cutoff, job_id, output_path):
+                        continue
+                    if not output_path:
+                        continue
+                    if not cleanup.has_live_reference(self.db, self.user_id, output_path):
+                        deleted += self._unlink_expired_export(output_path)
+                    cleanup.finish_cleanup(self.db, self.user_id, job_id, output_path)
+                except errors as exc:
+                    # The path survives either an unlink failure or a failed acknowledgement.
+                    logger.warning("Chatbook export cleanup deferred ({})", type(exc).__name__)
 
-                if no_progress_batches >= 2:
-                    logger.warning(
-                        f"Aborting cleanup_expired_exports loop for user={self.user_id} "
-                        "after repeated no-progress batches"
-                    )
-                    break
+            # Advance even if a whole page failed. Never poll a stuck page indefinitely.
+            if len(rows) < limit or job_id == after:
+                break
+            after = job_id
+        return deleted
 
-                # If we got fewer results than batch_size, we're done
-                if len(results) < batch_size:
-                    break
-
-            return deleted_count
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Error cleaning up expired exports: {e}")
+    def _unlink_expired_export(self, output_path: str) -> int:
+        """Confirm an absent file, or unlink a regular file inside the owner's export directory."""
+        path = Path(output_path)
+        try:
+            if not path.resolve().is_relative_to(self.export_dir.resolve()) or not stat.S_ISREG(path.lstat().st_mode):
+                raise SecurityError(
+                    "Refusing to remove an unmanaged export", violation_type="unmanaged_export_path"
+                )
+            path.unlink()
+        except FileNotFoundError:
             return 0
+        return 1
 
     def cleanup_import_orphans(
         self,
@@ -6266,8 +6108,8 @@ class ChatbookService:
 
                     # Preserve structured tool_calls and sanitized extra_metadata (stripping run-bound continuation)
                     try:
-                        if hasattr(self.db, "get_message_metadata"):
-                            meta_row = self.db.get_message_metadata(msg['id'])
+                        if hasattr(self.db, "message_store"):
+                            meta_row = self.db.message_store.get_message_metadata(msg['id'])
                             if isinstance(meta_row, dict):
                                 if meta_row.get("tool_calls"):
                                     message_payload["tool_calls"] = meta_row["tool_calls"]
@@ -6405,8 +6247,8 @@ class ChatbookService:
 
                 conv_settings = None
                 try:
-                    if hasattr(self.db, "get_conversation_settings"):
-                        settings_row = self.db.get_conversation_settings(conv_id)
+                    if hasattr(self.db, "conversation_store"):
+                        settings_row = self.db.conversation_store.get_conversation_settings(conv_id)
                         if isinstance(settings_row, dict):
                             conv_settings = settings_row.get("settings") if "settings" in settings_row else settings_row
                 except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
@@ -6850,7 +6692,7 @@ class ChatbookService:
 
         existing_by_id = None
         try:
-            candidate = self.db.get_conversation_by_id(canonical_id)
+            candidate = self.db.conversation_store.get_conversation_by_id(canonical_id)
             if isinstance(candidate, dict):
                 existing_by_id = candidate
         except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
@@ -6895,9 +6737,9 @@ class ChatbookService:
         for em in (existing_msgs or []):
             item = dict(em)
             mid = item.get("id")
-            if mid and hasattr(self.db, "get_message_metadata"):
+            if mid and hasattr(self.db, "message_store"):
                 try:
-                    meta = self.db.get_message_metadata(mid) or {}
+                    meta = self.db.message_store.get_message_metadata(mid) or {}
                 except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
                     meta = {}
                 if meta.get("tool_calls"):
@@ -7129,15 +6971,15 @@ class ChatbookService:
                     resolved_parent = None
                     if raw_parent:
                         resolved_parent = local_conv_map.get(raw_parent)
-                        if not resolved_parent and self.db.get_conversation_by_id(raw_parent):
+                        if not resolved_parent and self.db.conversation_store.get_conversation_by_id(raw_parent):
                             resolved_parent = raw_parent
                     resolved_root = None
                     if raw_root:
                         resolved_root = local_conv_map.get(raw_root)
-                        if not resolved_root and self.db.get_conversation_by_id(raw_root):
+                        if not resolved_root and self.db.conversation_store.get_conversation_by_id(raw_root):
                             resolved_root = raw_root
                     if not resolved_root and resolved_parent:
-                        parent_row = self.db.get_conversation_by_id(resolved_parent)
+                        parent_row = self.db.conversation_store.get_conversation_by_id(resolved_parent)
                         resolved_root = (parent_row or {}).get("root_id") or resolved_parent
                     if not resolved_root:
                         resolved_root = cid
@@ -7216,9 +7058,9 @@ class ChatbookService:
                 cleaned_extra, _ = strip_run_bound_continuation(msg["extra_metadata"])
                 restored_extra.update(cleaned_extra)
             restored_tools = msg.get("tool_calls") if isinstance(msg.get("tool_calls"), list) else None
-            if (restored_tools or restored_extra) and hasattr(self.db, "add_message_metadata"):
+            if (restored_tools or restored_extra) and hasattr(self.db, "message_store"):
                 try:
-                    self.db.add_message_metadata(
+                    self.db.message_store.add_message_metadata(
                         new_message_id,
                         tool_calls=restored_tools,
                         extra=restored_extra or None,
@@ -7456,13 +7298,13 @@ class ChatbookService:
                         if raw_parent_conv:
                             if str(raw_parent_conv) in local_conv_map:
                                 conv_dict['parent_conversation_id'] = local_conv_map[str(raw_parent_conv)]
-                            elif self.db.get_conversation_by_id(str(raw_parent_conv)):
+                            elif self.db.conversation_store.get_conversation_by_id(str(raw_parent_conv)):
                                 conv_dict['parent_conversation_id'] = str(raw_parent_conv)
                         raw_root_conv = conv_data.get("root_id")
                         if raw_root_conv:
                             if str(raw_root_conv) in local_conv_map:
                                 conv_dict['root_id'] = local_conv_map[str(raw_root_conv)]
-                            elif self.db.get_conversation_by_id(str(raw_root_conv)):
+                            elif self.db.conversation_store.get_conversation_by_id(str(raw_root_conv)):
                                 conv_dict['root_id'] = str(raw_root_conv)
                         raw_fork_msg = conv_data.get("forked_from_message_id")
                         if raw_fork_msg and raw_parent_conv:
@@ -7473,9 +7315,9 @@ class ChatbookService:
 
                     if new_conv_id:
                         imported_settings = conv_data.get("settings")
-                        if isinstance(imported_settings, dict) and imported_settings and hasattr(self.db, "upsert_conversation_settings"):
+                        if isinstance(imported_settings, dict) and imported_settings and hasattr(self.db, "conversation_store"):
                             try:
-                                self.db.upsert_conversation_settings(new_conv_id, imported_settings, conn=tx_conn)
+                                self.db.conversation_store.upsert_conversation_settings(new_conv_id, imported_settings, conn=tx_conn)
                             except _CHATBOOK_NONCRITICAL_EXCEPTIONS as set_err:
                                 status.warnings.append(f"Conversation {conv_id} settings partially omitted: {set_err}")
                         imported_bundle = conv_data.get("native_bundle")
@@ -8729,7 +8571,7 @@ class ChatbookService:
 
                 if new_dict_id:
                     if not bool(dict_data.get('is_active', True)):
-                        with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                             dict_service.update_dictionary(dictionary_id=int(new_dict_id), is_active=False)
                     # Import entries
                     for entry in dict_data.get('entries', []):
@@ -9379,7 +9221,7 @@ class ChatbookService:
         # Best-effort cancel of in-process task
         task = self._tasks.pop(job_id, None)
         if task:
-            with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
         # Core backend: cancel queued or request cancel for processing in core Jobs
         try:
@@ -9415,7 +9257,7 @@ class ChatbookService:
             return False
         task = self._tasks.pop(job_id, None)
         if task:
-            with contextlib.suppress(_CHATBOOK_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
         try:
             from tldw_Server_API.app.core.Jobs.manager import JobManager
@@ -10278,59 +10120,89 @@ class ChatbookService:
             f.write("\n## License\n\n")
             f.write(manifest.license or "See individual content files for licensing information.")
 
-    async def _create_zip_archive_async(self, work_dir: Path, output_path: Path):
-        """Create ZIP archive of the chatbook asynchronously with compression limits."""
-        def _create_archive():
-            """Write the ZIP archive, enforcing per-file and total size limits."""
-            per_file_limit, total_limit = self._get_archive_limits()
-            with zipfile.ZipFile(output_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-                total_size = 0
-                for file_path in work_dir.rglob('*'):
-                    if file_path.is_file():
-                        # Check individual file size
-                        file_size = file_path.stat().st_size
-                        if file_size > per_file_limit:
-                            max_mb = per_file_limit / (1024 * 1024)
-                            raise ExportError(
-                                f"Archive file too large ({file_path.name}); limit is {max_mb:.0f}MB"
-                            )
+    async def _finish_export_archive(
+        self, work_dir: Path, output_path: Path, manifest: ChatbookManifest, purge_epoch: str | None
+    ) -> None:
+        """Keep the spool alive until the ZIP writer and export receipt work have stopped."""
+        from ..DB_Management import notes_purge_exports
+        from ..LLM_Calls.bounded_daemon import await_owned_worker
 
-                        total_size += file_size
-                        if total_size > total_limit:
-                            max_mb = total_limit / (1024 * 1024)
-                            raise ExportError(f"Archive size exceeds {max_mb:.0f}MB limit")
+        try:
+            await await_owned_worker(asyncio.to_thread(self._create_zip_archive, work_dir, output_path, manifest))
+            await await_owned_worker(
+                asyncio.to_thread(notes_purge_exports.finish_export, self.db, output_path, purge_epoch)
+            )
+        except asyncio.CancelledError:
+            try:
+                await await_owned_worker(asyncio.to_thread(output_path.unlink, missing_ok=True))
+            except OSError as exc:
+                logger.warning("Cancelled Chatbook export cleanup failed ({})", type(exc).__name__)
+            raise
 
-                        arcname = file_path.relative_to(work_dir)
-                        if arcname.as_posix() == "manifest.json":
-                            zf.write(file_path, arcname, compress_type=zipfile.ZIP_STORED)
-                        else:
-                            zf.write(file_path, arcname)
+    @staticmethod
+    def _rewind_last_member(archive: zipfile.ZipFile, name: str) -> None:
+        """Replace only the last member of our own seekable ZIP, before publication.
 
-        # Run in thread pool to avoid blocking
-        await asyncio.to_thread(_create_archive)
+        ZipFile has no public replace operation. Keep its two directory indexes
+        and next write offset together so the writer regenerates headers and CRCs.
+        """
+        member = archive.getinfo(name)
+        if archive.filelist[-1] is not member:
+            raise ExportError("Cannot replace a nonterminal archive member")
+        archive.filelist.pop()
+        del archive.NameToInfo[name]
+        archive.start_dir = member.header_offset
 
-    def _create_zip_archive(self, work_dir: Path, output_path: Path):
-        """Create ZIP archive of the chatbook with compression limits (sync version)."""
+    def _create_zip_archive(self, work_dir: Path, output_path: Path, manifest: ChatbookManifest) -> None:
+        """Compress each payload once and finalize the stored manifest at the end."""
+        from .chatbook_validators import ChatbookValidator
+
         per_file_limit, total_limit = self._get_archive_limits()
-        with zipfile.ZipFile(output_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            total_size = 0
-            for file_path in work_dir.rglob('*'):
-                if file_path.is_file():
-                    # Check individual file size
-                    file_size = file_path.stat().st_size
-                    if file_size > per_file_limit:
-                        max_mb = per_file_limit / (1024 * 1024)
-                        raise ExportError(
-                            f"Archive file too large ({file_path.name}); limit is {max_mb:.0f}MB"
-                        )
+        payload_size = 0
 
-                    total_size += file_size
-                    if total_size > total_limit:
-                        max_mb = total_limit / (1024 * 1024)
-                        raise ExportError(f"Archive size exceeds {max_mb:.0f}MB limit")
+        def check_size(name: str, size: int) -> None:
+            if size > per_file_limit:
+                raise ExportError(f"Archive file too large ({name}); limit is {per_file_limit / (1024 * 1024):.0f}MB")
+            if payload_size + size > total_limit:
+                raise ExportError(f"Archive size exceeds {total_limit / (1024 * 1024):.0f}MB limit")
 
-                    arcname = file_path.relative_to(work_dir)
-                    if arcname.as_posix() == "manifest.json":
-                        zf.write(file_path, arcname, compress_type=zipfile.ZIP_STORED)
-                    else:
-                        zf.write(file_path, arcname)
+        with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+            for path in work_dir.rglob("*"):
+                if not path.is_file():
+                    continue
+                name = path.relative_to(work_dir).as_posix()
+                if name == "manifest.json":
+                    continue
+                size = path.stat().st_size
+                check_size(path.name, size)
+                payload_size += size
+                archive.write(path, name)
+                member = archive.getinfo(name)
+                if member.file_size > member.compress_size * ChatbookValidator.MAX_COMPRESSION_RATIO:
+                    # Preserve the importer's ratio policy for highly repetitive content.
+                    self._rewind_last_member(archive, name)
+                    archive.write(path, name, compress_type=zipfile.ZIP_STORED)
+            archive.writestr("manifest.json", b"", compress_type=zipfile.ZIP_STORED)
+
+        # The empty stored member already includes both headers and the directory.
+        # Only the UTF-8 payload length changes when size fields gain a digit.
+        overhead = output_path.stat().st_size
+        size = overhead
+        for _ in range(10):
+            manifest.total_size_bytes = size
+            if manifest.account_inventory_summary:
+                manifest.account_inventory_summary.update(archive_size_bytes=size, post_write_verification=True)
+            data = json.dumps(manifest.to_dict(), indent=2, ensure_ascii=False).encode("utf-8")
+            if size == overhead + len(data):
+                break
+            size = overhead + len(data)
+        else:
+            raise ExportError("Chatbook manifest size did not stabilize")
+
+        check_size("manifest.json", len(data))
+        with zipfile.ZipFile(output_path, "a") as archive:
+            self._rewind_last_member(archive, "manifest.json")
+            archive.writestr("manifest.json", data, compress_type=zipfile.ZIP_STORED)
+        verified, error = self._verify_export_archive(output_path)
+        if not verified:
+            raise ExportError(f"Chatbook archive verification failed: {error}")

@@ -320,9 +320,9 @@ class WorkspaceStore:
         normalized_clip_id = str(clip_id).strip()
         normalized_workspace_id = str(workspace_id).strip()
         if not normalized_clip_id or not normalized_workspace_id:
-            raise InputError("clip_id and workspace_id are required.")  # noqa: TRY003
+            raise InputError("clip_id and workspace_id are required.")
         if source_note_version is not None and (not isinstance(source_note_version, int) or source_note_version < 1):
-            raise InputError("source_note_version must be an integer >= 1 when provided.")  # noqa: TRY003
+            raise InputError("source_note_version must be an integer >= 1 when provided.")
 
         now = self._ctx.utc_now_iso()
         deleted_value = False if self._ctx.backend_type == BackendType.POSTGRESQL else 0
@@ -394,7 +394,7 @@ class WorkspaceStore:
             if normalized_source_note_id != canonical_note_id:
                 raise InputError(
                     "source_note_id must match the clip document note_id."
-                )  # noqa: TRY003
+                )
             params = (
                 *owner_params,
                 normalized_clip_id,
@@ -426,30 +426,30 @@ class WorkspaceStore:
         """Validate a persisted workspace profile value."""
         normalized = str(workspace_profile or "").strip().lower()
         if normalized not in _WORKSPACE_PROFILES:
-            raise InputError("workspace_profile must be 'research' or 'project'")  # noqa: TRY003
+            raise InputError("workspace_profile must be 'research' or 'project'")
         return normalized
 
     @staticmethod
     def _validate_workspace_clone_identifier(value: Any, field_name: str) -> str:
         """Validate one clone lifecycle identifier using the clone request contract."""
         if not isinstance(value, str) or not value:
-            raise InputError(f"{field_name} must be a non-empty ASCII string")  # noqa: TRY003
+            raise InputError(f"{field_name} must be a non-empty ASCII string")
         if len(value) > 255:
-            raise InputError(f"{field_name} must be at most 255 characters")  # noqa: TRY003
+            raise InputError(f"{field_name} must be at most 255 characters")
         if not value.isascii() or any(ord(character) < 0x21 or ord(character) > 0x7E for character in value):
-            raise InputError(f"{field_name} must contain only printable ASCII characters")  # noqa: TRY003
+            raise InputError(f"{field_name} must contain only printable ASCII characters")
         return value
 
     @staticmethod
     def _normalize_workspace_clone_name(value: Any) -> str:
         """Normalize a clone target name using the immutable clone request contract."""
         if not isinstance(value, str):
-            raise InputError("name must be a non-empty string")  # noqa: TRY003
+            raise InputError("name must be a non-empty string")
         normalized = " ".join(value.split())
         if not normalized:
-            raise InputError("name must be non-empty after normalization")  # noqa: TRY003
+            raise InputError("name must be non-empty after normalization")
         if len(normalized) > 255:
-            raise InputError("name must be at most 255 characters")  # noqa: TRY003
+            raise InputError("name must be at most 255 characters")
         return normalized
 
     @staticmethod
@@ -457,7 +457,7 @@ class WorkspaceStore:
         """Validate a Workspace-owned project-root backend."""
         normalized = str(backend or "").strip().lower()
         if normalized not in _WORKSPACE_PROJECT_ROOT_BACKENDS:
-            raise InputError("workspace project root backend must be 'host_local' or 'sandbox_volume'")  # noqa: TRY003
+            raise InputError("workspace project root backend must be 'host_local' or 'sandbox_volume'")
         return normalized
 
     @staticmethod
@@ -469,12 +469,12 @@ class WorkspaceStore:
             try:
                 json.loads(value)
             except json.JSONDecodeError as exc:
-                raise InputError("metadata_json must be valid JSON when provided as a string.") from exc  # noqa: TRY003
+                raise InputError("metadata_json must be valid JSON when provided as a string.") from exc
             return value
         try:
             return json.dumps(value, ensure_ascii=True)
         except TypeError as exc:
-            raise InputError("metadata_json must be JSON-serializable.") from exc  # noqa: TRY003
+            raise InputError("metadata_json must be JSON-serializable.") from exc
 
     def _workspace_active_deleted_value(self) -> bool | int:
         return False if self._ctx.backend_type == BackendType.POSTGRESQL else 0
@@ -508,7 +508,7 @@ class WorkspaceStore:
                 f"Workspace project root write conflicted: {exc}",
                 entity="workspace_project_roots",
             )
-        return CharactersRAGDBError(f"Workspace project root write failed: {exc}")  # noqa: TRY003
+        return CharactersRAGDBError(f"Workspace project root write failed: {exc}")
 
     @classmethod
     def _serialize_workspace_assistant_defaults_json(cls, value: Any) -> str | None:
@@ -524,10 +524,10 @@ class WorkspaceStore:
             except (json.JSONDecodeError, ValueError) as exc:
                 raise InputError("assistant_defaults_json must be valid JSON when provided as a string.") from exc
             if not isinstance(parsed, Mapping):
-                raise InputError("assistant_defaults_json must be a JSON object or null.")  # noqa: TRY003
+                raise InputError("assistant_defaults_json must be a JSON object or null.")
             return stripped
         if not isinstance(value, Mapping):
-            raise InputError("assistant_defaults_json must be a mapping, JSON object string, or null.")  # noqa: TRY003
+            raise InputError("assistant_defaults_json must be a mapping, JSON object string, or null.")
         try:
             return json.dumps(dict(value), ensure_ascii=True, sort_keys=True, separators=(",", ":"))
         except (TypeError, ValueError) as exc:
@@ -686,7 +686,7 @@ class WorkspaceStore:
                     include_deleted=True,
                 )
                 if workspace is None:  # pragma: no cover - defensive database invariant
-                    raise CharactersRAGDBError("Failed to load reserved Workspace clone target.")  # noqa: TRY003
+                    raise CharactersRAGDBError("Failed to load reserved Workspace clone target.")
                 if not self._clone_reservation_matches(
                     workspace,
                     operation_id=validated_operation_id,
@@ -700,7 +700,7 @@ class WorkspaceStore:
         except ConflictError:
             raise
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError("Workspace clone target reservation failed.") from exc  # noqa: TRY003
+            raise CharactersRAGDBError("Workspace clone target reservation failed.") from exc
 
     def _transition_clone_target(
         self,
@@ -739,12 +739,12 @@ class WorkspaceStore:
                     raise self._clone_target_conflict(workspace_id)
                 workspace = self._get_workspace_internal_with_conn(conn, workspace_id)
                 if workspace is None:  # pragma: no cover - defensive database invariant
-                    raise CharactersRAGDBError("Failed to load transitioned Workspace clone target.")  # noqa: TRY003
+                    raise CharactersRAGDBError("Failed to load transitioned Workspace clone target.")
                 return workspace
         except ConflictError:
             raise
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError("Workspace clone target transition failed.") from exc  # noqa: TRY003
+            raise CharactersRAGDBError("Workspace clone target transition failed.") from exc
 
     def publish_clone_target(
         self,
@@ -814,9 +814,9 @@ class WorkspaceStore:
                         _WORKSPACE_CLONE_OPERATION_KIND,
                     ),
                 )
-                return cursor.rowcount == 1
+                return int(cursor.rowcount) == 1
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError("Workspace clone target discard failed.") from exc  # noqa: TRY003
+            raise CharactersRAGDBError("Workspace clone target discard failed.") from exc
 
     def list_clone_targets_for_reconciliation(
         self,
@@ -826,11 +826,11 @@ class WorkspaceStore:
     ) -> list[dict[str, Any]]:
         """Return a bounded set of caller-correlated staged clone targets."""
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
-            raise InputError("limit must be an integer between 1 and 100")  # noqa: TRY003
+            raise InputError("limit must be an integer between 1 and 100")
         if isinstance(operation_ids, (str, bytes)) or not isinstance(operation_ids, Sequence):
-            raise InputError("operation_ids must be a sequence of identifiers")  # noqa: TRY003
+            raise InputError("operation_ids must be a sequence of identifiers")
         if len(operation_ids) > _WORKSPACE_CLONE_RECONCILIATION_MAX:
-            raise InputError("operation_ids may contain at most 100 identifiers")  # noqa: TRY003
+            raise InputError("operation_ids may contain at most 100 identifiers")
         if not operation_ids:
             return []
         validated_ids = [
@@ -887,7 +887,7 @@ class WorkspaceStore:
             CharactersRAGDBError: On database errors.
         """
         if not workspace_id or not name:
-            raise InputError("workspace_id and name are required.")  # noqa: TRY003
+            raise InputError("workspace_id and name are required.")
 
         normalized_policy = study_materials_policy or "general"
         normalized_profile = (
@@ -957,16 +957,16 @@ class WorkspaceStore:
                     raise ConflictError("Workspace identity is already in use.", entity="workspaces", entity_id=workspace_id) from exc
                 return existing
             if self._get_workspace_internal(workspace_id, include_deleted=True) is not None:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Workspace '{workspace_id}' already exists.",
                     entity="workspaces",
                     entity_id=workspace_id,
                 ) from exc
             if isinstance(exc, UniqueConstraintError):
                 # RLS can hide a conflicting ID; do not disclose its owner or row.
-                raise NotFoundError("Workspace not found") from exc  # noqa: TRY003
-            raise CharactersRAGDBError("Workspace creation failed.") from exc  # noqa: TRY003
-        return self.get_workspace(workspace_id)  # type: ignore[return-value]
+                raise NotFoundError("Workspace not found") from exc
+            raise CharactersRAGDBError("Workspace creation failed.") from exc
+        return self.get_workspace(workspace_id)  # type: ignore[return-value]  # Reload the workspace after its successful write. The shared getter also supports missing IDs.
 
     def get_workspace(
         self,
@@ -1000,18 +1000,27 @@ class WorkspaceStore:
         Same visibility as ``get_workspace``: a soft-deleted Workspace or one
         under a system operation is not returned.
         """
+        return self._workspace_batch_rows(workspace_ids, inbox_only=False)
+
+    def get_workspace_inbox_entries(self, workspace_ids: list[str]) -> list[dict[str, Any]]:
+        """Read just the name and archive state needed for recipient inbox visibility."""
+        return self._workspace_batch_rows(workspace_ids, inbox_only=True)
+
+    def _workspace_batch_rows(self, workspace_ids: list[str], *, inbox_only: bool) -> list[dict[str, Any]]:
+        """Keep visibility predicates and bind limits identical for both projections."""
         unique_ids = list(dict.fromkeys(workspace_ids))
-        if not unique_ids:
-            return []
+        columns = "id, name, archived" if inbox_only else "*"
+        decode = dict if inbox_only else self._workspace_row_to_dict
         items: list[dict[str, Any]] = []
         for chunk_start in range(0, len(unique_ids), 500):
-            chunk = unique_ids[chunk_start:chunk_start + 500]
+            chunk = unique_ids[chunk_start : chunk_start + 500]
+            placeholders = ",".join("?" * len(chunk))
             query = (
-                "SELECT * FROM workspaces WHERE id IN (" + ",".join("?" * len(chunk)) + ")"  # nosec B608 - placeholders only; values bound
-                " AND system_operation_state IS NULL AND deleted = 0"
+                f"SELECT {columns} FROM workspaces WHERE id IN ({placeholders})"  # nosec B608 - fixed projections and bind markers
+                " AND system_operation_state IS NULL AND deleted = FALSE"
             )
             cursor = self._ctx.execute_query(query, tuple(chunk), read_only=True)
-            items.extend(self._workspace_row_to_dict(row) for row in cursor.fetchall())
+            items.extend(decode(row) for row in cursor.fetchall())
         return items
 
     def preview_storage_ready(self, *, owner_id: str) -> bool:
@@ -1169,7 +1178,7 @@ class WorkspaceStore:
                 connection = pool.get_connection()
                 connection.rollback()
                 # Keep the required native capability lazy for duck-typed backends.
-                apply_and_verify_scope: Callable[..., None] = getattr(backend, "apply_and_verify_scope")  # noqa: B009
+                apply_and_verify_scope: Callable[..., None] = getattr(backend, "apply_and_verify_scope")  # noqa: B009 -- PostgreSQL scope binding is absent from the shared backend interface
                 apply_and_verify_scope(
                     connection,
                     fallback_user_id=self._ctx.client_id,
@@ -1299,13 +1308,13 @@ class WorkspaceStore:
         """
         existing = self.get_workspace(workspace_id)
         if existing is None:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 f"Workspace '{workspace_id}' not found.",
                 entity="workspaces",
                 entity_id=workspace_id,
             )
         if existing["version"] != expected_version:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 f"Workspace '{workspace_id}' version mismatch (db={existing['version']}, expected={expected_version}).",
                 entity="workspaces",
                 entity_id=workspace_id,
@@ -1319,7 +1328,7 @@ class WorkspaceStore:
             "assistant_defaults_json",
         )
         if not any(col in update_data for col in workspace_update_columns):
-            raise InputError("No recognized workspace fields to update.")  # noqa: TRY003
+            raise InputError("No recognized workspace fields to update.")
 
         set_clauses = ["last_modified = ?", "version = ?"]
         params: list[Any] = [now, expected_version + 1]
@@ -1343,12 +1352,12 @@ class WorkspaceStore:
         with self._ctx.transaction() as conn:
             cursor = conn.execute(query, tuple(params))
             if cursor.rowcount == 0:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Workspace '{workspace_id}' concurrent update detected.",
                     entity="workspaces",
                     entity_id=workspace_id,
                 )
-        return self.get_workspace(workspace_id)  # type: ignore[return-value]
+        return self.get_workspace(workspace_id)  # type: ignore[return-value]  # Reload the workspace after its successful write. The shared getter also supports missing IDs.
 
     def _require_outermost_workspace_delete(self, workspace_id: str) -> None:
         """A staged delete must be able to commit admission closure on its own."""
@@ -1364,7 +1373,7 @@ class WorkspaceStore:
                 or getattr(transaction_status, "name", None) != "IDLE"
             )
         if nested:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 "Workspace deletion requires an outermost transaction boundary.",
                 entity="workspaces",
                 entity_id=workspace_id,
@@ -1389,11 +1398,11 @@ class WorkspaceStore:
             if workspace is None and hard:
                 return False
             if workspace is None or (not hard and workspace["deleted"]):
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Workspace '{workspace_id}' not found.", entity="workspaces", entity_id=workspace_id
                 )
             if expected_version is not None and workspace["version"] != expected_version:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Workspace '{workspace_id}' version mismatch.", entity="workspaces", entity_id=workspace_id
                 )
             if not workspace["native_chat_admission_closed"]:
@@ -1642,11 +1651,11 @@ class WorkspaceStore:
     def _normalize_workspace_source_saved_view_name(name: str) -> tuple[str, str]:
         """Return the trimmed display name and Python NFKC/casefold key."""
         if not isinstance(name, str):
-            raise InputError("Saved view name must be a string.")  # noqa: TRY003
+            raise InputError("Saved view name must be a string.")
         WorkspaceStore._validate_workspace_source_saved_view_utf8_text(name, "name")
         display_name = name.strip()
         if not SOURCE_VIEW_MIN_NAME_LENGTH <= len(display_name) <= SOURCE_VIEW_MAX_NAME_LENGTH:
-            raise InputError(  # noqa: TRY003
+            raise InputError(
                 f"Saved view name must contain {SOURCE_VIEW_MIN_NAME_LENGTH} to "
                 f"{SOURCE_VIEW_MAX_NAME_LENGTH} characters after trimming."
             )
@@ -1656,13 +1665,13 @@ class WorkspaceStore:
     def _validate_workspace_source_saved_view_state_json(state_json: str) -> str:
         """Validate only the raw UTF-8 storage bound; parsing belongs to the API."""
         if not isinstance(state_json, str):
-            raise InputError("Saved view state_json must be a string.")  # noqa: TRY003
+            raise InputError("Saved view state_json must be a string.")
         encoded = WorkspaceStore._validate_workspace_source_saved_view_utf8_text(
             state_json,
             "state_json",
         )
         if len(encoded) > SOURCE_VIEW_MAX_STATE_BYTES:
-            raise InputError(  # noqa: TRY003
+            raise InputError(
                 f"Saved view state_json must not exceed {SOURCE_VIEW_MAX_STATE_BYTES} UTF-8 bytes."
             )
         return state_json
@@ -1671,11 +1680,11 @@ class WorkspaceStore:
     def _validate_workspace_source_saved_view_utf8_text(value: str, field_name: str) -> bytes:
         """Return strict UTF-8 bytes after rejecting database-incompatible NUL text."""
         if "\x00" in value:
-            raise InputError(f"Saved view {field_name} must not contain NUL characters.")  # noqa: TRY003
+            raise InputError(f"Saved view {field_name} must not contain NUL characters.")
         try:
             return value.encode("utf-8")
         except UnicodeEncodeError as exc:
-            raise InputError(f"Saved view {field_name} must contain valid UTF-8 text.") from exc  # noqa: TRY003
+            raise InputError(f"Saved view {field_name} must contain valid UTF-8 text.") from exc
 
     @staticmethod
     def _validate_workspace_source_saved_view_schema_version(schema_version: int) -> int:
@@ -1685,7 +1694,7 @@ class WorkspaceStore:
             or not isinstance(schema_version, int)
             or not 1 <= schema_version <= SOURCE_VIEW_MAX_INTEGER
         ):
-            raise InputError(  # noqa: TRY003
+            raise InputError(
                 f"Saved view schema_version must be an integer from 1 to {SOURCE_VIEW_MAX_INTEGER}."
             )
         return schema_version
@@ -1698,7 +1707,7 @@ class WorkspaceStore:
             or not isinstance(expected_version, int)
             or not 1 <= expected_version <= SOURCE_VIEW_MAX_INTEGER
         ):
-            raise InputError(  # noqa: TRY003
+            raise InputError(
                 f"Saved view expected_version must be an integer from 1 to {SOURCE_VIEW_MAX_INTEGER}."
             )
         return expected_version
@@ -2000,7 +2009,7 @@ class WorkspaceStore:
         """Version-update the supplied raw saved-view fields in one transaction."""
         stored_expected_version = self._validate_workspace_source_saved_view_expected_version(expected_version)
         if name is None and schema_version is None and state_json is None:
-            raise InputError("Saved view update requires name, schema_version, or state_json.")  # noqa: TRY003
+            raise InputError("Saved view update requires name, schema_version, or state_json.")
         display_name: str | None = None
         name_key: str | None = None
         if name is not None:
@@ -2038,7 +2047,7 @@ class WorkspaceStore:
                         {"view_id": view_id, "current_version": current_version},
                     )
                 if current_version >= SOURCE_VIEW_MAX_INTEGER:
-                    raise InputError(  # noqa: TRY003
+                    raise InputError(
                         "Saved view version has reached the maximum supported value."
                     )
                 if name_key is not None:
@@ -2126,25 +2135,25 @@ class WorkspaceStore:
     def upsert_workspace_primary_root(self, workspace_id: str, data: dict[str, Any]) -> dict[str, Any]:
         """Create or replace the primary project root for a workspace."""
         if not workspace_id:
-            raise InputError("workspace_id is required.")  # noqa: TRY003
+            raise InputError("workspace_id is required.")
         root_id = str(data.get("root_id") or "").strip()
         if not root_id:
-            raise InputError("root_id is required.")  # noqa: TRY003
+            raise InputError("root_id is required.")
         backend = self._validate_workspace_project_root_backend(data.get("backend"))
         expected_workspace_version_raw = data.get("expected_workspace_version")
         expected_workspace_version: int | None = None
         if expected_workspace_version_raw is not None:
             if isinstance(expected_workspace_version_raw, bool):
-                raise InputError("expected_workspace_version must be an integer when provided.")  # noqa: TRY003
+                raise InputError("expected_workspace_version must be an integer when provided.")
             if isinstance(expected_workspace_version_raw, int):
                 expected_workspace_version = expected_workspace_version_raw
             elif isinstance(expected_workspace_version_raw, str):
                 normalized_expected_version = expected_workspace_version_raw.strip()
                 if not normalized_expected_version or not normalized_expected_version.isdecimal():
-                    raise InputError("expected_workspace_version must be an integer when provided.")  # noqa: TRY003
+                    raise InputError("expected_workspace_version must be an integer when provided.")
                 expected_workspace_version = int(normalized_expected_version)
             else:
-                raise InputError("expected_workspace_version must be an integer when provided.")  # noqa: TRY003
+                raise InputError("expected_workspace_version must be an integer when provided.")
         replace_existing = bool(data.get("replace_existing", False))
         metadata_json = (
             self._serialize_workspace_project_root_metadata(data.get("metadata_json"))
@@ -2297,7 +2306,7 @@ class WorkspaceStore:
                             )
                         root = self._workspace_project_root_row_by_id(conn, workspace_id, root_id)
                         if root is None:
-                            raise CharactersRAGDBError(  # noqa: TRY003
+                            raise CharactersRAGDBError(
                                 f"Failed to reload workspace project root '{root_id}'."
                             )
                         if root_binding_changed or workspace.get("workspace_profile") != "project":
@@ -2340,7 +2349,7 @@ class WorkspaceStore:
                     update_workspace_for_root_attach()
                 root = self._workspace_project_root_row_by_id(conn, workspace_id, root_id)
                 if root is None:
-                    raise CharactersRAGDBError(  # noqa: TRY003
+                    raise CharactersRAGDBError(
                         f"Failed to reload workspace project root '{root_id}'."
                     )
                 return root
@@ -2351,7 +2360,7 @@ class WorkspaceStore:
         except BackendDatabaseError as exc:
             raise self._workspace_project_root_integrity_error(exc) from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Workspace project root write failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace project root write failed: {exc}") from exc
 
     def get_workspace_primary_root(self, workspace_id: str) -> dict[str, Any] | None:
         """Return the active primary project root for a non-deleted workspace."""
@@ -2399,7 +2408,7 @@ class WorkspaceStore:
     ) -> dict[str, Any]:
         """Update mutable project-root state with optimistic locking."""
         if not workspace_id or not root_id:
-            raise InputError("workspace_id and root_id are required.")  # noqa: TRY003
+            raise InputError("workspace_id and root_id are required.")
         operational_updates = {
             "root_state",
             "git_state",
@@ -2411,7 +2420,7 @@ class WorkspaceStore:
         clean_updates: dict[str, Any] = {}
         for key, value in (updates or {}).items():
             if key not in operational_updates:
-                raise InputError(f"Unsupported workspace project root state field: {key}")  # noqa: TRY003
+                raise InputError(f"Unsupported workspace project root state field: {key}")
             clean_updates[key] = value
         existing = self.get_workspace_primary_root(workspace_id)
         if existing is None or existing.get("root_id") != root_id:
@@ -2457,7 +2466,7 @@ class WorkspaceStore:
                     )
                 root = self._workspace_project_root_row_by_id(conn, workspace_id, root_id)
                 if root is None:
-                    raise CharactersRAGDBError(  # noqa: TRY003
+                    raise CharactersRAGDBError(
                         f"Failed to reload workspace project root '{root_id}'."
                     )
                 return root
@@ -2468,13 +2477,13 @@ class WorkspaceStore:
         except BackendDatabaseError as exc:
             raise self._workspace_project_root_integrity_error(exc) from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Workspace project root update failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace project root update failed: {exc}") from exc
 
     @staticmethod
     def _validate_workspace_operation_status(status: Any) -> str:
         normalized = str(status or "").strip().lower()
         if normalized not in WORKSPACE_OPERATION_STATUSES:
-            raise InputError("workspace operation status is invalid.")  # noqa: TRY003
+            raise InputError("workspace operation status is invalid.")
         return normalized
 
     @staticmethod
@@ -2484,12 +2493,12 @@ class WorkspaceStore:
             try:
                 json.loads(payload)
             except json.JSONDecodeError as exc:
-                raise InputError("workspace operation JSON fields must contain valid JSON.") from exc  # noqa: TRY003
+                raise InputError("workspace operation JSON fields must contain valid JSON.") from exc
             return payload
         try:
             return json.dumps(payload, ensure_ascii=True)
         except TypeError as exc:
-            raise InputError("workspace operation values must be JSON serializable.") from exc  # noqa: TRY003
+            raise InputError("workspace operation values must be JSON serializable.") from exc
 
     @staticmethod
     def _workspace_operation_json_load(value: Any) -> dict[str, Any]:
@@ -2521,7 +2530,7 @@ class WorkspaceStore:
                 f"Workspace operation write conflicted: {exc}",
                 entity="workspace_operations",
             )
-        return CharactersRAGDBError(f"Workspace operation write failed: {exc}")  # noqa: TRY003
+        return CharactersRAGDBError(f"Workspace operation write failed: {exc}")
 
     @staticmethod
     def _workspace_operation_timestamp(value: datetime | str | None) -> str | None:
@@ -2555,7 +2564,7 @@ class WorkspaceStore:
         if not workspace_key or not user_key or not command_key or not key or not fingerprint:
             raise InputError(
                 "workspace_id, user_id, command, idempotency_key, and request_fingerprint are required."
-            )  # noqa: TRY003
+            )
         normalized_status = self._validate_workspace_operation_status(status)
         self._delete_expired_workspace_operation_idempotency(
             workspace_id=workspace_key,
@@ -2633,10 +2642,10 @@ class WorkspaceStore:
                 ) from exc
             raise self._workspace_operation_integrity_error(exc) from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Workspace operation create failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace operation create failed: {exc}") from exc
         created = self.get_workspace_operation(workspace_key, operation_id)
         if created is None:
-            raise CharactersRAGDBError("Failed to reload created workspace operation.")  # noqa: TRY003
+            raise CharactersRAGDBError("Failed to reload created workspace operation.")
         return created
 
     def _delete_expired_workspace_operation_idempotency(
@@ -2765,12 +2774,12 @@ class WorkspaceStore:
         except ConflictError:
             raise
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Workspace operation update failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace operation update failed: {exc}") from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Workspace operation update failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace operation update failed: {exc}") from exc
         updated = self.get_workspace_operation(workspace_id, operation_id)
         if updated is None:
-            raise CharactersRAGDBError("Failed to reload updated workspace operation.")  # noqa: TRY003
+            raise CharactersRAGDBError("Failed to reload updated workspace operation.")
         return updated
 
     def cleanup_expired_workspace_operations(self, *, now: datetime | str | None = None) -> int:
@@ -2788,9 +2797,9 @@ class WorkspaceStore:
                 )
                 return int(getattr(cursor, "rowcount", 0) or 0)
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Workspace operation cleanup failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace operation cleanup failed: {exc}") from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Workspace operation cleanup failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace operation cleanup failed: {exc}") from exc
 
     def list_active_workspace_operations(self, workspace_id: str) -> list[dict[str, Any]]:
         """Return non-expired active operations for a workspace."""
@@ -2827,7 +2836,7 @@ class WorkspaceStore:
                 f"Workspace file inventory write conflicted: {exc}",
                 entity="workspace_file_inventory",
             )
-        return CharactersRAGDBError(f"Workspace file inventory write failed: {exc}")  # noqa: TRY003
+        return CharactersRAGDBError(f"Workspace file inventory write failed: {exc}")
 
     @staticmethod
     @overload
@@ -2839,17 +2848,17 @@ class WorkspaceStore:
     def _workspace_file_inventory_int(value: Any, *, field_name: str, required: bool = False) -> int | None:
         if value is None:
             if required:
-                raise InputError(f"{field_name} is required.")  # noqa: TRY003
+                raise InputError(f"{field_name} is required.")
             return None
         if isinstance(value, bool):
-            raise InputError(f"{field_name} must be an integer.")  # noqa: TRY003
+            raise InputError(f"{field_name} must be an integer.")
         if isinstance(value, int):
             return value
         if isinstance(value, str):
             stripped = value.strip()
             if stripped and (stripped.isdecimal() or (stripped.startswith("-") and stripped[1:].isdecimal())):
                 return int(stripped)
-        raise InputError(f"{field_name} must be an integer.")  # noqa: TRY003
+        raise InputError(f"{field_name} must be an integer.")
 
     @staticmethod
     def _workspace_file_inventory_json(value: Any, *, default: Any) -> str:
@@ -2859,12 +2868,12 @@ class WorkspaceStore:
             try:
                 json.loads(value)
             except json.JSONDecodeError as exc:
-                raise InputError("workspace file inventory JSON fields must contain valid JSON.") from exc  # noqa: TRY003
+                raise InputError("workspace file inventory JSON fields must contain valid JSON.") from exc
             return value
         try:
             return json.dumps(value, ensure_ascii=True)
         except TypeError as exc:
-            raise InputError("workspace file inventory values must be JSON serializable.") from exc  # noqa: TRY003
+            raise InputError("workspace file inventory values must be JSON serializable.") from exc
 
     @staticmethod
     def _workspace_file_inventory_json_load(value: Any, *, fallback: Any) -> Any:
@@ -2936,7 +2945,7 @@ class WorkspaceStore:
         try:
             return sort_inventory_relative_paths([str(value or "")])[0]
         except ValueError as exc:
-            raise InputError("relative_path must be a safe project-root-relative path.") from exc  # noqa: TRY003
+            raise InputError("relative_path must be a safe project-root-relative path.") from exc
 
     @staticmethod
     def _workspace_file_inventory_prefix(value: Any) -> str | None:
@@ -2946,14 +2955,14 @@ class WorkspaceStore:
         if not raw:
             return None
         if raw.startswith("/") or raw.startswith("~"):
-            raise InputError("prefix must be project-root-relative.")  # noqa: TRY003
+            raise InputError("prefix must be project-root-relative.")
         had_trailing_slash = raw.endswith("/")
         parts: list[str] = []
         for part in raw.split("/"):
             if not part or part == ".":
                 continue
             if part == "..":
-                raise InputError("prefix must not contain parent directory traversal.")  # noqa: TRY003
+                raise InputError("prefix must not contain parent directory traversal.")
             parts.append(part)
         if not parts:
             return None
@@ -2979,7 +2988,7 @@ class WorkspaceStore:
             required=True,
         )
         if not normalized_workspace_id or not normalized_root_id or not normalized_policy:
-            raise InputError("workspace_id, root_id, and policy_fingerprint are required.")  # noqa: TRY003
+            raise InputError("workspace_id, root_id, and policy_fingerprint are required.")
 
         now = self._ctx.utc_now_iso()
         scan_id = f"ws-file-scan-{uuid.uuid4().hex}"
@@ -3051,7 +3060,7 @@ class WorkspaceStore:
                 )
                 created = self._workspace_file_inventory_scan_by_id(scan_id, conn=conn)
                 if created is None:
-                    raise CharactersRAGDBError(  # noqa: TRY003
+                    raise CharactersRAGDBError(
                         f"Failed to read workspace file inventory scan '{scan_id}' after create."
                     )
                 return created
@@ -3062,15 +3071,15 @@ class WorkspaceStore:
         except BackendDatabaseError as exc:
             raise self._workspace_file_inventory_integrity_error(exc) from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Workspace file inventory scan create failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace file inventory scan create failed: {exc}") from exc
 
     def attach_workspace_file_inventory_job(self, scan_id: str, job_row: Mapping[str, Any]) -> dict[str, Any]:
         """Attach a Jobs row to a queued Workspace file inventory scan idempotently."""
         normalized_scan_id = str(scan_id or "").strip()
         if not normalized_scan_id:
-            raise InputError("scan_id is required.")  # noqa: TRY003
+            raise InputError("scan_id is required.")
         if not isinstance(job_row, Mapping):
-            raise InputError("job_row must be a mapping.")  # noqa: TRY003
+            raise InputError("job_row must be a mapping.")
         job_id = self._workspace_file_inventory_int(
             job_row.get("job_id", job_row.get("id")),
             field_name="job_id",
@@ -3102,7 +3111,7 @@ class WorkspaceStore:
                 )
                 updated = self._workspace_file_inventory_scan_by_id(normalized_scan_id, conn=conn)
                 if updated is None:
-                    raise CharactersRAGDBError(  # noqa: TRY003
+                    raise CharactersRAGDBError(
                         f"Failed to read workspace file inventory scan '{normalized_scan_id}' after job attach."
                     )
                 return updated
@@ -3113,7 +3122,7 @@ class WorkspaceStore:
         except BackendDatabaseError as exc:
             raise self._workspace_file_inventory_integrity_error(exc) from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Workspace file inventory job attach failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace file inventory job attach failed: {exc}") from exc
 
     def mark_workspace_file_inventory_enqueue_failed(
         self,
@@ -3151,7 +3160,7 @@ class WorkspaceStore:
         normalized_scan_id = str(scan_id or "").strip()
         normalized_state = normalize_durable_inventory_state(state)
         if not normalized_scan_id:
-            raise InputError("scan_id is required.")  # noqa: TRY003
+            raise InputError("scan_id is required.")
         now = self._ctx.utc_now_iso()
         diagnostics_json = self._workspace_file_inventory_diagnostics_json(diagnostics)
         try:
@@ -3186,7 +3195,7 @@ class WorkspaceStore:
                 )
                 updated = self._workspace_file_inventory_scan_by_id(normalized_scan_id, conn=conn)
                 if updated is None:
-                    raise CharactersRAGDBError(  # noqa: TRY003
+                    raise CharactersRAGDBError(
                         f"Failed to read workspace file inventory scan '{normalized_scan_id}' after update."
                     )
                 return updated
@@ -3197,7 +3206,7 @@ class WorkspaceStore:
         except BackendDatabaseError as exc:
             raise self._workspace_file_inventory_integrity_error(exc) from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Workspace file inventory scan update failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace file inventory scan update failed: {exc}") from exc
 
     def complete_workspace_file_inventory_scan(
         self,
@@ -3211,10 +3220,10 @@ class WorkspaceStore:
         """Complete a Workspace file inventory scan with durable counts and diagnostics."""
         normalized_state = str(state or "").strip().lower()
         if normalized_state not in {"current", "partial", "failed"}:
-            raise InputError("completed inventory state must be current, partial, or failed.")  # noqa: TRY003
+            raise InputError("completed inventory state must be current, partial, or failed.")
         normalized_scan_id = str(scan_id or "").strip()
         if not normalized_scan_id:
-            raise InputError("scan_id is required.")  # noqa: TRY003
+            raise InputError("scan_id is required.")
         now = self._ctx.utc_now_iso()
         counts_json = self._workspace_file_inventory_counts_json(counts)
         diagnostics_json = self._workspace_file_inventory_diagnostics_json(diagnostics)
@@ -3252,7 +3261,7 @@ class WorkspaceStore:
                 )
                 updated = self._workspace_file_inventory_scan_by_id(normalized_scan_id, conn=conn)
                 if updated is None:
-                    raise CharactersRAGDBError(  # noqa: TRY003
+                    raise CharactersRAGDBError(
                         f"Failed to read workspace file inventory scan '{normalized_scan_id}' after completion."
                     )
                 return updated
@@ -3263,7 +3272,7 @@ class WorkspaceStore:
         except BackendDatabaseError as exc:
             raise self._workspace_file_inventory_integrity_error(exc) from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Workspace file inventory scan completion failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace file inventory scan completion failed: {exc}") from exc
 
     def replace_workspace_file_inventory_items(
         self,
@@ -3279,14 +3288,14 @@ class WorkspaceStore:
         normalized_root_id = str(root_id or "").strip()
         normalized_scan_id = str(scan_id or "").strip()
         if not normalized_workspace_id or not normalized_root_id or not normalized_scan_id:
-            raise InputError("workspace_id, root_id, and scan_id are required.")  # noqa: TRY003
+            raise InputError("workspace_id, root_id, and scan_id are required.")
         now = self._ctx.utc_now_iso()
         false_value = self._workspace_file_inventory_bool_value(False)
         true_value = self._workspace_file_inventory_bool_value(True)
         normalized_items: list[dict[str, Any]] = []
         for item in items or []:
             if not isinstance(item, Mapping):
-                raise InputError("inventory items must be mappings.")  # noqa: TRY003
+                raise InputError("inventory items must be mappings.")
             relative_path = self._workspace_file_inventory_relative_path(item.get("relative_path"))
             entry_kind = str(item.get("entry_kind") or "file").strip() or "file"
             normalized_items.append(
@@ -3395,7 +3404,7 @@ class WorkspaceStore:
         except BackendDatabaseError as exc:
             raise self._workspace_file_inventory_integrity_error(exc) from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Workspace file inventory item replacement failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace file inventory item replacement failed: {exc}") from exc
 
     def get_workspace_file_inventory_status(
         self,
@@ -3406,7 +3415,7 @@ class WorkspaceStore:
         """Return the latest Workspace file inventory status projection."""
         normalized_workspace_id = str(workspace_id or "").strip()
         if not normalized_workspace_id:
-            raise InputError("workspace_id is required.")  # noqa: TRY003
+            raise InputError("workspace_id is required.")
         root = self.get_workspace_primary_root(normalized_workspace_id)
         zero_counts = normalize_inventory_counts({})
         if root is None:
@@ -3514,7 +3523,7 @@ class WorkspaceStore:
         """List non-deleted inventory items sorted by project-root-relative path."""
         normalized_workspace_id = str(workspace_id or "").strip()
         if not normalized_workspace_id:
-            raise InputError("workspace_id is required.")  # noqa: TRY003
+            raise InputError("workspace_id is required.")
         bounded_limit = max(1, min(int(limit), 500))
         root = self.get_workspace_primary_root(normalized_workspace_id)
         if root is None:
@@ -3525,7 +3534,7 @@ class WorkspaceStore:
         try:
             cursor_path = decode_inventory_cursor(cursor) if cursor else None
         except ValueError as exc:
-            raise InputError("cursor must be a valid workspace file inventory cursor.") from exc  # noqa: TRY003
+            raise InputError("cursor must be a valid workspace file inventory cursor.") from exc
         false_value = self._workspace_file_inventory_bool_value(False)
         clauses = ["workspace_id = ?", "root_id = ?", "deleted = ?"]
         params: list[Any] = [normalized_workspace_id, root["root_id"], false_value]
@@ -3655,15 +3664,15 @@ class WorkspaceStore:
         # Session identifiers are global on shared PostgreSQL. The stored
         # workspace enforces the owner's visibility, including soft-deleted rows.
         if self.get_workspace(existing["target_workspace_id"], include_deleted=True) is None:
-            raise NotFoundError("Workspace not found")  # noqa: TRY003
+            raise NotFoundError("Workspace not found")
         if existing["id"] != migration_id:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 "Workspace migration idempotency key is already used by another migration.",
                 entity="workspace_migration_sessions",
                 entity_id=idempotency_key,
             )
         if existing["idempotency_key"] != idempotency_key or existing["manifest_hash"] != manifest_hash:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 "Workspace migration already exists with different idempotency data.",
                 entity="workspace_migration_sessions",
                 entity_id=migration_id,
@@ -3679,7 +3688,7 @@ class WorkspaceStore:
         manifest_hash = str(data.get("manifest_hash") or "").strip().lower()
         source_product = str(data.get("source_product") or "research-workspace-webui").strip()
         if not all((migration_id, idempotency_key, target_workspace_id, target_workspace_name, manifest_hash)):
-            raise InputError(  # noqa: TRY003
+            raise InputError(
                 "id, idempotency_key, target_workspace_id, target_workspace_name, and manifest_hash are required."
             )
 
@@ -3734,7 +3743,7 @@ class WorkspaceStore:
                     )
                     created = self.get_workspace_migration_session(migration_id)
                     if created is None:
-                        raise CharactersRAGDBError(  # noqa: TRY003
+                        raise CharactersRAGDBError(
                             f"Failed to read workspace migration '{migration_id}' after create."
                         )
                     return created, True
@@ -3744,7 +3753,7 @@ class WorkspaceStore:
                     sqlite3.SQLITE_CONSTRAINT_UNIQUE,
                 )
                 if not sqlite_unique and not isinstance(exc, (UniqueConstraintError, ConflictError)):
-                    raise CharactersRAGDBError("Failed to create workspace migration.") from exc  # noqa: TRY003
+                    raise CharactersRAGDBError("Failed to create workspace migration.") from exc
                 # The speculative target write has been rolled back, even if the
                 # caller catches the conflict and commits its own surrounding work.
                 raced = self._existing_workspace_migration_claim(migration_id, idempotency_key, manifest_hash)
@@ -3754,8 +3763,8 @@ class WorkspaceStore:
                     raise
                 if self._ctx.backend_type == BackendType.POSTGRESQL:
                     # A global primary key can conflict with an invisible winner.
-                    raise NotFoundError("Workspace not found") from exc  # noqa: TRY003
-                raise ConflictError(  # noqa: TRY003
+                    raise NotFoundError("Workspace not found") from exc
+                raise ConflictError(
                     "Workspace migration could not be created due to a uniqueness conflict.",
                     entity="workspace_migration_sessions",
                     entity_id=migration_id,
@@ -3850,7 +3859,7 @@ class WorkspaceStore:
             query += " FOR UPDATE OF s"
         row = conn.execute(query, (*owner, migration_id)).fetchone()
         if row is None:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 "Workspace migration not found.",
                 entity="workspace_migration_sessions",
                 entity_id=migration_id,
@@ -3876,14 +3885,14 @@ class WorkspaceStore:
                 raise TypeError
             byte_count = int(byte_count_value)
         except (TypeError, ValueError) as exc:
-            raise InputError("byte_count must be an integer.") from exc  # noqa: TRY003
+            raise InputError("byte_count must be an integer.") from exc
         if not all((normalized_migration_id, normalized_chunk_id, sha256, chunk_kind)):
-            raise InputError("migration_id, chunk_id, sha256, and chunk_kind are required.")  # noqa: TRY003
+            raise InputError("migration_id, chunk_id, sha256, and chunk_kind are required.")
 
         with self._ctx.transaction(preserve_existing=True) as conn:
             session = self._lock_workspace_migration_session(conn, normalized_migration_id, with_receipts=False)
             if session["status"] == "finalized":
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     "Workspace migration is already finalized.",
                     entity="workspace_migration_sessions",
                     entity_id=normalized_migration_id,
@@ -3894,7 +3903,7 @@ class WorkspaceStore:
             if declared_by_id:
                 expected = declared_by_id.get(normalized_chunk_id)
                 if expected is None:
-                    raise ConflictError(  # noqa: TRY003
+                    raise ConflictError(
                         "Workspace migration chunk was not declared in the manifest.",
                         entity="workspace_migration_chunks",
                         entity_id=normalized_chunk_id,
@@ -3905,7 +3914,7 @@ class WorkspaceStore:
                         raise TypeError
                     expected_byte_count = int(expected_byte_count_value)
                 except (TypeError, ValueError) as exc:
-                    raise ConflictError(  # noqa: TRY003
+                    raise ConflictError(
                         "Workspace migration chunk declaration has an invalid byte count.",
                         entity="workspace_migration_chunks",
                         entity_id=normalized_chunk_id,
@@ -3915,7 +3924,7 @@ class WorkspaceStore:
                     or expected_byte_count != byte_count
                     or str(expected.get("chunk_kind") or "workspace_bundle") != chunk_kind
                 ):
-                    raise ConflictError(  # noqa: TRY003
+                    raise ConflictError(
                         "Workspace migration chunk receipt does not match the declared manifest.",
                         entity="workspace_migration_chunks",
                         entity_id=normalized_chunk_id,
@@ -3938,11 +3947,11 @@ class WorkspaceStore:
                     )
                 accepted = self._get_workspace_migration_chunk(normalized_migration_id, normalized_chunk_id)
             if accepted is None:
-                raise CharactersRAGDBError(  # noqa: TRY003
+                raise CharactersRAGDBError(
                     f"Failed to read workspace migration chunk '{normalized_chunk_id}' after insert."
                 )
             if accepted["sha256"] != sha256 or int(accepted["byte_count"]) != byte_count:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     "Workspace migration chunk already exists with different content.",
                     entity="workspace_migration_chunks",
                     entity_id=normalized_chunk_id,
@@ -3960,7 +3969,7 @@ class WorkspaceStore:
         with self._ctx.transaction(preserve_existing=True) as conn:
             session = self._lock_workspace_migration_session(conn, normalized_migration_id, with_receipts=True)
             if session["manifest_hash"] != manifest_hash:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     "Workspace migration manifest hash mismatch.",
                     entity="workspace_migration_sessions",
                     entity_id=normalized_migration_id,
@@ -3970,7 +3979,7 @@ class WorkspaceStore:
 
             missing = self._workspace_migration_missing_chunk_ids(session)
             if missing:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Workspace migration is missing declared chunks: {', '.join(missing)}",
                     entity="workspace_migration_sessions",
                     entity_id=normalized_migration_id,
@@ -4014,7 +4023,7 @@ class WorkspaceStore:
             )
         finalized = self.get_workspace_migration_session(normalized_migration_id)
         if finalized is None:
-            raise CharactersRAGDBError(  # noqa: TRY003
+            raise CharactersRAGDBError(
                 f"Failed to read workspace migration '{normalized_migration_id}' after finalize."
             )
         return finalized
@@ -4029,25 +4038,25 @@ class WorkspaceStore:
         manifest_hash = str(data.get("acknowledged_manifest_hash") or "").strip().lower()
         session = self.get_workspace_migration_session(normalized_migration_id)
         if session is None:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 "Workspace migration not found.",
                 entity="workspace_migration_sessions",
                 entity_id=normalized_migration_id,
             )
         if session["manifest_hash"] != manifest_hash:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 "Workspace migration manifest hash mismatch.",
                 entity="workspace_migration_sessions",
                 entity_id=normalized_migration_id,
             )
         if session.get("status") != "finalized":
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 "Workspace migration must be finalized before client deletion can be acknowledged.",
                 entity="workspace_migration_sessions",
                 entity_id=normalized_migration_id,
             )
         if not bool(session.get("client_delete_eligible")):
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 "Client deletion is not enabled for Research Workspace migrations.",
                 entity="workspace_migration_sessions",
                 entity_id=normalized_migration_id,
@@ -4069,7 +4078,7 @@ class WorkspaceStore:
         elif isinstance(value, str):
             state = value.strip().lower()
         else:
-            raise InputError("Workspace source review state must be a string.")  # noqa: TRY003
+            raise InputError("Workspace source review state must be a string.")
         if for_create and not state:
             state = "unset"
         allowed_states = (
@@ -4078,7 +4087,7 @@ class WorkspaceStore:
             else _ALLOWED_WORKSPACE_SOURCE_REVIEW_STATES
         )
         if state not in allowed_states:
-            raise InputError(f"Unsupported workspace source review state '{state}'.")  # noqa: TRY003
+            raise InputError(f"Unsupported workspace source review state '{state}'.")
         return state
 
     def _build_workspace_source_review_transition(
@@ -4092,7 +4101,7 @@ class WorkspaceStore:
         actor = None
         if state == "reviewed":
             if not isinstance(actor_user_id, str) or not actor_user_id.strip():
-                raise InputError("A non-empty actor_user_id is required to review a workspace source.")  # noqa: TRY003
+                raise InputError("A non-empty actor_user_id is required to review a workspace source.")
             actor = actor_user_id.strip()
         now = self._ctx.utc_now_iso()
         return {
@@ -4111,7 +4120,7 @@ class WorkspaceStore:
         """Add a source to a workspace."""
         source_id = data.get("id")
         if not source_id:
-            raise InputError("Source id is required.")  # noqa: TRY003
+            raise InputError("Source id is required.")
         now = self._ctx.utc_now_iso()
         review_transition = self._build_workspace_source_review_transition(
             data.get("review_state"),
@@ -4146,12 +4155,12 @@ class WorkspaceStore:
             try:
                 conn.execute(query, params)
             except sqlite3.IntegrityError as exc:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Workspace source '{source_id}' could not be added.",
                     entity="workspace_sources",
                     entity_id=source_id,
                 ) from exc
-        return self._get_workspace_source(workspace_id, source_id)  # type: ignore[return-value]
+        return self._get_workspace_source(workspace_id, source_id)  # type: ignore[return-value]  # Read back the source after its successful write.
 
     def _get_workspace_source(
         self,
@@ -4176,6 +4185,17 @@ class WorkspaceStore:
     ) -> dict[str, Any] | None:
         """Fetch a workspace source by id."""
         return self._get_workspace_source(workspace_id, source_id, include_deleted=include_deleted)
+
+    def get_workspace_source_for_preview(self, workspace_id: str, source_id: str) -> dict[str, Any] | None:
+        """Resolve one link by its workspace-scoped key without materializing the source directory."""
+        cursor = self._ctx.execute_query(
+            """SELECT workspace_id, id, media_id, title, source_type, url
+               FROM workspace_sources WHERE workspace_id = ? AND id = ?""",
+            (workspace_id, source_id),
+            read_only=True,
+        )
+        row = cursor.fetchone()
+        return dict(row) if row else None
 
     def list_workspace_sources(self, workspace_id: str) -> list[dict[str, Any]]:
         """List all sources for a workspace ordered by position."""
@@ -4219,14 +4239,14 @@ class WorkspaceStore:
                 try:
                     parsed = json.loads(value)
                 except json.JSONDecodeError as exc:
-                    raise InputError("metadata must be valid JSON.") from exc  # noqa: TRY003
+                    raise InputError("metadata must be valid JSON.") from exc
                 if not isinstance(parsed, Mapping):
-                    raise InputError("metadata must be a JSON object.")  # noqa: TRY003
+                    raise InputError("metadata must be a JSON object.")
                 normalized = dict(parsed)
         elif isinstance(value, Mapping):
             normalized = dict(value)
         else:
-            raise InputError("metadata must be a JSON object.")  # noqa: TRY003
+            raise InputError("metadata must be a JSON object.")
 
         redacted = cls._redact_workspace_activity_metadata(normalized)
         try:
@@ -4238,18 +4258,18 @@ class WorkspaceStore:
                 sort_keys=True,
             )
         except (TypeError, ValueError) as exc:
-            raise InputError("metadata must be JSON serializable.") from exc  # noqa: TRY003
+            raise InputError("metadata must be JSON serializable.") from exc
         if len(dumped.encode("utf-8")) > _WORKSPACE_ACTIVITY_MAX_METADATA_BYTES:
             raise InputError(
                 f"metadata exceeds {_WORKSPACE_ACTIVITY_MAX_METADATA_BYTES} bytes."
-            ) from None  # noqa: TRY003
+            ) from None
         return redacted, dumped
 
     @staticmethod
     def _normalize_workspace_activity_required_string(value: Any, field_name: str) -> str:
         normalized = str(value or "").strip()
         if not normalized:
-            raise InputError(f"{field_name} is required.")  # noqa: TRY003
+            raise InputError(f"{field_name} is required.")
         return normalized
 
     @staticmethod
@@ -4264,9 +4284,9 @@ class WorkspaceStore:
     @staticmethod
     def _normalize_workspace_activity_limit(limit: int) -> int:
         if isinstance(limit, bool) or not isinstance(limit, int):
-            raise InputError("limit must be an integer.")  # noqa: TRY003
+            raise InputError("limit must be an integer.")
         if limit < 1 or limit > 100:
-            raise InputError("limit must be between 1 and 100.")  # noqa: TRY003
+            raise InputError("limit must be between 1 and 100.")
         return limit
 
     def _normalize_workspace_activity_row(self, row: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -4351,7 +4371,7 @@ class WorkspaceStore:
                     ),
                 )
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError(f"Workspace activity event write failed: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Workspace activity event write failed: {exc}") from exc
 
         if not return_row:
             return None
@@ -4363,7 +4383,7 @@ class WorkspaceStore:
         row = self._normalize_workspace_activity_row(cursor.fetchone())
         if row is not None:
             return row
-        raise CharactersRAGDBError("Created workspace activity event could not be reloaded.")  # noqa: TRY003
+        raise CharactersRAGDBError("Created workspace activity event could not be reloaded.")
 
     def list_workspace_activity_events(
         self,
@@ -4417,13 +4437,13 @@ class WorkspaceStore:
         """Update a workspace source with optimistic locking."""
         existing = self._get_workspace_source(workspace_id, source_id)
         if existing is None:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 f"Workspace source '{source_id}' not found.",
                 entity="workspace_sources",
                 entity_id=source_id,
             )
         if existing["version"] != expected_version:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 f"Source '{source_id}' version mismatch (db={existing['version']}, expected={expected_version}).",
                 entity="workspace_sources",
                 entity_id=source_id,
@@ -4453,14 +4473,14 @@ class WorkspaceStore:
             self._lock_source_workspace(conn, workspace_id)
             cursor = conn.execute(query, tuple(params))
             if cursor.rowcount == 0:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Source '{source_id}' concurrent update detected.",
                     entity="workspace_sources",
                     entity_id=source_id,
                 )
             if "selected" in updates:
                 self.set_source_selection_mode(conn, workspace_id, explicit=True)
-        return self._get_workspace_source(workspace_id, source_id)  # type: ignore[return-value]
+        return self._get_workspace_source(workspace_id, source_id)  # type: ignore[return-value]  # Read back the source after its successful write.
 
     def update_workspace_source_review_states(
         self,
@@ -4474,7 +4494,7 @@ class WorkspaceStore:
         seen_ids: set[str] = set()
         for source_id in source_ids:
             if not isinstance(source_id, str) or not source_id.strip():
-                raise InputError("source_ids entries must be non-empty strings.")  # noqa: TRY003
+                raise InputError("source_ids entries must be non-empty strings.")
             if source_id not in seen_ids:
                 seen_ids.add(source_id)
                 normalized_ids.append(source_id)
@@ -4494,7 +4514,7 @@ class WorkspaceStore:
             found_ids = {str(row["id"]) for row in rows}
             missing_ids = [source_id for source_id in normalized_ids if source_id not in found_ids]
             if missing_ids:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Workspace sources not found: {', '.join(repr(source_id) for source_id in missing_ids)}.",
                     entity="workspace_sources",
                     entity_id=missing_ids[0],
@@ -4514,7 +4534,7 @@ class WorkspaceStore:
                 ),
             )
             if cursor.rowcount != len(normalized_ids):
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     "Workspace source review-state update was incomplete.",
                     entity="workspace_sources",
                     entity_id=workspace_id,
@@ -4617,9 +4637,9 @@ class WorkspaceStore:
     @staticmethod
     def _normalize_runtime_binding_limit(limit: int) -> int:
         if isinstance(limit, bool) or not isinstance(limit, int):
-            raise InputError("limit must be an integer.")  # noqa: TRY003
+            raise InputError("limit must be an integer.")
         if limit < 1 or limit > 1000:
-            raise InputError("limit must be between 1 and 1000.")  # noqa: TRY003
+            raise InputError("limit must be between 1 and 1000.")
         return limit
 
     @staticmethod
@@ -4648,20 +4668,20 @@ class WorkspaceStore:
                 f"Workspace runtime binding write conflicted: {exc}",
                 entity="workspace_runtime_bindings",
             )
-        return CharactersRAGDBError(f"Workspace runtime binding write failed: {exc}")  # noqa: TRY003
+        return CharactersRAGDBError(f"Workspace runtime binding write failed: {exc}")
 
     @staticmethod
     def _normalize_workspace_runtime_binding_required_string(value: Any, field_name: str) -> str:
         normalized = str(value if value is not None else "").strip()
         if not normalized:
-            raise InputError(f"{field_name} is required.")  # noqa: TRY003
+            raise InputError(f"{field_name} is required.")
         return normalized
 
     @staticmethod
     def _workspace_runtime_binding_filter_value(value: Any, field_name: str) -> str:
         normalized = str(value if value is not None else "").strip().lower()
         if not normalized:
-            raise InputError(f"{field_name} is required.")  # noqa: TRY003
+            raise InputError(f"{field_name} is required.")
         return normalized
 
     def _normalize_workspace_runtime_binding_input(self, data: Mapping[str, Any]) -> dict[str, Any]:
@@ -4820,9 +4840,9 @@ class WorkspaceStore:
                             include_deleted=False,
                         )
                         if updated is None:
-                            raise CharactersRAGDBError("Updated runtime binding row could not be reloaded.")  # noqa: TRY003
+                            raise CharactersRAGDBError("Updated runtime binding row could not be reloaded.")
                         return updated
-                    raise CharactersRAGDBError("Runtime binding update changed no rows.")  # noqa: TRY003
+                    raise CharactersRAGDBError("Runtime binding update changed no rows.")
 
                 conn.execute(
                     """
@@ -4874,7 +4894,7 @@ class WorkspaceStore:
                     include_deleted=False,
                 )
                 if created is None:
-                    raise CharactersRAGDBError("Created runtime binding row could not be reloaded.")  # noqa: TRY003
+                    raise CharactersRAGDBError("Created runtime binding row could not be reloaded.")
                 return created
         except ConflictError:
             raise
@@ -4914,7 +4934,7 @@ class WorkspaceStore:
             )
             return self._normalize_workspace_runtime_binding_row(cursor.fetchone())
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed fetching workspace runtime binding: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed fetching workspace runtime binding: {exc}") from exc
 
     def list_workspace_runtime_bindings(
         self,
@@ -5082,23 +5102,23 @@ class WorkspaceStore:
                 )
                 if raced is None or raced.get("deleted") in (True, 1):
                     return raced
-                raise CharactersRAGDBError("Archive race left runtime binding active.")  # noqa: TRY003
+                raise CharactersRAGDBError("Archive race left runtime binding active.")
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
             raise self._workspace_runtime_binding_write_error(exc) from exc
 
     @staticmethod
     def _normalize_membership_limit(limit: int) -> int:
         if isinstance(limit, bool) or not isinstance(limit, int):
-            raise InputError("limit must be an integer.")  # noqa: TRY003
+            raise InputError("limit must be an integer.")
         if limit < 1 or limit > 1000:
-            raise InputError("limit must be between 1 and 1000.")  # noqa: TRY003
+            raise InputError("limit must be between 1 and 1000.")
         return limit
 
     @staticmethod
     def _normalize_workspace_membership_required_string(value: Any, field_name: str) -> str:
         normalized = str(value if value is not None else "").strip()
         if not normalized:
-            raise InputError(f"{field_name} is required.")  # noqa: TRY003
+            raise InputError(f"{field_name} is required.")
         return normalized
 
     @staticmethod
@@ -5118,7 +5138,7 @@ class WorkspaceStore:
         try:
             return dump_membership_json_object(value, field_name=field_name, max_bytes=max_bytes)
         except ValueError as exc:
-            raise InputError(str(exc)) from exc  # noqa: TRY003
+            raise InputError(str(exc)) from exc
 
     @classmethod
     def _load_workspace_membership_json_object(cls, value: Any, *, field_name: str) -> dict[str, Any]:
@@ -5229,7 +5249,7 @@ class WorkspaceStore:
                 f"Workspace resource membership write conflicted: {exc}",
                 entity="workspace_resource_memberships",
             )
-        return CharactersRAGDBError(f"Workspace resource membership write failed: {exc}")  # noqa: TRY003
+        return CharactersRAGDBError(f"Workspace resource membership write failed: {exc}")
 
     def _get_workspace_resource_membership_with_conn(
         self,
@@ -5334,7 +5354,7 @@ class WorkspaceStore:
                                 include_deleted=False,
                             )
                             if restored is None:
-                                raise CharactersRAGDBError("Restored membership row could not be reloaded.")  # noqa: TRY003
+                                raise CharactersRAGDBError("Restored membership row could not be reloaded.")
                             return restored
 
                         raced = self._get_workspace_resource_membership_with_conn(
@@ -5345,7 +5365,7 @@ class WorkspaceStore:
                             include_deleted=True,
                         )
                         if raced is None or raced.get("deleted") in (True, 1):
-                            raise CharactersRAGDBError("Restore race left membership unavailable.")  # noqa: TRY003
+                            raise CharactersRAGDBError("Restore race left membership unavailable.")
                         if self._workspace_membership_fields_match(raced, values):
                             return raced
                         raise ConflictError(
@@ -5407,7 +5427,7 @@ class WorkspaceStore:
                     include_deleted=False,
                 )
                 if created is None:
-                    raise CharactersRAGDBError("Created membership row could not be reloaded.")  # noqa: TRY003
+                    raise CharactersRAGDBError("Created membership row could not be reloaded.")
                 return created
         except ConflictError:
             raise
@@ -5470,7 +5490,7 @@ class WorkspaceStore:
             )
             return self._normalize_workspace_membership_row(cursor.fetchone())
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed fetching workspace resource membership: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed fetching workspace resource membership: {exc}") from exc
 
     def list_workspace_resource_memberships(
         self,
@@ -5506,7 +5526,7 @@ class WorkspaceStore:
             params.append(self._workspace_active_deleted_value())
         if cursor is not None:
             if len(cursor) != 3:
-                raise InputError("cursor must be a tuple of (updated_at, resource_type, resource_id).")  # noqa: TRY003
+                raise InputError("cursor must be a tuple of (updated_at, resource_type, resource_id).")
             cursor_updated_at, cursor_resource_type, cursor_resource_id = cursor
             clauses.append(
                 "(updated_at < ? "
@@ -5561,7 +5581,7 @@ class WorkspaceStore:
             params.append(self._workspace_active_deleted_value())
         if cursor is not None:
             if len(cursor) != 2:
-                raise InputError("cursor must be a tuple of (updated_at, workspace_id).")  # noqa: TRY003
+                raise InputError("cursor must be a tuple of (updated_at, workspace_id).")
             cursor_updated_at, cursor_workspace_id = cursor
             clauses.append(
                 "(updated_at < ? OR (updated_at = ? AND workspace_id > ?))"
@@ -5646,7 +5666,7 @@ class WorkspaceStore:
         except BackendDatabaseError as exc:
             raise CharactersRAGDBError(
                 f"Failed summarizing workspace resource memberships: {exc}"
-            ) from exc  # noqa: TRY003
+            ) from exc
 
     def delete_workspace_resource_membership(
         self,
@@ -5729,7 +5749,7 @@ class WorkspaceStore:
                 )
                 if raced is None or raced.get("deleted") in (True, 1):
                     return None
-                raise CharactersRAGDBError("Delete race left membership active.")  # noqa: TRY003
+                raise CharactersRAGDBError("Delete race left membership active.")
         except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
             raise self._workspace_membership_write_error(exc) from exc
 
@@ -5804,7 +5824,7 @@ class WorkspaceStore:
     def _normalize_workspace_artifact_review_state(self, value: Any) -> str:
         state = str(value or "draft").strip().lower()
         if state not in _ALLOWED_WORKSPACE_ARTIFACT_REVIEW_STATES:
-            raise InputError(f"Unsupported workspace artifact review state '{state}'.")  # noqa: TRY003
+            raise InputError(f"Unsupported workspace artifact review state '{state}'.")
         return state
 
     def _normalize_workspace_artifact_row(self, row: Mapping[str, Any] | None) -> dict[str, Any] | None:
@@ -5882,7 +5902,7 @@ class WorkspaceStore:
         """Add an artifact to a workspace."""
         artifact_id = data.get("id")
         if not artifact_id:
-            raise InputError("Artifact id is required.")  # noqa: TRY003
+            raise InputError("Artifact id is required.")
         artifact_id = str(artifact_id)
         now = self._ctx.utc_now_iso()
         review_state = self._normalize_workspace_artifact_review_state(data.get("review_state"))
@@ -5963,7 +5983,7 @@ class WorkspaceStore:
             ).fetchone()
             artifact = self._normalize_workspace_artifact_row(row)
             if artifact is None:
-                raise CharactersRAGDBError("Workspace artifact insert could not be verified.")  # noqa: TRY003
+                raise CharactersRAGDBError("Workspace artifact insert could not be verified.")
         return artifact
 
     def _get_workspace_artifact(
@@ -6059,7 +6079,7 @@ class WorkspaceStore:
                     (workspace_id, artifact_id),
                 ).fetchone()
                 if artifact_row is None:
-                    raise ConflictError(  # noqa: TRY003
+                    raise ConflictError(
                         f"Workspace artifact '{artifact_id}' not found.",
                         entity="workspace_artifacts",
                         entity_id=artifact_id,
@@ -6070,7 +6090,7 @@ class WorkspaceStore:
                     export_ref.get("artifact_version_id") or artifact_row["artifact_version_id"] or ""
                 )
                 if not artifact_version_id:
-                    raise InputError("Workspace artifact export_ref artifact_version_id is required.")  # noqa: TRY003
+                    raise InputError("Workspace artifact export_ref artifact_version_id is required.")
 
                 artifact_export_refs = self._load_workspace_artifact_json(
                     artifact_export_refs_json,
@@ -6078,7 +6098,7 @@ class WorkspaceStore:
                     field_name="workspace_artifacts.export_refs_json",
                 )
                 if not isinstance(artifact_export_refs, list):
-                    raise InputError("Workspace artifact export_refs must be a list.")  # noqa: TRY003
+                    raise InputError("Workspace artifact export_refs must be a list.")
                 artifact_export_refs = list(artifact_export_refs)
                 artifact_export_refs.append(dict(export_ref))
                 updated_artifact_export_refs_json = self._dump_workspace_artifact_json(artifact_export_refs, [])
@@ -6104,7 +6124,7 @@ class WorkspaceStore:
                     (workspace_id, artifact_id, artifact_version_id),
                 ).fetchone()
                 if version_row is None:
-                    raise ConflictError(  # noqa: TRY003
+                    raise ConflictError(
                         f"Workspace artifact version '{artifact_version_id}' missing for artifact '{artifact_id}'.",
                         entity="workspace_artifact_versions",
                         entity_id=artifact_version_id,
@@ -6116,7 +6136,7 @@ class WorkspaceStore:
                     field_name="workspace_artifact_versions.export_refs_json",
                 )
                 if not isinstance(version_export_refs, list):
-                    raise InputError("Workspace artifact version export_refs must be a list.")  # noqa: TRY003
+                    raise InputError("Workspace artifact version export_refs must be a list.")
                 version_export_refs = list(version_export_refs)
                 version_export_refs.append(dict(export_ref))
                 version_export_refs_json = self._dump_workspace_artifact_json(version_export_refs, [])
@@ -6126,14 +6146,14 @@ class WorkspaceStore:
                     (version_export_refs_json, workspace_id, artifact_id, artifact_version_id),
                 )
                 if version_cursor.rowcount == 0:
-                    raise ConflictError(  # noqa: TRY003
+                    raise ConflictError(
                         f"Artifact version '{artifact_version_id}' export ref update failed.",
                         entity="workspace_artifact_versions",
                         entity_id=artifact_version_id,
                     )
-                return self._get_workspace_artifact(workspace_id, artifact_id)  # type: ignore[return-value]
+                return self._get_workspace_artifact(workspace_id, artifact_id)  # type: ignore[return-value]  # Reload the artifact after the versioned write succeeded.
 
-        raise ConflictError(  # noqa: TRY003
+        raise ConflictError(
             f"Artifact '{artifact_id}' export ref update conflicted with another writer.",
             entity="workspace_artifacts",
             entity_id=artifact_id,
@@ -6153,13 +6173,13 @@ class WorkspaceStore:
 
         existing = self._get_workspace_artifact(workspace_id, artifact_id)
         if existing is None:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 f"Workspace artifact '{artifact_id}' not found.",
                 entity="workspace_artifacts",
                 entity_id=artifact_id,
             )
         if existing["version"] != expected_version:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 f"Artifact '{artifact_id}' version mismatch (db={existing['version']}, expected={expected_version}).",
                 entity="workspace_artifacts",
                 entity_id=artifact_id,
@@ -6226,7 +6246,7 @@ class WorkspaceStore:
                 prior = research_studio_history.before_edit(self._ctx.db, conn, existing, updates)
             cursor = conn.execute(query, tuple(params))
             if cursor.rowcount == 0:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Artifact '{artifact_id}' concurrent update detected.",
                     entity="workspace_artifacts",
                     entity_id=artifact_id,
@@ -6253,7 +6273,7 @@ class WorkspaceStore:
                 redaction_json=next_json_values["redaction_json"],
                 created_at=self._ctx.utc_now_iso(),
             )
-        return self._get_workspace_artifact(workspace_id, artifact_id)  # type: ignore[return-value]
+        return self._get_workspace_artifact(workspace_id, artifact_id)  # type: ignore[return-value]  # Reload the artifact after the versioned write succeeded.
 
     def delete_workspace_artifact(self, workspace_id: str, artifact_id: str) -> None:
         """Hard-delete a workspace artifact."""
@@ -6293,13 +6313,13 @@ class WorkspaceStore:
                 cursor = conn.execute(query, params)
                 note_id = cursor.lastrowid
             if note_id is None:
-                raise CharactersRAGDBError("Workspace note insert ID was unavailable.")  # noqa: TRY003
+                raise CharactersRAGDBError("Workspace note insert ID was unavailable.")
             row = conn.execute(
                 "SELECT * FROM workspace_notes WHERE workspace_id = ? AND id = ?",
                 (workspace_id, note_id),
             ).fetchone()
             if row is None:
-                raise CharactersRAGDBError("Workspace note insert could not be verified.")  # noqa: TRY003
+                raise CharactersRAGDBError("Workspace note insert could not be verified.")
             note = dict(row)
         return note
 
@@ -6345,7 +6365,7 @@ class WorkspaceStore:
             research_quick_notes.project_sql(self._ctx) + " AND NOT w.deleted ORDER BY last_modified DESC",
             (self._ctx.owner_user_id, workspace_id),
         )
-        return [research_quick_notes.projection(row) for row in cursor.fetchall()]
+        return [note for row in cursor.fetchall() if (note := research_quick_notes.projection(row)) is not None]
 
     def update_workspace_note(
         self,
@@ -6358,7 +6378,7 @@ class WorkspaceStore:
         """Update a workspace note with optimistic locking."""
         existing = self._get_workspace_note(workspace_id, note_id, include_deleted=True)
         if existing is None:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 f"Workspace note '{note_id}' not found.",
                 entity="workspace_notes",
                 entity_id=str(note_id),
@@ -6366,7 +6386,7 @@ class WorkspaceStore:
         if existing.get("canonical_note_id"):
             return research_quick_notes.update(self, workspace_id, existing, updates, expected_version)
         if existing["deleted"] or existing["version"] != expected_version:
-            raise ConflictError(  # noqa: TRY003
+            raise ConflictError(
                 f"Note '{note_id}' version mismatch (db={existing['version']}, expected={expected_version}).",
                 entity="workspace_notes",
                 entity_id=str(note_id),
@@ -6388,7 +6408,7 @@ class WorkspaceStore:
         with self._ctx.transaction() as conn:
             updated = conn.execute(query, tuple(params)).fetchone()
             if updated is None:
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Note '{note_id}' concurrent update detected.",
                     entity="workspace_notes",
                     entity_id=str(note_id),
@@ -6428,7 +6448,7 @@ class WorkspaceStore:
         folder_paths: list[str] | tuple[str, ...],
     ) -> list[dict[str, Any]]:
         if int(source_id) <= 0:
-            raise InputError("source_id must be a positive integer.")  # noqa: TRY003
+            raise InputError("source_id must be a positive integer.")
 
         desired_paths = self._ctx.db.expand_note_folder_paths(list(folder_paths or []))
         folder_scope = ""
@@ -6534,7 +6554,7 @@ class WorkspaceStore:
         except CharactersRAGDBError:
             raise
         except (sqlite3.Error, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError(f"Failed syncing source-managed note folders: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed syncing source-managed note folders: {exc}") from exc
         return self._ctx.db.get_note_folders_for_note(note_id)
 
     # ==========================
@@ -6562,7 +6582,7 @@ class WorkspaceStore:
         """Create a source review plan and all of its occurrences atomically."""
         source_bundle = self._ctx.db.ensure_json_string_from_mixed(source_bundle_json)
         if source_bundle is None:
-            raise InputError("Source review source_bundle_json is required")  # noqa: TRY003
+            raise InputError("Source review source_bundle_json is required")
 
         now = self._ctx.utc_now_iso()
         try:
@@ -6592,7 +6612,7 @@ class WorkspaceStore:
                     cursor = conn.execute(insert_plan_sql, plan_params)
                     plan_id = int(cursor.lastrowid) if cursor.lastrowid is not None else None
                 if plan_id is None:
-                    raise CharactersRAGDBError("Failed to determine source review plan ID after insert")  # noqa: TRY003
+                    raise CharactersRAGDBError("Failed to determine source review plan ID after insert")
 
                 insert_occurrence_sql = """
                     INSERT INTO source_review_occurrences(
@@ -6624,9 +6644,9 @@ class WorkspaceStore:
                     )
                 return plan_id
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to create source review plan: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to create source review plan: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to create source review plan: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to create source review plan: {exc}") from exc
 
     def _source_review_occurrences_by_plan(
         self,
@@ -6845,9 +6865,9 @@ class WorkspaceStore:
                 "Stored source review launch metadata is invalid"
             ) from exc
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to start source review occurrence: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to start source review occurrence: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to start source review occurrence: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to start source review occurrence: {exc}") from exc
 
     def complete_source_review_occurrence(
         self,
@@ -6898,9 +6918,9 @@ class WorkspaceStore:
                     )
                 return completed
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to complete source review occurrence: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to complete source review occurrence: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to complete source review occurrence: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to complete source review occurrence: {exc}") from exc
 
     def skip_source_review_occurrence(self, occurrence_id: int) -> dict[str, Any]:
         """Skip a pending/in-progress occurrence or return an already skipped one."""
@@ -6939,9 +6959,9 @@ class WorkspaceStore:
                     )
                 return skipped
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to skip source review occurrence: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to skip source review occurrence: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to skip source review occurrence: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to skip source review occurrence: {exc}") from exc
 
     def soft_delete_source_review_plan(self, plan_id: int) -> bool:
         """Soft-delete a plan and its active occurrences in one transaction."""
@@ -6975,9 +6995,9 @@ class WorkspaceStore:
                 )
                 return True
         except sqlite3.Error as exc:
-            raise CharactersRAGDBError(f"Failed to delete source review plan: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to delete source review plan: {exc}") from exc
         except BackendDatabaseError as exc:
-            raise CharactersRAGDBError(f"Failed to delete source review plan: {exc}") from exc  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to delete source review plan: {exc}") from exc
 
 
 @contextlib.contextmanager
