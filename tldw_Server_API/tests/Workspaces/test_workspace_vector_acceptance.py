@@ -461,6 +461,40 @@ def test_worker_exit_during_its_wait_hides_the_heartbeat_command(
     assert [part for part in (*command, str(command), error.__name__) if part in printed] == []
 
 
+@pytest.mark.parametrize(("kind", "action"), [("seed", "verify"), ("oracle", "hit"), ("ui", "fail")])
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [(subprocess.CalledProcessError, "failed with exit code 3"), (subprocess.TimeoutExpired, "timed out")],
+)
+def test_a_failed_step_is_named_without_its_command(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    action: str,
+    error: type[subprocess.SubprocessError],
+    reason: str,
+) -> None:
+    """The reason must be clear without printing private paths."""
+    commands: list[list[str]] = []
+
+    def fail(cmd: list[str]) -> None:
+        """Fail while any simulated outage is in place."""
+        commands.append(cmd)
+        assert (tmp_path / "unavailable").exists() is (action == "fail")
+        raise error(3, cmd) if error is subprocess.CalledProcessError else error(cmd, 900)
+
+    run = _harness(tmp_path, monkeypatch, fail)
+    with pytest.raises(RuntimeError) as failure:
+        run.step(kind, action)
+    assert str(failure.value) == f"{kind} {action} {reason}"
+    printed = "".join(traceback.format_exception(failure.value))
+    (command,) = commands
+    # The message must name the action. "test" is a Playwright argument, but also part of this file's name.
+    private = {*command, str(command), error.__name__} - {action, "test"}
+    assert [part for part in private if part in printed] == []
+    assert not (tmp_path / "unavailable").exists() and run.expected == []
+
+
 @pytest.mark.parametrize("launch", ["first", "relaunch"])
 @pytest.mark.parametrize("registers", [True, False])
 def test_every_ingest_launch_waits_for_its_own_worker(

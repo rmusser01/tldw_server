@@ -213,26 +213,28 @@ class Run:
         if self.services[name].poll() is not None:
             raise RuntimeError(f"{name} exited")
 
+    def run_command(self, log_name: str, cmd: list[str], cwd: Path, env: dict[str, str]) -> str | None:
+        """Describe a failure for the caller to raise; the original exception would print private paths."""
+        with (self.root / f"{log_name}.log").open("ab") as log:
+            try:
+                subprocess.run(  # nosec B603 - fixed scenario commands and scripts
+                    cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=900, check=True
+                )
+            except subprocess.CalledProcessError as exc:
+                return f"failed with exit code {exc.returncode}"
+            except subprocess.TimeoutExpired:
+                return "timed out"
+        return None
+
     def start_ingest(self) -> None:
         """Launch the ingest worker and wait for its own presence; without it the server offers no action."""
         launched = time.time()
         self.start("ingest")
         self.alive("ingest")
-        registered = False
-        # Raise only after this block: an attached exception would print the command's private paths.
-        with suppress(subprocess.SubprocessError), (self.root / "ingest-heartbeat.log").open("ab") as log:
-            subprocess.run(  # nosec B603 - fixed script, no request input
-                [sys.executable, str(HERE / "heartbeat.py"), str(launched)],
-                cwd=ROOT,
-                env=self.env,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                timeout=900,
-                check=True,
-            )
-            registered = True
+        cmd = [sys.executable, str(HERE / "heartbeat.py"), str(launched)]
+        failure = self.run_command("ingest-heartbeat", cmd, ROOT, self.env)
         self.alive("ingest")
-        if not registered:
+        if failure:
             raise RuntimeError("ingest worker did not register")
         print("ingest ready", flush=True)
 
@@ -288,18 +290,11 @@ class Run:
         if action == "fail":
             outage.touch()
         try:
-            with (self.root / f"{kind}-{action}.log").open("ab") as log:
-                subprocess.run(  # nosec B603 - fixed scenario commands and scripts
-                    cmd,
-                    cwd=WEB if browser else ROOT,
-                    env=env,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    timeout=900,
-                    check=True,
-                )
+            failure = self.run_command(f"{kind}-{action}", cmd, WEB if browser else ROOT, env)
         finally:
             outage.unlink(missing_ok=True)
+        if failure:
+            raise RuntimeError(f"{kind} {action} {failure}")
         if browser and not (self.root / f"passed-{action}").is_file():
             raise RuntimeError("Browser step did not finish its assertions")
         self.passed(action)
