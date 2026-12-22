@@ -72,7 +72,10 @@ from tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade import (
 )
 
 # Rate limiting
-from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import get_character_rate_limiter
+from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import (
+    CharacterRateLimiter,
+    get_character_rate_limiter,
+)
 from tldw_Server_API.app.core.Character_Chat.modules.character_chat import get_message_publication_lock
 from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets import (
     build_character_system_prompt,
@@ -437,9 +440,9 @@ async def append_roleplay_resume_input(
 
 async def _verify_message_send_access(
     db: CharactersRAGDB, chat_id: str, user: User, scope: ConversationScopeParams, message: MessageCreate,
+    rate_limiter: CharacterRateLimiter,
 ) -> dict[str, Any]:
     """Check message quotas, conversation ownership, and an explicit parent."""
-    rate_limiter = get_character_rate_limiter()
     await rate_limiter.check_message_send_rate(user.id)
     conversation = _verify_conversation_access(db, chat_id, user.id, scope)
     try:
@@ -612,7 +615,8 @@ async def send_message(
                 except ValueError as exc:
                     raise HTTPException(422, detail=str(exc)) from None
         document_write = {"document_media_uuid": str(document.media_uuid)} if document else {}
-        conversation = await _verify_message_send_access(db, chat_id, current_user, scope, message_data)
+        rate_limiter = get_character_rate_limiter()
+        conversation = await _verify_message_send_access(db, chat_id, current_user, scope, message_data, rate_limiter)
 
         # Map role to sender format used in database
         sender_map = {
@@ -777,7 +781,7 @@ async def send_message(
                     with db._keyword_publication() as conn:
                         if scope.workspace_id is None:
                             raise HTTPException(status_code=400, detail="Workspace ID is required")
-                        db._lock_workspace_for_content_write(conn, scope.workspace_id)
+                        db.workspace_store.lock_workspace_for_content_write(conn, scope.workspace_id)
                         # Match the history writer order so a blocked reply never holds the editor's message.
                         resume = db.conversation_resume_store.get_roleplay_resume_state(
                             chat_id, conn=conn, lock_for_update=True, owner_client_id=str(current_user.id),
@@ -796,7 +800,7 @@ async def send_message(
                             parent = db.get_message_by_id(message_data.parent_message_id, include_deleted=True, strict_images=True)
                             if not parent or parent.get("deleted") or parent.get("conversation_id") != chat_id:
                                 raise HTTPException(status_code=404, detail="Parent message no longer belongs to this conversation")
-                        get_character_rate_limiter().validate_message_limit(chat_id, resume["message_count"] + 1)
+                        rate_limiter.validate_message_limit(chat_id, resume["message_count"] + 1)
                         locked_conversation = db.get_conversation_by_id(chat_id)
                         if not locked_conversation:
                             raise NotFoundError("Conversation not found.")
@@ -1527,7 +1531,7 @@ async def edit_message(
             if scope.scope_type == "workspace":
                 if scope.workspace_id is None:
                     raise HTTPException(status_code=400, detail="Workspace ID is required")
-                db._lock_workspace_for_content_write(conn, scope.workspace_id)
+                db.workspace_store.lock_workspace_for_content_write(conn, scope.workspace_id)
             resume_state = db.conversation_resume_store.get_roleplay_resume_state(
                 message["conversation_id"],
                 conn=conn,

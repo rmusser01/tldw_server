@@ -8511,7 +8511,7 @@ async def update_chat_session(
                     if scope.scope_type == "workspace":
                         if scope.workspace_id is None:
                             raise HTTPException(status_code=400, detail="Workspace ID is required")
-                        db._lock_workspace_for_content_write(conn, scope.workspace_id)
+                        db.workspace_store.lock_workspace_for_content_write(conn, scope.workspace_id)
                     resume_state = db.conversation_resume_store.get_roleplay_resume_state(
                         chat_id, conn=conn, lock_for_update=True,
                         owner_client_id=str(current_user.id),
@@ -8710,7 +8710,7 @@ def _update_chat_settings_sync(
             if scope.scope_type == "workspace":
                 if scope.workspace_id is None:
                     raise HTTPException(status_code=400, detail="Workspace ID is required")
-                db._lock_workspace_for_content_write(conn, scope.workspace_id)
+                db.workspace_store.lock_workspace_for_content_write(conn, scope.workspace_id)
             resume_state = db.conversation_resume_store.get_roleplay_resume_state(
                 chat_id,
                 conn=conn,

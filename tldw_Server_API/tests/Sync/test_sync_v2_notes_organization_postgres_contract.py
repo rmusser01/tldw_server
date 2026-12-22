@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from queue import Queue
 from time import monotonic, sleep
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -308,6 +309,11 @@ class _PostgresSqlIntentDB:
         self.db = db
         self.events = events
         self.client_id = client_id or db.client_id
+        # No flashcards here; the real mirror refresh needs the native admission this double omits.
+        self.flashcard_store = SimpleNamespace(
+            snapshot_flashcard_keyword_order=lambda _conn, _keyword_ids: {},
+            refresh_flashcard_keyword_mirrors=lambda _conn, _prior: None,
+        )
 
     @contextmanager
     def transaction(self):

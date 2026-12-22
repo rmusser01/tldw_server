@@ -1118,7 +1118,7 @@ def test_message_send_locks_conversation_before_reply(deletion_db, monkeypatch, 
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         with db.transaction() as conn:
-            db._lock_workspace_for_content_write(conn, "ws-delete")
+            db.workspace_store.lock_workspace_for_content_write(conn, "ws-delete")
             resume(conversation_id, conn=conn, lock_for_update=True)
             monkeypatch.setattr(db.conversation_resume_store, "get_roleplay_resume_state", observe_conversation)
             monkeypatch.setattr(db.message_store, "lock_message_for_edit", observe_message)
@@ -1610,7 +1610,7 @@ def test_message_edit_claims_parent_before_child_locks(deletion_db, monkeypatch,
     _, message_ids, *_ = _seed_deletion_graph(db)
     parent_claimed, finish_delete, attempting = threading.Event(), threading.Event(), threading.Event()
     read_page = db.workspace_store._workspace_message_deletion_page
-    lock_parent = db._lock_workspace_for_content_write
+    lock_parent = db.workspace_store.lock_workspace_for_content_write
 
     def pause_before_children(*args, **kwargs):
         parent_claimed.set()
@@ -1634,7 +1634,7 @@ def test_message_edit_claims_parent_before_child_locks(deletion_db, monkeypatch,
             db.close_connection()
 
     monkeypatch.setattr(db.workspace_store, "_workspace_message_deletion_page", pause_before_children)
-    monkeypatch.setattr(db, "_lock_workspace_for_content_write", observe_parent)
+    monkeypatch.setattr(db.workspace_store, "lock_workspace_for_content_write", observe_parent)
     with ThreadPoolExecutor(max_workers=2) as executor:
         deleting = executor.submit(delete)
         try:
@@ -1920,7 +1920,7 @@ def test_workspace_chat_settings_do_not_lock_child_before_parent(deletion_db, mo
         threading.Event(), threading.Event(), threading.Event()
     )
     read_page = db.workspace_store._workspace_message_deletion_page
-    lock_parent = db._lock_workspace_for_content_write
+    lock_parent = db.workspace_store.lock_workspace_for_content_write
 
     def pause_before_children(*args, **kwargs):
         parent_claimed.set()
@@ -1944,7 +1944,7 @@ def test_workspace_chat_settings_do_not_lock_child_before_parent(deletion_db, mo
             db.close_connection()
 
     monkeypatch.setattr(db.workspace_store, "_workspace_message_deletion_page", pause_before_children)
-    monkeypatch.setattr(db, "_lock_workspace_for_content_write", observe_parent_admission)
+    monkeypatch.setattr(db.workspace_store, "lock_workspace_for_content_write", observe_parent_admission)
     with ThreadPoolExecutor(max_workers=2) as executor:
         deleting = executor.submit(delete)
         try:
@@ -2009,7 +2009,7 @@ def test_workspace_chat_restore_serializes_sync_scope_reassignment(
     db = deletion_db
     conversation = _seed_trashed_workspace_chat(db)
     db.workspace_store.upsert_workspace("other-workspace", "Other workspace")
-    lock_parent = db._lock_workspace_for_content_write
+    lock_parent = db.workspace_store.lock_workspace_for_content_write
     refused = threading.Event()
 
     def reassign():
@@ -2030,7 +2030,7 @@ def test_workspace_chat_restore_serializes_sync_scope_reassignment(
         with ThreadPoolExecutor(max_workers=1) as executor:
             executor.submit(reassign).result(timeout=10)
 
-    monkeypatch.setattr(db, "_lock_workspace_for_content_write", reassign_after_parent_lock)
+    monkeypatch.setattr(db.workspace_store, "lock_workspace_for_content_write", reassign_after_parent_lock)
     assert db.restore_conversation(conversation["id"], conversation["version"])
     assert refused.is_set()
     restored = db.get_conversation_by_id(conversation["id"])

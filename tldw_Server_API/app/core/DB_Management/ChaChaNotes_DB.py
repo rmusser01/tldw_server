@@ -3053,10 +3053,6 @@ class CharactersRAGDB:
         if not valid:
             raise InputError("Publication requires a connection from the current ChaCha transaction.")
 
-    def _lock_workspace_for_content_write(self, conn: Any, workspace_id: str) -> None:
-        """Use the same live-parent check as the Workspace store's child writers."""
-        self.workspace_store.lock_workspace_for_content_write(conn, workspace_id)
-
     @contextlib.contextmanager
     def _tagging_read_snapshot(self) -> Iterator[object | None]:
         """Own a short read snapshot, yielding no checkout for caller-owned work."""

@@ -765,7 +765,7 @@ class ConversationStore:
             transaction = nullcontext(conn) if conn is not None else self._ctx.transaction()
             with transaction as transaction_conn:
                 if workspace_id is not None:
-                    self._ctx.db._lock_workspace_for_content_write(transaction_conn, workspace_id)
+                    self._ctx.db.workspace_store.lock_workspace_for_content_write(transaction_conn, workspace_id)
                 transaction_conn.execute(query, params)
             logger.info(f"Added conversation ID: {conv_id}.")
             return conv_id
@@ -2250,7 +2250,7 @@ class ConversationStore:
                     elif preflight["scope_type"] != "global":
                         raise ConflictError("native_conversation_scope_invalid", entity="conversations", entity_id=conversation_id)
                 elif preflight["scope_type"] == "workspace":
-                    self._ctx.db._lock_workspace_for_content_write(conn, preflight["workspace_id"])
+                    self._ctx.db.workspace_store.lock_workspace_for_content_write(conn, preflight["workspace_id"])
                 conversation_lock = " FOR UPDATE" if self._ctx.backend_type == BackendType.POSTGRESQL else ""
                 record_status = conn.execute(
                     f"SELECT {restore_columns} FROM conversations WHERE id = ?{conversation_lock}",  # nosec B608 - fixed column list and backend-only lock suffix.
