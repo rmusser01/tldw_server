@@ -892,8 +892,8 @@ class VNPlayRepository:
             if row["event_type"] == "session_restored":
                 break
             payload = _decode_event(row)["event_payload"]
-            if isinstance(payload, Mapping) and _choice_id_is_visible(
-                payload.get("choices", payload.get("visible_choices")), choice_id
+            if isinstance(payload, Mapping) and (
+                unique_choice(payload.get("choices", payload.get("visible_choices")), choice_id) is not None
             ):
                 return int(row["id"])
         return None
@@ -1946,7 +1946,7 @@ class VNPlayRepository:
                 generation_point_key=generation_point_key,
             )
             if existing is None:
-                raise exc
+                raise
             for field_name, expected_value in generation_fields.items():
                 if existing.get(field_name) != expected_value:
                     raise ValueError("generation_point_conflict") from exc

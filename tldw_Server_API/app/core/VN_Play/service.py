@@ -4249,6 +4249,7 @@ class VNPlayService:
                 raise VNPlayConflictError(ERROR_TURN_LOCK_ABANDONED)
             return self._publish_turn(
                 session_id=session_id,
+                session_mode=session.mode,
                 turn_request_id=turn_request_id,
                 prior_events=prior_events,
                 result=result,
@@ -4261,6 +4262,7 @@ class VNPlayService:
         self,
         *,
         session_id: int,
+        session_mode: str,
         turn_request_id: int,
         prior_events: Sequence[Mapping[str, Any]],
         result: TurnResult,
@@ -4307,7 +4309,7 @@ class VNPlayService:
 
         scene_payload = dict(result.scene_updates)
         scene_payload.update(visual_scene_updates)
-        if session.mode == MODE_STORY:
+        if session_mode == MODE_STORY:
             # This event replays after choice_presented, which owns the validated menu.
             scene_payload.pop("visible_choices", None)
         scene_payload["scene_version"] = next_scene_version
