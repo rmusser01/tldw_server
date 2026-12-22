@@ -1236,5 +1236,12 @@
   "yes": "Yes",
   "pagination": {
     "itemsPerPage": "{{count}} / page"
-  }
+  },
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }
