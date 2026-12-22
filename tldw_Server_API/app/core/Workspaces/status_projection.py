@@ -28,6 +28,7 @@ def build_source_status_projection(
     media_db: Any | None = None,
     jobs: list[dict[str, Any]] | None = None,
     workspace_sources: list[dict[str, Any]] | None = None,
+    exact_job_match_only: bool = False,
 ) -> dict[str, Any]:
     """Build the source status response payload for a workspace.
 
@@ -36,7 +37,12 @@ def build_source_status_projection(
     in the Media DB, and in-flight ingestion progress belongs to Jobs.
     """
     # Preview projects one row, but a legacy identifier must be unique across the workspace.
-    job_index = _build_job_index(workspace_id, workspace_sources or sources, jobs or [])
+    job_index = _build_job_index(
+        workspace_id,
+        workspace_sources or sources,
+        jobs or [],
+        min_strength=3 if exact_job_match_only else 1,
+    )
     media_ids = [mid for source in sources if (mid := _positive_media_id(source)) is not None]
     media_rows = _get_media_rows(media_db, media_ids)
     statuses = [
@@ -630,12 +636,18 @@ def active_workspace_jobs(
 
 
 def _build_job_index(
-    workspace_id: str, sources: list[dict[str, Any]], jobs: list[dict[str, Any]]
+    workspace_id: str,
+    sources: list[dict[str, Any]],
+    jobs: list[dict[str, Any]],
+    *,
+    min_strength: int = 1,
 ) -> dict[str, dict[str, Any]]:
     """Prefer exact identifiers, then explicit workspace scope, then the latest attempt."""
     index: dict[str, dict[str, Any]] = {}
     ranks: dict[str, tuple[int, bool, str, int, str]] = {}
     for job, scoped, strength, source_id in _matching_workspace_jobs(workspace_id, sources, jobs):
+        if strength < min_strength:
+            continue
         rank = (strength, scoped, *_job_sort_value(job), str(job.get("uuid") or ""))
         previous = ranks.get(source_id)
         if previous and not scoped and strength <= 2 and previous[:2] == rank[:2]:
