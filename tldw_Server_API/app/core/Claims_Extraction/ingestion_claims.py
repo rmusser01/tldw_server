@@ -50,6 +50,7 @@ from tldw_Server_API.app.core.Claims_Extraction.output_parser import (
     parse_claims_llm_output,
     resolve_claims_response_format,
 )
+from tldw_Server_API.app.core.Claims_Extraction.prompt_validation import render_claims_prompt
 from tldw_Server_API.app.core.Claims_Extraction.review_assignment import apply_review_rules
 from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
     resolve_claims_alignment_config,
@@ -77,13 +78,6 @@ else:
     _CLAIMS_PG_EXCEPTIONS = (_psycopg.Error,)
 
 _CLAIMS_COERCE_EXCEPTIONS = (TypeError, ValueError, OverflowError)
-
-_CLAIMS_TEMPLATE_FORMAT_EXCEPTIONS = (
-    KeyError,
-    IndexError,
-    TypeError,
-    ValueError,
-)
 
 _CLAIMS_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -287,24 +281,12 @@ def extract_claims_for_chunks(
             "CONTEXT (do not extract claims from this):\n{context}\n\n"
             "CHUNK (extract claims only from this):\n{answer}"
         )
-        chunk_text = current_prompt_chunk or txt
-        prompt_vars = {
-            "max_claims": max_items,
-            "answer": chunk_text,
-            "chunk": chunk_text,
-            "context": current_prompt_context,
-        }
-        try:
-            prompt = base.format(**prompt_vars)
-        except _CLAIMS_TEMPLATE_FORMAT_EXCEPTIONS:
-            _tmpl = base.replace("{", "{{").replace("}", "}}")
-            _tmpl = (
-                _tmpl.replace("{{max_claims}}", "{max_claims}")
-                .replace("{{answer}}", "{answer}")
-                .replace("{{chunk}}", "{chunk}")
-                .replace("{{context}}", "{context}")
-            )
-            prompt = _tmpl.format(**prompt_vars)
+        prompt = render_claims_prompt(
+            base,
+            answer=current_prompt_chunk or txt,
+            max_claims=max_items,
+            context=current_prompt_context,
+        )
 
         messages = [{"role": "user", "content": prompt}]
         timeout_sec = 8.0

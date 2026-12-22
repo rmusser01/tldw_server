@@ -2,6 +2,7 @@ import json
 import os
 import re
 import stat
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
@@ -169,38 +170,41 @@ def _load_env_prompt_file(
         return None
 
 
-def _load_yaml(
-    path: str,
-    *,
-    integrity_resolver: Any = _USE_GLOBAL_INTEGRITY_RESOLVER,
-) -> Optional[dict[str, Any]]:
-    try:
-        import yaml  # type: ignore
-    except ImportError:
-        return None
-    try:
-        raw = _read_prompt_file_text(path, integrity_resolver=integrity_resolver)
-        data = yaml.safe_load(raw)
-        if isinstance(data, dict):
-            return data
-        return None
-    except (OSError, UnicodeDecodeError, ContextIntegrityBlocked, TypeError, ValueError, yaml.YAMLError):
-        return None
+def _parse_catalog(path: str, text: str) -> dict[str, str]:
+    """Index the first supported value for each normalized key, flat entries first."""
+    is_yaml = path.endswith((".yaml", ".yml"))
+    if is_yaml:
+        try:
+            import yaml  # type: ignore[import-untyped]  # Optional PyYAML has no bundled stubs
+        except ImportError:
+            return {}
+        try:
+            data = yaml.safe_load(text)
+        except yaml.YAMLError:
+            return {}
+    else:
+        data = json.loads(text)
+    if not isinstance(data, dict):
+        return {}
+
+    index: dict[str, str] = {}
+    for key, value in data.items():
+        template = value.get("template") if isinstance(value, dict) else value
+        if isinstance(key, str) and isinstance(template, str):
+            index.setdefault(_norm_key(key), template.strip())
+
+    nested = data.get("templates")
+    if is_yaml and isinstance(nested, dict):
+        for key, value in nested.items():
+            if isinstance(key, str) and isinstance(value, dict) and isinstance(value.get("template"), str):
+                index.setdefault(_norm_key(key), value["template"].strip())
+    return index
 
 
-def _load_json(
-    path: str,
-    *,
-    integrity_resolver: Any = _USE_GLOBAL_INTEGRITY_RESOLVER,
-) -> Optional[dict[str, Any]]:
-    try:
-        raw = _read_prompt_file_text(path, integrity_resolver=integrity_resolver)
-        data = json.loads(raw)
-        if isinstance(data, dict):
-            return data
-        return None
-    except (OSError, UnicodeDecodeError, ContextIntegrityBlocked, TypeError, ValueError, json.JSONDecodeError):
-        return None
+# Verified text is the version. A replacement with the same size and mtime
+# must be visible immediately. Large catalogs remain usable without retention.
+_MAX_CACHED_CATALOG_CHARS = 256 * 1024
+_cached_catalog = lru_cache(maxsize=32)(_parse_catalog)
 
 
 def load_prompt(
@@ -211,8 +215,9 @@ def load_prompt(
 ) -> Optional[str]:
     """Load a named prompt snippet from Prompts folder.
 
-    Searches for a markdown heading containing the key, then returns the
-    first fenced code block following that heading. If not found, returns None.
+    Prefer a per-key environment file, then YAML, YML, JSON and Markdown.
+    Verify each live file before looking up a cached catalog. Markdown uses
+    the first fenced block following a heading that contains the key.
     """
     env_override = _load_env_prompt_file(
         module,
@@ -225,40 +230,18 @@ def load_prompt(
     base = _module_file_base(module)
     norm = _norm_key(key)
 
-    # Prefer YAML
-    yaml_path_1 = base + ".yaml"
-    yaml_path_2 = base + ".yml"
-    for ypath in (yaml_path_1, yaml_path_2):
-        if os.path.exists(ypath):
-            ydata = _load_yaml(ypath, integrity_resolver=integrity_resolver)
-            if isinstance(ydata, dict):
-                # two shapes supported: {key: str} or {templates: {name: {template:..., type:...}}}
-                # Try flat map first
-                if norm in {_norm_key(k): k for k in ydata}:
-                    # Find original key name casing
-                    for k, v in ydata.items():
-                        if _norm_key(k) == norm and isinstance(v, str):
-                            return v.strip()
-                        if _norm_key(k) == norm and isinstance(v, dict) and isinstance(v.get("template"), str):
-                            return v["template"].strip()
-                # Try nested under 'templates'
-                tmap = ydata.get("templates") if isinstance(ydata.get("templates"), dict) else None
-                if tmap:
-                    for k, v in tmap.items():
-                        if _norm_key(k) == norm and isinstance(v, dict) and isinstance(v.get("template"), str):
-                            return v["template"].strip()
-            # If YAML present but key not found, continue to JSON/MD fallback
-
-    # Try JSON
-    json_path = base + ".json"
-    if os.path.exists(json_path):
-        jdata = _load_json(json_path, integrity_resolver=integrity_resolver)
-        if isinstance(jdata, dict):
-            for k, v in jdata.items():
-                if _norm_key(k) == norm and isinstance(v, str):
-                    return v.strip()
-                if _norm_key(k) == norm and isinstance(v, dict) and isinstance(v.get("template"), str):
-                    return v["template"].strip()
+    for suffix in (".yaml", ".yml", ".json"):
+        path = base + suffix
+        if not os.path.exists(path):
+            continue
+        try:
+            text = _read_prompt_file_text(path, integrity_resolver=integrity_resolver)
+            parse = _cached_catalog if len(text) <= _MAX_CACHED_CATALOG_CHARS else _parse_catalog
+            snippet = parse(path, text).get(norm)
+        except (OSError, UnicodeDecodeError, ContextIntegrityBlocked, TypeError, ValueError):
+            continue
+        if snippet is not None:
+            return snippet
 
     # Find a heading that contains the key (case-insensitive)
     # Then capture the next fenced code block ```...```
@@ -323,7 +306,7 @@ def _strict_prompt_from_asset(path: str, *, key: str, max_bytes: int) -> str:
     suffix = Path(path).suffix.casefold()
     if suffix in {".yaml", ".yml"}:
         try:
-            import yaml  # type: ignore
+            import yaml  # type: ignore[import-untyped]  # Optional PyYAML has no bundled stubs
         except ImportError as exc:
             raise PromptAssetUnavailableError() from exc
 
