@@ -307,7 +307,7 @@ async def run_prompts_adapter(config: dict[str, Any], context: dict[str, Any]) -
         owner = resolve_user_id_value(context.get("user_id"), allow_none=True, allow_test_user_ids=False)
     except ValueError:
         owner = None
-    if owner is None or not owner.strip().isdecimal() or int(owner) < 1:
+    if owner is None or not str(owner).strip().isdecimal() or int(owner) < 1:
         return {"error": "missing_user_id"}
     return await asyncio.to_thread(_run_prompt_action, int(owner), action, config, context)
 
@@ -384,6 +384,8 @@ def _run_prompt_action(user_id: int, action: str, config: dict[str, Any], contex
                 fields.setdefault("details", None)
                 pid, uid, message = db.add_prompt(name=name, overwrite=bool(config.get("overwrite")), **fields)
             else:
+                if existing is None:
+                    return {"error": "prompt_not_found"}
                 name = existing["name"]
                 if config.get("new_name") is not None:
                     name = fields["name"] = render(config["new_name"])

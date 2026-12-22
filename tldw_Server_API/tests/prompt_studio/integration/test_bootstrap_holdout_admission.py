@@ -269,3 +269,21 @@ async def test_terminal_failure_retains_safe_reason_for_unattempted_sides(isolat
     assert report["decision_reason"] == reason
     assert {pair[side]["reason"] for pair in report["pairs"] for side in ("baseline", "candidate")} == {reason}
     assert report["recommended_prompt_id"] == data["initial_prompt_id"]
+
+
+@pytest.mark.asyncio
+async def test_paired_preview_rejects_incomplete_provenance_without_dispatch(prompt_studio_dual_backend_db):
+    """A capture with no recorded task identity cannot safely participate in a new split."""
+    _, db = prompt_studio_dual_backend_db
+    data = seed(db)
+    source = db.create_prompt_version(
+        data["initial_prompt_id"],
+        change_description="Import an older example",
+        few_shot_examples=[{"source_case_id": data["test_case_ids"][0], "inputs": {"q": "0"}}],
+    )
+    data["initial_prompt_id"] = source["id"]
+    with pytest.raises(HTTPException) as rejected:
+        await preview(db, data)
+    assert rejected.value.status_code == 422
+    assert rejected.value.detail["code"] == "incomplete_training_provenance"
+    assert db.list_optimizations(project_id=data["project_id"])["pagination"]["total"] == 0

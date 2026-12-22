@@ -1044,6 +1044,7 @@ export type ChatCompletionRequestOptions = {
 }
 
 export type ChatCompletionStreamOptions = ChatCompletionRequestOptions & {
+  visualOffer?: string
   onDispatch?: () => void
   streamIdleTimeoutMs?: number
 }
@@ -3755,11 +3756,13 @@ export class TldwApiClientBase {
 
   async listConversationShareLinks(
     chat_id: string | number,
-    options?: { scope?: ChatScope }
+    options?: { scope?: ChatScope } & ScopedRequestOptions
   ): Promise<ConversationShareLinksListResponse> {
     const cid = String(chat_id)
     const query = this.buildQuery(toChatScopeParams(options?.scope))
     return await bgRequest<ConversationShareLinksListResponse>({
+      ...requestScopeFields(options?.requestScope),
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
       path: appendPathQuery(
         `/api/v1/chat/conversations/${encodeURIComponent(cid)}/share-links`,
         query

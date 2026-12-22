@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import await_cancellation_safe_cleanup
+from tldw_Server_API.app.core.config_sections.jobs import jobs_lease_max_seconds
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import owns_chacha_checkouts
 from tldw_Server_API.app.core.DB_Management.ingestion_sink_receipts import IngestionSinkReceipts
 from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
@@ -55,6 +56,7 @@ from tldw_Server_API.app.core.Ingestion_Sources.service import (
     pending_archive_uploads,
     record_ingestion_item_event,
     record_source_result,
+    shared_source_media_ids,
     source_sink_acks,
     start_source_sync_job,
     update_source_artifact,
@@ -157,7 +159,7 @@ def _build_media_binding(result: dict[str, Any], previous_binding: dict[str, Any
     action = str(result.get("action") or "").strip().lower()
     if action in {"created", "version_created"} and result.get("media_id") is not None:
         return {"media_id": int(result["media_id"])}
-    if action == "archived":
+    if action in {"archived", "detached_shared"}:
         return {}
     return dict(previous_binding)
 
@@ -203,6 +205,8 @@ def _sync_status_for_result(
         if action in {"created", "version_created"}:
             return "active"
 
+    if action == "detached_shared":
+        return "missing_upstream"
     if action == "archived":
         return "archived_upstream_removed"
     if event_type == "deleted":
@@ -450,7 +454,13 @@ async def _apply_snapshot_changes(
         if receipt["status"] == "conflict_detached":
             result_summary["detached_conflicts"] += 1
 
-    for event_type, raw_change in _iter_changes(diff_result):
+    # Snapshot legacy aliases once before moving any bindings in this attempt.
+    # Two paths in the same batch must not both act as the last owner.
+    changes = _iter_changes(diff_result)
+    shared_ids = (
+        await shared_source_media_ids(db, source_id) if sink_type == "media" and changes and all_rows else set()
+    )
+    for event_type, raw_change in changes:
         change = dict(raw_change)
         change["event_type"] = event_type
         change["source_id"] = source_id
@@ -462,6 +472,8 @@ async def _apply_snapshot_changes(
             else {}
         )
         try:
+            if shared_ids and existing_binding.get("media_id") is not None:
+                change["shared_media_binding"] = int(existing_binding["media_id"]) in shared_ids
             if isinstance(change.get("text"), ArchiveTextFile):
                 with change["text"].path.open(encoding="utf-8", newline="") as handle:
                     change["text"] = handle.read()
@@ -541,7 +553,7 @@ async def _apply_snapshot_changes(
 
 
 async def _owned_archive_snapshot(db, source_id: int, snapshot_id: int) -> dict[str, Any]:
-    row = await get_source_snapshot_by_id(db, snapshot_id=snapshot_id)
+    row: dict[str, Any] | None = await get_source_snapshot_by_id(db, snapshot_id=snapshot_id)
     if not row or row["source_id"] != source_id or row["snapshot_kind"] != "archive_snapshot":
         raise ValueError("Archive snapshot does not belong to this source.")
     return row
@@ -726,7 +738,7 @@ async def _process_owned_sync_job(jm, jid, lease_id, worker_id, source_id, user_
     pool = await get_db_pool()
     attempt = SourceAttempt(jm, jid, job["uuid"], lease_id, worker_id, source_id)
     ack = {"worker_id": worker_id, "lease_id": lease_id, "completion_token": lease_id, "enforce": True}
-    max_seconds = max(1, int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600"))
+    max_seconds = max(1, jobs_lease_max_seconds())
     interval = min(_RENEW_INTERVAL, max_seconds / 4)
     try:
         async with attempt.renewable(seconds=_LEASE_SECONDS, interval=interval):

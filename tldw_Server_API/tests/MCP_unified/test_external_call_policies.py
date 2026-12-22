@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from mcp_unified.federation.models import ExternalToolCallResult, ExternalToolDefinition
@@ -237,7 +237,7 @@ async def test_cancelled_recovery_probe_leaves_next_probe_available(monkeypatch,
     assert upstream.call_tool.await_count == 3
 
 
-async def test_shutdown_waits_for_registry_load_before_disposing_adapters(monkeypatch):
+async def test_shutdown_during_registry_load_prevents_adapter_creation(monkeypatch):
     upstream = adapter()
     loading, release, stopping = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
@@ -250,13 +250,42 @@ async def test_shutdown_waits_for_registry_load_before_disposing_adapters(monkey
         stopping.set()
         await runtime.shutdown()
 
-    runtime = manager(monkeypatch, [], {"docs": upstream}).with_server_loader(load)
+    build = Mock(return_value=upstream)
+    monkeypatch.setattr(host, "build_transport_adapter", build)
+    runtime = host.ExternalServerManager().with_server_loader(load)
     init = asyncio.create_task(runtime.initialize())
     await asyncio.wait_for(loading.wait(), 1)
     shutdown = asyncio.create_task(stop())
     await asyncio.wait_for(stopping.wait(), 1)
     release.set()
     await asyncio.wait_for(asyncio.gather(init, shutdown), 2)
+    assert not runtime.initialized
+    assert not runtime.list_virtual_tools()
+    build.assert_not_called()
+    upstream.connect.assert_not_awaited()
+    upstream.close.assert_not_awaited()
+
+
+async def test_shutdown_during_initial_connect_disposes_owned_adapter_once(monkeypatch):
+    upstream = adapter()
+    connecting, release = asyncio.Event(), asyncio.Event()
+
+    async def connect():
+        connecting.set()
+        await release.wait()
+
+    upstream.connect.side_effect = connect
+    runtime = manager(monkeypatch, [config()], {"docs": upstream})
+    init = asyncio.create_task(runtime.initialize())
+    await asyncio.wait_for(connecting.wait(), 2)
+    shutdown = asyncio.create_task(runtime.shutdown())
+    try:
+        await asyncio.sleep(0)
+        assert not shutdown.done()
+        upstream.close.assert_not_awaited()
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(init, shutdown), 2)
     assert not runtime.initialized
     assert not runtime.list_virtual_tools()
     upstream.close.assert_awaited_once()

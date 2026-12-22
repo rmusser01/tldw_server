@@ -10,9 +10,8 @@ import socket
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, TypeVar
-from weakref import WeakValueDictionary
 
 from loguru import logger
 from mcp_unified.federation.models import VirtualExternalTool
@@ -128,22 +127,25 @@ class ExternalServerTelemetry:
             "last_discovery_latency_ms": self.last_discovery_latency_ms,
             "last_call_latency_ms": self.last_call_latency_ms,
             "avg_connect_latency_ms": (
-                round(self.total_connect_latency_ms / self.connect_attempts, 3)
-                if self.connect_attempts
-                else None
+                round(self.total_connect_latency_ms / self.connect_attempts, 3) if self.connect_attempts else None
             ),
             "avg_discovery_latency_ms": (
-                round(self.total_discovery_latency_ms / self.discovery_attempts, 3)
-                if self.discovery_attempts
-                else None
+                round(self.total_discovery_latency_ms / self.discovery_attempts, 3) if self.discovery_attempts else None
             ),
             "avg_call_latency_ms": (
-                round(self.total_call_latency_ms / self.call_attempts, 3)
-                if self.call_attempts
-                else None
+                round(self.total_call_latency_ms / self.call_attempts, 3) if self.call_attempts else None
             ),
             "last_error": self.last_error,
         }
+
+
+@dataclass(slots=True)
+class _ServerAccess:
+    """Serialize use of one adapter while allowing independent health probes."""
+
+    operation: asyncio.Lock = field(default_factory=asyncio.Lock)
+    health: asyncio.Lock = field(default_factory=asyncio.Lock)
+    last_reconcile: int = 0
 
 
 class ExternalServerManager:
@@ -155,28 +157,29 @@ class ExternalServerManager:
 
     def __init__(self, config_path: str | None = None) -> None:
         self.config_path = config_path
-        self._server_loader: Callable[[], Awaitable[list[ExternalMCPServerConfig]] | list[ExternalMCPServerConfig]] | None = None
+        self._server_loader: (
+            Callable[[], Awaitable[list[ExternalMCPServerConfig]] | list[ExternalMCPServerConfig]] | None
+        ) = None
         self._servers: dict[str, ExternalMCPServerConfig] = {}
         self._adapters: dict[str, ExternalMCPTransportAdapter] = {}
         self._virtual_tools: dict[str, VirtualExternalTool] = {}
         self._discovery_errors: dict[str, str] = {}
         self._telemetry: dict[str, ExternalServerTelemetry] = {}
         self._initialized = False
-        self._runtime_lock = asyncio.Lock()
-        self._closing = False
-        # Serialize adapter use and replacement per server. A backoff must not
-        # stall calls on unrelated adapters. Discard idle locks after removal.
-        self._server_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._circuits: dict[str, tuple[ExternalMCPServerConfig, CircuitBreaker]] = {}
         # A failed replacement must neither trip the retained adapter's breaker
         # nor lose its own cooldown when that adapter serves another request.
         self._candidates: dict[str, tuple[ExternalMCPServerConfig, CircuitBreaker]] = {}
+        self._access: dict[str, _ServerAccess] = {}
+        self._reconcile_sequence = 0
+        self._last_full_reconcile = 0
+        self._active_reconciles = 0
+        self._startup_lock = asyncio.Lock()
+        self._closing: set[asyncio.Task[None]] = set()
+        self._shutdown_task: asyncio.Task[None] | None = None
         self._credential_broker: (
             Callable[..., Awaitable[BrokeredExternalCredential | None] | BrokeredExternalCredential | None] | None
         ) = None
-
-    def _server_lock(self, server_id: str) -> asyncio.Lock:
-        return self._server_locks.setdefault(server_id, asyncio.Lock())
 
     def _admit(self, server: ExternalMCPServerConfig, *, candidate: bool = False) -> CircuitBreaker:
         """Gate an operation under the server lock, including the single recovery probe."""
@@ -210,7 +213,9 @@ class ExternalServerManager:
 
     def with_credential_broker(
         self,
-        credential_broker: Callable[..., Awaitable[BrokeredExternalCredential | None] | BrokeredExternalCredential | None],
+        credential_broker: Callable[
+            ..., Awaitable[BrokeredExternalCredential | None] | BrokeredExternalCredential | None
+        ],
     ) -> ExternalServerManager:
         self._credential_broker = credential_broker
         return self
@@ -222,34 +227,38 @@ class ExternalServerManager:
     async def initialize(self) -> None:
         """Load config, construct adapters, and attempt initial discovery."""
 
-        async with self._runtime_lock:
-            await self._initialize_unlocked()
+        async with self._startup_lock:
+            if self._initialized:
+                return
+            if self._shutdown_task is not None:
+                await asyncio.shield(self._shutdown_task)
+                # Invalidate snapshots requested while the manager was stopped.
+                self._access = {}
+                self._shutdown_task = None
+            try:
+                await self._initialize()
+            except (Exception, asyncio.CancelledError):
+                await self.shutdown()
+                raise
 
-    async def _initialize_unlocked(self) -> None:
+    async def _initialize(self) -> None:
         servers, load_errors = await self._load_configured_server_snapshot()
-        if self._adapters:
-            await self._shutdown_unlocked()
+        if self._shutdown_task is not None:
+            return
         self._servers = {s.id: s for s in servers if s.enabled}
         self._adapters = {}
         self._virtual_tools = {}
-        self._circuits.clear()
-        self._candidates.clear()
         self._discovery_errors = dict(load_errors)
-        self._telemetry = {
-            server.id: ExternalServerTelemetry()
-            for server in self._servers.values()
-        }
+        self._telemetry = {server.id: ExternalServerTelemetry() for server in self._servers.values()}
 
-        for server in self._servers.values():
-            adapter = build_transport_adapter(server)
-            self._adapters[server.id] = adapter
+        for server in list(self._servers.values()):
+            if self._shutdown_task is not None:
+                return
             try:
-                async with self._server_lock(server.id):
+                async with self._server_access(server.id).operation:
+                    self._adapters[server.id] = build_transport_adapter(server)
                     await self._refresh_server_tools(server.id, connect=True)
-                self._discovery_errors.pop(server.id, None)
-            except asyncio.CancelledError:
-                await asyncio.shield(self._shutdown_unlocked())
-                raise
+                    self._discovery_errors.pop(server.id, None)
             except Exception as exc:
                 self._discovery_errors[server.id] = _EXTERNAL_SERVER_INITIALIZATION_FAILED
                 self._clear_server_tools(server.id)
@@ -258,182 +267,174 @@ class ExternalServerManager:
                     error_type=type(exc).__name__,
                 )
 
-        self._initialized = True
+        self._initialized = self._shutdown_task is None
+
+    def _server_access(self, server_id: str) -> _ServerAccess:
+        """Allocate ownership synchronously on the manager's event loop."""
+        if server_id not in self._access:
+            self._access[server_id] = _ServerAccess()
+        return self._access[server_id]
 
     async def shutdown(self) -> None:
-        """Close all external transport adapters."""
-
-        async with self._runtime_lock:
-            await self._shutdown_unlocked()
-
-    async def _shutdown_unlocked(self) -> None:
-        self._closing = True
-        try:
-            for server_id, adapter in list(self._adapters.items()):
-                async with self._server_lock(server_id):
-                    self._adapters.pop(server_id, None)
-                    await self._close_adapter(server_id, adapter)
-            self._circuits.clear()
-            self._candidates.clear()
-            self._virtual_tools = {}
-            self._discovery_errors = {}
-            self._telemetry = {}
+        """Stop admission immediately and drain independently, even if a waiter cancels."""
+        if self._shutdown_task is None:
             self._initialized = False
-        finally:
-            self._closing = False
+            self._virtual_tools.clear()
+            self._shutdown_task = asyncio.create_task(self._drain())
+        await asyncio.shield(self._shutdown_task)
+
+    async def _drain(self) -> None:
+        """Wait for active calls and discovery before disposing each owned adapter."""
+
+        async def drain_server(sid: str) -> None:
+            async with self._server_access(sid).operation:
+                await self._remove_server_runtime(sid)
+
+        await asyncio.gather(*(drain_server(sid) for sid in set(self._access) | set(self._adapters)))
+        # A cancelled reconcile may have detached an adapter and left its close running.
+        if self._closing:
+            await asyncio.gather(*self._closing)
+        self._access = {}
+        self._servers.clear()
+        self._virtual_tools.clear()
+        self._discovery_errors.clear()
+        self._telemetry.clear()
+        self._circuits.clear()
+        self._candidates.clear()
 
     async def refresh_discovery(self, server_id: str | None = None) -> dict[str, Any]:
-        """Refresh virtual tool cache for one server or all configured servers."""
-
-        target_ids = [server_id] if server_id else sorted(self._adapters.keys())
-        refreshed = 0
+        """Refresh one or all servers without holding up unrelated operations."""
+        target_ids = [server_id] if server_id else sorted(self._adapters)
         errors: dict[str, str] = {}
 
-        for sid in target_ids:
-            async with self._server_lock(sid):
-                if self._closing or sid not in self._adapters:
+        async def refresh(sid: str, adapter: ExternalMCPTransportAdapter | None) -> None:
+            if adapter is None:
+                errors[sid] = "unknown_server"
+                return
+            async with self._server_access(sid).operation:
+                if self._shutdown_task is not None or self._adapters.get(sid) is not adapter:
                     errors[sid] = "unknown_server"
-                    continue
-                try:
-                    await self._refresh_server_tools(sid)
-                    refreshed += 1
-                    self._discovery_errors.pop(sid, None)
-                except _CircuitOpen:
-                    errors[sid] = _EXTERNAL_SERVER_CIRCUIT_OPEN
-                except Exception as exc:
-                    errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
-                    self._discovery_errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
-                    if not isinstance(exc, IncompleteToolCatalog):
-                        self._clear_server_tools(sid)
-                    logger.warning(
-                        "External MCP server discovery refresh failed for server '{}'",
-                        sid,
-                        error_type=type(exc).__name__,
-                    )
+                    return
+                error = await self._refresh_live_server(sid)
+                if error:
+                    errors[sid] = error
 
+        await asyncio.gather(*(refresh(sid, self._adapters.get(sid)) for sid in target_ids))
         return {
-            "refreshed_servers": refreshed,
+            "refreshed_servers": len(target_ids) - len(errors),
             "total_servers": len(target_ids),
             "virtual_tools": len(self._virtual_tools),
             "errors": errors,
         }
 
+    async def _refresh_live_server(self, sid: str, *, reconnect: bool = False) -> str | None:
+        """Refresh a locked adapter. Incomplete catalogs retain the last complete inventory."""
+        try:
+            if not await self._refresh_server_tools(sid, connect=reconnect):
+                return "unknown_server"
+            self._discovery_errors.pop(sid, None)
+            return None
+        except _CircuitOpen:
+            return _EXTERNAL_SERVER_CIRCUIT_OPEN
+        except Exception as exc:
+            self._discovery_errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
+            if not isinstance(exc, IncompleteToolCatalog):
+                self._clear_server_tools(sid)
+            logger.warning(
+                "External MCP server discovery refresh failed for server '{}'",
+                sid,
+                error_type=type(exc).__name__,
+            )
+            return _EXTERNAL_SERVER_DISCOVERY_FAILED
+
     async def reconcile_servers(self, server_id: str | None = None) -> dict[str, Any]:
-        """Reconcile runtime adapters with current external-server configuration."""
+        """Reconcile a configuration snapshot independently for each server."""
+        self._reconcile_sequence += 1
+        self._active_reconciles += 1
+        try:
+            return await self._reconcile_snapshot(server_id, self._reconcile_sequence)
+        finally:
+            self._active_reconciles -= 1
+            # Retain removal markers only while earlier snapshots could still arrive.
+            if not self._active_reconciles:
+                for sid in self._access.keys() - self._servers.keys():
+                    self._access.pop(sid)
 
-        async with self._runtime_lock:
-            return await self._reconcile_servers_unlocked(server_id=server_id)
-
-    async def _reconcile_servers_unlocked(self, server_id: str | None = None) -> dict[str, Any]:
+    async def _reconcile_snapshot(self, server_id: str | None, sequence: int) -> dict[str, Any]:
+        generation = self._access
+        if self._startup_lock.locked():
+            # Startup owns the initial snapshot and must publish it first.
+            async with self._startup_lock:
+                generation = self._access
         servers, load_errors = await self._load_configured_server_snapshot()
+        if not server_id and generation is self._access:
+            # Absence from a full registry also supersedes a pending first addition.
+            self._last_full_reconcile = max(sequence, self._last_full_reconcile)
         configured_by_id = {server.id: server for server in servers}
-        enabled_by_id = {
-            server.id: server
-            for server in servers
-            if server.enabled
-        }
         scope_ids = (
             {server_id}
             if server_id
-            else set(configured_by_id) | set(load_errors) | set(self._servers) | set(self._adapters)
+            else set(configured_by_id) | set(load_errors) | set(self._servers) | set(self._access)
         )
         reconciled = 0
         refreshed = 0
         errors: dict[str, str] = {}
 
-        for sid in sorted(scope_ids):
-            async with self._server_lock(sid):
-                load_error = load_errors.get(sid)
-                if load_error is not None:
-                    errors[sid] = load_error
-                    self._discovery_errors[sid] = load_error
-                    if sid not in self._servers and sid not in self._adapters:
-                        self._clear_server_tools(sid)
-                    continue
+        async def reconcile(sid: str) -> None:
+            nonlocal reconciled, refreshed
+            if generation is not self._access or self._shutdown_task is not None:
+                errors[sid] = "unknown_server"
+                return
+            access = self._server_access(sid)
+            async with access.operation:
+                # A slow registry read may finish after a newer reconcile has committed.
+                if (
+                    generation is not self._access
+                    or self._shutdown_task is not None
+                    or sequence < max(access.last_reconcile, self._last_full_reconcile)
+                ):
+                    errors[sid] = "external_server_reconcile_superseded"
+                    return
+                access.last_reconcile = sequence
+                if sid in load_errors:
+                    errors[sid] = self._discovery_errors[sid] = load_errors[sid]
+                    return
 
-                next_server = enabled_by_id.get(sid)
-                if next_server is None:
+                next_server = configured_by_id.get(sid)
+                if next_server is None or not next_server.enabled:
                     self._candidates.pop(sid, None)
                     if sid in self._servers or sid in self._adapters:
                         await self._remove_server_runtime(sid)
                         reconciled += 1
-                        continue
-                    if server_id is not None:
+                    elif server_id is not None:
                         errors[sid] = "unknown_server"
-                    continue
+                    return
 
-                current_server = self._servers.get(sid)
-                current_adapter = self._adapters.get(sid)
-                materially_changed = (
-                    current_server is None
-                    or current_adapter is None
-                    or self._server_fingerprint(current_server) != self._server_fingerprint(next_server)
-                )
-
-                if materially_changed:
-                    replacement_adapter: ExternalMCPTransportAdapter | None = None
+                current = self._servers.get(sid)
+                if (
+                    current is None
+                    or sid not in self._adapters
+                    or self._server_fingerprint(current) != self._server_fingerprint(next_server)
+                ):
                     try:
-                        breaker = self._admit(next_server, candidate=True)
-                        replacement_adapter = build_transport_adapter(next_server)
-                        with _record_outcome(breaker):
-                            replacement_tools = await self._load_tools(next_server, replacement_adapter, connect=True)
+                        replaced = await self._replace_server(next_server)
                     except _CircuitOpen:
                         errors[sid] = _EXTERNAL_SERVER_CIRCUIT_OPEN
-                        continue
-                    except asyncio.CancelledError:
-                        if current_server is None:
-                            self._candidates.pop(sid, None)
-                        if replacement_adapter is not None:
-                            await asyncio.shield(self._close_adapter(sid, replacement_adapter))
-                        raise
-                    except Exception as exc:
-                        self._get_telemetry(sid)
+                        return
+                    if not replaced:
                         errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
-                        self._discovery_errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
-                        if current_server is None:
-                            self._servers[sid] = next_server
-                            self._clear_server_tools(sid)
-                        if replacement_adapter is not None:
-                            await self._close_adapter(sid, replacement_adapter)
-                        logger.warning(
-                            "External MCP adapter replacement failed during reconcile for server '{}'",
-                            sid,
-                            error_type=type(exc).__name__,
-                        )
-                        continue
-
-                    self._servers[sid] = next_server
-                    self._circuits[sid] = self._candidates.pop(sid)
-                    self._adapters[sid] = replacement_adapter
-                    self._clear_server_tools(sid)
-                    self._virtual_tools.update(replacement_tools)
-                    if current_adapter is not None:
-                        await asyncio.shield(self._close_adapter(sid, current_adapter))
-                    self._discovery_errors.pop(sid, None)
+                        return
                     reconciled += 1
-                    refreshed += 1
-                    continue
+                else:
+                    self._candidates.pop(sid, None)
+                    self._servers[sid] = next_server
+                    error = await self._refresh_live_server(sid, reconnect=True)
+                    if error:
+                        errors[sid] = error
+                        return
+                refreshed += 1
 
-                self._candidates.pop(sid, None)
-                self._servers[sid] = next_server
-                self._get_telemetry(sid)
-                try:
-                    await self._refresh_server_tools(sid, connect=True)
-                    refreshed += 1
-                    self._discovery_errors.pop(sid, None)
-                except _CircuitOpen:
-                    errors[sid] = _EXTERNAL_SERVER_CIRCUIT_OPEN
-                except Exception as exc:
-                    errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
-                    self._discovery_errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
-                    if not isinstance(exc, IncompleteToolCatalog):
-                        self._clear_server_tools(sid)
-                    logger.warning(
-                        "External MCP server refresh failed during reconcile for server '{}'",
-                        sid,
-                        error_type=type(exc).__name__,
-                    )
-
+        await asyncio.gather(*(reconcile(sid) for sid in sorted(scope_ids)))
         return {
             "server_id": server_id,
             "reconciled_servers": reconciled,
@@ -443,21 +444,78 @@ class ExternalServerManager:
             "errors": errors,
         }
 
+    async def _replace_server(self, server: ExternalMCPServerConfig) -> bool:
+        """Discover a candidate completely before publishing its adapter and tools together."""
+        sid = server.id
+        candidate: ExternalMCPTransportAdapter | None = None
+        breaker = self._admit(server, candidate=True)
+        try:
+            candidate = build_transport_adapter(server)
+            with _record_outcome(breaker):
+                tools = await self._load_tools(server, candidate, connect=True)
+        except asyncio.CancelledError:
+            if sid not in self._servers:
+                self._candidates.pop(sid, None)
+            if candidate is not None:
+                await self._dispose_adapter(sid, candidate)
+            raise
+        except Exception as exc:
+            self._get_telemetry(sid)
+            self._discovery_errors[sid] = _EXTERNAL_SERVER_DISCOVERY_FAILED
+            if sid not in self._servers:
+                self._servers[sid] = server
+                self._clear_server_tools(sid)
+            if candidate is not None:
+                await self._dispose_adapter(sid, candidate)
+            logger.warning(
+                "External MCP adapter replacement failed during reconcile for server '{}'",
+                sid,
+                error_type=type(exc).__name__,
+            )
+            return False
+
+        if self._shutdown_task is not None:
+            await self._dispose_adapter(sid, candidate)
+            return False
+
+        old = self._adapters.get(sid)
+        self._servers[sid] = server
+        self._adapters[sid] = candidate
+        self._circuits[sid] = self._candidates.pop(sid)
+        self._clear_server_tools(sid)
+        self._virtual_tools.update(tools)
+        self._discovery_errors.pop(sid, None)
+        if old is not None:
+            await self._dispose_adapter(sid, old, published=True)
+        return True
+
     async def list_servers(self) -> list[dict[str, Any]]:
         """Return summarized status for configured external servers."""
 
         rows: list[dict[str, Any]] = []
-        for server_id in sorted(self._servers.keys()):
-            server = self._servers[server_id]
-            adapter = self._adapters.get(server_id)
-            checks = {"configured": True, "connected": False}
-            if adapter is not None:
-                try:
-                    checks = await adapter.health_check()
-                except Exception:
-                    checks = {"configured": True, "connected": False, "error": True}
-                    self._discovery_errors[server_id] = _EXTERNAL_SERVER_HEALTH_CHECK_FAILED
-
+        for server_id in sorted(self._servers):
+            if self._shutdown_task is not None:
+                return []
+            # Probes may overlap calls and replacement discovery. Retry a probe
+            # displaced by a swap before reporting status or recording an error.
+            async with self._server_access(server_id).health:
+                while True:
+                    adapter = self._adapters.get(server_id)
+                    if adapter is None or self._shutdown_task is not None:
+                        checks = {"configured": True, "connected": False}
+                        break
+                    try:
+                        checks = await adapter.health_check()
+                    except Exception:
+                        if self._adapters.get(server_id) is not adapter:
+                            continue
+                        self._discovery_errors[server_id] = _EXTERNAL_SERVER_HEALTH_CHECK_FAILED
+                        checks = {"configured": True, "connected": False, "error": True}
+                    if self._adapters.get(server_id) is adapter:
+                        break
+            server = self._servers.get(server_id)
+            if server is None:
+                continue
             connected = bool(checks.get("connected"))
             discovery_ok = server_id not in self._discovery_errors
             telemetry = self._snapshot_telemetry(server.id)
@@ -483,7 +541,7 @@ class ExternalServerManager:
                     "telemetry": telemetry,
                 }
             )
-        return rows
+        return rows if self._shutdown_task is None else []
 
     def list_virtual_tools(self) -> list[VirtualExternalTool]:
         """Return all currently discovered virtual tools."""
@@ -507,12 +565,11 @@ class ExternalServerManager:
         """Route a namespaced virtual tool execution to its external adapter."""
 
         tool = self._virtual_tools.get(virtual_tool_name)
-        if self._closing or tool is None:
+        if tool is None:
             raise ValueError(f"Unknown external virtual tool '{virtual_tool_name}'")
         adapter = self._adapters.get(tool.server_id)
-        async with self._server_lock(tool.server_id):
-            # A queued request belongs to the adapter that advertised the tool.
-            if self._closing or self._adapters.get(tool.server_id) is not adapter:
+        async with self._server_access(tool.server_id).operation:
+            if self._shutdown_task is not None or self._adapters.get(tool.server_id) is not adapter:
                 raise ValueError(f"Unknown external virtual tool '{virtual_tool_name}'")
             return await self._execute_virtual_tool_unlocked(
                 virtual_tool_name=virtual_tool_name,
@@ -555,19 +612,16 @@ class ExternalServerManager:
 
         if server_id in load_errors or server_cfg is None:
             raise PermissionError("Current external server configuration is unavailable")
-        for field in ("name", "enabled", "policy"):
-            bound_config.pop(field, None)
-            current_config.pop(field, None)
+        for key in ("name", "enabled", "policy"):
+            bound_config.pop(key, None)
+            current_config.pop(key, None)
         if bound_config != current_config:
             raise PermissionError("Current external server configuration requires reconciliation")
 
         if not server_cfg.policy.allows_tool(upstream_tool_name):
             self._mark_policy_denial(
                 server_id,
-                (
-                    f"External tool '{upstream_tool_name}' is blocked by local policy "
-                    f"for server '{server_id}'"
-                ),
+                (f"External tool '{upstream_tool_name}' is blocked by local policy for server '{server_id}'"),
             )
             raise PermissionError(
                 f"External tool '{upstream_tool_name}' is blocked by local policy for server '{server_id}'"
@@ -591,9 +645,7 @@ class ExternalServerManager:
                     server_id,
                     "Write confirmation required. Re-run with '__confirm_write': true.",
                 )
-                raise PermissionError(
-                    "Write confirmation required. Re-run with '__confirm_write': true."
-                )
+                raise PermissionError("Write confirmation required. Re-run with '__confirm_write': true.")
             call_args.pop("__confirm_write", None)
 
         breaker = self._admit(self._servers[server_id])
@@ -650,16 +702,19 @@ class ExternalServerManager:
             lambda: self._discover_server_tools(server_id=server.id, server_cfg=server, adapter=adapter),
         )
 
-    async def _refresh_server_tools(self, server_id: str, *, connect: bool = False) -> None:
+    async def _refresh_server_tools(self, server_id: str, *, connect: bool = False) -> bool:
         """Refresh discovery cache for a single server."""
 
         server = self._servers[server_id]
         with _record_outcome(self._admit(server)):
             server_tools = await self._load_tools(server, self._adapters[server_id], connect=connect)
 
+        if self._shutdown_task is not None:
+            return False
         # Replace only this server's tools while preserving other caches.
         self._clear_server_tools(server_id)
         self._virtual_tools.update(server_tools)
+        return True
 
     async def _discover_server_tools(
         self,
@@ -722,20 +777,33 @@ class ExternalServerManager:
 
     async def _remove_server_runtime(self, server_id: str) -> None:
         adapter = self._adapters.pop(server_id, None)
-        if adapter is not None:
-            try:
-                await adapter.close()
-            except Exception as exc:
-                logger.warning(
-                    "External MCP adapter close failed for {}; error_type={}",
-                    server_id,
-                    type(exc).__name__,
-                )
         self._servers.pop(server_id, None)
         self._clear_server_tools(server_id)
         self._discovery_errors.pop(server_id, None)
         self._telemetry.pop(server_id, None)
         self._circuits.pop(server_id, None)
+        if adapter is not None:
+            await self._dispose_adapter(server_id, adapter, published=True)
+
+    async def _dispose_adapter(
+        self, server_id: str, adapter: ExternalMCPTransportAdapter, *, published: bool = False
+    ) -> None:
+        """Keep a detached transport owned through cancellation and shutdown."""
+
+        health = self._server_access(server_id).health if published else None
+
+        async def retire() -> None:
+            if health is not None:
+                # After detachment no new probe can select this adapter.
+                async with health:
+                    await self._close_adapter(server_id, adapter)
+            else:
+                await self._close_adapter(server_id, adapter)
+
+        task = asyncio.create_task(retire())
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+        await asyncio.shield(task)
 
     async def _close_adapter(self, server_id: str, adapter: ExternalMCPTransportAdapter) -> None:
         try:
@@ -758,11 +826,7 @@ class ExternalServerManager:
         return f"ext.{server_id}.{tool_name}"
 
     def _clear_server_tools(self, server_id: str) -> None:
-        self._virtual_tools = {
-            name: tool
-            for name, tool in self._virtual_tools.items()
-            if tool.server_id != server_id
-        }
+        self._virtual_tools = {name: tool for name, tool in self._virtual_tools.items() if tool.server_id != server_id}
 
     def _count_tools_for_server(self, server_id: str) -> int:
         return sum(1 for tool in self._virtual_tools.values() if tool.server_id == server_id)
