@@ -929,6 +929,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_retention_policy_preview_api.py
               tldw_Server_API/tests/Admin/test_role_*.py
               tldw_Server_API/tests/Admin/test_router_analytics_*.py
+              tldw_Server_API/tests/Admin/test_router_access_totals.py
           - name: admin-s-sessions-settings
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_scope_service_enterprise_mode.py
@@ -2802,6 +2803,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_retention_policy_preview_api.py
               tldw_Server_API/tests/Admin/test_role_*.py
               tldw_Server_API/tests/Admin/test_router_analytics_*.py
+              tldw_Server_API/tests/Admin/test_router_access_totals.py
           - name: admin-s-sessions-settings
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_scope_service_enterprise_mode.py
@@ -4346,6 +4348,7 @@ jobs:
               tldw_Server_API/tests/Admin/test_retention_policy_preview_api.py
               tldw_Server_API/tests/Admin/test_role_*.py
               tldw_Server_API/tests/Admin/test_router_analytics_*.py
+              tldw_Server_API/tests/Admin/test_router_access_totals.py
           - name: admin-s-sessions-settings
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_scope_service_enterprise_mode.py
