@@ -7,6 +7,7 @@ from typing import Any
 
 from mcp_unified.storage.models import ProfileAssignment
 
+from .defaults import is_gateway_default, select_gateway_default_assignment
 from .models import MCPProfile
 
 
@@ -92,6 +93,15 @@ class InMemoryProfileAssignmentStore:
         for assignment in assignments or ():
             validated = self._validate_assignment(assignment)
             self._assignments[validated.id] = validated
+        self._gateway_defaults = {key: row for key, row in self._assignments.items() if is_gateway_default(row)}
+        self._gateway_default = select_gateway_default_assignment(self._gateway_defaults.values())
+
+    async def get_gateway_default_assignment(self) -> ProfileAssignment | None:
+        """Return a caller-owned copy of the current global default."""
+        if self._gateway_default is None:
+            return None
+        assignment: ProfileAssignment = self._gateway_default.model_copy(deep=True)
+        return assignment
 
     async def get_assignment(self, assignment_id: str) -> ProfileAssignment | None:
         """Return a copy of a stored assignment by id, or None when absent."""
@@ -124,11 +134,21 @@ class InMemoryProfileAssignmentStore:
         """Store an assignment document and return a copy-isolated value."""
         validated = self._validate_assignment(assignment)
         self._assignments[validated.id] = validated
+        self._update_gateway_default(validated.id, validated)
         return validated.model_copy(deep=True)
 
     async def delete_assignment(self, assignment_id: str) -> bool:
         """Delete an assignment by id and return whether it existed."""
+        self._update_gateway_default(assignment_id, None)
         return self._assignments.pop(assignment_id, None) is not None
+
+    def _update_gateway_default(self, assignment_id: str, assignment: ProfileAssignment | None) -> None:
+        """Reconsider only global candidates when a write changes that set."""
+        if assignment is not None and is_gateway_default(assignment):
+            self._gateway_defaults[assignment_id] = assignment
+        elif self._gateway_defaults.pop(assignment_id, None) is None:
+            return
+        self._gateway_default = select_gateway_default_assignment(self._gateway_defaults.values())
 
     @staticmethod
     def _validate_assignment(

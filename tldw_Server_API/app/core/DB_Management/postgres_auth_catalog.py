@@ -31,6 +31,7 @@ _USERS_COLUMNS = {
     "locked_until",
     "storage_quota_mb",
     "storage_used_mb",
+    "retained_media_bytes",
     "created_at",
     "updated_at",
     "profile_version",
@@ -633,7 +634,7 @@ def _column_type_allowed(column: str, data_type: str) -> bool:
         "redeemed_at",
     }:
         return data_type in {"timestamp", "timestamptz"}
-    if column == "size_bytes":
+    if column in {"size_bytes", "retained_media_bytes"}:
         return data_type == "int8"
     if column == "redact_categories_json":
         return data_type == "jsonb"

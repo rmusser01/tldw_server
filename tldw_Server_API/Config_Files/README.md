@@ -94,9 +94,12 @@ roots are not used for project-root writes.
 - `kept_video_retention_hours` (int): Retention: age cap for video temp files.
 
 ## [Chat-Dictionaries]
-- `enable_chat_dictionaries` (bool): Enable dictionary-based post-gen editing.
-- `post_gen_replacement` (bool): Apply post generation replacement list.
-- `post_gen_replacement_dict` (path): Markdown file with replacements.
+The configuration loader still accepts `enable_chat_dictionaries`,
+`post_gen_replacement` and `post_gen_replacement_dict` for compatibility.
+The retired chat wrapper used those settings to rewrite generated text.
+Changing them has no effect on replies from `/api/v1/chat/completions`.
+Dictionary assignments for native chat input are managed separately.
+
 - `chat_dictionary_chat_prompts` (path): Prompt dictionary for chat.
 - `chat_dictionary_RAG_prompts` (path): Prompt dictionary for RAG.
 - `strategy` (str): Application strategy, e.g., `character_lore_first`.
@@ -311,6 +314,14 @@ ooba_model = local-model
 
 The hostname must resolve from the `tldw_server` process or container. The scope does not authorize redirects to another scheme, hostname, or port, and it never permits metadata or other forbidden special-use targets.
 
+## [Diarization]
+
+Set `vad_backend` to `silero_hub` or `onnx_silero`. For ONNX, set `onnx_model_path` to the local Silero export. The default path is `models/silero_vad/silero_vad_v6.onnx`.
+
+Both paths consume mono audio in 32 ms windows at 8 or 16 kHz. Automatic commits measure speech and silence from the audio itself. Network delays do not count toward the silence interval. Streaming buffers partial windows, and file analysis pads the final window while clipping timestamps to the original duration.
+
+ONNX supports single-waveform exports and recurrent exports with `input`, optional integer `sr`, and either combined `state` or separate `h` and `c`. Explicit recurrent `context` is supported. Each stream starts with fresh state. Unsupported signatures disable automatic commits with reason `unsupported_onnx_signature`. Manual commits remain available. File analysis follows `allow_vad_fallback` when the graph is unavailable.
+
 ## [STT-Settings]
 - `default_batch_transcription_model` (str): batch/offline default model id when requests omit `model` (default: `auto`; resolves to `parakeet-mlx` on macOS and `parakeet-tdt-0.6b-v3-onnx` on Linux/Windows; legacy alias `parakeet-onnx` is still accepted).
 - `default_streaming_transcription_model` (str): WebSocket streaming default model id when clients omit `model` (default: `auto`; resolves to `parakeet-mlx` on macOS and `parakeet-tdt-0.6b-v3-onnx` on Linux/Windows; legacy alias `parakeet-onnx` is still accepted).
@@ -342,8 +353,24 @@ The hostname must resolve from the `tldw_server` process or container. The scope
 - Runtime transcription requests do not auto-install `parakeet-mlx`; install dependencies during setup/deployment.
 - Design reference: `Docs/Design/STT_Parakeet_MLX_Parity.md`
 
-## [external_providers]
-- Reserved for plugging in external providers (YAML/INI sub-configs).
+## [external_providers.myapi]
+
+To select an OpenAI-compatible audio API with `external:myapi`, add the following named section to `config.txt`.
+
+```ini
+[external_providers.myapi]
+base_url = https://speech.example.test/v1/audio/transcriptions
+model = whisper-1
+timeout = 300
+max_retries = 3
+verify_ssl = true
+response_format = json
+temperature = 0
+```
+
+Set `EXTERNAL_TRANSCRIPTION_MYAPI_API_KEY` in the environment. The optional file keys are `api_key`, `language` and `prompt`. Each nonblank `EXTERNAL_TRANSCRIPTION_<UPPERCASE_NAME>_<UPPERCASE_KEY>` value overrides just its matching file option. For example, setting only `EXTERNAL_TRANSCRIPTION_MYAPI_BASE_URL` retains all other options, including credentials. Use a trusted destination.
+
+`timeout` is a positive number of seconds. `max_retries` follows the existing total-attempt limit with a minimum of one request. Set it to 0 or 1 to disable retries. `temperature` accepts 0 through 2. Invalid numbers and unrecognized `verify_ssl` flags prevent dispatch. Programmatic registrations take precedence until removed.
 
 ## [TTS-Settings]
 General and provider-specific:

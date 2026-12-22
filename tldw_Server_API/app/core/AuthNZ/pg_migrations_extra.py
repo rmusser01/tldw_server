@@ -14,6 +14,7 @@ from typing import Any
 import asyncpg
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.admin_storage import ensure_admin_storage_pg
 from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     ensure_postgres_session_last_activity,
 )
@@ -25,6 +26,7 @@ from tldw_Server_API.app.core.DB_Management.backends.pg_sharing_schema import (
 from tldw_Server_API.app.core.DB_Management.calendar_permission_schema import (
     postgres_calendar_rbac_tables_exist,
 )
+from tldw_Server_API.app.core.DB_Management.media_original_usage import ensure_media_original_usage
 from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
     POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
 )
@@ -3912,6 +3914,7 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
             from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
                 native_quota_schema_statements,
             )
+            await ensure_media_original_usage(conn, postgres=True)
             for statement in native_quota_schema_statements(postgres=True):
                 await conn.execute(statement)
             await ensure_postgres_session_last_activity(conn)
@@ -4626,6 +4629,8 @@ async def ensure_admin_monitoring_tables_pg(pool: DatabasePool | None = None) ->
             await ensure_authnz_core_tables_pg(db_pool)
         except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"PG ensure authnz core tables before admin monitoring failed: {exc}")
+        if not await ensure_admin_storage_pg(db_pool):
+            return False
         for sql, params in _CREATE_ADMIN_MONITORING_TABLES:
             try:
                 await db_pool.execute(sql, *params)
