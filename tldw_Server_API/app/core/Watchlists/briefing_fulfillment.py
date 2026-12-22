@@ -650,6 +650,12 @@ def _recover_audio_submission(
     )
 
 
+def audio_refused(stages: Mapping[str, Mapping[str, Any]]) -> bool:
+    """Return whether audio was turned away before submission, so repeating it cannot duplicate audio."""
+    stage = stages.get("compose_audio_script", {})
+    return stage.get("status") == "failed" and stage.get("trigger_status") == "queue_unavailable"
+
+
 def _delivery_configured(contract: Mapping[str, Any]) -> bool:
     return bool(external_delivery_adapters(contract))
 
@@ -1278,6 +1284,7 @@ async def fulfill_watchlist_briefing(
             delivery_status="not_configured",
         )
     output_version = int(stages["persist_text"].get("output_version") or 1)
+    retry_audio = academic_snapshot is not None and audio_refused(stages)
     existing = _existing_output(collections_db, occurrence, output_version=output_version)
     if existing is not None:
         row, metadata = existing
@@ -1335,7 +1342,7 @@ async def fulfill_watchlist_briefing(
                 watchlists_db=watchlists_db,
                 scheduler=scheduler,
             )
-        if stages["compose_audio_script"]["status"] == "failed":
+        if stages["compose_audio_script"]["status"] == "failed" and not retry_audio:
             return _result(occurrence, stages)
         items = metadata.get("briefing_items")
         if not isinstance(items, list):
@@ -1377,6 +1384,7 @@ async def fulfill_watchlist_briefing(
         scheduler=scheduler,
         output_version=output_version,
         tenant_id=tenant_id,
+        allow_retry=retry_audio,
     )
     return await _schedule_delivery_after_artifacts(
         result,
@@ -1513,6 +1521,7 @@ async def retry_briefing_stage(
 __all__ = [
     "BriefingSelection",
     "FulfillmentResult",
+    "audio_refused",
     "audio_request_id_for_occurrence",
     "fulfill_watchlist_briefing",
     "no_material_updates_markdown",

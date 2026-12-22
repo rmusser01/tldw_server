@@ -146,7 +146,7 @@ The focused runs passed 89 backend cases and 22 UI component cases. ESLint, fast
 | Radar dialogs missed a dev rule | Dev requires `watchlists-portal` on every Watchlists dialog. It was added to the five Radar dialogs. |
 | Missing translations | Dev requires every Watchlists string in all 17 other languages. The 277 Radar strings were added. They are machine-written and have had no native review. |
 | Extension copy out of date | The English review-changes strings were missing from the extension messages. They were synced with the repository script. |
-| Refused audio | Still open. Audio refused for lack of workers needs an explicit stage retry. Found by reading the code and tracked in TASK-17013. |
+| Refused audio | Audio refused for lack of workers was never retried, and its delivery was never queued. Fixed after these checks in [TASK-17013](#refused-briefing-audio--task-17013). |
 
 ### Checks on the merged code
 
@@ -169,6 +169,14 @@ The repository's PostgreSQL fixtures used a local server that was already runnin
 Dev uses none of this branch's numbers. Open pull requests already use 14 of its 18 task numbers (TASK-16928–16930, 16933, 16935–16937, 16940–16944, 16952 and 16953) and all six ADR numbers (343–348). The scan covered 756 open pull requests, 19 of them only in part because they change more than 100 files. Repeat it at landing and renumber with backlog-py.
 
 The pilot stayed paused, with consent and launch approval unset. The test servers were stopped and their ports closed.
+
+## Refused briefing audio · TASK-17013
+
+A test with a full worker pool reproduced the gap: the report was saved, the audio was refused, and later health sweeps did nothing. The handoff now stays pending. Once there is capacity, a sweep queues the audio once and then the delivery that depends on it, using the same saved report.
+
+Only a refusal before submission is retried. An uncertain submission, a missing voice configuration and a provider error still wait for an explicit stage retry. Tests cover each case. Retries continue about every ten minutes for as long as no worker is available.
+
+The 23 test files that use the changed modules passed 524 tests, with one skipped because it needs live ingestion. Static checks and Bandit found nothing new.
 
 ## Still required before expansion
 

@@ -338,6 +338,7 @@ async def publish_selection(db: WatchlistsDatabase, key: str) -> None:
     """Hand off committed content. An interrupted handoff is resumed by health checks."""
     from ..DB_Management.research_radar_briefings import BriefingStore
     from .academic_delivery import fulfill_radar_briefing
+    from .briefing_fulfillment import audio_refused
 
     store = BriefingStore(db)
     try:
@@ -352,9 +353,9 @@ async def publish_selection(db: WatchlistsDatabase, key: str) -> None:
                 raise
             await asyncio.to_thread(store.complete, key, lease, "cancelled")
             return
-        if result.stages.get("deliver", {}).get("code") == "delivery_enqueue_failed":
-            # No channel ran, so keep the handoff pending. A health sweep retries when the lease expires.
-            logger.warning("Radar delivery not queued. Retrying after the handoff lease")
+        if audio_refused(result.stages) or result.stages.get("deliver", {}).get("code") == "delivery_enqueue_failed":
+            # Nothing was queued, so keep the handoff pending. A health sweep retries when the lease expires.
+            logger.warning("Radar audio or delivery not queued. Retrying after the handoff lease")
             return
         await asyncio.to_thread(store.complete, key, lease, result.artifact_status)
     except (DatabaseError, RuntimeError, OSError, ValueError) as exc:

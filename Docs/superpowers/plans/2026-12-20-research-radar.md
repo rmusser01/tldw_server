@@ -432,7 +432,14 @@ ADR required — no. The work corrects recovery inside the worker ownership and 
 - [x] Merge dev at the revision named in the [rehearsal log](../../Runbooks/research_radar_rehearsal_2026-12-21.md#review-and-dev-integration--task-17012), regenerate the API contract and repeat the release suites.
 - [x] Recheck task and ADR numbers against dev and open PRs. Renumber at landing, once the merge order is known.
 
-**Release held.** The gates listed under TASK-16953 remain open. TASK-17013 tracks refused audio.
+**Release held.** The gates listed under TASK-16953 remain open.
+
+### TASK-17013 — Retry refused briefing audio
+
+ADR required — no. This extends the TASK-17012 handoff retry to audio within the same boundaries.
+
+- [x] Keep the handoff pending when audio is refused before submission, then queue the audio and its dependent delivery once from a later health sweep.
+- [x] Leave uncertain submissions, missing configuration and provider errors to an explicit retry.
 
 ## Verification and rollback
 

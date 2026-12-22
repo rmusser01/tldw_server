@@ -404,43 +404,105 @@ async def test_scheduled_collection_replays_one_report_with_retained_evidence(sc
     assert error.value.status_code == 404
 
 
-async def test_refused_delivery_is_retried_by_a_later_health_sweep(scenario, monkeypatch, tmp_path):
-    """A full worker pool must not retire a briefing whose delivery was never queued."""
+async def _scheduled_briefing(scenario, monkeypatch, tmp_path, delivery):
+    """Publish one real scheduled selection while the worker pool is full."""
     from tldw_Server_API.app.core import Scheduler
-    from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
     from tldw_Server_API.app.core.Watchlists import academic_monitor
-    from tldw_Server_API.app.services import research_radar_health
 
     db, store, monitor, sample = scenario
     outputs = CollectionsDatabase(17, backend=db.backend)
     monkeypatch.setattr(DatabasePaths, "get_user_outputs_dir", lambda owner: tmp_path)
     monkeypatch.setattr(CollectionsDatabase, "for_user", lambda owner: outputs)
     core = SimpleNamespace(
-        submit=AsyncMock(return_value="delivery"),
-        scale_workers=AsyncMock(side_effect=[0, 1]),
+        submit=AsyncMock(side_effect=lambda *args, queue_name, **kwargs: f"{queue_name}-task"),
+        scale_workers=AsyncMock(return_value=0),
         worker_pool=SimpleNamespace(get_status=lambda: {"workers_by_queue": {}}),
     )
     monkeypatch.setattr(Scheduler, "get_global_scheduler", AsyncMock(return_value=core))
     job = monitor["job_id"]
     await academic_monitor.check_now(db, job, "baseline")
-    store.change(monitor["id"], 1, monitor["spec"] | {"delivery": {"max_items": 1, "chatbook": True}}, "pending")
+    store.change(monitor["id"], 1, monitor["spec"] | {"delivery": {"max_items": 1, **delivery}}, "pending")
     db.set_job_schedule_id(job, "g2")
     store.activate(monitor["id"], 2, "g2", monitor["next_run_at"])
     sample[:] = [4]
     run = await academic_monitor.execute(db, job, freeze_occurrence(db.get_job(job), "2026-10-03", "scheduled"))
+    return core, run["run_id"]
 
-    refused = db.get_briefing_occurrence_for_run(run["run_id"])
-    assert refused.artifact_status == "ready" and refused.delivery_status == "failed"
-    core.submit.assert_not_awaited()
+
+async def _sweep_after_lease(db, monkeypatch):
+    """Run two health sweeps once the handoff lease has expired."""
+    from tldw_Server_API.app.core.Watchlists import academic_monitor
+    from tldw_Server_API.app.services import research_radar_health
 
     later = academic_monitor.now() + timedelta(minutes=11)
     monkeypatch.setattr(academic_monitor, "now", lambda: later)
     for _ in range(2):
         await research_radar_health.check_health(db)
+    return later
+
+
+async def test_refused_delivery_is_retried_by_a_later_health_sweep(scenario, monkeypatch, tmp_path):
+    """A full worker pool must not retire a briefing whose delivery was never queued."""
+    from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
+
+    db = scenario[0]
+    core, run = await _scheduled_briefing(scenario, monkeypatch, tmp_path, {"chatbook": True})
+    refused = db.get_briefing_occurrence_for_run(run)
+    assert refused.artifact_status == "ready" and refused.delivery_status == "failed"
+    core.submit.assert_not_awaited()
+
+    core.scale_workers.return_value = 1
+    later = await _sweep_after_lease(db, monkeypatch)
     core.submit.assert_awaited_once()
     assert core.submit.await_args.args == ("watchlists_deliver_briefing",)
-    queued = db.get_briefing_occurrence_for_run(run["run_id"])
-    assert queued.output_id == refused.output_id and queued.delivery_task_id == "delivery"
+    queued = db.get_briefing_occurrence_for_run(run)
+    assert queued.output_id == refused.output_id and queued.delivery_task_id == "watchlists-task"
+    assert not BriefingStore(db).pending(later + timedelta(days=1))
+
+
+async def test_refused_audio_is_retried_by_a_later_health_sweep(scenario, monkeypatch, tmp_path):
+    """Audio that never reached the queue must not strand its briefing or the dependent delivery."""
+    from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
+    from tldw_Server_API.app.core.Watchlists import audio_briefing_workflow
+
+    monkeypatch.setattr(audio_briefing_workflow, "_resolve_workflow_tts_defaults", lambda _: ("local", "voice", "test"))
+    db = scenario[0]
+    core, run = await _scheduled_briefing(scenario, monkeypatch, tmp_path, {"audio": True, "chatbook": True})
+    refused = db.get_briefing_occurrence_for_run(run)
+    assert refused.output_id and refused.artifact_status == "failed"
+    assert json.loads(refused.stages_json)["compose_audio_script"]["trigger_status"] == "queue_unavailable"
+    core.submit.assert_not_awaited()
+
+    core.scale_workers.return_value = 1
+    later = await _sweep_after_lease(db, monkeypatch)
+    audio, delivery = core.submit.await_args_list
+    assert audio.args == ("workflow_run",) and delivery.args == ("watchlists_deliver_briefing",)
+    assert delivery.kwargs["depends_on"] == ["workflows-task"]
+    queued = db.get_briefing_occurrence_for_run(run)
+    assert queued.output_id == refused.output_id and queued.audio_task_id == "workflows-task"
+    assert not BriefingStore(db).pending(later + timedelta(days=1))
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        AudioBriefingTriggerResult(status="enqueue_failed", reason="scheduler_submit_failed"),
+        AudioBriefingTriggerResult(status="configuration_required", reason="tts_defaults_unavailable"),
+        RuntimeError("provider"),
+    ],
+    ids=["uncertain-submission", "missing-voice", "provider-error"],
+)
+async def test_other_audio_failures_wait_for_an_explicit_retry(scenario, monkeypatch, tmp_path, outcome):
+    """Only a refusal before submission proves that repeating the request cannot duplicate audio."""
+    from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
+
+    trigger = AsyncMock(side_effect=[outcome])
+    monkeypatch.setattr(briefing_fulfillment, "trigger_audio_briefing", trigger)
+    db = scenario[0]
+    _, run = await _scheduled_briefing(scenario, monkeypatch, tmp_path, {"audio": True})
+    later = await _sweep_after_lease(db, monkeypatch)
+    trigger.assert_awaited_once()
+    assert db.get_briefing_occurrence_for_run(run).artifact_status == "failed"
     assert not BriefingStore(db).pending(later + timedelta(days=1))
 
 
