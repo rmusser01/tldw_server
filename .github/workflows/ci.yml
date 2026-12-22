@@ -1584,6 +1584,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_completion_precheck.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_dictionary_estimate_tokens_shim_removed.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_dictionary_unit.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_regex_validation.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_grammar_unit.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_session_create_schema.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_session_error_mapping.py
@@ -3389,6 +3390,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_completion_precheck.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_dictionary_estimate_tokens_shim_removed.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_dictionary_unit.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_regex_validation.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_grammar_unit.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_session_create_schema.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_session_error_mapping.py
@@ -4933,6 +4935,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_completion_precheck.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_dictionary_estimate_tokens_shim_removed.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_dictionary_unit.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_regex_validation.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_grammar_unit.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_session_create_schema.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_chat_session_error_mapping.py
