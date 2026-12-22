@@ -126,6 +126,24 @@ def test_missing_provider_key_gets_credential_code():
     assert normalize_reason_code(err) == "provider_credential_error"
 
 
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (ChatConfigurationError(provider="mistral", message="Mistral API Key required."), True),
+        (ChatConfigurationError(message="x", error_code="missing_provider_credentials"), True),
+        (ChatConfigurationError(provider="x", message="LLM provider is required."), False),
+        (ChatConfigurationError(message="API key store unreachable", error_code="credential_store_unavailable"), False),
+        (ChatAuthenticationError(provider="openai", message=_PROSE), False),
+        (ValueError("API key is required"), False),
+    ],
+    ids=["key-text", "error-code", "other-configuration", "unreadable-key-store", "rejected-key", "not-a-chat-error"],
+)
+def test_is_missing_credentials_error(error, expected):
+    from tldw_Server_API.app.core.exceptions import is_missing_credentials_error
+
+    assert is_missing_credentials_error(error) is expected
+
+
 def test_other_configuration_error_keeps_its_code():
     err = ChatConfigurationError(provider="x", message="LLM provider is required.")
     assert normalize_reason_code(err) == "runtime_error"

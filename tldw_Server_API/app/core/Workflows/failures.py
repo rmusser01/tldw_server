@@ -4,7 +4,7 @@ import re
 from dataclasses import asdict
 from dataclasses import dataclass
 
-from tldw_Server_API.app.core.exceptions import ChatAuthenticationError, ChatConfigurationError, LLMPolicyRefusal
+from tldw_Server_API.app.core.exceptions import ChatAuthenticationError, LLMPolicyRefusal, is_missing_credentials_error
 from tldw_Server_API.app.core.Workflows.capabilities import StepCapability, get_step_capability
 
 _CODE_SEPARATORS = re.compile(r"[:;|\n\t]")
@@ -12,9 +12,6 @@ _CODE_TOKEN = re.compile(r"^[a-z0-9][a-z0-9_.\-]*$")
 _SNAKE_CODE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)+$")
 
 PROVIDER_CREDENTIAL_REASON = "provider_credential_error"
-# ponytail: provider adapters raise "<Provider> API Key required." without error_code; the workflow path keeps
-# that text. Drop this regex once they pass error_code="missing_provider_credentials".
-_API_KEY_TEXT = re.compile(r"\bapi[ _-]?key\b", re.I)
 
 _NON_RETRIABLE_REASONS: set[str] = {
     PROVIDER_CREDENTIAL_REASON,  # a missing or rejected key stays so until the user changes it
@@ -76,10 +73,7 @@ def normalize_reason_code(error: BaseException | str | None) -> str:
         return LLMPolicyRefusal.failure_code  # its text starts with "400", as every HTTPException(400)'s does
     if isinstance(error, ChatAuthenticationError):
         return PROVIDER_CREDENTIAL_REASON
-    if isinstance(error, ChatConfigurationError) and (
-        error.error_code == "missing_provider_credentials"
-        or (error.error_code == "provider_configuration_invalid" and _API_KEY_TEXT.search(str(error)))
-    ):
+    if is_missing_credentials_error(error):
         return PROVIDER_CREDENTIAL_REASON
     text = str(error).strip().lower()
     head = _CODE_SEPARATORS.split(text, maxsplit=1)[0].strip()
