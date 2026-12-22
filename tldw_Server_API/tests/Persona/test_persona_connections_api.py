@@ -211,20 +211,12 @@ def test_persona_connection_test_executes_request_with_redacted_preview(
 
         captured: dict[str, object] = {}
 
-        class _MockHTTPResponse:
-            status_code = 200
-            headers = {"content-type": "application/json"}
-
-            def json(self):
-                return {"message": "Connection OK"}
-
-            text = '{"message":"Connection OK"}'
-
-        async def fake_afetch(**kwargs):
+        async def fake_stream(**kwargs):
             captured.update(kwargs)
-            return _MockHTTPResponse()
+            kwargs["on_response"](200, {"content-type": "application/json"})
+            yield b'{"message":"Connection OK"}'
 
-        monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", fake_afetch, raising=False)
+        monkeypatch.setattr("tldw_Server_API.app.core.http_client.astream_bytes", fake_stream)
         monkeypatch.setattr(
             persona_connections,
             "evaluate_url_policy",
@@ -291,24 +283,16 @@ def test_persona_connection_test_derives_allowlist_from_base_url_when_missing(
 
         captured_policy: dict[str, object] = {}
 
-        class _MockHTTPResponse:
-            status_code = 200
-            headers = {"content-type": "application/json"}
-
-            def json(self):
-                return {"message": "Connection OK"}
-
-            text = '{"message":"Connection OK"}'
-
-        async def fake_afetch(**kwargs):
-            return _MockHTTPResponse()
+        async def fake_stream(**kwargs):
+            kwargs["on_response"](200, {"content-type": "application/json"})
+            yield b'{"message":"Connection OK"}'
 
         def fake_evaluate_url_policy(url, **kwargs):
             captured_policy["url"] = url
             captured_policy["allowlist"] = kwargs.get("allowlist")
             return SimpleNamespace(allowed=True, reason=None)
 
-        monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", fake_afetch, raising=False)
+        monkeypatch.setattr("tldw_Server_API.app.core.http_client.astream_bytes", fake_stream)
         monkeypatch.setattr(
             persona_connections,
             "evaluate_url_policy",
@@ -360,7 +344,7 @@ def test_persona_connection_test_returns_error_for_invalid_stored_secret(
         async def fail_if_called(**kwargs):
             raise AssertionError("Outbound HTTP should not run when the stored secret is invalid")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", fail_if_called, raising=False)
+        monkeypatch.setattr("tldw_Server_API.app.core.http_client.astream_bytes", fail_if_called)
         monkeypatch.setattr(
             persona_connections,
             "evaluate_url_policy",
@@ -406,3 +390,75 @@ def test_persona_connection_routes_include_rate_limit_dependency():
             assert check_rate_limit in dependencies, key
 
     assert seen_routes == expected_routes
+
+
+@pytest.mark.parametrize(
+    ("status_code", "content_type", "data", "expected", "truncated"),
+    [
+        (200, "text/plain", "héllo".encode(), "héllo", False),
+        (200, "application/json", b'{"n": 2}', {"n": 2}, False),
+        (200, "text/plain", b"a" * 4096, "a" * 4096, False),
+        (503, "application/json", "本".encode() * 1_000_000, "本" * 1365, True),
+    ],
+    ids=["short-text", "short-json", "exact", "large-multibyte-error"],
+)
+async def test_connection_preview_stops_reading_and_closes(
+    monkeypatch, status_code, content_type, data, expected, truncated
+):
+    observed = {"bytes": 0, "closed": False}
+
+    async def stream(**kwargs):
+        kwargs["on_response"](status_code, {"content-type": content_type})
+        assert kwargs["raise_for_status"] is False
+        try:
+            size = kwargs["chunk_size"]
+            for offset in range(0, len(data), size):
+                chunk = data[offset : offset + size]
+                observed["bytes"] += len(chunk)
+                yield chunk
+        finally:
+            observed["closed"] = True
+
+    async def unexpected_buffer(**kwargs):
+        raise AssertionError("The connection test must stream responses")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.astream_bytes", stream)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", unexpected_buffer)
+    monkeypatch.setattr(persona_connections, "evaluate_url_policy", lambda *a, **kw: SimpleNamespace(allowed=True))
+    result = await persona_ep._test_persona_connection(
+        "preview",
+        {"base_url": "https://api.example.com", "auth_type": "none"},
+        persona_ep.PersonaConnectionTestRequest(),
+    )
+    assert observed["closed"]
+    assert 0 < observed["bytes"] <= 4097
+    assert result.status_code == status_code
+    assert result.latency_ms >= 1
+    assert result.body_preview == expected
+    assert result.body_preview_truncated is truncated
+    if status_code >= 400:
+        assert 0 < len(result.error.encode()) <= 512
+
+
+async def test_interrupted_connection_preview_closes_stream_and_bounds_error(monkeypatch):
+    closed = []
+
+    async def interrupted(**kwargs):
+        try:
+            kwargs["on_response"](200, {"content-type": "application/json"})
+            yield b'{"data":'
+            raise OSError("Interrupted" * 1000)
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.astream_bytes", interrupted)
+    monkeypatch.setattr(persona_connections, "evaluate_url_policy", lambda *a, **kw: SimpleNamespace(allowed=True))
+    result = await persona_ep._test_persona_connection(
+        "preview",
+        {"base_url": "https://api.example.com", "auth_type": "none"},
+        persona_ep.PersonaConnectionTestRequest(),
+    )
+    assert not result.ok
+    assert result.body_preview is None
+    assert 0 < len(result.error.encode()) <= 512
+    assert closed == [True]
