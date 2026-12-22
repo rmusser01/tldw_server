@@ -1927,6 +1927,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_investigation_api.py
               tldw_Server_API/tests/Workflows/test_workflow_preflight_api.py
               tldw_Server_API/tests/Workflows/test_workflow_templates_api.py
+              tldw_Server_API/tests/Workflows/test_bundled_template_metadata.py
               tldw_Server_API/tests/Workflows/test_workflows_api.py
               tldw_Server_API/tests/Workflows/test_workflows_config_defaults.py
               tldw_Server_API/tests/Workflows/test_manual_retry.py
@@ -3693,6 +3694,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_investigation_api.py
               tldw_Server_API/tests/Workflows/test_workflow_preflight_api.py
               tldw_Server_API/tests/Workflows/test_workflow_templates_api.py
+              tldw_Server_API/tests/Workflows/test_bundled_template_metadata.py
               tldw_Server_API/tests/Workflows/test_workflows_api.py
               tldw_Server_API/tests/Workflows/test_workflows_config_defaults.py
               tldw_Server_API/tests/Workflows/test_manual_retry.py
@@ -5231,6 +5233,7 @@ jobs:
               tldw_Server_API/tests/Workflows/test_workflow_investigation_api.py
               tldw_Server_API/tests/Workflows/test_workflow_preflight_api.py
               tldw_Server_API/tests/Workflows/test_workflow_templates_api.py
+              tldw_Server_API/tests/Workflows/test_bundled_template_metadata.py
               tldw_Server_API/tests/Workflows/test_workflows_api.py
               tldw_Server_API/tests/Workflows/test_workflows_config_defaults.py
               tldw_Server_API/tests/Workflows/test_manual_retry.py
