@@ -873,11 +873,15 @@ class SandboxService:
         if (
             runner_exited
             and current.phase in (RunPhase.starting, RunPhase.running)
-            and current.message == "cancellation_requested"
             and current.claim_owner == status.claim_owner
         ):
-            # The runner exited before the heartbeat could confirm the pending stop.
-            self._confirm_stop(current, "canceled_by_user")
+            # The runner exited before the heartbeat could confirm the pending stop or lost lease.
+            reason = (
+                "canceled_by_user"
+                if current.message == "cancellation_requested"
+                else "execution_lease_lost"
+            )
+            self._confirm_stop(current, reason)
             current = self._orch.get_run(status.id) or current
         for field in fields(RunStatus):
             setattr(status, field.name, getattr(current, field.name))

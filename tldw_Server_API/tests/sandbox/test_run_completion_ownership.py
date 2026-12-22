@@ -245,3 +245,40 @@ def test_exception_after_unconfirmed_stop_is_not_proof_of_exit(services, monkeyp
     assert held.claim_owner == worker._claim_worker_id
     worker._orch.store_artifacts.assert_not_called()
     worker._audit_run_completion.assert_not_called()
+
+
+def test_lease_expiry_between_heartbeats_confirms_stop_on_runner_exit(services, monkeypatch):
+    """If a claim expires before start_run exits without heartbeat renewal failing first, release the slot."""
+    worker, peer = services
+    monkeypatch.setattr(worker, "_effective_claim_lease_seconds", lambda: 60)
+    ids = []
+
+    def start(self, run_id, spec, workspace):
+        ids.append(run_id)
+        # Expire the claim in durable storage right before start_run returns normally,
+        # before any heartbeat tick fires (heartbeat_interval = 10s).
+        expired_at = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+        with worker._orch._store._conn() as conn:
+            conn.execute(
+                "UPDATE sandbox_runs SET claim_expires_at = ? WHERE id = ?",
+                (expired_at, run_id),
+            )
+        return RunStatus(
+            id=run_id,
+            phase=RunPhase.completed,
+            runtime=RuntimeType.docker,
+            exit_code=0,
+            artifacts={"out.txt": b"should-not-publish"},
+        )
+
+    monkeypatch.setattr(DockerRunner, "start_run", start)
+    result = run(worker)
+    assert result.phase == RunPhase.killed
+    assert result.message == "execution_lease_lost"
+    assert result.claim_owner is None
+    stored = peer.get_run(ids[0])
+    assert stored.phase == RunPhase.killed
+    assert stored.message == "execution_lease_lost"
+    assert stored.claim_owner is None
+    worker._orch.store_artifacts.assert_not_called()
+    worker._audit_run_completion.assert_not_called()

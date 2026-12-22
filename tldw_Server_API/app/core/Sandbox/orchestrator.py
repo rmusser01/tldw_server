@@ -294,7 +294,7 @@ class SandboxOrchestrator:
             if existing is None:
                 raise RuntimeError("sandbox session missing for idempotent replay")
             sess = existing
-        with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
             self._ensure_workspace(owner, sess.id)
         with self._lock:
             self._sessions[sess.id] = sess
@@ -366,7 +366,7 @@ class SandboxOrchestrator:
             return existing
 
         ts = result.enqueued_at
-        with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
             per_run = int(getattr(app_settings, "SANDBOX_QUEUE_ESTIMATED_WAIT_PER_RUN_SEC", 5))
             status.estimated_start_time = datetime.utcnow() + timedelta(seconds=result.ahead * max(0, per_run))
         with self._lock:
@@ -390,7 +390,7 @@ class SandboxOrchestrator:
                 if runtime:
                     labels["runtime"] = runtime
                 increment_counter("sandbox_queue_ttl_expired_total", labels=labels)
-            with contextlib.suppress(_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_SANDBOX_ORCH_NONCRITICAL_EXCEPTIONS):
                 from .streams import get_hub
 
                 get_hub().publish_event(expired_id, "end", {"exit_code": None, "reason": "queue_ttl_expired"})
