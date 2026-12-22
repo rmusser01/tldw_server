@@ -53,7 +53,8 @@ vi.mock("../SourcesPane/use-source-saved-views", async original => {
 vi.mock("../WorkspaceHeader", () => ({ WorkspaceHeader: () => null }))
 vi.mock("../ChatPane", () => ({ ChatPane: () => null }))
 vi.mock("../StudioPane", () => ({ StudioPane: () => null }))
-vi.mock("../WorkspaceStatusBar", () => ({ WorkspaceStatusBar: () => null }))
+const statusBar = vi.hoisted(() => vi.fn((_props: { vectorSearch?: object }) => null))
+vi.mock("../WorkspaceStatusBar", () => ({ WorkspaceStatusBar: statusBar }))
 
 const WORKSPACE = "server-research"
 const command = { action: "initial", offer_revision: "a".repeat(64) }
@@ -149,6 +150,20 @@ describe("vector commands on a workspace opened by the route", { timeout: 60_000
     await waitFor(() => expect(api.getWorkspaceContext.mock.calls.length).toBeGreaterThan(reads), wait)
     for (const call of api.getWorkspaceContext.mock.calls) expect(call).toEqual([WORKSPACE, pinned()])
     expect(account.bind).toHaveBeenCalledOnce()
+  })
+
+  it("keeps an embedded source plainly ready while the server has indexing disabled", async () => {
+    const value = context()
+    api.getWorkspaceContext.mockResolvedValue({ ...value, sources: {
+      items: value.sources.items.map(item => ({ ...item, vector_index: null })),
+      summary: { ...value.sources.summary, vector_search: null }
+    } })
+    await open()
+    await waitFor(() => expect(useWorkspaceStore.getState().sources[0]?.statusDetails?.lifecycleState).toBe("queryable"), wait)
+    await flush()
+    expect(screen.queryByText("Text searchable")).toBeNull()
+    expect(screen.queryByText("Vector search")).toBeNull()
+    expect(statusBar.mock.lastCall?.[0].vectorSearch).toBeUndefined()
   })
 
   it("keeps plain status without commands when the installed scope key is out of date", async () => {

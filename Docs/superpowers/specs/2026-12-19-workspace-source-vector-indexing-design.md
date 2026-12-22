@@ -81,7 +81,9 @@ action, opaque offer_revision, safe route labels and applicable predecessor
 UUID/generation. Retain the existing sanitized job view for exact current
 work. Do not persist offers in local snapshots or expose raw payloads.
 Legacy clients keep their existing fields; new clients hide commands on
-older servers without the extension.
+older servers without the extension. While WORKSPACE_VECTOR_INDEX_ENABLED
+is off, omit both fields and let ordinary embeddings make a source
+queryable, as releases without this feature do.
 
 - Match owner, workspace, source, current media identity and revision.
   Exclude reindex jobs from generic URL/title/media matching. Never attach

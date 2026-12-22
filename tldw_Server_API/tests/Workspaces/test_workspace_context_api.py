@@ -15,6 +15,7 @@ from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_use
 from tldw_Server_API.app.api.v1.endpoints import workspaces as workspaces_endpoint
 from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import WORKSPACES_READ_RATE_LIMIT
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Workspaces import vector_status
 
 
 async def _allow_rate_limit() -> None:
@@ -45,6 +46,13 @@ def test_workspace_context_and_status_share_source_projection(
         if backend == "postgres"
         else CharactersRAGDB(db_path=str(tmp_path / "context.db"), client_id="user-1")
     )
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", "true")
+
+    async def unenriched(_principal, _workspace_id, _sources, projection, **_kwargs):
+        return projection
+
+    # Live evidence has its own tests. This one compares the shared projection.
+    monkeypatch.setattr(vector_status, "enrich_vector_status", unenriched)
     db.workspace_store.upsert_workspace("ws-context", "Context Workspace")
     db.workspace_store.add_workspace_source(
         "ws-context",

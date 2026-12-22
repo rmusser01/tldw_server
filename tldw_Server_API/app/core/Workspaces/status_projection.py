@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_db_api
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
+from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Workspaces.context import build_workspace_core_context
 from tldw_Server_API.app.core.Workspaces.job_status import WorkspaceIngestSnapshot
 
@@ -36,20 +38,27 @@ def build_source_status_projection(
         jobs or [], complete=jobs is not None,
     )
     job_index = _build_job_index(workspace_id, sources, snapshot.jobs)
+    # Without workspace indexing, ordinary embeddings decide readiness as they always have.
+    indexing = is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED"))
     statuses = []
     active_jobs = {}
     for source in sources:
-        status = _build_source_status(source, media_db=media_db, job_index=job_index)
+        status = _build_source_status(source, media_db=media_db, job_index=job_index, indexing=indexing)
         if not snapshot.complete:
             status["vector_index"].update(activity="unknown", reason="jobs_unavailable")
         job = status["job"]
         if job and _is_active_job(job):
             active_jobs[job["uuid"] or job["id"]] = job
         statuses.append(status)
+    summary = _summarize_sources(statuses)
+    if not indexing:
+        del summary["vector_search"]
+        for status in statuses:
+            del status["vector_index"]
     return {
         "workspace_id": workspace_id,
         "sources": statuses,
-        "summary": _summarize_sources(statuses),
+        "summary": summary,
         "active_jobs": list(active_jobs.values()),
     }
 
@@ -217,15 +226,18 @@ def _build_source_status(
     *,
     media_db: Any | None,
     job_index: dict[str, dict[str, Any]],
+    indexing: bool,
 ) -> dict[str, Any]:
     matched_job = job_index.get(str(source["id"]))
     media_id = _coerce_int(source.get("media_id"))
     media = _get_media(media_db, media_id) if media_id is not None and media_id > 0 else None
     media_status = (
-        _status_from_media(source, media, media_db=media_db, media_id=media_id)
+        _status_from_media(source, media, indexing=indexing)
         if media is not None and media_id is not None
         else None
     )
+    if matched_job and _is_active_job(matched_job) and media_status and media_status["state"] == "queryable":
+        return {**media_status, "job": _job_payload(matched_job), "stale": True}
     if matched_job and (_is_active_job(matched_job) or _is_failed_job(matched_job)):
         if media_status and _supports_text_search(media_status):
             # Ingest and inspection can run (or fail) after text becomes usable.
@@ -256,28 +268,27 @@ def _build_source_status(
             progress_message="Media item is missing or unavailable.",
         )
 
-    return media_status or _status_from_media(source, media, media_db=media_db, media_id=media_id)
+    return media_status or _status_from_media(source, media, indexing=indexing)
 
 
 def _status_from_media(
     source: dict[str, Any],
     media: dict[str, Any],
     *,
-    media_db: Any | None,
-    media_id: int,
+    indexing: bool,
 ) -> dict[str, Any]:
     source = {**source, "catalog_item_version": media.get("version")}
     text_ready = _media_has_text(media)
     chunking_status = str(media.get("chunking_status") or "").strip().lower()
     vector_processing = media.get("vector_processing")
-    vector_failed = _is_vector_failed(vector_processing)
+    vector_failed = _is_vector_failed(vector_processing) or (not indexing and _is_failure_status(chunking_status))
 
     readiness = {
         "metadata_ready": True,
         "text_extracted": text_ready,
         "fts_ready": text_ready,
-        # A Media flag alone cannot verify a published, compatible generation.
-        "vector_ready": False,
+        # A Media flag alone cannot verify a published, compatible workspace generation.
+        "vector_ready": not indexing and _is_vector_ready(vector_processing),
         "citation_ready": text_ready,
         "summary_ready": bool(media.get("summary") or media.get("analysis") or media.get("analysis_content")),
         "tool_accessible": True,
@@ -290,6 +301,16 @@ def _status_from_media(
             reason="extraction_pending",
             readiness=readiness,
             progress_message="Text extraction has not completed.",
+        )
+
+    if readiness["vector_ready"] and not vector_failed:
+        return _base_status(
+            source,
+            state="queryable",
+            reason="source_queryable",
+            readiness=readiness,
+            progress_percent=100.0,
+            progress_message="Ready for grounded questions.",
         )
 
     reason = "text_ready"
@@ -313,6 +334,8 @@ def _status_from_media(
     )
     if vector_failed:
         status["vector_index"].update(availability="unknown", activity="failed", reason=reason)
+        if not indexing:
+            status.update(next_action="retry_vector_indexing", retry_eligible=True)
     elif _is_vector_ready(vector_processing):
         status["vector_index"].update(availability="unknown", reason="publication_unverified")
     return status
@@ -469,7 +492,7 @@ def _summarize_sources(statuses: list[dict[str, Any]], *, compatible: bool = Tru
             summary["queryable"] += 1
         if state == "partially_queryable":
             summary["partially_queryable"] += 1
-        if job and _is_active_job(job):
+        if job and _is_active_job(job) and not status.get("stale"):
             summary["processing"] += 1
         if state in {"failed", "blocked_by_permissions"}:
             summary["failed"] += 1

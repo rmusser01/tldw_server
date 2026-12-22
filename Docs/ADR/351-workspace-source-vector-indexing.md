@@ -93,6 +93,7 @@ and Jobs, Media and persistent Chroma need not share a transaction.
    including authorized actions and selected-source coverage. Readiness
    is independent of job activity. Only genuine active work drives polling,
    processing totals and spinners. Keep the clone receipt historical.
+   While the feature is off, omit vector fields and keep ordinary readiness.
 
 ## Consequences
 
