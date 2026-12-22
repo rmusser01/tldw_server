@@ -1419,9 +1419,10 @@ async def acp_session_stream(
 
         outgoing: WebSocketStream | SessionWebSocketSender = stream
 
-        # The bus provides replay and bus-only events. The runner supplies
-        # live updates directly in the legacy WebSocket envelope.
-        runner_live = False
+        # The bus provides replay, gap events before runner registration, and bus-only events.
+        # Once register_websocket completes, the runner delivers live broadcast types directly.
+        _runner_broadcast_types = frozenset({"update", "prompt_settled", "permission_request", "ask_user_request"})
+        live_cutoff: int | None = None
         bus = get_session_event_bus(session_id)
         if bus is not None and last_sequence > 0:
             from tldw_Server_API.app.core.Agent_Client_Protocol.consumers.ws_broadcaster import (
@@ -1430,7 +1431,13 @@ async def acp_session_stream(
 
             async def _ws_send_str(msg: str) -> None:
                 event = json.loads(msg)
-                if runner_live and event["payload"].get("type") == "update":
+                seq = event.get("sequence")
+                if (
+                    live_cutoff is not None
+                    and isinstance(seq, int)
+                    and seq > live_cutoff
+                    and event.get("payload", {}).get("type") in _runner_broadcast_types
+                ):
                     return
                 await outgoing.send_json(event)
 
@@ -1442,7 +1449,7 @@ async def acp_session_stream(
                 from_sequence=last_sequence,
             )
         sender = await client.register_websocket(session_id, send_callback)
-        runner_live = True
+        live_cutoff = bus.current_sequence if bus is not None else 0
         outgoing = sender or stream
         if isinstance(sender, SessionWebSocketSender):
             async def close_failed_delivery() -> None:

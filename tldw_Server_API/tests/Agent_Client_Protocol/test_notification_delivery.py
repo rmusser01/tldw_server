@@ -401,3 +401,109 @@ async def test_reconnected_socket_replays_once_then_receives_one_live_update(run
     assert frames[0]["payload"]["data"]["index"] == 1
     assert frames[1]["type"] == "update" and frames[1]["data"]["index"] == 2
     assert frames[2]["kind"] == "lifecycle"
+
+
+@pytest.mark.asyncio
+async def test_reconnected_socket_delivers_gap_and_dedups_live_runner_broadcast_types(runtime, monkeypatch):
+    from tldw_Server_API.app.core.Agent_Client_Protocol.events import AgentEvent, AgentEventKind
+
+    await runtime.update("one", 1)
+    bus = event_bus.get_session_event_bus("one")
+    assert bus is not None
+    # Publish a gap event right before register_websocket completes (seq <= live_cutoff)
+    orig_register = runtime.runner.register_websocket
+
+    async def register_with_gap(session_id, send_fn):
+        await bus.publish(
+            AgentEvent(
+                session_id="one",
+                kind=AgentEventKind.LIFECYCLE,
+                payload={"type": "prompt_settled", "stage": "gap"},
+            )
+        )
+        return await orig_register(session_id, send_fn)
+
+    monkeypatch.setattr(runtime.runner, "register_websocket", register_with_gap)
+    messages = []
+    delivered = asyncio.Event()
+
+    async def send(message):
+        messages.append(message)
+        if message.get("sequence") == 4:
+            delivered.set()
+
+    async def receive():
+        # Live runner-broadcast type published after live_cutoff should be suppressed by bus forwarder
+        await bus.publish(
+            AgentEvent(
+                session_id="one",
+                kind=AgentEventKind.LIFECYCLE,
+                payload={"type": "permission_request", "stage": "live"},
+            )
+        )
+        await bus.publish(AgentEvent(session_id="one", kind=AgentEventKind.LIFECYCLE, payload={"stage": "tail"}))
+        await delivered.wait()
+        raise WebSocketDisconnect()
+
+    socket = SimpleNamespace(accept=AsyncMock(), close=AsyncMock())
+    stream = SimpleNamespace(start=AsyncMock(), stop=AsyncMock(), send_json=send, receive_json=receive)
+    monkeypatch.setattr(api._streams, "WebSocketStream", lambda *args, **kwargs: stream)
+    monkeypatch.setattr(api, "_authenticate_ws", AsyncMock(return_value=7))
+    monkeypatch.setattr(api, "_acp_ws_subprotocol", lambda _: None)
+    monkeypatch.setattr(api, "_resolve_acp_session_persona_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(api, "_acp_ws_try_acquire_quota", lambda **kw: ("quota", None))
+    monkeypatch.setattr(api, "_acp_ws_release_quota", Mock())
+    await asyncio.wait_for(api.acp_session_stream(socket, "one", 1), 2)
+    frames = [message for message in messages if "sequence" in message]
+    assert [message["sequence"] for message in frames] == [1, 2, 4]
+    assert frames[1]["payload"]["stage"] == "gap"
+    assert frames[2]["payload"]["stage"] == "tail"
+
+
+@pytest.mark.asyncio
+async def test_sandbox_create_session_captures_updates_while_sessions_lock_contended(monkeypatch):
+    from tldw_Server_API.app.core.Agent_Client_Protocol import sandbox_runner_client as sandbox
+
+    monkeypatch.setattr(event_bus, "_SESSION_EVENT_BUSES", {})
+    incoming: asyncio.Queue[dict[str, str]] = asyncio.Queue()
+    sent: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+    runner = ACPSandboxRunnerManager(ACPSandboxConfig(enabled=True, agent_command="local-peer", ssh_enabled=False))
+    monkeypatch.setenv("SANDBOX_BACKGROUND_EXECUTION", "1")
+    monkeypatch.setenv("SANDBOX_ENABLE_EXECUTION", "1")
+    monkeypatch.setattr(runner, "_validate_runtime_requirements", Mock())
+    monkeypatch.setattr(runner, "_store_control_record", Mock())
+    monkeypatch.setattr(runner, "_delete_control_record", Mock())
+    service = Mock()
+    service.create_session.return_value.id = "sandbox"
+    service.start_run_scaffold.return_value.id = "run"
+    monkeypatch.setattr(sandbox._sandbox_default, "sandbox_service", service)
+    hub = Mock()
+    hub.subscribe_with_buffer.return_value = incoming
+    hub.push_stdin.side_effect = lambda run, data, **kw: sent.put_nowait(json.loads(data))
+    monkeypatch.setattr(sandbox, "get_hub", lambda: hub)
+    try:
+        async with asyncio.timeout(2):
+            task = asyncio.create_task(runner.create_session("/workspace", user_id=7))
+            call = await sent.get()
+            if call["method"] == "initialize":
+                incoming.put_nowait({"type": "stdout", "data": json.dumps({"id": call["id"], "result": {}}) + "\n"})
+                call = await sent.get()
+            assert call["method"] == "session/new"
+            # Hold _sessions_lock across the session/new reply and immediate update burst
+            async with runner._sessions_lock:
+                frames = [
+                    {"id": call["id"], "result": {"sessionId": "locked"}},
+                    {"method": "session/update", "params": {"sessionId": "locked", "index": 99}},
+                ]
+                incoming.put_nowait({"type": "stdout", "data": "".join(json.dumps(f) + "\n" for f in frames)})
+                for _ in range(5):
+                    await asyncio.sleep(0)
+            assert await task == "locked"
+            await asyncio.gather(*runner._sessions["locked"].client._callback_tasks)
+            bus = event_bus.get_session_event_bus("locked")
+            assert bus is not None
+            assert [event.payload["data"]["index"] for event in bus.snapshot()] == [99]
+            assert [item["index"] for item in runner.pop_updates("locked")] == [99]
+    finally:
+        incoming.put_nowait({"type": "event", "event": "end"})
+        await runner.shutdown()

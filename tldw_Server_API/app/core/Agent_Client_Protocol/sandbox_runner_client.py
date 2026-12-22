@@ -689,11 +689,10 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
                 agent_capabilities=self._agent_capabilities,
             )
 
-            async with self._sessions_lock:
-                self._sessions[session_id] = handle
+            self._sessions[session_id] = handle
+            self._start_notifications(session_id, handle.user_id, handle.reader_task)
 
             self._store_control_record(handle, required=True)
-            self._start_notifications(session_id, handle.user_id, handle.reader_task)
             session_registered = True
             return session_id
         except _ACP_SANDBOX_NONCRITICAL_EXCEPTIONS:
@@ -704,7 +703,7 @@ class ACPSandboxRunnerManager(ACPRuntimePolicySupportMixin):
             if acp_session_id:
                 async with self._sessions_lock:
                     self._sessions.pop(acp_session_id, None)
-                self._updates.pop(acp_session_id, None)
+                self._stop_notifications(acp_session_id)
                 self._delete_control_record(acp_session_id)
             with contextlib.suppress(_ACP_SANDBOX_NONCRITICAL_EXCEPTIONS):
                 sandbox_service.cancel_run(status.id)
