@@ -3,7 +3,6 @@
 #
 # Imports
 import asyncio
-import copy
 import re
 from typing import Annotated, Any, Optional, get_args
 
@@ -46,6 +45,10 @@ default_chunk_options_from_lib = {
     'tokenizer_name_or_path': 'gpt2'
 }
 # Dependencies for user-specific database access
+import tldw_Server_API.app.core.Chunking as _Chunking
+import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
+import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as _Summarization_General_Lib
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.chunking_schema import (
@@ -74,10 +77,6 @@ from tldw_Server_API.app.core.Chunking.strategies.rolling_summarize import (
 )
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import provider_auth_is_resolved
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import provider_requires_api_key
-import tldw_Server_API.app.core.Chunking as _Chunking
-import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as _Summarization_General_Lib
-import tldw_Server_API.app.core.LLM_Calls.bounded_daemon as _bounded_daemon
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
 
 #
 #######################################################################################################################
