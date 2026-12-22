@@ -529,6 +529,8 @@ class ACPWSPromptMessage(BaseModel):
     type: Literal["prompt"] = "prompt"
     session_id: str
     prompt: list[dict[str, Any]]
+    idempotency_key: str | None = None
+    generation: int | None = None
 
 
 # -----------------------------------------------------------------------------
@@ -641,6 +643,14 @@ class ACPSessionPromptRequest(BaseModel):
     prompt: list[dict[str, Any]]
     attempt_id: str | None = Field(default=None, description="Optional client-supplied attempt ID")
     command_id: str | None = Field(default=None, description="Optional idempotency command ID")
+    idempotency_key: str | None = Field(
+        default=None,
+        description="Caller-stable idempotency key required for linked ACP sessions",
+    )
+    generation: int | None = Field(
+        default=None,
+        description="Optional linked ACP session generation fence",
+    )
 
 
 class ACPSessionPromptResponse(BaseModel):
@@ -649,6 +659,9 @@ class ACPSessionPromptResponse(BaseModel):
     usage: ACPTokenUsage | None = Field(default=None, description="Token usage for this prompt turn")
     attempt_id: str | None = Field(default=None, description="Server-assigned attempt ID")
     generation: int | None = Field(default=None, description="Monotonic attempt generation for this session")
+    receipt_id: str | None = Field(default=None, description="Durable linked operation receipt ID")
+    turn_id: str | None = Field(default=None, description="Stable linked turn ID")
+    receipt_state: str | None = Field(default=None, description="Durable linked operation receipt state")
 
 
 class ACPSessionCancelRequest(BaseModel):
@@ -710,6 +723,9 @@ class ACPPlanUpdateRequest(BaseModel):
 
 class ACPSessionCloseRequest(BaseModel):
     session_id: str
+    generation: int | None = Field(default=None, description="Optional linked ACP session generation fence")
+    operation_id: str | None = Field(default=None, description="Optional stop operation receipt ID")
+    reason: str | None = Field(default=None, description="Optional close reason for linked teardown")
 
 
 class ACPSessionUpdatesResponse(BaseModel):

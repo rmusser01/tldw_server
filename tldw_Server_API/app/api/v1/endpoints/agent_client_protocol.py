@@ -106,6 +106,7 @@ from tldw_Server_API.app.services.admin_acp_sessions_service import (
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import ACPInteractiveControlHub
+    from tldw_Server_API.app.services.acp_linked_session_service import ACPLinkedSessionService
 
 
 router = APIRouter(prefix="/acp", tags=["acp"])
@@ -241,6 +242,62 @@ _ACP_VERIFICATION_LEVELS = frozenset({
 def get_acp_runtime_policy_service() -> ACPRuntimePolicyService:
     """Provide the ACP runtime policy service for endpoint dependency injection."""
     return ACPRuntimePolicyService()
+
+
+def get_acp_linked_session_service() -> ACPLinkedSessionService | None:
+    """Return the wired ACPLinkedSessionService for linked sessions, or None (fail-closed)."""
+    return None
+
+
+def _linked_error_http_status(code: str) -> int:
+    if code == "operation_not_found":
+        return status.HTTP_404_NOT_FOUND
+    if code in {"invalid_operation_claim", "invalid_owner_command", "history_not_restorable"}:
+        return status.HTTP_400_BAD_REQUEST
+    if code in {"retention_capacity_exceeded", "runtime_capacity_exceeded"}:
+        return status.HTTP_429_TOO_MANY_REQUESTS
+    if code in {"runtime_unavailable", "inaccessible_owner", "owner_timeout", "owner_command_failed"}:
+        return status.HTTP_503_SERVICE_UNAVAILABLE
+    return status.HTTP_409_CONFLICT
+
+
+def _raise_linked_http_error(code: str) -> None:
+    raise HTTPException(
+        status_code=_linked_error_http_status(code),
+        detail={"code": code, "message": code},
+    )
+
+
+def _validate_linked_key_shape(key: object) -> str:
+    if (
+        type(key) is not str
+        or not key
+        or key != key.strip()
+        or len(key) > 256
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in key)
+    ):
+        from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+
+        raise LinkedACPError("invalid_operation_claim")
+    return key
+
+
+async def _get_linked_session_context(session_id: str) -> tuple[Any, Any] | None:
+    """Return (store, record) when session_id belongs to a linked macro session."""
+    try:
+        store = await get_acp_session_store()
+    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+        return None
+    getter = getattr(store, "get_session_metadata", None)
+    if not callable(getter):
+        return None
+    try:
+        record = await getter(session_id)
+    except _ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS:
+        return None
+    if record is not None and getattr(record, "linked_run_id", None) is not None:
+        return store, record
+    return None
 
 
 async def _build_initial_runtime_policy_snapshot(
@@ -1244,12 +1301,27 @@ async def _execute_acp_prompt(
         logger.warning("Budget enforcement check failed for session {}", session_id)
     if budget_terminated:
         result["budget_exhausted"] = True
-        result["budget_termination_notice"] = (
-            "Session auto-terminated: token budget exhausted"
-        )
-        if hasattr(client, "close_session"):
-            with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
-                await client.close_session(session_id)
+        linked_ctx = await _get_linked_session_context(session_id)
+        if linked_ctx is not None:
+            linked_store, _ = linked_ctx
+            stopped = False
+            stopper = getattr(linked_store, "request_linked_session_stop", None)
+            if callable(stopper):
+                with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                    stopped = bool(await stopper(session_id, reason="budget_exhausted"))
+            result["cleanup_pending"] = not stopped
+            result["budget_termination_notice"] = (
+                "Session stopped: token budget exhausted"
+                if stopped
+                else "Token budget exhausted; linked session cleanup pending"
+            )
+        else:
+            result["budget_termination_notice"] = (
+                "Session auto-terminated: token budget exhausted"
+            )
+            if hasattr(client, "close_session"):
+                with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
+                    await client.close_session(session_id)
         _acp_record_audit_event(
             action="budget_terminated",
             user_id=int(user_id),
@@ -1786,6 +1858,49 @@ async def _handle_client_message(
             })
             return
 
+        linked_ctx = await _get_linked_session_context(session_id)
+        if linked_ctx is not None:
+            from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+
+            _, linked_rec = linked_ctx
+            if user_id is None or int(linked_rec.user_id) != int(user_id):
+                await _safe_ws_send_json(stream, {
+                    "type": "error",
+                    "code": "session_not_found",
+                    "message": "session_not_found",
+                    "session_id": session_id,
+                })
+                return
+            linked_svc = get_acp_linked_session_service()
+            raw_gen = data.get("generation")
+            linked_gen = raw_gen if type(raw_gen) is int else getattr(linked_rec, "linked_generation", None)
+            if linked_svc is None or type(linked_gen) is not int or linked_gen < 1:
+                await _safe_ws_send_json(stream, {
+                    "type": "error",
+                    "code": "runtime_unavailable",
+                    "message": "runtime_unavailable",
+                    "session_id": session_id,
+                })
+                return
+            try:
+                await linked_svc.respond_to_permission(
+                    int(user_id),
+                    session_id,
+                    linked_gen,
+                    str(request_id),
+                    approved=bool(approved),
+                    scope=data.get("scope"),
+                    batch_approve_tier=batch_approve_tier,
+                )
+            except LinkedACPError as exc:
+                await _safe_ws_send_json(stream, {
+                    "type": "error",
+                    "code": exc.code,
+                    "message": exc.code,
+                    "session_id": session_id,
+                })
+            return
+
         pending_metadata: dict[str, Any] = {}
         metadata_getter = getattr(client, "get_pending_permission_metadata", None)
         if callable(metadata_getter):
@@ -1858,6 +1973,56 @@ async def _handle_client_message(
             })
 
     elif msg_type == "cancel":
+        linked_ctx = await _get_linked_session_context(session_id)
+        if linked_ctx is not None:
+            from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
+                LinkedACPError,
+                can_release_runtime_slot,
+            )
+
+            _, linked_rec = linked_ctx
+            if user_id is None or int(linked_rec.user_id) != int(user_id):
+                await _safe_ws_send_json(stream, {
+                    "type": "error",
+                    "code": "session_not_found",
+                    "message": "session_not_found",
+                    "session_id": session_id,
+                })
+                return
+            linked_svc = get_acp_linked_session_service()
+            raw_gen = data.get("generation")
+            linked_gen = raw_gen if type(raw_gen) is int else getattr(linked_rec, "linked_generation", None)
+            if linked_svc is None or type(linked_gen) is not int or linked_gen < 1:
+                await _safe_ws_send_json(stream, {
+                    "type": "error",
+                    "code": "runtime_unavailable",
+                    "message": "runtime_unavailable",
+                    "session_id": session_id,
+                })
+                return
+            try:
+                evidence = await linked_svc.cancel(int(user_id), session_id, linked_gen, reason="user_cancel")
+                await _safe_ws_send_json(stream, {
+                    "type": "update",
+                    "session_id": session_id,
+                    "update_type": "cancelled",
+                    "data": {
+                        "message": "Operation cancelled",
+                        "runtime_stopped": evidence.runtime_stopped,
+                        "resources_destroyed": evidence.resources_destroyed,
+                        "cleanup_pending": not can_release_runtime_slot(evidence),
+                        "operation_id": evidence.operation_id,
+                    },
+                })
+            except LinkedACPError as exc:
+                await _safe_ws_send_json(stream, {
+                    "type": "error",
+                    "code": exc.code,
+                    "message": exc.code,
+                    "session_id": session_id,
+                })
+            return
+
         try:
             cancel_sig = inspect.signature(client.cancel)
             cancel_kwargs: dict[str, Any] = {}
@@ -1888,6 +2053,76 @@ async def _handle_client_message(
                 "code": "missing_prompt",
                 "message": "prompt message requires prompt array",
                 "session_id": session_id,
+            })
+            return
+
+        linked_ctx = await _get_linked_session_context(session_id)
+        if linked_ctx is not None:
+            from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+
+            _, linked_rec = linked_ctx
+            if user_id is None or int(linked_rec.user_id) != int(user_id):
+                await _safe_ws_send_json(stream, {
+                    "type": "error",
+                    "code": "session_not_found",
+                    "message": "session_not_found",
+                    "session_id": session_id,
+                })
+                return
+            try:
+                idem_key = _validate_linked_key_shape(data.get("idempotency_key"))
+            except LinkedACPError as exc:
+                await _safe_ws_send_json(stream, {
+                    "type": "error",
+                    "code": exc.code,
+                    "message": exc.code,
+                    "session_id": session_id,
+                })
+                return
+            linked_svc = get_acp_linked_session_service()
+            raw_gen = data.get("generation")
+            linked_gen = raw_gen if type(raw_gen) is int else getattr(linked_rec, "linked_generation", None)
+            if linked_svc is None or type(linked_gen) is not int or linked_gen < 1:
+                await _safe_ws_send_json(stream, {
+                    "type": "error",
+                    "code": "runtime_unavailable",
+                    "message": "runtime_unavailable",
+                    "session_id": session_id,
+                })
+                return
+            try:
+                _acp_enforce_control_rate_limit(user_id=int(user_id), action="prompt")
+                receipt = await linked_svc.prompt(int(user_id), session_id, linked_gen, idem_key, prompt)
+            except HTTPException as e:
+                await _safe_ws_send_json(stream, {
+                    "type": "error",
+                    "code": "rate_limited" if e.status_code == status.HTTP_429_TOO_MANY_REQUESTS else "prompt_rejected",
+                    "message": "Prompt rejected",
+                    "session_id": session_id,
+                })
+                return
+            except LinkedACPError as exc:
+                await _safe_ws_send_json(stream, {
+                    "type": "error",
+                    "code": exc.code,
+                    "message": exc.code,
+                    "session_id": session_id,
+                })
+                return
+            await _safe_ws_send_json(stream, {
+                "type": "prompt_complete",
+                "session_id": session_id,
+                "stop_reason": receipt.state,
+                "receipt_id": receipt.receipt_id,
+                "turn_id": receipt.turn_id,
+                "receipt_state": receipt.state,
+                "generation": receipt.generation,
+                "raw_result": {
+                    "receipt_id": receipt.receipt_id,
+                    "turn_id": receipt.turn_id,
+                    "receipt_state": receipt.state,
+                    "generation": receipt.generation,
+                },
             })
             return
 
@@ -3195,6 +3430,52 @@ async def acp_session_prompt(
     payload: ACPSessionPromptRequest,
     user: User = Depends(get_request_user),
 ) -> ACPSessionPromptResponse:
+    linked_ctx = await _get_linked_session_context(payload.session_id)
+    if linked_ctx is not None:
+        from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+
+        _, linked_rec = linked_ctx
+        if int(linked_rec.user_id) != int(user.id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
+        _acp_enforce_control_rate_limit(user_id=int(user.id), action="prompt")
+        try:
+            idem_key = _validate_linked_key_shape(payload.idempotency_key)
+        except LinkedACPError as exc:
+            _raise_linked_http_error(exc.code)
+        linked_svc = get_acp_linked_session_service()
+        linked_gen = (
+            payload.generation
+            if payload.generation is not None
+            else getattr(linked_rec, "linked_generation", None)
+        )
+        if linked_svc is None or type(linked_gen) is not int or linked_gen < 1:
+            _raise_linked_http_error("runtime_unavailable")
+        assert linked_svc is not None and type(linked_gen) is int  # nosec B101
+        try:
+            receipt = await linked_svc.prompt(
+                int(user.id),
+                payload.session_id,
+                linked_gen,
+                idem_key,
+                payload.prompt,
+            )
+        except LinkedACPError as exc:
+            _raise_linked_http_error(exc.code)
+        return ACPSessionPromptResponse(
+            stop_reason=receipt.state,
+            raw_result={
+                "receipt_id": receipt.receipt_id,
+                "turn_id": receipt.turn_id,
+                "receipt_state": receipt.state,
+                "generation": receipt.generation,
+            },
+            attempt_id=receipt.turn_id,
+            generation=receipt.generation,
+            receipt_id=receipt.receipt_id,
+            turn_id=receipt.turn_id,
+            receipt_state=receipt.state,
+        )
+
     await _enforce_acp_prompt_guards(session_id=payload.session_id, user_id=int(user.id))
     resolved_attempt_id = payload.attempt_id or f"att_{uuid.uuid4().hex[:16]}"
     try:
@@ -3249,6 +3530,38 @@ async def acp_session_cancel(
     user: User = Depends(get_request_user),
 ) -> dict:
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="cancel")
+    linked_ctx = await _get_linked_session_context(payload.session_id)
+    if linked_ctx is not None:
+        from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
+            LinkedACPError,
+            can_release_runtime_slot,
+        )
+
+        _, linked_rec = linked_ctx
+        if int(linked_rec.user_id) != int(user.id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
+        linked_svc = get_acp_linked_session_service()
+        linked_gen = (
+            payload.generation
+            if payload.generation is not None
+            else getattr(linked_rec, "linked_generation", None)
+        )
+        if linked_svc is None or type(linked_gen) is not int or linked_gen < 1:
+            _raise_linked_http_error("runtime_unavailable")
+        assert linked_svc is not None and type(linked_gen) is int  # nosec B101
+        try:
+            evidence = await linked_svc.cancel(int(user.id), payload.session_id, linked_gen, reason="user_cancel")
+        except LinkedACPError as exc:
+            _raise_linked_http_error(exc.code)
+        _acp_record_audit_event(action="cancel", user_id=int(user.id), session_id=payload.session_id)
+        return {
+            "status": "ok" if can_release_runtime_slot(evidence) else "cleanup_pending",
+            "cancelled": True,
+            "runtime_stopped": evidence.runtime_stopped,
+            "resources_destroyed": evidence.resources_destroyed,
+            "operation_id": evidence.operation_id,
+        }
+
     try:
         client = await _authorized_runner(get_runner_client, session_id=payload.session_id, user_id=int(user.id))
         cancel_sig = inspect.signature(client.cancel)
@@ -3290,6 +3603,42 @@ async def acp_session_permission_decision(
     user: User = Depends(get_request_user),
 ) -> ACPPermissionDecisionResponse:
     """Resolve a parked ACP permission decision over REST (D5 parity with WS)."""
+    linked_ctx = await _get_linked_session_context(session_id)
+    if linked_ctx is not None:
+        from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+
+        _, linked_rec = linked_ctx
+        if int(linked_rec.user_id) != int(user.id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
+        linked_svc = get_acp_linked_session_service()
+        linked_gen = (
+            payload.generation
+            if payload.generation is not None
+            else getattr(linked_rec, "linked_generation", None)
+        )
+        if linked_svc is None or type(linked_gen) is not int or linked_gen < 1:
+            _raise_linked_http_error("runtime_unavailable")
+        assert linked_svc is not None and type(linked_gen) is int  # nosec B101
+        try:
+            result = await linked_svc.respond_to_permission(
+                int(user.id),
+                session_id,
+                linked_gen,
+                request_id,
+                approved=bool(payload.approved),
+                scope=payload.scope,
+                batch_approve_tier=payload.batch_approve_tier,
+            )
+        except LinkedACPError as exc:
+            _raise_linked_http_error(exc.code)
+        return ACPPermissionDecisionResponse(
+            resolved=bool(result.get("resolved", True)) if isinstance(result, dict) else True,
+            request_id=request_id,
+            session_id=session_id,
+            approved=bool(payload.approved),
+            scope=payload.scope or "once",
+        )
+
     client = await _authorized_runner(get_runner_client, session_id=session_id, user_id=int(user.id))
 
     respond_sig = inspect.signature(client.respond_to_permission)
@@ -3575,6 +3924,52 @@ async def acp_session_close(
     user: User = Depends(get_request_user),
 ) -> dict:
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="close")
+    linked_ctx = await _get_linked_session_context(payload.session_id)
+    if linked_ctx is not None:
+        from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+
+        linked_store, linked_rec = linked_ctx
+        if int(linked_rec.user_id) != int(user.id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
+        _acp_mark_reconciliation(
+            session_id=payload.session_id,
+            status_value="teardown_started",
+            reason_code="teardown_requested",
+        )
+        try:
+            stopped = bool(
+                await linked_store.request_linked_session_stop(
+                    payload.session_id,
+                    reason=payload.reason or "user_close",
+                )
+            )
+        except LinkedACPError as exc:
+            _acp_mark_reconciliation(
+                session_id=payload.session_id,
+                status_value="teardown_failed",
+                reason_code="failed_runtime",
+                error=exc.code,
+            )
+            _raise_linked_http_error(exc.code)
+        if not stopped:
+            _acp_mark_reconciliation(
+                session_id=payload.session_id,
+                status_value="teardown_failed",
+                reason_code="failed_runtime",
+                error="cleanup_pending",
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"code": "cleanup_pending", "message": "Linked session teardown not yet verified"},
+            )
+        _acp_mark_reconciliation(
+            session_id=payload.session_id,
+            status_value="teardown_completed",
+            reason_code="success",
+        )
+        _acp_record_audit_event(action="close", user_id=int(user.id), session_id=payload.session_id)
+        return {"status": "ok"}
+
     _acp_mark_reconciliation(
         session_id=payload.session_id,
         status_value="teardown_started",
@@ -3637,6 +4032,47 @@ async def acp_session_teardown(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="teardown")
+    linked_ctx = await _get_linked_session_context(session_id)
+    if linked_ctx is not None:
+        from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+
+        linked_store, linked_rec = linked_ctx
+        if int(linked_rec.user_id) != int(user.id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
+        _acp_mark_reconciliation(
+            session_id=session_id,
+            status_value="teardown_started",
+            reason_code="teardown_requested",
+        )
+        try:
+            stopped = bool(await linked_store.request_linked_session_stop(session_id, reason="user_teardown"))
+        except LinkedACPError as exc:
+            record = _acp_mark_reconciliation(
+                session_id=session_id,
+                status_value="teardown_failed",
+                reason_code="failed_runtime",
+                error=exc.code,
+            )
+            _raise_linked_http_error(exc.code)
+        if not stopped:
+            record = _acp_mark_reconciliation(
+                session_id=session_id,
+                status_value="teardown_failed",
+                reason_code="failed_runtime",
+                error="cleanup_pending",
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={"code": "cleanup_pending", "message": "Linked session teardown not yet verified", "reconciliation": record},
+            )
+        record = _acp_mark_reconciliation(
+            session_id=session_id,
+            status_value="teardown_completed",
+            reason_code="success",
+        )
+        _acp_record_audit_event(action="teardown", user_id=int(user.id), session_id=session_id)
+        return {"status": "ok", "reconciliation": record}
+
     client = await _authorized_runner(get_runner_client, session_id=session_id, user_id=int(user.id))
     _acp_mark_reconciliation(
         session_id=session_id,
@@ -3703,6 +4139,29 @@ async def acp_session_reconcile(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="reconcile")
+    linked_ctx = await _get_linked_session_context(session_id)
+    if linked_ctx is not None:
+        from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+
+        _, linked_rec = linked_ctx
+        if int(linked_rec.user_id) != int(user.id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
+        linked_svc = get_acp_linked_session_service()
+        linked_gen = getattr(linked_rec, "linked_generation", None)
+        if linked_svc is None or type(linked_gen) is not int or linked_gen < 1:
+            _raise_linked_http_error("runtime_unavailable")
+        assert linked_svc is not None and type(linked_gen) is int  # nosec B101
+        try:
+            receipt = await linked_svc.reconcile_session(int(user.id), session_id, linked_gen)
+        except LinkedACPError as exc:
+            _raise_linked_http_error(exc.code)
+        return {
+            "status": "ok" if receipt.state == "completed" else receipt.state,
+            "receipt_id": receipt.receipt_id,
+            "receipt_state": receipt.state,
+            "runtime_state": receipt.runtime_state,
+        }
+
     client = await _authorized_runner(get_runner_client, session_id=session_id, user_id=int(user.id))
     current = _acp_get_reconciliation(session_id)
     if str(current.get("status")) in {"teardown_completed", "reconciled"}:

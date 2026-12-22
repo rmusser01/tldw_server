@@ -29,9 +29,25 @@ class OrderedTurnCapture:
         self._epoch = epoch
         self._start_sequence = start_sequence
         self._parts: list[str] = []
+        self._partial = ""
+        self._overflowed = False
         self._closed = False
 
+    @property
+    def overflowed(self) -> bool:
+        """Return True when capture failed because byte or event bounds were exceeded."""
+        return self._overflowed
+
+    @property
+    def partial_text(self) -> str:
+        """Return bounded already-accepted text without bypassing finish() barrier checks."""
+        if self._parts:
+            return "".join(self._parts)
+        return self._partial
+
     def _fail(self) -> NoReturn:
+        if self._parts:
+            self._partial = "".join(self._parts)
         self._closed = True
         self._parts.clear()
         raise LinkedACPError("capture_integrity_error") from None
@@ -54,13 +70,17 @@ class OrderedTurnCapture:
                 self._fail()
             return False
 
-        if index != len(self._parts) or index >= _MAX_EVENTS or len(text) > self._remaining:
+        if index != len(self._parts):
+            self._fail()
+        if index >= _MAX_EVENTS or len(text) > self._remaining:
+            self._overflowed = True
             self._fail()
         try:
             size = len(text.encode("utf-8"))
         except UnicodeEncodeError:
             self._fail()
         if size > self._remaining:
+            self._overflowed = True
             self._fail()
         self._remaining -= size
         self._epoch = epoch
@@ -78,4 +98,5 @@ class OrderedTurnCapture:
         self._closed = True
         result = "".join(self._parts)
         self._parts.clear()
+        self._partial = ""
         return result
