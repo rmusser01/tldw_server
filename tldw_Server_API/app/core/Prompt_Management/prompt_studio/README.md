@@ -333,6 +333,22 @@ config = {
 }
 ```
 
+The create and preview endpoints accept a `bootstrap_config` object. Its defaults
+are `num_samples=50` (10–1000), `selection_method="diverse"` (also `best` or
+`random`), `quality_threshold=0.7` (0–1 inclusive), and
+`max_examples_per_prompt=5` (1–20). Settings in this object take precedence
+over flat options and then `strategy_params`. Legacy `num_examples` and
+`selection_strategy` map to the example limit and selection method.
+Omitting all settings retains the previous three-example limit.
+
+Standard Bootstrap uses the same sample in both rounds. An explicit threshold
+never falls back to lower grades. Demonstrations contain the runner's observed
+answer. Held-out Bootstrap samples only the frozen training partition and
+keeps all held-out pairs for scoring. It requires reviewed answers or fully
+passing generated answers even when the configured threshold is lower.
+For equally graded demonstrations, `best` keeps training order, `diverse`
+compares inputs and answers, and `random` uses a reproducible order on replay.
+
 #### Hyperparameter Tuning
 ```python
 config = {
