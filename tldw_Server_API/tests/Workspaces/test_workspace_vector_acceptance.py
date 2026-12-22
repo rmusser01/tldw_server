@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from configparser import ConfigParser
 from contextlib import contextmanager, suppress
@@ -436,6 +437,30 @@ def test_restart_requires_a_live_replacement_with_its_own_heartbeat(
         run.step("restart", "ingest")
 
 
+@pytest.mark.parametrize("error", [subprocess.CalledProcessError, subprocess.TimeoutExpired])
+def test_worker_exit_during_its_wait_hides_the_heartbeat_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[subprocess.SubprocessError]
+) -> None:
+    """The command holds private paths, and an attached exception would print it."""
+    codes: list[int | None] = [None]
+    commands: list[list[str]] = []
+
+    def die(cmd: list[str]) -> None:
+        """The worker exits while heartbeat.py is waiting for it."""
+        commands.append(cmd)
+        codes[0] = 1
+        raise error(1, cmd) if error is subprocess.CalledProcessError else error(cmd, 900)
+
+    run = _harness(tmp_path, monkeypatch, die)
+    run.services["ingest"] = SimpleNamespace(poll=lambda: codes[0])
+    with pytest.raises(RuntimeError) as failure:
+        run.start_ingest()
+    assert str(failure.value) == "ingest exited"
+    printed = "".join(traceback.format_exception(failure.value))
+    (command,) = commands
+    assert [part for part in (*command, str(command), error.__name__) if part in printed] == []
+
+
 @pytest.mark.parametrize("launch", ["first", "relaunch"])
 @pytest.mark.parametrize("registers", [True, False])
 def test_every_ingest_launch_waits_for_its_own_worker(
@@ -484,7 +509,9 @@ def test_every_ingest_launch_waits_for_its_own_worker(
         else:
             with pytest.raises(RuntimeError, match="ingest worker did not register") as failure:
                 go()
-            assert str(tmp_path) not in str(failure.value) and failure.value.__suppress_context__
+            assert failure.value.__context__ is None  # It would print the heartbeat command.
+            if launch == "first":
+                assert run.services == {}  # The unready worker was stopped with everything else.
     finally:
         signal.signal(signal.SIGTERM, previous)
 

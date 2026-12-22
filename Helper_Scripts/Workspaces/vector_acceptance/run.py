@@ -218,21 +218,22 @@ class Run:
         launched = time.time()
         self.start("ingest")
         self.alive("ingest")
-        try:
-            with (self.root / "ingest-heartbeat.log").open("ab") as log:
-                subprocess.run(  # nosec B603 - fixed script, no request input
-                    [sys.executable, str(HERE / "heartbeat.py"), str(launched)],
-                    cwd=ROOT,
-                    env=self.env,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    timeout=900,
-                    check=True,
-                )
-        except subprocess.SubprocessError:
-            self.alive("ingest")
-            raise RuntimeError("ingest worker did not register") from None
+        registered = False
+        # Raise only after this block: an attached exception would print the command's private paths.
+        with suppress(subprocess.SubprocessError), (self.root / "ingest-heartbeat.log").open("ab") as log:
+            subprocess.run(  # nosec B603 - fixed script, no request input
+                [sys.executable, str(HERE / "heartbeat.py"), str(launched)],
+                cwd=ROOT,
+                env=self.env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=900,
+                check=True,
+            )
+            registered = True
         self.alive("ingest")
+        if not registered:
+            raise RuntimeError("ingest worker did not register")
         print("ingest ready", flush=True)
 
     def check_storage(self) -> None:
