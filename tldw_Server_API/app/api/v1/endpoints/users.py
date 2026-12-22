@@ -883,6 +883,7 @@ async def create_api_key(
             actor_subject=principal.subject,
             actor_kind=principal.kind,
             actor_roles=list(principal.roles or []),
+            credential_checked_at=getattr(getattr(request, "state", None), "credential_checked_at", None),
         )
     except MandatoryAuditWriteError as exc:
         raise HTTPException(
@@ -941,6 +942,7 @@ async def create_virtual_api_key(
             actor_subject=principal.subject,
             actor_kind=principal.kind,
             actor_roles=list(principal.roles or []),
+            credential_checked_at=getattr(getattr(request, "state", None), "credential_checked_at", None),
         )
     except MandatoryAuditWriteError as exc:
         raise HTTPException(
@@ -971,6 +973,7 @@ async def rotate_api_key(
             actor_subject=principal.subject,
             actor_kind=principal.kind,
             actor_roles=list(principal.roles or []),
+            credential_checked_at=getattr(getattr(request, "state", None), "credential_checked_at", None),
         )
     except APIKeySuspendedError as exc:
         raise HTTPException(
@@ -990,13 +993,18 @@ async def rotate_api_key(
 @router.post("/api-keys/{key_id}/unsuspend", response_model=APIKeyMetadata)
 async def unsuspend_api_key(
     key_id: int,
+    request: Request,
     principal: AuthPrincipal = Depends(get_auth_principal),
     interactive: InteractiveSession = Depends(require_interactive_session),
 ) -> APIKeyMetadata:
     """Restore one API key that an account lock suspended (browser session only)."""
     user_context = await _require_principal_active_verified(principal)
     try:
-        row = await account_lock.unsuspend_api_key(user_id=int(user_context["id"]), key_id=key_id)
+        row = await account_lock.unsuspend_api_key(
+            user_id=int(user_context["id"]),
+            key_id=key_id,
+            credential_checked_at=getattr(getattr(request, "state", None), "credential_checked_at", None),
+        )
     except MandatoryAuditWriteError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

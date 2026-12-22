@@ -55,6 +55,14 @@ def _principal_actor_roles(principal: Any) -> list[str]:
     return [str(raw_roles)]
 
 
+def _own_check_time(principal: Any, user_id: int, credential_checked_at: int | None) -> int | None:
+    """The request's credential check time on the administrator's own account, else None (TASK-16135).
+
+    Another account's take-back says nothing about the administrator's credential, so there only the lock applies.
+    """
+    return credential_checked_at if _principal_actor_user_id(principal) == int(user_id) else None
+
+
 def _principal_actor_kwargs(principal: Any) -> dict[str, Any]:
     return {
         "actor_user_id": _principal_actor_user_id(principal),
@@ -86,6 +94,8 @@ async def create_user_api_key(
     principal: AuthPrincipal,
     user_id: int,
     request: APIKeyCreateRequest,
+    *,
+    credential_checked_at: int | None = None,
 ) -> APIKeyCreateResponse:
     try:
         await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
@@ -97,6 +107,7 @@ async def create_user_api_key(
             scope=request.scope,
             expires_in_days=request.expires_in_days,
             **_principal_actor_kwargs(principal),
+            credential_checked_at=_own_check_time(principal, user_id, credential_checked_at),
         )
         return APIKeyCreateResponse(**result)
     except HTTPException:
@@ -114,6 +125,8 @@ async def rotate_user_api_key(
     user_id: int,
     key_id: int,
     request: APIKeyRotateRequest,
+    *,
+    credential_checked_at: int | None = None,
 ) -> APIKeyCreateResponse:
     try:
         await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
@@ -123,6 +136,7 @@ async def rotate_user_api_key(
             user_id=user_id,
             expires_in_days=request.expires_in_days,
             **_principal_actor_kwargs(principal),
+            credential_checked_at=_own_check_time(principal, user_id, credential_checked_at),
         )
         return APIKeyCreateResponse(**result)
     except HTTPException:
@@ -205,6 +219,8 @@ async def create_virtual_key(
     principal: AuthPrincipal,
     user_id: int,
     payload: VirtualKeyCreateRequest,
+    *,
+    credential_checked_at: int | None = None,
 ) -> dict[str, Any]:
     try:
         await admin_scope_service.enforce_admin_user_scope(principal, user_id, require_hierarchy=True)
@@ -234,6 +250,7 @@ async def create_virtual_key(
             max_calls=payload.max_calls,
             max_runs=payload.max_runs,
             **_principal_actor_kwargs(principal),
+            credential_checked_at=_own_check_time(principal, user_id, credential_checked_at),
         )
         return result
     except HTTPException:
