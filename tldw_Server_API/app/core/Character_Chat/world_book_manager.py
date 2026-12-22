@@ -52,6 +52,7 @@ from tldw_Server_API.app.core.Character_Chat.constants import (
     MAX_REGEX_MATCH_TIME_MS,
     safe_parse_json_dict,
     safe_parse_json_list,
+    validate_json_list,
 )
 
 # Import shared regex safety utilities
@@ -89,6 +90,29 @@ def _batch_savepoint(conn):
         raise
     else:
         conn.execute("RELEASE SAVEPOINT world_book_batch")
+
+
+def _validate_entry_keywords(keywords: Any, regex_match: bool) -> None:
+    """Require editable, nonblank strings that the database reader can round-trip."""
+    if (
+        not isinstance(keywords, list)
+        or not keywords
+        or not all(isinstance(key, str) and key.strip() for key in keywords)
+    ):
+        raise InputError("Entry must have at least one keyword and all keywords must be nonblank strings")
+    try:
+        validate_json_list(keywords, "keywords")
+    except ValueError as exc:
+        raise InputError(str(exc)) from exc
+    if regex_match:
+        for keyword in keywords:
+            safe, reason = _validate_regex_safety(keyword)
+            if not safe:
+                raise InputError(f"Unsafe regex pattern '{keyword}': {reason}")
+            try:
+                re.compile(keyword)
+            except re.error as exc:
+                raise InputError(f"Invalid regex pattern '{keyword}': {exc}") from exc
 
 
 def _entry_priority(value: Any) -> int:
@@ -309,6 +333,9 @@ class WorldBookEntry:
         patterns: list[tuple[Any, str]] = []
 
         for keyword in self.keywords:
+            # Keep legacy values available to editors without activating on a blank.
+            if not keyword.strip():
+                continue
             if self.regex_match:
                 # Validate regex safety before compiling (ReDoS prevention)
                 is_safe, reason = _validate_regex_safety(keyword)
@@ -1631,8 +1658,8 @@ class WorldBookService:
     def _entry_values(world_book_id: int, entry: Mapping[str, Any]) -> tuple:
         """Normalize the effective entry before either a single or batched insert."""
         keywords = entry.get("keywords")
-        if not isinstance(keywords, list) or not keywords or not all(isinstance(key, str) for key in keywords):
-            raise InputError("Entry must have at least one keyword and all keywords must be strings")
+        regex_match = _coerce_metadata_bool(entry.get("regex_match"), default=False)
+        _validate_entry_keywords(keywords, regex_match)
         content = entry.get("content", "")
         if content is not None and not isinstance(content, str):
             raise InputError("World book entry content must be text")
@@ -1649,16 +1676,6 @@ class WorldBookService:
                 metadata["group"] = group
             else:
                 metadata.pop("group", None)
-        regex_match = _coerce_metadata_bool(entry.get("regex_match"), default=False)
-        if regex_match:
-            for keyword in keywords:
-                safe, reason = _validate_regex_safety(keyword)
-                if not safe:
-                    raise InputError(f"Unsafe regex pattern '{keyword}': {reason}")
-                try:
-                    re.compile(keyword)
-                except re.error as exc:
-                    raise InputError(f"Invalid regex pattern '{keyword}': {exc}") from exc
         try:
             metadata_json = json.dumps(metadata)
         except (TypeError, ValueError) as exc:
@@ -1977,32 +1994,15 @@ class WorldBookService:
         Returns:
             True if updated successfully
         """
-        if self.db.backend_type == BackendType.POSTGRESQL and self.get_entry(entry_id) is None:
-            return False
+        current = None
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            current = self.get_entry(entry_id)
+            if current is None:
+                return False
         try:
             updates = []
             params = []
-            effective_regex_match: Optional[bool] = (
-                _coerce_metadata_bool(regex_match, default=False)
-                if regex_match is not None else None
-            )
-
-            if keywords is not None:
-                if not keywords:
-                    raise InputError("Entry must have at least one keyword")
-                # If regex_match is explicitly set, validate immediately.
-                if effective_regex_match is True:
-                    for keyword in keywords:
-                        # Validate regex safety (ReDoS prevention)
-                        is_safe, reason = _validate_regex_safety(keyword)
-                        if not is_safe:
-                            raise InputError(f"Unsafe regex pattern '{keyword}': {reason}")
-                        try:
-                            re.compile(keyword)
-                        except re.error as e:
-                            raise InputError(f"Invalid regex pattern '{keyword}': {e}") from e
-                updates.append("keywords = ?")
-                params.append(json.dumps(keywords))
+            effective_regex = _coerce_metadata_bool(regex_match, default=False)
 
             if content is not None:
                 # Empty content is allowed (consistent with add_entry behavior)
@@ -2023,7 +2023,7 @@ class WorldBookService:
 
             if regex_match is not None:
                 updates.append("regex_match = ?")
-                params.append(_coerce_metadata_bool(regex_match, default=False))
+                params.append(effective_regex)
 
             if whole_word_match is not None:
                 updates.append("whole_word_match = ?")
@@ -2033,36 +2033,34 @@ class WorldBookService:
                 updates.append("metadata = ?")
                 params.append(json.dumps(metadata))
 
-            if not updates:
+            if not updates and keywords is None:
                 return True
 
-            updates.append("last_modified = CURRENT_TIMESTAMP")
-            params.append(entry_id)
-
             with self.db.transaction() as conn:
-                # If keywords are being updated but regex_match is omitted, inherit
-                # current regex mode from DB so invalid patterns are still blocked.
-                if keywords is not None and effective_regex_match is None:
-                    row = conn.execute(
-                        "SELECT regex_match FROM world_book_entries WHERE id = ?",
-                        (entry_id,),
-                    ).fetchone()
-                    existing_regex = False
-                    if row is not None:
-                        if hasattr(row, "keys") and "regex_match" in row.keys():
-                            existing_regex = _coerce_metadata_bool(row["regex_match"], default=False)
-                        else:
-                            existing_regex = _coerce_metadata_bool(row[0], default=False)
-                    if existing_regex:
-                        for keyword in keywords:
-                            is_safe, reason = _validate_regex_safety(keyword)
-                            if not is_safe:
-                                raise InputError(f"Unsafe regex pattern '{keyword}': {reason}")
-                            try:
-                                re.compile(keyword)
-                            except re.error as e:
-                                raise InputError(f"Invalid regex pattern '{keyword}': {e}") from e
+                if keywords is not None or regex_match is not None:
+                    effective_keywords = keywords
+                    if keywords is None or regex_match is None:
+                        # SQLite holds BEGIN IMMEDIATE. On PostgreSQL take the same parent
+                        # lock as the version bump before reading the field we inherit.
+                        if current is not None and self._locked_book(conn, "id", current.world_book_id) is None:
+                            return False
+                        row = conn.execute(
+                            "SELECT keywords, regex_match FROM world_book_entries WHERE id = ?",
+                            (entry_id,),
+                        ).fetchone()
+                        if row is None:
+                            return False
+                        if keywords is None:
+                            effective_keywords = safe_parse_json_list(row["keywords"], "keywords")
+                        if regex_match is None:
+                            effective_regex = _coerce_metadata_bool(row["regex_match"], default=False)
+                    _validate_entry_keywords(effective_keywords, effective_regex)
+                    if keywords is not None:
+                        updates.append("keywords = ?")
+                        params.append(json.dumps(keywords))
 
+                updates.append("last_modified = CURRENT_TIMESTAMP")
+                params.append(entry_id)
                 set_clause = _build_safe_update_clause(updates, _WORLD_BOOK_ENTRY_UPDATE_FIELDS)
                 self._bump_world_book_stamp_for_entry_in_tx(conn, entry_id)
                 cursor = conn.execute(

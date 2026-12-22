@@ -96,7 +96,7 @@ async def test_world_book_negative_paths_and_duplicate_name():
             r = await client.put(
                 f"/api/v1/characters/world-books/entries/{entry_id}", headers=headers, json={"content": ""}
             )
-            assert r.status_code in (200, 500)  # 200 on success, 500 if server error (not 400 anymore)
+            assert r.status_code == 200, r.text  # nosec B101
 
             # Invalid regex: regex_match + bad pattern -> 400
             r = await client.put(
