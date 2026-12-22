@@ -79,6 +79,8 @@ offline or self-hosted model deployments.
 
 A download uses a private sibling directory and publishes the complete tokenizer, configuration and weights together. An existing empty destination is accepted when its parent is an allowed staging location. A complete managed installation for the same source is reused. An occupied unmanaged directory, a partial managed installation or a different recorded source produces a download error. Choose a fresh destination to install alongside those files. When a bare managed source shares a name with an older local folder, the list displays the local folder by its absolute path. Native file locks serialize publishers for one destination. A waiter that reaches the lock timeout may retry.
 
+Within a handler, simultaneous requests for the same installation and effective quantization share one tokenizer and model load. A cancelled caller leaves the load running for other callers. Failed loads can be retried. Calling `unload_model` by name or allowed path evicts all quantizations for that directory. An earlier load can still finish for its waiting callers, but cannot put the unloaded model back into the cache.
+
 The durable format and legacy adoption policy are recorded in [ADR-122](../../../../Docs/ADR/122-local-hugging-face-model-publication.md).
 
 ## Llamafile downloads

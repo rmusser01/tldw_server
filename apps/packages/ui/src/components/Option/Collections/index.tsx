@@ -121,21 +121,21 @@ export const CollectionsPlaygroundPage: React.FC = () => {
 
   return (
     <WorkspaceConnectionGate
-      featureName={t("collections:title", "Reading List")}
+      featureName={t("collections:title", "Reading Lists")}
       setupDescription={t(
         "collections:setupRequiredDescription",
-        "Reading List depends on your connected tldw server for saved articles, highlights, templates, and digest schedules."
+        "Reading Lists depends on your connected tldw server for saved articles, highlights, templates, and digest schedules."
       )}
       authDescription={t(
         "collections:authRequiredDescription",
-        "Open Settings to add or repair your tldw server credentials, then come back to Reading List."
+        "Open Settings to add or repair your tldw server credentials, then come back to Reading Lists."
       )}
       maxWidthClassName="max-w-6xl"
     >
       <PageShell className="py-6" maxWidthClassName="max-w-6xl">
         <div className="mb-6">
           <h1 data-testid="collections-heading" className="text-2xl font-semibold text-text">
-            {t("collections:title", "Reading List")}
+            {t("collections:title", "Reading Lists")}
           </h1>
           <p className="mt-1 text-sm text-text-muted">
             {t(
@@ -150,7 +150,7 @@ export const CollectionsPlaygroundPage: React.FC = () => {
           message={t("collections:betaNotice", "Beta Feature")}
           description={t(
             "collections:betaDescription",
-            "Collections is currently in beta. Some features may require backend support."
+            "Reading Lists is currently in beta. Some features may require backend support."
           )}
           className="mb-6"
         />

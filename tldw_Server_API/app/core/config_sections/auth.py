@@ -8,6 +8,8 @@ from typing import Mapping
 
 from loguru import logger
 
+from tldw_Server_API.app.core.testing import is_truthy
+
 from .precedence import Resolved, resolve
 from .types import ConfigParserLike
 
@@ -16,6 +18,20 @@ from .types import ConfigParserLike
 class AuthConfig:
     mode: str
     single_user_fixed_id: int
+
+
+def prompts_require_admin(env: Mapping[str, str] | None = None) -> bool:
+    """Read the live Prompt Library write policy shared by REST and Sync."""
+    return is_truthy(resolve(("PROMPTS_REQUIRE_ADMIN",), env=env).value)
+
+
+def virtual_key_usage_ttl_seconds(env: Mapping[str, str] | None = None) -> int:
+    """Keep local quota counters for the configured idle time, at least one minute."""
+    value = resolve(("VK_USAGE_TTL_SECONDS",), env=env, default="3600").value
+    try:
+        return max(int(value or "3600"), 60)
+    except ValueError:
+        return 3600
 
 
 def resolve_auth_mode(config_parser: ConfigParserLike | None, env: Mapping[str, str] | None = None) -> Resolved:
@@ -192,3 +208,8 @@ def load_auth_config(
         single_user_fixed_id = 1
 
     return AuthConfig(mode=mode, single_user_fixed_id=single_user_fixed_id)
+
+
+def migration_dsn() -> str:
+    """Return only the explicitly selected migration target."""
+    return (resolve(("TLDW_AUTHNZ_MIGRATION_DSN",)).value or "").strip()

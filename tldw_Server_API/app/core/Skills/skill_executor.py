@@ -21,6 +21,7 @@ from typing import Any, Optional
 from loguru import logger
 
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.Skills.exceptions import SkillExecutionError, SkillToolBudgetExceeded
 
 
 @dataclass
@@ -48,7 +49,7 @@ class RequestContext:
     available_tools: list[str] = field(default_factory=list)
     tool_definitions: Optional[list[dict[str, Any]]] = None
     tool_executor: Optional[Any] = None
-    max_tool_calls: int = 5
+    max_tool_calls: int = 5  # Total tool attempts per fork, including failures.
 
 
 class SkillExecutor:
@@ -391,8 +392,9 @@ class SkillExecutor:
 
         model_to_use = model or (context.default_model if context else None)
 
+        remaining = max(0, int(context.max_tool_calls)) if context else 5
         tool_executor = context.tool_executor if context and context.tool_executor else None
-        if tool_executor is None:
+        if remaining and tool_executor is None:
             try:
                 tool_executor = ToolExecutor()
             except Exception as e:
@@ -400,9 +402,9 @@ class SkillExecutor:
                 tool_executor = None
 
         tool_defs: list[dict[str, Any]] = []
-        if context and context.tool_definitions is not None:
+        if remaining and context and context.tool_definitions is not None:
             tool_defs = context.tool_definitions
-        elif tool_executor is not None:
+        elif remaining and tool_executor is not None:
             try:
                 listing = await tool_executor.list_tools(
                     user_id=str(context.user_id) if context else None,
@@ -430,17 +432,16 @@ class SkillExecutor:
             {"role": "user", "content": "Execute the skill instructions."}
         ]
 
-        max_steps = int(context.max_tool_calls) if context else 5
-        max_steps = max(1, max_steps)
-        final_output = ""
-
-        for step in range(max_steps + 1):
+        # Each productive turn consumes at least one call. The final turn only
+        # sees the results of calls that actually ran, with no tools advertised.
+        while True:
+            final_turn = remaining == 0
             response = await perform_chat_api_call_async(
                 messages=messages,
                 api_provider=provider,
                 model=model_to_use,
                 system_message=system_prompt,
-                tools=llm_tools or None,
+                tools=None if final_turn else llm_tools or None,
                 api_key=context.api_key if context else None,
                 app_config=context.app_config if context else None,
                 llm_surface="skills.execution",
@@ -452,6 +453,8 @@ class SkillExecutor:
                 final_output = self._extract_response_text(response)
                 break
 
+            if final_turn:
+                raise SkillToolBudgetExceeded(skill_name)
             if not llm_tools:
                 final_output = (
                     self._extract_response_text(response)
@@ -465,9 +468,15 @@ class SkillExecutor:
                 logger.warning("Tool calls requested but no executor available for skill fork.")
                 break
 
-            for idx, tc in enumerate(tool_calls):
-                tool_name = tc.get("function", {}).get("name")
-                tool_args_str = tc.get("function", {}).get("arguments", "{}")
+            before = remaining
+            for tc in tool_calls:
+                if not remaining:
+                    break
+                function = tc.get("function") if isinstance(tc, dict) else None
+                if not isinstance(function, dict):
+                    continue
+                tool_name = function.get("name")
+                tool_args_str = function.get("arguments", "{}")
                 if not tool_name:
                     continue
                 try:
@@ -475,7 +484,8 @@ class SkillExecutor:
                 except json.JSONDecodeError:
                     tool_args = {}
 
-                tool_call_id = tc.get("id") or f"skill_tool_{step}_{idx}"
+                tool_call_id = tc.get("id") or f"skill_tool_{len(messages)}"
+                remaining -= 1
                 try:
                     result = await tool_executor.execute(
                         user_id=str(context.user_id) if context else None,
@@ -494,8 +504,19 @@ class SkillExecutor:
                     )
                     result_payload = f"Error: {e}"
 
-                messages.append({"role": "assistant", "content": None, "tool_calls": [tc]})
+                call = {**tc, "id": tool_call_id}
+                messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
                 messages.append({"role": "tool", "tool_call_id": tool_call_id, "content": result_payload})
+
+            if before == remaining:
+                raise SkillExecutionError("Invalid tool calls", skill_name=skill_name, execution_mode="fork")
+            if not remaining:
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "The tool budget is exhausted. Give a final answer using only the results above.",
+                    }
+                )
 
         return SkillExecutionResult(
             skill_name=skill_name,
