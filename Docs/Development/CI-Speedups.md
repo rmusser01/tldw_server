@@ -5,7 +5,8 @@ full-suite job runs and how; `tldw_Server_API/tests/full_suite_shards.yml` lists
 arguments each shard selects, so adding or moving a test edits only that file, not a
 workflow. Check it with `python Helper_Scripts/ci/check_shard_coverage.py`. A branch cut
 before the lists moved there can carry its `ci.yml` path edits over with
-`python Helper_Scripts/ci/port_shard_edits.py <branch>`, which prints the push command. Two
+`python Helper_Scripts/ci/port_shard_edits.py <branch>`, run from an up-to-date dev checkout
+(branches cut before the move do not have the script). It prints the push command. Two
 follow-ups below are **already wired** on this branch; a third (pytest-split) is
 documented for adoption.
 

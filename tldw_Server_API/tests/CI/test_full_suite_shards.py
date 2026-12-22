@@ -64,7 +64,7 @@ def _ci() -> dict:
             },
             "job-b": {
                 "env": {"SHARD_JOB": "${{ matrix.os == 'x' && 'job-b' || 'job-c' }}"},
-                "strategy": {"matrix": {"shard": rows}},
+                "strategy": {"matrix": {"os": ["x"], "shard": rows}},
                 "steps": [{"uses": "actions/checkout@v4"}],
             },
         }
@@ -100,6 +100,12 @@ def test_load_rejects_repeated_shard_key() -> None:
 def test_load_rejects_boolean_key() -> None:
     with pytest.raises(ShardsError, match="not a string"):
         load_text(DATA + "  on:\n    paths:\n      - z\n")
+
+
+def test_scalar_paths_are_refused_not_split_into_characters() -> None:
+    data = load_text(DATA.replace("    paths:\n      - x\n      - y\n", "    paths: xy\n"))
+    with pytest.raises(ShardsError, match="job-a/s1: paths must be a list"):
+        shard_paths(data, "job-a", "s1")
 
 
 def test_load_rejects_unknown_version() -> None:
@@ -151,6 +157,11 @@ def _add_docs(ci: dict, data: dict, full_history: object = None) -> None:
         _row0(ci)["full_history"] = full_history
 
 
+def _dead_override(ci: dict, data: dict) -> None:
+    ci["jobs"]["job-b"]["strategy"]["matrix"]["shard"] = [{"name": "s1"}]
+    data["shards"]["acp"]["paths_by_job"]["job-b"] = ["q"]
+
+
 VALIDATE_CASES = [
     ("row without selection", lambda c, d: c["jobs"]["job-a"]["strategy"]["matrix"]["shard"].append({"name": "ghost"}),
      "ghost: no selection"),
@@ -168,6 +179,14 @@ VALIDATE_CASES = [
     ("Docs in a job whose checkout ignores it", lambda c, d: _add_docs(c, d, True), "checkout"),
     ("row keeps paths", lambda c, d: _row0(c).update(paths="x y"), "still has paths"),
     ("SHARD_JOB missing", lambda c, d: c["jobs"]["job-b"].pop("env"), "job-b: SHARD_JOB"),
+    ("SHARD_JOB picks another job", lambda c, d: c["jobs"]["job-b"]["env"].update(
+        SHARD_JOB="${{ matrix.os == 'x' && 'job-c' || 'job-b' }}"), "job-b: SHARD_JOB resolves to 'job-c'"),
+    ("override for a job that skips the shard", _dead_override, "paths_by_job key job-b: that job does not run"),
+    ("repeated row name", lambda c, d: c["jobs"]["job-a"]["strategy"]["matrix"]["shard"].append({"name": "s1"}),
+     "job-a/s1: row name repeated"),
+    ("step uses TEST_PATHS unresolved", lambda c, d: c["jobs"]["job-a"]["steps"].append(
+        {"name": "Run", "run": "pytest $TEST_PATHS\n"}), "job-a/Run: must resolve TEST_PATHS"),
+    ("row keeps paths names the port script", lambda c, d: _row0(c).update(paths="x"), "port_shard_edits.py"),
 ]
 
 

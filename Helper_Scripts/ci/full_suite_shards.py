@@ -108,6 +108,8 @@ def shard_paths(data: dict, job: str, shard: str) -> list[str]:
     args = (entry.get("paths_by_job") or {}).get(job, entry.get("paths"))
     if not args:
         raise ShardsError(f"{where}: selects no arguments")
+    if not isinstance(args, list):
+        raise ShardsError(f"{where}: paths must be a list, one pytest argument per item")
     return list(args)
 
 
@@ -171,24 +173,67 @@ def _list_problems(label: str, items: object) -> list[str]:
     return problems
 
 
-def _row_problems(ci_doc: dict, data: dict, shards: dict) -> tuple[list[str], set[str]]:
+_OS_PICK = re.compile(r"^\$\{\{ matrix\.os == '([^']+)' && '([^']+)' \|\| '([^']+)' \}\}$")
+
+
+def _resolved_shard_job(job_doc: dict) -> str:
+    """Return what ``env.SHARD_JOB`` evaluates to in this job: a literal, or the ``matrix.os`` pick."""
+    value = str((job_doc.get("env") or {}).get("SHARD_JOB", ""))
+    pick = _OS_PICK.match(value)
+    if not pick:
+        return value
+    oses = job_doc["strategy"]["matrix"].get("os") or []
+    oses = oses if isinstance(oses, list) else [oses]
+    if len(oses) != 1:
+        return f"<one of {len(oses)} matrix.os values>"
+    return pick.group(2) if oses[0] == pick.group(1) else pick.group(3)
+
+
+def _run_step_problems(job: str, job_doc: dict) -> list[str]:
+    """Every step that uses ``$TEST_PATHS`` resolves it first, before ``set +e`` and before any use."""
+    problems = []
+    for step in job_doc.get("steps") or []:
+        script = step.get("run") if isinstance(step, dict) else None
+        if not isinstance(script, str) or "$TEST_PATHS" not in script:
+            continue
+        lines = [line.strip() for line in script.split("\n")]
+        start = next((i for i, line in enumerate(lines) if line == RESOLVER_LINES[0]), None)
+        set_e = next((i for i, line in enumerate(lines) if line == "set +e"), len(lines))
+        first_use = next((i for i, line in enumerate(lines) if "$TEST_PATHS" in line and line not in RESOLVER_LINES),
+                         len(lines))
+        if start is None or tuple(lines[start:start + 3]) != RESOLVER_LINES or start > min(set_e, first_use):
+            problems.append(f"{job}/{step.get('name')}: must resolve TEST_PATHS with the three resolver lines "
+                            "before set +e and before using it")
+    return problems
+
+
+def _row_problems(ci_doc: dict, data: dict, shards: dict) -> tuple[list[str], set[tuple[str, str]]]:
     problems: list[str] = []
-    used: set[str] = set()
+    runs: set[tuple[str, str]] = set()
     for job in full_suite_jobs(ci_doc):
         job_doc = ci_doc["jobs"][job]
-        shard_job = str((job_doc.get("env") or {}).get("SHARD_JOB", ""))
-        if shard_job != job and f"'{job}'" not in shard_job:
-            problems.append(f"{job}: SHARD_JOB must be the job id or an expression naming '{job}'")
+        resolved = _resolved_shard_job(job_doc)
+        if resolved != job:
+            problems.append(f"{job}: SHARD_JOB resolves to {resolved!r}, not this job's id")
+        problems += _run_step_problems(job, job_doc)
         reads_history = _checkout_reads_full_history(job_doc)
+        names: set[str] = set()
         for row in job_doc["strategy"]["matrix"]["shard"]:
             name = row.get("name")
+            if name in names:
+                problems.append(f"{job}/{name}: row name repeated in this job")
+            names.add(name)
             if "paths" in row:
-                problems.append(f"{job}/{name}: still has paths in ci.yml; move them to {DEFAULT_SHARDS_FILE}")
+                problems.append(
+                    f"{job}/{name}: still has paths in ci.yml; move them to {DEFAULT_SHARDS_FILE}. A branch cut "
+                    "before the move can run python Helper_Scripts/ci/port_shard_edits.py <branch> from an "
+                    "up-to-date dev checkout"
+                )
                 continue
             if name not in shards:
                 problems.append(f"{name}: no selection in {DEFAULT_SHARDS_FILE} (run by {job})")
                 continue
-            used.add(name)
+            runs.add((job, name))
             full_history = row.get("full_history", False)
             if not isinstance(full_history, bool):
                 problems.append(f"{job}/{name}: full_history must be true or false, not {full_history!r}")
@@ -204,26 +249,28 @@ def _row_problems(ci_doc: dict, data: dict, shards: dict) -> tuple[list[str], se
                     problems.append(
                         f"{job}/{name}: needs full history, but the job's checkout ignores matrix.shard.full_history"
                     )
-    return problems, used
+    return problems, runs
 
 
 def validate(ci_doc: dict, data: dict) -> list[str]:
     """Return every problem between ci.yml and the data file; an empty list means they agree.
 
     Rules: (1) every full-suite row has a selection; (2) every data-file shard and
-    ``paths_by_job`` job is used, and ``jobs`` matches ci.yml's full-suite jobs; (3) no selection is
-    empty; (4) list items are strings, without whitespace, not repeated; (5) no unknown keys;
-    (6) ``full_history`` is a boolean; (7) a shard selecting tests/Docs has ``full_history: true``
-    in a job whose checkout reads it; (8) no full-suite row keeps ``paths``; (9) each job's
-    ``env.SHARD_JOB`` is its own id or an expression naming it.
+    ``paths_by_job`` job runs that shard, and ``jobs`` matches ci.yml's full-suite jobs; (3) no
+    selection is empty; (4) list items are strings, without whitespace, not repeated; (5) no unknown
+    keys, and no row name repeated within a job; (6) ``full_history`` is a boolean; (7) a shard
+    selecting tests/Docs has ``full_history: true`` in a job whose checkout reads it; (8) no
+    full-suite row keeps ``paths``; (9) each job's ``env.SHARD_JOB`` evaluates to its own id;
+    (10) every run step using ``$TEST_PATHS`` resolves it first, before ``set +e``.
     """
     jobs = full_suite_jobs(ci_doc)
     shards = data.get("shards") if isinstance(data.get("shards"), dict) else {}
     problems = [f"{key}: unknown key at the top level" for key in data if key not in _TOP_KEYS]
     if set(data.get("jobs") or []) != set(jobs):
         problems.append(f"jobs list {data.get('jobs')} does not match ci.yml's full-suite jobs {jobs}")
-    row_problems, used = _row_problems(ci_doc, data, shards)
+    row_problems, runs = _row_problems(ci_doc, data, shards)
     problems += row_problems
+    used = {name for _, name in runs}
     for name, entry in shards.items():
         if name not in used:
             problems.append(f"{name}: not run by any job")
@@ -233,6 +280,11 @@ def validate(ci_doc: dict, data: dict) -> list[str]:
         problems += [f"{name}: unknown key {key!r}" for key in entry if key not in _SHARD_KEYS]
         by_job = entry.get("paths_by_job") or {}
         problems += [f"{name}: paths_by_job key {job}: not a full-suite job" for job in by_job if job not in jobs]
+        problems += [
+            f"{name}: paths_by_job key {job}: that job does not run this shard"
+            for job in by_job
+            if job in jobs and (job, name) not in runs
+        ]
         if "paths" in entry:
             problems += _list_problems(f"{name}.paths", entry["paths"])
         for job, items in by_job.items():

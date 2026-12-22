@@ -237,6 +237,65 @@ def test_untouched_ci_yml_is_nothing(tmp_path) -> None:
     assert port(repo, "feature", base="dev") == ("nothing", [], None, orig)
 
 
+def _move_on_dev(repo: Path, item: str, to: str) -> None:
+    """On dev, move the data-file line ``item`` from its shard to the end of shard ``to``'s paths."""
+    data = (repo / DEFAULT_SHARDS_FILE).read_text(encoding="utf-8").replace(item, "", 1)
+    head = f"  {to}:\n    paths:\n"
+    start = data.index(head) + len(head)
+    end = start
+    while data.startswith("      - ", end):
+        end = data.index("\n", end) + 1
+    _commit(repo, {DEFAULT_SHARDS_FILE: data[:end] + item + data[end:]}, f"move to {to} on dev")
+
+
+def test_remove_of_an_argument_dev_moved_is_manual(tmp_path) -> None:
+    repo = _repo(tmp_path)
+    _cutover(repo)
+    _move_on_dev(repo, "      - tldw_Server_API/tests/Shared/test_one.py::TestOne\n", "repeat-shard")
+    _on_feature(repo)
+    _commit(repo, {CI: FIXTURE.replace(ANCHORED, "", 1)}, "stop selecting TestOne")
+    result = port(repo, "feature", base="dev")
+    assert result.status == "manual"
+    assert result.reasons == [
+        "common: tldw_Server_API/tests/Shared/test_one.py::TestOne moved to repeat-shard on dev; port by hand"]
+
+
+def test_add_of_an_argument_dev_selects_elsewhere_is_manual(tmp_path) -> None:
+    repo = _repo(tmp_path)
+    _cutover(repo)
+    data = (repo / DEFAULT_SHARDS_FILE).read_text(encoding="utf-8")
+    repeat = "      - tldw_Server_API/tests/Repeat\n"
+    _commit(repo, {DEFAULT_SHARDS_FILE: data.replace(repeat, repeat + f"      - {NEW_DIR}\n", 1)}, "dev")
+    _on_feature(repo)
+    _commit(repo, {CI: _ci_with(), f"{NEW_DIR}/test_new.py": ""}, "add NewDir")
+    result = port(repo, "feature", base="dev")
+    assert result.status == "manual"
+    assert result.reasons == [f"common: {NEW_DIR} is already selected by repeat-shard on dev; port by hand"]
+
+
+def test_ci_edit_only_in_a_merge_commit_is_manual(tmp_path) -> None:
+    repo = _repo(tmp_path)
+    _commit(repo, {"README.md": "dev change\n"}, "C on dev")
+    _on_feature(repo)
+    _commit(repo, {f"{NEW_DIR}/test_new.py": ""}, "test file")
+    _git(repo, "merge", "-q", "--no-commit", "dev")
+    _commit(repo, {CI: _ci_with()}, "merge dev, shard NewDir in the merge")
+    _cutover(repo)
+    result = port(repo, "feature", base="dev")
+    assert (result.status, result.reasons) == ("manual", ["ci.yml changes only in a merge commit; port by hand"])
+
+
+def test_edit_data_text_adds_after_a_last_line_without_newline() -> None:
+    text = "version: 1\nshards:\n  s1:\n    paths:\n      - x"
+    assert edit_data_text(text, Deltas(adds={"s1": ["w"]})) == text + "\n      - w\n"
+
+
+def test_edit_data_text_refuses_items_not_indented_six_spaces() -> None:
+    text = "version: 1\nshards:\n  s1:\n    paths:\n        - x\n"
+    with pytest.raises(ValueError, match="indented six spaces"):
+        edit_data_text(text, Deltas(removes={"s1": ["x"]}))
+
+
 def test_edit_data_text_keeps_comments_and_crlf() -> None:
     text = (
         "version: 1\r\njobs:\r\n  - job-a\r\nshards:\r\n  # about s1\r\n  s1:\r\n    paths:\r\n"

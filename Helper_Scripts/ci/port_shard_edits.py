@@ -126,7 +126,13 @@ def _paths_items(lines: list[str], shard: str) -> tuple[int, list[int]]:
             items.append(i)
         elif lines[i].strip() and not lines[i].lstrip().startswith("#"):
             break
+    if not items:
+        raise ShardsError(f"{shard}: its paths items must be indented six spaces ('      - <arg>')")
     return head, items
+
+
+def _ending(line: str) -> str:
+    return line[len(line.rstrip("\r\n")):]
 
 
 def edit_data_text(text: str, deltas: Deltas) -> str:
@@ -144,8 +150,10 @@ def edit_data_text(text: str, deltas: Deltas) -> str:
             head, items = _paths_items(lines, shard)
             if any(_item_value(lines[i]) == arg for i in items):
                 continue
-            after = items[-1] if items else head
-            ending = lines[after][len(lines[after].rstrip("\r\n")):] or "\n"
+            after = items[-1]
+            ending = _ending(lines[after]) or _ending(lines[0]) or "\n"
+            if not _ending(lines[after]):  # the file's last line had no newline
+                lines[after] += ending
             lines.insert(after + 1, f"      - {yaml_scalar(arg)}{ending}")
     return "".join(lines)
 
@@ -204,6 +212,33 @@ def _matches_merge(wt: Path, base: str, branch: str) -> list[str]:
     return []
 
 
+def _selected_by(data: dict) -> dict[str, set[str]]:
+    """Map each argument to the shards that select it in any job."""
+    owners: dict[str, set[str]] = {}
+    for name, entry in data["shards"].items():
+        for items in [entry.get("paths") or [], *(entry.get("paths_by_job") or {}).values()]:
+            for arg in items:
+                owners.setdefault(arg, set()).add(name)
+    return owners
+
+
+def _moved_on_base(data: dict, deltas: Deltas, base: str) -> list[str]:
+    """Deltas the base has made ambiguous by moving their argument to another shard."""
+    owners = _selected_by(data)
+    reasons = []
+    for shard, args in deltas.adds.items():
+        for arg in args:
+            others = sorted(owners.get(arg, set()) - {shard})
+            if others:
+                reasons.append(f"{shard}: {arg} is already selected by {', '.join(others)} on {base}; port by hand")
+    for shard, args in deltas.removes.items():
+        for arg in args:
+            others = sorted(owners.get(arg, set()) - {shard})
+            if others and shard not in owners.get(arg, set()):
+                reasons.append(f"{shard}: {arg} moved to {', '.join(others)} on {base}; port by hand")
+    return reasons
+
+
 def _port_in(wt: Path, branch: str, base: str, mb: str, deltas: Deltas) -> list[str]:
     if not (wt / DEFAULT_SHARDS_FILE).exists():
         return [f"{base} has no {DEFAULT_SHARDS_FILE}; the cutover has not landed there"]
@@ -214,7 +249,7 @@ def _port_in(wt: Path, branch: str, base: str, mb: str, deltas: Deltas) -> list[
             return [f"{shard}: not in {DEFAULT_SHARDS_FILE} on {base}"]
         if entry.get("paths_by_job"):
             return [f"{shard}: has paths_by_job; edit its per-job lists by hand"]
-    reasons = _replay(wt, mb, branch) or _matches_merge(wt, base, branch)
+    reasons = _moved_on_base(data, deltas, base) or _replay(wt, mb, branch) or _matches_merge(wt, base, branch)
     if reasons:
         return reasons
     path = wt / DEFAULT_SHARDS_FILE
@@ -234,6 +269,8 @@ def port(repo: Path, branch: str, base: str = "origin/dev") -> PortResult:
     orig = _out(repo, "rev-parse", f"{branch}^{{commit}}")
     mb = _out(repo, "merge-base", branch, base)
     if not _out(repo, "log", "--no-merges", "--format=%H", f"{mb}..{branch}", "--", DEFAULT_CI_FILE):
+        if _git(repo, "diff", "--quiet", mb, branch, "--", DEFAULT_CI_FILE, check=False).returncode:
+            return PortResult("manual", ["ci.yml changes only in a merge commit; port by hand"], None, orig)
         return PortResult("nothing", [], None, orig)
     reasons = _preflight(repo, branch, mb)
     deltas = Deltas() if reasons else path_deltas(_ci_at(repo, mb), _ci_at(repo, branch))
