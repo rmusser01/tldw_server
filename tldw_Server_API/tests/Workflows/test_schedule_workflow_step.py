@@ -274,3 +274,59 @@ async def test_reactivate_stored_step_without_accepting_internal_cron_input(stor
             assert job.trigger.end_date == end
     finally:
         svc._aps.shutdown(wait=False)
+
+
+@pytest.mark.parametrize("one_time", [True, False])
+async def test_terminal_finite_schedule_allows_virtual_key_until_owner_disables(store, monkeypatch, one_time):
+    """A naturally retired final occurrence can still mint its virtual key, while owner disablement blocks it."""
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.AuthNZ import blocked_owners
+    from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import (
+        TERMINAL_DISPATCH_CURSOR,
+        WorkflowsSchedulerDB,
+    )
+    from tldw_Server_API.app.core.Workflows import scheduled_credentials
+
+    service, reader, ctx, config = store
+    if one_time:
+        config.update(delay_seconds=3600)
+    else:
+        end = datetime.now(timezone.utc) + timedelta(days=3)
+        config.update(schedule="0 9 * * *", end_date=end.isoformat())
+    result = await run_schedule_workflow_adapter(config, ctx)
+    sid = result["schedule_id"]
+    row = reader.get_schedule(sid)
+    assert row is not None
+    db = service._get_db(41)
+    first = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    assert db.advance_dispatch_cursor(row, None, first)
+    db.confirm_dispatch_batch(row, first, None)
+    retired = reader.get_schedule(sid)
+    assert retired is not None
+    assert not retired.enabled
+    assert retired.dispatch_cursor == TERMINAL_DISPATCH_CURSOR
+
+    monkeypatch.setenv("WORKFLOWS_MINT_VIRTUAL_KEYS", "true")
+    monkeypatch.setattr(WorkflowsSchedulerDB, "lookup_for_worker", staticmethod(lambda _uid, _sid: reader.get_schedule(_sid)))
+
+    async def _not_blocked(_owner: int) -> bool:
+        return False
+
+    monkeypatch.setattr(blocked_owners, "owner_blocked_async", _not_blocked)
+    run = SimpleNamespace(
+        user_id="41",
+        tenant_id=retired.tenant_id,
+        workflow_id=retired.workflow_id,
+        validation_mode=retired.validation_mode,
+    )
+    inputs = json.loads(retired.inputs_json)
+    secrets = await scheduled_credentials.scheduled_run_secrets(sid, run, retired.run_mode, inputs)
+    assert "jwt" in secrets and secrets["jwt"]
+
+    # Owner disablement clears TERMINAL_DISPATCH_CURSOR and blocks credential minting.
+    assert service.update(sid, {"enabled": False}, user_id=41)
+    disabled = reader.get_schedule(sid)
+    assert disabled is not None and disabled.dispatch_cursor is None
+    with pytest.raises(RuntimeError, match="Scheduled workflow credential unavailable"):
+        await scheduled_credentials.scheduled_run_secrets(sid, run, retired.run_mode, inputs)

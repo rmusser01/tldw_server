@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.DB_Management.backends.base import (
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import (
+    TERMINAL_DISPATCH_CURSOR,
     WorkflowSchedule,
     WorkflowsSchedulerDB,
 )
@@ -744,7 +745,7 @@ class _WFRecurringScheduler:
         kwargs = {"expected_cron": self._cron_definition(schedule)}
         options = {"max_instances": max_instances, "coalesce": coalesce, "misfire_grace_time": misfire_grace_time}
         db = self._get_db(self._schedule_sources.get(schedule.id, user_id))
-        cursor = schedule.dispatch_cursor
+        cursor = None if schedule.dispatch_cursor == TERMINAL_DISPATCH_CURSOR else schedule.dispatch_cursor
         now = datetime.now(dt.timezone.utc)
         due = trigger.delivery_time(datetime.fromisoformat(cursor)) if cursor else None
         if due is None:
@@ -1128,7 +1129,11 @@ class _WFRecurringScheduler:
         timezone = update.get("timezone", stored_zone)
         if "cron" in update or "timezone" in update or update.get("enabled") is True:
             stored_schedule_trigger(cron, timezone)
-        if (cron, timezone) != (s.cron, stored_zone) or (update and not update.get("enabled", s.enabled)):
+        if (
+            (cron, timezone) != (s.cron, stored_zone)
+            or (update and not update.get("enabled", s.enabled))
+            or s.dispatch_cursor == TERMINAL_DISPATCH_CURSOR
+        ):
             # The active timer publishes its next occurrence after the new definition is saved.
             update = {**update, "next_run_at": None, "dispatch_cursor": None}
         ok = db.update_schedule(schedule_id, update)

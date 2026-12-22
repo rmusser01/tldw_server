@@ -29,6 +29,8 @@ from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, Databas
 from .backends.factory import DatabaseBackendFactory
 from .backends.sqlite_backend import SQLiteBackend
 
+TERMINAL_DISPATCH_CURSOR = datetime.max.replace(tzinfo=timezone.utc).isoformat()
+
 
 def _utcnow_iso() -> str:
     return datetime.utcnow().replace(tzinfo=timezone.utc).isoformat()
@@ -419,6 +421,9 @@ class WorkflowsSchedulerDB:
             else:
                 fields.append(f"{k} = ?")
                 params.append(v)
+        if update.get("enabled") is False and "dispatch_cursor" not in update:
+            fields.append("dispatch_cursor = ?")
+            params.append(None)
         fields.append("updated_at = ?")
         params.append(_utcnow_iso())
         params.append(id)
@@ -634,9 +639,8 @@ class WorkflowsSchedulerDB:
         """Merge contiguous acknowledged batches, preserving holes for handoff retry."""
         # A terminal batch can finish ahead of an earlier admission. Keep its
         # open-ended interval until every preceding gap has been acknowledged.
-        terminal = datetime.max.replace(tzinfo=timezone.utc).isoformat()
         if after is None:
-            after = terminal
+            after = TERMINAL_DISPATCH_CURSOR
         with self.backend.transaction() as conn:
             query = """SELECT dispatch_cursor FROM workflow_schedules
                        WHERE id = ? AND tenant_id = ? AND user_id = ? AND cron = ? AND enabled
@@ -663,10 +667,10 @@ class WorkflowsSchedulerDB:
                        WHERE schedule_id = ? AND first_slot <= ? AND after_slot >= ?""", bounds, connection=conn,
                 )
                 first, after = min(first, overlap["earliest"]), max(after, overlap["latest"])
-            if first <= cursor and after == terminal:
+            if first <= cursor and after == TERMINAL_DISPATCH_CURSOR:
                 self.backend.execute(
-                    "UPDATE workflow_schedules SET enabled = FALSE, next_run_at = NULL, dispatch_cursor = NULL WHERE id = ?",
-                    (schedule.id,),
+                    "UPDATE workflow_schedules SET enabled = FALSE, next_run_at = NULL, dispatch_cursor = ? WHERE id = ?",
+                    (TERMINAL_DISPATCH_CURSOR, schedule.id),
                     connection=conn,
                 )
             elif first <= cursor:
