@@ -47,11 +47,11 @@ def _normalize_model_path(value: Any) -> str | None:
     summary="Load or swap the active MLX model",
     dependencies=[Depends(check_rate_limit), Depends(RequireRole("admin"))],
 )
-async def load_mlx_model(
+def load_mlx_model(
     payload: MLXLoadRequest = Body(default_factory=MLXLoadRequest),
     registry: MLXSessionRegistry = Depends(_resolve_mlx_registry),
 ) -> dict[str, Any]:
-    """Load or swap the active MLX model and return normalized provider status."""
+    """Load and warm up the model in FastAPI's worker pool before returning its status."""
     overrides = payload.model_dump(exclude_none=True)
     model_path = _normalize_model_path(overrides.pop("model_path", None))
     if model_path is None:
