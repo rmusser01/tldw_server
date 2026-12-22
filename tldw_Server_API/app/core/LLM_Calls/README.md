@@ -12,7 +12,7 @@
   - Strict OpenAI-compat mode for local gateways to drop non-standard fields.
   - Summarization helpers for media/chunking workflows.
 - Inputs/Outputs:
-- Input: OpenAI-style `messages` list with optional `tools`/`tool_choice` (tool_choice requires tools), provider options (temperature, top_p, max_tokens, …), plus additive `extra_headers`/`extra_body` (payload/headers win on conflicts).
+- Input: OpenAI-style `messages` list with optional `tools`/`tool_choice` (required or named choices need a tool list), provider options (temperature, top_p, max_tokens, …), plus additive `extra_headers`/`extra_body` (payload/headers win on conflicts).
   - Output: Non-streaming returns OpenAI-style object; streaming yields `data: …\n\n` lines (OpenAI delta chunks) with a final `[DONE]`.
   - Non-OpenAI providers preserve provider-specific fields in a `provider_response` extension on responses and SSE chunks.
   - Errors map to `ChatAPIError` subclasses for clean HTTP responses.
@@ -84,7 +84,7 @@
   - Use `TEST_MODE=true` to default provider to `local-llm` during tests.
 - Pitfalls & Gotchas:
   - Some local gateways reject unknown keys; enable strict filtering to drop non-standard fields.
-  - Provider tools/tool_choice semantics differ; tool_choice requires tools and is rejected otherwise.
+  - Providers that support `tool_choice` accept `"none"` without a tool list. An empty `tools` array with `"auto"` also disables tools. Required or named choices need a nonempty list. Providers that block `tool_choice` still reject it.
   - Long-running streams must handle transport errors by emitting SSE error frames and a single `[DONE]` sentinel.
 - Follow-up candidates:
   - Unify sync/async call paths and migrate providers to consistent async with timeouts.
@@ -107,7 +107,7 @@ print(resp["choices"][0]["message"]["content"])
 
 Strict OpenAI-Compatible Mode (Local Providers)
 - Some OpenAI-compatible local servers reject unknown/non-standard fields (e.g., `top_k`).
-- Enable `strict_openai_compat` in the provider section or set `LOCAL_LLM_STRICT_OPENAI_COMPAT=1|true|yes|on`.
+- Set `strict_openai_compat` in the provider section or use `LOCAL_LLM_STRICT_OPENAI_COMPAT`. Values `1`, `true`, `yes`, `y`, `on` and `enabled` enable filtering. Values such as `0`, `false`, `no` and `off` preserve provider extensions. The default is off.
 
 Example (local_llm excerpt):
 ```ini
