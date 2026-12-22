@@ -9,7 +9,11 @@ from typing import Any
 
 import pytest
 
-from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import BranchRef, LinkedACPError
+from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
+    BranchRef,
+    LinkedACPError,
+    LinkedCapacityLimits,
+)
 from tldw_Server_API.app.core.Agent_Client_Protocol.owner_transport import OwnerCommand
 from tldw_Server_API.app.core.DB_Management.acp_linked_store import ACPLinkedStore
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
@@ -100,6 +104,22 @@ def fake_runtime() -> FakeLinkedRuntime:
 def branch_ref() -> BranchRef:
     """Provide the canonical test branch reference owned by user 7."""
     return BranchRef(user_id=7, run_id="run-1", branch_id="branch-1")
+
+
+@pytest.fixture()
+def linked_capacity_limits() -> LinkedCapacityLimits:
+    """Provide finite positive capacity caps for linked ACP lifecycle tests."""
+    return LinkedCapacityLimits(
+        owner_history_bytes=16384,
+        global_history_bytes=65536,
+        owner_copies=4,
+        global_copies=8,
+        owner_receipts=16,
+        global_receipts=32,
+        owner_runtime_slots=2,
+        global_runtime_slots=4,
+        receipt_replay_seconds=60,
+    )
 
 
 @pytest.fixture()

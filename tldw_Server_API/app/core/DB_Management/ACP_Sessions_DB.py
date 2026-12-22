@@ -291,11 +291,15 @@ CREATE TABLE IF NOT EXISTS acp_linked_capacity_reservations (
     runtime_slots INTEGER NOT NULL DEFAULT 0,
     runtime_released INTEGER NOT NULL DEFAULT 0,
     storage_released INTEGER NOT NULL DEFAULT 0,
+    replay_window_seconds INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_acp_linked_reservations_user
     ON acp_linked_capacity_reservations(user_id);
+CREATE INDEX IF NOT EXISTS idx_acp_linked_reservations_session
+    ON acp_linked_capacity_reservations(session_id)
+    WHERE session_id IS NOT NULL;
 """
 
 # Columns that are stored as INTEGER 0/1 but should be returned as bool
@@ -474,6 +478,14 @@ def _session_expired(
     return (now - last_active).total_seconds() >= ttl
 
 
+def _session_duration_expired(created_at: str, now_iso: str, max_duration: int) -> bool:
+    """Return True when a session has reached or exceeded max duration."""
+    created = parse_iso_utc(created_at)
+    if created is None:
+        return False
+    return (datetime.fromisoformat(now_iso) - created).total_seconds() >= max_duration
+
+
 def _message_dict(row: sqlite3.Row) -> dict[str, Any]:
     """Decode stored message JSON, retaining non-JSON legacy values."""
     message = dict(row)
@@ -564,6 +576,7 @@ class ACPSessionsDB:
             os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
             conn = open_versioned_sqlite_connection(self._db_path, "ACP sessions", _SCHEMA_VERSION)
             conn.create_function("acp_session_expired", 5, _session_expired, deterministic=True)
+            conn.create_function("acp_session_duration_expired", 3, _session_duration_expired, deterministic=True)
             self._conn_local.conn = conn
         self._ensure_schema()
         return conn
@@ -1054,11 +1067,15 @@ class ACPSessionsDB:
                 runtime_slots INTEGER NOT NULL DEFAULT 0,
                 runtime_released INTEGER NOT NULL DEFAULT 0,
                 storage_released INTEGER NOT NULL DEFAULT 0,
+                replay_window_seconds INTEGER,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_acp_linked_reservations_user
                 ON acp_linked_capacity_reservations(user_id);
+            CREATE INDEX IF NOT EXISTS idx_acp_linked_reservations_session
+                ON acp_linked_capacity_reservations(session_id)
+                WHERE session_id IS NOT NULL;
             CREATE INDEX IF NOT EXISTS idx_sessions_linked_branch
                 ON sessions(user_id, linked_run_id, linked_branch_id)
                 WHERE linked_run_id IS NOT NULL;
@@ -1778,44 +1795,157 @@ class ACPSessionsDB:
         conn.commit()
         return cursor.rowcount > 0
 
+    @staticmethod
+    def _count_active_runtime_slots(
+        conn: sqlite3.Connection,
+        user_id: int | None = None,
+        *,
+        exclude_session_id: str | None = None,
+    ) -> int:
+        """Count active ordinary sessions, unreleased linked reservations, and unreserved linked sessions once each."""
+        if user_id is None:
+            row = conn.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM sessions WHERE status = 'active' AND linked_run_id IS NULL)
+                    + (SELECT COALESCE(SUM(runtime_slots), 0)
+                       FROM acp_linked_capacity_reservations
+                       WHERE runtime_released = 0)
+                    + (SELECT COUNT(*)
+                       FROM sessions s
+                       WHERE s.status = 'active' AND s.linked_run_id IS NOT NULL
+                         AND (? IS NULL OR s.session_id != ?)
+                         AND NOT EXISTS (
+                             SELECT 1 FROM acp_linked_capacity_reservations r
+                             WHERE r.session_id = s.session_id AND r.runtime_slots > 0
+                         ))
+                """,
+                (exclude_session_id, exclude_session_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM sessions
+                     WHERE user_id = ? AND status = 'active' AND linked_run_id IS NULL)
+                    + (SELECT COALESCE(SUM(runtime_slots), 0)
+                       FROM acp_linked_capacity_reservations
+                       WHERE user_id = ? AND runtime_released = 0)
+                    + (SELECT COUNT(*)
+                       FROM sessions s
+                       WHERE s.user_id = ? AND s.status = 'active' AND s.linked_run_id IS NOT NULL
+                         AND (? IS NULL OR s.session_id != ?)
+                         AND NOT EXISTS (
+                             SELECT 1 FROM acp_linked_capacity_reservations r
+                             WHERE r.session_id = s.session_id AND r.runtime_slots > 0
+                         ))
+                """,
+                (user_id, user_id, user_id, exclude_session_id, exclude_session_id),
+            ).fetchone()
+        return int(row[0]) if row else 0
+
+    @staticmethod
+    def _mark_linked_stop_intent(
+        conn: sqlite3.Connection,
+        session_id: str,
+        reason: str,
+        now_iso: str,
+    ) -> bool:
+        """Record durable stop intent for a linked session and mark active receipts stopping."""
+        cursor = conn.execute(
+            """
+            UPDATE sessions
+            SET linked_stop_intent_at = COALESCE(linked_stop_intent_at, ?),
+                linked_stop_reason = COALESCE(linked_stop_reason, ?)
+            WHERE session_id = ? AND linked_run_id IS NOT NULL
+            """,
+            (now_iso, reason, session_id),
+        )
+        if cursor.rowcount != 1:
+            return False
+        linked = conn.execute(
+            """
+            SELECT user_id, linked_run_id, linked_branch_id, linked_generation
+            FROM sessions
+            WHERE session_id = ? AND linked_run_id IS NOT NULL
+            """,
+            (session_id,),
+        ).fetchone()
+        if linked is not None:
+            conn.execute(
+                """
+                UPDATE acp_linked_operation_receipts
+                SET runtime_state = 'stopping', updated_at = ?
+                WHERE runtime_state IN ('creating', 'active')
+                  AND kind IN ('create', 'reopen')
+                  AND (
+                      session_id = ?
+                      OR (user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?)
+                  )
+                """,
+                (
+                    now_iso,
+                    session_id,
+                    linked["user_id"],
+                    linked["linked_run_id"],
+                    linked["linked_branch_id"],
+                    linked["linked_generation"],
+                ),
+            )
+        return True
+
     def check_budget_and_terminate(self, session_id: str) -> bool:
         """Check if a session has exceeded its token budget.
 
         If auto_terminate_at_budget is enabled and total_tokens >= token_budget,
-        marks the session as closed with budget_exhausted = 1.
+        ordinary sessions are closed with budget_exhausted = 1 while linked
+        sessions record stop intent and remain active until verified stop.
 
-        Returns True if the session was terminated due to budget exhaustion.
+        Returns True if the session was terminated or marked for stop due to
+        budget exhaustion.
         """
-        conn = self._get_conn()
-        row = conn.execute(
-            "SELECT total_tokens, token_budget, auto_terminate_at_budget, status "
-            "FROM sessions WHERE session_id = ?",
-            (session_id,),
-        ).fetchone()
-        if row is None:
-            return False
-        # Skip if no budget set, auto-terminate not enabled, or already closed
-        if row["token_budget"] is None or not row["auto_terminate_at_budget"]:
-            return False
-        if row["status"] != "active":
-            return False
-        if row["total_tokens"] >= row["token_budget"]:
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT total_tokens, token_budget, auto_terminate_at_budget, status, linked_run_id "
+                "FROM sessions WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            # Skip if no budget set, auto-terminate not enabled, or already closed
+            if row["token_budget"] is None or not row["auto_terminate_at_budget"]:
+                return False
+            if row["status"] != "active":
+                return False
+            if row["total_tokens"] < row["token_budget"]:
+                return False
             now = _utcnow_iso()
+            if row["linked_run_id"] is not None:
+                conn.execute(
+                    "UPDATE sessions SET budget_exhausted = 1 WHERE session_id = ?",
+                    (session_id,),
+                )
+                self._mark_linked_stop_intent(conn, session_id, "budget_exhausted", now)
+                logger.info(
+                    "Linked ACP session {} marked for stop: token budget exhausted ({}/{})",
+                    session_id,
+                    row["total_tokens"],
+                    row["token_budget"],
+                )
+                return True
             conn.execute(
                 "UPDATE sessions SET status = 'closed', budget_exhausted = 1, "
                 "last_activity_at = ? WHERE session_id = ?",
                 (now, session_id),
             )
-            conn.commit()
-            logger.info(
-                "ACP session {} auto-terminated: token budget exhausted "
-                "({}/{})",
-                session_id,
-                row["total_tokens"],
-                row["token_budget"],
-            )
-            return True
-        return False
+        logger.info(
+            "ACP session {} auto-terminated: token budget exhausted "
+            "({}/{})",
+            session_id,
+            row["total_tokens"],
+            row["token_budget"],
+        )
+        return True
 
     # ------------------------------------------------------------------
     # Fork
@@ -1938,11 +2068,7 @@ class ACPSessionsDB:
         """
         limit = getattr(self, "_max_concurrent_per_user", 5)
         conn = self._get_conn()
-        row = conn.execute(
-            "SELECT COUNT(*) FROM sessions WHERE user_id = ? AND status = 'active'",
-            (user_id,),
-        ).fetchone()
-        count = row[0] if row else 0
+        count = self._count_active_runtime_slots(conn, user_id)
         if count >= limit:
             return {
                 "code": "quota_exceeded",
@@ -1981,11 +2107,7 @@ class ACPSessionsDB:
         """Return current quota usage stats."""
         conn = self._get_conn()
         concurrent_limit = getattr(self, "_max_concurrent_per_user", 5)
-        row = conn.execute(
-            "SELECT COUNT(*) FROM sessions WHERE user_id = ? AND status = 'active'",
-            (user_id,),
-        ).fetchone()
-        active_count = row[0] if row else 0
+        active_count = self._count_active_runtime_slots(conn, user_id)
 
         result: dict[str, Any] = {
             "concurrent_sessions": {
@@ -2016,29 +2138,115 @@ class ACPSessionsDB:
         """
         ttl = getattr(self, "_session_ttl_seconds", 86400)
         max_dur = getattr(self, "_max_session_duration_seconds", 14400)
+        now_iso = _utcnow_iso()
 
         with self._transaction() as conn:
-            # If activity is invalid, creation also controls idle expiry. Rule out
-            # fresh rows in SQLite, then confirm candidates at ISO microsecond precision.
-            cursor = conn.execute(
+            # Keep ordinary eviction and linked stop-intent marking in a single UPDATE
+            # so ordinary sweeps execute no extra SELECT or UPDATE statements.
+            params = {
+                "now": now_iso,
+                "creation_window": f"{-min(ttl, max_dur)} seconds",
+                "idle_window": f"{-ttl} seconds",
+                "ttl": ttl,
+                "max_duration": max_dur,
+            }
+            affected_rows = conn.execute(
                 """
-                UPDATE sessions SET status = 'closed', last_activity_at = :now
+                UPDATE sessions
+                SET status = CASE WHEN linked_run_id IS NULL THEN 'closed' ELSE status END,
+                    last_activity_at = CASE WHEN linked_run_id IS NULL THEN :now ELSE last_activity_at END,
+                    linked_stop_intent_at = CASE
+                        WHEN linked_run_id IS NOT NULL THEN COALESCE(linked_stop_intent_at, :now)
+                        ELSE linked_stop_intent_at
+                    END,
+                    linked_stop_reason = CASE
+                        WHEN linked_run_id IS NOT NULL THEN COALESCE(
+                            linked_stop_reason,
+                            CASE
+                                WHEN acp_session_duration_expired(created_at, :now, :max_duration)
+                                THEN 'max_duration_exceeded'
+                                ELSE 'ttl_expired'
+                            END
+                        )
+                        ELSE linked_stop_reason
+                    END
                 WHERE status = 'active'
-                  AND (COALESCE(julianday(created_at) <= julianday(:now, :creation_window), 1)
-                       OR COALESCE(julianday(last_activity_at) <= julianday(:now, :idle_window), 1))
-                  AND acp_session_expired(created_at, last_activity_at, :now, :ttl, :max_duration)
+                  AND (
+                      (
+                          linked_run_id IS NULL
+                          AND (COALESCE(julianday(created_at) <= julianday(:now, :creation_window), 1)
+                               OR COALESCE(julianday(last_activity_at) <= julianday(:now, :idle_window), 1))
+                          AND acp_session_expired(created_at, last_activity_at, :now, :ttl, :max_duration)
+                      )
+                      OR (
+                          linked_run_id IS NOT NULL
+                          AND (COALESCE(julianday(created_at) <= julianday(:now, :creation_window), 1)
+                               OR COALESCE(julianday(linked_conversation_activity_at) <= julianday(:now, :idle_window), 1)
+                               OR (linked_conversation_activity_at IS NULL
+                                   AND COALESCE(julianday(last_activity_at) <= julianday(:now, :idle_window), 1)))
+                          AND acp_session_expired(
+                              created_at,
+                              COALESCE(linked_conversation_activity_at, last_activity_at),
+                              :now,
+                              :ttl,
+                              :max_duration
+                          )
+                          AND (
+                              linked_stop_intent_at IS NULL
+                              OR EXISTS (
+                                  SELECT 1 FROM acp_linked_operation_receipts r
+                                  WHERE r.runtime_state IN ('creating', 'active')
+                                    AND r.kind IN ('create', 'reopen')
+                                    AND (
+                                        r.session_id = sessions.session_id
+                                        OR (
+                                            r.user_id = sessions.user_id
+                                            AND r.run_id = sessions.linked_run_id
+                                            AND r.branch_id = sessions.linked_branch_id
+                                            AND r.generation = sessions.linked_generation
+                                        )
+                                    )
+                              )
+                          )
+                      )
+                  )
+                RETURNING session_id, user_id, linked_run_id, linked_branch_id, linked_generation
                 """,
-                {
-                    "now": _utcnow_iso(),
-                    "creation_window": f"{-min(ttl, max_dur)} seconds",
-                    "idle_window": f"{-ttl} seconds",
-                    "ttl": ttl,
-                    "max_duration": max_dur,
-                },
+                params,
+            ).fetchall()
+            linked_rows = [row for row in affected_rows if row["linked_run_id"] is not None]
+            for row in linked_rows:
+                conn.execute(
+                    """
+                    UPDATE acp_linked_operation_receipts
+                    SET runtime_state = 'stopping', updated_at = ?
+                    WHERE runtime_state IN ('creating', 'active')
+                      AND kind IN ('create', 'reopen')
+                      AND (
+                          session_id = ?
+                          OR (user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?)
+                      )
+                    """,
+                    (
+                        now_iso,
+                        row["session_id"],
+                        row["user_id"],
+                        row["linked_run_id"],
+                        row["linked_branch_id"],
+                        row["linked_generation"],
+                    ),
+                )
+        ordinary_closed = len(affected_rows) - len(linked_rows)
+        linked_marked = len(linked_rows)
+        total = len(affected_rows)
+        if total:
+            logger.info(
+                "Evicted {} expired ACP sessions ({} ordinary closed, {} linked marked for stop)",
+                total,
+                ordinary_closed,
+                linked_marked,
             )
-        if cursor.rowcount:
-            logger.info("Evicted {} expired ACP sessions", cursor.rowcount)
-        return cursor.rowcount
+        return total
 
     def purge_retained_sessions(
         self,
@@ -2068,6 +2276,7 @@ class ACPSessionsDB:
                 """
                 DELETE FROM sessions
                 WHERE status IN ('closed', 'error')
+                  AND linked_run_id IS NULL
                   AND COALESCE(last_activity_at, created_at) < ?
                 """,
                 (cutoff_iso,),

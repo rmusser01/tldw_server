@@ -119,6 +119,27 @@ class StopEvidence(_StrictContract):
     not_created: bool
 
 
+class LinkedCapacityLimits(_StrictContract):
+    """Mandatory positive finite owner/global caps for linked ACP admission."""
+
+    owner_history_bytes: _PositiveInt
+    global_history_bytes: _PositiveInt
+    owner_copies: _PositiveInt
+    global_copies: _PositiveInt
+    owner_receipts: _PositiveInt
+    global_receipts: _PositiveInt
+    owner_runtime_slots: _PositiveInt
+    global_runtime_slots: _PositiveInt
+    receipt_replay_seconds: _PositiveInt
+
+
+def can_release_runtime_slot(evidence: StopEvidence) -> bool:
+    """Return True only when stop evidence proves non-creation or full teardown."""
+    if not isinstance(evidence, StopEvidence):
+        return False
+    return evidence.not_created or (evidence.runtime_stopped and evidence.resources_destroyed)
+
+
 def replay_or_conflict(
     existing: OperationReceipt,
     *,

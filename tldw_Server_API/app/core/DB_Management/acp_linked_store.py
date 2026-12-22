@@ -6,17 +6,20 @@ import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
     BranchRef,
     LinkedACPError,
+    LinkedCapacityLimits,
     OperationReceipt,
     StopEvidence,
+    can_release_runtime_slot,
     replay_or_conflict,
 )
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 _VALID_OPERATION_KINDS = frozenset({"create", "prompt", "reopen", "stop"})
 _MAX_IDENTIFIER_LENGTH = 256
@@ -56,6 +59,12 @@ def _validate_branch(branch: object) -> BranchRef:
 
 def _is_receipt_stopped(row: sqlite3.Row) -> bool:
     return bool(row["not_created"]) or (bool(row["runtime_stopped"]) and bool(row["resources_destroyed"]))
+
+
+def _normalize_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 class ACPLinkedStore:
@@ -468,6 +477,14 @@ class ACPLinkedStore:
                 )
                 conn.execute(
                     """
+                    UPDATE acp_linked_capacity_reservations
+                    SET session_id = ?, updated_at = ?
+                    WHERE receipt_id = ?
+                    """,
+                    (validated_session_id, now, validated_receipt_id),
+                )
+                conn.execute(
+                    """
                     UPDATE acp_linked_branch_fences
                     SET latest_session_id = ?,
                         root_session_id = COALESCE(root_session_id, ?),
@@ -499,6 +516,14 @@ class ACPLinkedStore:
                     """,
                     (validated_session_id, validated_owner_id, validated_epoch, now, validated_receipt_id),
                 )
+                conn.execute(
+                    """
+                    UPDATE acp_linked_capacity_reservations
+                    SET session_id = ?, updated_at = ?
+                    WHERE receipt_id = ? AND session_id IS NULL
+                    """,
+                    (validated_session_id, now, validated_receipt_id),
+                )
 
     @staticmethod
     def _validate_stop_evidence_for_row(row: sqlite3.Row, evidence: StopEvidence) -> None:
@@ -513,9 +538,44 @@ class ACPLinkedStore:
         if bool(row["resources_destroyed"]) and not evidence.resources_destroyed:
             raise LinkedACPError("stop_evidence_mismatch")
 
-    def mark_stop(self, receipt_id: str, evidence: StopEvidence) -> bool:
+    @staticmethod
+    def _validate_stop_owner_epoch(
+        row: sqlite3.Row,
+        sibling_rows: list[sqlite3.Row],
+        *,
+        owner_id: str | None,
+        epoch: int | None,
+    ) -> None:
+        bound_owner = row["owner_id"]
+        bound_epoch = row["epoch"]
+        if bound_owner is None or bound_epoch is None:
+            for sib in sibling_rows:
+                if sib["kind"] in {"create", "reopen"}:
+                    if bound_owner is None and sib["owner_id"] is not None:
+                        bound_owner = sib["owner_id"]
+                    if bound_epoch is None and sib["epoch"] is not None:
+                        bound_epoch = sib["epoch"]
+        if owner_id is not None and bound_owner is not None and str(bound_owner) != owner_id:
+            raise LinkedACPError("stop_evidence_mismatch")
+        if epoch is not None and bound_epoch is not None:
+            bound_epoch_int = int(bound_epoch)
+            if epoch < bound_epoch_int:
+                raise LinkedACPError("stale_owner_epoch")
+            if epoch > bound_epoch_int:
+                raise LinkedACPError("stop_evidence_mismatch")
+
+    def mark_stop(
+        self,
+        receipt_id: str,
+        evidence: StopEvidence,
+        *,
+        owner_id: str | None = None,
+        epoch: int | None = None,
+    ) -> bool:
         """Persist stop evidence and return True only when stop completion is proven."""
         validated_receipt_id = _validate_identifier(receipt_id)
+        validated_owner_id = _validate_identifier(owner_id) if owner_id is not None else None
+        validated_epoch = _validate_positive_int(epoch) if epoch is not None else None
         if not isinstance(evidence, StopEvidence) or evidence.operation_id != validated_receipt_id:
             raise LinkedACPError("stop_evidence_mismatch")
         now = _utcnow_iso()
@@ -542,21 +602,19 @@ class ACPLinkedStore:
                 """,
                 (row["user_id"], row["run_id"], row["branch_id"], row["generation"], validated_receipt_id),
             ).fetchall()
+            self._validate_stop_owner_epoch(row, sibling_rows, owner_id=validated_owner_id, epoch=validated_epoch)
 
             if row["kind"] == "stop":
                 cascade_targets = [sib for sib in sibling_rows if sib["kind"] in {"create", "reopen"}]
             else:
                 cascade_targets = [sib for sib in sibling_rows if sib["kind"] == "stop"]
+            is_stopped = can_release_runtime_slot(evidence)
             for sib in cascade_targets:
-                if (
-                    row["kind"] == "stop"
-                    or evidence.not_created
-                    or (evidence.runtime_stopped and evidence.resources_destroyed)
-                ):
+                if row["kind"] == "stop" or is_stopped:
                     self._validate_stop_evidence_for_row(sib, evidence)
 
-            is_stopped = evidence.not_created or (evidence.runtime_stopped and evidence.resources_destroyed)
             if is_stopped:
+                released_rows = [row]
                 conn.execute(
                     """
                     UPDATE acp_linked_operation_receipts
@@ -580,6 +638,7 @@ class ACPLinkedStore:
                 )
                 for sib in cascade_targets:
                     if row["kind"] == "stop" or sib["state"] == "pending":
+                        released_rows.append(sib)
                         conn.execute(
                             """
                             UPDATE acp_linked_operation_receipts
@@ -601,6 +660,30 @@ class ACPLinkedStore:
                                 sib["receipt_id"],
                             ),
                         )
+                released_ids = [str(target["receipt_id"]) for target in released_rows]
+                placeholders = ", ".join("?" for _ in released_ids)
+                conn.execute(
+                    f"""
+                    UPDATE acp_linked_capacity_reservations
+                    SET runtime_released = 1,
+                        storage_released = CASE WHEN ? = 1 THEN 1 ELSE storage_released END,
+                        updated_at = ?
+                    WHERE receipt_id IN ({placeholders})
+                    """,  # nosec B608
+                    (int(evidence.not_created), now, *released_ids),
+                )
+                stopped_session_ids = {
+                    str(target["session_id"]) for target in released_rows if target["session_id"] is not None
+                }
+                for sid in stopped_session_ids:
+                    conn.execute(
+                        """
+                        UPDATE sessions
+                        SET status = 'closed'
+                        WHERE session_id = ? AND linked_run_id IS NOT NULL AND status = 'active'
+                        """,
+                        (sid,),
+                    )
                 return True
 
             conn.execute(
@@ -774,3 +857,502 @@ class ACPLinkedStore:
         seeded = self._db.get_session(session_id)
         assert seeded is not None  # nosec B101
         return seeded
+
+    @staticmethod
+    def _compute_capacity_usage(
+        conn: sqlite3.Connection,
+        user_id: int,
+        *,
+        exclude_receipt_id: str | None = None,
+        exclude_session_id: str | None = None,
+    ) -> dict[str, int]:
+        """Compute owner and global storage/receipt/runtime usage in one SQLite snapshot."""
+        row = conn.execute(
+            """
+            SELECT
+                (SELECT COALESCE(SUM(r.history_bytes), 0)
+                 FROM acp_linked_capacity_reservations r
+                 WHERE r.user_id = ? AND r.storage_released = 0)
+                + (SELECT COALESCE(SUM(MAX(0, s.linked_history_bytes - COALESCE((
+                       SELECT SUM(r2.history_bytes)
+                       FROM acp_linked_capacity_reservations r2
+                       WHERE r2.session_id = s.session_id AND r2.storage_released = 0
+                   ), 0))), 0)
+                   FROM sessions s
+                   WHERE s.user_id = ? AND s.linked_run_id IS NOT NULL) AS owner_history_bytes,
+
+                (SELECT COALESCE(SUM(r.history_bytes), 0)
+                 FROM acp_linked_capacity_reservations r
+                 WHERE r.storage_released = 0)
+                + (SELECT COALESCE(SUM(MAX(0, s.linked_history_bytes - COALESCE((
+                       SELECT SUM(r2.history_bytes)
+                       FROM acp_linked_capacity_reservations r2
+                       WHERE r2.session_id = s.session_id AND r2.storage_released = 0
+                   ), 0))), 0)
+                   FROM sessions s
+                   WHERE s.linked_run_id IS NOT NULL) AS global_history_bytes,
+
+                (SELECT COALESCE(SUM(r.copies), 0)
+                 FROM acp_linked_capacity_reservations r
+                 WHERE r.user_id = ? AND r.storage_released = 0)
+                + (SELECT COUNT(*)
+                   FROM sessions s
+                   WHERE s.user_id = ? AND s.linked_run_id IS NOT NULL
+                     AND (s.status = 'active' OR s.linked_history_status = 'saved')
+                     AND NOT EXISTS (
+                         SELECT 1 FROM acp_linked_capacity_reservations r2
+                         WHERE r2.session_id = s.session_id
+                           AND r2.storage_released = 0
+                           AND r2.copies > 0
+                     )) AS owner_copies,
+
+                (SELECT COALESCE(SUM(r.copies), 0)
+                 FROM acp_linked_capacity_reservations r
+                 WHERE r.storage_released = 0)
+                + (SELECT COUNT(*)
+                   FROM sessions s
+                   WHERE s.linked_run_id IS NOT NULL
+                     AND (s.status = 'active' OR s.linked_history_status = 'saved')
+                     AND NOT EXISTS (
+                         SELECT 1 FROM acp_linked_capacity_reservations r2
+                         WHERE r2.session_id = s.session_id
+                           AND r2.storage_released = 0
+                           AND r2.copies > 0
+                     )) AS global_copies,
+
+                (SELECT COALESCE(SUM(r.receipts), 0)
+                 FROM acp_linked_capacity_reservations r
+                 WHERE r.user_id = ?)
+                + (SELECT COUNT(*)
+                   FROM acp_linked_operation_receipts o
+                   WHERE o.user_id = ?
+                     AND (? IS NULL OR o.receipt_id != ?)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM acp_linked_capacity_reservations r2
+                         WHERE r2.receipt_id = o.receipt_id AND r2.receipts > 0
+                     )) AS owner_receipts,
+
+                (SELECT COALESCE(SUM(r.receipts), 0)
+                 FROM acp_linked_capacity_reservations r)
+                + (SELECT COUNT(*)
+                   FROM acp_linked_operation_receipts o
+                   WHERE (? IS NULL OR o.receipt_id != ?)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM acp_linked_capacity_reservations r2
+                         WHERE r2.receipt_id = o.receipt_id AND r2.receipts > 0
+                     )) AS global_receipts
+            """,
+            (
+                user_id,
+                user_id,
+                user_id,
+                user_id,
+                user_id,
+                user_id,
+                exclude_receipt_id,
+                exclude_receipt_id,
+                exclude_receipt_id,
+                exclude_receipt_id,
+            ),
+        ).fetchone()
+        assert row is not None  # nosec B101
+        return {
+            "owner_history_bytes": int(row["owner_history_bytes"]),
+            "global_history_bytes": int(row["global_history_bytes"]),
+            "owner_copies": int(row["owner_copies"]),
+            "global_copies": int(row["global_copies"]),
+            "owner_receipts": int(row["owner_receipts"]),
+            "global_receipts": int(row["global_receipts"]),
+            "owner_runtime_slots": ACPSessionsDB._count_active_runtime_slots(
+                conn, user_id, exclude_session_id=exclude_session_id
+            ),
+            "global_runtime_slots": ACPSessionsDB._count_active_runtime_slots(
+                conn, None, exclude_session_id=exclude_session_id
+            ),
+        }
+
+    def capacity_usage(self, user_id: int) -> dict[str, int]:
+        """Return consistent owner and global linked ACP capacity usage counts."""
+        validated_user_id = _validate_non_negative_int(user_id)
+        conn = self._db._get_conn()
+        return self._compute_capacity_usage(conn, validated_user_id)
+
+    def reserve_capacity(
+        self,
+        receipt_id: str,
+        history_bytes: int,
+        copies: int,
+        receipts: int,
+        runtime_slots: int,
+        limits: LinkedCapacityLimits,
+    ) -> None:
+        """Atomically reserve finite owner/global storage, receipt, and runtime capacity."""
+        validated_receipt_id = _validate_identifier(receipt_id)
+        req_bytes = _validate_non_negative_int(history_bytes)
+        req_copies = _validate_non_negative_int(copies)
+        req_receipts = _validate_non_negative_int(receipts)
+        req_slots = _validate_non_negative_int(runtime_slots)
+        if limits is None:
+            raise LinkedACPError("runtime_unavailable")
+        if not isinstance(limits, LinkedCapacityLimits):
+            raise ValueError("limits must be a LinkedCapacityLimits instance")
+
+        now = _utcnow_iso()
+        with self._write_tx() as conn:
+            rcpt = conn.execute(
+                "SELECT * FROM acp_linked_operation_receipts WHERE receipt_id = ?",
+                (validated_receipt_id,),
+            ).fetchone()
+            if rcpt is None:
+                raise LinkedACPError("operation_not_found")
+            if rcpt["state"] == "recovery_required":
+                raise LinkedACPError("recovery_required")
+            if _is_receipt_stopped(rcpt) or rcpt["runtime_state"] == "stopped":
+                raise LinkedACPError("invalid_operation_claim")
+
+            existing = conn.execute(
+                """
+                SELECT history_bytes, copies, receipts, runtime_slots
+                FROM acp_linked_capacity_reservations
+                WHERE receipt_id = ?
+                """,
+                (validated_receipt_id,),
+            ).fetchone()
+            if existing is not None:
+                existing_tuple = (
+                    int(existing["history_bytes"]),
+                    int(existing["copies"]),
+                    int(existing["receipts"]),
+                    int(existing["runtime_slots"]),
+                )
+                if existing_tuple == (req_bytes, req_copies, req_receipts, req_slots):
+                    return
+                raise LinkedACPError("idempotency_input_conflict")
+
+            exclude_session = rcpt["session_id"] if rcpt["kind"] in {"create", "reopen"} else None
+            usage = self._compute_capacity_usage(
+                conn,
+                int(rcpt["user_id"]),
+                exclude_receipt_id=validated_receipt_id,
+                exclude_session_id=exclude_session,
+            )
+            if (
+                usage["owner_history_bytes"] + req_bytes > limits.owner_history_bytes
+                or usage["global_history_bytes"] + req_bytes > limits.global_history_bytes
+                or usage["owner_copies"] + req_copies > limits.owner_copies
+                or usage["global_copies"] + req_copies > limits.global_copies
+                or usage["owner_receipts"] + req_receipts > limits.owner_receipts
+                or usage["global_receipts"] + req_receipts > limits.global_receipts
+            ):
+                raise LinkedACPError("retention_capacity_exceeded")
+            if (
+                usage["owner_runtime_slots"] + req_slots > limits.owner_runtime_slots
+                or usage["global_runtime_slots"] + req_slots > limits.global_runtime_slots
+            ):
+                raise LinkedACPError("runtime_capacity_exceeded")
+
+            conn.execute(
+                """
+                INSERT INTO acp_linked_capacity_reservations (
+                    receipt_id, user_id, session_id,
+                    history_bytes, copies, receipts, runtime_slots,
+                    runtime_released, storage_released, replay_window_seconds,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
+                """,
+                (
+                    validated_receipt_id,
+                    int(rcpt["user_id"]),
+                    rcpt["session_id"],
+                    req_bytes,
+                    req_copies,
+                    req_receipts,
+                    req_slots,
+                    limits.receipt_replay_seconds,
+                    now,
+                    now,
+                ),
+            )
+
+    def reconcile_accounting(self) -> dict[str, int]:
+        """Reconcile reservation session links on reopen without releasing unverified slots."""
+        now = _utcnow_iso()
+        with self._write_tx() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE acp_linked_capacity_reservations
+                SET session_id = (
+                        SELECT o.session_id
+                        FROM acp_linked_operation_receipts o
+                        WHERE o.receipt_id = acp_linked_capacity_reservations.receipt_id
+                    ),
+                    updated_at = ?
+                WHERE session_id IS NULL
+                  AND EXISTS (
+                      SELECT 1
+                      FROM acp_linked_operation_receipts o
+                      WHERE o.receipt_id = acp_linked_capacity_reservations.receipt_id
+                        AND o.session_id IS NOT NULL
+                  )
+                """,
+                (now,),
+            )
+            counts = conn.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM acp_linked_capacity_reservations
+                     WHERE runtime_released = 0 AND runtime_slots > 0) AS unreleased_runtime,
+                    (SELECT COUNT(*) FROM acp_linked_capacity_reservations
+                     WHERE storage_released = 0 AND (history_bytes > 0 OR copies > 0)) AS unreleased_storage,
+                    (SELECT COUNT(*) FROM acp_linked_operation_receipts
+                     WHERE state = 'pending') AS pending_receipts,
+                    (SELECT COUNT(*) FROM acp_linked_operation_receipts
+                     WHERE state = 'recovery_required') AS recovery_receipts
+                """
+            ).fetchone()
+            global_usage = self._compute_capacity_usage(conn, 0)
+        assert counts is not None  # nosec B101
+        return {
+            "active_runtime_slots": global_usage["global_runtime_slots"],
+            "unreleased_runtime_reservations": int(counts["unreleased_runtime"]),
+            "unreleased_storage_reservations": int(counts["unreleased_storage"]),
+            "pending_receipts": int(counts["pending_receipts"]),
+            "recovery_required_receipts": int(counts["recovery_receipts"]),
+            "history_bytes": global_usage["global_history_bytes"],
+            "copies": global_usage["global_copies"],
+            "receipts": global_usage["global_receipts"],
+            "linked_reservations_reconciled": int(cursor.rowcount),
+        }
+
+    def record_stop_intent(
+        self,
+        session_id: str,
+        reason: str,
+        *,
+        now: datetime | None = None,
+    ) -> bool:
+        """Durably record stop intent for a linked session without releasing its runtime slot."""
+        validated_session_id = _validate_identifier(session_id)
+        validated_reason = _validate_identifier(reason)
+        now_iso = _normalize_utc(now).isoformat() if now is not None else _utcnow_iso()
+        with self._write_tx() as conn:
+            return ACPSessionsDB._mark_linked_stop_intent(conn, validated_session_id, validated_reason, now_iso)
+
+    def mark_capture_overflow(self, receipt_id: str, session_id: str) -> None:
+        """Mark overflowed linked history unavailable and record stop intent while keeping slot reserved."""
+        validated_receipt_id = _validate_identifier(receipt_id)
+        validated_session_id = _validate_identifier(session_id)
+        now = _utcnow_iso()
+        with self._write_tx() as conn:
+            rcpt = conn.execute(
+                "SELECT * FROM acp_linked_operation_receipts WHERE receipt_id = ?",
+                (validated_receipt_id,),
+            ).fetchone()
+            if rcpt is None:
+                raise LinkedACPError("operation_not_found")
+            if rcpt["session_id"] is not None and rcpt["session_id"] != validated_session_id:
+                raise LinkedACPError("stop_evidence_mismatch")
+            updated = conn.execute(
+                """
+                UPDATE sessions
+                SET linked_history_status = 'unavailable',
+                    linked_stop_intent_at = COALESCE(linked_stop_intent_at, ?),
+                    linked_stop_reason = COALESCE(linked_stop_reason, 'capture_overflow')
+                WHERE session_id = ? AND linked_run_id IS NOT NULL
+                """,
+                (now, validated_session_id),
+            )
+            if updated.rowcount != 1:
+                raise LinkedACPError("operation_not_found")
+            ACPSessionsDB._mark_linked_stop_intent(conn, validated_session_id, "capture_overflow", now)
+
+    def reclaim_history(
+        self,
+        now: datetime,
+        reconciled_heads: set[str],
+        *,
+        retention_days: int = 30,
+        batch_limit: int = 100,
+    ) -> int:
+        """Reclaim only verified-stopped, superseded or age-expired linked history rows."""
+        if not _is_exact_int(retention_days):
+            raise ValueError("retention_days must be an exact integer")
+        if not _is_exact_int(batch_limit):
+            raise ValueError("batch_limit must be an exact integer")
+        if batch_limit <= 0:
+            return 0
+        now_utc = _normalize_utc(now)
+        now_iso = now_utc.isoformat()
+        cutoff = now_utc - timedelta(days=retention_days) if retention_days >= 0 else None
+        head_set = set(reconciled_heads)
+        reclaimed = 0
+
+        with self._write_tx() as conn:
+            candidates = conn.execute(
+                """
+                SELECT session_id, user_id, linked_run_id, linked_branch_id, linked_generation,
+                       linked_conversation_activity_at, last_activity_at, created_at
+                FROM sessions
+                WHERE linked_run_id IS NOT NULL
+                ORDER BY COALESCE(linked_conversation_activity_at, last_activity_at, created_at) ASC,
+                         session_id ASC
+                """
+            ).fetchall()
+            for sess in candidates:
+                if reclaimed >= batch_limit:
+                    break
+                sid = str(sess["session_id"])
+                if sid in head_set:
+                    if cutoff is None:
+                        continue
+                    anchor = parse_iso_utc(
+                        sess["linked_conversation_activity_at"] or sess["last_activity_at"] or sess["created_at"]
+                    )
+                    if anchor is None or anchor > cutoff:
+                        continue
+
+                gen_receipts = conn.execute(
+                    """
+                    SELECT kind, state, runtime_state, runtime_stopped, resources_destroyed, not_created
+                    FROM acp_linked_operation_receipts
+                    WHERE session_id = ?
+                       OR (user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?)
+                    """,
+                    (
+                        sid,
+                        sess["user_id"],
+                        sess["linked_run_id"],
+                        sess["linked_branch_id"],
+                        sess["linked_generation"],
+                    ),
+                ).fetchall()
+                if not gen_receipts:
+                    continue
+                if any(r["state"] in {"pending", "recovery_required"} for r in gen_receipts):
+                    continue
+                lifecycle_receipts = [r for r in gen_receipts if r["kind"] in {"create", "reopen", "stop"}]
+                if not lifecycle_receipts:
+                    continue
+                if any(r["runtime_state"] != "stopped" or not _is_receipt_stopped(r) for r in lifecycle_receipts):
+                    continue
+
+                unreleased = conn.execute(
+                    """
+                    SELECT 1 FROM acp_linked_capacity_reservations
+                    WHERE session_id = ? AND runtime_slots > 0 AND runtime_released = 0
+                    LIMIT 1
+                    """,
+                    (sid,),
+                ).fetchone()
+                if unreleased is not None:
+                    continue
+
+                conn.execute(
+                    """
+                    UPDATE acp_linked_capacity_reservations
+                    SET storage_released = 1, updated_at = ?
+                    WHERE session_id = ?
+                    """,
+                    (now_iso, sid),
+                )
+                conn.execute("DELETE FROM sessions WHERE session_id = ?", (sid,))
+                reclaimed += 1
+        return reclaimed
+
+    def reclaim_completed_receipts(
+        self,
+        now: datetime,
+        *,
+        receipt_replay_seconds: int | None = None,
+        batch_limit: int = 100,
+    ) -> int:
+        """Reclaim terminal, teardown-verified, reconciled receipts past their replay window."""
+        if receipt_replay_seconds is not None and (
+            not _is_exact_int(receipt_replay_seconds) or receipt_replay_seconds < 0
+        ):
+            raise ValueError("receipt_replay_seconds must be a non-negative exact integer")
+        if not _is_exact_int(batch_limit):
+            raise ValueError("batch_limit must be an exact integer")
+        if batch_limit <= 0:
+            return 0
+        now_utc = _normalize_utc(now)
+        reclaimed = 0
+
+        with self._write_tx() as conn:
+            candidates = conn.execute(
+                """
+                SELECT *
+                FROM acp_linked_operation_receipts
+                WHERE state = 'completed'
+                  AND refs_reconciled = 1
+                  AND completed_at IS NOT NULL
+                ORDER BY completed_at ASC, receipt_id ASC
+                """
+            ).fetchall()
+            for rcpt in candidates:
+                if reclaimed >= batch_limit:
+                    break
+                rid = str(rcpt["receipt_id"])
+                res = conn.execute(
+                    "SELECT * FROM acp_linked_capacity_reservations WHERE receipt_id = ?",
+                    (rid,),
+                ).fetchone()
+                if res is not None and int(res["runtime_slots"]) > 0 and not int(res["runtime_released"]):
+                    continue
+
+                if receipt_replay_seconds is not None:
+                    window_seconds = receipt_replay_seconds
+                elif res is not None and res["replay_window_seconds"] is not None:
+                    window_seconds = int(res["replay_window_seconds"])
+                else:
+                    continue
+
+                completed_at = parse_iso_utc(rcpt["completed_at"])
+                if completed_at is None or completed_at + timedelta(seconds=window_seconds) > now_utc:
+                    continue
+
+                gen_rows = conn.execute(
+                    """
+                    SELECT receipt_id, kind, state, runtime_state,
+                           runtime_stopped, resources_destroyed, not_created
+                    FROM acp_linked_operation_receipts
+                    WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                    """,
+                    (rcpt["user_id"], rcpt["run_id"], rcpt["branch_id"], rcpt["generation"]),
+                ).fetchall()
+                if any(g["state"] != "completed" for g in gen_rows):
+                    continue
+                lifecycle_rows = [g for g in gen_rows if g["kind"] in {"create", "reopen", "stop"}]
+                if not lifecycle_rows or any(
+                    g["runtime_state"] != "stopped" or not _is_receipt_stopped(g) for g in lifecycle_rows
+                ):
+                    continue
+
+                unreleased_gen = conn.execute(
+                    """
+                    SELECT 1
+                    FROM acp_linked_capacity_reservations r
+                    JOIN acp_linked_operation_receipts o ON o.receipt_id = r.receipt_id
+                    WHERE o.user_id = ? AND o.run_id = ? AND o.branch_id = ? AND o.generation = ?
+                      AND r.runtime_slots > 0 AND r.runtime_released = 0
+                    LIMIT 1
+                    """,
+                    (rcpt["user_id"], rcpt["run_id"], rcpt["branch_id"], rcpt["generation"]),
+                ).fetchone()
+                if unreleased_gen is not None:
+                    continue
+
+                if res is not None:
+                    if not int(res["storage_released"]) and int(res["history_bytes"]) > 0 and res["session_id"]:
+                        conn.execute(
+                            """
+                            UPDATE sessions
+                            SET linked_history_bytes = MAX(linked_history_bytes, ?)
+                            WHERE session_id = ? AND linked_run_id IS NOT NULL
+                            """,
+                            (int(res["history_bytes"]), res["session_id"]),
+                        )
+                    conn.execute("DELETE FROM acp_linked_capacity_reservations WHERE receipt_id = ?", (rid,))
+                conn.execute("DELETE FROM acp_linked_operation_receipts WHERE receipt_id = ?", (rid,))
+                reclaimed += 1
+        return reclaimed
