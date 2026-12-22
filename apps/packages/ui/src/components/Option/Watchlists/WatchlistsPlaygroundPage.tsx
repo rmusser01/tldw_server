@@ -392,6 +392,7 @@ const WatchlistsPage: React.FC = () => {
   })
   const lastNonSettingsTabRef = useRef<WatchlistTab>("overview")
 
+  const [dirtyAlert, setDirtyAlert] = React.useState(false)
   const [showAllViews, setShowAllViews] = React.useState(readShowAllViews)
   const [settingsDrawerOpen, setSettingsDrawerOpen] = React.useState(false)
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false)
@@ -1497,7 +1498,7 @@ const WatchlistsPage: React.FC = () => {
       case "alerts":
         return (
           <Suspense fallback={TAB_PANEL_FALLBACK}>
-            <AlertsTab />
+            <AlertsTab onDirtyChange={setDirtyAlert} />
           </Suspense>
         )
       case "outputs":
@@ -2332,9 +2333,12 @@ const WatchlistsPage: React.FC = () => {
             renderTabBar={isConstrained ? () => null : undefined}
             activeKey={resolvedActiveTab}
             onChange={navigateToTab}
-            items={renderedTabItems}
+            // Retain only an unfinished rule in this account's page, never in browser storage.
+            items={renderedTabItems.map(item => ({
+              ...item,
+              destroyOnHidden: item.key !== "alerts" || !dirtyAlert
+            }))}
             className="watchlists-tabs"
-            destroyOnHidden
           />
         </div>
       )}

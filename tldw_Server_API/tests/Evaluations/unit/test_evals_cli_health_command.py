@@ -30,7 +30,7 @@ def _stub_non_audit_health_deps(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
         "tldw_Server_API.app.core.DB_Management.db_path_utils.DatabasePaths.get_single_user_id",
         lambda: 1,
     )
-    limiter = SimpleNamespace(get_usage_summary=AsyncMock(return_value={"user_id": "1"}))
+    limiter = SimpleNamespace(get_usage_summary=AsyncMock(return_value={"user_id": "1", "usage": {"today": {}}}))
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Evaluations.user_rate_limiter.get_user_rate_limiter_for_user",
         lambda _uid: limiter,

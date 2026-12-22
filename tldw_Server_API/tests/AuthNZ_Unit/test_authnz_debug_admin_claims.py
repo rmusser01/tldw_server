@@ -174,6 +174,7 @@ async def test_authnz_debug_200_for_super_admin_or_owner(path: str, roles: list[
 @pytest.mark.asyncio
 async def test_debug_key_targets_use_owned_records_and_measured_budgets(tmp_path, monkeypatch):
     from datetime import datetime, timezone
+    from tldw_Server_API.app.core.AuthNZ import database, virtual_keys
     from tldw_Server_API.app.core.AuthNZ.repos import usage_repo
     from httpx import ASGITransport, AsyncClient
     from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
@@ -197,8 +198,8 @@ async def test_debug_key_targets_use_owned_records_and_measured_budgets(tmp_path
     async def get_pool():
         return pool
 
-    monkeypatch.setattr(debug_mod, "get_db_pool", get_pool, raising=False)
-    monkeypatch.setattr(debug_mod._virtual_keys, "get_db_pool", get_pool)
+    monkeypatch.setattr(database, "get_db_pool", get_pool)
+    monkeypatch.setattr(virtual_keys, "get_db_pool", get_pool)
     try:
         user = await ensure_test_user(pool, 'debug-subject', 'debug-subject@example.test')
         for key, name, tokens in [(801, 'fixture alpha', 7), (802, 'fixture beta', 19)]:
