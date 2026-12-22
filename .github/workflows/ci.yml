@@ -1576,6 +1576,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_chat_manager.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_emote_directives.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_generation_presets.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_import_limits.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_memory.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_prompt_presets.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_templates.py
@@ -3380,6 +3381,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_chat_manager.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_emote_directives.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_generation_presets.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_import_limits.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_memory.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_prompt_presets.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_templates.py
@@ -4924,6 +4926,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_chat_manager.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_emote_directives.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_generation_presets.py
+              tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_import_limits.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_memory.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_prompt_presets.py
               tldw_Server_API/tests/Character_Chat_NEW/unit/test_character_templates.py

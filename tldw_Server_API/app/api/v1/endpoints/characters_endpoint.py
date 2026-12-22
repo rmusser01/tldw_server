@@ -10,8 +10,9 @@ import os
 import pathlib
 import struct
 import zlib
+from collections.abc import Callable
 from datetime import datetime, timezone
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, TypeVar
 from weakref import WeakValueDictionary
 
 #
@@ -28,6 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 
 # Constants for file upload validation
 MAX_CHARACTER_FILE_SIZE = 10 * 1024 * 1024  # 10MB max file size
@@ -766,6 +768,86 @@ def _search_character_exemplars_hybrid_best_effort(
     return sorted_items[offset:offset + limit], total
 
 
+_ImportResult = TypeVar("_ImportResult")
+
+
+async def _read_character_upload(upload: UploadFile, size_mb: int) -> bytes:
+    """Enforce the byte limit even for short reads and missing or stale upload sizes."""
+    limit = size_mb * 1024 * 1024
+    if upload.size is None or upload.size <= limit:
+        buffer = io.BytesIO()
+        while buffer.tell() <= limit:
+            chunk = await upload.read(min(64 * 1024, limit + 1 - buffer.tell()))
+            if not chunk:
+                if not buffer.tell():
+                    raise HTTPException(status_code=400, detail="Uploaded file is empty")
+                return buffer.getvalue()
+            buffer.write(chunk)
+    raise HTTPException(status_code=413, detail=f"File too large. Maximum allowed size is {size_mb}MB")
+
+
+async def _run_import_step(
+    db: CharactersRAGDB, step: Callable[..., _ImportResult], *args: Any, **kwargs: Any,
+) -> _ImportResult:
+    """Keep a thread-bound database on its owner and drain request workers before teardown."""
+    operation = current_connection_state(db)
+    if getattr(db, "is_memory_db", False) is True or (operation is not None and operation.tx_depth):
+        return step(*args, **kwargs)
+    return await await_owned_worker(run_in_threadpool(step, *args, **kwargs))
+
+
+def _save_imported_character(
+    db: CharactersRAGDB,
+    file_content_bytes: bytes,
+    detected_type: str | None,
+    filename: str | None,
+    allow_image_only: bool,
+) -> CharacterImportResponse:
+    """Decode, persist and serialize the card on the same worker."""
+    success, message, char_id = _Character_Chat_Lib_facade.import_and_save_character_from_file(
+        db,
+        file_content=file_content_bytes,
+        file_type=detected_type,
+        file_name=filename,
+        allow_image_only=allow_image_only
+    )
+
+    if not success or not char_id:
+        if message == "missing_character_data":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={
+                    "code": "missing_character_data",
+                    "message": (
+                        "No character data detected in image metadata. "
+                        "Continue to create an image-only character?"
+                    ),
+                    "can_import_image_only": True
+                }
+            )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=message or "Failed to import character"
+        )
+
+    # Retrieve the imported character
+    imported_char = db.get_character_card_by_id(char_id)
+    if not imported_char:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Character imported but could not be retrieved"
+        )
+
+    logger.info(f"Character '{imported_char.get('name', 'Unknown')}' imported successfully (ID: {char_id})")
+
+    return CharacterImportResponse(
+        id=char_id,
+        name=imported_char.get('name', 'Unknown'),
+        message=f"Character '{imported_char.get('name', 'Unknown')}' imported successfully",
+        character=_convert_db_char_to_response_model(imported_char, backend_type=db.backend_type)
+    )
+
+
 # --- API Endpoints ---
 
 @router.post("/import", response_model=CharacterImportResponse,
@@ -795,33 +877,10 @@ async def import_character_endpoint(
         try:
             limits = _character_limits.get_character_limits()
             max_import_size_mb = int(limits.max_import_size_mb)
-            max_import_bytes = max_import_size_mb * 1024 * 1024
         except _CHARACTERS_NONCRITICAL_EXCEPTIONS:
-            max_import_bytes = MAX_CHARACTER_FILE_SIZE
             max_import_size_mb = MAX_CHARACTER_FILE_SIZE // (1024 * 1024)
 
-        # Pre-size check using content-length header (if available)
-        # This prevents loading very large files into memory
-        if character_file.size is not None and character_file.size > max_import_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail=f"File too large. Maximum allowed size is {max_import_size_mb}MB"
-            )
-
-        # Read file with size limit
-        file_content_bytes = await character_file.read()
-        if not file_content_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Uploaded file is empty"
-            )
-
-        # Post-read size check (in case content-length was not accurate)
-        if len(file_content_bytes) > max_import_bytes:
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail=f"File too large. Maximum allowed size is {max_import_size_mb}MB"
-            )
+        file_content_bytes = await _read_character_upload(character_file, max_import_size_mb)
 
         # Validate file type via magic bytes and extension
         is_valid, error_msg, detected_type = _validate_file_type(
@@ -840,55 +899,11 @@ async def import_character_endpoint(
 
         # Check character count limit. The helper expects the current count
         # (before this import) and rejects when current_count >= max_characters.
-        existing_chars = db.list_character_cards(limit=10000)
+        existing_chars = await _run_import_step(db, db.list_character_cards, limit=10000)
         await rate_limiter.check_character_limit(current_user.id, len(existing_chars))
 
-        logger.info(f"API: Importing character from file: {character_file.filename}")
-
-        # Use the detected type from validation
-        file_type_validated = detected_type
-
-        success, message, char_id = _Character_Chat_Lib_facade.import_and_save_character_from_file(
-            db,
-            file_content=file_content_bytes,
-            file_type=file_type_validated,
-            file_name=character_file.filename,
-            allow_image_only=allow_image_only
-        )
-
-        if not success or not char_id:
-            if message == "missing_character_data":
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail={
-                        "code": "missing_character_data",
-                        "message": (
-                            "No character data detected in image metadata. "
-                            "Continue to create an image-only character?"
-                        ),
-                        "can_import_image_only": True
-                    }
-                )
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=message or "Failed to import character"
-            )
-
-        # Retrieve the imported character
-        imported_char = db.get_character_card_by_id(char_id)
-        if not imported_char:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Character imported but could not be retrieved"
-            )
-
-        logger.info(f"Character '{imported_char.get('name', 'Unknown')}' imported successfully (ID: {char_id})")
-
-        return CharacterImportResponse(
-            id=char_id,
-            name=imported_char.get('name', 'Unknown'),
-            message=f"Character '{imported_char.get('name', 'Unknown')}' imported successfully",
-            character=_convert_db_char_to_response_model(imported_char, backend_type=db.backend_type)
+        return await _run_import_step(
+            db, _save_imported_character, db, file_content_bytes, detected_type, character_file.filename, allow_image_only,
         )
     except ConflictError as e:  # Character with same name already exists
         # Preflight conflicts carry the existing ID. A concurrent insert can supply the name instead.
