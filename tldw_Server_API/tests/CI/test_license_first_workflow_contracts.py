@@ -1409,8 +1409,7 @@ def test_runner_roots_cannot_bypass_admission_and_checkouts_are_immutable() -> N
                     "full-suite-linux-313-shards",
                 }:
                     expected_other_inputs = {
-                        "fetch-depth": "${{ contains(matrix.shard.paths, "
-                        "'tldw_Server_API/tests/Docs') && '0' || '1' }}"
+                        "fetch-depth": "${{ matrix.shard.full_history == true && '0' || '1' }}"
                     }
                 assert other_inputs == expected_other_inputs, (name, job_name)
 
