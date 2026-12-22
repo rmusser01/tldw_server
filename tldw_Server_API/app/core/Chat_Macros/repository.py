@@ -538,11 +538,23 @@ class ChatMacroRepository:
         new_generation: int | None = None,
     ) -> bool:
         """Atomically advance a branch's linked ACP head while preserving its original session refs."""
-        if expected_generation < 0 or expected_history_revision < 0 or not session_id.strip() or not receipt_id.strip():
+        if (
+            isinstance(expected_generation, bool)
+            or not isinstance(expected_generation, int)
+            or isinstance(expected_history_revision, bool)
+            or not isinstance(expected_history_revision, int)
+            or (
+                new_generation is not None and (isinstance(new_generation, bool) or not isinstance(new_generation, int))
+            )
+            or expected_generation < 0
+            or expected_history_revision < 0
+            or not session_id.strip()
+            or not receipt_id.strip()
+        ):
             raise ValueError("invalid ACP head advance arguments")
         target_generation = expected_generation + 1 if new_generation is None else new_generation
-        if target_generation < expected_generation:
-            raise ValueError("new_generation must not regress acp_generation")
+        if target_generation <= expected_generation:
+            raise ValueError("new_generation must advance acp_generation")
         target_history_revision = expected_history_revision + 1
         with self.db.transaction() as conn:
             cursor = conn.execute(

@@ -376,6 +376,16 @@ class ACPSessionStore:
 
         return ACPLinkedStore(self._db).record_stop_intent(session_id, reason)
 
+    @_storage_worker()
+    def _is_linked_session_teardown_verified(
+        self,
+        session_id: str,
+        operation_id: str | None = None,
+    ) -> bool:
+        from tldw_Server_API.app.core.DB_Management.acp_linked_store import ACPLinkedStore
+
+        return ACPLinkedStore(self._db).is_session_teardown_verified(session_id, operation_id=operation_id)
+
     async def request_linked_session_stop(
         self,
         session_id: str,
@@ -397,8 +407,12 @@ class ACPSessionStore:
         if inspect.isawaitable(result):
             result = await result
         if isinstance(result, StopEvidence):
-            return can_release_runtime_slot(result)
-        return result is True
+            return can_release_runtime_slot(result) and await self._is_linked_session_teardown_verified(
+                session_id, result.operation_id
+            )
+        if result is True:
+            return await self._is_linked_session_teardown_verified(session_id)
+        return False
 
     # ------------------------------------------------------------------
     # Internal helpers — convert DB dicts to public dataclasses

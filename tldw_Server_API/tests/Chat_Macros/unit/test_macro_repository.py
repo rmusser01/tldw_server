@@ -567,6 +567,21 @@ def test_advance_acp_head_cas_preserves_origin_refs_and_rejects_stale_writers(re
     assert second.acp_generation == 3
     assert second.acp_history_revision == 2
 
+    with pytest.raises(ValueError, match="advance"):
+        repo.advance_acp_head(run.run_id, "branch-1", 3, 2, "sess-same", "rcpt-same", new_generation=3)
+    for bad_gen, bad_rev, bad_new in (
+        (True, 2, None),
+        (False, 2, None),
+        (3, True, None),
+        (3, False, None),
+        (3, 2, True),
+        (3, 2, False),
+    ):
+        with pytest.raises(ValueError, match="invalid ACP head advance arguments"):
+            repo.advance_acp_head(
+                run.run_id, "branch-1", bad_gen, bad_rev, "sess-bool", "rcpt-bool", new_generation=bad_new
+            )  # type: ignore[arg-type]
+
 
 def test_legacy_retained_branch_is_not_saved_history(repo):
     run = repo.create_run(

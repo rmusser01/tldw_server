@@ -591,6 +591,19 @@ class ACPLinkedStore:
                 raise LinkedACPError("invalid_operation_claim")
 
             self._validate_stop_evidence_for_row(row, evidence)
+            if evidence.not_created:
+                existing_session = conn.execute(
+                    """
+                    SELECT 1
+                    FROM sessions
+                    WHERE linked_run_id IS NOT NULL
+                      AND user_id = ? AND linked_run_id = ? AND linked_branch_id = ? AND linked_generation = ?
+                    LIMIT 1
+                    """,
+                    (row["user_id"], row["run_id"], row["branch_id"], row["generation"]),
+                ).fetchone()
+                if existing_session is not None:
+                    raise LinkedACPError("stop_evidence_mismatch")
 
             sibling_rows = conn.execute(
                 """
@@ -637,7 +650,7 @@ class ACPLinkedStore:
                     ),
                 )
                 for sib in cascade_targets:
-                    if row["kind"] == "stop" or sib["state"] == "pending":
+                    if row["kind"] == "stop" or sib["state"] in {"pending", "recovery_required"}:
                         released_rows.append(sib)
                         conn.execute(
                             """
@@ -728,6 +741,67 @@ class ACPLinkedStore:
                 ),
             )
             return False
+
+    def is_session_teardown_verified(
+        self,
+        session_id: str,
+        *,
+        operation_id: str | None = None,
+    ) -> bool:
+        """Verify durable session closure, zero unreleased slots, and optional receipt stop evidence."""
+        validated_session_id = _validate_identifier(session_id)
+        validated_operation_id = _validate_identifier(operation_id) if operation_id is not None else None
+        conn = self._db._get_conn()
+        row = conn.execute(
+            """
+            SELECT 1
+            FROM sessions s
+            WHERE s.session_id = ?
+              AND s.linked_run_id IS NOT NULL
+              AND s.status = 'closed'
+              AND s.linked_teardown_verified = 1
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM acp_linked_capacity_reservations r
+                  LEFT JOIN acp_linked_operation_receipts o ON o.receipt_id = r.receipt_id
+                  WHERE r.runtime_slots > 0
+                    AND r.runtime_released = 0
+                    AND (
+                        r.session_id = s.session_id
+                        OR (
+                            o.user_id = s.user_id
+                            AND o.run_id = s.linked_run_id
+                            AND o.branch_id = s.linked_branch_id
+                            AND o.generation = s.linked_generation
+                        )
+                    )
+              )
+              AND (
+                  ? IS NULL
+                  OR EXISTS (
+                      SELECT 1
+                      FROM acp_linked_operation_receipts op
+                      WHERE op.receipt_id = ?
+                        AND (
+                            op.session_id = s.session_id
+                            OR (
+                                op.user_id = s.user_id
+                                AND op.run_id = s.linked_run_id
+                                AND op.branch_id = s.linked_branch_id
+                                AND op.generation = s.linked_generation
+                            )
+                        )
+                        AND op.kind IN ('create', 'reopen', 'stop')
+                        AND op.state = 'completed'
+                        AND op.runtime_state = 'stopped'
+                        AND (op.not_created = 1 OR (op.runtime_stopped = 1 AND op.resources_destroyed = 1))
+                  )
+              )
+            LIMIT 1
+            """,
+            (validated_session_id, validated_operation_id, validated_operation_id),
+        ).fetchone()
+        return row is not None
 
     def bind_job_key(self, receipt_id: str, job_key: str) -> None:
         """Bind a stable background job key to a receipt without allowing reassignment."""
@@ -1087,7 +1161,7 @@ class ACPLinkedStore:
                     return
                 raise LinkedACPError("idempotency_input_conflict")
 
-            exclude_session = rcpt["session_id"] if rcpt["kind"] in {"create", "reopen"} else None
+            exclude_session = rcpt["session_id"] if (req_slots > 0 and rcpt["kind"] in {"create", "reopen"}) else None
             usage = self._compute_capacity_usage(
                 conn,
                 int(rcpt["user_id"]),
@@ -1208,9 +1282,24 @@ class ACPLinkedStore:
             ).fetchone()
             if rcpt is None:
                 raise LinkedACPError("operation_not_found")
-            if rcpt["session_id"] is not None and rcpt["session_id"] != validated_session_id:
+            sess = conn.execute(
+                """
+                SELECT session_id, user_id, linked_run_id, linked_branch_id, linked_generation
+                FROM sessions
+                WHERE session_id = ? AND linked_run_id IS NOT NULL
+                """,
+                (validated_session_id,),
+            ).fetchone()
+            if sess is None:
+                raise LinkedACPError("operation_not_found")
+            if (rcpt["session_id"] is not None and rcpt["session_id"] != validated_session_id) or (
+                sess["user_id"],
+                sess["linked_run_id"],
+                sess["linked_branch_id"],
+                sess["linked_generation"],
+            ) != (rcpt["user_id"], rcpt["run_id"], rcpt["branch_id"], rcpt["generation"]):
                 raise LinkedACPError("stop_evidence_mismatch")
-            updated = conn.execute(
+            conn.execute(
                 """
                 UPDATE sessions
                 SET linked_history_status = 'unavailable',
@@ -1220,9 +1309,26 @@ class ACPLinkedStore:
                 """,
                 (now, validated_session_id),
             )
-            if updated.rowcount != 1:
-                raise LinkedACPError("operation_not_found")
-            ACPSessionsDB._mark_linked_stop_intent(conn, validated_session_id, "capture_overflow", now)
+            conn.execute(
+                """
+                UPDATE acp_linked_operation_receipts
+                SET runtime_state = 'stopping', updated_at = ?
+                WHERE runtime_state IN ('creating', 'active')
+                  AND kind IN ('create', 'reopen')
+                  AND (
+                      session_id = ?
+                      OR (user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?)
+                  )
+                """,
+                (
+                    now,
+                    validated_session_id,
+                    rcpt["user_id"],
+                    rcpt["run_id"],
+                    rcpt["branch_id"],
+                    rcpt["generation"],
+                ),
+            )
 
     def reclaim_history(
         self,
@@ -1355,9 +1461,9 @@ class ACPLinkedStore:
     ) -> int:
         """Reclaim terminal, teardown-verified, reconciled receipts past their replay window."""
         if receipt_replay_seconds is not None and (
-            not _is_exact_int(receipt_replay_seconds) or receipt_replay_seconds < 0
+            not _is_exact_int(receipt_replay_seconds) or receipt_replay_seconds < 1
         ):
-            raise ValueError("receipt_replay_seconds must be a non-negative exact integer")
+            raise ValueError("receipt_replay_seconds must be a positive exact integer")
         if not _is_exact_int(batch_limit):
             raise ValueError("batch_limit must be an exact integer")
         if batch_limit <= 0:
@@ -1389,10 +1495,17 @@ class ACPLinkedStore:
                 if res is not None and int(res["runtime_slots"]) > 0 and not int(res["runtime_released"]):
                     continue
 
-                if receipt_replay_seconds is not None:
+                stored_window = (
+                    int(res["replay_window_seconds"])
+                    if (res is not None and res["replay_window_seconds"] is not None)
+                    else None
+                )
+                if stored_window is not None and receipt_replay_seconds is not None:
+                    window_seconds = max(stored_window, receipt_replay_seconds)
+                elif stored_window is not None:
+                    window_seconds = stored_window
+                elif receipt_replay_seconds is not None:
                     window_seconds = receipt_replay_seconds
-                elif res is not None and res["replay_window_seconds"] is not None:
-                    window_seconds = int(res["replay_window_seconds"])
                 else:
                     continue
 

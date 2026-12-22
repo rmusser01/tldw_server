@@ -1912,47 +1912,69 @@ class ACPSessionsDB:
         Returns True if the session was terminated or marked for stop due to
         budget exhaustion.
         """
-        with self._transaction() as conn:
+        conn = self._get_conn()
+        started = not conn.in_transaction
+        if started:
+            conn.execute("BEGIN IMMEDIATE")
+        else:
+            conn.execute("SAVEPOINT acp_session_operation")
+        try:
             row = conn.execute(
                 "SELECT total_tokens, token_budget, auto_terminate_at_budget, status, linked_run_id "
                 "FROM sessions WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
-            if row is None:
-                return False
-            # Skip if no budget set, auto-terminate not enabled, or already closed
-            if row["token_budget"] is None or not row["auto_terminate_at_budget"]:
-                return False
-            if row["status"] != "active":
-                return False
-            if row["total_tokens"] < row["token_budget"]:
-                return False
-            now = _utcnow_iso()
-            if row["linked_run_id"] is not None:
-                conn.execute(
-                    "UPDATE sessions SET budget_exhausted = 1 WHERE session_id = ?",
-                    (session_id,),
-                )
-                self._mark_linked_stop_intent(conn, session_id, "budget_exhausted", now)
-                logger.info(
-                    "Linked ACP session {} marked for stop: token budget exhausted ({}/{})",
-                    session_id,
-                    row["total_tokens"],
-                    row["token_budget"],
-                )
-                return True
-            conn.execute(
-                "UPDATE sessions SET status = 'closed', budget_exhausted = 1, "
-                "last_activity_at = ? WHERE session_id = ?",
-                (now, session_id),
+            if (
+                row is None
+                or row["token_budget"] is None
+                or not row["auto_terminate_at_budget"]
+                or row["status"] != "active"
+                or row["total_tokens"] < row["token_budget"]
+            ):
+                terminated = False
+            else:
+                now = _utcnow_iso()
+                if row["linked_run_id"] is not None:
+                    conn.execute(
+                        "UPDATE sessions SET budget_exhausted = 1 WHERE session_id = ?",
+                        (session_id,),
+                    )
+                    self._mark_linked_stop_intent(conn, session_id, "budget_exhausted", now)
+                else:
+                    conn.execute(
+                        "UPDATE sessions SET status = 'closed', budget_exhausted = 1, "
+                        "last_activity_at = ? WHERE session_id = ?",
+                        (now, session_id),
+                    )
+                terminated = True
+            if started:
+                conn.commit()
+            else:
+                conn.execute("RELEASE acp_session_operation")
+        except BaseException:
+            if conn.in_transaction:
+                if started:
+                    conn.rollback()
+                else:
+                    conn.execute("ROLLBACK TO acp_session_operation")
+                    conn.execute("RELEASE acp_session_operation")
+            raise
+        if not terminated:
+            return False
+        if row["linked_run_id"] is not None:
+            logger.info(
+                "Linked ACP session {} marked for stop: token budget exhausted ({}/{})",
+                session_id,
+                row["total_tokens"],
+                row["token_budget"],
             )
-        logger.info(
-            "ACP session {} auto-terminated: token budget exhausted "
-            "({}/{})",
-            session_id,
-            row["total_tokens"],
-            row["token_budget"],
-        )
+        else:
+            logger.info(
+                "ACP session {} auto-terminated: token budget exhausted ({}/{})",
+                session_id,
+                row["total_tokens"],
+                row["token_budget"],
+            )
         return True
 
     # ------------------------------------------------------------------
@@ -2189,7 +2211,8 @@ class ACPSessionsDB:
                       OR (
                           linked_run_id IS NOT NULL
                           AND (COALESCE(julianday(created_at) <= julianday(:now, :creation_window), 1)
-                               OR COALESCE(julianday(linked_conversation_activity_at) <= julianday(:now, :idle_window), 1)
+                               OR (linked_conversation_activity_at IS NOT NULL
+                                   AND COALESCE(julianday(linked_conversation_activity_at) <= julianday(:now, :idle_window), 1))
                                OR (linked_conversation_activity_at IS NULL
                                    AND COALESCE(julianday(last_activity_at) <= julianday(:now, :idle_window), 1)))
                           AND acp_session_expired(
