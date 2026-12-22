@@ -923,21 +923,22 @@ class FlashcardStore:
         now = self._ctx.utc_now_iso()
         definitions_json = json.dumps(normalized_definitions)
         deleted_value = self._flashcard_template_deleted_value(True)
+        owner_clause, owner_params = self._flashcard_owner_filter()
         try:
             with self._ctx.transaction() as conn:
                 deleted_row = conn.execute(
-                    """
+                    f"""
                     SELECT id, version
                       FROM flashcard_templates
-                     WHERE name = ? AND deleted = ?
+                     WHERE name = ? AND deleted = ?{owner_clause}
                      ORDER BY id DESC
                      LIMIT 1
-                    """,
-                    (template_name, deleted_value),
+                    """,  # nosec B608 -- fixed owner predicate; values stay bound.
+                    (template_name, deleted_value, *owner_params),
                 ).fetchone()
                 if deleted_row:
-                    template_id = int(deleted_row[0])
-                    current_version = int(deleted_row[1])
+                    template_id = int(deleted_row["id"])
+                    current_version = int(deleted_row["version"])
                     next_version = current_version + 1
                     rc = conn.execute(
                         """
@@ -1149,7 +1150,7 @@ class FlashcardStore:
                 ).fetchone()
                 if not row:
                     return False
-                current_version = int(row[0])
+                current_version = int(row["version"])
                 if expected_version is not None and current_version != expected_version:
                     raise ConflictError(
                         "Version mismatch updating flashcard template",
@@ -1194,8 +1195,8 @@ class FlashcardStore:
                 ).fetchone()
                 if not row:
                     return False
-                current_version = int(row[0])
-                deleted = bool(row[1])
+                current_version = int(row["version"])
+                deleted = bool(row["deleted"])
                 if deleted:
                     return False
                 if current_version != expected_version:

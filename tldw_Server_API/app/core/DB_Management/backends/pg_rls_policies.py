@@ -10,6 +10,7 @@ This module builds and applies SQL similar to Docs/Deployment/Database/postgres-
 from __future__ import annotations
 
 import contextlib
+import re
 
 try:
     from .base import DatabaseBackend, DatabaseError
@@ -887,6 +888,84 @@ def _build_guarded_chacha_owner_rls_sql() -> list[str]:
     ):
         stmts.append(build_study_owner_policy(table))
 
+    # Join and suggestion study tables: written out per table so static RLS
+    # coverage ratchets see every ENABLE, FORCE, and CREATE POLICY statement.
+    stmts.append("""
+        DO $flashcard_keywords_rls$
+        BEGIN
+          IF to_regclass('flashcard_keywords') IS NULL THEN RETURN; END IF;
+          ALTER TABLE flashcard_keywords ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE flashcard_keywords FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS flashcard_keywords_tenant_isolation ON flashcard_keywords;
+          CREATE POLICY flashcard_keywords_tenant_isolation ON flashcard_keywords
+            USING (
+              EXISTS (
+                SELECT 1 FROM flashcards card
+                WHERE card.id = flashcard_keywords.card_id
+                  AND card.client_id = current_setting('app.current_user_id', true)
+              )
+              AND EXISTS (
+                SELECT 1 FROM chacha_keywords keyword
+                WHERE keyword.id = flashcard_keywords.keyword_id
+                  AND keyword.client_id = current_setting('app.current_user_id', true)
+              )
+            )
+            WITH CHECK (
+              EXISTS (
+                SELECT 1 FROM flashcards card
+                WHERE card.id = flashcard_keywords.card_id
+                  AND card.client_id = current_setting('app.current_user_id', true)
+              )
+              AND EXISTS (
+                SELECT 1 FROM chacha_keywords keyword
+                WHERE keyword.id = flashcard_keywords.keyword_id
+                  AND keyword.client_id = current_setting('app.current_user_id', true)
+              )
+            );
+        END
+        $flashcard_keywords_rls$;
+    """.strip())
+    stmts.append("""
+        DO $suggestion_snapshots_rls$
+        BEGIN
+          IF to_regclass('suggestion_snapshots') IS NULL THEN RETURN; END IF;
+          ALTER TABLE suggestion_snapshots ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE suggestion_snapshots FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS suggestion_snapshots_tenant_isolation ON suggestion_snapshots;
+          CREATE POLICY suggestion_snapshots_tenant_isolation ON suggestion_snapshots
+            USING (client_id = current_setting('app.current_user_id', true))
+            WITH CHECK (client_id = current_setting('app.current_user_id', true));
+        END
+        $suggestion_snapshots_rls$;
+    """.strip())
+    stmts.append("""
+        DO $suggestion_generation_links_rls$
+        BEGIN
+          IF to_regclass('suggestion_generation_links') IS NULL THEN RETURN; END IF;
+          ALTER TABLE suggestion_generation_links ENABLE ROW LEVEL SECURITY;
+          ALTER TABLE suggestion_generation_links FORCE ROW LEVEL SECURITY;
+          DROP POLICY IF EXISTS suggestion_generation_links_tenant_isolation ON suggestion_generation_links;
+          CREATE POLICY suggestion_generation_links_tenant_isolation ON suggestion_generation_links
+            USING (
+              client_id = current_setting('app.current_user_id', true)
+              AND EXISTS (
+                SELECT 1 FROM suggestion_snapshots snapshot
+                WHERE snapshot.id = suggestion_generation_links.snapshot_id
+                  AND snapshot.client_id = current_setting('app.current_user_id', true)
+              )
+            )
+            WITH CHECK (
+              client_id = current_setting('app.current_user_id', true)
+              AND EXISTS (
+                SELECT 1 FROM suggestion_snapshots snapshot
+                WHERE snapshot.id = suggestion_generation_links.snapshot_id
+                  AND snapshot.client_id = current_setting('app.current_user_id', true)
+              )
+            );
+        END
+        $suggestion_generation_links_rls$;
+    """.strip())
+
     # Publication metadata stays owner-only, even for app admins, before Media v27.
     for table in ("claims_cluster_publication_heads", "claims_cluster_publication_receipts"):
         stmts.append(f"""
@@ -1454,6 +1533,34 @@ def build_chacha_rls_sql() -> list[str]:
     """)
     stmts.extend(build_core_chat_rls_sql())
     return stmts
+
+
+_CREATE_POLICY_TABLE_RE = re.compile(
+    r"CREATE\s+POLICY\s+([A-Za-z_][A-Za-z0-9_]*)\s+ON\s+([A-Za-z_][A-Za-z0-9_]*)",
+    re.IGNORECASE,
+)
+
+# Tables guarded in build_chacha_rls_sql() that are created by Media DB
+# migrations rather than ChaChaNotes bootstrap. Startup verification still
+# enforces FORCE RLS + expected policy whenever they exist in pg_class,
+# without aborting a ChaCha-only schema that has not created Media tables yet.
+CHACHA_RLS_MEDIA_OPTIONAL_TABLES: frozenset[str] = frozenset(
+    {
+        "claim_vector_work",
+        "claims_verification_counts",
+        "claims_cluster_publication_heads",
+        "claims_cluster_publication_receipts",
+    }
+)
+
+
+def get_chacha_rls_table_policies() -> dict[str, str]:
+    """Return ``{table_name: policy_name}`` for every table in ``build_chacha_rls_sql()``."""
+    policies: dict[str, str] = {}
+    for statement in build_chacha_rls_sql():
+        for policy_name, table_name in _CREATE_POLICY_TABLE_RE.findall(statement):
+            policies[table_name.lower()] = policy_name.lower()
+    return policies
 
 
 def _ensure_rls_policy_set(

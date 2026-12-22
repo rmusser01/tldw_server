@@ -444,8 +444,18 @@ class ChaChaContext:
         """Return True if the provided backend error represents a unique constraint violation."""
         if isinstance(error, UniqueConstraintError):
             return True
-        message = str(error).lower()
-        return "unique constraint" in message or "duplicate key" in message
+        seen: list[BaseException] = []
+        current: BaseException | None = error
+        while current is not None and current not in seen:
+            seen.append(current)
+            sqlstate = getattr(current, "sqlstate", None) or getattr(current, "pgcode", None)
+            if sqlstate == "23505":
+                return True
+            message = str(current).lower()
+            if "unique constraint" in message or "duplicate key" in message:
+                return True
+            current = current.__cause__ or current.__context__
+        return False
 
     @staticmethod
     def chunk_list(lst: list, size: int) -> list[list]:

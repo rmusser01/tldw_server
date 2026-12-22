@@ -4194,8 +4194,29 @@ def _ensure_flashcard_template_schema_postgres(ctx, conn) -> None:
             connection=conn,
         )
         ctx.backend.execute(
+            """
+                DO $$
+                BEGIN
+                  IF EXISTS (
+                    SELECT 1
+                      FROM pg_indexes
+                     WHERE schemaname = current_schema()
+                       AND tablename = 'flashcard_templates'
+                       AND indexname = 'idx_flashcard_templates_name_active'
+                       AND (
+                         indexdef NOT ILIKE '%client_id%'
+                         OR indexdef NOT ILIKE '%WHERE%deleted%'
+                       )
+                  ) THEN
+                    DROP INDEX idx_flashcard_templates_name_active;
+                  END IF;
+                END $$;
+                """,
+            connection=conn,
+        )
+        ctx.backend.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_flashcard_templates_name_active "
-            "ON flashcard_templates(name) WHERE deleted = FALSE",
+            "ON flashcard_templates(client_id, name) WHERE deleted = FALSE",
             connection=conn,
         )
         ctx.backend.execute(
