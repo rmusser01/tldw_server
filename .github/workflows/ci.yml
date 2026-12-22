@@ -908,6 +908,7 @@ jobs:
           - name: admin-ops-dependencies
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py
+              tldw_Server_API/tests/Admin/test_admin_dependency_roundtrip.py
               tldw_Server_API/tests/Admin/test_admin_ops_dependencies.py
           - name: admin-ops-endpoints
             paths: >-
@@ -2781,6 +2782,7 @@ jobs:
           - name: admin-ops-dependencies
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py
+              tldw_Server_API/tests/Admin/test_admin_dependency_roundtrip.py
               tldw_Server_API/tests/Admin/test_admin_ops_dependencies.py
           - name: admin-ops-endpoints
             paths: >-
@@ -4325,6 +4327,7 @@ jobs:
           - name: admin-ops-dependencies
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_dependency_health_route.py
+              tldw_Server_API/tests/Admin/test_admin_dependency_roundtrip.py
               tldw_Server_API/tests/Admin/test_admin_ops_dependencies.py
           - name: admin-ops-endpoints
             paths: >-
