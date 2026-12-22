@@ -25,7 +25,7 @@ Bind an explicitly confirmed, one-hop incoming citation watch to a retained Open
 
 ## Consequences
 
-- Disable the capability by default. Apply [ADR-018](018-resource-governance-endpoint-policy-and-route-map.md) at ingress and [ADR-026](026-security-outbound-egress-and-ssrf-policy.md) through Discovery. A server-resolved OpenAlex work ID is the only eligible target for this first implementation. A DOI alone does not authorize a guessed relationship.
+- Keep citation watches off by default, although Radar itself is on. Apply [ADR-018](018-resource-governance-endpoint-policy-and-route-map.md) at ingress and [ADR-026](026-security-outbound-egress-and-ssrf-policy.md) through Discovery. A server-resolved OpenAlex work ID is the only eligible target for this first implementation. A DOI alone does not authorize a guessed relationship.
 - Seal the exact seed, owner, schedule, one-page budget and baseline during preview. Confirmation creates a separate monitor. Editing an ordinary topic cannot create a follow. Keep the seed and budget immutable. Pause, archive and purge remain available.
 - Reserve the one request under the run fence before dispatch. An uncertain outcome leaves the window incomplete for the next occurrence. A purge rotates one random value per owner, invalidating outstanding citation proofs without storing a history of purged papers. A reader with another preview open must sample again.
 - Check the retained pair before I/O and inside the same owner write fence as page acceptance. Reject removed evidence. A watch never creates a link to its own seed. Removing the last independent source disables future collection. Deleting the follow uses the existing archive and purge path.

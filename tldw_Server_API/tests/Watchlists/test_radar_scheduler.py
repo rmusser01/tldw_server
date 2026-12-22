@@ -206,6 +206,7 @@ async def test_health_checks_isolate_owner_failures_and_skip_blocked_users(monke
     monkeypatch.setattr(academic_monitor, "enabled", lambda: True)
     monkeypatch.setattr(health, "check_health", visit)
     monkeypatch.setattr(health, "_owners", owners)
+    monkeypatch.setattr(health, "radar_activity", lambda *_: (True, True))
     monkeypatch.setattr(health.blocked_owners, "owner_blocked_async", AsyncMock(side_effect=[False, True, False]))
     await asyncio.wait_for(health.run_health_worker(stop), timeout=10)
     assert visited == [("17", 17), ("19", 19)]  # nosec B101
@@ -238,7 +239,7 @@ async def test_health_worker_does_not_load_discovery_when_capability_is_off(monk
     from tldw_Server_API.app.core.Watchlists import academic_monitor
     from tldw_Server_API.app.services import research_radar_health as health
 
-    monkeypatch.delenv("RESEARCH_RADAR_ENABLED", raising=False)
+    monkeypatch.setenv("RESEARCH_RADAR_ENABLED", "0")
     monkeypatch.setattr(academic_monitor, "enabled", lambda: pytest.fail("unnecessary engine check"))
     context = SimpleNamespace(test_mode=False)
     (spec,) = health.provide_radar_health_specs(context)

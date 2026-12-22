@@ -24,8 +24,8 @@ function Contribution({ paper }: { paper: PublicationTrends["papers"][number] })
   const source = evidence.isSuccess ? paperUrl(evidence.data.url) : undefined
   return (
     <li className="py-1">
-      <time className="mr-3 text-xs tabular-nums text-text-muted">{paper.published_at}</time>
-      <button type="button" className="break-words text-left text-primary underline" aria-expanded={open}
+      <time className="me-3 text-xs tabular-nums text-text-muted">{paper.published_at}</time>
+      <button type="button" className="break-words text-start text-primary underline" aria-expanded={open}
         onClick={() => setOpen(!open)}>{paper.title}</button>
       {open && (
         <p role="status" className="my-2 whitespace-pre-wrap break-words text-sm">
@@ -46,7 +46,7 @@ function Contribution({ paper }: { paper: PublicationTrends["papers"][number] })
 function Period({ label, value }: { label: string; value: PublicationPeriod }) {
   return (
     <tr className="border-t border-border">
-      <th scope="row" className="py-2 text-left font-medium">{label}
+      <th scope="row" className="py-2 text-start font-medium">{label}
         <span className="block text-xs font-normal text-text-muted">{value.start} – {value.end}</span>
       </th>
       <td>{value.count}</td><td>{value.corpus}</td><td>{value.share == null ? "—" : percent(value.share)}</td>
@@ -79,12 +79,12 @@ function Comparison({ id }: { id: string }) {
       ) : !data ? <p role="status">{t("watchlists:radarTrends.loading", "Comparing publications…")}</p> : (
         <>
           <div className="overflow-x-auto">
-            <table className="w-full text-right text-sm tabular-nums">
-              <caption className="pb-2 text-left text-text-muted">
+            <table className="w-full text-end text-sm tabular-nums">
+              <caption className="pb-2 text-start text-text-muted">
                 {t("watchlists:radarTrends.scope", "Completed UTC days. Share is the topic’s fraction of distinct papers across active topics in this Watchlist.")}
               </caption>
               <thead><tr>
-                <th scope="col" className="text-left">{t("watchlists:radarTrends.period", "Publication period")}</th>
+                <th scope="col" className="text-start">{t("watchlists:radarTrends.period", "Publication period")}</th>
                 <th scope="col">{t("watchlists:radarTrends.topic", "Topic")}</th>
                 <th scope="col">{t("watchlists:radarTrends.total", "Watchlist")}</th>
                 <th scope="col">{t("watchlists:radarTrends.share", "Share")}</th>

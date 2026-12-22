@@ -234,3 +234,40 @@ it("preserves a zero daily model budget when changing the schedule", async () =>
   fireEvent.click(button("Save monitor"))
   await waitFor(() => expect(requests("PATCH")[0].body?.limits).toMatchObject({ cards_per_day: 0 }))
 })
+
+it("waits for slow providers, which the server asks one after another", async () => {
+  await openSearch()
+  fireEvent.click(button("Remove unsupported sources"))
+  fireEvent.click(await screen.findByRole("button", { name: "Preview search" }))
+  await screen.findByText("Irrigation timing")
+  expect(requests("POST")[0]).toMatchObject({ timeoutMs: 60000 })
+})
+
+it.each([[undefined, 20], [7, 7]])("keeps the daily card budget usable while no model is set up", async (saved, sent) => {
+  const [item] = fixture.monitors.items
+  const spec = { ...item.spec, limits: { ...item.spec.limits, cards_per_day: saved ?? 20 } }
+  const fallback = request.getMockImplementation()!
+  request.mockImplementation(async req => req.method === "GET" && req.path.includes("/academic/monitors")
+    ? { ...fixture.monitors, items: saved == null ? [] : [{ ...item, spec }],
+        settings: { ...fixture.monitors.settings, provider: "", model: "" } }
+    : fallback(req))
+  if (saved == null) {
+    await openSearch()
+    fireEvent.click(button("Remove unsupported sources"))
+  } else {
+    render(<AcademicMonitors watchlistId={12} />)
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }))
+  }
+  fireEvent.click(await screen.findByRole("button", { name: "Preview search" }))
+  await screen.findByText("Irrigation timing")
+  expect(requests("POST")[0].body).toMatchObject({ limits: { cards_per_day: sent } })
+})
+
+it("says when paper monitors cannot be loaded and offers a retry", async () => {
+  request.mockRejectedValueOnce({ status: 503 })
+  render(<AcademicMonitors />)
+  await screen.findByText(/The server could not complete this/)
+  fireEvent.click(button("Retry loading monitors"))
+  await screen.findByText("maize")
+  expect(screen.queryByText(/The server could not complete this/)).toBeNull()
+})

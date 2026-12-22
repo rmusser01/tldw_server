@@ -3971,6 +3971,8 @@
     "noSample": "Aucun article dans cette fenêtre.",
     "now": "Vérifier maintenant",
     "offline": "Impossible de joindre le serveur. Vérifiez votre connexion et réessayez.",
+    "full": "Votre espace de stockage est plein. Libérez de l’espace, puis réessayez.",
+    "serverError": "Le serveur n’a pas pu terminer cette opération. Réessayez dans un instant.",
     "overdue": "En retard depuis le {{date}}. Rattrapage en attente.",
     "partial": "Couverture partielle",
     "partialPreview": "Couverture partielle. L’enregistrement conserve tous les fournisseurs sélectionnés.",

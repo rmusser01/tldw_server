@@ -263,6 +263,8 @@
     "noSample": "No papers in this window.",
     "now": "Check now",
     "offline": "Could not reach the server. Check your connection and retry.",
+    "full": "Your storage is full. Free some space, then retry.",
+    "serverError": "The server could not complete this. Retry in a moment.",
     "overdue": "Overdue since {{date}}. Catch-up is pending.",
     "partial": "Partial coverage",
     "partialPreview": "Partial coverage. Saving keeps every selected provider.",

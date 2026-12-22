@@ -3971,6 +3971,8 @@
     "noSample": "Nenhum artigo nesta janela.",
     "now": "Verificar agora",
     "offline": "Não foi possível acessar o servidor. Verifique sua conexão e tente novamente.",
+    "full": "Seu armazenamento está cheio. Libere espaço e tente novamente.",
+    "serverError": "O servidor não conseguiu concluir esta ação. Tente novamente em instantes.",
     "overdue": "Atrasada desde {{date}}. A recuperação está pendente.",
     "partial": "Cobertura parcial",
     "partialPreview": "Cobertura parcial. Ao salvar, todos os provedores selecionados são mantidos.",

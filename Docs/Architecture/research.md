@@ -83,9 +83,9 @@ OpenAlex reconstruction accepts primary-location license values `cc0`, `cc-by`, 
 
 ### Research Radar monitoring (Phase 2, private deployment)
 
-[ADR-352](../ADR/352-research-radar-monitoring-and-identity.md) proposes the persistence contract. The feature is disabled by default. Tables are additive on the existing Watchlists SQLite or PostgreSQL content backend. Setup requires a maintenance worker, the Workflows recurring scheduler and the core Scheduler. There is no separate cron per provider.
+[ADR-352](../ADR/352-research-radar-monitoring-and-identity.md) proposes the persistence contract. The feature is on by default. Tables are additive on the existing Watchlists SQLite or PostgreSQL content backend. Setup requires a maintenance worker, the Workflows recurring scheduler and the core Scheduler. There is no separate cron per provider.
 
-**Rollout.** Upgrade all API processes, schedule producers and workers before activation. Set the same dedicated, randomly generated Fernet key in `RESEARCH_RADAR_CONTINUATION_KEY` across these processes using the deployment secret store. Set `RESEARCH_RADAR_ENABLED=1` and restart. Keep the key separate from authentication keys. Use `RESEARCH_RADAR_GRACE_MINUTES` to change the 30-minute overdue grace (0–1440). Configure OpenAlex access as above. Searches send terms and provider filters to the selected upstreams. A missing or invalid key disables the routes and dispatch.
+**Rollout.** A single-process install needs no setup. On a fleet, set `RESEARCH_RADAR_ENABLED=0`, upgrade all API processes, schedule producers and workers, then remove the setting and restart. Radar derives its sealing key from the server's auth secret, which every process already shares. To rotate it separately, set the same dedicated, randomly generated Fernet key in `RESEARCH_RADAR_CONTINUATION_KEY` on every process using the deployment secret store. Use `RESEARCH_RADAR_GRACE_MINUTES` to change the 30-minute overdue grace (0–1440). Configure OpenAlex access as above. Searches send terms and provider filters to the selected upstreams. An invalid dedicated key, or a server without any auth secret, disables the routes and dispatch.
 
 **Example.** With an existing owner-visible, active Watchlist, post the `query` and optional `limits` from this example to `/api/v1/watchlists/academic/preview`. Examine each provider's status and sample. Then submit the full object to `/api/v1/watchlists/academic/monitors` using a fresh confirmation key.
 
@@ -117,7 +117,7 @@ Worker continuations use a separate authenticated purpose and remain resumable b
 
 ### Daily reading and delivery (Phase 3, private deployment)
 
-The [daily selection decision](../ADR/353-research-radar-daily-selection.md) uses the same capability and continuation key as monitoring. Upgrade API, maintenance, Jobs and Scheduler processes together. Leave the capability off until all processes understand the new scope. Use the [Phase 4 runbook](../Runbooks/research_radar.md) before enabling the first release.
+The [daily selection decision](../ADR/353-research-radar-daily-selection.md) uses the same capability and continuation key as monitoring. Upgrade API, maintenance, Jobs and Scheduler processes together. Set `RESEARCH_RADAR_ENABLED=0` until all processes understand the new scope. See the [runbook](../Runbooks/research_radar.md).
 
 1. Preview a search from Watchlists setup or Discovery. An optional `schedule` on preview returns `next_run_at`. Check the sample and confirm the Watchlist, schedule and provider limits. Preview does not save a search.
 2. Leave analysis off to collect metadata without model calls. To offer abstract analysis, set `RESEARCH_RADAR_CARD_PROVIDER` and `RESEARCH_RADAR_CARD_MODEL` to a configured gateway destination and restart the maintenance worker. Choose identifiers suitable for display. The monitor list exposes these names in `settings`. Users must opt in with `analysis_enabled: true` and a matching `analysis_target` containing `provider` and `model`. A changed target needs fresh confirmation. An external provider receives the permitted abstract and its opaque version. Radar never downloads a PDF for this step.

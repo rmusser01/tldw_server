@@ -205,6 +205,14 @@ class CrossrefDiscoveryAdapter:
         return _normalize_records(_items_from_tuple_result(result), provider="crossref")
 
 
+# Words a full-text index usually leaves out. Requiring one could match nothing.
+_ARXIV_STOP_WORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "if", "in", "into", "is", "it", "no", "not",
+    "of", "on", "or", "such", "that", "the", "their", "then", "there", "these", "they", "this", "to", "was",
+    "will", "with",
+}
+
+
 class ArxivDiscoveryAdapter:
     """Discovery adapter for the existing arXiv helper."""
 
@@ -229,7 +237,9 @@ class ArxivDiscoveryAdapter:
 
         from .monitoring import ProviderPage
 
-        terms = [f'all:"{query.text}"']
+        # Ask for every word in any order, as OpenAlex does. Quotes keep operators literal.
+        words = [w for w in query.text.split() if re.search(r"\w", w) and w.lower() not in _ARXIV_STOP_WORDS]
+        terms = [f'all:"{word}"' for word in words or [query.text]]
         if query.category:
             terms.append(f"cat:{query.category}")
         terms.append(f"submittedDate:[{query.start:%Y%m%d}0000 TO {query.end:%Y%m%d}2359]")

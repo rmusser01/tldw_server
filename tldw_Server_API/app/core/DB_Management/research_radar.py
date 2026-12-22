@@ -5,14 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from contextlib import contextmanager
+import sqlite3
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from .backends.base import DatabaseBackend
     from .Watchlists_DB import WatchlistsDatabase
 
 
@@ -104,6 +107,36 @@ def ensure_radar_schema(backend: Any) -> None:
     with backend.transaction() as conn:
         for statement in (*_SCHEMA, *CARD_SCHEMA, *BRIEFING_SCHEMA, *HANDOFF_SCHEMA):
             backend.execute(statement, (), connection=conn)
+
+
+_ACTIVITY = """SELECT
+    EXISTS(SELECT 1 FROM radar_monitors WHERE owner_id=?) AS used,
+    EXISTS(SELECT 1 FROM radar_monitors m
+        JOIN scrape_jobs j ON j.user_id=m.owner_id AND j.id=m.job_id
+        JOIN watchlists w ON w.user_id=j.user_id AND w.id=j.watchlist_id
+        WHERE m.owner_id=? AND (m.status='pending'
+            OR (m.status='active' AND m.due_at<=? AND j.active=1 AND w.status='active'))) AS overdue,
+    EXISTS(SELECT 1 FROM radar_briefings WHERE owner_id=? AND state='pending' AND retry_at<=?) AS unsent"""
+
+
+def radar_activity(owner: int, store: Path | DatabaseBackend, at: datetime) -> tuple[bool, bool]:
+    """Report whether an owner uses Radar, and whether a sweep has work to do for them now.
+
+    Every account is asked once a minute. Opening a normal store would keep one connection per
+    thread for each of them, so a SQLite file is read here and closed again, without migrating it.
+    """
+    args = (str(owner), str(owner), at.isoformat(), str(owner), at.isoformat())
+    if isinstance(store, Path):
+        with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
+            names = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='radar_briefings'"
+            row = conn.execute(_ACTIVITY, args).fetchone() if conn.execute(names).fetchone() else None
+            used, overdue, unsent = row or (False, False, False)
+    else:
+        if not store.execute("SELECT to_regclass('public.radar_briefings') AS present").rows[0]["present"]:
+            return False, False
+        found = store.execute(_ACTIVITY, args).rows[0]
+        used, overdue, unsent = found["used"], found["overdue"], found["unsent"]
+    return bool(used), bool(overdue or unsent)
 
 
 class RadarCatalog:
@@ -771,7 +804,7 @@ class RadarStore(RadarCatalog):
                 prior
                 and prior["status"] != "cancelled"
                 and (
-                    prior["status"] not in ("overdue", "running")
+                    prior["status"] not in ("overdue", "running", "failed")
                     or datetime.fromisoformat(prior["updated_at"]) > at - timedelta(minutes=15)
                 )
             ):

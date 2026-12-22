@@ -258,3 +258,35 @@ def test_ranking_snapshot_and_cleanup_follow_membership(database):
     assert ledger.snapshot(wid)[0] == judged
     store.purge(origin["id"], 2)
     assert ledger.reset(wid) == 0 and len(ledger.snapshot(second["watchlist_id"])[1]) == 3
+
+
+def test_activity_reports_only_work_a_sweep_can_do(database, tmp_path):
+    """The probe is what keeps idle accounts out of the once-a-minute sweep."""
+    from datetime import datetime, timezone
+
+    from tldw_Server_API.app.core.DB_Management.research_radar import radar_activity
+
+    at = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+    sqlite = database.backend.backend_type == BackendType.SQLITE
+    place = tmp_path / "content.db" if sqlite else database.backend
+
+    def activity():
+        return radar_activity(1, place, at)
+
+    assert activity() == (False, False)
+    store = RadarStore(database)
+    wl = database.create_watchlist(name="Daily").id
+    row = store.create(spec(wl), "confirm")
+    assert activity() == (True, True)
+    database.set_job_schedule_id(row["job_id"], "g1")
+    store.activate(row["id"], 1, "g1", "2026-12-20T12:00:01+00:00")
+    assert activity() == (True, False)
+    assert radar_activity(1, place, at.replace(second=1)) == (True, True)
+    assert radar_activity(2, place, at.replace(second=1)) == (False, False)
+    database.delete_watchlist(wl)
+    assert radar_activity(1, place, at.replace(second=1)) == (True, False)
+    database.backend.execute(
+        "INSERT INTO radar_briefings(owner_id,id,monitor_id,watchlist_id,run_id,slot,state,retry_at,snapshot_json)"
+        " VALUES ('1','b','m',1,1,'2026-12-20','pending','2026-12-20T11:00:00+00:00','{}')"
+    )
+    assert activity() == (True, True)

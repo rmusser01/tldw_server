@@ -28,7 +28,7 @@ export function AcademicPreview({ preview, spec, onApprove }: {
             {sample?.status === "complete" && !sample.results.length && (
               <p>{t("watchlists:radar.noSample", "No papers in this window.")}</p>
             )}
-            <ul className="list-disc pl-5">
+            <ul className="list-disc ps-5">
               {sample?.results.map((paper, index) => (
                 <li key={index} className="break-words">
                   <span>{paper.title}</span>{" "}

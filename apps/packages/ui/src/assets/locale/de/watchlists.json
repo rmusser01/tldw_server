@@ -3968,6 +3968,8 @@
     "noSample": "Keine Artikel in diesem Zeitfenster.",
     "now": "Jetzt prüfen",
     "offline": "Der Server ist nicht erreichbar. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+    "full": "Ihr Speicher ist voll. Geben Sie Speicherplatz frei und versuchen Sie es erneut.",
+    "serverError": "Der Server konnte dies nicht abschließen. Versuchen Sie es in Kürze erneut.",
     "overdue": "Überfällig seit {{date}}. Das Nachholen steht aus.",
     "partial": "Teilweise Abdeckung",
     "partialPreview": "Teilweise Abdeckung. Beim Speichern bleiben alle ausgewählten Anbieter erhalten.",

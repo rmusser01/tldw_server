@@ -3968,6 +3968,8 @@
     "noSample": "Ingen artikler i dette vinduet.",
     "now": "Sjekk nå",
     "offline": "Kunne ikke nå serveren. Sjekk tilkoblingen og prøv igjen.",
+    "full": "Lagringsplassen din er full. Frigjør plass, og prøv igjen.",
+    "serverError": "Serveren kunne ikke fullføre dette. Prøv igjen om et øyeblikk.",
     "overdue": "Forfalt siden {{date}}. Innhenting venter.",
     "partial": "Delvis dekning",
     "partialPreview": "Delvis dekning. Lagring beholder alle valgte leverandører.",

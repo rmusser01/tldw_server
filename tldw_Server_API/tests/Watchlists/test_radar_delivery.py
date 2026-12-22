@@ -280,10 +280,11 @@ async def test_health_restores_waiting_delivery_after_scheduler_restart(daily, m
     stop = asyncio.Event()
 
     async def owners():
-        stop.set()
         yield 17, None, ()
+        stop.set()
 
     monkeypatch.setattr(health, "_owners", owners)
+    monkeypatch.setattr(health, "radar_activity", lambda *_: (True, False))
     await restarted.start()
     try:
         assert (await restarted.get_queue_status("watchlists"))["size"] == 1

@@ -397,6 +397,7 @@ async def test_worker_processes_actual_admission(scenario, monkeypatch):
     stop = asyncio.Event()
     monkeypatch.setattr(worker_utils, "jobs_manager_from_env", lambda: manager)
     monkeypatch.setattr(inventory, "_owners", one_owner)
+    monkeypatch.setattr(worker, "radar_activity", lambda *_: (True, True))
     handle = asyncio.create_task(worker.run_card_worker(stop))
     try:
         for _ in range(100):
@@ -455,3 +456,22 @@ async def test_lost_lease_during_owner_lock_wait_does_not_consume_budget(scenari
         await jobs.process(job, manager)
     assert store.card(match)["status"] == "pending"
     model.assert_not_awaited()
+
+
+def test_card_counts_rank_the_papers_once(scenario, monkeypatch):
+    """Updates asks for these counts on every visit, so ranking per page of 100 does not scale."""
+    store, *_, monitor, _, _ = scenario
+    ranked, sql = [], store._sql
+    monkeypatch.setattr(store, "_sql", lambda c, q, *a: (ranked.append(q) if "ranked" in q else None) or sql(c, q, *a))
+    empty = store.summary(monitor["watchlist_id"])
+    assert (empty["pending"], empty["ready"], empty["oldest_pending_at"], ranked) == (0, 0, None, [])
+    records = [
+        {"provider": "openalex", "record_id": f"W{n}", "aliases": {"openalex": f"W{n}"}, "title": f"Trial {n}",
+         "abstract": TEXT, "metadata": {"abstract_status": "available", "abstract_locator": "abstract_inverted_index"}}
+        for n in range(101)
+    ]
+    run = store.db.list_runs_for_job(monitor["job_id"], 1, 0)[0][0].id
+    store.save_page(monitor, run, "openalex", 0, {}, records, baseline=False, reset=True)
+    ranked.clear()
+    assert store.summary(monitor["watchlist_id"])["pending"] == 101
+    assert len(ranked) == 1

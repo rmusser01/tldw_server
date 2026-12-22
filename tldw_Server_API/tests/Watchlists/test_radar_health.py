@@ -11,6 +11,15 @@ from tldw_Server_API.app.services import research_radar_health
 from tldw_Server_API.tests.Watchlists.test_radar_runs import scenario as scenario
 
 
+@pytest.fixture(autouse=True)
+def queue(monkeypatch):
+    """Report a free worker on the Radar queue without starting a real Scheduler."""
+    core = SimpleNamespace(submit=AsyncMock(return_value="queued"))
+    ready = AsyncMock(return_value=core)
+    monkeypatch.setattr(research_radar_health, "_radar_queue", ready)
+    return SimpleNamespace(core=core, ready=ready)
+
+
 @pytest.mark.parametrize(
     ("after", "wall", "expected"),
     [
@@ -66,13 +75,11 @@ async def test_missed_once_and_manual_does_not_clear(scenario, monkeypatch):
 
 
 @pytest.mark.parametrize(("day", "briefed"), [(3, True), (4, False)])
-async def test_recovery_on_the_same_day_still_publishes_that_days_briefing(scenario, monkeypatch, day, briefed):
+async def test_recovery_on_the_same_day_still_publishes_that_days_briefing(scenario, monkeypatch, queue, day, briefed):
     """An interrupted run or a clash with Check now must not cost the reader the day's briefing."""
     db, store, row, _ = scenario
     await radar.check_now(db, row["job_id"], "baseline")
-    core = SimpleNamespace(submit=AsyncMock(return_value="queued"))
-    monkeypatch.setattr(research_radar_health, "get_global_scheduler", AsyncMock(return_value=core))
-    monkeypatch.setattr(research_radar_health, "ensure_schedule_queue_worker", AsyncMock())
+    core = queue.core
     publish = AsyncMock()
     monkeypatch.setattr(radar, "publish_selection", publish)
     monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, day, 23, tzinfo=timezone.utc))
@@ -143,3 +150,95 @@ async def test_configurable_grace_and_health_counts(scenario, monkeypatch):
     submit.assert_not_awaited()
     assert counts["pending"] == 2 and counts["lag_seconds"] == 16200
     assert "overdue" not in store.get(row["id"])["health"]
+
+
+async def test_a_full_worker_pool_spends_no_recovery_attempt_and_blocks_nothing_else(scenario, monkeypatch, queue):
+    """Waiting for capacity must not count as trying, or a busy hour would drop the day."""
+    from datetime import timedelta
+
+    from tldw_Server_API.app.core.DB_Management.research_radar_briefings import BriefingStore
+    from tldw_Server_API.app.core.Scheduler.base.exceptions import SchedulerError
+
+    db, store, row, _ = scenario
+    publish = AsyncMock()
+    monkeypatch.setattr(radar, "publish_selection", publish)
+    monkeypatch.setattr(BriefingStore, "pending", lambda *_: ["waiting"])
+    start = radar.now()
+    queue.ready.side_effect = SchedulerError("No worker capacity")
+    for minute in range(0, 80, 16):
+        monkeypatch.setattr(radar, "now", lambda minute=minute: start + timedelta(minutes=minute))
+        await research_radar_health.check_health(db)
+    assert publish.await_count == 5
+    assert store.get(row["id"])["next_run_at"] == row["next_run_at"]
+    queue.ready.side_effect = None
+    await research_radar_health.check_health(db)
+    assert queue.core.submit.await_args.kwargs["payload"]["radar_occurrence"]["slot"] == "2026-10-03"
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_an_outage_at_the_scheduled_minute_is_retried_the_same_day(scenario, monkeypatch, queue, recovers):
+    """A laptop can wake before its network. One failed check must not cost the reader the day's briefing."""
+    from datetime import timedelta
+
+    from tldw_Server_API.app.core.Third_Party import Arxiv, OpenAlex
+
+    db, store, row, sample = scenario
+    await radar.check_now(db, row["job_id"], "baseline")
+    monkeypatch.setattr(radar, "publish_selection", AsyncMock())
+    start = radar.now()
+
+    def offline(*_, **__):
+        raise TimeoutError
+
+    async def run(occurrence):
+        return await radar.execute(db, row["job_id"], occurrence)
+
+    with monkeypatch.context() as network:
+        network.setattr(OpenAlex, "fetch_json_checked", offline)
+        network.setattr(Arxiv, "fetch_monitoring_entries", offline)
+        first = await run(radar.freeze_occurrence(db.get_job(row["job_id"]), "2026-10-03", "scheduled"))
+        assert first["status"] == "failed" and "academic_briefing_id" not in first
+        assert store.get(row["id"])["next_run_at"] == row["next_run_at"]
+        for minute in () if recovers else (16, 32, 48):
+            monkeypatch.setattr(radar, "now", lambda minute=minute: start + timedelta(minutes=minute))
+            await research_radar_health.check_health(db)
+            retried = await run(queue.core.submit.await_args.kwargs["payload"]["radar_occurrence"])
+            assert retried["status"] == "failed"
+    monkeypatch.setattr(radar, "now", lambda: start + timedelta(minutes=64))
+    sample[:] = [4]
+    await research_radar_health.check_health(db)
+    if recovers:
+        again = await run(queue.core.submit.await_args.kwargs["payload"]["radar_occurrence"])
+        assert again["academic_briefing_id"]
+    else:
+        assert queue.core.submit.await_count == 3
+        assert store.get(row["id"])["health"]["missed"]["reason"] == "retries_exhausted"
+    assert store.get(row["id"])["next_run_at"] == "2026-10-04T07:30:00+00:00"
+
+
+async def test_a_sweep_opens_no_store_without_radar_work(monkeypatch, tmp_path):
+    """Radar is on by default, so a sweep must cost idle accounts nothing that outlives it."""
+    import asyncio
+    import sqlite3
+    from contextlib import closing
+
+    opened, stop = [], asyncio.Event()
+    paths = [tmp_path / f"{owner}.db" for owner in (1, 2)]
+    for path in paths:
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("CREATE TABLE Media (id INTEGER)")
+
+    async def owners():
+        for owner, path in enumerate(paths, 1):
+            yield owner, path, ()
+        stop.set()
+
+    restore = AsyncMock()
+    monkeypatch.setattr(radar, "enabled", lambda: True)
+    monkeypatch.setattr(research_radar_health, "_owners", owners)
+    monkeypatch.setattr(research_radar_health, "_restore_queue_workers", restore)
+    monkeypatch.setattr(research_radar_health.blocked_owners, "owner_blocked_async", AsyncMock(return_value=False))
+    monkeypatch.setattr(research_radar_health.WatchlistsDatabase, "for_user", opened.append)
+    await asyncio.wait_for(research_radar_health.run_health_worker(stop), timeout=5)
+    assert opened == []
+    restore.assert_not_awaited()

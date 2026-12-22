@@ -3968,6 +3968,8 @@
     "noSample": "Ingen artikler i dette vindue.",
     "now": "Tjek nu",
     "offline": "Kunne ikke få forbindelse til serveren. Tjek din forbindelse, og prøv igen.",
+    "full": "Dit lager er fuldt. Frigør plads, og prøv igen.",
+    "serverError": "Serveren kunne ikke fuldføre dette. Prøv igen om et øjeblik.",
     "overdue": "Forsinket siden {{date}}. Indhentning afventer.",
     "partial": "Delvis dækning",
     "partialPreview": "Delvis dækning. Når du gemmer, bevares alle valgte udbydere.",

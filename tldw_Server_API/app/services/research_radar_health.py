@@ -11,9 +11,11 @@ from zoneinfo import ZoneInfo
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.DB_Management.research_radar import radar_activity
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
-from tldw_Server_API.app.core.Scheduler import get_existing_global_scheduler, get_global_scheduler
+from tldw_Server_API.app.core.Scheduler import Scheduler, get_existing_global_scheduler, get_global_scheduler
+from tldw_Server_API.app.core.Scheduler.base.exceptions import SchedulerError
 from tldw_Server_API.app.core.Scheduler.handlers.watchlists import RADAR_HANDLER, RADAR_QUEUE
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Watchlists.pipeline import academic_job_enabled
@@ -26,6 +28,13 @@ from tldw_Server_API.app.services.lifecycle_workers import ShutdownPhase
 from tldw_Server_API.app.services.startup_cleanup_workers import maintenance_worker_default
 from tldw_Server_API.app.services.watchlist_output_enrichment_recovery import _owners
 from tldw_Server_API.app.services.workflows_scheduler import ensure_schedule_queue_worker
+
+
+async def _radar_queue() -> Scheduler:
+    """Return the Scheduler once the Radar queue has a worker, or raise SchedulerError."""
+    core = await get_global_scheduler()
+    await ensure_schedule_queue_worker(core, RADAR_QUEUE)
+    return core
 
 
 async def submit_catchup(db: WatchlistsDatabase, job: JobRow, slot: str) -> str:
@@ -44,8 +53,7 @@ async def submit_catchup(db: WatchlistsDatabase, job: JobRow, slot: str) -> str:
     ):
         raise ValueError("invalid_radar_catchup")
     today = now().astimezone(ZoneInfo(job.schedule_timezone or "UTC")).date().isoformat()
-    core = await get_global_scheduler()
-    await ensure_schedule_queue_worker(core, RADAR_QUEUE)
+    core = await _radar_queue()
     return await core.submit(
         handler=RADAR_HANDLER,
         queue_name=RADAR_QUEUE,
@@ -96,12 +104,14 @@ async def check_health(db: WatchlistsDatabase) -> dict[str, Any]:
             slot = due.astimezone(ZoneInfo(row["spec"]["schedule"]["timezone"])).date().isoformat()
             following = academic_monitor.next_due(row["spec"]["schedule"], due).isoformat()
             try:
+                # Reserving counts as an attempt, so wait for a worker first.
+                await _radar_queue()
                 if await asyncio.to_thread(store.reserve_overdue, row, slot, at, following):
                     job = await asyncio.to_thread(db.get_job, row["job_id"])
                     if job.wf_schedule_id == row["generation"]:
                         queued += 1
                         await submit_catchup(db, job, slot)
-            except (KeyError, RuntimeError, ValueError, OSError):
+            except (KeyError, RuntimeError, ValueError, OSError, SchedulerError):
                 logger.warning("Radar catch-up deferred for job {}", row["job_id"])
         if len(rows) < 50:
             break
@@ -135,15 +145,21 @@ async def run_health_worker(stop: asyncio.Event) -> None:
     from tldw_Server_API.app.core.Watchlists import academic_monitor
 
     while not stop.is_set() and academic_monitor.enabled():
-        await _restore_queue_workers()
+        restored = False
         try:
-            async for owner, _, _ in _owners():
+            async for owner, place, _ in _owners():
                 if stop.is_set() or not academic_monitor.enabled():
                     return
                 try:
                     if await blocked_owners.owner_blocked_async(owner):
                         continue
                     with scoped_context(user_id=owner, is_admin=False):
+                        used, busy = await asyncio.to_thread(radar_activity, owner, place, academic_monitor.now())
+                        if used and not restored:
+                            restored = True
+                            await _restore_queue_workers()
+                        if not busy:
+                            continue
                         db = await asyncio.to_thread(WatchlistsDatabase.for_user, owner)
                         summary = await check_health(db)
                         if summary:
@@ -160,7 +176,7 @@ async def run_health_worker(stop: asyncio.Event) -> None:
 
 def _health_enabled(context: WorkerLifecycleContext) -> bool:
     """Run only on a capability-enabled server with background maintenance."""
-    if not maintenance_worker_default(context) or not env_flag_enabled("RESEARCH_RADAR_ENABLED"):
+    if not maintenance_worker_default(context) or not env_flag_enabled("RESEARCH_RADAR_ENABLED", default=True):
         return False
     from tldw_Server_API.app.core.Watchlists import academic_monitor
 

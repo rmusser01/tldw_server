@@ -92,7 +92,7 @@ export function AcademicMonitorEditor({
       rows.push(...result.items)
       if (!result.items.length || rows.length >= result.total) return rows
     }
-  }, { enabled: !monitor && !target })
+  }, { enabled: !target })
   const unsupported = sources.filter(name => !isRadarProvider(name))
   const providers = sources.filter(isRadarProvider)
   const incompatible = (providers.includes("arxiv") && (filters.orcid.trim() || filters.issn.trim())) ||
@@ -116,7 +116,9 @@ export function AcademicMonitorEditor({
     const search = {
       query,
       schedule: { local_time: value("time"), timezone: value("zone") },
-      limits: { initial_days: Number(value("days")), works_per_run: Number(value("works")), cards_per_day: Number(value("cards")) }
+      limits: { initial_days: Number(value("days")), works_per_run: Number(value("works")),
+        // The field is hidden while the server has no model. Keep a budget for when it does.
+        cards_per_day: fields.has("cards") ? Number(value("cards")) : original?.limits.cards_per_day ?? 20 }
     }
     const controller = new AbortController()
     operation.current = controller
@@ -192,7 +194,7 @@ export function AcademicMonitorEditor({
       <form onSubmit={event => void preview(event)} className="space-y-4">
         <fieldset disabled={Boolean(busy)} onChange={clear} className="space-y-3">
           {monitor || target ? (
-            <p>{t("watchlists:radar.destination", "Watchlist")} · {target?.name ?? monitor?.watchlist_id}</p>
+            <p>{t("watchlists:radar.destination", "Watchlist")} · {target?.name ?? choices.data?.find(w => w.id === monitor?.watchlist_id)?.name ?? `#${monitor?.watchlist_id}`}</p>
           ) : (
             <label className="block">{t("watchlists:radar.destination", "Watchlist")}
               <select className={fieldStyle} name="destination" required key={choices.data?.length}

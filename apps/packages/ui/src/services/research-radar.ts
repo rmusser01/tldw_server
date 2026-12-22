@@ -30,8 +30,17 @@ export async function fetchRadarMonitors(signal: AbortSignal): Promise<RadarMoni
   }
 }
 
+/** The server asks each provider in turn, with its own time limit. Outlast them to show partial coverage. */
+export const PREVIEW_TIMEOUT_MS = 60000
+
 export const previewRadarSearch = (body: RadarSearch, signal: AbortSignal) =>
-  bgRequest<RadarPreview>({ path: "/api/v1/watchlists/academic/preview", method: "POST", body, abortSignal: signal })
+  bgRequest<RadarPreview>({
+    path: "/api/v1/watchlists/academic/preview",
+    method: "POST",
+    body,
+    abortSignal: signal,
+    timeoutMs: PREVIEW_TIMEOUT_MS
+  })
 
 type Confirmation = RadarSpec & { identity_token?: string }
 type Edit = Omit<Confirmation, "watchlist_id"> | { paused: boolean } | { restore: true }

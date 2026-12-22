@@ -17,14 +17,14 @@ Each sweep opens every owner's store, and collected evidence has no retention li
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A sweep opens only stores with Radar work
-- [ ] #2 A documented retention limit removes old unreferenced evidence
-- [ ] #3 Tests cover many idle owners and evidence held by a saved briefing
+- [ ] #1 A documented retention limit removes old unreferenced evidence
+- [ ] #2 Tests cover many idle owners and evidence held by a saved briefing
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+The sweep part was fixed under TASK-17731: idle accounts are probed through a connection that is closed again.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary

@@ -93,4 +93,64 @@ describe("Academic papers alongside feeds", () => {
     expect(request.mock.calls.filter(([r]) => r.method === "POST").map(([r]) => r.path))
       .toEqual(["/api/v1/watchlists/academic/matches/a/retry"])
   })
+
+  const listing = (...items: { id: string; status: string; text: string }[]) => {
+    const [base] = fixture.monitors.items
+    const fallback = request.getMockImplementation()!
+    request.mockImplementation(async req => req.path.includes("/monitors?")
+      ? { ...fixture.monitors, items: items.map(({ id, status, text }) =>
+          ({ ...base, id, status, spec: { ...base.spec, query: { ...base.spec.query, text } } })) }
+      : fallback(req))
+  }
+
+  it("leaves deleted monitors out of Briefing and opens an active one before a paused one", async () => {
+    listing({ id: "gone", status: "deleted", text: "barley" }, { id: "idle", status: "paused", text: "rye" },
+      { id: "m1", status: "active", text: "maize" })
+    render(<AcademicBriefings watchlistId={12} />)
+    await screen.findByText("Irrigation timing, revised")
+    expect(screen.getByRole("combobox")).toHaveValue("m1")
+    expect(screen.queryByText(/barley/)).toBeNull()
+  })
+
+  it("names every search behind a Watchlist's updates", async () => {
+    listing({ id: "m1", status: "active", text: "maize" }, { id: "m2", status: "active", text: "wheat" })
+    render(<AcademicUpdates watchlistId={12} />)
+    expect(await screen.findByText("maize, wheat")).toBeInTheDocument()
+  })
+
+  it.each([AcademicUpdates, AcademicBriefings])("says when Radar cannot be loaded and offers a retry", async Section => {
+    request.mockRejectedValueOnce({ status: 503 })
+    render(<Section watchlistId={12} />)
+    expect(await screen.findByRole("alert")).toHaveTextContent(/server/i)
+    fireEvent.click(screen.getByRole("button", { name: "Retry loading monitors" }))
+    await screen.findByText(Section === AcademicUpdates ? "Irrigation timing" : "Irrigation timing, revised")
+  })
+
+  it("keeps an open paper when a background refresh fails, but not after access ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const pending = { ...paper, observations: [observation], card: { ...paper.card, status: "pending" } }
+      const fallback = request.getMockImplementation()!
+      let failure = 0
+      request.mockImplementation(async req => {
+        if (!req.path.endsWith("/matches/a")) return fallback(req)
+        if (failure) throw { status: failure }
+        return pending
+      })
+      render(<AcademicUpdates watchlistId={12} />)
+      fireEvent.click(await screen.findByRole("button", { name: "Irrigation timing" }))
+      await screen.findByRole("link", { name: "Irrigation timing, revised" })
+      const loads = () => request.mock.calls.filter(([r]) => r.path.endsWith("/matches/a")).length
+      failure = 503
+      const before = loads()
+      await vi.advanceTimersByTimeAsync(31000)
+      await waitFor(() => expect(loads()).toBeGreaterThan(before))
+      expect(screen.getByRole("link", { name: "Irrigation timing, revised" })).toBeInTheDocument()
+      failure = 404
+      await vi.advanceTimersByTimeAsync(31000)
+      await screen.findByText("Evidence unavailable")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -1,6 +1,6 @@
 """Scheduled selection over durable Watchlists membership and evidence."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -38,6 +38,7 @@ async def test_two_missed_days_and_rate_limit_preserve_late_results(scenario, pu
     await radar.check_now(db, job, "baseline")
     submit = AsyncMock(return_value="queued")
     monkeypatch.setattr(research_radar_health, "submit_catchup", submit)
+    monkeypatch.setattr(research_radar_health, "_radar_queue", AsyncMock())
     monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, 5, 7, tzinfo=timezone.utc))
     limited = Mock(side_effect=ThirdPartyHTTPStatusError(429, retry_after="3600"))
     with monkeypatch.context() as provider:
@@ -127,8 +128,6 @@ async def test_slot_survives_edit_and_omitted_works_are_covered(scenario, public
 
 
 async def test_interruption_recovers_once_without_collection_or_replacing_evidence(scenario, monkeypatch):
-    from datetime import timedelta
-
     from tldw_Server_API.app.core.DB_Management.research_radar_cards import CardStore
     from tldw_Server_API.app.core.Watchlists import academic_delivery
 
@@ -159,8 +158,6 @@ async def test_interruption_recovers_once_without_collection_or_replacing_eviden
 @pytest.mark.parametrize("finished", [True, False])
 async def test_briefing_waits_a_bounded_time_for_its_cards(scenario, monkeypatch, finished):
     """Cards start after collection, so an immediate briefing could only say that analysis is pending."""
-    from datetime import timedelta
-
     from tldw_Server_API.app.core.DB_Management.research_radar_cards import CardStore
     from tldw_Server_API.app.core.Watchlists import academic_delivery
 
@@ -203,6 +200,15 @@ async def test_failed_day_preserves_manual_matches_for_partial_recovery(scenario
 
     monkeypatch.setattr(Arxiv, "fetch_monitoring_entries", timeout)
     assert (await radar.execute(db, job, scheduled(row)))["status"] == "failed"
+    # The failed day stays due until its three retries are spent. Only then may the next day run.
+    retry = AsyncMock()
+    monkeypatch.setattr(research_radar_health, "submit_catchup", retry)
+    monkeypatch.setattr(research_radar_health, "_radar_queue", AsyncMock())
+    for minute in (16, 32, 48, 64):
+        at = datetime(2026, 10, 3, 12, tzinfo=timezone.utc) + timedelta(minutes=minute)
+        monkeypatch.setattr(radar, "now", lambda at=at: at)
+        await research_radar_health.check_health(db)
+    assert retry.await_count == 3
     publication.assert_not_awaited()
     sample[:] = [8]
     monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, 4, 12, tzinfo=timezone.utc))

@@ -950,6 +950,15 @@ async def get_existing_global_scheduler() -> Optional[Scheduler]:
         return _GLOBAL_SCHEDULER
 
 
+async def ensure_schedule_queue_worker(core: Scheduler, queue_name: str) -> None:
+    """Require real queue capacity without downscaling existing workers."""
+    pool = core.worker_pool
+    workers = pool.get_status().get("workers_by_queue", {}) if pool else {}
+    if workers.get(queue_name, 0) < 1:
+        if await core.scale_workers(1, queue_name) < 1:
+            raise SchedulerError(f"No worker capacity for queue {queue_name}")
+
+
 async def stop_global_scheduler() -> None:
     """Stop and clear the process-global Scheduler instance (primarily for tests)."""
     global _GLOBAL_SCHEDULER

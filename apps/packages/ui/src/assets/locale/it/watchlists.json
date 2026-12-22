@@ -3971,6 +3971,8 @@
     "noSample": "Nessun articolo in questa finestra.",
     "now": "Controlla ora",
     "offline": "Impossibile raggiungere il server. Controlla la connessione e riprova.",
+    "full": "Lo spazio di archiviazione è pieno. Libera spazio e riprova.",
+    "serverError": "Il server non è riuscito a completare l’operazione. Riprova tra poco.",
     "overdue": "In ritardo dal {{date}}. Recupero in attesa.",
     "partial": "Copertura parziale",
     "partialPreview": "Copertura parziale. Il salvataggio mantiene tutti i provider selezionati.",

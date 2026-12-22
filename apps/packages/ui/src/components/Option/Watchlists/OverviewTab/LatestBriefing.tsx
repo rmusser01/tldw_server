@@ -1060,7 +1060,8 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
             </Button>
           ))}
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Tooltip
+            {/* A manual paper check adds to the next briefing. It never makes or sends one. */}
+            {!metadata.academic_briefing_id && <Tooltip
               title={
                 deliveryRows.length > 0
                   ? t(
@@ -1085,7 +1086,7 @@ export const LatestBriefing: React.FC<LatestBriefingProps> = ({
                   ? t("watchlists:overview.latest.actions.runDeliverNow", "Run & deliver now")
                   : t("watchlists:overview.latest.actions.testNow", "Run now")}
               </Button>
-            </Tooltip>
+            </Tooltip>}
             <Popover
               trigger="click"
               placement="bottomRight"

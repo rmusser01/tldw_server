@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
 from typing import Annotated, Any
@@ -86,6 +85,7 @@ from tldw_Server_API.app.core.Watchlists import (
     academic_ranking,
     academic_trends,
 )
+from tldw_Server_API.app.core.Watchlists.radar_confirmation import continuation_key
 from tldw_Server_API.app.services import research_radar_monitors
 
 
@@ -233,8 +233,8 @@ def list_matches(
     if (watchlist_id is None) == (run_id is None):
         raise HTTPException(422, "select_watchlist_or_run")
     try:
-        tokens = Fernet(os.environ["RESEARCH_RADAR_CONTINUATION_KEY"].encode())
-    except (KeyError, ValueError):
+        tokens = Fernet(continuation_key())
+    except ValueError:
         raise HTTPException(503, "radar_cursor_unavailable") from None
     scope = ["radar-matches-v1", db.user_id, watchlist_id, run_id]
     offset = 0

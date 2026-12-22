@@ -671,6 +671,12 @@
   "radar_offline": {
     "message": "Could not reach the server. Check your connection and retry."
   },
+  "radar_full": {
+    "message": "Your storage is full. Free some space, then retry."
+  },
+  "radar_serverError": {
+    "message": "The server could not complete this. Retry in a moment."
+  },
   "radar_overdue": {
     "message": "Overdue since {{date}}. Catch-up is pending."
   },

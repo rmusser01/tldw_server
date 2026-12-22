@@ -32,7 +32,7 @@ Assign each eligible Watchlist membership to its first discovering monitor and f
 - Prefer an observation with an abstract over a newer one without, so that a second provider cannot hide a finished analysis.
 - Preserve the resolved UTC instant, timezone, generation and original run. Recheck generation at dispatch. Recover unfinished publication from the frozen selection and reuse Watchlists channel receipts. An uncertain send requires explicit confirmation.
 - Bind opt-in to the configured provider and model. Use Jobs admission under ADR-094, model routing under ADR-025 and egress rules under ADR-026. Keep evidence links version-specific. An updated live card cannot replace a frozen quotation.
-- Keep the capability disabled during mixed-version deployment. Roll back by stopping Radar dispatch and retaining the additive tables. Existing feed run keys and evidence remain unchanged.
+- Set `RESEARCH_RADAR_ENABLED=0` during mixed-version deployment. Roll back by stopping Radar dispatch and retaining the additive tables. Existing feed run keys and evidence remain unchanged.
 
 ## Follow-up
 

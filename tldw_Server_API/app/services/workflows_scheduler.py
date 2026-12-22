@@ -51,7 +51,12 @@ from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import (
     WorkflowSchedule,
     WorkflowsSchedulerDB,
 )
-from tldw_Server_API.app.core.Scheduler import Scheduler, SchedulerError, get_global_scheduler
+from tldw_Server_API.app.core.Scheduler import (
+    Scheduler,
+    SchedulerError,
+    ensure_schedule_queue_worker,
+    get_global_scheduler,
+)
 from tldw_Server_API.app.core.Scheduler.handlers import (
     acp as _ensure_acp_handlers,  # noqa: F401 - importing the handler registers acp_run
 )
@@ -152,15 +157,6 @@ def watchlist_submission_job(owner: int, job_id: int) -> tuple[JobRow | None, bo
         return job, academic_job_enabled(db, job)
 
 
-async def ensure_schedule_queue_worker(core: Scheduler, queue_name: str) -> None:
-    """Require real queue capacity without downscaling existing workers."""
-    pool = core.worker_pool
-    workers = pool.get_status().get("workers_by_queue", {}) if pool else {}
-    if workers.get(queue_name, 0) < 1:
-        if await core.scale_workers(1, queue_name) < 1:
-            raise SchedulerError(f"No worker capacity for queue {queue_name}")
-
-
 _CRON_LEASE = "workflows:recurring-cron"
 
 
@@ -203,7 +199,7 @@ class _RadarDailyTrigger(RecurringCronTrigger):
 def _recurring_trigger(schedule: WorkflowSchedule) -> RecurringCronTrigger:
     """Use the daily clock only for managed Radar jobs, never generic workflow inputs."""
     if (
-        schedule.managed_watchlist_job_id is not None and env_flag_enabled("RESEARCH_RADAR_ENABLED")
+        schedule.managed_watchlist_job_id is not None and env_flag_enabled("RESEARCH_RADAR_ENABLED", default=True)
         and build_schedule_payload(schedule)["inputs"].get("radar_daily_v1") is True
     ):
         return _RadarDailyTrigger(schedule.cron, schedule.timezone or "UTC")

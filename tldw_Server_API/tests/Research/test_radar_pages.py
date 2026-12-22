@@ -317,7 +317,7 @@ async def test_arxiv_uses_submission_clock(monkeypatch: pytest.MonkeyPatch, moni
         assert kwargs["request_slot"] is Arxiv._arxiv_request_slot
         params = kwargs["params"]
         assert params["sortBy"] == "submittedDate" and params["start"] == 0
-        assert 'all:"water saving"' in params["search_query"]
+        assert params["search_query"].startswith('all:"water" AND all:"saving" AND cat:')
         assert "cat:cs.AI" in params["search_query"]
         assert "submittedDate:[202610010000 TO 202610032359]" in params["search_query"]
         return httpx.Response(200, content=body)
@@ -501,3 +501,27 @@ async def test_unparseable_provider_link_is_counted(monkeypatch: pytest.MonkeyPa
     data["results"][0]["primary_location"]["landing_page_url"] = "https://[broken"
     page = await monitor.page("owner", query(), first.continuation)
     assert page.status == "complete" and page.skipped == 1 and not page.observations
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("effect of irrigation", 'all:"effect" AND all:"irrigation"'),
+        ("rice - (AWD)", 'all:"rice" AND all:"(AWD)"'),
+        ("maize OR all", 'all:"maize" AND all:"all"'),
+        ("to be", 'all:"to be"'),
+    ],
+)
+async def test_arxiv_finds_every_word_in_any_order(
+    monkeypatch: pytest.MonkeyPatch, monitor: DiscoveryMonitor, text: str, expected: str
+) -> None:
+    """Match papers as OpenAlex does. A literal phrase would report a false quiet day."""
+    seen: list[str] = []
+
+    def fetch(expression: str, offset: int, size: int) -> tuple[list[Any], int]:
+        seen.append(expression)
+        return [], 0
+
+    monkeypatch.setattr(Arxiv, "fetch_monitoring_entries", fetch)
+    await monitor.page("owner", query(provider="arxiv", text=text))
+    assert seen[0].split(" AND submittedDate")[0] == expected

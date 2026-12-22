@@ -15,6 +15,8 @@ from loguru import logger
 from ..DB_Management.backends.base import DatabaseError
 from ..DB_Management.research_radar import RadarStore
 from ..DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
+from ..testing import env_flag_enabled
+from .radar_confirmation import continuation_key
 
 if TYPE_CHECKING:
     from ..Research.discovery.models import DiscoveryResult
@@ -33,12 +35,12 @@ def now() -> datetime:
 
 
 def enabled() -> bool:
-    """Only explicitly enabled fleets with a dedicated shared key may dispatch."""
-    if os.getenv("RESEARCH_RADAR_ENABLED", "").lower() not in {"1", "true", "yes", "on"}:
+    """On unless an operator turns Radar off or the server has no usable sealing key."""
+    if not env_flag_enabled("RESEARCH_RADAR_ENABLED", default=True):
         return False
     try:
-        Fernet(os.environ["RESEARCH_RADAR_CONTINUATION_KEY"].encode())
-    except (ValueError, KeyError):
+        Fernet(continuation_key())
+    except ValueError:
         return False
     return True
 
@@ -53,7 +55,7 @@ def _reader() -> DiscoveryMonitor:
 
     if not enabled():
         raise RuntimeError("radar_disabled")
-    return ResearchDiscoveryService().monitoring(os.environ["RESEARCH_RADAR_CONTINUATION_KEY"].encode())
+    return ResearchDiscoveryService().monitoring(continuation_key())
 
 
 def next_due(schedule: dict[str, str], after: datetime) -> datetime:
@@ -451,8 +453,11 @@ async def execute(db: WatchlistsDatabase, job_id: int, occurrence: dict[str, str
             "revision": row["revision"],
             "complete_empty": status == "succeeded" and not found,
         }
+        # Keep a slot due when every provider failed, so health checks retry it within their three
+        # attempts. A citation watch may ask only once per day.
+        retry = status == "failed" and not row["spec"].get("citation")
         due = None
-        if trigger != "manual":
+        if trigger != "manual" and not retry:
             due = next_due(schedule, nominal).isoformat()
         preferences = {}
         if trigger == "scheduled":

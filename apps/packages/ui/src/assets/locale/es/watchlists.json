@@ -3971,6 +3971,8 @@
     "noSample": "No hay artículos en esta ventana.",
     "now": "Comprobar ahora",
     "offline": "No se pudo conectar con el servidor. Comprueba tu conexión y reintenta.",
+    "full": "Tu almacenamiento está lleno. Libera espacio y vuelve a intentarlo.",
+    "serverError": "El servidor no pudo completar esta acción. Vuelve a intentarlo en un momento.",
     "overdue": "Atrasada desde {{date}}. La puesta al día está pendiente.",
     "partial": "Cobertura parcial",
     "partialPreview": "Cobertura parcial. Al guardar se conservan todos los proveedores seleccionados.",

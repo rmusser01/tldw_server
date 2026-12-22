@@ -1,4 +1,5 @@
 import { bgRequest } from "@/services/background-proxy"
+import { PREVIEW_TIMEOUT_MS } from "@/services/research-radar"
 import { getRadarObservation } from "@/services/research-radar-handoff"
 import { requestScopeFields } from "@/services/tldw/domains/service-prompts"
 import type { RadarSelection } from "@/types/research-radar"
@@ -36,7 +37,8 @@ export async function exploreRadarPaper(
     path: `/api/v1/watchlists/academic/matches/${encodeURIComponent(matchId)}/observations/${encodeURIComponent(observationId)}/explore`,
     method: "POST",
     body: { mode, intent },
-    abortSignal: signal
+    abortSignal: signal,
+    timeoutMs: PREVIEW_TIMEOUT_MS
   })
   if (result.provider !== "firecrawl" || result.match_id !== matchId ||
       result.observation_id !== observationId || result.mode !== mode || !Array.isArray(result.items)) {

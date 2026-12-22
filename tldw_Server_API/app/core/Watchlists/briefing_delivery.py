@@ -412,14 +412,12 @@ async def schedule_briefing_delivery(
             academic_delivery.require_current, watchlists_db, contract["academic"], occurrence.job_id
         )
     if scheduler is None:
-        from tldw_Server_API.app.core.Scheduler import get_global_scheduler
+        from tldw_Server_API.app.core.Scheduler import ensure_schedule_queue_worker, get_global_scheduler
 
         scheduler = await get_global_scheduler()
         if "academic" in contract:
             # Radar's dedicated collector never consumes general Watchlists deliveries.
             # Check capacity before claiming an attempt so a failed admission is retryable.
-            from tldw_Server_API.app.services.workflows_scheduler import ensure_schedule_queue_worker
-
             await ensure_schedule_queue_worker(scheduler, "watchlists")
     task_key = f"watchlists-briefing-delivery:{occurrence.user_id}:{occurrence.id}"
     stages = _read_stages(occurrence)

@@ -230,6 +230,26 @@ TASK-17033 and TASK-17041 to TASK-17052 hold the smaller findings.
 
 CI's type check had failed on the previous push. It runs without the application's dependencies, so four findings did not show locally. They are fixed and were checked with `mypy --no-site-packages`.
 
+## Code review and default · TASK-17731
+
+On 2026-12-22 the owner asked for an independent code review and for Radar to be on by default. Two reviewers read the backend and the UI at `a0d3403f343`. They found one critical problem, which only matters with Radar on for everyone:
+
+- **Critical.** The once-a-minute health sweep opened a lasting store for every account and thread. With 40 accounts, none using Radar, and a limit of 1,024 open files, the server failed on the fourth sweep. Idle accounts are now probed through a connection that is closed again. The same setup stays at 167 open files over six sweeps.
+- **Collection.** arXiv searched for the exact phrase. An outage at the scheduled minute lost that day's briefing. A full worker pool used up the recovery attempts.
+- **Card counts.** Opening Updates with 6,000 papers took 25 seconds. It now takes 1.8 seconds, or none without analysis.
+- **UI.** Preview gave up before slow providers could answer. A monitor saved without a model kept a zero card budget. A failed load hid paper monitors without a message. The latest briefing offered "Run now" for paper briefings, which a manual check never makes. Deleted monitors stayed in Briefing.
+
+TASK-17732 holds the remaining review findings. TASK-17733 covers settings reads and function sizes that exceed two ratchets already red on dev.
+
+| Check on 2026-12-22, after the fixes | Result |
+| --- | --- |
+| Radar backend suites, PostgreSQL cases included | All passed after two reruns. One test expected the next day to run while a failed day was still due, and now follows the retries. One property test hit its speed check on the busy machine and passed alone. |
+| Discovery and arXiv suites | 930 passed |
+| Startup and worker suites | 7 failed. All 7 fail the same way on an unmodified export of the base dev revision. |
+| Import layering | This branch's one new upward import was removed. The other problems are already on dev. |
+| Watchlists UI tests | 392 passed, 17 hit time limits under load. The three affected files then passed in full (87 tests) with longer limits. |
+| ruff, mypy, guards and Bandit | No new findings |
+
 ## Still required before expansion
 
 Use a new [candidate decision record](research_radar.md#first-release-decision-record) on the integrated build. The local checks above complement the existing fixture runs.

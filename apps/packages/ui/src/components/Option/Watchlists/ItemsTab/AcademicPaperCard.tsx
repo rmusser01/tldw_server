@@ -8,11 +8,13 @@ import {
   getCardSummary, getPaper, getPapers, getSelection, paperUrl, retryAnalysis,
   type Observation, type Paper, type RadarBriefing
 } from "@/services/research-radar-reading"
+import type { RadarMonitor } from "@/types/research-radar"
 import { AcademicCitationWatch } from "./AcademicCitationWatch"
 import { useAcademicRanking } from "./AcademicRanking"
 import { AcademicInspection } from "./AcademicInspection"
 import { AcademicExploration } from "./AcademicExploration"
 import { usePaperSelection } from "./AcademicHandoffDialog"
+import { RadarLoadError } from "../shared/RadarLoadError"
 import { isRadarProvider, providerNames, radarError, radarStatus } from "../shared/radar-labels"
 
 function verified(claim: Paper["card"]["claims"][number], source: Observation) {
@@ -185,7 +187,9 @@ function LivePaper({ id, watchlistId, refresh, result }: { id: string; watchlist
   const paper = result.data
   const observation = paper?.observations.find(o => o.id === paper.card?.observation_id)
   if (result.isLoading) return <p role="status">{t("watchlists:radarReading.loading", "Loading evidence…")}</p>
-  if (result.isError || !paper || !observation) return <p role="alert">{t("watchlists:radarReading.unavailable", "Evidence unavailable")}</p>
+  // Keep an open paper through a failed background refresh, but not once access to it has ended.
+  const ended = [401, 403, 404, 412].includes(Number((result.error as { status?: number } | null)?.status))
+  if (ended || !paper || !observation) return <p role="alert">{t("watchlists:radarReading.unavailable", "Evidence unavailable")}</p>
   const retry = async () => {
     setRetrying(true)
     setFailure("")
@@ -264,10 +268,18 @@ function RadarReading({ watchlistId, updates }: { watchlistId: number | null; up
   const monitors = useResearchRadar()
   const [choice, setChoice] = useState("")
   const options = (monitors.data?.items ?? []).filter(m => watchlistId == null || m.watchlist_id === watchlistId)
-  const choices = updates ? options.filter((m, i) => options.findIndex(x => x.watchlist_id === m.watchlist_id) === i) : options
+  // Updates list a whole Watchlist, deleted monitors included. A briefing belongs to one live monitor.
+  const choices = updates
+    ? options.filter((m, i) => options.findIndex(x => x.watchlist_id === m.watchlist_id) === i)
+    : options.filter(m => m.status !== "deleted")
+      .sort((a, b) => Number(b.status === "active") - Number(a.status === "active"))
+  const topic = (monitor: RadarMonitor) => updates
+    ? options.filter(m => m.watchlist_id === monitor.watchlist_id).map(m => m.spec.query.text).join(", ")
+    : monitor.spec.query.text
   const selected = choices.find(m => m.id === choice) ?? choices[0]
   const selection = useWatchlistsQuery("radarBriefing", selected?.id,
     ({ signal }) => getSelection(selected!.id, signal), { enabled: !!selected && !updates })
+  if (monitors.isError && !monitors.data) return <RadarLoadError query={monitors} />
   if (!selected) return null
   const rankingEnabled = monitors.isSuccess && monitors.data?.settings.ranking_enabled === true
   return <section className="space-y-3 rounded-xl border border-border bg-surface p-4">
@@ -279,9 +291,9 @@ function RadarReading({ watchlistId, updates }: { watchlistId: number | null; up
         ? <select className="min-h-11 max-w-full rounded-md border border-border bg-surface px-2 text-sm"
             aria-label={t("watchlists:radarReading.search", "Academic search")} value={selected.id}
             onChange={e => setChoice(e.target.value)}>
-            {choices.map(m => <option key={m.id} value={m.id}>{m.spec.query.text} · #{m.watchlist_id}</option>)}
+            {choices.map(m => <option key={m.id} value={m.id}>{topic(m)} · #{m.watchlist_id}</option>)}
           </select>
-        : <span className="text-sm text-text-muted">{selected.spec.query.text}</span>}
+        : <span className="text-sm text-text-muted">{topic(selected)}</span>}
     </header>
     {updates ? <PaperList key={selected.watchlist_id + ":" + rankingEnabled} id={selected.watchlist_id} rankingEnabled={rankingEnabled} />
       : selection.isError ? <p role="alert">{radarError(selection.error, t)}</p>

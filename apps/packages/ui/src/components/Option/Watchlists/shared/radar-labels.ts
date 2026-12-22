@@ -29,14 +29,18 @@ export function radarStatus(status: string, t: TFunction) {
 }
 
 export function radarError(error: unknown, t: TFunction) {
-  switch ((error as { status?: number })?.status) {
+  const status = Number((error as { status?: number })?.status)
+  switch (status) {
     case 401:
     case 403:
     case 404:
     case 412: return t("watchlists:radar.denied", "Access expired or unavailable. Check your account and Watchlist.")
     case 409: return t("watchlists:radar.conflict", "The monitor or Watchlist changed. Reopen it to review the current revision.")
+    case 413: return t("watchlists:radar.full", "Your storage is full. Free some space, then retry.")
     case 422: return t("watchlists:radar.invalid", "Check your filters, time zone and limits, then preview again.")
     case 429: return t("watchlists:radar.busy", "Too many requests. Wait a moment and retry.")
-    default: return t("watchlists:radar.offline", "Could not reach the server. Check your connection and retry.")
+    default: return status >= 500
+      ? t("watchlists:radar.serverError", "The server could not complete this. Retry in a moment.")
+      : t("watchlists:radar.offline", "Could not reach the server. Check your connection and retry.")
   }
 }

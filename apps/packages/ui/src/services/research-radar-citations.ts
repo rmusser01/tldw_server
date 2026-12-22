@@ -1,4 +1,5 @@
 import { bgRequest } from "@/services/background-proxy"
+import { PREVIEW_TIMEOUT_MS } from "@/services/research-radar"
 import { getRadarObservation } from "@/services/research-radar-handoff"
 import { requestScopeFields } from "@/services/tldw/domains/service-prompts"
 import type { RadarMonitor, RadarSearch, RadarSelection } from "@/types/research-radar"
@@ -35,7 +36,7 @@ function sameOptions(options: CitationOptions, { schedule, initial_days, works_p
 /** Reject a different seed, direction or budget before exposing a confirmation. */
 export async function previewCitationWatch(seed: CitationSeed, options: CitationOptions, signal: AbortSignal) {
   const { scope, path, request } = await citationRequest(seed, signal)
-  const result = await bgRequest<CitationPreview>({ ...request, path: `${path}/preview`, body: options })
+  const result = await bgRequest<CitationPreview>({ ...request, path: `${path}/preview`, body: options, timeoutMs: PREVIEW_TIMEOUT_MS })
   signal.throwIfAborted()
   if (result.match_id !== seed.matchId || result.observation_id !== seed.observationId ||
       result.seed_id !== seed.openalex || result.watchlist_id !== seed.watchlistId ||

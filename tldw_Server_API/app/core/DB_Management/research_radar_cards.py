@@ -74,6 +74,8 @@ class CardStore(RadarStore):
         exhausted = sum(spent.values()) >= config["cards_per_day"]
         if pending and exhausted:
             return
+        # A queue stops at its first eligible card. A count reads everything, and ranks it again per page.
+        size = 100 if pending else 2000
         offset = 0
         while True:
             rows = self._sql(
@@ -113,7 +115,7 @@ class CardStore(RadarStore):
                 WHERE r.rn=1 AND (?=0 OR (m.id IS NOT NULL AND i.created_at IS NOT NULL
                     AND COALESCE(c.status,'pending')='pending'))
                 ORDER BY COALESCE(c.ordered_at,i.created_at), r.match_id,l.monitor_id,l.revision DESC
-                LIMIT 100 OFFSET ?
+                LIMIT ? OFFSET ?
             """,
                 match,
                 observation,
@@ -121,6 +123,7 @@ class CardStore(RadarStore):
                 HAS_ABSTRACT,
                 configuration,
                 int(pending),
+                size,
                 offset,
             ).rows
             for row in rows:
@@ -169,7 +172,7 @@ class CardStore(RadarStore):
                     data.update(status="ready", reason=None, **json.loads(row["previous_ready"]))
                 data.update(abstract=abstract, locator=locator, charge_day=at.date().isoformat())
                 yield data
-            if len(rows) < 100:
+            if len(rows) < size:
                 break
             offset += len(rows)
 
@@ -209,7 +212,9 @@ class CardStore(RadarStore):
         """Count each visible membership once, with the age anchor for pending work."""
         self.db.get_watchlist(watchlist_id)
         states: dict[str, tuple[str, str]] = {}
-        for row in self._rows(watchlist=watchlist_id):
+        # Without a request for analysis there is no card to count.
+        asked = self._sql(None, "SELECT 1 FROM radar_intents WHERE owner_id=? LIMIT 1").first
+        for row in self._rows(watchlist=watchlist_id) if asked else ():
             if row["status"] != "metadata" and states.get(row["match_id"], ("",))[0] != "pending":
                 states[row["match_id"]] = (row["status"], row["created_at"])
         counts = {

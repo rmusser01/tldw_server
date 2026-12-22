@@ -100,6 +100,8 @@ Use deterministic provider and model fixtures with a controllable clock. These c
 
 ## How we will assess usefulness
 
+On 2026-12-22 the owner decided to ship Radar on by default. Nothing is searched until a user confirms a monitor, and paid or external extras stay off. The pilot below still measures usefulness and is paused. The independent accessibility review, two real daily slots, a 48-hour return and target-deployment checks have not been done.
+
 Run a proposed 30-day opt-in pilot across at least two disciplines. Compare the same dated searches with manually curated in-scope papers, recording provider omissions separately from pipeline losses. Count distinct works, exclude initial history from alert metrics and report denominators, missing judgments, cost and processing age. Keep evaluation records local and owner-controlled.
 
 | Proposed target | Measurement |

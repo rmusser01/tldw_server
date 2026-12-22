@@ -780,4 +780,13 @@ describe("formatWatchlistOccurrenceDate", () => {
       true
     )).toMatch(/2027.*UTC\+1|UTC\+1.*2027/)
   })
+
+  it("offers no manual run for a paper briefing, because a manual check never makes one", () => {
+    const base = readyEpisode()
+    const output = { ...base.output!, metadata: { ...(base.output!.metadata as object), academic_briefing_id: "b1" } }
+    render(<LatestBriefing projection={readyEpisode({ output })} {...actions()} />)
+    expect(screen.getByRole("button", { name: /^Open/ })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /Latest briefing actions/ })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /^Run now/ })).toBeNull()
+  })
 })

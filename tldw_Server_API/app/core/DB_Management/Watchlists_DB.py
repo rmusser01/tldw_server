@@ -4566,7 +4566,7 @@ class WatchlistsDatabase:
             job_params.append(wl_id)
         job_rows = self.backend.execute(
             f"""
-            SELECT id, name, active, schedule_expr, schedule_timezone, wf_schedule_id, next_run_at
+            SELECT id, name, active, schedule_expr, schedule_timezone, wf_schedule_id, next_run_at, scope_json
             FROM scrape_jobs
             WHERE {' AND '.join(job_where)}
             ORDER BY id ASC
@@ -4578,6 +4578,7 @@ class WatchlistsDatabase:
         jobs_without_schedule = 0
         earliest_dt: datetime | None = None
         earliest_iso: str | None = None
+        earliest_job_dt: datetime | None = None
         earliest_job: dict[str, Any] | None = None
         first_active_job: dict[str, Any] | None = None
         for row in job_rows:
@@ -4591,7 +4592,9 @@ class WatchlistsDatabase:
                 "next_run_at": str(row["next_run_at"]) if row.get("next_run_at") else None,
                 "timezone": str(row.get("schedule_timezone") or "UTC").strip() or "UTC",
             }
-            if first_active_job is None:
+            # The overview starts this job to make a feed briefing. A manual paper check makes none.
+            is_feed = '"academic_monitor_id"' not in str(row.get("scope_json") or "")
+            if is_feed and first_active_job is None:
                 first_active_job = job_entry
             has_schedule = bool(
                 str(row.get("schedule_expr") or "").strip()
@@ -4604,6 +4607,8 @@ class WatchlistsDatabase:
             if next_dt is not None and (earliest_dt is None or next_dt < earliest_dt):
                 earliest_dt = next_dt
                 earliest_iso = str(next_run_raw)
+            if is_feed and next_dt is not None and (earliest_job_dt is None or next_dt < earliest_job_dt):
+                earliest_job_dt = next_dt
                 earliest_job = job_entry
         jobs_summary = {
             "total": jobs_total,

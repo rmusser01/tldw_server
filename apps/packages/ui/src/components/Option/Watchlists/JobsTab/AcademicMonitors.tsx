@@ -9,6 +9,7 @@ import { useWatchlistsStore } from "@/store/watchlists"
 import type { RadarMonitor } from "@/types/research-radar"
 import { AcademicMonitorAction, AcademicMonitorEditor } from "../SetupWizard/AcademicMonitorEditor"
 import { AcademicHealthSummary } from "../SourcesTab/SourceHealthSummary"
+import { RadarLoadError } from "../shared/RadarLoadError"
 import { radarError } from "../shared/radar-labels"
 
 function MonitorRow({ monitor }: { monitor: RadarMonitor }) {
@@ -95,7 +96,7 @@ export function AcademicMonitors({ watchlistId, editId, closeEdit }: {
   const { t } = useTranslation("watchlists")
   const query = useResearchRadar()
   const generation = useWatchlistsAccountGeneration()
-  if (!query.data) return null
+  if (!query.data) return query.isError ? <RadarLoadError query={query} /> : null
   const { settings, items } = query.data
   const monitors = items.filter(monitor => watchlistId == null || monitor.watchlist_id === watchlistId)
   const editing = items.find(monitor => monitor.id === editId && monitor.status !== "deleted" && !monitor.spec.citation)

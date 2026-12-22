@@ -3968,6 +3968,8 @@
     "noSample": "Inga artiklar i detta fönster.",
     "now": "Kontrollera nu",
     "offline": "Det gick inte att nå servern. Kontrollera anslutningen och försök igen.",
+    "full": "Ditt lagringsutrymme är fullt. Frigör utrymme och försök igen.",
+    "serverError": "Servern kunde inte slutföra detta. Försök igen om en stund.",
     "overdue": "Försenad sedan {{date}}. Återhämtning väntar.",
     "partial": "Delvis täckning",
     "partialPreview": "Delvis täckning. Alla valda leverantörer behålls när du sparar.",
