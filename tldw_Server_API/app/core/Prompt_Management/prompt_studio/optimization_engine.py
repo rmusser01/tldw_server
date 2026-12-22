@@ -844,15 +844,18 @@ class OptimizationEngine:
             optimization.get("optimization_config") or optimization.get("optimizer_config"),
             {},
         )
+        if isinstance(raw_config, dict):
+            reject_unsupported_budget(raw_config)
         try:
             config = normalize_durable_optimization_config(
                 raw_config,
                 reject_sensitive=False,
             )
-        except ValueError:
+        except ValueError as exc:
             scrubbed = strip_sensitive_optimization_config(raw_config)
-            scrubbed.pop("model_config", None)
-            scrubbed.pop("model_configuration", None)
+            if "Optimization controls" not in str(exc):
+                scrubbed.pop("model_config", None)
+                scrubbed.pop("model_configuration", None)
             self.db.update_optimization(
                 optimization_id,
                 {"optimization_config": scrubbed},

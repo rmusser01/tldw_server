@@ -2032,6 +2032,19 @@ async def compare_strategies(
             })
             for strategy in strategies
         ]
+        for strategy, combined_config in zip(strategies, configs, strict=True):
+            if strategy == "bootstrap":
+                await _bootstrap_submission(
+                    db=db,
+                    user_context=user_context,
+                    project_id=project_id,
+                    prompt_id=request.prompt_id,
+                    config=combined_config,
+                    name=f"Compare: {strategy}",
+                    case_ids=test_case_ids,
+                    preview_only=True,
+                    request=http_request,
+                )
 
         req_id = ensure_request_id(http_request) if http_request is not None else None
         tp = ensure_traceparent(http_request) if http_request is not None else ""

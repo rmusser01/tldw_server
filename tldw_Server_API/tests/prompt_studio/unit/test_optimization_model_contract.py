@@ -1442,7 +1442,7 @@ def test_run_controls_reject_conflicting_mcts_patience(live_submission, monkeypa
     config = {
         "optimizer_type": "mcts",
         "target_metric": "accuracy",
-        "early_stop_no_improve": 2,
+        "early_stopping_patience": 2,
         "strategy_params": {"early_stop_no_improve": 5},
     }
     if path:
@@ -1451,7 +1451,99 @@ def test_run_controls_reject_conflicting_mcts_patience(live_submission, monkeypa
         body = {"prompt_id": 12, "config": config}
     response = client.post("/api/v1/prompt-studio/optimizations" + path, json={**body, "test_case_ids": [3]})
     assert response.status_code in {400, 422}
+    assert "conflict" in response.text.lower() or "agree" in response.text.lower() or "match" in response.text.lower()
     assert not db.created and not jobs
+
+
+@pytest.mark.parametrize("path", ["/create", ""])
+def test_run_controls_reject_top_level_mcts_early_stop_no_improve(live_submission, monkeypatch, path):
+    client, db, jobs, _ = live_submission
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "true")
+    config = {
+        "optimizer_type": "mcts",
+        "target_metric": "accuracy",
+        "early_stop_no_improve": 2,
+    }
+    if path:
+        body = {"project_id": 71, "initial_prompt_id": 12, "optimization_config": config}
+    else:
+        body = {"prompt_id": 12, "config": config}
+    response = client.post("/api/v1/prompt-studio/optimizations" + path, json={**body, "test_case_ids": [3]})
+    assert response.status_code in {400, 422}
+    assert not db.created and not jobs
+
+
+@pytest.mark.parametrize("path", ["/create", ""])
+def test_run_controls_accept_agreeing_mcts_patience_and_reject_mcts_early_stopping_false(
+    live_submission, monkeypatch, path
+):
+    client, db, jobs, _ = live_submission
+    monkeypatch.setenv("PROMPT_STUDIO_ENABLE_MCTS", "true")
+    agreeing = {
+        "optimizer_type": "mcts",
+        "target_metric": "accuracy",
+        "early_stopping_patience": 4,
+        "strategy_params": {"early_stop_no_improve": 4},
+    }
+    body_ok = (
+        {"project_id": 71, "initial_prompt_id": 12, "optimization_config": agreeing}
+        if path
+        else {"prompt_id": 12, "config": agreeing}
+    )
+    ok_resp = client.post("/api/v1/prompt-studio/optimizations" + path, json={**body_ok, "test_case_ids": [3]})
+    assert ok_resp.status_code in {200, 201}, ok_resp.text
+
+    disabled = {
+        "optimizer_type": "mcts",
+        "target_metric": "accuracy",
+        "early_stopping": False,
+    }
+    body_bad = (
+        {"project_id": 71, "initial_prompt_id": 12, "optimization_config": disabled}
+        if path
+        else {"prompt_id": 12, "config": disabled}
+    )
+    before_created = len(db.created)
+    bad_resp = client.post("/api/v1/prompt-studio/optimizations" + path, json={**body_bad, "test_case_ids": [3]})
+    assert bad_resp.status_code in {400, 422}
+    assert len(db.created) == before_created
+
+
+@pytest.mark.parametrize("path", ["/create", ""])
+@pytest.mark.parametrize("bootstrap_control", [{"budget_limit": 0}, {"early_stopping": False}, {"target_value": 0.9}])
+def test_run_controls_reject_misplaced_controls_in_nested_bootstrap_config(
+    live_submission, path, bootstrap_control
+):
+    client, db, jobs, _ = live_submission
+    config = {
+        "optimizer_type": "mipro",
+        "target_metric": "accuracy",
+        "bootstrap_config": bootstrap_control,
+    }
+    body = (
+        {"project_id": 71, "initial_prompt_id": 12, "optimization_config": config}
+        if path
+        else {"prompt_id": 12, "config": config}
+    )
+    response = client.post("/api/v1/prompt-studio/optimizations" + path, json={**body, "test_case_ids": [3]})
+    assert response.status_code in {400, 422}, response.text
+    assert not db.created and not jobs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("alias", ["model_config", "model_configuration"])
+async def test_optimization_engine_rejects_persisted_budget_limit_without_stripping_model(alias):
+    original_config = {
+        "optimizer_type": "mipro",
+        "target_metric": "accuracy",
+        alias: {"provider": "bedrock", "model": "anthropic.claude-3-haiku", "budget_limit": 2.5},
+    }
+    db = _LegacyOptimizationDb(original_config)
+    engine = OptimizationEngine(db)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="budget_limit"):
+        await engine.optimize(44)
+    assert not db.config_updates
+    assert db.row["optimization_config"] == original_config
 @pytest.mark.asyncio
 async def test_invalid_bootstrap_comparison_does_not_start_an_earlier_strategy(
     isolated_db: PromptStudioDatabase, monkeypatch: pytest.MonkeyPatch

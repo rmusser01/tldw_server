@@ -348,7 +348,7 @@ def reconcile_optimization_model_config_aliases(
 def reject_unsupported_budget(config: Mapping[str, Any]) -> None:
     """Refuse USD caps that no Studio optimizer can enforce before provider dispatch."""
     # Check legacy aliases before a queued snapshot can replace the persisted configuration.
-    sections = [config, config.get("strategy_params")]
+    sections = [config, config.get("strategy_params"), config.get("bootstrap_config")]
     for alias in MODEL_CONFIG_ALIASES:
         model = config.get(alias)
         if isinstance(model, Mapping):
@@ -388,6 +388,9 @@ def normalize_durable_optimization_config(
         raise ValueError("Use strategy_params.early_stop_no_improve for MCTS patience")
     if reject_sensitive and "patience" in cleaned:
         raise ValueError("Use early_stopping_patience for optimization patience")
+    bootstrap_config = cleaned.get("bootstrap_config")
+    if reject_sensitive and isinstance(bootstrap_config, Mapping) and OPTIMIZATION_RUN_CONTROLS.intersection(bootstrap_config):
+        raise ValueError("Optimization controls cannot be set in bootstrap_config")
     max_iterations = cleaned.get("max_iterations")
     if max_iterations is not None or (reject_sensitive and "max_iterations" in cleaned):
         if isinstance(max_iterations, bool) or not isinstance(max_iterations, int):
