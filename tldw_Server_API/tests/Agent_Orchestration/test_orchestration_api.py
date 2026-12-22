@@ -1645,6 +1645,7 @@ async def test_dispatch_run_reviewer_agent_approval_completes_and_records_review
         serialized = json.dumps(_acp_audit_events_for_task(task.id))
         assert "Dispatch me" not in serialized
         assert "Meets the success criteria" not in serialized
+        assert '"reason_code": "review_approved"' in serialized
     finally:
         _clear_acp_audit_events()
         db.close()
@@ -1701,6 +1702,7 @@ async def test_dispatch_run_reviewer_agent_rejection_retries_with_history(monkey
         assert "orchestration_task_requeued" in audit_actions
         serialized = json.dumps(_acp_audit_events_for_task(task.id))
         assert "Missing required tests" not in serialized
+        assert '"reason_code": "review_rejected_retry"' in serialized
     finally:
         _clear_acp_audit_events()
         db.close()
@@ -1836,6 +1838,7 @@ async def test_dispatch_run_reviewer_agent_rejection_max_attempts_triages(monkey
         assert "orchestration_task_triaged" in audit_actions
         serialized = json.dumps(_acp_audit_events_for_task(task.id))
         assert "Still fails review" not in serialized
+        assert '"reason_code": "review_rejected_max_attempts"' in serialized
     finally:
         _clear_acp_audit_events()
         db.close()

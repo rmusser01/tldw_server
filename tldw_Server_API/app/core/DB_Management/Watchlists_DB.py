@@ -643,6 +643,29 @@ _WATCHLISTS_REQUIRED_TABLES = (
 _SAVED_VIEW_DEFAULT_INDEX = "ux_watchlist_item_saved_views_default"
 _OUTPUT_PRESET_DEFAULT_INDEX = "ux_watchlist_output_presets_default"
 
+# Created last: _watchlists_schema_present() reads ``deleted_jobs`` as the end of the schema.
+_WATCHLIST_DELETED_ROWS_DDL = """
+    CREATE TABLE IF NOT EXISTS deleted_sources (
+        user_id TEXT NOT NULL,
+        source_id {id_type} NOT NULL,
+        payload_json TEXT NOT NULL,
+        deleted_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, source_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_deleted_sources_expires ON deleted_sources(expires_at);
+
+    CREATE TABLE IF NOT EXISTS deleted_jobs (
+        user_id TEXT NOT NULL,
+        job_id {id_type} NOT NULL,
+        payload_json TEXT NOT NULL,
+        deleted_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, job_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
+"""
+
 _WATCHLIST_RETIREMENT_RLS_DDL = """
     ALTER TABLE watchlist_schedule_retirements ENABLE ROW LEVEL SECURITY;
     ALTER TABLE watchlist_schedule_retirements FORCE ROW LEVEL SECURITY;
@@ -1368,26 +1391,6 @@ class WatchlistsDatabase:
             CREATE INDEX IF NOT EXISTS idx_websub_source ON feed_websub_subscriptions(source_id);
             CREATE INDEX IF NOT EXISTS idx_websub_state ON feed_websub_subscriptions(state);
             CREATE INDEX IF NOT EXISTS idx_websub_expires ON feed_websub_subscriptions(expires_at);
-
-            CREATE TABLE IF NOT EXISTS deleted_sources (
-                user_id TEXT NOT NULL,
-                source_id BIGINT NOT NULL,
-                payload_json TEXT NOT NULL,
-                deleted_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, source_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_deleted_sources_expires ON deleted_sources(expires_at);
-
-            CREATE TABLE IF NOT EXISTS deleted_jobs (
-                user_id TEXT NOT NULL,
-                job_id BIGINT NOT NULL,
-                payload_json TEXT NOT NULL,
-                deleted_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, job_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
             """
         else:
             ddl = """
@@ -1741,27 +1744,8 @@ class WatchlistsDatabase:
             CREATE INDEX IF NOT EXISTS idx_websub_source ON feed_websub_subscriptions(source_id);
             CREATE INDEX IF NOT EXISTS idx_websub_state ON feed_websub_subscriptions(state);
             CREATE INDEX IF NOT EXISTS idx_websub_expires ON feed_websub_subscriptions(expires_at);
-
-            CREATE TABLE IF NOT EXISTS deleted_sources (
-                user_id TEXT NOT NULL,
-                source_id INTEGER NOT NULL,
-                payload_json TEXT NOT NULL,
-                deleted_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, source_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_deleted_sources_expires ON deleted_sources(expires_at);
-
-            CREATE TABLE IF NOT EXISTS deleted_jobs (
-                user_id TEXT NOT NULL,
-                job_id INTEGER NOT NULL,
-                payload_json TEXT NOT NULL,
-                deleted_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL,
-                PRIMARY KEY (user_id, job_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_deleted_jobs_expires ON deleted_jobs(expires_at);
             """
+        ddl += _WATCHLIST_DELETED_ROWS_DDL.format(id_type="BIGINT" if postgres else "INTEGER")
         backend.create_tables(ddl + _WATCHLIST_RETIREMENT_RLS_DDL if postgres else ddl)
         self._ensure_legacy_columns()
 

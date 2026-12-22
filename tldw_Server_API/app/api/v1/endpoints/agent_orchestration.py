@@ -178,6 +178,14 @@ def _build_review_prompt(task: Any, completion_summary: str) -> str:
     return prompt_text
 
 
+# Task status after a review -> (audit action, reason code).
+_REVIEW_OUTCOME_EVENTS = {
+    TaskStatus.COMPLETE: ("orchestration_task_finalized", "review_approved"),
+    TaskStatus.IN_PROGRESS: ("orchestration_task_requeued", "review_rejected_retry"),
+    TaskStatus.TRIAGE: ("orchestration_task_triaged", "review_rejected_max_attempts"),
+}
+
+
 def _record_orchestration_audit_event(
     *,
     action: str,
@@ -2200,29 +2208,14 @@ async def dispatch_run(
                     "feedback_present": bool(review_decision.feedback),
                 },
             )
-        if task.status == TaskStatus.COMPLETE:
+        if task.status in _REVIEW_OUTCOME_EVENTS:
+            action, reason_code = _REVIEW_OUTCOME_EVENTS[task.status]
             _record_orchestration_audit_event(
-                action="orchestration_task_finalized",
+                action=action,
                 user=user,
                 task=task,
                 session_id=review_session_id or session_id,
-                metadata={"reason_code": "review_approved"},
-            )
-        elif task.status == TaskStatus.IN_PROGRESS:
-            _record_orchestration_audit_event(
-                action="orchestration_task_requeued",
-                user=user,
-                task=task,
-                session_id=review_session_id or session_id,
-                metadata={"reason_code": "review_rejected_retry"},
-            )
-        elif task.status == TaskStatus.TRIAGE:
-            _record_orchestration_audit_event(
-                action="orchestration_task_triaged",
-                user=user,
-                task=task,
-                session_id=review_session_id or session_id,
-                metadata={"reason_code": "review_rejected_max_attempts"},
+                metadata={"reason_code": reason_code},
             )
     else:
         task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.COMPLETE))
