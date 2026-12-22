@@ -170,6 +170,26 @@ def test_unterminated_fts_phrase_falls_back_to_the_literal_text(search_db, query
     assert ([row["id"] for row in rows], total) == ([7], 1)
 
 
+@pytest.mark.parametrize("query", ["hello!", "x < 10", "<html>", "hello 'world'", "'"])
+def test_prose_punctuation_falls_back_to_literal_media_match(search_db, query):
+    repo, _, add, _ = search_db
+    add(7, f"note with {query} marker")
+    rows, total = repo.search(query, search_fields=["content"])
+    assert ([row["id"] for row in rows], total) == ([7], 1), query
+
+
+def test_empty_quoted_phrase_returns_zero_rows_on_sqlite_and_postgresql(search_db):
+    repo, _, _, _ = search_db
+    assert repo.search('""') == ([], 0)
+    assert repo.search('""', search_fields=["author"]) == ([], 0)
+    pg_db = SimpleNamespace(
+        backend_type=BackendType.POSTGRESQL,
+        db_path_str="pg-test",
+        execute_query=lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("should not query DB")),
+    )
+    assert MediaSearchRepository(pg_db).search('""') == ([], 0)
+
+
 def test_missing_fts_table_uses_same_filtered_fallback(search_db):
     repo, connection, _, _ = search_db
     connection.execute("DROP TABLE media_fts")

@@ -110,15 +110,42 @@ def _expression_tokens(query: str) -> list[str]:
     return _EXPRESSION_TOKEN.findall(query)
 
 
+_TSQUERY_DISTANCE_RE = re.compile(r"<(?:-|\d+)>")
+_TSQUERY_PREFIX_PREDECESSORS = frozenset({"(", "&", "|", "!", "<->"})
+_TSQUERY_NON_OPERANDS = frozenset({")", "&", "|", "<->"})
+
+
+def _is_tsquery_distance(lexeme: str) -> bool:
+    return _TSQUERY_DISTANCE_RE.fullmatch(lexeme) is not None
+
+
 def _has_tsquery_syntax(query: str) -> bool:
     """Recognize PostgreSQL syntax only outside double-quoted operands."""
-    return any(
-        lexeme in {"&", "|", "!", "<->"}
-        or lexeme.startswith("<")
-        or lexeme.endswith(":*")
-        or (lexeme.startswith("'") and lexeme.endswith("'"))
-        for lexeme in _expression_tokens(query)
-    )
+    tokens = _expression_tokens(query)
+    for index, lexeme in enumerate(tokens):
+        if lexeme in {"&", "|"} or _is_tsquery_distance(lexeme) or lexeme.endswith(":*"):
+            return True
+        if lexeme == "!":
+            prev = tokens[index - 1] if index > 0 else None
+            lookahead = index + 1
+            while lookahead < len(tokens) and tokens[lookahead] == "!":
+                lookahead += 1
+            nxt = tokens[lookahead] if lookahead < len(tokens) else None
+            prev_allows_prefix = (
+                prev is None
+                or prev in _TSQUERY_PREFIX_PREDECESSORS
+                or _is_tsquery_distance(prev)
+            )
+            next_is_operand = (
+                nxt is not None
+                and nxt not in _TSQUERY_NON_OPERANDS
+                and not _is_tsquery_distance(nxt)
+            )
+            if prev_allows_prefix and next_is_operand:
+                return True
+        elif len(tokens) == 1 and len(lexeme) >= 3 and lexeme.startswith("'") and lexeme.endswith("'"):
+            return True
+    return False
 
 
 class FTSQueryTranslator:

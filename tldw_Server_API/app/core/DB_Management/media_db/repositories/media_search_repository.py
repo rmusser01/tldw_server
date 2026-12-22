@@ -278,6 +278,8 @@ class MediaSearchRepository:
             params.extend(keyword_params)
         quoted = bool(search_query and len(search_query) >= 2 and search_query[0] == '"' and search_query[-1] == '"')
         literal = search_query[1:-1] if quoted else (search_query or "")
+        if quoted and not literal:
+            return [], 0
         like_pattern = "%" + literal.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
         fts_query = None
         if search_query and indexed_fields:

@@ -2574,16 +2574,15 @@ class ConversationStore:
         """
         if not uses_search_operators(query):
             return sqlite_note_search_match(query)
-        query = sqlite_match_expression(query)
+        match_query = sqlite_match_expression(query)
         probe = f"SELECT 1 FROM {fts_table} WHERE {fts_table} MATCH ? LIMIT 1"  # nosec B608 - fixed table names
         try:
-            self._ctx.get_connection().execute(probe, (query,)).fetchone()
+            self._ctx.get_connection().execute(probe, (match_query,)).fetchone()
         except sqlite3.OperationalError as exc:
-            literal_query = self._sqlite_fts_literal_for_operational_error(query, exc)
-            if literal_query is None:
+            if not sqlite_fts_rejected(match_query, exc):
                 raise CharactersRAGDBError(f"Query execution failed: {exc}") from exc  # noqa: TRY003
-            return literal_query
-        return query
+            return '"' + query.replace('"', '""') + '"'
+        return match_query
 
     def _conversation_content_search_joins(
         self,

@@ -117,6 +117,20 @@ def test_cross_dialect_quoting_and_caps() -> None:
         assert FTSQueryTranslator.normalize_query(term + "|delta", engine) == term
 
 
+@pytest.mark.parametrize("prose", ["hello!", "x < 10", "<html>", "hello 'world'", "'", "!!!"])
+def test_prose_punctuation_is_not_classified_as_tsquery(prose: str) -> None:
+    """Trailing bangs, bare angle brackets, and prose apostrophes stay plain text, not tsquery."""
+    from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
+        _has_tsquery_syntax,
+        sqlite_match_expression,
+    )
+
+    assert not _has_tsquery_syntax(prose), prose
+    assert sqlite_match_expression(prose) == prose
+    pg = FTSQueryTranslator.normalize_query(prose, "postgresql")
+    assert pg and pg != prose, (prose, pg)
+
+
 @pytest.mark.integration
 @pytest.mark.postgres
 def test_pg_rejects_unordered_near_before_execution(pg_database_config: DatabaseConfig) -> None:

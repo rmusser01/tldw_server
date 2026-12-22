@@ -262,3 +262,4 @@ def test_explicit_search_operators_use_the_selected_field_index(search_store, co
         for query in ('"rowan leaf"', "rowan <-> leaf", "rowan NOT ledger", "ROWAN & !ledger", "row:*"):
             rows, total = search_store.search_media_db(query, search_fields=["content"])
             assert ([row["id"] for row in rows], total) == ([corpus["content"][0]], 1), query
+        assert search_store.search_media_db('""') == ([], 0)

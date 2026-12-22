@@ -225,3 +225,20 @@ def test_tsquery_through_each_sqlite_title_lookup(db: CharactersRAGDB) -> None:
         for paged in (True, False):
             assert _ids(db, query, paged=paged, client_id="alice") == expected, query
         assert {row["id"] for row in db.search_conversations_by_title(query)} == expected, query
+
+
+def test_rejected_column_scoped_exclusion_preserves_original_literal_text(db: CharactersRAGDB) -> None:
+    """Fallback after a rejected column filter must search the original text, not rewritten NOT syntax."""
+    _add(db, "literal-note", "note:cedar -maple")
+    _add(db, "rewritten-note", "note:cedar NOT maple")
+    _add(db, "with-msg", "other title")
+    db.add_message({"conversation_id": "with-msg", "sender": "user", "content": "title:cedar -maple"})
+    _add(db, "with-msg-not", "other title")
+    db.add_message({"conversation_id": "with-msg-not", "sender": "user", "content": "title:cedar NOT maple"})
+
+    assert _ids(db, "note:cedar -maple", paged=True, client_id="alice", search_in=["title", "content"]) == {
+        "literal-note"
+    }
+    assert _ids(db, "title:cedar -maple", paged=True, client_id="alice", search_in=["title", "content"]) == {
+        "with-msg"
+    }
