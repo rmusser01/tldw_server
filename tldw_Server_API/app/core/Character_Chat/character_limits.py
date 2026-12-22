@@ -179,16 +179,26 @@ def admit_chat_creation(
     db: CharactersRAGDB, user_id: int | str, limits: CharacterLimits | None, *, client_chat_id: str | None = None,
 ) -> Iterator[None]:
     """Hold the strict workspace startup owner lock through any new conversation write."""
-    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import ConflictError
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError
 
     owner_id = str(user_id)
     with db.transaction() as conn:
         store = db.conversation_store
-        store.lock_chat_owner(owner_id, conn=conn)
-        if client_chat_id and db.get_conversation_by_id(client_chat_id, include_deleted=True):
-            # A racing insert won. Use the same fingerprint and tombstone checks as a PK conflict.
-            raise ConflictError("Chat id in use", entity="conversations", entity_id=client_chat_id)
-        check_chat_limit(user_id, store.count_live_chats_for_owner(owner_id, conn=conn), limits)
+        try:
+            store.lock_chat_owner(owner_id, conn=conn)
+            if client_chat_id and db.get_conversation_by_id(client_chat_id, include_deleted=True):
+                # A racing insert won. Use the same fingerprint and tombstone checks as a PK conflict.
+                raise ConflictError("Chat id in use", entity="conversations", entity_id=client_chat_id)
+            live_count = store.count_live_chats_for_owner(owner_id, conn=conn)
+        except ConflictError:
+            raise
+        except CharactersRAGDBError as exc:
+            logger.error("Failed to enforce chat quota for user {}: {}", user_id, exc)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Quota enforcement unavailable",
+            ) from exc
+        check_chat_limit(user_id, live_count, limits)
         yield
 
 
