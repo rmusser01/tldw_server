@@ -392,7 +392,7 @@ export const WatchlistChatHandoffBanner: React.FC<
           <button
             type="button"
             data-testid="playground-watchlist-handoff-clean-chat"
-            className="min-h-8 min-w-0 max-w-full break-words rounded-md border border-border bg-surface px-2 text-start font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="min-h-8 min-w-0 max-w-full break-words rounded-lg border border-border bg-surface px-2 text-start font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             onClick={onStartCleanChat}
           >
             {t(
@@ -406,7 +406,7 @@ export const WatchlistChatHandoffBanner: React.FC<
           <button
             type="button"
             data-testid="playground-watchlist-handoff-undo-rag"
-            className="min-h-8 min-w-0 max-w-full break-words rounded-md border border-border bg-surface px-2 text-start font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            className="min-h-8 min-w-0 max-w-full break-words rounded-lg border border-border bg-surface px-2 text-start font-medium text-text hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             onClick={onUndoRagSources}
           >
             {t(

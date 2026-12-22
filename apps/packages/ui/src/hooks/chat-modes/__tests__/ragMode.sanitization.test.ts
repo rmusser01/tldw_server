@@ -507,6 +507,19 @@ describe("ragMode sanitizer", () => {
     expect(mocks.runChatPipeline).not.toHaveBeenCalled()
   })
 
+  it("keeps PDF evidence in a saved turn when search adds page and ranking details", async () => {
+    mocks.ragSearch.mockResolvedValue({ documents: [{ content: "The memo launches in November.",
+      metadata: { source: "media_db", title: "Selected memo", type: "pdf", media_id: 7, chunk_id: 17,
+        page_number: 3, page_spans: [{ page: 3, start: 0, end: 30 }], paragraph_start: 0, paragraph_end: 1,
+        section_title: "Launch", section_start: 0, section_end: 30, matched_start_char: 0, matched_end_char: 30,
+        retrieval_method: "fts", injection_risk: 0.1, downweighted_due_to_injection: false } }] })
+    const context = createRagContext({ historyTurn: selectedEvidenceTurn })
+
+    await expect(__testing__.ragModeDefinition.preflight?.(context)).resolves.toBeNull()
+    expect((await __testing__.ragModeDefinition.preparePrompt(context)).sources).toEqual([expect.objectContaining({ metadata: {
+      source: "media_db", title: "Selected memo", media_id: "7", chunk_id: "17", source_type: "pdf" } })])
+  })
+
   it.each([true, false])("retrieves server-owned evidence without generating an unadmitted answer when generation is %s", async (ragEnableGeneration) => {
     mocks.ragSearch.mockResolvedValue({
       documents: [{

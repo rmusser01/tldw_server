@@ -1331,6 +1331,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_agentic_cache.py
               tldw_Server_API/tests/RAG_NEW/unit/test_agentic*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_research_agent.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_rerank_repeated_passages.py
               tldw_Server_API/tests/RAG_NEW/unit/test_research_dispatch_and_results.py
           - name: rag-new-unit-cache-vector
             paths: >-
@@ -1499,6 +1500,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_analysis_regressions.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_index_readiness.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_safe_paths.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_table_references.py
           - name: media-ingestion-new-unit-persistence
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_persistence_*.py
@@ -3187,6 +3189,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_agentic_cache.py
               tldw_Server_API/tests/RAG_NEW/unit/test_agentic*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_research_agent.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_rerank_repeated_passages.py
               tldw_Server_API/tests/RAG_NEW/unit/test_research_dispatch_and_results.py
           - name: rag-new-unit-cache-vector
             paths: >-
@@ -3333,6 +3336,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_analysis_regressions.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_index_readiness.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_safe_paths.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_table_references.py
           - name: media-ingestion-new-unit-persistence
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_persistence_*.py
@@ -4747,6 +4751,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_advanced_agentic_cache.py
               tldw_Server_API/tests/RAG_NEW/unit/test_agentic*.py
               tldw_Server_API/tests/RAG_NEW/unit/test_research_agent.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_rerank_repeated_passages.py
               tldw_Server_API/tests/RAG_NEW/unit/test_research_dispatch_and_results.py
           - name: rag-new-unit-cache-vector
             paths: >-
@@ -4893,6 +4898,7 @@ jobs:
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_analysis_regressions.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_index_readiness.py
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_safe_paths.py
+              tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_table_references.py
           - name: media-ingestion-new-unit-persistence
             paths: >-
               tldw_Server_API/tests/MediaIngestion_NEW/unit/test_persistence_*.py

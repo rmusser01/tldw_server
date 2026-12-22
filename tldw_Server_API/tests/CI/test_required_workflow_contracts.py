@@ -1397,6 +1397,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_analysis_regressions.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_index_readiness.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_safe_paths.py",
+            "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_pdf_table_references.py",
         }
         assert shard_path_sets["media-ingestion-new-unit-persistence"] == {
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_persistence_*.py",

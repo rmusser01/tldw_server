@@ -161,6 +161,7 @@ _RAG_NEW_UNIT = [
     "test_rag_transport_helpers",
     "test_rag_unified_response_mapping",
     "test_rag_unified_search_agent_defaults",
+    "test_rerank_repeated_passages",
     "test_research_dispatch_and_results",
     "test_retrieval_plan_usage",
     "test_retrieval",

@@ -540,8 +540,13 @@ const prepareRagRetrieval = async (
   const durable = ctx.historyTurn?.serverOwned && rawSources.length > 0
   const source = durable
     ? [...projectHistoryDurableSources(rawSources.map(({ name, type, mode, url, pageContent, metadata }) => {
-        // Revision provenance is for citation verification, not the strict H1 receipt schema.
-        const { id: _id, revision_id: _revision, content_hash: _hash, version: _version, ...durableMetadata } = metadata
+        // Provenance, page and ranking details are for citation verification, not the strict H1 receipt schema.
+        const { id: _id, revision_id: _revision, content_hash: _hash, version: _version,
+          citation_index: _citation, page_number: _page, page_spans: _pages,
+          paragraph_start: _paragraphStart, paragraph_end: _paragraphEnd,
+          section_title: _section, section_start: _sectionStart, section_end: _sectionEnd,
+          matched_start_char: _matchStart, matched_end_char: _matchEnd, retrieval_method: _method,
+          injection_risk: _risk, downweighted_due_to_injection: _downweighted, ...durableMetadata } = metadata
         return { name, type, mode, url, pageContent, metadata: durableMetadata }
       }))] as RagSourceEntry[]
     : rawSources

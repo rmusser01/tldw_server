@@ -84,10 +84,10 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({
 vi.mock("@/services/tldw-server", () => ({ fetchChatModels: async () => [{ id: "test-model", name: "Test Model", provider: "test" }] }))
 vi.mock("@/components/Option/Playground/ChatModelSelectorDropdown", () => ({ ChatModelSelectorDropdown: () => null }))
 vi.mock("@/components/Common/Playground/Message", () => ({
-  PlaygroundMessage: ({ onRegenerate, onSaveToWorkspaceNotes }: { onRegenerate?: () => void, onSaveToWorkspaceNotes?: () => void }) => {
+  PlaygroundMessage: ({ onRegenerate, onSaveToWorkspaceNotes }: { onRegenerate?: () => void, onSaveToWorkspaceNotes?: (payload: { message: string }) => void }) => {
     savedReplyCapture = onSaveToWorkspaceNotes
     return <><button onClick={onRegenerate}>Retry interrupted reply</button>
-      {onSaveToWorkspaceNotes && <button onClick={onSaveToWorkspaceNotes}>Save reply to workspace notes</button>}</>
+      {onSaveToWorkspaceNotes && <button onClick={() => onSaveToWorkspaceNotes({ message: "Captured reply" })}>Save reply to workspace notes</button>}</>
   }
 }))
 
@@ -96,7 +96,7 @@ import { useWorkspaceStore } from "@/store/workspace"
 import { serverWorkspaceMetadata } from "@/store/__tests__/workspace-activation.fixtures"
 import { ChatPane } from "../ChatPane"
 
-let savedReplyCapture: (() => void) | undefined
+let savedReplyCapture: ((payload: { message: string }) => void) | undefined
 
 beforeEach(() => {
   savedReplyCapture = undefined
@@ -183,7 +183,7 @@ it.each(["local", "workspace", "note"])("checks the live %s destination before c
       serverWorkspaceId: "workspace-A", serverScopeKey: "owner-a" })
   })
   const destinationNote = useWorkspaceStore.getState().currentNote
-  act(() => capture?.())
+  act(() => capture?.({ message: "Captured reply" }))
   if (destination === "local") {
     expect(useWorkspaceStore.getState().currentNote.content).toContain("Unsent body")
     expect(useWorkspaceStore.getState().currentNote.content).toContain("Captured reply")
