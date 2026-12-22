@@ -6,6 +6,7 @@ import os
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, Callable
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -19,6 +20,7 @@ from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import (
     build_dataset_snapshot_ref,
 )
 from tldw_Server_API.app.core.Evaluations.synthetic_eval_generation import (
+    MAX_SYNTHETIC_DRAFTS,
     SyntheticEvalCorpusScope,
     SyntheticEvalGenerationPlan,
     SyntheticEvalStructuredTuple,
@@ -27,6 +29,7 @@ from tldw_Server_API.app.core.Evaluations.synthetic_eval_generation import (
     ingest_examples,
     resolve_corpus_scope,
     summarize_coverage,
+    validate_generation_size,
 )
 from tldw_Server_API.app.core.Evaluations.synthetic_eval_repository import (
     SyntheticEvalRepository,
@@ -85,6 +88,11 @@ class SyntheticEvalGenerationService:
     ) -> SyntheticEvalGenerationResult:
         """Generate a mixed batch using real, seed, and synthetic examples."""
 
+        target_sample_count = int(target_sample_count)
+        validate_generation_size(
+            example_count=len(real_examples or ()) + len(seed_examples or ()),
+            target_sample_count=target_sample_count,
+        )
         resolved_scope = resolve_corpus_scope(corpus_scope)
         generation_batch_id = f"synth_gen_{uuid.uuid4().hex}"
         resolved_generation_metadata = dict(generation_metadata or {})
@@ -118,20 +126,20 @@ class SyntheticEvalGenerationService:
             seed_examples=seed_examples,
             corpus_scope=resolved_scope,
         )
-        synthetic_needed = max(
-            0,
-            int(target_sample_count) - self._count_examples(plan.examples),
-        )
+        examples = self._ordered_examples(plan.examples)
         generator = tuple_generator or self.tuple_generator
-        structured_tuples = list(
-            generator(
-                coverage_gaps=plan.missing_coverage,
-                corpus_scope=resolved_scope,
-                corpus_examples=[example for example in plan.examples if example["example_category"] == "real"],
-                seed_examples=[example for example in plan.examples if example["example_category"] == "seed_examples"],
-                target_count=synthetic_needed,
-            )
+        generated = generator(
+            coverage_gaps=plan.missing_coverage,
+            corpus_scope=resolved_scope,
+            corpus_examples=[example for example in plan.examples if example["example_category"] == "real"],
+            seed_examples=[example for example in plan.examples if example["example_category"] == "seed_examples"],
+            target_count=max(0, target_sample_count - len(examples)),
         )
+        # An injected generator may ignore target_count. Read at most one extra item to detect overflow.
+        remaining = MAX_SYNTHETIC_DRAFTS - len(examples)
+        structured_tuples = list(islice(generated, remaining + 1))
+        if len(structured_tuples) > remaining:
+            raise ValueError(f"Synthetic generation exceeded {MAX_SYNTHETIC_DRAFTS} drafts per batch.")
         synthetic_samples = convert_structured_tuples_to_draft_samples(
             recipe_kind=recipe_kind,
             structured_tuples=structured_tuples,
@@ -142,7 +150,7 @@ class SyntheticEvalGenerationService:
         )
 
         drafts: list[SyntheticEvalDraftSampleCreate] = []
-        for index, example in enumerate(self._ordered_examples(plan.examples) + synthetic_samples, start=1):
+        for index, example in enumerate(examples + synthetic_samples, start=1):
             provenance = self._normalize_provenance(example.get("provenance"))
             sample_id = str(example.get("sample_id") or f"{generation_batch_id}-example-{index}")
             sample_payload = dict(example.get("sample_payload") or {})
@@ -229,9 +237,6 @@ class SyntheticEvalGenerationService:
         metadata.setdefault("corpus_scope", corpus_scope.to_metadata_dict())
         metadata.setdefault("generation_metadata", dict(generation_metadata))
         return metadata
-
-    def _count_examples(self, examples: Sequence[dict[str, Any]]) -> int:
-        return len(self._ordered_examples(examples))
 
     def _normalize_provenance(self, provenance: Any) -> str:
         if isinstance(provenance, SyntheticEvalProvenance):
