@@ -626,7 +626,10 @@ class CreateJobCommand:
         object.__setattr__(self, "expired_lease_policy", policy)
         object.__setattr__(self, "payload", copy.deepcopy(self.payload))
         # Some producers pass an int id. The column is text: PostgreSQL will not compare text with an int.
-        object.__setattr__(self, "owner_user_id", None if self.owner_user_id is None else str(self.owner_user_id))
+        owner = self.owner_user_id
+        if owner is not None and (isinstance(owner, bool) or not isinstance(owner, (str, int))):
+            raise ValueError("owner_user_id must be text or an integer")
+        object.__setattr__(self, "owner_user_id", None if owner is None else str(owner))
 
 
 @dataclass(frozen=True)

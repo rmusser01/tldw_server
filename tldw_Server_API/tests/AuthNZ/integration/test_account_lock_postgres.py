@@ -41,6 +41,7 @@ from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_enforcement_sqlite im
 from tldw_Server_API.tests.AuthNZ_SQLite.test_account_lock_schema_sqlite import (  # noqa: F401 - collected here
     OLD,
     OWNER_PASSWORD,
+    test_a_locked_owners_queued_job_is_claimed_only_after_the_unlock,
     test_a_reset_token_read_unused_by_two_redemptions_is_applied_once,
     test_a_second_take_back_to_the_restored_address_still_replaces_the_password,
     test_a_take_back_cancelled_during_its_wait_stays_unlocked,
