@@ -1263,6 +1263,7 @@ async def query_vectors(
         if not all(math.isfinite(value) for value in payload.vector):
             raise HTTPException(400, detail="Vector values must be finite")
         qvec = payload.vector
+        expected_width = await _store_dimension(adapter, store_id)
     elif payload.query:
         # Embed the text query
         embedding_settings = settings.get("EMBEDDING_CONFIG", {})
@@ -1300,6 +1301,8 @@ async def query_vectors(
             raise HTTPException(status_code=403, detail=f"Model '{model_id}' is not allowed for embeddings")
         if provs is not None and provider.lower() not in provs:
             raise HTTPException(status_code=403, detail=f"Provider '{provider}' is not allowed for embeddings")
+        # Probe store dimensions before invoking the external embedding provider.
+        expected_width = await _store_dimension(adapter, store_id)
         try:
             embedded = await _embed_texts([payload.query], provider, model_id, current_user)
             qvec = embedded[0]
@@ -1311,7 +1314,6 @@ async def query_vectors(
     else:
         raise HTTPException(400, detail="Provide either 'query' text or 'vector'")
 
-    expected_width = await _store_dimension(adapter, store_id)
     if expected_width is not None and len(qvec) != expected_width:
         code = 400 if payload.vector is not None else 422
         raise HTTPException(code, detail=f"Vector length {len(qvec)} != expected {expected_width}")

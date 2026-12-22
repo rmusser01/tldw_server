@@ -474,16 +474,23 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
     async def get_collection_dimensions(self, collection_name: str) -> tuple[int | None, int | None]:
         """Read declaration and stored width independently, without creating a collection."""
+        from chromadb.errors import ChromaError, NotFoundError
+
         manager = self._require_manager()
 
         def inspect_dimensions() -> tuple[int | None, int | None]:
-            collection = manager.client.get_collection(name=collection_name)
-            metadata = collection.metadata or {}
-            declared = metadata.get("embedding_dimension")
-            width = parse_vector_dimension(declared)
-            if not collection.count():
-                return width, None
-            sample = collection.get(limit=1, include=["embeddings"])
+            try:
+                collection = manager.client.get_collection(name=collection_name)
+                metadata = collection.metadata or {}
+                declared = metadata.get("embedding_dimension")
+                width = parse_vector_dimension(declared)
+                if not collection.count():
+                    return width, None
+                sample = collection.get(limit=1, include=["embeddings"])
+            except NotFoundError as exc:
+                raise LookupError(f"Collection not found: {collection_name}") from exc
+            except ChromaError as exc:
+                raise RuntimeError(f"Could not inspect collection dimensions: {exc}") from exc
             vectors = sample.get("embeddings")
             if vectors is None or len(vectors) != 1:
                 raise ValueError("Could not verify stored vector width")

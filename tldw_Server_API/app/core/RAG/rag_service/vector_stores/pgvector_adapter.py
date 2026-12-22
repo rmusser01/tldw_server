@@ -773,13 +773,21 @@ class PGVectorAdapter(VectorStoreAdapter):
 
     async def get_collection_dimensions(self, collection_name: str) -> tuple[int | None, int | None]:
         """PostgreSQL enforces the column width even for an empty collection."""
-        from tldw_Server_API.app.core.DB_Management.vector_store_dimensions import pgvector_dimension
+        from tldw_Server_API.app.core.DB_Management.vector_store_dimensions import (
+            InvalidVectorDimension,
+            pgvector_dimension,
+        )
 
         table = self._sanitize_collection(collection_name)
-        declared = await pgvector_dimension(self._query, table)
-        if declared is not None:
-            return declared, None
-        rows = await self.list_vectors_with_embeddings_paginated(collection_name, limit=1, offset=0)
+        try:
+            declared = await pgvector_dimension(self._query, table)
+            if declared is not None:
+                return declared, None
+            rows = await self.list_vectors_with_embeddings_paginated(collection_name, limit=1, offset=0)
+        except (InvalidVectorDimension, LookupError, ValueError, TypeError, RuntimeError, OSError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - normalize psycopg/asyncpg driver errors
+            raise PGVectorError(f"Could not inspect collection dimensions: {exc}") from exc
         items = rows["items"]
         return None, len(items[0]["vector"]) if items else None
 

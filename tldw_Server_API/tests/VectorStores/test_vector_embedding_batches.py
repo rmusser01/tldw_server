@@ -265,9 +265,59 @@ def test_stats_only_adapter_rejects_inexact_width_before_io(store, width):
     for path, payload in (
         (VECTORS + "/batches", {"records": [{"values": values}]}),
         ("/vector_stores/store/query", {"vector": values}),
+        ("/vector_stores/store/query", {"query": "hello"}),
     ):
         response = store.client.post(path, json=payload)
         assert response.status_code == 409, response.text
     assert _batch()["status"] == "failed"
+    store.provider.assert_not_awaited()
     store.adapter.search.assert_not_awaited()
     store.adapter.upsert_vectors.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error_kind", ["not_found", "chroma_error"])
+def test_chroma_dimension_probe_errors_fail_batches_and_short_circuit_query(store, error_kind):
+    from chromadb.errors import ChromaError, NotFoundError
+
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.chromadb_adapter import ChromaDBAdapter
+
+    vs._STORE_DIMENSIONS.pop("store", None)
+    manager = Mock()
+    exc = NotFoundError("missing store") if error_kind == "not_found" else ChromaError("chroma unavailable")
+    manager.client.get_collection.side_effect = exc
+    adapter = ChromaDBAdapter.__new__(ChromaDBAdapter)
+    adapter._initialized = True
+    adapter.manager = manager
+    adapter.config = SimpleNamespace(embedding_dim=1536, distance_metric="cosine")
+    adapter.initialize = AsyncMock()
+    adapter.search = store.adapter.search
+    adapter.upsert_vectors = store.adapter.upsert_vectors
+    store.factory.return_value = adapter
+
+    batch_resp = store.client.post(VECTORS + "/batches", json={"records": [{"values": [1.0, 2.0]}]})
+    assert batch_resp.status_code == 503, batch_resp.text
+    assert _batch()["status"] == "failed"
+
+    query_resp = store.client.post("/vector_stores/store/query", json={"query": "hello"})
+    assert query_resp.status_code == 503, query_resp.text
+    store.provider.assert_not_awaited()
+    adapter.search.assert_not_awaited()
+    adapter.upsert_vectors.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pgvector_dimension_probe_wraps_driver_errors():
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.pgvector_adapter import (
+        PGVectorAdapter,
+        PGVectorError,
+    )
+
+    class _FakeDriverError(Exception):
+        pass
+
+    adapter = PGVectorAdapter.__new__(PGVectorAdapter)
+    adapter._sanitize_collection = lambda name: f"vs_{name}"
+    adapter._query = AsyncMock(side_effect=_FakeDriverError("connection reset"))
+
+    with pytest.raises(PGVectorError, match="Could not inspect collection dimensions"):
+        await adapter.get_collection_dimensions("store")
