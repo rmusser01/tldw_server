@@ -3423,7 +3423,8 @@ async def verify_magic_link(
                 break
             except DuplicateUserError as dupe:
                 if getattr(dupe, "field", None) == "email":
-                    user = await _auth_service.fetch_user_by_login_identifier(db, email)
+                    # An account made meanwhile passed none of this route's checks (address, lock, MFA):
+                    # refuse, as for a recently released address.
                     break
             except _AUTH_NONCRITICAL_EXCEPTIONS as exc:
                 logger.error("Magic link registration failed: {}", exc)
