@@ -33,11 +33,14 @@ from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import _PG_ERR
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike, MediaDbReadLike
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_corpus import (
+    CorpusSnapshot,
+    matches_evidence,
+)
+from tldw_Server_API.app.core.Evaluations.embeddings_abtest_corpus import (
     collection_hash as _compute_collection_hash,
 )
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_corpus import (
-    load_snapshot,
-    matches_evidence,
+    load_snapshot as _load_snapshot,
 )
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import (
     ABTEST_JOBS_CLEANUP_TYPE,
@@ -71,7 +74,7 @@ _ABTEST_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     json.JSONDecodeError,
 )
-_ABTEST_CLEANUP_EXCEPTIONS = (
+_ABTEST_CLEANUP_EXCEPTIONS: tuple[type[BaseException], ...] = (
     *_ABTEST_NONCRITICAL_EXCEPTIONS,
     SQLiteError,
     DatabaseError,
@@ -151,7 +154,7 @@ def _resolve_abtest_embedding_config(app_settings: dict[str, Any]) -> dict[str, 
 
     base_dir = app_settings.get("USER_DB_BASE_DIR")
     if not base_dir:
-        with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_ABTEST_NONCRITICAL_EXCEPTIONS):
             base_dir = str(DatabasePaths.get_user_db_base_dir(allow_legacy_alias=True))
     if not base_dir:
         base_dir = "Databases/user_databases"
@@ -168,6 +171,14 @@ def _resolve_abtest_embedding_config(app_settings: dict[str, Any]) -> dict[str, 
         chroma_settings["use_in_memory_stub"] = True
     embedding_config["chroma_client_settings"] = chroma_settings
     return embedding_config
+
+
+def load_snapshot(config: EmbeddingsABTestConfig, media_db: MediaDbReadLike, user_id: str) -> CorpusSnapshot:
+    """Supply query examples only to offline runs with no selected media."""
+    examples: tuple[str, ...] = ()
+    if not config.media_ids and env_flag_enabled("TESTING"):
+        examples = tuple(query.text for query in config.queries)
+    return _load_snapshot(config, media_db, user_id, query_examples=examples)
 
 
 def _model_allowed(model: str, allowed_models: list[str]) -> bool:
@@ -495,7 +506,7 @@ async def build_collections_vector_only(
                 "arm_id": arm_id, "collection_name": candidate["collection_name"],
                 "collection_hash": collection_hash, "embedding_dim": str(candidate["dimensions"]),
             })
-            with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_ABTEST_NONCRITICAL_EXCEPTIONS):
                 record_abtest_arm_build(
                     duration_seconds=time.monotonic() - arm_start,
                     status="reused",
@@ -511,6 +522,8 @@ async def build_collections_vector_only(
             dimensions=arm.dimensions, collection_hash=collection_hash, pipeline_hash=pipeline_hash,
             remove_collection=remove_collection,
         )
+        if arm_id is None:
+            raise EmbeddingsABTestRunError("Missing A/B build identity", retryable=False)
         arm_logger = arm_logger.bind(arm_id=arm_id)
 
         try:
@@ -561,7 +574,7 @@ async def build_collections_vector_only(
                 "arm_id": arm_id, "collection_name": collection_name,
                 "collection_hash": collection_hash, "embedding_dim": str(emb_dim),
             })
-            with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_ABTEST_NONCRITICAL_EXCEPTIONS):
                 record_abtest_arm_build(
                     duration_seconds=time.monotonic() - arm_start,
                     status="built",
@@ -580,7 +593,7 @@ async def build_collections_vector_only(
                     dimensions=arm.dimensions,
                     stats={"error": str(exc)}, metadata=evidence,
                 )
-            with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_ABTEST_NONCRITICAL_EXCEPTIONS):
                 record_abtest_arm_build(
                     duration_seconds=time.monotonic() - arm_start,
                     status="failed",
@@ -942,7 +955,7 @@ async def run_abtest_full(
         published = db.set_abtest_status(test_id, "completed", score_run=prefix, stats_json={
             "aggregates": aggregates, "significance": sig, "score_run": prefix, "progress": {"phase": 1.0}
         })
-        with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_ABTEST_NONCRITICAL_EXCEPTIONS):
             record_abtest_run(duration_seconds=time.monotonic() - run_start, status="completed")
         run_logger.info("Embeddings A/B test run completed")
         if published is False:
@@ -980,12 +993,12 @@ async def run_abtest_full(
                 except _ABTEST_CLEANUP_EXCEPTIONS as exc:
                     logger.warning("Failed to enqueue cleanup for A/B test {} ({})", test_id, type(exc).__name__)
     except EmbeddingsABTestRunError as exc:
-        with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_ABTEST_NONCRITICAL_EXCEPTIONS):
             record_abtest_run(duration_seconds=time.monotonic() - run_start, status="failed")
         run_logger.warning(f"Embeddings A/B test run failed: {exc}")
         raise
     except _ABTEST_NONCRITICAL_EXCEPTIONS as exc:
-        with contextlib.suppress(_ABTEST_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_ABTEST_NONCRITICAL_EXCEPTIONS):
             record_abtest_run(duration_seconds=time.monotonic() - run_start, status="failed")
         run_logger.warning(f"Embeddings A/B test run failed: {exc}")
         raise EmbeddingsABTestRunError(f"A/B test {test_id} failed: {exc}", retryable=True) from exc

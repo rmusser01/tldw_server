@@ -16,7 +16,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
-from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401
+from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401 -- Register the imported fixture for pytest discovery.
 
 pytest_plugins = ["tldw_Server_API.tests._plugins.postgres"]
 

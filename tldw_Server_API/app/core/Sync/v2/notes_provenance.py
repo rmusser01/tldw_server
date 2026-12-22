@@ -208,14 +208,14 @@ def project_notes_provenance(
         if member.domain == "notes.note" and has_guard_required_routing_key(member.routing_metadata)
     ), None)
     if guarded_parent is not None:
-        if guarded_mutation is None or not guarded_mutation.supports_step(
+        if guarded_parent.object_id is None or guarded_mutation is None or not guarded_mutation.supports_step(
             "notes.note", guarded_parent.operation, guarded_parent.routing_metadata
         ):
             raise SyncMaterializationContractError()
         guarded_mutation.require_identity("notes.note", guarded_parent.object_id)
     try:
         with note_db._keyword_publication() if pending else nullcontext() as conn:
-            if guarded_parent is not None:
+            if guarded_parent is not None and guarded_mutation is not None:
                 guarded_mutation.before(conn)
             for member, projected_state in pending:
                 if is_notes_provenance_bootstrap(member, str(note_db.owner_user_id)):
@@ -248,9 +248,12 @@ def project_notes_provenance(
                         conn=conn,
                         restore=member.routing_metadata.get("restore_intent") is True,
                     )
-            if guarded_parent is not None and guarded_mutation.after is not None:
+            if (guarded_parent is not None and guarded_parent.object_id is not None
+                    and guarded_mutation is not None and guarded_mutation.after is not None):
                 guarded_mutation.after(conn, guarded_parent.object_id)
     except ResearchNoteMembershipConflict:
+        if guarded_parent is None or guarded_parent.server_cursor is None:
+            raise
         store.mark_envelope_apply_status(
             guarded_parent.server_cursor, apply_status="conflict", apply_error_code="research_note_membership_changed"
         )

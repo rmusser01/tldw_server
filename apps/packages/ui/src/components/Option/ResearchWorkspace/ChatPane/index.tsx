@@ -1101,11 +1101,10 @@ const SimpleChatInput = React.forwardRef<WorkspaceComposer, {
 
 // Generate a stable conversation instance ID for the workspace
 const WORKSPACE_CONVERSATION_ID = "research-workspace-conversation"
-const WORKSPACE_DISCUSS_EVENT = "research-workspace:discuss-artifact"
 const WORKSPACE_SOURCE_CONTEXT_WARNING_KEY =
   "research-workspace:source-context-warning"
 
-type WorkspaceDiscussArtifactDetail = {
+export type WorkspaceDiscussArtifactDetail = {
   artifactId: string
   artifactType: string
   title: string
@@ -1167,7 +1166,8 @@ interface ChatPaneProps {
   onRefreshResearchWorkspaceCapabilities?: () => Promise<ResearchWorkspaceCapabilitiesResponse>
   onStartWorkspaceTask?: (prefill: WorkspaceAgentTaskPrefill) => void
   onOpenCitationSource?: (sourceId: string, excerpt?: string) => void
-  onRequestChat?: () => void
+  discussion?: WorkspaceDiscussArtifactDetail | null
+  onDiscussionConsumed?: () => void
 }
 
 const chatPaneScopeKey = (
@@ -1229,7 +1229,8 @@ const ChatPaneContent: React.FC<ChatPaneProps> = ({
   onRefreshResearchWorkspaceCapabilities,
   onStartWorkspaceTask,
   onOpenCitationSource,
-  onRequestChat
+  discussion,
+  onDiscussionConsumed
 }) => {
   const { t } = useTranslation(["playground", "common"])
   const translate = React.useCallback(
@@ -2456,10 +2457,11 @@ const ChatPaneContent: React.FC<ChatPaneProps> = ({
     return `Response preference: ${instructions.join(" ")}`
   }, [responseLength, responseStyle])
 
+  const durableCheckpoint = checkpoint.active && !chat.temporaryChat
+  const submissionPending = preparingSourceContext || selectedModelIsLoading ||
+    (durableCheckpoint && (!storeHydrated || !workspaceId || !workspaceChatReferenceId || checkpoint.restoring))
   const handleSubmit = async (message: string): Promise<boolean> => {
-    if (!isCurrentComposerScope() || preparingSourceContext || selectedModelIsLoading) return false
-    const durableCheckpoint = checkpoint.active && !chat.temporaryChat
-    if (durableCheckpoint && (!storeHydrated || !workspaceId || !workspaceChatReferenceId || checkpoint.restoring)) return false
+    if (!isCurrentComposerScope() || submissionPending) return false
     const checkpointCurrent = checkpoint.fence()
     const isCurrent = () => isCurrentComposerScope() && checkpointCurrent()
     const viewIsCurrent = checkpoint.controller?.fence() ?? (() => true)
@@ -2616,39 +2618,28 @@ const ChatPaneContent: React.FC<ChatPaneProps> = ({
     )
   }
 
+  const consumedDiscussion = React.useRef<WorkspaceDiscussArtifactDetail | null>(null)
   React.useEffect(() => {
-    if (typeof window === "undefined") return
-
-    const onDiscussArtifact = (event: Event) => {
-      const customEvent = event as CustomEvent<WorkspaceDiscussArtifactDetail>
-      const detail = customEvent.detail
-      if (!detail || typeof detail.content !== "string") return
-
-      const trimmedContent = detail.content.trim()
-      if (!trimmedContent) return
-      onRequestChat?.()
-      const excerpt =
-        trimmedContent.length > 6000
-          ? `${trimmedContent.slice(0, 6000)}\n\n[truncated]`
-          : trimmedContent
-
-      const prompt = [
-        `I generated this ${detail.artifactType.replaceAll("_", " ")} in Studio:`,
-        `Title: ${detail.title}`,
-        "",
-        excerpt,
-        "",
-        "Please review it, identify gaps, and suggest concrete improvements."
-      ].join("\n")
-
-      void handleSubmit(prompt)
+    if (!discussion) {
+      consumedDiscussion.current = null
+      return
     }
+    if (consumedDiscussion.current === discussion || submissionPending || !checkpoint.fence()()) return
 
-    window.addEventListener(WORKSPACE_DISCUSS_EVENT, onDiscussArtifact)
-    return () => {
-      window.removeEventListener(WORKSPACE_DISCUSS_EVENT, onDiscussArtifact)
-    }
-  }, [handleSubmit, onRequestChat])
+    // React may replay this effect before the parent clears the request.
+    consumedDiscussion.current = discussion
+    onDiscussionConsumed?.()
+    const content = discussion.content.trim()
+    const excerpt = content.length > 6000 ? `${content.slice(0, 6000)}\n\n[truncated]` : content
+    void handleSubmit([
+      `I generated this ${discussion.artifactType.replaceAll("_", " ")} in Studio:`,
+      `Title: ${discussion.title}`,
+      "",
+      excerpt,
+      "",
+      "Please review it, identify gaps, and suggest concrete improvements."
+    ].join("\n"))
+  }, [discussion, onDiscussionConsumed, handleSubmit, submissionPending, checkpoint])
 
   const handleDropZoneDragOver = React.useCallback(
     (event: React.DragEvent<HTMLDivElement>) => {

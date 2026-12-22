@@ -79,7 +79,12 @@ from tldw_Server_API.app.core.Character_Chat.modules.character_prompt_presets im
 )
 from tldw_Server_API.app.core.Character_Chat.roleplay_resume_contract import RoleplayResumeConflictError
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.DB_Management.chacha.chat_files import public_metadata, read_files
+from tldw_Server_API.app.core.DB_Management.chacha.chat_files import (
+    live_message_exists,
+    owns_live_message,
+    public_metadata,
+    read_files,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -274,11 +279,7 @@ def _publish_history_messages(
         if sync_service.store.get_current_head(dataset_id, "chat.message", message_id) is not None:
             continue
         with db.transaction() as conn:
-            saved = conn.execute(
-                "SELECT id FROM messages WHERE id=? AND conversation_id=? AND deleted=?",
-                (message_id, chat_id, False),
-            ).fetchone()
-            files = read_files(conn, message_id) if saved else []
+            files = read_files(conn, message_id) if live_message_exists(conn, message_id, chat_id) else []
         if files:
             if not sync_files.available(sync_service, dataset):
                 raise SyncStoreError("Chat attachment capture is unavailable")
@@ -313,7 +314,7 @@ def _verify_conversation_access(
     Raises:
         HTTPException: 404 if not found, 403 if unauthorized
     """
-    conversation = db.get_conversation_by_id(conversation_id)
+    conversation = db.conversation_store.get_conversation_by_id(conversation_id)
 
     if not conversation:
         raise HTTPException(
@@ -673,7 +674,7 @@ async def send_message(
         if versioned:
             from tldw_Server_API.app.core.Chat.history_selection import HistorySelectionError
             from tldw_Server_API.app.core.Chat.persistence_service import native_history_owner_key
-            data = {"id": message_data.id, "sender": sender_override, "content": message_data.content,
+            data: dict[str, Any] = {"id": message_data.id, "sender": sender_override, "content": message_data.content,
                     "image_data": image_data, "image_mime_type": image_mime_type}
             if originals:
                 data["original_files"] = originals
@@ -850,6 +851,8 @@ async def send_message(
                         "parent_message_id": message_data.parent_message_id, "client_id": str(current_user.id),
                         "original_files": originals,
                     }, conn=conn)
+                    if mid is None:
+                        raise InputError("Could not preserve workspace message references.")
                     if message_data.metadata_extra is not None and not db.set_message_metadata_extra(
                         mid, message_data.metadata_extra, conn=conn
                     ):
@@ -1378,10 +1381,7 @@ def download_message_attachment(
     """Download one original from an owned and live saved message."""
     _verify_conversation_access(db, chat_id, current_user.id, _resolve_message_scope(scope_type, workspace_id))
     with db.transaction() as conn:
-        owned = conn.execute("SELECT m.id FROM messages m JOIN conversations c ON c.id=m.conversation_id "
-                             "WHERE m.id=? AND c.id=? AND c.client_id=? AND m.deleted=FALSE AND c.deleted=FALSE",
-                             (message_id, chat_id, str(current_user.id))).fetchone()
-        if owned is None:
+        if not owns_live_message(conn, message_id, chat_id, str(current_user.id)):
             raise HTTPException(404, detail="Attachment unavailable")
         try:
             file = read_files(conn, message_id)[position]
@@ -1516,7 +1516,7 @@ async def edit_message(
             update_data.content is not None and str(update_data.content).strip()
         )
         metadata_updated = update_data.pinned is not None
-        conversation = db.get_conversation_by_id(message["conversation_id"])
+        conversation = db.conversation_store.get_conversation_by_id(message["conversation_id"])
         if not isinstance(conversation, Mapping):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -1630,7 +1630,7 @@ async def edit_message(
 
             if content_updated:
                 # Pin settings can advance the conversation version within this transaction.
-                conversation = db.get_conversation_by_id(message["conversation_id"])
+                conversation = db.conversation_store.get_conversation_by_id(message["conversation_id"])
                 if not conversation:
                     raise NotFoundError("Conversation not found.")
                 if not db.update_conversation(
@@ -1642,7 +1642,7 @@ async def edit_message(
                     raise InputError("Failed to update conversation metadata")
 
             # Build the response before releasing the admitted parent and child locks.
-            conversation = db.get_conversation_by_id(message['conversation_id'])
+            conversation = db.conversation_store.get_conversation_by_id(message['conversation_id'])
             character_id = conversation.get('character_id') if conversation else None
             character = db.get_character_card_by_id(character_id) if character_id else None
             character_name = character.get('name', 'Assistant') if character else 'Assistant'
@@ -1818,7 +1818,7 @@ async def delete_message(
             delete_directly()
 
         # Update conversation metadata (last_modified/version) via DB abstraction
-        conv = db.get_conversation_by_id(message['conversation_id'])
+        conv = db.conversation_store.get_conversation_by_id(message['conversation_id'])
         if conv and sync_service is None:
             try:
                 db.update_conversation(message['conversation_id'], {}, conv.get('version', 1))
@@ -1912,6 +1912,11 @@ async def search_messages(
             offset=offset,
         )
 
+        try:
+            total = db.count_messages_by_content(query, chat_id)
+        except CharactersRAGDBError as exc:
+            logger.warning("Could not count message search results for chat {}", chat_id)
+            raise HTTPException(status_code=500, detail="Could not count message search results") from exc
         if not results:
             results = []
         has_more = len(results) > limit
@@ -1919,11 +1924,11 @@ async def search_messages(
 
         return MessageListResponse(
             messages=[_convert_db_message_to_response(msg) for msg in page_results],
-            total=len(page_results),
+            total=total,
             limit=limit,
             offset=offset,
             pagination=build_offset_pagination_meta(
-                total=None,
+                total=total,
                 limit=limit,
                 offset=offset,
                 count=len(page_results),

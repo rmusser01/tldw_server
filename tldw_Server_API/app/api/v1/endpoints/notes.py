@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Annotated, Any, Callable, Literal, NoReturn, Optional, TypeVar, cast, get_args
+from typing import Annotated, Any, Callable, Literal, NoReturn, Optional, TypedDict, TypeVar, cast, get_args
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -42,8 +42,14 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
-from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import GuardedProductMutation, ResearchNoteMembershipConflict
-from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
+import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
+import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.Notes.organization_capture as _organization_capture
+import tldw_Server_API.app.core.Notes.studio_service as _studio_service
+import tldw_Server_API.app.core.Prompt_Management.service_prompts as _service_prompts
+import tldw_Server_API.app.core.Sync.v2.server_origin as _server_origin
+import tldw_Server_API.app.core.Writing.note_title as _note_title
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
     User,
@@ -58,11 +64,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
-from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
-    NOTES_SYNC_EXCEPTIONS,
-    notes_sync_http_error,
-)
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
 from tldw_Server_API.app.api.v1.schemas.notes_attachments import (
     NotesAttachmentFromUploadRequest,
     NotesAttachmentItem,
@@ -121,7 +123,6 @@ from tldw_Server_API.app.api.v1.schemas.notes_schemas import (
     NoteProvenanceRestore,
     NoteResponse,
     NoteSearchSortBy,
-    ResearchQuickNoteResult,
     NotesExportRequest,
     NotesExportResponse,
     NotesForKeywordResponse,
@@ -133,6 +134,7 @@ from tldw_Server_API.app.api.v1.schemas.notes_schemas import (
     NotesSearchResponse,
     NotesTrashListResponse,
     NoteUpdate,
+    ResearchQuickNoteResult,
     TitleSuggestRequest,
     TitleSuggestResponse,
     WikilinkIdResolution,
@@ -159,6 +161,12 @@ from tldw_Server_API.app.api.v1.schemas.notes_studio import (
     NoteStudioRegenerateRequest,
     NoteStudioStateResponse,
 )
+from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
+    NOTES_SYNC_EXCEPTIONS,
+    notes_sync_http_error,
+)
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.config_sections.notes import notes_trash_retention_days
 
 #
 # Local Imports
@@ -175,6 +183,17 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (  # Corrected
     KeywordPublicationCommittedCleanupError,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
+    LEGACY_ATTACHMENT_META_SUFFIX as _NOTES_ATTACHMENT_META_SUFFIX,
+)
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
+    legacy_attachment_base_directory,
+    legacy_attachment_has_ambiguous_sidecar,
+    legacy_attachment_is_payload_name,
+    legacy_attachment_metadata_path,
+    legacy_attachment_note_directory,
+    safe_legacy_note_attachment_dirname,
+)
 from tldw_Server_API.app.core.exceptions import (
     NoteAttachmentPolicyError,
     NotesAttachmentMutationError,
@@ -183,6 +202,8 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
 from tldw_Server_API.app.core.Notes.attachment_policy import (
     NOTE_ATTACHMENT_DEFAULT_MAX_BYTES as _NOTES_ATTACHMENT_MAX_BYTES,
+)
+from tldw_Server_API.app.core.Notes.attachment_policy import (
     NOTE_ATTACHMENT_MAX_FILENAME_LEN as _NOTES_ATTACHMENT_MAX_FILENAME_LEN,
 )
 from tldw_Server_API.app.core.Notes.attachment_policy import (
@@ -192,24 +213,12 @@ from tldw_Server_API.app.core.Notes.attachment_policy import (
     validate_note_attachment_original_file_name,
     validate_note_attachment_upload_content,
 )
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
-    LEGACY_ATTACHMENT_META_SUFFIX as _NOTES_ATTACHMENT_META_SUFFIX,
-)
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
-    legacy_attachment_base_directory,
-    legacy_attachment_has_ambiguous_sidecar,
-    legacy_attachment_is_payload_name,
-    legacy_attachment_metadata_path,
-    legacy_attachment_note_directory,
-    safe_legacy_note_attachment_dirname,
-)
 from tldw_Server_API.app.core.Notes.organization_capture import (
     compound_note_id,
     compound_note_request_fingerprint,
 )
 from tldw_Server_API.app.core.Notes.provenance import provenance_response, save_local_note
-from tldw_Server_API.app.core.Notes.studio_service import NotesStudioService
-from tldw_Server_API.app.core.config_sections.notes import notes_trash_retention_days
+from tldw_Server_API.app.core.Notes.studio_service import NotesStudioService as NotesStudioService
 from tldw_Server_API.app.core.Notes.trash_purge import empty_trash as _empty_notes_trash
 from tldw_Server_API.app.core.Notes.trash_purge import (
     purge_sync_service_for_user as _purge_sync_service_for_user,
@@ -239,13 +248,16 @@ from tldw_Server_API.app.core.Personalization import (
 )
 from tldw_Server_API.app.core.Prompt_Management.service_prompts import (
     ResolvedServicePrompt,
-    resolve_service_prompt,
 )
 from tldw_Server_API.app.core.Sync.v2.errors import (
+    SyncHeadConflictError,
     SyncIdempotencyConflictError,
     SyncNoteAlreadyExistsError,
-    SyncHeadConflictError,
     SyncStoreError,
+)
+from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import (
+    GuardedProductMutation,
+    ResearchNoteMembershipConflict,
 )
 from tldw_Server_API.app.core.Sync.v2.models import NOTE_CREATE_ONLY_ROUTING_KEY, SyncDomain, SyncEnvelope
 from tldw_Server_API.app.core.Sync.v2.notes_attachment_coordinator import (
@@ -292,14 +304,6 @@ from tldw_Server_API.app.core.Utils.base64url import verify_signed_token
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 from tldw_Server_API.app.core.Writing.note_title import TitleGenOptions
-import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
-import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
-import tldw_Server_API.app.core.Notes.organization_capture as _organization_capture
-import tldw_Server_API.app.core.Notes.studio_service as _studio_service
-import tldw_Server_API.app.core.Prompt_Management.service_prompts as _service_prompts
-import tldw_Server_API.app.core.Sync.v2.server_origin as _server_origin
-import tldw_Server_API.app.core.Writing.note_title as _note_title
-import tldw_Server_API.app.core.config as _config
 
 #
 #
@@ -616,6 +620,8 @@ def _apply_quick_note_attachment(db, note_in, note_id, key, *, validate_only=Fal
 def _quick_note_product_guard(db, note_in, note_id, key):
     if not note_in.research_workspace_id:
         return None
+    from tldw_Server_API.app.core.DB_Management.chacha.research_quick_notes import browser_receipt_committed
+
     # Reject an already stale request before Sync appends a mutation. The
     # callbacks repeat the fence on the canonical writer's own connection.
     _apply_quick_note_attachment(db, note_in, note_id, key, validate_only=True)
@@ -623,10 +629,9 @@ def _quick_note_product_guard(db, note_in, note_id, key):
         "notes.note", note_id,
         lambda conn: _apply_quick_note_attachment(db, note_in, note_id, key, validate_only=True, conn=conn),
         lambda conn, saved: _apply_quick_note_attachment(db, note_in, saved, key, conn=conn),
-        committed_receipt=lambda conn: conn.execute(
-            "SELECT 1 FROM research_quick_note_browser_receipts WHERE owner_id=? AND operation_id=? AND workspace_id=? AND note_id=?",
-            (db.owner_user_id, "browser:" + key.strip(), note_in.research_workspace_id, note_id),
-        ).fetchone() is not None,
+        committed_receipt=lambda conn: browser_receipt_committed(
+            conn, db.owner_user_id, key, note_in.research_workspace_id, note_id,
+        ),
     )
 
 
@@ -636,7 +641,8 @@ def _quick_note_request_fields(note_in) -> dict:
     fields = {"research_workspace_id", "research_workspace_tags", "expected_workspace_link_version"}
     if note_in.research_workspace_message_ids is not None:
         fields.add("research_workspace_message_ids")
-    return note_in.model_dump(include=fields)
+    workspace_fields: dict[str, Any] = note_in.model_dump(include=fields)
+    return workspace_fields
 
 
 def _active_notes_sync_service(current_user: User) -> SyncV2Service | None:
@@ -1192,6 +1198,10 @@ def _replay_notes_organization_plan(
         raise _note_sync_http_error(exc) from exc
 
 
+class _MutationGuardArgs(TypedDict, total=False):
+    guarded_mutation: GuardedProductMutation
+
+
 def _capture_notes_organization_plan(
     coordinator: NotesOrganizationCoordinator,
     plan: PlannedNotesMutation,
@@ -1211,7 +1221,7 @@ def _capture_notes_organization_plan(
             guarded_core = product_guard is not None and all(
                 step.domain in {"notes.note", "notes.provenance"} for step in plan.steps
             )
-            guard_args = {"guarded_mutation": product_guard} if product_guard is not None else {}
+            guard_args: _MutationGuardArgs = {"guarded_mutation": product_guard} if product_guard is not None else {}
             result = (
                 capture_server_origin_mutation_batch(
                     service=coordinator.service,
@@ -1953,7 +1963,7 @@ def _validate_note_links(
     normalized_message_id = _normalize_optional_id(message_id)
 
     if normalized_conversation_id:
-        conv = db.get_conversation_by_id(normalized_conversation_id)
+        conv = db.conversation_store.get_conversation_by_id(normalized_conversation_id)
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
@@ -4345,7 +4355,7 @@ def _parse_notes_import_file(
             for row_index, row in enumerate(raw_rows, start=1):
                 try:
                     if not isinstance(row, dict):
-                        raise InputError("A note row must be a JSON object.")  # noqa: TRY003
+                        raise InputError("A note row must be a JSON object.")
                     parsed_notes.append(_normalize_import_note_row(row, fallback_title=fallback_title))
                 except _NOTES_NONCRITICAL_EXCEPTIONS as row_err:
                     file_result.failed_count += 1
@@ -5497,7 +5507,7 @@ async def link_conversation_to_keyword_endpoint(
                 headers={"Retry-After": str(meta.get("retry_after", 60))}
             )
 
-        conv = db.get_conversation_by_id(conversation_id)
+        conv = db.conversation_store.get_conversation_by_id(conversation_id)
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
         coordinator = _active_notes_organization_coordinator(db, current_user)
@@ -5568,7 +5578,7 @@ async def unlink_conversation_from_keyword_endpoint(
             )
         coordinator = _active_notes_organization_coordinator(db, current_user)
         if coordinator is not None:
-            conv = db.get_conversation_by_id(conversation_id)
+            conv = db.conversation_store.get_conversation_by_id(conversation_id)
             keyword = db.get_keyword_by_id(keyword_id)
             if not conv:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
@@ -5637,7 +5647,7 @@ async def list_keywords_for_conversation_endpoint(
                 headers={"Retry-After": str(meta.get("retry_after", 60))}
             )
 
-        conv = db.get_conversation_by_id(conversation_id=conversation_id)
+        conv = db.conversation_store.get_conversation_by_id(conversation_id=conversation_id)
         if not conv:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
         return db.get_keywords_for_conversation(conversation_id=conversation_id)

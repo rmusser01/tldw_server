@@ -5,9 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-import sqlite3
 from threading import Event
 from typing import Any
 
@@ -23,7 +23,6 @@ from tldw_Server_API.app.api.v1.endpoints import web_clipper as web_clipper_endp
 from tldw_Server_API.app.api.v1.schemas.web_clipper_schemas import WebClipperSaveRequest, WebClipperSaveResponse
 from tldw_Server_API.app.core import config
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
@@ -33,8 +32,9 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     KeywordPublicationBusyError,
     TransactionContextManager,
 )
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import LegacyAttachmentSource
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import LegacyAttachmentSource
 from tldw_Server_API.app.core.Notes.organization_capture import stable_note_id
 from tldw_Server_API.app.core.Notes_Graph.semantic_content import semantic_content_fingerprint
 from tldw_Server_API.app.core.Sync.v2 import server_origin
@@ -1036,7 +1036,7 @@ def test_attachment_limit_across_clipper_slots_and_notes_uploads(
 ):
     client = client_with_web_clipper_db
     client.app.include_router(notes_endpoint.router, prefix="/api/v1/notes")
-    monkeypatch.setattr(notes_endpoint.DatabasePaths, "get_user_base_directory", lambda _user: tmp_path)
+    monkeypatch.setattr(DatabasePaths, "get_user_base_directory", lambda _user: tmp_path)
     monkeypatch.setitem(config.settings, "NOTES_ATTACHMENT_MAX_BYTES", "4")
     payload = _save_payload(clip_id="bounded-slots", destination_mode="note")
     slots = [

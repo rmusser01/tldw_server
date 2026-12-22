@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from itertools import batched
 from pathlib import Path
@@ -45,7 +45,9 @@ class PassageIndex:
         row = self.conn.execute(
             "INSERT INTO passages VALUES (?, ?, ?, ?, ?, ?)", (title, body, source, record_id, start, end)
         )
-        return int(row.lastrowid)
+        if row.lastrowid is None:
+            raise sqlite3.DatabaseError("Insert did not return a row ID")
+        return row.lastrowid
 
     def lexical(self, query: str, limit: int) -> list[int]:
         # Treat user terms as literal FTS phrases, including punctuation and operator-like text.
@@ -61,14 +63,17 @@ class PassageIndex:
         ]
 
     def read(self, row_id: int) -> tuple[str, str, str, str, int | None, int | None]:
-        return self.conn.execute(
+        row: tuple[str, str, str, str, int | None, int | None] | None = self.conn.execute(
             "SELECT title, body, source, record_id, start_char, end_char FROM passages WHERE rowid = ?",
             (row_id,),
         ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return row
 
 
 def _copy_source(
-    snapshot: sqlite3.Connection, conn: Any, owner: str, source: str, selected: list, *, postgres: bool
+    snapshot: sqlite3.Connection, conn: Any, owner: str, source: str, selected: Sequence, *, postgres: bool
 ) -> None:
     placeholder = "%s" if postgres else "?"
     if source == "media_db":
@@ -143,9 +148,10 @@ def freeze_owned_sources(snapshot: sqlite3.Connection, owner: str, scope: dict[s
     from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_chacha_db_path, get_user_media_db_path
 
     backend = get_content_backend_instance()
-    postgres = backend is not None and backend.backend_type == BackendType.POSTGRESQL
     selections = {"media_db": [int(x) for x in (scope.get("media_ids") or ())], "notes": scope.get("note_ids") or ()}
-    if postgres:
+    if backend is not None and backend.backend_type == BackendType.POSTGRESQL:
+        if not hasattr(backend, "apply_and_verify_scope"):
+            raise RuntimeError("PostgreSQL backend cannot verify the evaluation owner")
         from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 
         # The Jobs row supplies the owner. Clear any ambient request privileges and verify both owner GUCs.

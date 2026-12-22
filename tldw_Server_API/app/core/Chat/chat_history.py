@@ -163,6 +163,7 @@ def save_chat_history_to_db_wrapper(
                 logging.error("Error creating new conversation: %s", exc, exc_info=True)
                 return None, f"Error creating conversation: {exc}"
         else:
+            is_new_conversation = False
             logging.info(
                 "Resaving history for existing conv ID: %s. Char context ID: %s ('%s')",
                 current_conversation_id,

@@ -208,14 +208,17 @@ def test_chat_endpoint_returns_400_when_auto_router_has_no_candidates(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("execution_scoped_provider_credentials", [11], indirect=True)
 def test_chat_endpoint_auto_routing_runs_llm_router_logs_usage_and_wires_sticky_mode(
     persona_chat_client,
     persona_chat_db,
+    router_usage_rows,
     execution_scoped_provider_credentials,
 ):
     """Sticky routing uses a real accessible conversation before credential resolution."""
     authenticated_client, headers, _ = persona_chat_client
     persona_chat_db.add_conversation({"id": "conv-router", "client_id": "1", "title": "Sticky routing"})
+    persona_chat_db.add_conversation({"id": "other-router", "client_id": "1", "title": "Another scope"})
     injected_store = InMemoryRoutingDecisionStore()
     authenticated_client.app.state.routing_decision_store = injected_store
     request_data = ChatCompletionRequest(
@@ -225,12 +228,11 @@ def test_chat_endpoint_auto_routing_runs_llm_router_logs_usage_and_wires_sticky_
         routing={"mode": "sticky_session"},
         messages=[ChatCompletionUserMessageParam(role="user", content="Summarize this")],
     )
-    captured: dict[str, object] = {}
-
+    router_models = []
     router_call_flags: list[bool] = []
 
     async def fake_router_call(**kwargs):
-        captured["router_call"] = kwargs
+        router_models.append(kwargs["model"])
         router_call_flags.append(current_llm_call_context().records_itself)
         return {
             "choices": [
@@ -247,31 +249,10 @@ def test_chat_endpoint_auto_routing_runs_llm_router_logs_usage_and_wires_sticky_
             },
         }
 
-    async def fake_router_usage(**kwargs):
-        captured.setdefault("router_usage", []).append(kwargs)
-
-    def fake_route_model(**kwargs):
-        captured["route_model_kwargs"] = kwargs
-        decision = RoutingDecision(
-            provider="openrouter",
-            model="anthropic/claude-4.5-sonnet",
-            canonical=True,
-            decision_source="llm_router",
-        )
-        sticky_store = kwargs.get("sticky_store")
-        request = kwargs.get("request")
-        if sticky_store is not None and request is not None:
-            sticky_store.save(
-                scope=request.scope,
-                fingerprint="persisted-for-test",
-                provider=decision.provider,
-                model=decision.model,
-            )
-        return decision
+    completions = []
 
     async def fake_execute_non_stream_call(**kwargs):
-        captured["selected_provider"] = kwargs.get("selected_provider")
-        captured["model"] = kwargs.get("model")
+        completions.append((kwargs.get("selected_provider"), kwargs.get("model")))
         return {
             "id": "chatcmpl-auto-routing",
             "object": "chat.completion",
@@ -314,34 +295,36 @@ def test_chat_endpoint_auto_routing_runs_llm_router_logs_usage_and_wires_sticky_
             create=True,
         ),
         patch(
-            "tldw_Server_API.app.core.LLM_Calls.routing.log_model_router_usage",
-            side_effect=fake_router_usage,
-            create=True,
-        ),
-        patch(
-            "tldw_Server_API.app.api.v1.endpoints.chat.route_model",
-            side_effect=fake_route_model,
-        ),
-        patch(
             "tldw_Server_API.app.core.Chat.chat_service.execute_non_stream_call",
             side_effect=fake_execute_non_stream_call,
         ),
     ):
-        response = authenticated_client.post("/api/v1/chat/completions", headers=headers, json=request_data.model_dump())
+        for turn in range(10):
+            request_data.messages[0].content = f"Summarize turn {turn}"
+            response = authenticated_client.post(
+                "/api/v1/chat/completions", headers=headers, json=request_data.model_dump()
+            )
+            assert response.status_code == status.HTTP_200_OK
 
-    assert response.status_code == status.HTTP_200_OK
-    assert captured["selected_provider"] == "openrouter"
-    assert captured["model"] == "anthropic/claude-4.5-sonnet"
-    assert captured["route_model_kwargs"]["sticky_store"] is injected_store
-    assert captured["route_model_kwargs"]["llm_router_choice"] == {
-        "provider": "openrouter",
-        "model": "anthropic/claude-4.5-sonnet",
-    }
-    assert captured["router_call"]["model"] == "anthropic/claude-4.5-sonnet"
-    assert captured["router_usage"][0]["provider"] == "openrouter"
-    # The fixture's runtime resolves the user's own key, so the router's row says so (TASK-13956).
-    assert captured["router_usage"][0].get("credential_source") == "user"
-    assert router_call_flags == [True]
+        assert completions == [("openrouter", "anthropic/claude-4.5-sonnet")] * 10
+        assert injected_store.load("conv-router").model == "anthropic/claude-4.5-sonnet"
+        assert router_models == ["anthropic/claude-4.5-sonnet"]
+        assert router_call_flags == [True]
+        assert len(router_usage_rows) == 1
+        assert router_usage_rows[0]["provider"] == "openrouter"
+        assert router_usage_rows[0]["operation"] == "chat_router"
+        assert router_usage_rows[0]["total_tokens"] == 14
+        # The fixture resolves the user's own key, so the router's row says so (TASK-13956).
+        assert router_usage_rows[0]["credential_source"] == "user"
+
+        request_data.conversation_id = "other-router"
+        response = authenticated_client.post(
+            "/api/v1/chat/completions", headers=headers, json=request_data.model_dump()
+        )
+        assert response.status_code == status.HTTP_200_OK
+        assert len(completions) == 11
+        assert router_call_flags == [True, True]
+        assert [row["conversation_id"] for row in router_usage_rows] == ["conv-router", "other-router"]
 
 
 @pytest.mark.integration
@@ -426,7 +409,9 @@ def test_service_rechecks_persona_revoked_after_endpoint_admission(
     client, headers, provider_call = persona_chat_client
     monkeypatch.setattr(feature_flags, "is_persona_enabled", lambda: True)
     cid, _ = _create_persona_conversation(persona_chat_db, persona_id="revoked-persona")
-    original = chat_endpoint.require_current_persona
+    from tldw_Server_API.app.core.Persona.conversation_admission import require_current_persona
+
+    original = require_current_persona
 
     def admit_then_revoke(*args, **kwargs):
         """Revoke the real profile after the point-in-time endpoint check."""

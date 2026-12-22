@@ -20,6 +20,7 @@ from starlette.requests import ClientDisconnect
 
 from tldw_Server_API.app.api.v1.endpoints.audio import audio_studio as audio_studio_endpoint
 from tldw_Server_API.app.api.v1.endpoints.audio.audio_studio import router as audio_studio_router
+from tldw_Server_API.app.core.Audio_Studio import artifact_storage
 from tldw_Server_API.app.core.Audio_Studio.artifact_read_guard import audio_studio_artifact_read_lock
 from tldw_Server_API.app.core.Audio_Studio.media_tickets import hash_media_ticket_token
 from tldw_Server_API.app.core.AuthNZ.db_config import AuthDatabaseConfig
@@ -191,6 +192,7 @@ def test_pilot_read_guards_coordinate_across_processes(tmp_path: Path) -> None:
     probe = """
 import sys
 from pathlib import Path
+from tldw_Server_API.app.core.Audio_Studio import artifact_storage
 from tldw_Server_API.app.core.Audio_Studio.artifact_read_guard import audio_studio_artifact_read_lock
 
 root, allocation_id = Path(sys.argv[1]), sys.argv[2]
@@ -218,7 +220,7 @@ async def test_cancelled_pilot_media_holds_guard_while_disk_io_is_running(
     client, artifact_url, path = archived_pilot_media
     io_started = threading.Event()
     finish_io = threading.Event()
-    original_hash = audio_studio_endpoint._sha256_file
+    original_hash = artifact_storage._hash_file
     original_range = audio_studio_endpoint._iter_file_range
 
     def pause():
@@ -238,7 +240,7 @@ async def test_cancelled_pilot_media_holds_guard_while_disk_io_is_running(
             yield from chunks
 
     if phase == "hash":
-        monkeypatch.setattr(audio_studio_endpoint, "_sha256_file", paused_hash)
+        monkeypatch.setattr(artifact_storage, "_hash_file", paused_hash)
     else:
         monkeypatch.setattr(audio_studio_endpoint, "_iter_file_range", paused_range)
 
@@ -546,14 +548,14 @@ def test_playback_ticket_reuses_hash_verification_for_unchanged_file(
     _write_user_output("clip.wav")
     artifact = _create_artifact(project, size_bytes=len(MEDIA_BYTES))
     calls = 0
-    original_sha256_file = audio_studio_endpoint._sha256_file
+    original_sha256_file = artifact_storage._hash_file
 
     def counted_sha256_file(path: Path) -> str:
         nonlocal calls
         calls += 1
         return original_sha256_file(path)
 
-    monkeypatch.setattr(audio_studio_endpoint, "_sha256_file", counted_sha256_file)
+    monkeypatch.setattr(artifact_storage, "_hash_file", counted_sha256_file)
     mint = client.post(_mint_url(project["project_id"], artifact["artifact_id"]), json={"purpose": "playback"})
     assert mint.status_code == 200  # nosec B101
 

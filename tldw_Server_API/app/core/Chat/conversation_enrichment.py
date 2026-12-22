@@ -274,7 +274,7 @@ def _auto_tag_snapshot(
             return AutoTagResult(conversation_id, False, "workspace_unavailable", None, [])
 
         limit = max(min_new_messages, AUTO_TAG_MESSAGE_WINDOW)
-        messages = db.get_recent_tagging_messages(conversation_id, limit)
+        messages = db.message_store.get_recent_tagging_messages(conversation_id, limit)
     watermark = conversation.get("topic_last_tagged_message_id")
     new_messages = next((i for i, row in enumerate(messages) if row["id"] == watermark), len(messages))
     if not force and new_messages < min_new_messages:
