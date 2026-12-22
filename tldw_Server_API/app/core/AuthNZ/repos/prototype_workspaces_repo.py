@@ -371,7 +371,7 @@ class PrototypeWorkspacesRepo:
             WHERE id = ?
             """,
             (
-                archived_at if archived_at is not None else ts,
+                self._timestamp(archived_at) if archived_at is not None else ts,
                 ts,
                 prototype_workspace_id,
             ),
@@ -485,7 +485,7 @@ class PrototypeWorkspacesRepo:
                 runtime_policy_profile,
                 json.dumps(quota_policy or {}),
                 ts,
-                expires_at,
+                self._timestamp(expires_at),
                 ts,
                 ts,
             ),
@@ -519,7 +519,7 @@ class PrototypeWorkspacesRepo:
             SET revoked_at = ?, updated_at = ?
             WHERE id = ? AND revoked_at IS NULL
             """,
-            (revoked_at if revoked_at is not None else ts, ts, shared_actor_id),
+            (self._timestamp(revoked_at) if revoked_at is not None else ts, ts, shared_actor_id),
         )
         return await self.get_shared_actor(shared_actor_id)
 
@@ -559,7 +559,7 @@ class PrototypeWorkspacesRepo:
             SET expires_at = ?, updated_at = ?
             WHERE id = ? AND revoked_at IS NULL
             """,
-            (expires_at, ts, shared_actor_id),
+            (self._timestamp(expires_at), ts, shared_actor_id),
         )
         return await self.get_shared_actor(shared_actor_id)
 
@@ -685,7 +685,7 @@ class PrototypeWorkspacesRepo:
                 "pending",
                 "uninitialized",
                 ts,
-                expires_at,
+                self._timestamp(expires_at),
                 ts,
                 ts,
             ),
@@ -722,7 +722,7 @@ class PrototypeWorkspacesRepo:
             SET expires_at = ?, updated_at = ?
             WHERE id = ? AND revoked_at IS NULL
             """,
-            (expires_at, ts, prototype_session_id),
+            (self._timestamp(expires_at), ts, prototype_session_id),
         )
         return await self.get_session(prototype_session_id)
 
@@ -786,9 +786,9 @@ class PrototypeWorkspacesRepo:
             WHERE prototype_workspace_id = ?
               AND base_snapshot_id = ?
               AND actor_type = ?
-              AND (? IS NULL OR actor_user_id = ?)
-              AND (? IS NULL OR actor_shared_actor_id = ?)
-              AND (? IS NULL OR share_link_id = ?)
+              AND (CAST(? AS BIGINT) IS NULL OR actor_user_id = ?)
+              AND (CAST(? AS TEXT) IS NULL OR actor_shared_actor_id = ?)
+              AND (CAST(? AS BIGINT) IS NULL OR share_link_id = ?)
               AND revoked_at IS NULL
               AND (runtime_status IS NULL OR LOWER(runtime_status) NOT IN ('failed', 'revoked', 'closed'))
               AND (expires_at IS NULL OR expires_at > ?)
@@ -852,18 +852,18 @@ class PrototypeWorkspacesRepo:
                 (
                     acp_session_id, sandbox_session_id, sandbox_run_id, runtime_status,
                     preview_handle, preview_status, last_saved_snapshot_id,
-                    repo._session_timestamp(last_activity_at) if last_activity_at is not None else ts,
-                    repo._session_timestamp(revoked_at), ts, prototype_session_id, require_active,
+                    repo._timestamp(last_activity_at) if last_activity_at is not None else ts,
+                    repo._timestamp(revoked_at), ts, prototype_session_id, require_active,
                 ),
             )
         return self._normalize_session_row(self._row_to_dict(row) if row else None)
 
-    def _session_timestamp(self, value: str | datetime | None) -> str | datetime | None:
+    def _timestamp(self, value: str | datetime | None) -> str | datetime | None:
         """Bind ISO strings as PostgreSQL timestamps while retaining SQLite's stored representation."""
-        if self._is_postgres_backend() and isinstance(value, str):
-            parsed = datetime.fromisoformat(value)
-            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
-        return value
+        if value is None or not self._is_postgres_backend():
+            return value
+        parsed = datetime.fromisoformat(value) if isinstance(value, str) else value
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
     def _active_session_condition(self) -> str:
         """Compare stored expiry instants at write time, including SQLite offset timestamps."""
@@ -889,7 +889,7 @@ class PrototypeWorkspacesRepo:
     ) -> dict[str, Any]:
         preview_scope_value = _normalize_preview_scope(preview_scope)
         ts = self._ts()
-        created_at_value = created_at if created_at is not None else ts
+        created_at_value = self._timestamp(created_at) if created_at is not None else ts
         await self.db_pool.execute(
             """
             UPDATE prototype_preview_handles
@@ -974,7 +974,7 @@ class PrototypeWorkspacesRepo:
             """,
             (
                 False,
-                revoked_at if revoked_at is not None else self._ts(),
+                self._timestamp(revoked_at) if revoked_at is not None else self._ts(),
                 preview_handle,
             ),
         )
@@ -1167,7 +1167,11 @@ class PrototypeWorkspacesRepo:
         archived_workspace_before: str | datetime | None = None,
     ) -> dict[str, int]:
         """Apply prototype workspace cleanup and retention rules atomically."""
-        ts = now if now is not None else self._ts()
+        ts = self._timestamp(now) if now is not None else self._ts()
+        expired_before = self._timestamp(expired_before)
+        stale_promotion_before = self._timestamp(stale_promotion_before)
+        inactive_preview_before = self._timestamp(inactive_preview_before)
+        archived_workspace_before = self._timestamp(archived_workspace_before)
         counts = {
             "expired_shared_actors_revoked": 0,
             "expired_sessions_revoked": 0,
