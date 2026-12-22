@@ -133,7 +133,8 @@ class ACPLinkedStore:
     def _fetch_fence(conn: sqlite3.Connection, branch: BranchRef) -> sqlite3.Row | None:
         row = conn.execute(
             """
-            SELECT user_id, run_id, branch_id, current_generation, stopped_generation, history_revision,
+            SELECT user_id, run_id, branch_id, current_generation, stopped_generation,
+                   stopped_not_created, stopped_replay_window_seconds, history_revision,
                    latest_session_id, root_session_id, active_receipt_id, updated_at
             FROM acp_linked_branch_fences
             WHERE user_id = ? AND run_id = ? AND branch_id = ?
@@ -368,10 +369,21 @@ class ACPLinkedStore:
                 elif already_stopped_reclaimed:
                     state = "completed"
                     runtime_state = "stopped"
-                    if fence["latest_session_id"] is None:
+                    if bool(fence["stopped_not_created"]):
                         runtime_stopped, resources_destroyed, not_created = 0, 0, 1
+                        session_id = None
                     else:
                         runtime_stopped, resources_destroyed, not_created = 1, 1, 0
+                        gen_sess = conn.execute(
+                            """
+                            SELECT session_id
+                            FROM sessions
+                            WHERE user_id = ? AND linked_run_id = ? AND linked_branch_id = ? AND linked_generation = ?
+                            LIMIT 1
+                            """,
+                            (validated.user_id, validated.run_id, validated.branch_id, current_gen),
+                        ).fetchone()
+                        session_id = str(gen_sess["session_id"]) if gen_sess is not None else None
                     refs_reconciled = 1
                     completed_at = now
                     next_active_receipt_id = fence["active_receipt_id"]
@@ -876,14 +888,21 @@ class ACPLinkedStore:
                         """,
                         (row["user_id"], row["run_id"], row["branch_id"], row["generation"]),
                     )
+                gen = int(row["generation"])
+                nc = int(evidence.not_created)
                 conn.execute(
                     """
                     UPDATE acp_linked_branch_fences
-                    SET stopped_generation = MAX(stopped_generation, ?),
+                    SET stopped_not_created = CASE
+                            WHEN ? > stopped_generation THEN ?
+                            WHEN ? = stopped_generation THEN CASE WHEN ? = 1 THEN 1 ELSE stopped_not_created END
+                            ELSE stopped_not_created
+                        END,
+                        stopped_generation = MAX(stopped_generation, ?),
                         updated_at = ?
                     WHERE user_id = ? AND run_id = ? AND branch_id = ?
                     """,
-                    (int(row["generation"]), now, row["user_id"], row["run_id"], row["branch_id"]),
+                    (gen, nc, gen, nc, gen, now, row["user_id"], row["run_id"], row["branch_id"]),
                 )
                 return True
 
@@ -1449,8 +1468,15 @@ class ACPLinkedStore:
                 raise LinkedACPError("operation_not_found")
             if rcpt["state"] == "recovery_required":
                 raise LinkedACPError("recovery_required")
+            is_fast_stopped_stop = (
+                rcpt["kind"] == "stop"
+                and rcpt["state"] == "completed"
+                and rcpt["runtime_state"] == "stopped"
+                and _is_receipt_stopped(rcpt)
+            )
             if _is_receipt_stopped(rcpt) or rcpt["runtime_state"] == "stopped":
-                raise LinkedACPError("invalid_operation_claim")
+                if not (is_fast_stopped_stop and req_bytes == 0 and req_copies == 0 and req_slots == 0):
+                    raise LinkedACPError("invalid_operation_claim")
 
             existing = conn.execute(
                 """
@@ -1493,6 +1519,7 @@ class ACPLinkedStore:
             ):
                 raise LinkedACPError("runtime_capacity_exceeded")
 
+            released_flag = 1 if is_fast_stopped_stop else 0
             conn.execute(
                 """
                 INSERT INTO acp_linked_capacity_reservations (
@@ -1500,7 +1527,7 @@ class ACPLinkedStore:
                     history_bytes, copies, receipts, runtime_slots,
                     runtime_released, storage_released, replay_window_seconds,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     validated_receipt_id,
@@ -1510,9 +1537,26 @@ class ACPLinkedStore:
                     req_copies,
                     req_receipts,
                     req_slots,
+                    released_flag,
+                    released_flag,
                     limits.receipt_replay_seconds,
                     now,
                     now,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE acp_linked_branch_fences
+                SET stopped_replay_window_seconds = MAX(COALESCE(stopped_replay_window_seconds, 0), ?),
+                    updated_at = ?
+                WHERE user_id = ? AND run_id = ? AND branch_id = ?
+                """,
+                (
+                    limits.receipt_replay_seconds,
+                    now,
+                    int(rcpt["user_id"]),
+                    rcpt["run_id"],
+                    rcpt["branch_id"],
                 ),
             )
 
@@ -1857,6 +1901,21 @@ class ACPLinkedStore:
                         if (gen_window_row is not None and gen_window_row[0] is not None)
                         else None
                     )
+                    if stored_window is None and rcpt["kind"] == "stop":
+                        fence_win = conn.execute(
+                            """
+                            SELECT stopped_generation, stopped_replay_window_seconds
+                            FROM acp_linked_branch_fences
+                            WHERE user_id = ? AND run_id = ? AND branch_id = ?
+                            """,
+                            (rcpt["user_id"], rcpt["run_id"], rcpt["branch_id"]),
+                        ).fetchone()
+                        if (
+                            fence_win is not None
+                            and int(fence_win["stopped_generation"]) >= int(rcpt["generation"])
+                            and fence_win["stopped_replay_window_seconds"] is not None
+                        ):
+                            stored_window = int(fence_win["stopped_replay_window_seconds"])
                 if stored_window is not None and receipt_replay_seconds is not None:
                     window_seconds = max(stored_window, receipt_replay_seconds)
                 elif stored_window is not None:
@@ -1969,6 +2028,15 @@ class ACPLinkedStore:
                                 (int(total_reserved), target_sess["session_id"]),
                             )
                     conn.execute("DELETE FROM acp_linked_capacity_reservations WHERE receipt_id = ?", (rid,))
+                conn.execute(
+                    """
+                    UPDATE acp_linked_branch_fences
+                    SET stopped_replay_window_seconds = MAX(COALESCE(stopped_replay_window_seconds, 0), ?),
+                        updated_at = ?
+                    WHERE user_id = ? AND run_id = ? AND branch_id = ?
+                    """,
+                    (window_seconds, now_utc.isoformat(), rcpt["user_id"], rcpt["run_id"], rcpt["branch_id"]),
+                )
                 conn.execute("DELETE FROM acp_linked_operation_receipts WHERE receipt_id = ?", (rid,))
                 reclaimed += 1
         return reclaimed

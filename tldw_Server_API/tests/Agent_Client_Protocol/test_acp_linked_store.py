@@ -786,7 +786,7 @@ def test_acp_v20_to_v21_upgrade_preserves_existing_rows_and_installs_linked_sche
         fence_cols = {
             str(row[1]) for row in conn.execute("PRAGMA table_info('acp_linked_branch_fences')").fetchall()
         }
-        assert "stopped_generation" in fence_cols
+        assert {"stopped_generation", "stopped_not_created", "stopped_replay_window_seconds"}.issubset(fence_cols)
         indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
         assert "idx_sessions_linked_branch" in indexes
 
@@ -842,7 +842,7 @@ def test_fresh_schema_installs_stopped_generation_and_linked_branch_index(tmp_pa
         fence_cols = {
             str(row[1]) for row in conn.execute("PRAGMA table_info('acp_linked_branch_fences')").fetchall()
         }
-        assert "stopped_generation" in fence_cols
+        assert {"stopped_generation", "stopped_not_created", "stopped_replay_window_seconds"}.issubset(fence_cols)
         indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
         assert "idx_sessions_linked_branch" in indexes
     finally:
@@ -1092,7 +1092,10 @@ def test_claim_stop_on_already_verified_stopped_or_reclaimed_generation_complete
             ),
         )
         store.mark_refs_reconciled(c_gc.receipt_id)
-        assert store.reclaim_completed_receipts(datetime.now(timezone.utc) + timedelta(days=2)) == 1
+        # Reclaims both c_gc and Case B's post-GC s_gc_nc (via fence replay window fallback).
+        assert store.reclaim_completed_receipts(datetime.now(timezone.utc) + timedelta(days=2)) == 2
+        assert store.get_operation_by_id(s_gc_nc.receipt_id) is None
+        assert store.get_operation_by_id(c_gc.receipt_id) is None
         s_gc = store.claim_operation(b_gc, 1, 0, "s-gc", "stop", "fp-sgc")
         assert s_gc.state == "completed"
         assert s_gc.runtime_state == "stopped"
@@ -1309,5 +1312,195 @@ def test_seed_linked_session_validates_inputs_and_backfills_reservations_atomica
                 history_status="saved",
                 history_bytes=256,
             )
+    finally:
+        db.close()
+
+
+def test_fast_completed_stop_allows_zero_cost_reserve_capacity_and_rejects_nonzero(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "fast_stop_reserve.db"))
+    try:
+        store = ACPLinkedStore(db)
+        limits = _make_limits(owner_receipts=4, global_receipts=8, owner_runtime_slots=2, global_runtime_slots=4)
+        branch = BranchRef(user_id=7, run_id="run-fast-res", branch_id="b1")
+        c1 = store.claim_operation(branch, 0, 0, "c1", "create", "fp-c1")
+        store.reserve_capacity(c1.receipt_id, 128, 1, 1, 1, limits)
+        store.record_runtime(c1.receipt_id, "sess-1", "owner-1", 1)
+        store.mark_stop(
+            c1.receipt_id,
+            StopEvidence(operation_id=c1.receipt_id, runtime_stopped=True, resources_destroyed=True, not_created=False),
+        )
+
+        # Zero-cost (0, 0, 0, 0) and receipt-only (0, 0, 1, 0) reservations succeed on fast-completed stop receipts.
+        s_zero = store.claim_operation(branch, 1, 0, "s-zero", "stop", "fp-sz")
+        assert s_zero.state == "completed" and s_zero.runtime_state == "stopped"
+        store.reserve_capacity(s_zero.receipt_id, 0, 0, 0, 0, limits)
+
+        s_rcpt = store.claim_operation(branch, 1, 0, "s-rcpt", "stop", "fp-sr")
+        assert s_rcpt.state == "completed" and s_rcpt.runtime_state == "stopped"
+        store.reserve_capacity(s_rcpt.receipt_id, 0, 0, 1, 0, limits)
+
+        conn = db._get_conn()
+        for rid in (s_zero.receipt_id, s_rcpt.receipt_id):
+            row = conn.execute(
+                "SELECT runtime_released, storage_released, replay_window_seconds "
+                "FROM acp_linked_capacity_reservations WHERE receipt_id = ?",
+                (rid,),
+            ).fetchone()
+            assert row is not None
+            assert int(row["runtime_released"]) == 1
+            assert int(row["storage_released"]) == 1
+            assert int(row["replay_window_seconds"]) == limits.receipt_replay_seconds
+        assert store.capacity_usage(7)["owner_runtime_slots"] == 0
+
+        # Non-zero bytes, copies, or runtime slots remain rejected.
+        s_bad = store.claim_operation(branch, 1, 0, "s-bad", "stop", "fp-sb")
+        for bad_args in ((64, 0, 0, 0), (0, 1, 0, 0), (0, 0, 0, 1)):
+            with pytest.raises(LinkedACPError) as exc_bad:
+                store.reserve_capacity(s_bad.receipt_id, *bad_args, limits)
+            assert exc_bad.value.code == "invalid_operation_claim"
+    finally:
+        db.close()
+
+
+def test_post_gc_stop_receipt_reclaims_with_default_replay_window_fallback(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "post_gc_stop_reclaim.db"))
+    try:
+        store = ACPLinkedStore(db)
+        limits = _make_limits(receipt_replay_seconds=60)
+        t0 = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+        branch = BranchRef(user_id=7, run_id="run-post-gc-win", branch_id="b1")
+        c1 = store.claim_operation(branch, 0, 0, "c1", "create", "fp-c1")
+        store.reserve_capacity(c1.receipt_id, 0, 0, 1, 1, limits)
+        store.mark_stop(
+            c1.receipt_id,
+            StopEvidence(operation_id=c1.receipt_id, runtime_stopped=False, resources_destroyed=False, not_created=True),
+        )
+        store.mark_refs_reconciled(c1.receipt_id)
+        conn = db._get_conn()
+        with conn:
+            conn.execute(
+                "UPDATE acp_linked_operation_receipts SET completed_at = ? WHERE receipt_id = ?",
+                (t0.isoformat(), c1.receipt_id),
+            )
+        assert store.reclaim_completed_receipts(t0 + timedelta(seconds=120)) == 1
+        assert store.get_operation_by_id(c1.receipt_id) is None
+
+        # Late post-GC stop receipt has no reservation row; fence window fallback must hold then reclaim it.
+        late_stop = store.claim_operation(branch, 1, 0, "late-stop", "stop", "fp-late")
+        assert late_stop.state == "completed" and late_stop.runtime_state == "stopped"
+        with conn:
+            conn.execute(
+                "UPDATE acp_linked_operation_receipts SET completed_at = ? WHERE receipt_id = ?",
+                ((t0 + timedelta(seconds=120)).isoformat(), late_stop.receipt_id),
+            )
+        assert store.reclaim_completed_receipts(t0 + timedelta(seconds=120)) == 0
+        assert store.get_operation_by_id(late_stop.receipt_id) is not None
+        assert store.reclaim_completed_receipts(t0 + timedelta(seconds=240)) == 1
+        assert store.get_operation_by_id(late_stop.receipt_id) is None
+    finally:
+        db.close()
+
+
+def test_post_gc_not_created_reopen_after_bound_gen_and_retained_session_binding(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "post_gc_stop_evidence.db"))
+    try:
+        store = ACPLinkedStore(db)
+        limits = _make_limits(receipt_replay_seconds=60)
+        t0 = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+
+        # Branch A: Gen 1 binds sess-1 and is GC'd; Gen 2 reopen stops not_created=True and is GC'd.
+        branch_a = BranchRef(user_id=7, run_id="run-nc-after-bound", branch_id="b1")
+        c1 = store.claim_operation(branch_a, 0, 0, "c1", "create", "fp-c1")
+        store.reserve_capacity(c1.receipt_id, 128, 1, 1, 1, limits)
+        store.record_runtime(c1.receipt_id, "sess-1", "owner-1", 1)
+        store.seed_linked_session(
+            session_id="sess-1",
+            user_id=7,
+            run_id=branch_a.run_id,
+            branch_id=branch_a.branch_id,
+            generation=1,
+            history_status="saved",
+            history_bytes=128,
+        )
+        store.mark_stop(
+            c1.receipt_id,
+            StopEvidence(operation_id=c1.receipt_id, runtime_stopped=True, resources_destroyed=True, not_created=False),
+        )
+        store.mark_refs_reconciled(c1.receipt_id)
+        assert store.reclaim_completed_receipts(t0 + timedelta(days=2)) == 1
+
+        r2 = store.claim_operation(branch_a, 1, 0, "r2", "reopen", "fp-r2")
+        assert r2.generation == 2
+        store.reserve_capacity(r2.receipt_id, 0, 0, 1, 1, limits)
+        store.mark_stop(
+            r2.receipt_id,
+            StopEvidence(operation_id=r2.receipt_id, runtime_stopped=False, resources_destroyed=False, not_created=True),
+        )
+        store.mark_refs_reconciled(r2.receipt_id)
+        assert store.reclaim_completed_receipts(t0 + timedelta(days=4)) == 1
+
+        fence_a = store.get_branch_fence(branch_a)
+        assert fence_a is not None
+        assert fence_a["current_generation"] == 2
+        assert fence_a["stopped_generation"] == 2
+        assert fence_a["latest_session_id"] == "sess-1"
+        assert int(fence_a["stopped_not_created"]) == 1
+
+        late_stop_gen2 = store.claim_operation(branch_a, 2, 0, "late-stop-gen2", "stop", "fp-late-2")
+        assert late_stop_gen2.state == "completed"
+        assert late_stop_gen2.runtime_state == "stopped"
+        assert (late_stop_gen2.runtime_stopped, late_stop_gen2.resources_destroyed, late_stop_gen2.not_created) == (
+            False,
+            False,
+            True,
+        )
+        assert late_stop_gen2.session_id is None
+        assert (
+            store.mark_stop(
+                late_stop_gen2.receipt_id,
+                StopEvidence(
+                    operation_id=late_stop_gen2.receipt_id,
+                    runtime_stopped=False,
+                    resources_destroyed=False,
+                    not_created=True,
+                ),
+            )
+            is True
+        )
+
+        # Branch B: Gen 1 binds sess-ret, stops (1, 1, 0), and is receipt-GC'd while sess-ret stays retained.
+        branch_b = BranchRef(user_id=7, run_id="run-retained-bind", branch_id="b1")
+        cb = store.claim_operation(branch_b, 0, 0, "cb", "create", "fp-cb")
+        store.reserve_capacity(cb.receipt_id, 128, 1, 1, 1, limits)
+        store.record_runtime(cb.receipt_id, "sess-ret", "owner-1", 1)
+        store.seed_linked_session(
+            session_id="sess-ret",
+            user_id=7,
+            run_id=branch_b.run_id,
+            branch_id=branch_b.branch_id,
+            generation=1,
+            history_status="saved",
+            history_bytes=128,
+        )
+        store.mark_stop(
+            cb.receipt_id,
+            StopEvidence(operation_id=cb.receipt_id, runtime_stopped=True, resources_destroyed=True, not_created=False),
+        )
+        store.mark_refs_reconciled(cb.receipt_id)
+        # Reclaims both cb and Branch A's post-GC late_stop_gen2 (via fence replay window fallback).
+        assert store.reclaim_completed_receipts(t0 + timedelta(days=2)) == 2
+        assert store.get_operation_by_id(late_stop_gen2.receipt_id) is None
+        assert store.get_operation_by_id(cb.receipt_id) is None
+        assert db.get_session("sess-ret") is not None
+
+        late_stop_ret = store.claim_operation(branch_b, 1, 0, "late-stop-retained", "stop", "fp-ret")
+        assert late_stop_ret.state == "completed"
+        assert late_stop_ret.runtime_state == "stopped"
+        assert late_stop_ret.session_id == "sess-ret"
+        assert (late_stop_ret.runtime_stopped, late_stop_ret.resources_destroyed, late_stop_ret.not_created) == (
+            True,
+            True,
+            False,
+        )
     finally:
         db.close()
