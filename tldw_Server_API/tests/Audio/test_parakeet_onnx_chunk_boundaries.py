@@ -76,3 +76,19 @@ def test_audio_without_pauses_is_covered_once(monkeypatch, overlap_duration):
 
     np.testing.assert_array_equal(np.concatenate(heard), audio)
     assert max(map(len, heard)) <= 120 * RATE
+
+
+@pytest.mark.parametrize("extra", [1, 200, 5000, 14999])
+def test_last_chunk_keeps_enough_context(monkeypatch, extra):
+    heard = []
+    runtime = SimpleNamespace(transcribe=lambda waveform, _rate: heard.append(waveform) or "x")
+    monkeypatch.setattr(onnx, "load_parakeet_onnx_model", lambda *_args, **_kwargs: (runtime, SimpleNamespace()))
+    audio = np.sin(np.arange(120 * RATE + extra) / 7.0)
+    # The best pause is just before the chunk limit, which would leave a sliver.
+    audio[119_400:119_900] = 0.0
+
+    onnx.transcribe_with_parakeet_onnx(audio, RATE, chunk_duration=120.0, overlap_duration=15.0)
+
+    np.testing.assert_array_equal(np.concatenate(heard), audio)
+    assert len(heard) == 2
+    assert 15 * RATE <= len(heard[-1]) <= 120 * RATE
