@@ -141,7 +141,7 @@ from tldw_Server_API.app.core.Workspaces.assistant_defaults import (
     resolve_effective_workspace_assistant_default,
 )
 from tldw_Server_API.app.core.Workspaces.context import build_workspace_core_context
-from tldw_Server_API.app.core.Workspaces.file_inventory_ignore import build_inventory_ignore_policy
+from tldw_Server_API.app.core.Workspaces.file_inventory_ignore import resolve_inventory_ignore_policy
 from tldw_Server_API.app.core.Workspaces.file_inventory_jobs import (
     WorkspaceFileInventoryEnqueueError,
     enqueue_workspace_file_inventory_scan_job,
@@ -954,7 +954,8 @@ def _workspace_primary_root_with_file_inventory_status(
     primary_root: dict[str, Any],
 ) -> dict[str, Any]:
     enriched_root = dict(primary_root)
-    status_payload = db.workspace_store.get_workspace_file_inventory_status(workspace_id)
+    _, policy = resolve_inventory_ignore_policy(primary_root)
+    status_payload = db.workspace_store.get_workspace_file_inventory_status(workspace_id, policy_fingerprint=policy.fingerprint)
     enriched_root["file_inventory"] = _workspace_file_inventory_summary(status_payload)
     enriched_root["file_inventory_state"] = status_payload.get("state") or primary_root.get("file_inventory_state")
     enriched_root["file_inventory"]["available"] = workspace_file_inventory_available(
@@ -1819,7 +1820,7 @@ async def get_workspace_capabilities(
     workspace = _require_workspace(db, workspace_id)
     try:
         sources = db.workspace_store.list_workspace_sources(workspace_id)
-        workspace_projection = _workspace_with_primary_root(db, workspace_id, workspace)
+        workspace_projection = await run_in_threadpool(_workspace_with_primary_root, db, workspace_id, workspace)
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(exc, default_detail="Failed to fetch workspace capabilities") from exc
     status_payload = build_source_status_projection(
@@ -1859,7 +1860,7 @@ async def get_workspace_context(
     workspace = _require_workspace(db, workspace_id)
     try:
         sources = db.workspace_store.list_workspace_sources(workspace_id)
-        workspace_projection = _workspace_with_primary_root(db, workspace_id, workspace)
+        workspace_projection = await run_in_threadpool(_workspace_with_primary_root, db, workspace_id, workspace)
         active_operations = [
             workspace_operation_response_payload(operation)
             for operation in db.workspace_store.list_active_workspace_operations(workspace_id)
@@ -2261,7 +2262,7 @@ async def queue_workspace_file_inventory_scan(
             },
         )
 
-    policy = build_inventory_ignore_policy()
+    _, policy = await run_in_threadpool(resolve_inventory_ignore_policy, root)
     try:
         current_status = db.workspace_store.get_workspace_file_inventory_status(
             workspace_id,
@@ -2334,9 +2335,13 @@ async def get_workspace_file_inventory_status(
     _ = current_user
     _require_workspace(db, workspace_id)
     try:
+        root = db.workspace_store.get_workspace_primary_root(workspace_id)
+        fingerprint = None
+        if root is not None:
+            _, policy = await run_in_threadpool(resolve_inventory_ignore_policy, root)
+            fingerprint = policy.fingerprint
         status_payload = db.workspace_store.get_workspace_file_inventory_status(
-            workspace_id,
-            policy_fingerprint=build_inventory_ignore_policy().fingerprint,
+            workspace_id, policy_fingerprint=fingerprint
         )
     except (ConflictError, InputError, CharactersRAGDBError) as exc:
         raise map_db_error_to_http(
