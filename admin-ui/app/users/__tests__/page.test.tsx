@@ -305,19 +305,19 @@ describe('UsersPage', () => {
     expect(deleteButton).toBeDisabled();
   });
 
-  it('shows the dormant badge for missing and stale logins, but not recent logins', async () => {
-    apiMock.getUsers.mockResolvedValue([
+  it('shows the dormant badge for stale logins, but not missing or recent logins', async () => {
+    apiMock.getUsersPage.mockResolvedValue({ total: 3, page: 1, limit: 20, pages: 1, items: [
       makeUser({ id: 1, username: 'Alice', last_login: new Date().toISOString() }),
       makeUser({ id: 2, uuid: 'user-2', username: 'Bob', last_login: null }),
       makeUser({ id: 3, uuid: 'user-3', username: 'Carol', last_login: '2024-01-01T00:00:00Z' }),
-    ]);
+    ] });
     render(<UsersPage />);
 
     const never = (await screen.findByRole('checkbox', { name: /select user bob/i })).closest('tr')!;
     const recent = screen.getByRole('checkbox', { name: /select user alice/i }).closest('tr')!;
     const stale = screen.getByRole('checkbox', { name: /select user carol/i }).closest('tr')!;
     expect(within(never).getByText('Never')).toBeInTheDocument();
-    expect(within(never).getByText('Dormant')).toBeInTheDocument();
+    expect(within(never).queryByText('Dormant')).not.toBeInTheDocument();
     expect(within(stale).getByText('Dormant')).toBeInTheDocument();
     expect(within(recent).queryByText('Dormant')).not.toBeInTheDocument();
   });
