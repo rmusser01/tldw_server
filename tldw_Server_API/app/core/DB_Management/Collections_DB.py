@@ -4942,6 +4942,21 @@ class CollectionsDatabase:
         )
         return True
 
+    def _lock_media_collection_ordinals(self, collection_id: int, connection: Any) -> None:
+        """Serialize position choices before reading the maximum, including for an empty collection."""
+        postgres = self.backend.backend_type == BackendType.POSTGRESQL
+        # SQLite already holds the writer reservation from BEGIN IMMEDIATE.
+        query = "SELECT id FROM media_collections WHERE id = ? AND user_id = ? AND deleted = ?"
+        if postgres:
+            query += " FOR UPDATE"
+        row = self.backend.execute(
+            query,
+            (int(collection_id), self.user_id, self._coerce_bool_flag(False, postgres=postgres)),
+            connection=connection,
+        ).first
+        if not row:
+            raise KeyError("media_collection_not_found")
+
     def _next_media_collection_ordinal(self, collection_id: int, connection: Any = None) -> int:
         row = self.backend.execute(
             """
@@ -4956,36 +4971,30 @@ class CollectionsDatabase:
             return 1
         return int(row.get("next_ordinal") or 1)
 
-    def _ensure_media_collection_ordinal_available(
+    def _check_media_collection_move(
         self,
-        *,
-        collection_id: int,
+        item: MediaCollectionItemRow,
         ordinal: int,
-        exclude_item_id: int | None = None,
-        connection: Any = None,
+        connection: Any,
     ) -> None:
-        if exclude_item_id is None:
-            row = self.backend.execute(
-                """
-                SELECT id
-                FROM media_collection_items
-                WHERE collection_id = ? AND user_id = ? AND ordinal = ?
-                LIMIT 1
-                """,
-                (int(collection_id), self.user_id, int(ordinal)),
+        """Coordinate explicit moves with appends under the same collection lock."""
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            # Quick Ingest patches also take the item lock before touching the parent.
+            self.backend.execute(
+                "SELECT id FROM media_collection_items WHERE user_id=? AND id=? FOR UPDATE",
+                (self.user_id, item.id),
                 connection=connection,
-            ).first
-        else:
-            row = self.backend.execute(
-                """
-                SELECT id
-                FROM media_collection_items
-                WHERE collection_id = ? AND user_id = ? AND ordinal = ? AND id != ?
-                LIMIT 1
-                """,
-                (int(collection_id), self.user_id, int(ordinal), int(exclude_item_id)),
-                connection=connection,
-            ).first
+            )
+        self._lock_media_collection_ordinals(item.collection_id, connection)
+        row = self.backend.execute(
+            """
+            SELECT id
+            FROM media_collection_items
+            WHERE collection_id = ? AND user_id = ? AND ordinal = ? AND id != ?
+            """,
+            (item.collection_id, self.user_id, ordinal, item.id),
+            connection=connection,
+        ).first
         if row:
             raise ValueError("media_collection_item_ordinal_duplicate")
 
@@ -5016,69 +5025,66 @@ class CollectionsDatabase:
         connection: Any = None,
     ) -> MediaCollectionItemRow:
         """Add an unresolved planned/source item to a media collection."""
-        self.get_media_collection(collection_id, connection=connection, include_items=False)
-        source_url_value = str(source_url or "").strip()
-        if not source_url_value:
-            raise ValueError("media_collection_item_source_url_required")
-        if metadata is not None and not isinstance(metadata, dict):
-            raise ValueError("media_collection_item_metadata_must_be_object")
-        status_value = self._normalize_collection_status(status)
-        ordinal_value = int(ordinal) if ordinal is not None else self._next_media_collection_ordinal(collection_id, connection)
-        if ordinal_value < 1:
-            raise ValueError("media_collection_item_ordinal_invalid")
-        self._ensure_media_collection_ordinal_available(
-            collection_id=collection_id,
-            ordinal=ordinal_value, connection=connection,
-        )
+        with (self.transaction() if connection is None else contextlib.nullcontext(connection)) as conn:
+            self._lock_media_collection_ordinals(collection_id, conn)
+            source_url_value = str(source_url or "").strip()
+            if not source_url_value:
+                raise ValueError("media_collection_item_source_url_required")
+            if metadata is not None and not isinstance(metadata, dict):
+                raise ValueError("media_collection_item_metadata_must_be_object")
+            status_value = self._normalize_collection_status(status)
+            ordinal_value = int(ordinal) if ordinal is not None else self._next_media_collection_ordinal(collection_id, conn)
+            if ordinal_value < 1:
+                raise ValueError("media_collection_item_ordinal_invalid")
 
-        now = _utcnow_iso()
-        result = self._execute_insert(
-            """
-            INSERT INTO media_collection_items (
-                user_id, collection_id, ordinal, source_url, normalized_source_id,
-                source_kind, title, speaker, published_at, track, duplicate_status,
-                status, media_id, content_item_id, latest_job_id, latest_run_id,
-                idempotency_key, retry_count, error_summary, warnings_json,
-                metadata_json, tags_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                self.user_id,
-                int(collection_id),
-                ordinal_value,
-                source_url_value,
-                normalized_source_id.strip() if isinstance(normalized_source_id, str) and normalized_source_id.strip() else None,
-                source_kind.strip() if isinstance(source_kind, str) and source_kind.strip() else None,
-                title.strip() if isinstance(title, str) and title.strip() else None,
-                speaker.strip() if isinstance(speaker, str) and speaker.strip() else None,
-                published_at.strip() if isinstance(published_at, str) and published_at.strip() else None,
-                track.strip() if isinstance(track, str) and track.strip() else None,
-                str(duplicate_status or "unknown").strip() or "unknown",
-                status_value,
-                int(media_id) if media_id is not None else None,
-                int(content_item_id) if content_item_id is not None else None,
-                latest_job_id.strip() if isinstance(latest_job_id, str) and latest_job_id.strip() else None,
-                int(latest_run_id) if latest_run_id is not None else None,
-                idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None,
-                max(0, int(retry_count or 0)),
-                error_summary.strip() if isinstance(error_summary, str) and error_summary.strip() else None,
-                self._json_dumps_or_none(self._normalize_string_list(warnings)),
-                self._json_dumps_or_none(metadata or {}),
-                self._json_dumps_or_none(self._normalize_string_list(tags)),
-                now,
-                now,
-            ),
-            connection=connection,
-        )
-        item_id = self._extract_lastrowid(result)
-        if not item_id:
-            raise DatabaseError("Failed to insert media collection item")
-        self.backend.execute(
-            "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
-            (now, int(collection_id), self.user_id),
-            connection=connection,
-        )
-        return self.get_media_collection_item(item_id, connection=connection)
+            now = _utcnow_iso()
+            inserted = self.backend.execute(
+                """
+                INSERT INTO media_collection_items (
+                    user_id, collection_id, ordinal, source_url, normalized_source_id,
+                    source_kind, title, speaker, published_at, track, duplicate_status,
+                    status, media_id, content_item_id, latest_job_id, latest_run_id,
+                    idempotency_key, retry_count, error_summary, warnings_json,
+                    metadata_json, tags_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (user_id, collection_id, ordinal) DO NOTHING RETURNING id
+                """,
+                (
+                    self.user_id,
+                    int(collection_id),
+                    ordinal_value,
+                    source_url_value,
+                    normalized_source_id.strip() if isinstance(normalized_source_id, str) and normalized_source_id.strip() else None,
+                    source_kind.strip() if isinstance(source_kind, str) and source_kind.strip() else None,
+                    title.strip() if isinstance(title, str) and title.strip() else None,
+                    speaker.strip() if isinstance(speaker, str) and speaker.strip() else None,
+                    published_at.strip() if isinstance(published_at, str) and published_at.strip() else None,
+                    track.strip() if isinstance(track, str) and track.strip() else None,
+                    str(duplicate_status or "unknown").strip() or "unknown",
+                    status_value,
+                    int(media_id) if media_id is not None else None,
+                    int(content_item_id) if content_item_id is not None else None,
+                    latest_job_id.strip() if isinstance(latest_job_id, str) and latest_job_id.strip() else None,
+                    int(latest_run_id) if latest_run_id is not None else None,
+                    idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None,
+                    max(0, int(retry_count or 0)),
+                    error_summary.strip() if isinstance(error_summary, str) and error_summary.strip() else None,
+                    self._json_dumps_or_none(self._normalize_string_list(warnings)),
+                    self._json_dumps_or_none(metadata or {}),
+                    self._json_dumps_or_none(self._normalize_string_list(tags)),
+                    now,
+                    now,
+                ),
+                connection=conn,
+            ).first
+            if not inserted:
+                raise ValueError("media_collection_item_ordinal_duplicate")
+            self.backend.execute(
+                "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
+                (now, int(collection_id), self.user_id),
+                connection=conn,
+            )
+            return self.get_media_collection_item(int(inserted["id"]), connection=conn)
 
     def get_media_collection_item(self, item_id: int, *, connection: Any = None) -> MediaCollectionItemRow:
         row = self.backend.execute(
@@ -5161,16 +5167,10 @@ class CollectionsDatabase:
             fields.append(f"{field} = ?")
             params.append(value)
 
-        if ordinal is not None:
-            ordinal_value = int(ordinal)
+        ordinal_value = int(ordinal) if ordinal is not None else None
+        if ordinal_value is not None:
             if ordinal_value < 1:
                 raise ValueError("media_collection_item_ordinal_invalid")
-            self._ensure_media_collection_ordinal_available(
-                collection_id=existing.collection_id,
-                ordinal=ordinal_value,
-                exclude_item_id=existing.id,
-                connection=connection,
-            )
             add_field("ordinal", ordinal_value)
         if title is not None:
             add_field("title", title.strip() if title.strip() else None)
@@ -5208,17 +5208,25 @@ class CollectionsDatabase:
             add_field("tags_json", self._json_dumps_or_none(self._normalize_string_list(tags)))
         if not fields:
             return existing
-        now = _utcnow_iso()
-        add_field("updated_at", now)
-        self.backend.execute(
-            f"UPDATE media_collection_items SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
-            (*params, int(item_id), self.user_id), connection=connection,
+        transaction = (
+            self.transaction()
+            if ordinal_value is not None and connection is None
+            else contextlib.nullcontext(connection)
         )
-        self.backend.execute(
-            "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
-            (now, existing.collection_id, self.user_id), connection=connection,
-        )
-        return self.get_media_collection_item(item_id, connection=connection)
+        with transaction as conn:
+            if ordinal_value is not None:
+                self._check_media_collection_move(existing, ordinal_value, conn)
+            now = _utcnow_iso()
+            add_field("updated_at", now)
+            self.backend.execute(
+                f"UPDATE media_collection_items SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
+                (*params, int(item_id), self.user_id), connection=conn,
+            )
+            self.backend.execute(
+                "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
+                (now, existing.collection_id, self.user_id), connection=conn,
+            )
+            return self.get_media_collection_item(item_id, connection=conn)
 
     def update_media_collection_item_status(
         self,

@@ -274,7 +274,6 @@ from tldw_Server_API.app.api.v1.schemas.watchlists_schemas import (  # noqa: E40
     WatchlistCreateRequest,
     WatchlistDeleteResponse,
     WatchlistOutputDeleteResponse,
-    WatchlistFilter,
     WatchlistFiltersPayload,
     WatchlistItemSavedView,
     WatchlistItemSavedViewCreate,
@@ -4535,14 +4534,10 @@ async def append_job_filters(
     response: Response = None,  # type: ignore[assignment]
 ):
     try:
-        current = db.get_job_filters(job_id)
+        updated = await run_in_threadpool(db.append_job_filters, job_id, payload.model_dump()["filters"])
     except KeyError:
         raise HTTPException(status_code=404, detail="job_not_found") from None
-    existing = list(current.get("filters") or [])
-    to_add = payload.filters or []
-    new_filters = existing + [f.model_dump() if hasattr(f, "model_dump") else f for f in to_add]
-    db.set_job_filters(job_id, {"filters": new_filters})
-    return WatchlistFiltersPayload(filters=[WatchlistFilter(**f) if isinstance(f, dict) else f for f in new_filters])
+    return WatchlistFiltersPayload(**updated)
 
 
 @router.post(

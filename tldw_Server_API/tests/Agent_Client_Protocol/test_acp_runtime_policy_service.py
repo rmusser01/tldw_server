@@ -153,3 +153,46 @@ async def test_build_snapshot_logs_and_falls_back_when_db_template_resolution_fa
 
     assert snapshot.resolved_policy_document["tool_tier_overrides"] == {"*": "individual"}
     assert log_exception.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_shared_template_parent_preserves_persona_and_context_overrides(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session inheriting system defaults cannot reset intermediate overrides."""
+    from tldw_Server_API.app.core.DB_Management import ACP_Sessions_DB
+    from tldw_Server_API.app.services.acp_runtime_policy_service import ACPRuntimePolicyService
+
+    db = ACP_Sessions_DB.ACPSessionsDB(db_path=str(tmp_path / "acp.db"))
+    try:
+        root = db.create_config_template(
+            name="shared", scope="system", config_json='{"tool_tier_overrides":{"a":"auto","b":"auto"}}'
+        )
+        db.create_config_template(
+            name="shared",
+            scope="persona",
+            scope_id="p",
+            base_template_id=root,
+            config_json='{"tool_tier_overrides":{"a":"individual"}}',
+        )
+        db.create_config_template(
+            name="shared",
+            scope="session",
+            scope_id="s",
+            base_template_id=root,
+            config_json='{"tool_tier_overrides":{"c":"individual"}}',
+        )
+        monkeypatch.setattr(ACP_Sessions_DB, "ACPSessionsDB", lambda: db)
+        resolver = _StubPolicyResolver([{"policy_document": {"tool_tier_overrides": {"b": "individual"}}}])
+        snapshot = await ACPRuntimePolicyService(policy_resolver=resolver).build_snapshot(
+            session_record=SessionRecord(session_id="s", user_id=1, persona_id="p", usage=SessionTokenUsage()),
+            user_id=1,
+            template_name="shared",
+        )
+        assert snapshot.resolved_policy_document["tool_tier_overrides"] == {
+            "a": "individual",
+            "b": "individual",
+            "c": "individual",
+        }
+    finally:
+        db.close()
