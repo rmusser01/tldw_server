@@ -91,6 +91,8 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
 
     # Build a per-claim retrieval that uses MultiDatabaseRetriever and hybrid search when available
     async def _retrieve_for_claim(c_text: str, top_k: int = 5):
+        if rcfg.safety.enable_security_filter:
+            return state.result.documents[:top_k] if state.result.documents else []
         if state.latched_optional_provider_failure("per_claim") is not None:
             return state.result.documents[:top_k] if state.result.documents else []
         try:

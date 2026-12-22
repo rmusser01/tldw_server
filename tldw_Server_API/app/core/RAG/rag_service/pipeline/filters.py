@@ -264,6 +264,51 @@ async def _check_new_documents(
     return {_document_key(doc): [] for doc in visible}
 
 
+async def filter_candidate_documents(
+    rcfg: RagRunConfig,
+    state: "PipelineState",
+    docs: list[Any],
+) -> list[Any]:
+    """Filter secondary-retrieval candidates through workspace and security policy before LLM use."""
+    safety = rcfg.safety
+    if not safety.enable_security_filter or not docs:
+        return list(docs)
+
+    error = "Security filter failed"
+    incoming = list(docs)
+    retained: list[Any] = []
+    try:
+        workspace_filtered, filtered_artifact_counts = up._filter_workspace_artifacts(
+            incoming,
+            workspace_id=state.workspace_id,
+        )
+        for source, count in filtered_artifact_counts.items():
+            state.cumulative_filtered_artifact_counts[source] = (
+                state.cumulative_filtered_artifact_counts.get(source, 0) + count
+            )
+        incoming = workspace_filtered
+        known = state.security_page
+        additions = [doc for doc in incoming if _document_key(doc) not in known]
+        if safety.sensitivity_level not in ("public", "internal", "confidential", "restricted"):
+            error = "Security filter failed: Invalid sensitivity_level"
+            raise ValueError(error)
+        if additions:
+            known.update(await _check_new_documents(state, additions, safety))
+        retained = [doc for doc in incoming if _document_key(doc) in known]
+        return retained
+    except Exception as exc:  # noqa: BLE001 - an optional adapter must never fail open
+        state.result.documents = []
+        state.result.errors.append(error)
+        state.result.generated_answer = None
+        up.logger.warning("RAG security filter failed ({})", type(exc).__name__)
+        raise EarlyReturn from None
+    finally:
+        counts = Counter(up._document_canonical_source(doc) for doc in incoming)
+        state.security_excluded_counts.update(
+            counts - Counter(up._document_canonical_source(doc) for doc in retained)
+        )
+
+
 async def apply_security_filter(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Publish a protected page only after every new or changed document passes."""
     safety = rcfg.safety

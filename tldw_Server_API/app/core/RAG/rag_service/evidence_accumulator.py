@@ -224,7 +224,11 @@ class EvidenceAccumulator:
 
                         if len(all_documents) >= self.max_docs_total:
                             break
-                except Exception:
+                except Exception as exc:
+                    from .pipeline.run_state import EarlyReturn
+
+                    if isinstance(exc, EarlyReturn):
+                        raise
                     logger.warning("Retrieval error during evidence accumulation round")
                     continue
 

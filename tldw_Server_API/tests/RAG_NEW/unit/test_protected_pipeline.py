@@ -315,3 +315,215 @@ def test_raw_role_and_principal_options_cannot_grant_access():
     )
     assert resolved.document_principal.user_id == "2"
     assert resolved.document_principal.role == "guest"
+
+
+@pytest.mark.asyncio
+async def test_post_verification_disables_direct_db_reretrieval_under_security_filter(search, monkeypatch):
+    run, _ = search
+    seen_kwargs: list[dict] = []
+
+    async def fake_generate(rcfg, state):
+        state.result.generated_answer = "Draft answer."
+
+    class _FakeVerifier:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def verify_and_maybe_fix(self, **kwargs):
+            seen_kwargs.append(kwargs)
+            return SimpleNamespace(
+                unsupported_ratio=0.0,
+                total_claims=1,
+                unsupported_count=0,
+                fixed=False,
+                reason="ok",
+                new_answer=None,
+                verification_available=True,
+                failure_code=None,
+                embedding_coverage=None,
+                embedding_failure_code=None,
+            )
+
+    monkeypatch.setattr(generation, "run_generation", fake_generate)
+    monkeypatch.setattr(up, "PostGenerationVerifier", _FakeVerifier)
+    result = await run(
+        [_doc("visible", "contact help@example.org"), _doc("secret", "restricted hidden@example.org")],
+        redact_pii=True,
+        enable_generation=True,
+        enable_post_verification=True,
+        media_db_path="/tmp/fake-media.db",
+        notes_db_path="/tmp/fake-notes.db",
+        character_db_path="/tmp/fake-char.db",
+    )
+    assert len(seen_kwargs) == 1
+    assert seen_kwargs[0]["media_db_path"] is None
+    assert seen_kwargs[0]["notes_db_path"] is None
+    assert seen_kwargs[0]["character_db_path"] is None
+    assert [d.id for d in seen_kwargs[0]["base_documents"]] == ["visible"]
+    assert "help@example.org" not in seen_kwargs[0]["base_documents"][0].content
+    assert result.generated_answer == "Draft answer."
+
+
+@pytest.mark.asyncio
+async def test_claims_per_claim_retrieval_uses_only_filtered_documents_under_security_filter(search, monkeypatch):
+    run, _ = search
+    claim_docs_seen: list[list[str]] = []
+
+    async def fake_generate(rcfg, state):
+        state.result.generated_answer = "Claim answer."
+
+    class _FakeClaimsEngine:
+        def __init__(self, analyze_fn):
+            self._analyze_fn = analyze_fn
+
+        async def run(self, **kwargs):
+            retrieved = await kwargs["retrieve_fn"]("claim text", top_k=5)
+            claim_docs_seen.append([f"{d.id}:{d.content}" for d in retrieved])
+            return {"claims": [], "summary": {"supported": 1, "refuted": 0, "nei": 0}}
+
+    monkeypatch.setattr(generation, "run_generation", fake_generate)
+    monkeypatch.setattr(up, "ClaimsEngine", _FakeClaimsEngine)
+
+    result = await run(
+        [_doc("visible", "contact help@example.org"), _doc("secret", "restricted hidden@example.org")],
+        redact_pii=True,
+        enable_generation=True,
+        enable_claims=True,
+        doc_only_verification=False,
+    )
+    assert claim_docs_seen == [["visible:contact h***@example.org"]]
+    assert [d["id"] for d in result.documents] == ["visible"]
+
+
+@pytest.mark.asyncio
+async def test_evidence_accumulation_filters_secondary_docs_before_llm_and_fails_closed(search, monkeypatch):
+    run, _ = search
+    secondary_seen_by_accumulator: list[list[str]] = []
+    retrieve_calls = 0
+
+    class _FakeAccumulator:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def accumulate(self, *, query, initial_results, retrieval_fn, time_budget_sec=None):
+            more = await retrieval_fn("follow up gap", {d.id for d in initial_results})
+            secondary_seen_by_accumulator.append([f"{d.id}:{d.content}" for d in more])
+            docs = list(initial_results) + list(more)
+            return SimpleNamespace(
+                documents=docs,
+                total_rounds=1,
+                is_sufficient=True,
+                sufficiency_reason="ok",
+                metadata={"initial_docs": len(initial_results), "docs_added": len(more)},
+            )
+
+    monkeypatch.setattr(up, "EvidenceAccumulator", _FakeAccumulator)
+
+    async def two_phase_retrieve(self, *args, **kwargs):
+        nonlocal retrieve_calls
+        retrieve_calls += 1
+        if retrieve_calls == 1:
+            return [_doc("initial", "initial guide", workspace_id="ws-1")]
+        return [
+            _doc("extra-ok", "reach team@example.org", workspace_id="ws-1"),
+            _doc("extra-denied", "restricted secret@example.org", workspace_id="ws-1"),
+            _doc("extra-other-ws", "other ws guide", workspace_id="ws-2"),
+        ]
+
+    monkeypatch.setattr(up.MultiDatabaseRetriever, "retrieve", two_phase_retrieve)
+    payload = {
+        "query": "look up the guide",
+        "sources": ["media_db"],
+        "search_mode": "fts",
+        "expand_query": False,
+        "enable_reranking": False,
+        "enable_cache": False,
+        "enable_security_filter": True,
+        "redact_pii": True,
+        "enable_generation": False,
+        "enable_evidence_accumulation": True,
+        "workspace_id": "ws-1",
+    }
+    bundle = build_standard_request_bundle(
+        UnifiedRAGRequest(**payload),
+        current_user=None,
+        db_paths={},
+        media_db=None,
+        chacha_db=None,
+    )
+    result = await up.run_rag_pipeline(up.RagRunConfig.from_kwargs(**bundle.pipeline_kwargs))
+    assert secondary_seen_by_accumulator == [["extra-ok:reach t***@example.org"]]
+    assert [d["id"] for d in result.documents] == ["initial", "extra-ok"]
+
+
+@pytest.mark.asyncio
+async def test_rewrite_loop_filters_secondary_docs_before_document_grader(search, monkeypatch):
+    run, _ = search
+    graded_batches: list[list[str]] = []
+    retrieve_calls = 0
+
+    class _FakeGrader:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def filter_relevant(self, *, query, documents, threshold=0.5, **kwargs):
+            graded_batches.append([f"{d.id}:{d.content}" for d in documents])
+            score = 0.2 if len(graded_batches) == 1 else 0.9
+            return documents, {"avg_relevance": score}
+
+    class _FakeRewriter:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def rewrite_query(self, *args, **kwargs):
+            return [
+                SimpleNamespace(
+                    rewritten_query="rewritten guide",
+                    rewrite_type="expand",
+                    confidence=0.9,
+                    explanation="broader",
+                )
+            ]
+
+    monkeypatch.setattr(up, "DocumentGrader", _FakeGrader)
+    monkeypatch.setattr(up, "QueryRewriter", _FakeRewriter)
+
+    async def two_phase_retrieve(self, *args, **kwargs):
+        nonlocal retrieve_calls
+        retrieve_calls += 1
+        if retrieve_calls == 1:
+            return [_doc("initial", "initial guide", workspace_id="ws-1")]
+        return [
+            _doc("rewrite-ok", "mail ops@example.org", workspace_id="ws-1"),
+            _doc("rewrite-denied", "restricted private@example.org", workspace_id="ws-1"),
+            _doc("rewrite-other-ws", "other workspace", workspace_id="ws-2"),
+        ]
+
+    monkeypatch.setattr(up.MultiDatabaseRetriever, "retrieve", two_phase_retrieve)
+    payload = {
+        "query": "look up the guide",
+        "sources": ["media_db"],
+        "search_mode": "fts",
+        "expand_query": False,
+        "enable_reranking": False,
+        "enable_cache": False,
+        "enable_security_filter": True,
+        "redact_pii": True,
+        "enable_generation": False,
+        "enable_document_grading": True,
+        "enable_query_rewriting_loop": True,
+        "workspace_id": "ws-1",
+    }
+    bundle = build_standard_request_bundle(
+        UnifiedRAGRequest(**payload),
+        current_user=None,
+        db_paths={},
+        media_db=None,
+        chacha_db=None,
+    )
+    result = await up.run_rag_pipeline(up.RagRunConfig.from_kwargs(**bundle.pipeline_kwargs))
+    assert graded_batches == [
+        ["initial:initial guide"],
+        ["rewrite-ok:mail o***@example.org"],
+    ]
+    assert [d["id"] for d in result.documents] == ["rewrite-ok"]
