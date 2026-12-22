@@ -30,6 +30,15 @@ _IMPORT_EXCEPTIONS = (
 )
 
 
+async def shutdown_policy_reload(app: Any) -> None:
+    """Stop the lifespan's poller even if a request replaced the public reader."""
+    owner = getattr(app.state, "_rg_reload_owner", None)
+    if owner is not None:
+        await owner.shutdown()
+        if app.state._rg_reload_owner is owner:
+            app.state._rg_reload_owner = None
+
+
 async def init_resource_governor(app: Any) -> None:
     """Initialize the ResourceGovernor policy loader, governor, and app state."""
     try:
@@ -87,12 +96,18 @@ async def init_resource_governor(app: Any) -> None:
             rg_loader = _RGPolicyLoader(_path, _RGReloadCfg(enabled=_enabled, interval_sec=_interval))
 
         await rg_loader.load_once()
+        await shutdown_policy_reload(app)
         try:
             if _rg_reload_enabled():
-                await rg_loader.start_auto_reload()
-                from tldw_Server_API.app.services.startup_rollback import on_startup_failure
+                from tldw_Server_API.app.services.startup_rollback import acquiring_startup_resource
 
-                on_startup_failure(lambda: rg_loader.shutdown())
+                async def release_reload() -> None:
+                    if getattr(app.state, "_rg_reload_owner", None) is rg_loader:
+                        await shutdown_policy_reload(app)
+
+                async with acquiring_startup_resource(release_reload):
+                    app.state._rg_reload_owner = rg_loader
+                    await rg_loader.start_auto_reload()
         except _STARTUP_GUARD_EXCEPTIONS as _rg_reload_err:
             logger.debug(f"Policy auto-reload not started: {_rg_reload_err}")
         app.state.rg_policy_loader = rg_loader
