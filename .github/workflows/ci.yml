@@ -916,6 +916,7 @@ jobs:
           - name: admin-ops-webhooks-orgs
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_reports.py
+              tldw_Server_API/tests/Admin/test_admin_report_transactions.py
               tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
@@ -2789,6 +2790,7 @@ jobs:
           - name: admin-ops-webhooks-orgs
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_reports.py
+              tldw_Server_API/tests/Admin/test_admin_report_transactions.py
               tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
@@ -4333,6 +4335,7 @@ jobs:
           - name: admin-ops-webhooks-orgs
             paths: >-
               tldw_Server_API/tests/Admin/test_admin_ops_reports.py
+              tldw_Server_API/tests/Admin/test_admin_report_transactions.py
               tldw_Server_API/tests/Admin/test_compliance_report_delivery.py
               tldw_Server_API/tests/Admin/test_admin_orgs_*.py
           - name: admin-profiles-rate-registration
