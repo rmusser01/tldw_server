@@ -8567,24 +8567,19 @@ def _get_chat_settings_sync(
         if settings and set(settings.keys()) <= {"greetingsChecksum"}:
             settings = {}
 
+        # Repair only fields present in the detached read copy. New writes remain strict.
+        if settings.get("greetingScope") is not None:
+            settings["greetingScope"] = _normalize_greeting_scope(settings)
+        if settings.get("presetScope") is not None:
+            settings["presetScope"] = _normalize_preset_scope(settings)
+        if settings.get("memoryScope") is not None:
+            settings["memoryScope"] = _normalize_memory_scope(settings)
+
         settings = _validate_chat_settings_payload(
             settings,
             owner_user_id=str(current_user.id),
             strip_invalid_deep_research=True,
         )
-
-        # Normalize stored enum values so the client always gets valid scopes.
-        _SCOPE_DEFAULTS = {
-            "greetingScope": ("chat", {"chat", "character"}),
-            "presetScope": ("character", {"chat", "character"}),
-            "memoryScope": ("shared", {"shared", "character", "both"}),
-        }
-        for scope_key, (default_val, allowed) in _SCOPE_DEFAULTS.items():
-            raw = settings.get(scope_key)
-            if raw is not None:
-                normalized = raw.strip().lower() if isinstance(raw, str) else None
-                if normalized not in allowed:
-                    settings[scope_key] = default_val
 
         # Normalize characterMemoryById string entries to dicts on read.
         mem_by_id = settings.get("characterMemoryById")
