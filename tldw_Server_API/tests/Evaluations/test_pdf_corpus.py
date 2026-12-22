@@ -127,7 +127,8 @@ def test_freeze_verifies_anchors_and_exposes_optional_brief_spend(tmp_path, bank
     settings["brief_pipeline"] = True
     plans = corpus.plans(result, tmp_path, settings, {}, tmp_path / "config")
     ops = plans[result["documents"][0]["id"]]["paid_operations"]
-    assert ops["qa_plan"] == ops["qa_repair_max"] == ops["qa_repair_verification_max"] == len(settings["models"])
+    assert ops["qa_plan"] == len(settings["models"])
+    assert ops["qa_repair_max"] == ops["qa_repair_verification_max"] == ops["qa"]
     case["evidence_anchors"] = ["may open on Tuesday"]
     with pytest.raises(ValueError, match="anchor"):
         corpus.freeze(bank, tmp_path)

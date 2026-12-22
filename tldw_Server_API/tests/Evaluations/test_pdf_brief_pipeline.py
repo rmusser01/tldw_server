@@ -6,12 +6,15 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Research_Workspace.source_briefs import (
+    apply_rewrites,
     brief_requested,
     candidate_prompt,
     correction_prompt,
     evidence_plan,
+    flagged_sentences,
     planning_prompt,
     repair_issues,
+    rewrite_prompt,
 )
 
 pytestmark = pytest.mark.unit
@@ -329,3 +332,88 @@ def test_review_details_check_requested_topic_outside_the_outline_and_keep_its_e
     assert data["review_details"]["P1"][:2] == [
         "Readiness is indicated by the green light.", "A dim red light may still be visible.",
     ]
+
+
+FLAGGED = "Growers receive water [P1]. Permits last 3.5 years [P2]. Growers receive water [P2]."
+
+
+def _flagged_report(text, *wrong):
+    from tldw_Server_API.app.core.Claims_Extraction.citation_support import _units
+
+    return {"findings": [{**unit, "status": "unsupported" if index in wrong else "supported",
+                          "reason": "Omits the limit to small farms."} for index, unit in enumerate(_units(text))]}
+
+
+def _rewrites(*texts):
+    return json.dumps({"rewrites": [{"id": index, "text": text} for index, text in enumerate(texts, 1)]})
+
+
+def test_rewrite_changes_only_the_flagged_sentence_and_its_evidence_row():
+    answer = {"summary": FLAGGED, "evidence": [
+        {"claim": "Growers receive water.", "source_span_ids": ["P1"]},
+        {"claim": "Permits last 3.5 years", "source_span_ids": ["P2"]},
+        {"claim": "Growers receive water", "source_span_ids": ["P2"]}]}
+    report = _flagged_report(FLAGGED, 0)
+    revised = apply_rewrites(answer, report, _rewrites("Growers on small farms receive water."))
+    assert revised["summary"] == FLAGGED.replace("Growers", "Growers on small farms", 1)
+    assert revised["evidence"] == [
+        {"claim": "Growers on small farms receive water", "source_span_ids": ["P1"]}, *answer["evidence"][1:]]
+    assert answer["summary"] == FLAGGED and answer["evidence"][0]["claim"] == "Growers receive water."
+
+
+def test_rewrite_prompt_sends_one_copy_of_each_flagged_sentence_and_only_its_passages():
+    report = _flagged_report("Permits last 3.5 years [P2].\n\nPermits last 3.5 years. [P2]", 0, 1)
+    flagged = flagged_sentences(report)
+    assert flagged == [{"id": 1, "text": "Permits last 3.5 years", "evidence_ids": ["P2"],
+                        "reason": "Omits the limit to small farms."}]
+    prompt = rewrite_prompt("How long?", FLAGGED, flagged, SOURCE)
+    assert SOURCE["P2"] in prompt and SOURCE["P1"] not in prompt
+    assert "small farms" in prompt and "How long?" in prompt
+
+
+@pytest.mark.parametrize("reply", [
+    "not json", "[]", "{}", '{"rewrites": [7]}', '{"rewrites": [{"id": 1, "text": 7}]}',
+    _rewrites(" "), _rewrites("Growers receive water."), _rewrites("One.\n\nTwo."),
+    _rewrites("Growers receive water [P9]"), json.dumps({"rewrites": [{"id": 4, "text": "Something else"}]}),
+])
+def test_unusable_or_unchanged_rewrites_leave_no_revision(reply):
+    answer = {"summary": FLAGGED, "evidence": []}
+    assert apply_rewrites(answer, _flagged_report(FLAGGED, 0), reply) is None
+
+
+def test_only_disputed_claims_are_offered_for_rewriting():
+    report = _flagged_report(FLAGGED, 1)
+    for status in ("supported", "uncited", "error", "not_checked"):
+        report["findings"][1]["status"] = status
+        assert flagged_sentences(report) == []
+    report["findings"][1]["status"] = "contradicted"
+    assert flagged_sentences(report)[0]["text"] == "Permits last 3.5 years"
+
+
+@pytest.mark.parametrize("new,kept", [
+    ("Growers on small farms receive water.", False), ("Yes, growers on small farms receive water.", False),
+    ("No. Growers on small farms receive water.", True), ("no, growers on small farms receive water", True),
+])
+def test_rewrite_cannot_drop_or_reverse_the_direct_answer(new, kept):
+    """A recheck of the remaining claims cannot notice that the answer itself went missing."""
+    text = "No\u2014growers do not receive water [P1]"
+    result = apply_rewrites({"summary": text, "evidence": []}, _flagged_report(text, 0), _rewrites(new))
+    assert (result is not None) == kept
+    assert "Yes or No" in rewrite_prompt("Do they?", text, flagged_sentences(_flagged_report(text, 0)), SOURCE)
+
+
+@pytest.mark.parametrize("new,kept", [
+    ("The cited passage does not state how long permits last.", False), ("Permits last several years.", False),
+    ("Permits last 4.5 years.", True), ("Permits on small farms last 3.5 years.", True),
+    ("The source does not state whether permits last 3.5 years.", False),
+])
+def test_rewrite_cannot_trade_a_stated_detail_for_its_absence(new, kept):
+    """The checker can be wrong. A correction may change a figure but not lose it."""
+    answer = {"summary": FLAGGED, "evidence": []}
+    assert (apply_rewrites(answer, _flagged_report(FLAGGED, 1), _rewrites(new)) is not None) == kept
+
+
+def test_rewrite_can_narrow_an_existing_statement_of_absence():
+    text = "The report does not name a buyer [P1]"
+    new = "The cited passage does not name a buyer"
+    assert apply_rewrites({"summary": text, "evidence": []}, _flagged_report(text, 0), _rewrites(new))

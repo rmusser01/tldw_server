@@ -1331,6 +1331,57 @@ def test_brief_pipeline_limits_repairs_and_preserves_first_verification(
     assert len(calls) == (7 if status == "unsupported" else 6 if needs_review else 4)
 
 
+@pytest.mark.parametrize("reply", ["fixed", "unchanged", "supported"])
+def test_general_answers_get_one_sentence_rewrite_beside_the_first_attempt(
+    runner_module, strict_config, tmp_path, monkeypatch, reply,
+):
+    """Only a changed sentence is checked again. The first answer and verdict stay on record."""
+    config = json.loads(strict_config.read_text())
+    config["qa"].update(brief_pipeline=True, contexts=["reference_pages"])
+    strict_config.write_text(json.dumps(config))
+    plan = runner_module.load_plan(strict_config)
+    cases = len(plan["cases"])
+    assert plan["paid_operations"]["qa_repair_max"] == plan["paid_operations"]["qa_repair_verification_max"] == cases
+    source = "The board may retain offices only if funded."
+    passages = [{"id": "P1", "text": source, "start_char": 0, "end_char": len(source),
+                 "source_id": "source-7", "navigation_version": "v1"}]
+    monkeypatch.setattr(runner_module.Runner, "source", lambda self: [])
+    monkeypatch.setattr(runner_module.Runner, "canonical_qa_passages", lambda *args: (passages, [1]))
+    wrong = "The board may retain offices"
+    prompts = []
+
+    def server(**kwargs):
+        body = kwargs["json"]
+        if kwargs["url"].endswith("/context"):
+            return httpx.Response(200, json={"context": "Verified byline"})
+        if kwargs["url"].endswith("/verify"):
+            good = reply == "supported" or "only if funded" in body["text"]
+            return httpx.Response(200, json=_strict_receipt(body["text"], body["evidence"],
+                                                            "supported" if good else "unsupported"))
+        prompts.append(body["messages"][0]["content"])
+        if '"rewrites"' in prompts[-1]:
+            value = {"rewrites": [{"id": 1, "text": source if reply == "fixed" else wrong}]}
+        else:
+            value = {"summary": wrong + " [P1]", "evidence": [{"claim": wrong, "source_span_ids": ["P1"]}]}
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(value)}}]})
+
+    for resume in (False, True):
+        with runner_module.Runner(plan, tmp_path / "run", fetch=server, resume=resume) as run:
+            stages = {r["stage"]: r for r in run.execute(["qa"])}
+            first = json.loads(run.body(stages["qa"])["choices"][0]["message"]["content"])
+            assert first["summary"] == wrong + " [P1]"
+            assert ("qa_rewrite" in stages) == (reply != "supported")
+            assert ("qa_repair" in stages) == ("qa_repair_verification" in stages) == (reply == "fixed")
+            if reply == "fixed":
+                revised = json.loads(run.body(stages["qa_repair"])["choices"][0]["message"]["content"])
+                assert revised == {"summary": source[:-1] + " [P1]",
+                                   "evidence": [{"claim": source[:-1], "source_span_ids": ["P1"]}]}
+                assert stages["qa_verification"]["outcome"] == "failed"
+                assert stages["qa_repair_verification"]["outcome"] == "completed"
+                assert "Verified byline" in prompts[-1]
+    assert len(prompts) == cases * (1 if reply == "supported" else 2)
+
+
 @pytest.mark.parametrize("mutation", ["none", "unselected", "heading", "question", "claim", "writer"])
 def test_fixed_briefs_share_one_outline_and_stop_before_dispatch_on_drift(
     runner_module, strict_config, tmp_path, monkeypatch, mutation,

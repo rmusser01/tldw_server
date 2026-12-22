@@ -443,7 +443,7 @@ def _attempt(root: Path, record: dict, case: dict, config: dict) -> dict:
     response = _read_json(_path(root, record["response_path"])) if "response_path" in record else {}
     body = response.get("body") if isinstance(response, dict) else None
     stage = record["stage"]
-    if stage in ("qa", "qa_plan", "qa_repair"):
+    if stage in ("qa", "qa_plan", "qa_rewrite", "qa_repair"):
         request = _read_json(_path(root, record["request_path"])) if "request_path" in record else {}
         metrics, model, usage = _qa_metrics(body, request)
         row["metrics"].update(metrics)

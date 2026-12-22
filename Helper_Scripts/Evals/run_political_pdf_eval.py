@@ -181,7 +181,8 @@ def load_plan(config_path: Path) -> dict:
 
         count = sum(brief_requested(c["question"]) for c in cases) * len(config["models"]) * len(config["qa"]["contexts"])
         plan["paid_operations"].update(qa_plan=0 if "frozen_briefs" in config["qa"] else count,
-                                       qa_repair_max=count, qa_repair_verification_max=count)
+                                       qa_repair_max=plan["paid_operations"]["qa"],
+                                       qa_repair_verification_max=plan["paid_operations"]["qa"])
     if calibration:
         plan["paid_operations"]["verification_calibration"] = len(cases_to_review) * len(config["models"])
     return plan
@@ -872,14 +873,21 @@ class Runner:
             raise UnsafeResume("Unknown planning outcome. Review the journal before continuing.")
         return event, checked_plan(self.body(event)) if event["outcome"] == "completed" else []
 
-    def _repair_brief(self, case: dict, answer: dict, verification: dict) -> dict | None:
+    def _repair_answer(self, case: dict, answer: dict, verification: dict, results: list) -> dict | None:
         """Keep an optional revision separate from the immutable first attempt."""
-        from tldw_Server_API.app.core.Research_Workspace.source_briefs import correction_prompt, repair_issues
+        from tldw_Server_API.app.core.Research_Workspace.source_briefs import (
+            apply_rewrites,
+            correction_prompt,
+            flagged_sentences,
+            repair_issues,
+            rewrite_prompt,
+        )
 
         metrics = verification.get("checks", {}).get("strict_verification", {})
         if not metrics.get("all_claims_evaluated"):
             return None
-        issues = repair_issues(answer["checks"], metrics, self.body(verification))
+        report = self.body(verification)
+        issues = repair_issues(answer["checks"], metrics, report)
         if not issues:
             return None
         submitted = json.loads((self.directory / answer["request_path"]).read_text())
@@ -887,14 +895,40 @@ class Runner:
         passages = evidence["passages"]
         sources = {p["id"]: p["text"] for p in passages}
         original = self.body(answer)["choices"][0]["message"]["content"]
-        prompt = correction_prompt(case["question"], original, sources, issues) + "\n" + evidence["headings"]
-        operation = "qa-repair:{model_key}:{case_id}:{context}".format(**answer)
-        return self.request(operation, "qa_repair", "POST", "/api/v1/chat/completions",
+        identity = "{model_key}:{case_id}:{context}".format(**answer)
+        common = {"metadata": {key: answer[key] for key in ("case_id", "model_key", "context")},
+                  "context_evidence": evidence}
+        flagged = flagged_sentences(report)
+        # Only a length, coverage or citation-placement defect needs a whole new draft.
+        rewrite = flagged and issues == repair_issues({}, metrics, report)
+
+        def checks(payload):
+            return completion_checks(payload, passages, case["question"], strict=True, outline=evidence.get("outline"))
+
+        if not rewrite:
+            if "brief_plan_used" not in answer:
+                return None
+            prompt = correction_prompt(case["question"], original, sources, issues) + "\n" + evidence["headings"]
+            return self.request(f"qa-repair:{identity}", "qa_repair", "POST", "/api/v1/chat/completions",
+                body={**submitted["body"], "messages": [{"role": "user", "content": prompt}]}, checks=checks, **common)
+        draft = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", original))
+        prompt = rewrite_prompt(case["question"], draft["summary"], flagged, sources) + "\n" + evidence["headings"]
+
+        def revised(payload):
+            choice = payload["choices"][0]
+            reply = choice["message"]["content"] if choice["finish_reason"] == "stop" else None
+            return apply_rewrites(draft, report, reply or "")
+
+        event = self.request(f"qa-rewrite:{identity}", "qa_rewrite", "POST", "/api/v1/chat/completions",
             body={**submitted["body"], "messages": [{"role": "user", "content": prompt}]},
-            metadata={key: answer[key] for key in ("case_id", "model_key", "context")},
-            context_evidence=evidence,
-            checks=lambda payload: completion_checks(payload, passages, case["question"], strict=True,
-                                                     outline=evidence.get("outline")))
+            checks=lambda payload: {"passed": revised(payload) is not None}, **common)
+        results.append(event)
+        if event["outcome"] != "completed":
+            return None
+        # Journal the spliced answer so verification and review read it like any other revision.
+        content = json.dumps(revised(self.body(event)), ensure_ascii=False)
+        return self.request(f"qa-repair:{identity}", "qa_repair", "LOCAL", "sentence-rewrite", checks=checks, **common,
+            local=lambda: {"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
 
     def freeze_briefs(self) -> dict:
         """Plan each eligible question once, without submitting a writer or a verifier."""
@@ -969,6 +1003,7 @@ class Runner:
         evidence = {"passages": passages, "pages": pages, "media_id": self.config["source"]["media_id"],
                     "context_origin": "canonical_media_version" if strict else "legacy_pdf_or_retrieval"}
         if strict and self.config["qa"].get("brief_pipeline"):
+            evidence["headings"] = headings
             from tldw_Server_API.app.core.Research_Workspace.source_briefs import (
                 brief_requested,
                 candidate_prompt,
@@ -976,7 +1011,6 @@ class Runner:
             )
 
             if brief_requested(case["question"]):
-                evidence["headings"] = headings
                 frozen = self.config["qa"].get("frozen_briefs")
                 fingerprint = digest(encoded([self.config["source"]["sha256"], self.config.get("workspace_id"),
                                               case["id"], case["question"], context, evidence]))
@@ -1143,8 +1177,8 @@ class Runner:
                         if self.config.get("verification", {}).get("required") and reviewable:
                             verified = self.verify_answer(answer, model)
                             results.append(verified)
-                            if "brief_plan_used" in answer:
-                                repair = self._repair_brief(case, answer, verified)
+                            if self.config["qa"].get("brief_pipeline"):
+                                repair = self._repair_answer(case, answer, verified, results)
                                 if repair:
                                     results.append(repair)
                                     if (repair["checks"].get("structured_output_valid")
