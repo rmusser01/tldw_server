@@ -90,11 +90,7 @@ class StepTypeRegistry:
             "regex_extract": StepType("regex_extract", "Extract text matching regex patterns"),
             "text_clean": StepType("text_clean", "Clean and normalize text"),
             "xml_transform": StepType("xml_transform", "Transform XML using XPath queries"),
-            "template_render": StepType(
-                "template_render",
-                "Fill in a template from the run inputs and earlier steps' outputs, as Prompt Template does; "
-                "it can also load the template from a file (template_file). It does not call a model.",
-            ),
+            "template_render": StepType("template_render", "Fill in a template from the run inputs and earlier steps' outputs, as Prompt Template does; it can also load the template from a file (template_file). It does not call a model."),  # keep on one line: step-registry.test.ts reads this file line by line
             "batch": StepType("batch", "Batch items into chunks for processing"),
             # Tier 4: Workflow Orchestration
             "workflow_call": StepType("workflow_call", "Call another workflow as sub-workflow"),
