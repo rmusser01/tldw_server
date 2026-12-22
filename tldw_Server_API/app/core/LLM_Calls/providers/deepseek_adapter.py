@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 from collections.abc import AsyncIterator, Iterable
 from typing import Any
 
@@ -29,7 +28,6 @@ def http_client_factory(*args, **kwargs):  # pragma: no cover - behavior verifie
 
 
 _DEEPSEEK_CONFIG_EXCEPTIONS = (AttributeError, KeyError, TypeError, ValueError)
-_DEEPSEEK_REDACTION_EXCEPTIONS = (re.error, TypeError, ValueError)
 
 
 def _build_deepseek_client_exceptions() -> tuple[type[BaseException], ...]:
