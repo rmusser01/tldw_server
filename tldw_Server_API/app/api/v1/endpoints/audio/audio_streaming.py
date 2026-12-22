@@ -271,9 +271,24 @@ async def _await_child_task(task: Any) -> None:
 async def _finish_realtime_session(session: Any, sender: Optional[asyncio.Task]) -> None:
     """Apply the provider's drain deadline to the final downstream write too."""
     async with asyncio.timeout(getattr(session, "drain_timeout", None)):
-        await session.finish()
-        if sender is not None:
+        if sender is None:
+            await session.finish()
+            return
+        finish_task = asyncio.create_task(session.finish())
+        try:
+            done, _ = await asyncio.wait(
+                {finish_task, sender}, return_when=asyncio.FIRST_COMPLETED
+            )
+            if sender in done and (sender.cancelled() or sender.exception() is not None):
+                finish_task.cancel()
+                await asyncio.gather(finish_task, return_exceptions=True)
+                sender.result()
+            await finish_task
             await sender
+        finally:
+            if not finish_task.done():
+                finish_task.cancel()
+                await asyncio.gather(finish_task, return_exceptions=True)
 
 
 async def _drain_realtime_websocket(
@@ -3025,25 +3040,26 @@ async def websocket_audio_chat_stream(
                         async def _overlap_audio_sender() -> None:
                             marked_used = False
                             try:
-                                async for chunk in overlap_session.audio_stream():
-                                    if not chunk:
-                                        continue
-                                    if (
-                                        not marked_used
-                                        and overlap_tts_runtime is not None
-                                        and overlap_tts_credentials is not None
-                                    ):
-                                        await _bounded_daemon.await_owned_worker(
-                                            overlap_tts_runtime.mark_used(
-                                                overlap_tts_credentials
+                                async with contextlib.aclosing(overlap_session.audio_stream()) as chunks:
+                                    async for chunk in chunks:
+                                        if not chunk:
+                                            continue
+                                        if (
+                                            not marked_used
+                                            and overlap_tts_runtime is not None
+                                            and overlap_tts_credentials is not None
+                                        ):
+                                            await _bounded_daemon.await_owned_worker(
+                                                overlap_tts_runtime.mark_used(
+                                                    overlap_tts_credentials
+                                                )
                                             )
-                                        )
-                                        marked_used = True
-                                    if turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id):
-                                        continue
-                                    await websocket.send_bytes(chunk)
-                                    if _outer_stream:
-                                        _outer_stream.mark_activity()
+                                            marked_used = True
+                                        if turn_id is not None and (active_turn_cancelled or active_turn_id != turn_id):
+                                            continue
+                                        await websocket.send_bytes(chunk)
+                                        if _outer_stream:
+                                            _outer_stream.mark_activity()
                             except asyncio.CancelledError:
                                 raise
                             except _AUDIO_STREAMING_NONCRITICAL_EXCEPTIONS as send_exc:
@@ -4079,13 +4095,14 @@ async def websocket_tts_realtime(
             await _send_json({"type": "warning", "message": handle.warning, "request_id": request_id})
 
         async def _audio_sender(session_obj: Any) -> None:
-            async for chunk in session_obj.audio_stream():
-                if not chunk:
-                    continue
-                await _mark_audio_credentials_used_once(tts_runtime, tts_credentials, usage_claimed)
-                await websocket.send_bytes(chunk)
-                if _outer_stream:
-                    _outer_stream.mark_activity()
+            async with contextlib.aclosing(session_obj.audio_stream()) as chunks:
+                async for chunk in chunks:
+                    if not chunk:
+                        continue
+                    await _mark_audio_credentials_used_once(tts_runtime, tts_credentials, usage_claimed)
+                    await websocket.send_bytes(chunk)
+                    if _outer_stream:
+                        _outer_stream.mark_activity()
 
         async def _next_input(sender: asyncio.Task, timeout: Optional[float]) -> Optional[str]:
             """Stop waiting for input when delivery fails or the provider terminates."""

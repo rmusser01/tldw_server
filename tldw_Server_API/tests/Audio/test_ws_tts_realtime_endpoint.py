@@ -939,7 +939,7 @@ async def test_abort_discards_already_buffered_speech(monkeypatch) -> None:
     try:
         await session.commit()
         stream = session.audio_stream()
-        assert await asyncio.wait_for(anext(stream), timeout=1) == b"sent"
+        assert await asyncio.wait_for(stream.__anext__(), timeout=1) == b"sent"
         async with asyncio.timeout(1):
             while peer.read < 2:
                 await asyncio.sleep(0)
@@ -986,3 +986,34 @@ async def test_abort_realtime_session_stops_sender_and_suppresses_close_errors()
     assert close_calls == 1
     assert sender_stopped.is_set()
     assert sender_task.done()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_finish_realtime_session_aborts_finish_immediately_on_sender_failure() -> None:
+    """Writer failure during final drain cancels session.finish() immediately without GC."""
+    from tldw_Server_API.app.api.v1.endpoints.audio import audio_streaming
+
+    finish_cancelled = asyncio.Event()
+
+    class BlockingFinishSession:
+        drain_timeout = 10.0
+
+        async def finish(self):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                finish_cancelled.set()
+                raise
+
+    async def failing_sender():
+        await asyncio.sleep(0)
+        raise RuntimeError("client write failed")
+
+    sender_task = asyncio.create_task(failing_sender())
+    with pytest.raises(RuntimeError, match="client write failed"):
+        await asyncio.wait_for(
+            audio_streaming._finish_realtime_session(BlockingFinishSession(), sender_task),
+            timeout=1.0,
+        )
+    assert finish_cancelled.is_set()
