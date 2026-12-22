@@ -214,9 +214,9 @@ async def test_cancel_while_waiting_for_capacity_skips_write(
                 while not limiter.statistics().tasks_waiting:
                     await asyncio.sleep(0)
                 pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
                 assert (await client.post("runs/r/cancel")).status_code == 200
-        with pytest.raises(asyncio.CancelledError):
-            await pending
         assert writes == []
     finally:
         api._operation_limit.reset(token)

@@ -366,8 +366,12 @@ async def _run_sandbox_operation(operation: Callable[_P, _R], /, *args: _P.args,
             raise asyncio.CancelledError
         return operation(*args, **kwargs)
 
-    result: _R = await await_owned_worker(to_thread.run_sync(dispatch, limiter=limiter), cancel_event=cancelled)
-    return result
+    async with limiter:
+        result: _R = await await_owned_worker(
+            to_thread.run_sync(dispatch, limiter=CapacityLimiter(1)),
+            cancel_event=cancelled,
+        )
+        return result
 
 
 def _require_run_owner(run_id: str, current_user: User) -> str:
