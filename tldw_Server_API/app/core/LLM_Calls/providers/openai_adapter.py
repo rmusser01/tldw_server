@@ -167,13 +167,17 @@ class OpenAIAdapter(ChatProvider):
 
         model = payload.get("model")
         bundled = model == "gpt-6-luna" and is_bundled_model_endpoint(self.name, model, self._resolve_base_url(request))
-        if isinstance(model, str) and model.lower().startswith("gpt-5"):
+        is_gpt5 = isinstance(model, str) and model.lower().startswith("gpt-5")
+        extra_body = request.get("extra_body") or {}
+        # A native limit in extra_body is merged later and beats the generic one.
+        if is_gpt5 or (bundled and "max_completion_tokens" not in extra_body):
             if "max_tokens" in payload and "max_completion_tokens" not in payload:
                 payload["max_completion_tokens"] = payload.pop("max_tokens")
             else:
                 payload.pop("max_tokens", None)
-            payload.pop("top_p", None)
-        if bundled and "reasoning_effort" not in (request.get("extra_body") or {}):
+            if is_gpt5:
+                payload.pop("top_p", None)
+        if bundled and "reasoning_effort" not in extra_body:
             payload["reasoning_effort"] = request.get("reasoning_effort") or "none"
         return payload
 
