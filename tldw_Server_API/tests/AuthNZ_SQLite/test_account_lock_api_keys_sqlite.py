@@ -309,6 +309,7 @@ async def test_a_key_write_checked_before_a_take_back_is_refused(two_user_client
     )
     assert len(took_back) == 1 and took_back[0] is not None
     assert (response.status_code, response.json()) == (401, {"detail": "Could not validate credentials"})
+    assert response.headers.get("www-authenticate") == "Bearer"
     assert ctx.client.portal.call(_key_states, ctx.alice_id) == [(old_id, "active", False), (new_id, "active", True)]
 
 

@@ -413,9 +413,11 @@ async def test_admin_create_user_api_key_passes_actor_metadata_to_manager(
         principal=principal,
         user_id=22,
         request=APIKeyCreateRequest(name="actor-key", scope="read"),
+        credential_checked_at=123,
     )
 
     assert captured["user_id"] == 22
+    assert captured["credential_checked_at"] is None
     assert captured["actor_user_id"] == 999
     assert captured["actor_subject"] == "admin-subject"
     assert captured["actor_kind"] == "user"
