@@ -1615,6 +1615,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_exemplars_api.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_memory_endpoint.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_trash_restore.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_trash_conflict.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_session_client_id_create.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_mutation_atomicity.py
           - name: chat-character-integration-chat
@@ -3420,6 +3421,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_exemplars_api.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_memory_endpoint.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_trash_restore.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_trash_conflict.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_session_client_id_create.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_mutation_atomicity.py
           - name: chat-character-integration-chat
@@ -4964,6 +4966,7 @@ jobs:
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_exemplars_api.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_memory_endpoint.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_trash_restore.py
+              tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_trash_conflict.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_chat_session_client_id_create.py
               tldw_Server_API/tests/Character_Chat_NEW/integration/test_character_mutation_atomicity.py
           - name: chat-character-integration-chat
