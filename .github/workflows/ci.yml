@@ -1232,6 +1232,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_embeddings_test_mode_truthiness.py
               tldw_Server_API/tests/Embeddings/test_embeddings_token_arrays.py
               tldw_Server_API/tests/Embeddings/test_embeddings_unsupported_provider.py
+              tldw_Server_API/tests/Embeddings/test_local_embedding_configured_egress.py
           - name: ai-embeddings-policy
             paths: >-
               tldw_Server_API/tests/Embeddings/test_embeddings_create_credential_policy.py
@@ -3057,6 +3058,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_embeddings_test_mode_truthiness.py
               tldw_Server_API/tests/Embeddings/test_embeddings_token_arrays.py
               tldw_Server_API/tests/Embeddings/test_embeddings_unsupported_provider.py
+              tldw_Server_API/tests/Embeddings/test_local_embedding_configured_egress.py
           - name: ai-embeddings-policy
             paths: >-
               tldw_Server_API/tests/Embeddings/test_embeddings_create_credential_policy.py
@@ -4601,6 +4603,7 @@ jobs:
               tldw_Server_API/tests/Embeddings/test_embeddings_test_mode_truthiness.py
               tldw_Server_API/tests/Embeddings/test_embeddings_token_arrays.py
               tldw_Server_API/tests/Embeddings/test_embeddings_unsupported_provider.py
+              tldw_Server_API/tests/Embeddings/test_local_embedding_configured_egress.py
           - name: ai-embeddings-policy
             paths: >-
               tldw_Server_API/tests/Embeddings/test_embeddings_create_credential_policy.py
