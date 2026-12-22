@@ -1,0 +1,1058 @@
+"""Unit tests for governed Jobs-backed ACP restore and reconciliation."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
+    BranchRef,
+    LinkedACPError,
+    LinkedCapacityLimits,
+    OperationReceipt,
+    StopEvidence,
+    compute_source_cut_fingerprint,
+)
+from tldw_Server_API.app.core.Chat_Macros.acp_restore import (
+    CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+    CHAT_MACRO_ACP_RECONCILE_JOB_TYPE,
+    handle_chat_macro_acp_open_job,
+    handle_chat_macro_acp_reconcile_job,
+    open_acp_branch,
+    restore_job_key,
+    validate_restore_job,
+)
+from tldw_Server_API.app.core.Chat_Macros.jobs import (
+    CHAT_MACROS_DOMAIN,
+    chat_macro_jobs_queue,
+    should_cancel_chat_macro_job,
+)
+from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
+from tldw_Server_API.app.core.DB_Management.acp_linked_store import ACPLinkedStore
+from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.Jobs.manager import JobManager
+from tldw_Server_API.app.services.acp_linked_session_service import ACPLinkedSessionService
+
+pytestmark = pytest.mark.unit
+
+
+class _FakeOwnerRuntime:
+    """In-memory owner runtime double supporting create, prompt, lookup, and verified close."""
+
+    def __init__(self, *, owner_id: str = "owner-a") -> None:
+        self.owner_id = owner_id
+        self.sessions: dict[str, dict[str, Any]] = {}
+        self.commands: list[Any] = []
+        self.next_epoch = 1
+        self.fail_create_with: Exception | None = None
+        self.close_verified = True
+        self.lookup_override: dict[str, Any] | None = None
+        self.lookup_exc: Exception | None = None
+        self.assistant_reply = "Continued answer."
+
+    async def request(self, command: Any) -> dict[str, Any]:
+        self.commands.append(command)
+        method = command.method
+        if method == "create":
+            if self.fail_create_with is not None:
+                raise self.fail_create_with
+            epoch = self.next_epoch
+            self.next_epoch += 1
+            self.sessions[command.session_id] = {
+                "owner_id": self.owner_id,
+                "epoch": epoch,
+                "generation": command.generation,
+                "receipt_id": command.operation_id,
+                "closed": False,
+                "runtime_stopped": False,
+                "resources_destroyed": False,
+                "cleanup_handle": f"handle-{command.session_id}",
+            }
+            return {
+                "created": True,
+                "session_id": command.session_id,
+                "owner_id": self.owner_id,
+                "epoch": epoch,
+                "cleanup_handle": f"handle-{command.session_id}",
+            }
+        if method == "prompt":
+            state = self.sessions.get(command.session_id)
+            if state is None or state["closed"]:
+                raise RuntimeError("runtime closed")
+            return {
+                "status": "completed",
+                "start_sequence": 1,
+                "barrier_sequence": 1,
+                "events": [{"epoch": state["epoch"], "sequence": 1, "text": self.assistant_reply}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8},
+            }
+        if method == "cancel":
+            return {"cancelled": True}
+        if method == "close":
+            state = self.sessions.get(command.session_id)
+            if state is None:
+                return {"runtime_stopped": False, "resources_destroyed": False}
+            if self.close_verified:
+                state["closed"] = True
+                state["runtime_stopped"] = True
+                state["resources_destroyed"] = True
+                return {"runtime_stopped": True, "resources_destroyed": True}
+            return {"runtime_stopped": False, "resources_destroyed": False}
+        if method == "lookup":
+            if self.lookup_exc is not None:
+                raise self.lookup_exc
+            if self.lookup_override is not None:
+                return dict(self.lookup_override)
+            state = self.sessions.get(command.session_id)
+            if state is None:
+                for sid, info in self.sessions.items():
+                    if info["receipt_id"] == command.params.get("receipt_id"):
+                        state = info
+                        break
+            if state is None:
+                return {"exists": False, "not_created": True}
+            return {
+                "exists": True,
+                "owner_id": state["owner_id"],
+                "epoch": state["epoch"],
+                "closed": state["closed"],
+                "runtime_stopped": state["runtime_stopped"],
+                "resources_destroyed": state["resources_destroyed"],
+            }
+        raise AssertionError(f"Unexpected owner command method: {method}")
+
+
+def _eligible_profile() -> tuple[Any, str]:
+    from tldw_Server_API.app.core.Agent_Client_Protocol.macro_runtime_eligibility import (
+        REQUIRED_CHECKS,
+        MacroRuntimeProfile,
+        build_launch_fingerprint,
+    )
+
+    fp = build_launch_fingerprint(
+        profile_key="reviewed-local",
+        agent_version="1.2.3",
+        runner_version="4.5.6",
+        backend="acp_downstream",
+        config_fingerprint="cfg-sha256-01",
+    )
+    profile = MacroRuntimeProfile(
+        profile_key="reviewed-local",
+        agent_version="1.2.3",
+        runner_version="4.5.6",
+        backend="acp_downstream",
+        launch_fingerprint=fp,
+        proof_ref="proof-2026-09-27",
+        verified_checks=REQUIRED_CHECKS,
+    )
+    return profile, fp
+
+
+def _limits() -> LinkedCapacityLimits:
+    return LinkedCapacityLimits(
+        owner_history_bytes=1_000_000,
+        global_history_bytes=5_000_000,
+        owner_copies=20,
+        global_copies=100,
+        owner_receipts=200,
+        global_receipts=1000,
+        owner_runtime_slots=10,
+        global_runtime_slots=50,
+        receipt_replay_seconds=60,
+    )
+
+
+def _seed_source_and_retained_branch(
+    *,
+    acp_db: ACPSessionsDB,
+    store: ACPLinkedStore,
+    repo: ChatMacroRepository,
+    user_id: int = 11,
+    run_id: str = "run-1",
+    branch_id: str = "branch-1",
+    step_id: str = "s1",
+    run_status: str = "completed",
+    branch_status: str = "completed",
+    activity_at: datetime | None = None,
+    session_id: str = "acp-child-1",
+) -> tuple[BranchRef, str]:
+    ts = (activity_at or datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc)).isoformat()
+    msgs = [
+        {"role": "user", "content": "Original question"},
+        {"role": "assistant", "content": "Immutable macro output"},
+    ]
+    acp_db.register_session(session_id, user_id=user_id, agent_type="custom", name="macro-child")
+    conn = acp_db._get_conn()
+    conn.execute(
+        "UPDATE sessions SET status='closed', created_at=?, last_activity_at=?, message_count=?, "
+        "linked_run_id=?, linked_branch_id=?, linked_generation=1, linked_root_session_id=?, "
+        "linked_conversation_activity_at=?, linked_history_status='saved', linked_history_bytes=?, "
+        "linked_teardown_verified=1 WHERE session_id=?",
+        (ts, ts, len(msgs), run_id, branch_id, session_id, ts, 256, session_id),
+    )
+    for idx, msg in enumerate(msgs):
+        conn.execute(
+            "INSERT INTO session_messages (session_id, message_index, role, content, timestamp, raw_data) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (session_id, idx, msg["role"], msg["content"], ts, json.dumps(msg)),
+        )
+    conn.execute(
+        "INSERT INTO acp_linked_branch_fences ("
+        "user_id, run_id, branch_id, current_generation, stopped_generation, history_revision, "
+        "latest_session_id, root_session_id, active_receipt_id, updated_at"
+        ") VALUES (?, ?, ?, 1, 1, 1, ?, ?, 'orig-rcpt', ?)",
+        (user_id, run_id, branch_id, session_id, session_id, ts),
+    )
+    conn.commit()
+    repo.create_run(
+        user_id=str(user_id),
+        run_id=run_id,
+        macro_name="digest",
+        macro_command="digest",
+        normalized_args={},
+        status=run_status,
+    )
+    repo.upsert_branch(
+        run_id,
+        branch_id=branch_id,
+        step_id=step_id,
+        status=branch_status,
+        output_text="Immutable macro output",
+        retained=True,
+        execution_strategy="acp_fork",
+        retention_intent=True,
+        retention_source="macro",
+        acp_child_session_id=session_id,
+        acp_root_session_id=session_id,
+        acp_latest_session_id=session_id,
+        acp_generation=1,
+        acp_history_revision=1,
+        acp_history_status="saved",
+        acp_runtime_status="stopped",
+        acp_active_receipt_id="orig-rcpt",
+    )
+    return BranchRef(user_id=user_id, run_id=run_id, branch_id=branch_id), session_id
+
+
+def _make_env(tmp_path: Path, *, now_box: list[datetime] | None = None) -> dict[str, Any]:
+    acp_db = ACPSessionsDB(db_path=tmp_path / "acp_sessions.db")
+    store = ACPLinkedStore(acp_db)
+    chat_db = CharactersRAGDB(db_path=tmp_path / "ChaChaNotes.db", client_id="restore-test")
+    repo = ChatMacroRepository(chat_db)
+    repo.ensure_ready()
+    jm = JobManager(db_path=tmp_path / "jobs.db")
+    runtime = _FakeOwnerRuntime()
+    clock_box = now_box or [datetime(2026, 9, 27, 12, 10, tzinfo=timezone.utc)]
+    revoked: set[int] = set()
+
+    async def _authorizer(user_id: int, branch: BranchRef, session_id: str | None, action: str) -> None:
+        del branch, session_id, action
+        if user_id in revoked:
+            raise PermissionError("access_revoked")
+
+    linked_svc = ACPLinkedSessionService(
+        store,
+        runtime,
+        _authorizer,
+        lambda: clock_box[0],
+        _limits(),
+        profile_provider=_eligible_profile,
+        retention_days=30,
+        max_turn_bytes=4096,
+    )
+    return {
+        "acp_db": acp_db,
+        "store": store,
+        "chat_db": chat_db,
+        "repo": repo,
+        "jm": jm,
+        "runtime": runtime,
+        "clock_box": clock_box,
+        "revoked": revoked,
+        "authorizer": _authorizer,
+        "linked_svc": linked_svc,
+    }
+
+
+def _close_env(env: dict[str, Any]) -> None:
+    env["chat_db"].close_connection()
+    env["acp_db"].close()
+
+
+def _make_receipt(
+    *,
+    receipt_id: str = "rcpt-1",
+    user_id: int = 11,
+    run_id: str = "run-1",
+    branch_id: str = "branch-1",
+    generation: int = 2,
+    job_key: str | None = None,
+) -> OperationReceipt:
+    return OperationReceipt(
+        receipt_id=receipt_id,
+        branch=BranchRef(user_id=user_id, run_id=run_id, branch_id=branch_id),
+        generation=generation,
+        kind="reopen",
+        state="pending",
+        input_fingerprint="a" * 64,
+        job_key=job_key or restore_job_key(receipt_id),
+        expected_generation=generation - 1,
+        expected_history_revision=1,
+        history_revision=1,
+        runtime_state="creating",
+    )
+
+
+def _valid_job(receipt: OperationReceipt, *, queue: str | None = None) -> dict[str, Any]:
+    return {
+        "id": 1,
+        "domain": CHAT_MACROS_DOMAIN,
+        "queue": queue or chat_macro_jobs_queue(),
+        "job_type": CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+        "owner_user_id": str(receipt.branch.user_id),
+        "idempotency_key": receipt.job_key or restore_job_key(receipt.receipt_id),
+        "status": "queued",
+        "payload": {
+            "receipt_id": receipt.receipt_id,
+            "run_id": receipt.branch.run_id,
+            "branch_id": receipt.branch.branch_id,
+            "generation": receipt.generation,
+            "user_id": receipt.branch.user_id,
+        },
+    }
+
+
+def test_job_key_is_receipt_derived_not_raw_client_key() -> None:
+    assert restore_job_key("receipt-1") != restore_job_key("receipt-2")
+    assert restore_job_key("receipt-1") == "chat-macro-acp:receipt:receipt-1"
+    with pytest.raises(ValueError):
+        restore_job_key("   ")
+
+
+def test_two_owners_sharing_raw_client_key_get_distinct_job_keys(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    try:
+        b1, _ = _seed_source_and_retained_branch(
+            acp_db=env["acp_db"],
+            store=env["store"],
+            repo=env["repo"],
+            user_id=11,
+            run_id="run-owner-11",
+            branch_id="b-11",
+            session_id="child-11",
+        )
+        b2, _ = _seed_source_and_retained_branch(
+            acp_db=env["acp_db"],
+            store=env["store"],
+            repo=env["repo"],
+            user_id=22,
+            run_id="run-owner-22",
+            branch_id="b-22",
+            session_id="child-22",
+        )
+
+        async def _run() -> None:
+            r1 = await open_acp_branch(
+                b1.user_id,
+                b1.run_id,
+                b1.branch_id,
+                1,
+                1,
+                "same-client-key",
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=env["jm"],
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            r2 = await open_acp_branch(
+                b2.user_id,
+                b2.run_id,
+                b2.branch_id,
+                1,
+                1,
+                "same-client-key",
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=env["jm"],
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            assert r1.job_key is not None and r2.job_key is not None
+            assert r1.job_key != r2.job_key
+            assert "same-client-key" not in r1.job_key
+            assert "same-client-key" not in r2.job_key
+
+        asyncio.run(_run())
+    finally:
+        _close_env(env)
+
+
+@pytest.mark.parametrize(
+    ("mutator"),
+    [
+        lambda j: j.__setitem__("domain", "other"),
+        lambda j: j.__setitem__("queue", "other-queue"),
+        lambda j: j.__setitem__("job_type", "chat_macro_run"),
+        lambda j: j.__setitem__("owner_user_id", "999"),
+        lambda j: j.__setitem__("idempotency_key", "wrong-key"),
+        lambda j: j["payload"].__setitem__("receipt_id", "other-receipt"),
+        lambda j: j["payload"].__setitem__("run_id", "other-run"),
+        lambda j: j["payload"].__setitem__("branch_id", "other-branch"),
+        lambda j: j["payload"].__setitem__("generation", 99),
+        lambda j: j["payload"].__setitem__("user_id", 999),
+        lambda j: j["payload"].pop("user_id"),
+    ],
+)
+def test_validate_restore_job_rejects_every_field_mismatch(mutator: Any) -> None:
+    rcpt = _make_receipt()
+    job = _valid_job(rcpt)
+    validate_restore_job(job, rcpt)
+    mutator(job)
+    with pytest.raises(LinkedACPError) as exc_info:
+        validate_restore_job(job, rcpt)
+    assert exc_info.value.code == "job_correlation_mismatch"
+
+
+def test_active_and_archived_job_lookup_reconciles_existing_receipt(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    try:
+        branch, _ = _seed_source_and_retained_branch(
+            acp_db=env["acp_db"],
+            store=env["store"],
+            repo=env["repo"],
+        )
+        jm: JobManager = env["jm"]
+
+        async def _run() -> None:
+            rcpt = await open_acp_branch(
+                branch.user_id,
+                branch.run_id,
+                branch.branch_id,
+                1,
+                1,
+                "k-archive",
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=jm,
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            assert rcpt.job_key is not None
+            job = jm.get_job_or_archived_by_idempotency_key(
+                idempotency_key=rcpt.job_key,
+                domain=CHAT_MACROS_DOMAIN,
+                queue=chat_macro_jobs_queue(),
+                job_type=CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+                owner_user_id=str(branch.user_id),
+            )
+            assert job is not None and not job.get("archived")
+            validate_restore_job(job, rcpt)
+
+            # Move the job row to jobs_archive and verify lookup still finds & validates it.
+            conn = jm._connect()
+            try:
+                jm.fail_job(int(job["id"]), error="boom", retryable=False)
+                conn.execute("UPDATE jobs SET status = 'failed' WHERE id = ?", (int(job["id"]),))
+                row = conn.execute("SELECT * FROM jobs WHERE id = ?", (int(job["id"]),)).fetchone()
+                assert row is not None
+                cols = [d[0] for d in conn.execute("SELECT * FROM jobs LIMIT 0").description]
+                arch_cols = {
+                    r[1] for r in conn.execute("PRAGMA table_info(jobs_archive)").fetchall()
+                }
+                shared = [c for c in cols if c in arch_cols]
+                placeholders = ", ".join("?" for _ in shared)
+                conn.execute(
+                    f"INSERT INTO jobs_archive ({', '.join(shared)}) VALUES ({placeholders})",  # nosec B608
+                    tuple(row[c] for c in shared),
+                )
+                conn.execute("DELETE FROM jobs WHERE id = ?", (int(job["id"]),))
+                conn.commit()
+            finally:
+                conn.close()
+
+            archived = jm.get_job_or_archived_by_idempotency_key(
+                idempotency_key=rcpt.job_key,
+                domain=CHAT_MACROS_DOMAIN,
+                queue=chat_macro_jobs_queue(),
+                job_type=CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+                owner_user_id=str(branch.user_id),
+            )
+            assert archived is not None and archived.get("archived") is True
+            validate_restore_job(archived, rcpt)
+
+            # Replaying the key now hits the terminal archived job and requires recovery (never creates a 2nd job).
+            with pytest.raises(LinkedACPError) as exc_info:
+                await open_acp_branch(
+                    branch.user_id,
+                    branch.run_id,
+                    branch.branch_id,
+                    1,
+                    1,
+                    "k-archive",
+                    repository=env["repo"],
+                    linked_service=env["linked_svc"],
+                    job_manager=jm,
+                    authorizer=env["authorizer"],
+                    clock=lambda: env["clock_box"][0],
+                )
+            assert exc_info.value.code in {"recovery_required", "operation_closed_refresh_required"}
+
+        asyncio.run(_run())
+    finally:
+        _close_env(env)
+
+
+def test_lost_enqueue_ack_and_temporarily_absent_lookup_preserve_identity(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    try:
+        branch, _ = _seed_source_and_retained_branch(
+            acp_db=env["acp_db"],
+            store=env["store"],
+            repo=env["repo"],
+        )
+        real_jm: JobManager = env["jm"]
+
+        class _LostAckJM:
+            def __init__(self, *, commit_before_raise: bool) -> None:
+                self.commit_before_raise = commit_before_raise
+                self.calls = 0
+
+            def create_job(self, **kwargs: Any) -> dict[str, Any]:
+                self.calls += 1
+                if self.commit_before_raise:
+                    real_jm.create_job(**kwargs)
+                raise RuntimeError("connection dropped after submit")
+
+            def get_job_or_archived_by_idempotency_key(self, **kwargs: Any) -> dict[str, Any] | None:
+                return real_jm.get_job_or_archived_by_idempotency_key(**kwargs)
+
+        async def _run() -> None:
+            # Case 1: commit succeeded, ack lost -> lookup recovers the single pending receipt.
+            lost_ack = _LostAckJM(commit_before_raise=True)
+            rcpt = await open_acp_branch(
+                branch.user_id,
+                branch.run_id,
+                branch.branch_id,
+                1,
+                1,
+                "k-lost-ack",
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=lost_ack,
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            assert rcpt.state == "pending"
+            assert rcpt.job_key == restore_job_key(rcpt.receipt_id)
+            assert not rcpt.not_created
+            assert lost_ack.calls == 1
+
+            # Replay with same key sees the committed job and does NOT enqueue a second job.
+            replayed = await open_acp_branch(
+                branch.user_id,
+                branch.run_id,
+                branch.branch_id,
+                1,
+                1,
+                "k-lost-ack",
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=lost_ack,
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            assert replayed.receipt_id == rcpt.receipt_id
+            assert lost_ack.calls == 1
+
+        asyncio.run(_run())
+    finally:
+        _close_env(env)
+
+
+def test_unknown_admission_with_absent_lookup_keeps_receipt_pending_not_created_false(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    try:
+        branch, _ = _seed_source_and_retained_branch(
+            acp_db=env["acp_db"],
+            store=env["store"],
+            repo=env["repo"],
+        )
+
+        class _TimeoutJM:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def create_job(self, **kwargs: Any) -> dict[str, Any]:
+                self.calls += 1
+                raise TimeoutError("timed out waiting for enqueue response")
+
+            def get_job_or_archived_by_idempotency_key(self, **kwargs: Any) -> dict[str, Any] | None:
+                return None
+
+        timeout_jm = _TimeoutJM()
+
+        async def _run() -> None:
+            rcpt = await open_acp_branch(
+                branch.user_id,
+                branch.run_id,
+                branch.branch_id,
+                1,
+                1,
+                "k-timeout",
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=timeout_jm,
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            assert rcpt.state in {"pending", "recovery_required"}
+            assert not rcpt.not_created
+            assert rcpt.job_key == restore_job_key(rcpt.receipt_id)
+            assert timeout_jm.calls == 1
+            persisted = env["store"].get_operation_by_id(rcpt.receipt_id)
+            assert persisted is not None and not persisted.not_created
+
+        asyncio.run(_run())
+    finally:
+        _close_env(env)
+
+
+def test_proven_admission_rejection_marks_not_created_and_consumes_generation(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    try:
+        branch, _ = _seed_source_and_retained_branch(
+            acp_db=env["acp_db"],
+            store=env["store"],
+            repo=env["repo"],
+        )
+
+        class _RejectJM:
+            def create_job(self, **kwargs: Any) -> dict[str, Any]:
+                raise ValueError("Quota exceeded")
+
+            def get_job_or_archived_by_idempotency_key(self, **kwargs: Any) -> dict[str, Any] | None:
+                return None
+
+        async def _run() -> None:
+            with pytest.raises(LinkedACPError) as exc_info:
+                await open_acp_branch(
+                    branch.user_id,
+                    branch.run_id,
+                    branch.branch_id,
+                    1,
+                    1,
+                    "k-reject",
+                    repository=env["repo"],
+                    linked_service=env["linked_svc"],
+                    job_manager=_RejectJM(),
+                    authorizer=env["authorizer"],
+                    clock=lambda: env["clock_box"][0],
+                )
+            assert exc_info.value.code == "runtime_capacity_exceeded"
+            rcpt = env["store"].get_operation(branch, "k-reject", "reopen")
+            assert rcpt is not None
+            assert rcpt.not_created is True
+            assert rcpt.generation == 2
+            fence = env["store"].get_branch_fence(branch)
+            assert fence is not None and int(fence["current_generation"]) == 2
+
+            # Replaying the rejected key returns 409 operation_closed_refresh_required.
+            with pytest.raises(LinkedACPError) as replay_exc:
+                await open_acp_branch(
+                    branch.user_id,
+                    branch.run_id,
+                    branch.branch_id,
+                    1,
+                    1,
+                    "k-reject",
+                    repository=env["repo"],
+                    linked_service=env["linked_svc"],
+                    job_manager=env["jm"],
+                    authorizer=env["authorizer"],
+                    clock=lambda: env["clock_box"][0],
+                )
+            assert replay_exc.value.code == "operation_closed_refresh_required"
+
+            # Stale precondition (gen 1) is rejected; refreshed gen 2 succeeds.
+            with pytest.raises(LinkedACPError) as stale_exc:
+                await open_acp_branch(
+                    branch.user_id,
+                    branch.run_id,
+                    branch.branch_id,
+                    1,
+                    1,
+                    "k-after-reject-stale",
+                    repository=env["repo"],
+                    linked_service=env["linked_svc"],
+                    job_manager=env["jm"],
+                    authorizer=env["authorizer"],
+                    clock=lambda: env["clock_box"][0],
+                )
+            assert stale_exc.value.code == "stale_branch_precondition"
+
+            next_rcpt = await open_acp_branch(
+                branch.user_id,
+                branch.run_id,
+                branch.branch_id,
+                2,
+                1,
+                "k-after-reject-fresh",
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=env["jm"],
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            assert next_rcpt.generation == 3
+
+        asyncio.run(_run())
+    finally:
+        _close_env(env)
+
+
+def test_active_generation_convergence_closed_replay_and_post_gc_stale_rejection(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    try:
+        branch, orig_sid = _seed_source_and_retained_branch(
+            acp_db=env["acp_db"],
+            store=env["store"],
+            repo=env["repo"],
+        )
+        jm: JobManager = env["jm"]
+
+        async def _run() -> None:
+            rcpt = await open_acp_branch(
+                branch.user_id,
+                branch.run_id,
+                branch.branch_id,
+                1,
+                1,
+                "k-open-1",
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=jm,
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            job = jm.get_job_or_archived_by_idempotency_key(
+                idempotency_key=rcpt.job_key or "",
+                domain=CHAT_MACROS_DOMAIN,
+                queue=chat_macro_jobs_queue(),
+                job_type=CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+                owner_user_id=str(branch.user_id),
+            )
+            assert job is not None
+            await handle_chat_macro_acp_open_job(
+                job,
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            ready = env["store"].get_operation_by_id(rcpt.receipt_id)
+            assert ready is not None
+            assert ready.state == "completed" and ready.runtime_state == "active"
+            assert ready.session_id is not None and ready.session_id != orig_sid
+
+            # Same key with wrong preconditions -> idempotency_input_conflict.
+            with pytest.raises(LinkedACPError) as conflict_exc:
+                await open_acp_branch(
+                    branch.user_id,
+                    branch.run_id,
+                    branch.branch_id,
+                    2,
+                    1,
+                    "k-open-1",
+                    repository=env["repo"],
+                    linked_service=env["linked_svc"],
+                    job_manager=jm,
+                    authorizer=env["authorizer"],
+                    clock=lambda: env["clock_box"][0],
+                )
+            assert conflict_exc.value.code == "idempotency_input_conflict"
+
+            # Different key during active gen 2 converges to same active session (no new job/gen).
+            converged = await open_acp_branch(
+                branch.user_id,
+                branch.run_id,
+                branch.branch_id,
+                2,
+                1,
+                "k-open-other",
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=jm,
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            assert converged.session_id == ready.session_id
+            assert converged.generation == 2
+
+            # Close the active session, then replay k-open-1 -> 409 operation_closed_refresh_required.
+            await env["linked_svc"].stop(branch.user_id, ready.session_id, 2, "stop-g2", "user_close")
+            with pytest.raises(LinkedACPError) as closed_exc:
+                await open_acp_branch(
+                    branch.user_id,
+                    branch.run_id,
+                    branch.branch_id,
+                    1,
+                    1,
+                    "k-open-1",
+                    repository=env["repo"],
+                    linked_service=env["linked_svc"],
+                    job_manager=jm,
+                    authorizer=env["authorizer"],
+                    clock=lambda: env["clock_box"][0],
+                )
+            assert closed_exc.value.code == "operation_closed_refresh_required"
+
+            # Simulate completed receipt GC past replay window; stale gen 1 must fail with stale_branch_precondition.
+            env["store"].mark_generation_refs_reconciled(branch, 2)
+            env["store"].reclaim_completed_receipts(
+                datetime.now(timezone.utc) + timedelta(seconds=120),
+                receipt_replay_seconds=60,
+            )
+            assert env["store"].get_operation(branch, "k-open-1", "reopen") is None
+            with pytest.raises(LinkedACPError) as post_gc_exc:
+                await open_acp_branch(
+                    branch.user_id,
+                    branch.run_id,
+                    branch.branch_id,
+                    1,
+                    1,
+                    "k-open-1",
+                    repository=env["repo"],
+                    linked_service=env["linked_svc"],
+                    job_manager=jm,
+                    authorizer=env["authorizer"],
+                    clock=lambda: env["clock_box"][0],
+                )
+            assert post_gc_exc.value.code == "stale_branch_precondition"
+
+        asyncio.run(_run())
+    finally:
+        _close_env(env)
+
+
+def test_multicycle_continue_close_reopen_preserves_history_root_and_immutable_output(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    try:
+        branch, root_sid = _seed_source_and_retained_branch(
+            acp_db=env["acp_db"],
+            store=env["store"],
+            repo=env["repo"],
+        )
+        jm: JobManager = env["jm"]
+
+        async def _run() -> None:
+            latest_gen = 1
+            latest_rev = 1
+            for cycle in (1, 2):
+                env["runtime"].assistant_reply = f"Cycle {cycle} reply."
+                rcpt = await open_acp_branch(
+                    branch.user_id,
+                    branch.run_id,
+                    branch.branch_id,
+                    latest_gen,
+                    latest_rev,
+                    f"k-cycle-{cycle}",
+                    repository=env["repo"],
+                    linked_service=env["linked_svc"],
+                    job_manager=jm,
+                    authorizer=env["authorizer"],
+                    clock=lambda: env["clock_box"][0],
+                )
+                job = jm.get_job_or_archived_by_idempotency_key(
+                    idempotency_key=rcpt.job_key or "",
+                    domain=CHAT_MACROS_DOMAIN,
+                    queue=chat_macro_jobs_queue(),
+                    job_type=CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+                    owner_user_id=str(branch.user_id),
+                )
+                assert job is not None
+                await handle_chat_macro_acp_open_job(
+                    job,
+                    repository=env["repo"],
+                    linked_service=env["linked_svc"],
+                    authorizer=env["authorizer"],
+                    clock=lambda: env["clock_box"][0],
+                )
+                opened = env["store"].get_operation_by_id(rcpt.receipt_id)
+                assert opened is not None and opened.session_id is not None
+                sess_meta = env["store"].get_linked_session(opened.session_id)
+                assert sess_meta is not None
+                assert sess_meta["linked_root_session_id"] == root_sid
+                # Open is NOT a turn: needs_bootstrap stays True and history_revision stays unchanged.
+                assert bool(sess_meta["needs_bootstrap"]) is True
+                b_after_open = env["repo"].get_branch(branch.run_id, branch.branch_id)
+                assert b_after_open is not None
+                assert b_after_open.acp_history_revision == latest_rev
+
+                prompt_rcpt = await env["linked_svc"].prompt(
+                    branch.user_id,
+                    opened.session_id,
+                    opened.generation,
+                    f"p-cycle-{cycle}",
+                    [{"role": "user", "content": f"Follow-up {cycle}"}],
+                )
+                assert prompt_rcpt.state == "completed"
+                await env["linked_svc"].stop(
+                    branch.user_id,
+                    opened.session_id,
+                    opened.generation,
+                    f"stop-cycle-{cycle}",
+                    "user_close",
+                )
+                latest_gen = opened.generation
+                latest_rev = prompt_rcpt.history_revision
+
+            final_branch = env["repo"].get_branch(branch.run_id, branch.branch_id)
+            assert final_branch is not None
+            assert final_branch.output_text == "Immutable macro output"
+            assert final_branch.acp_root_session_id == root_sid
+            fence = env["store"].get_branch_fence(branch)
+            assert fence is not None and fence["latest_session_id"] is not None
+            msgs = env["store"].read_linked_messages(
+                branch.user_id,
+                str(fence["latest_session_id"]),
+                now=env["clock_box"][0],
+                retention_days=30,
+            )
+            contents = [m["content"] for m in msgs]
+            assert "Follow-up 1" in contents and "Cycle 1 reply." in contents
+            assert "Follow-up 2" in contents and "Cycle 2 reply." in contents
+
+        asyncio.run(_run())
+    finally:
+        _close_env(env)
+
+
+def test_reconcile_job_stops_orphan_after_run_deletion_without_reading_history(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    try:
+        branch, _ = _seed_source_and_retained_branch(
+            acp_db=env["acp_db"],
+            store=env["store"],
+            repo=env["repo"],
+        )
+        # Simulate uncertain create where runtime exists on owner side, then macro run is deleted.
+        claimed = env["store"].claim_operation(branch, 1, 1, "k-orphan", "reopen", "b" * 64)
+        new_sid = "acp-orphan-2"
+        cut_fp = compute_source_cut_fingerprint(
+            [
+                {"role": "user", "content": "Original question"},
+                {"role": "assistant", "content": "Immutable macro output"},
+            ]
+        )
+        from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import SourceCut
+
+        env["store"].copy_linked_prefix_session(
+            source_cut=SourceCut(session_id="acp-child-1", message_index=1, fingerprint=cut_fp),
+            new_session_id=new_sid,
+            branch=branch,
+            generation=claimed.generation,
+            mode="interactive",
+            now=env["clock_box"][0],
+            retention_days=30,
+        )
+        env["runtime"].sessions[new_sid] = {
+            "owner_id": "owner-a",
+            "epoch": 1,
+            "generation": claimed.generation,
+            "receipt_id": claimed.receipt_id,
+            "closed": False,
+            "runtime_stopped": False,
+            "resources_destroyed": False,
+            "cleanup_handle": "h-orphan",
+        }
+        env["store"].mark_recovery_required(claimed.receipt_id)
+
+        # Delete the macro run and branch from ChaChaNotes.
+        with env["chat_db"].transaction() as conn:
+            conn.execute("DELETE FROM chat_macro_run_branches WHERE run_id = ?", (branch.run_id,))
+            conn.execute("DELETE FROM chat_macro_runs WHERE run_id = ?", (branch.run_id,))
+
+        async def _run() -> None:
+            result = await handle_chat_macro_acp_reconcile_job(
+                {
+                    "id": 99,
+                    "domain": CHAT_MACROS_DOMAIN,
+                    "queue": chat_macro_jobs_queue(),
+                    "job_type": CHAT_MACRO_ACP_RECONCILE_JOB_TYPE,
+                    "owner_user_id": str(branch.user_id),
+                    "payload": {"receipt_id": claimed.receipt_id},
+                },
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=env["jm"],
+                clock=lambda: env["clock_box"][0],
+            )
+            assert result["reconciled"] == 1
+            after = env["store"].get_operation_by_id(claimed.receipt_id)
+            assert after is not None and after.runtime_state == "stopped" and after.runtime_stopped
+            assert not any(cmd.method in {"create", "prompt"} for cmd in env["runtime"].commands)
+
+        asyncio.run(_run())
+    finally:
+        _close_env(env)
+
+
+def test_should_cancel_restore_and_reconcile_job_never_cancels_macro_run(tmp_path: Path) -> None:
+    env = _make_env(tmp_path)
+    try:
+        branch, _ = _seed_source_and_retained_branch(
+            acp_db=env["acp_db"],
+            store=env["store"],
+            repo=env["repo"],
+            run_status="running",
+        )
+        jm: JobManager = env["jm"]
+        open_job = jm.create_job(
+            domain=CHAT_MACROS_DOMAIN,
+            queue=chat_macro_jobs_queue(),
+            job_type=CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+            owner_user_id=str(branch.user_id),
+            payload={"macro_run_id": branch.run_id, "run_id": branch.run_id, "user_id": branch.user_id},
+            idempotency_key="open-cancel-test",
+        )
+        reconcile_job = jm.create_job(
+            domain=CHAT_MACROS_DOMAIN,
+            queue=chat_macro_jobs_queue(),
+            job_type=CHAT_MACRO_ACP_RECONCILE_JOB_TYPE,
+            owner_user_id=str(branch.user_id),
+            payload={"macro_run_id": branch.run_id, "receipt_id": "rcpt-x"},
+            idempotency_key="reconcile-cancel-test",
+        )
+        jm.cancel_job(int(open_job["id"]), reason="user_cancelled_restore")
+        jm.cancel_job(int(reconcile_job["id"]), reason="user_cancelled_reconcile")
+
+        async def _run() -> None:
+            assert (
+                await should_cancel_chat_macro_job(
+                    open_job,
+                    job_manager=jm,
+                    repository=env["repo"],
+                )
+                is True
+            )
+            assert (
+                await should_cancel_chat_macro_job(
+                    reconcile_job,
+                    job_manager=jm,
+                    repository=env["repo"],
+                )
+                is True
+            )
+            run_after = env["repo"].get_run(branch.run_id)
+            assert run_after is not None and run_after.status == "running"
+
+        asyncio.run(_run())
+    finally:
+        _close_env(env)

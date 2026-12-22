@@ -1276,6 +1276,21 @@ class ACPTaskStatusResponse(BaseModel):
     )
 
 
+class ACPPromptOperationStatusResponse(BaseModel):
+    """Sanitized status receipt for an idempotent linked ACP prompt operation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operation_id: str
+    session_id: str
+    generation: int = Field(ge=1)
+    state: Literal["pending", "completed", "recovery_required"]
+    turn_id: str | None = None
+    error_code: str | None = None
+    runtime_state: Literal["not_created", "creating", "active", "stopping", "stopped", "unknown"]
+    updated_at: str | None = None
+
+
 class ACPRollbackRequest(BaseModel):
     """Request body for rolling back sandbox state to a checkpoint."""
     to_sequence: int | None = Field(

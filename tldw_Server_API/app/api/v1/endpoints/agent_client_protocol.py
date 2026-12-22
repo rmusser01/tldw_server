@@ -51,6 +51,7 @@ from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import (
     ACPPermissionDecisionRequest,
     ACPPermissionDecisionResponse,
     ACPPlanUpdateRequest,
+    ACPPromptOperationStatusResponse,
     ACPRollbackRequest,
     ACPRollbackResponse,
     ACPSessionCancelRequest,
@@ -4011,6 +4012,52 @@ async def acp_session_set_plan(
         with contextlib.suppress(*_ACP_ENDPOINT_NONCRITICAL_EXCEPTIONS):
             await client._broadcast_to_session(session_id, snap)
     return snap
+
+
+@router.get(
+    "/sessions/{session_id}/prompt-operations/{key}",
+    response_model=ACPPromptOperationStatusResponse,
+    dependencies=[Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="acp.sessions.read"))],
+)
+async def acp_session_prompt_operation_status(
+    session_id: str,
+    key: str,
+    generation: int = Query(..., ge=1, description="Exact linked session generation bound to the prompt operation"),
+    user: User = Depends(get_request_user),
+) -> ACPPromptOperationStatusResponse:
+    """Return a sanitized, owner-authorized prompt operation receipt without dispatching or rebinding."""
+    from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+
+    linked_svc = get_acp_linked_session_service()
+    if linked_svc is None:
+        _raise_linked_http_error("runtime_unavailable")
+    try:
+        receipt = await linked_svc.get_prompt_receipt(  # type: ignore[union-attr]  # guarded by None check above
+            int(user.id),
+            session_id,
+            generation,
+            key,
+        )
+    except PermissionError:
+        _raise_linked_http_error("permission_denied")
+    except LinkedACPError as exc:
+        _raise_linked_http_error(exc.code)
+    if receipt is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "operation_not_found", "message": "operation_not_found"},
+        )
+    error_code = "recovery_required" if receipt.state == "recovery_required" else None
+    return ACPPromptOperationStatusResponse(
+        operation_id=receipt.receipt_id,
+        session_id=receipt.session_id or session_id,
+        generation=receipt.generation,
+        state=receipt.state,
+        turn_id=receipt.turn_id,
+        error_code=error_code,
+        runtime_state=receipt.runtime_state,
+        updated_at=receipt.updated_at,
+    )
 
 
 @router.get(

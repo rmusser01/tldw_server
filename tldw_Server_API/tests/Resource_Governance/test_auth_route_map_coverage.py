@@ -57,3 +57,22 @@ async def test_all_auth_routes_resolve_to_authnz_policy_via_rg_route_map():
             mismatches.append((path, policy_id))
 
     assert not mismatches, f"Auth route-map mismatches: {mismatches}"
+
+
+@pytest.mark.asyncio
+async def test_chat_macro_open_acp_route_maps_to_fail_closed_policy():
+    loader = default_policy_loader()
+    await loader.load_once()
+
+    app = FastAPI()
+    app.state.rg_policy_loader = loader
+    mw = RGSimpleMiddleware(app)
+
+    req = _build_request(app, f"{API_V1_PREFIX}/chat/macros/runs/sample/branches/sample/open-acp")
+    policy_id = mw._derive_policy_id(req)
+    assert policy_id == "chat_macros.open_acp"
+
+    policy = loader.get_policy("chat_macros.open_acp")
+    assert isinstance(policy, dict)
+    assert str(policy.get("fail_mode") or "").strip().lower() == "fail_closed"
+    assert int((policy.get("jobs") or {}).get("max_concurrent") or 0) > 0

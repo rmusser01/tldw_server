@@ -211,6 +211,11 @@ class ACPLinkedSessionService:
         """Return the configured ACP history retention window in days."""
         return self._retention_days
 
+    @property
+    def max_context_bytes(self) -> int | None:
+        """Return the configured maximum restorable context size in bytes, if any."""
+        return self._max_context_bytes
+
     def is_runtime_eligible(self) -> bool:
         """Synchronously report whether limits and reviewed runtime profile allow background ACP."""
         if self._limits is None or self._profile_provider is None:

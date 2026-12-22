@@ -247,6 +247,80 @@ class ACPLinkedStore:
             return None
         return self._row_to_receipt(row, history_revision=self._history_revision_for_row(conn, row))
 
+    def list_branch_operations(
+        self,
+        branch: BranchRef,
+        *,
+        generation: int | None = None,
+        limit: int = 20,
+    ) -> list[OperationReceipt]:
+        """List recent operation receipts for one branch, optionally filtered by generation."""
+        validated = _validate_branch(branch)
+        if generation is not None:
+            _validate_non_negative_int(generation)
+        if not _is_exact_int(limit):
+            raise ValueError("limit must be an exact integer")
+        if limit <= 0:
+            return []
+        bounded_limit = min(limit, 200)
+        conn = self._db._get_conn()
+        if generation is not None:
+            rows = conn.execute(
+                """
+                SELECT *
+                FROM acp_linked_operation_receipts
+                WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                ORDER BY updated_at DESC, receipt_id DESC
+                LIMIT ?
+                """,
+                (validated.user_id, validated.run_id, validated.branch_id, generation, bounded_limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT *
+                FROM acp_linked_operation_receipts
+                WHERE user_id = ? AND run_id = ? AND branch_id = ?
+                ORDER BY generation DESC, updated_at DESC, receipt_id DESC
+                LIMIT ?
+                """,
+                (validated.user_id, validated.run_id, validated.branch_id, bounded_limit),
+            ).fetchall()
+        return [self._row_to_receipt(row, history_revision=self._history_revision_for_row(conn, row)) for row in rows]
+
+    def list_stale_operations(
+        self,
+        *,
+        before: datetime,
+        kinds: tuple[str, ...] = ("create", "reopen", "stop", "prompt"),
+        limit: int = 50,
+    ) -> list[OperationReceipt]:
+        """Return bounded pending/recovery_required receipts last updated at or before ``before``."""
+        if not _is_exact_int(limit):
+            raise ValueError("limit must be an exact integer")
+        if limit <= 0 or not kinds:
+            return []
+        validated_kinds = tuple(k for k in kinds if isinstance(k, str) and k in _VALID_OPERATION_KINDS)
+        if not validated_kinds:
+            return []
+        cutoff_iso = _normalize_utc(before).isoformat()
+        bounded_limit = min(limit, 500)
+        placeholders = ", ".join("?" for _ in validated_kinds)
+        conn = self._db._get_conn()
+        rows = conn.execute(
+            f"""
+            SELECT *
+            FROM acp_linked_operation_receipts
+            WHERE state IN ('pending', 'recovery_required')
+              AND kind IN ({placeholders})
+              AND updated_at <= ?
+            ORDER BY updated_at ASC, receipt_id ASC
+            LIMIT ?
+            """,  # nosec B608
+            (*validated_kinds, cutoff_iso, bounded_limit),
+        ).fetchall()
+        return [self._row_to_receipt(row, history_revision=self._history_revision_for_row(conn, row)) for row in rows]
+
     def claim_operation(
         self,
         branch: BranchRef,

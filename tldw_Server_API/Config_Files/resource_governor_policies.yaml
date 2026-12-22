@@ -38,6 +38,13 @@ policies:
     scopes: [user, api_key, conversation]
     fail_mode: fail_closed
 
+  # Chat Macros governed ACP branch restore: fail-closed request + jobs admission.
+  chat_macros.open_acp:
+    requests: { rpm: 30, burst: 2.0 }
+    jobs: { max_concurrent: 4, ttl_sec: 120 }
+    scopes: [user, api_key]
+    fail_mode: fail_closed
+
   # MCP ingestion/read paths
   mcp.ingestion:
     <<: *mcp_base
@@ -317,6 +324,7 @@ route_map:
     "/api/v1/chats*": character_chat.default
     "/api/v1/messages*": character_chat.default
     "/api/v1/characters*": character_chat.default
+    "/api/v1/chat/macros/runs/*/branches/*/open-acp": chat_macros.open_acp
     "/api/v1/chat/*": chat.default
     "/api/v1/embeddings*": embeddings.default
     "/api/v1/vector_stores*": embeddings.default

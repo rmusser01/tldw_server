@@ -34,6 +34,15 @@ _LINKED_ACP_ERROR_CODES = frozenset(
         "linked_session_fork_unsupported",
         "history_not_restorable",
         "history_expired",
+        "job_correlation_mismatch",
+        "branch_not_found",
+        "operation_closed_refresh_required",
+        "macro_run_not_terminal",
+        "branch_not_retained",
+        "stale_branch_precondition",
+        "context_budget_exceeded",
+        "permission_denied",
+        "policy_unavailable",
     }
 )
 

@@ -380,6 +380,22 @@ scopes:
     ownership_predicates:
       - same_org
     doc_url: https://docs.example.com/privileges/acp-sessions-manage
+  - id: chat_macros.open_acp
+    description: Restore a retained chat macro branch into a fresh interactive ACP session.
+    resource_tags:
+      - chat_macros
+      - acp
+      - sessions
+      - restore
+    sensitivity_tier: restricted
+    rate_limit_class: elevated
+    default_roles:
+      - admin
+      - developer
+    feature_flag_id: null
+    ownership_predicates:
+      - same_org
+    doc_url: https://docs.example.com/privileges/chat-macros-open-acp
   - id: agent_orchestration.projects.read
     description: View agent orchestration projects and summaries.
     resource_tags:
