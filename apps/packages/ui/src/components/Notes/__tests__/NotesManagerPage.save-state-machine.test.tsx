@@ -303,7 +303,7 @@ describe("NotesManagerPage save state machine", { timeout: 60_000 }, () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const tree = () => <QueryClientProvider client={client}><NotesManagerPage LeaveGuard={CaptureLeaveGuard} /></QueryClientProvider>
     const view = render(tree())
-    fireEvent.click(screen.getAllByRole("button", { name: "New note", exact: true })[0])
+    fireEvent.click(screen.getAllByRole("button", { name: "New note" })[0])
     view.rerender(tree())
     expect(screen.getByPlaceholderText("Title")).toBeDisabled()
     try {
