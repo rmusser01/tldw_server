@@ -16,6 +16,7 @@ pytestmark = pytest.mark.integration
 async def test_decorators_and_mcts_share_the_application_scrape(monkeypatch: pytest.MonkeyPatch) -> None:
     """Calling decorators repeatedly must not recreate any Studio instruments."""
     registry = get_metrics_registry()
+    assert monitoring.prompt_studio_metrics.metrics_manager is registry  # nosec B101
     registrations: list[str] = []
     register = MetricsRegistry.register_metric
 
@@ -47,7 +48,6 @@ async def test_decorators_and_mcts_share_the_application_scrape(monkeypatch: pyt
         strategy="test-strategy",
     )
     assert not registrations  # nosec B101
-    assert monitoring.prompt_studio_metrics.metrics_manager is registry  # nosec B101
     summary = monitoring.PromptStudioHealthCheck(None).get_metrics_summary()
     assert summary["prompt_studio.mcts.sims_total"]["test-strategy"] == 7  # nosec B101
     response = await metrics.get_prometheus_metrics()

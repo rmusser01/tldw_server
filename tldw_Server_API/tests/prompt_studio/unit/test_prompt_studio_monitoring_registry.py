@@ -71,3 +71,57 @@ def test_prompt_studio_metrics_registers_once_in_init_and_retries_after_failure(
         results = list(pool.map(lambda _: metrics.metrics_manager, range(4)))
     assert all(reg is stable for reg in results)
     assert "prompt_studio_executions_total" in stable.metrics
+    assert "prompt_studio_mcts_errors_total" in stable.metrics
+
+
+def test_prompt_studio_metrics_in_place_partial_failure_retries_and_blocks_readers() -> None:
+    import threading
+
+    registry = MetricsRegistry()
+    metrics = PromptStudioMetrics(registry=registry)
+    registry.metrics.clear()
+
+    orig_register = registry.register_metric
+    entered_second = threading.Event()
+    release_second = threading.Event()
+    calls = 0
+    fail_on_second = True
+
+    def gated_register(definition):
+        nonlocal calls, fail_on_second
+        calls += 1
+        if calls == 2 and fail_on_second:
+            entered_second.set()
+            release_second.wait(timeout=2.0)
+            fail_on_second = False
+            raise RuntimeError("mid-reregistration error")
+        return orig_register(definition)
+
+    registry.register_metric = gated_register  # type: ignore[method-assign]
+
+    reader_saw_all: list[bool] = []
+    errors: list[BaseException] = []
+
+    def first_caller() -> None:
+        try:
+            _ = metrics.metrics_manager
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    def second_caller() -> None:
+        assert entered_second.wait(timeout=2.0)
+        reg = metrics.metrics_manager
+        reader_saw_all.append("prompt_studio_mcts_errors_total" in reg.metrics)
+
+    t1 = threading.Thread(target=first_caller)
+    t2 = threading.Thread(target=second_caller)
+    t1.start()
+    t2.start()
+    assert entered_second.wait(timeout=2.0)
+    release_second.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert len(errors) == 1
+    assert reader_saw_all == [True]
+    assert "prompt_studio_mcts_errors_total" in registry.metrics

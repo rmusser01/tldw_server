@@ -25,7 +25,10 @@ from tldw_Server_API.app.core.Metrics.traces import start_span
 class PromptStudioMetrics:
     """Metrics collection for Prompt Studio operations."""
 
-    _SENTINEL_METRICS = ("prompt_studio_executions_total", "prompt_studio.executions.total")
+    _SENTINEL_METRICS = (
+        "prompt_studio_mcts_errors_total",
+        "prompt_studio.mcts.errors_total",
+    )
 
     def __init__(self, registry: MetricsRegistry | None = None) -> None:
         """Initialize Prompt Studio metrics."""
@@ -69,6 +72,7 @@ class PromptStudioMetrics:
         """Register Prompt Studio specific metrics."""
         target = registry if registry is not None else self.metrics_manager
         with self._registry_lock:
+            self._registered_registry_ref = None
             self._register_metrics_unlocked(target)
             self._mark_registered(target)
 
