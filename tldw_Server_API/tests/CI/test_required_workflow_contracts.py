@@ -1296,6 +1296,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/VLM",
         }
         assert shard_path_sets["media-core-documents"] == {
+            "tldw_Server_API/tests/Media/test_pdf_prepared_processing.py",
             "tldw_Server_API/tests/Media/test_document*.py",
             "tldw_Server_API/tests/Media/test_pdf_text_normalization.py",
         }
@@ -1365,6 +1366,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_playlist_*.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_process_batch_media_*.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_process_document_like_item_*.py",
+            "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_result_chunking.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_form_model.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_transcription_models_endpoint.py",
             "tldw_Server_API/tests/MediaIngestion_NEW/unit/test_utils_time_conversion.py",
