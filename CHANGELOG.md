@@ -47,6 +47,7 @@ and this project adheres to Some kind of Versioning
 
 ### Fixed
 
+- **A webhook retry whose workflow run cannot be looked up is held, not delivered.** The retry worker used to deliver it without checking whether the run's owner is locked or deactivated; it now spends no attempt and tries again after one interval. An exhausted retry row stays readable in a PostgreSQL session east of UTC. A row exhausted before this change on such a server stays unreadable until it is moved to the new value, which keeps it replayable: `UPDATE workflow_webhook_dlq SET next_attempt_at = '9999-12-30T00:00:00+00' WHERE next_attempt_at > '9999-12-30T00:00:00+00'` (TASK-15894).
 - **Windows server startup with workspace terminals.** Registering workspace routes no longer requires Unix-only PTY modules. Host terminals remain POSIX-only and report an unsupported-platform error on Windows, even when enabled (TASK-16146).
 - **Admin configuration edits reject bare carriage returns.** Import and section update reject those values without changing the INI file or its rollback snapshot; normal multiline values still work (TASK-16182).
 - **On PostgreSQL two administrators who change each other's role, reset each other's password, require MFA of each other or deactivate each other at the same moment no longer deadlock (one request answered 500)** (TASK-16076).

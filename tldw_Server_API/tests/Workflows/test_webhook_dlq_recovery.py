@@ -1,10 +1,14 @@
 """Workflow webhook retry, contention and recovery through the store, worker and admin API."""
 
 import asyncio
+import dataclasses
+import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
+import psycopg_pool
 import pytest
 from fastapi import FastAPI
 
@@ -14,6 +18,7 @@ from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management import Workflows_DB
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.DB_Manager import create_workflows_database
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.services import workflows_webhook_dlq_service as worker
 
@@ -406,7 +411,7 @@ async def test_manual_replay_bypasses_backoff_for_an_unclaimed_row(workflows_dua
     seed(db, "operator")
     [row] = db.list_webhook_dlq_all()
     db.update_webhook_dlq_failure(
-        dlq_id=row["id"], last_error="previous", attempts=8, next_attempt_at_iso="9999-12-31T23:59:59+00:00"
+        dlq_id=row["id"], last_error="previous", attempts=8, next_attempt_at_iso=worker._EXHAUSTED_AT
     )
     monkeypatch.setenv("TEST_MODE", "true")
     monkeypatch.setenv("WORKFLOWS_TEST_REPLAY_SUCCESS", "true")
@@ -495,3 +500,106 @@ async def test_empty_batch_cannot_select_or_send_the_entire_queue(workflows_dual
     await asyncio.wait_for(worker.run_workflows_webhook_dlq_worker(stop), 3)
     assert not sends  # nosec B101 -- an empty batch must leave the queue alone.
     assert [row["attempts"] for row in db.list_webhook_dlq_all()] == [0]  # nosec B101 -- no attempt was charged.
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_lookup_holds_the_retry_and_the_worker_goes_on(workflows_dual_backend_db, monkeypatch):
+    """A lookup error delivers nothing and spends no attempt; the loop waits one interval (TASK-15894)."""
+    kind, db = workflows_dual_backend_db
+    seed(db, "unread")
+    seed(db, "read")  # no run row: a lookup that finds no run still delivers
+    configure(monkeypatch, db)
+    failure = (
+        psycopg_pool.PoolTimeout("couldn't get a connection")
+        if kind == "postgres"
+        else sqlite3.OperationalError("database is locked")
+    )
+    real_get_run, real_due = db.get_run, db.list_webhook_dlq_due
+    calls, passes, stop = [], [], asyncio.Event()
+
+    def lookup(run_id):
+        if run_id == "unread":
+            raise failure
+        return real_get_run(run_id)
+
+    def two_passes(**kwargs):
+        passes.append(time.monotonic())
+        if len(passes) == 2:
+            stop.set()
+        return real_due(**kwargs)
+
+    async def receive(**kwargs):
+        calls.append(kwargs["json"])
+        return response(204)
+
+    monkeypatch.setattr(db, "get_run", lookup)
+    monkeypatch.setattr(db, "list_webhook_dlq_due", two_passes)
+    monkeypatch.setattr(worker, "afetch", receive)
+    await asyncio.wait_for(worker.run_workflows_webhook_dlq_worker(stop), 5)
+    assert calls == [{"name": "read"}]  # nosec B101 -- regression assertion
+    [row] = db.list_webhook_dlq_all()
+    assert (row["run_id"], row["attempts"]) == ("unread", 0)  # nosec B101 -- regression assertion
+    assert [r["id"] for r in real_due()] == [row["id"]]  # nosec B101 -- not claimed: a claim leases it
+    assert passes[1] - passes[0] >= 0.9  # nosec B101 -- the loop waited its 1 s interval
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_attempts", [8, 1], ids=["backoff", "exhausted"])
+async def test_retry_is_not_due_early_in_a_session_east_of_utc(pg_database_config, tmp_path, monkeypatch, max_attempts):
+    # A startup option: check-in runs RESET ALL, which would undo a SET.
+    config = dataclasses.replace(
+        pg_database_config,
+        connection_string=pg_database_config.postgres_connection_string() + " options='-c TimeZone=Asia/Tokyo'",
+    )
+    backend = DatabaseBackendFactory.create_backend(config)
+    db = create_workflows_database(db_path=tmp_path / "east.db", backend=backend)
+    try:
+        assert db.backend.execute("SELECT current_setting('TimeZone') AS tz").rows[0]["tz"] == "Asia/Tokyo"  # nosec B101 -- positive control
+        seed(db, "east")
+        configure(monkeypatch, db)
+        monkeypatch.setenv("WORKFLOWS_WEBHOOK_DLQ_MAX_ATTEMPTS", str(max_attempts))
+        monkeypatch.setenv("WORKFLOWS_WEBHOOK_DLQ_BASE_SEC", "600")
+        stop = asyncio.Event()
+
+        async def refuse(**kwargs):
+            stop.set()
+            return response(503)
+
+        monkeypatch.setattr(worker, "afetch", refuse)
+        await asyncio.wait_for(worker.run_workflows_webhook_dlq_worker(stop), 5)
+        assert db.list_webhook_dlq_due() == []  # nosec B101 -- regression assertion
+        [row] = db.list_webhook_dlq_all()
+        assert row["attempts"] == 1  # nosec B101 -- regression assertion
+        assert row["next_attempt_at"] > datetime.now(timezone.utc) + timedelta(seconds=590)  # nosec B101 -- regression assertion
+    finally:
+        db.close()
+        backend.get_pool().close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_pool_checkout_timeout_does_not_end_the_worker(pg_database_config, tmp_path, monkeypatch):
+    config = dataclasses.replace(pg_database_config, pool_size=1, pool_timeout=0.3)
+    backend = DatabaseBackendFactory.create_backend(config)
+    db = create_workflows_database(db_path=tmp_path / "held.db", backend=backend)
+    try:
+        seed(db, "held")
+        configure(monkeypatch, db)
+        pool = backend.get_pool()
+        held = pool.get_connection()
+        with pytest.raises(psycopg_pool.PoolTimeout):  # positive control: the pool is exhausted
+            pool.get_connection()
+        asyncio.get_running_loop().call_later(1.0, pool.return_connection, held)
+        calls, stop = [], asyncio.Event()
+
+        async def receive(**kwargs):
+            calls.append(kwargs["json"])
+            stop.set()
+            return response(204)
+
+        monkeypatch.setattr(worker, "afetch", receive)
+        await asyncio.wait_for(worker.run_workflows_webhook_dlq_worker(stop), 5)
+        assert calls == [{"name": "held"}]  # nosec B101 -- regression assertion
+        assert db.list_webhook_dlq_all() == []  # nosec B101 -- regression assertion
+    finally:
+        db.close()
+        backend.get_pool().close_all()
