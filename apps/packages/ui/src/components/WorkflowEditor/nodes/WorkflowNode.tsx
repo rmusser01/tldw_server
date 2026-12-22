@@ -22,7 +22,7 @@ import type {
   StepExecutionStatus
 } from "@/types/workflow-editor"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
-import { getStepMetadata, PORT_COLORS } from "../step-registry"
+import { getStepMetadata, PORT_COLORS } from "@/services/workflow-editor/step-registry"
 import { STEP_ICON_COMPONENTS, DEFAULT_STEP_ICON } from "../step-icons"
 
 type WorkflowNodeProps = NodeProps & {

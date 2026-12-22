@@ -1,7 +1,7 @@
 import type { Connection } from "@xyflow/react"
 import type { WorkflowNode, PortDataType } from "@/types/workflow-editor"
-import type { StepRegistry, StepTypeMetadata } from "./step-registry"
-import { getStepMetadata } from "./step-registry"
+import type { StepRegistry, StepTypeMetadata } from "@/services/workflow-editor/step-registry"
+import { getStepMetadata } from "@/services/workflow-editor/step-registry"
 
 type ValidationResult = {
   valid: boolean

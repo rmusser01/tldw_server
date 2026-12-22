@@ -3266,11 +3266,6 @@
       "count": 10
     }
   },
-  "packages/ui/src/components/WorkflowEditor/schema-utils.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "packages/ui/src/components/a11y/MenuButton.tsx": {
     "react-hooks/refs": {
       "count": 1
@@ -4256,6 +4251,11 @@
       "count": 1
     }
   },
+  "packages/ui/src/services/workflow-editor/schema-utils.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 1
+    }
+  },
   "packages/ui/src/store/acp-sessions.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
@@ -4346,11 +4346,6 @@
   },
   "packages/ui/src/store/ui-mode.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
-  "packages/ui/src/store/workflow-editor.ts": {
-    "no-restricted-imports": {
       "count": 1
     }
   },

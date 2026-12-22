@@ -14,10 +14,10 @@ import {
   ICON_OVERRIDES,
   getCategorizedSteps,
   getStepMetadata
-} from "../step-registry"
+} from "@/services/workflow-editor/step-registry"
 import { validateWorkflowConnection } from "../connection-validation"
 import { compileWorkflowCanvas } from "@/services/workflow-editor-definition"
-import { schemaToConfigFields } from "../schema-utils"
+import { schemaToConfigFields } from "@/services/workflow-editor/schema-utils"
 import { STEP_ICON_COMPONENTS } from "../step-icons"
 import type { WorkflowStepSchema, StepCategory } from "@/types/workflow-editor"
 

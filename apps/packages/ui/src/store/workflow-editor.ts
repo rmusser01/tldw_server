@@ -55,14 +55,13 @@ import {
   getStepMetadata,
   humanizeStepType,
   type StepRegistry
-} from "@/components/WorkflowEditor/step-registry"
-// eslint-disable-next-line no-restricted-imports -- validate() and addNode() must resolve fields exactly as NodeConfigPanel does; same folder as the frozen step-registry import above
+} from "@/services/workflow-editor/step-registry"
 import {
   isConfigFieldVisible,
   isEmptyConfigValue,
   resolveStepConfigFields,
   withRequiredDefaults
-} from "@/components/WorkflowEditor/schema-utils"
+} from "@/services/workflow-editor/schema-utils"
 import {
   getWorkflowInvestigation,
   getWorkflowStepTypes

@@ -31,7 +31,7 @@ import { getComputedTokens } from "@/themes/runtime-tokens"
 import type { WorkflowStepType, WorkflowNode, WorkflowNodeData, WorkflowEdge } from "@/types/workflow-editor"
 import { stepLabel, useWorkflowEditorStore } from "@/store/workflow-editor"
 import { buildWorkflowNodeTypes } from "./nodes/WorkflowNode"
-import { getStepMetadata, type StepRegistry } from "./step-registry"
+import { getStepMetadata, type StepRegistry } from "@/services/workflow-editor/step-registry"
 import { refusedDragReason, validateWorkflowConnection } from "./connection-validation"
 import { isEditableTarget } from "@/utils/editable-target"
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest"
 import type { WorkflowNode } from "@/types/workflow-editor"
-import type { StepRegistry } from "../step-registry"
+import type { StepRegistry } from "@/services/workflow-editor/step-registry"
 import { refusedDragReason, validateWorkflowConnection } from "../connection-validation"
 
 const makeNode = (id: string, stepType: string): WorkflowNode => ({

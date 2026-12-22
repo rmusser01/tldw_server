@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useWorkflowEditorStore } from "../workflow-editor"
-import { BASE_STEP_REGISTRY } from "@/components/WorkflowEditor/step-registry"
+import { BASE_STEP_REGISTRY } from "@/services/workflow-editor/step-registry"
 import { getWorkflowStepTypes } from "@/services/tldw/workflows"
 import { workflowCanvasKey } from "@/services/workflow-editor-definition"
 import type { WorkflowNode, WorkflowStepSchema } from "@/types/workflow-editor"

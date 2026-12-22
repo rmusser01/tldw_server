@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest"
 import { render, screen, fireEvent, cleanup } from "@testing-library/react"
 import NodeConfigPanel from "../NodeConfigPanel"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
-import { buildStepRegistry } from "../step-registry"
+import { buildStepRegistry } from "@/services/workflow-editor/step-registry"
 import type { WorkflowStepSchema } from "@/types/workflow-editor"
 import { useWorkflowDynamicOptions } from "../dynamic-options"
 

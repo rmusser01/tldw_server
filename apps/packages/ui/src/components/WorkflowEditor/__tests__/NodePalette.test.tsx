@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest"
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import NodePalette from "../NodePalette"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
-import { buildStepRegistry, CATEGORY_OVERRIDES } from "../step-registry"
+import { buildStepRegistry, CATEGORY_OVERRIDES } from "@/services/workflow-editor/step-registry"
 
 const originalLoadStepTypes = useWorkflowEditorStore.getState().loadStepTypes
 const originalAddNode = useWorkflowEditorStore.getState().addNode

@@ -18,7 +18,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest"
 import { useWorkflowEditorStore } from "../workflow-editor"
-import { getStepMetadata } from "@/components/WorkflowEditor/step-registry"
+import { getStepMetadata } from "@/services/workflow-editor/step-registry"
 import type { WorkflowEdge, WorkflowNode } from "@/types/workflow-editor"
 
 const makeNode = (overrides: Partial<WorkflowNode> = {}): WorkflowNode =>

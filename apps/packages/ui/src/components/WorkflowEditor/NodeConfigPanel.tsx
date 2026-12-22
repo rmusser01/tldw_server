@@ -27,11 +27,11 @@ import type {
   WorkflowNodeData,
   WorkflowNode
 } from "@/types/workflow-editor"
-import type { ConfigFieldSchema } from "./step-registry"
+import type { ConfigFieldSchema } from "@/services/workflow-editor/step-registry"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
 import { Alert } from "@/components/ui/primitives"
-import { getStepMetadata } from "./step-registry"
-import { isConfigFieldVisible, resolveStepConfigFields } from "./schema-utils"
+import { getStepMetadata } from "@/services/workflow-editor/step-registry"
+import { isConfigFieldVisible, resolveStepConfigFields } from "@/services/workflow-editor/schema-utils"
 import { useWorkflowDynamicOptions } from "./dynamic-options"
 
 const { TextArea } = Input

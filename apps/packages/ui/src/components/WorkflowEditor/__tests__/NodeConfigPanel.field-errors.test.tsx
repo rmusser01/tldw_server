@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest"
 import { cleanup, render, screen } from "@testing-library/react"
 import NodeConfigPanel from "../NodeConfigPanel"
 import { useWorkflowEditorStore } from "@/store/workflow-editor"
-import { buildStepRegistry } from "../step-registry"
+import { buildStepRegistry } from "@/services/workflow-editor/step-registry"
 
 // Unlike NodeConfigPanel.test.tsx, antd's Form.Item stays real here: it is what
 // draws the field's error state.
