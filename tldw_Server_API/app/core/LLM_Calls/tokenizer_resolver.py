@@ -234,11 +234,15 @@ class ProviderNativeTokenizerHTTPAdapter:
         raise TokenizerUnavailable("Provider-native tokenizer endpoint not found")
 
     def encode(self, text: str) -> list[int]:
+        return self.encode_with_pieces(text, with_pieces=False)[0]
+
+    def encode_with_pieces(self, text: str, *, with_pieces: bool = True) -> tuple[list[int], list[str] | None]:
+        """Use pieces from the same tokenization response when available."""
         payload: dict[str, Any] = {
             "content": text,
             "prompt": text,
             "add_special": False,
-            "with_pieces": False,
+            "with_pieces": with_pieces,
         }
         if self.model:
             payload["model"] = self.model
@@ -249,11 +253,21 @@ class ProviderNativeTokenizerHTTPAdapter:
         if not isinstance(raw_tokens, list):
             raise TokenizerUnavailable("Provider-native tokenizer response missing token ids")
         try:
-            return [int(token_id) for token_id in raw_tokens]
+            if raw_tokens and isinstance(raw_tokens[0], dict):
+                ids = [int(item["id"]) for item in raw_tokens]
+                pieces = _returned_pieces({"pieces": [item.get("piece") for item in raw_tokens]}, len(ids))
+            else:
+                ids = [int(token_id) for token_id in raw_tokens]
+                pieces = _returned_pieces(data, len(ids))
+            return ids, pieces if with_pieces else None
         except Exception as exc:
             raise TokenizerUnavailable("Provider-native tokenizer returned invalid token ids") from exc
 
     def decode(self, token_ids: list[int]) -> str:
+        return self.decode_with_pieces(token_ids)[0]
+
+    def decode_with_pieces(self, token_ids: list[int]) -> tuple[str, list[str] | None]:
+        """Preserve the full decoded sequence even when individual pieces differ."""
         payload: dict[str, Any] = {"tokens": [int(token_id) for token_id in token_ids]}
         if self.model:
             payload["model"] = self.model
@@ -261,8 +275,17 @@ class ProviderNativeTokenizerHTTPAdapter:
         for key in ("content", "text", "decoded", "value"):
             value = data.get(key)
             if isinstance(value, str):
-                return value
+                return value, _returned_pieces(data, len(token_ids))
         raise TokenizerUnavailable("Provider-native detokenize response missing text payload")
+
+
+def _returned_pieces(data: dict[str, Any], size: int) -> list[str] | None:
+    """Accept only complete, aligned pieces. Partial byte arrays need provider decoding."""
+    for key in ("pieces", "token_strings"):
+        pieces = data.get(key)
+        if isinstance(pieces, list) and len(pieces) == size and all(isinstance(piece, str) for piece in pieces):
+            return pieces
+    return None
 
 
 def _coerce_int(value: Any) -> int | None:
@@ -521,6 +544,10 @@ class CohereTokenizerHTTPAdapter(_HTTPJSONAdapterBase):
         return headers
 
     def encode(self, text: str) -> list[int]:
+        return self.encode_with_pieces(text)[0]
+
+    def encode_with_pieces(self, text: str) -> tuple[list[int], list[str] | None]:
+        """Cohere may supply token_strings along with the token IDs."""
         payload: dict[str, Any] = {"text": text}
         if self.model:
             payload["model"] = self.model
@@ -536,7 +563,7 @@ class CohereTokenizerHTTPAdapter(_HTTPJSONAdapterBase):
             if parsed is None:
                 raise TokenizerUnavailable("Cohere tokenize response returned invalid token ids")
             converted.append(int(parsed))
-        return converted
+        return converted, _returned_pieces(data, len(converted))
 
     def decode(self, token_ids: list[int]) -> str:
         payload: dict[str, Any] = {"tokens": [int(token_id) for token_id in token_ids]}
