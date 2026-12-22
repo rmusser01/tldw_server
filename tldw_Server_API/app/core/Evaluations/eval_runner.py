@@ -49,6 +49,7 @@ from tldw_Server_API.app.core.Evaluations.ephemeral_cleanup import delete_epheme
 
 # Import existing evaluation modules
 from tldw_Server_API.app.core.Evaluations.ms_g_eval import run_geval
+from tldw_Server_API.app.core.Evaluations.pipeline_grid import PipelineGrid
 from tldw_Server_API.app.core.Evaluations.rag_evaluator import _CANONICAL_METRIC_FOR_ALIAS, RAGEvaluator
 from tldw_Server_API.app.core.Evaluations.recipes.dataset_snapshot import build_dataset_content_hash
 from tldw_Server_API.app.core.Evaluations.response_quality_evaluator import ResponseQualityEvaluator
@@ -577,97 +578,9 @@ class EvaluationRunner:
 
     # ============= RAG Pipeline Orchestration =============
 
-    def _expand_values(self, value):
-        """Normalize a value or list of values to a list."""
-        if value is None:
-            return [None]
-        if isinstance(value, list):
-            return value
-        return [value]
-
-    def _cartesian_product(self, dicts_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Cartesian product of parameter dictionaries.
-
-        Each dict may contain fields that are single values or lists.
-        Returns a list of flat dicts for each combination.
-        """
-        if not dicts_list:
-            return [{}]
-        from itertools import product
-        # Merge multiple dicts into a single dict of key->list-of-values
-        merged: dict[str, list[Any]] = {}
-        for d in dicts_list:
-            for k, v in (d or {}).items():
-                vals = self._expand_values(v)
-                merged.setdefault(k, [])
-                # If multiple sweep blocks set the same key, append and deduplicate later
-                merged[k].extend(vals)
-        # Deduplicate per key preserving order
-        for k, vals in merged.items():
-            seen = set()
-            deduped = []
-            for x in vals:
-                key = str(x)
-                if key not in seen:
-                    seen.add(key)
-                    deduped.append(x)
-            merged[k] = deduped
-        # Build product
-        keys = list(merged.keys())
-        values_lists = [merged[k] for k in keys]
-        combos = []
-        for combo in product(*values_lists):
-            combos.append(dict(zip(keys, combo)))
-        return combos
-
     def _build_config_grid(self, eval_spec: dict[str, Any]) -> list[dict[str, Any]]:
-        """Build configuration combinations from rag_pipeline spec."""
-        rp = (eval_spec or {}).get("rag_pipeline", {}) or {}
-        chunking = rp.get("chunking") or {}
-        retrievers = rp.get("retrievers") or [{}]
-        rerankers = rp.get("rerankers") or [{}]
-        rag = rp.get("rag") or {}
-
-        # Normalize blocks to list of dicts
-        if isinstance(retrievers, dict):
-            retrievers = [retrievers]
-        if isinstance(rerankers, dict):
-            rerankers = [rerankers]
-
-        # Expand each block
-        chunking_combos = self._cartesian_product([chunking]) if chunking else [{}]
-        retriever_combos = []
-        for r in retrievers:
-            retriever_combos.extend(self._cartesian_product([r]))
-        reranker_combos = []
-        for rr in rerankers:
-            reranker_combos.extend(self._cartesian_product([rr]))
-        rag_combos = self._cartesian_product([rag]) if rag else [{}]
-
-        # Cartesian across blocks
-        from itertools import product
-        grid = []
-        for ck, rt, rr, rg in product(chunking_combos, retriever_combos, reranker_combos, rag_combos):
-            cfg = {
-                "chunking": ck,
-                "retriever": rt,
-                "reranker": rr,
-                "rag": rg,
-            }
-            grid.append(cfg)
-
-        # Apply search strategy/max_trials
-        strategy = rp.get("search_strategy", "grid")
-        max_trials = rp.get("max_trials")
-        if max_trials and len(grid) > max_trials:
-            if strategy == "random":
-                import random
-                # Deterministic sampling keeps experimental comparisons reproducible.
-                random.seed(42)  # nosec B311
-                grid = random.sample(grid, max_trials)  # nosec B311
-            else:
-                grid = grid[:max_trials]
-        return grid
+        """Build only the admitted configurations in sweep order."""
+        return PipelineGrid((eval_spec or {}).get("rag_pipeline") or {}).trials()
 
     @staticmethod
     def _rag_custom_metrics(rp: dict[str, Any]) -> tuple[bool, Any, float]:
@@ -1229,7 +1142,8 @@ class EvaluationRunner:
         except _EVAL_RUNNER_NONCRITICAL_EXCEPTIONS as e:
             logger.warning(f"Ephemeral collection cleanup skipped: {e}")
 
-    def _compute_mrr_ndcg(self, retrieved_ids: list[str], relevant_ids: list[str]) -> tuple[float, float]:
+    @staticmethod
+    def _compute_mrr_ndcg(retrieved_ids: list[str], relevant_ids: list[str]) -> tuple[float, float]:
         """Compute MRR and nDCG@K for binary relevance.
 
         Args:
@@ -1238,25 +1152,25 @@ class EvaluationRunner:
         Returns:
             (mrr, ndcg)
         """
-        rel_set = set(relevant_ids)
-        # MRR
-        mrr = 0.0
-        for i, rid in enumerate(retrieved_ids, start=1):
-            if rid in rel_set:
-                mrr = 1.0 / i
-                break
-        # nDCG
         import math
-        gains = [1.0 if rid in rel_set else 0.0 for rid in retrieved_ids]
-        dcg = 0.0
-        for i, g in enumerate(gains, start=1):
-            if g:
-                dcg += 1.0 / math.log2(i + 1)
-        # Ideal DCG with same number of relevant items
-        R = min(len(rel_set), len(retrieved_ids))
-        idcg = sum([1.0 / math.log2(i + 1) for i in range(1, R + 1)]) if R > 0 else 0.0
-        ndcg = (dcg / idcg) if idcg > 0 else 0.0
-        return mrr, ndcg
+
+        remaining = set(relevant_ids)
+        ideal_hits = min(len(remaining), len(retrieved_ids))
+        if not ideal_hits:
+            return 0.0, 0.0
+
+        # Duplicate chunks still occupy ranks, but earn no additional gain.
+        hits = []
+        for rank, identity in enumerate(retrieved_ids, 1):
+            if identity in remaining:
+                hits.append(rank)
+                remaining.remove(identity)
+                if not remaining:
+                    break
+
+        dcg = sum(1.0 / math.log2(rank + 1) for rank in hits)
+        ideal = sum(1.0 / math.log2(rank + 1) for rank in range(1, ideal_hits + 1))
+        return (1.0 / hits[0] if hits else 0.0), dcg / ideal
 
     async def _build_ephemeral_index(
         self,
