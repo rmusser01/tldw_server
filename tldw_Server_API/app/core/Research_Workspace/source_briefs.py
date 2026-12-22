@@ -464,3 +464,13 @@ def apply_rewrites(answer: dict, report: dict, reply: str) -> dict[str, Any] | N
         for row in answer["evidence"]
     ]
     return {**answer, "summary": summary, "evidence": evidence}
+
+
+def adopt_revision(first: dict, second: dict) -> bool:
+    """Prefer a revision if each sentence not already approved in the first report passes now."""
+    def key(finding):
+        return qa_copy_key(finding["text"], finding["evidence_ids"]) or finding["text"]
+
+    approved = {key(row) for row in first["findings"] if row["status"] == "supported"}
+    return bool(second["findings"]) and all(
+        row["status"] == "supported" or key(row) in approved for row in second["findings"])

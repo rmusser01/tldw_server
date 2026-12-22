@@ -6,6 +6,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Research_Workspace.source_briefs import (
+    adopt_revision,
     apply_rewrites,
     brief_requested,
     candidate_prompt,
@@ -417,3 +418,16 @@ def test_rewrite_can_narrow_an_existing_statement_of_absence():
     text = "The report does not name a buyer [P1]"
     new = "The cited passage does not name a buyer"
     assert apply_rewrites({"summary": text, "evidence": []}, _flagged_report(text, 0), _rewrites(new))
+
+
+def test_revision_is_adopted_only_if_every_newly_written_sentence_passes():
+    first = _flagged_report(FLAGGED, 0)
+    revised = FLAGGED.replace("Growers", "Growers on small farms", 1)
+    assert adopt_revision(first, _flagged_report(revised))
+    assert not adopt_revision(first, _flagged_report(revised, 0))
+    # A second opinion on a sentence that was already approved does not discard the correction.
+    assert adopt_revision(first, _flagged_report(revised, 1))
+    incomplete = _flagged_report(revised)
+    incomplete["findings"][0]["status"] = "error"
+    assert not adopt_revision(first, incomplete)
+    assert not adopt_revision(first, {"findings": []})

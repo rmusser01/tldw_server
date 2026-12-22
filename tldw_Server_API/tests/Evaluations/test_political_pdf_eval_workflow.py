@@ -1378,6 +1378,8 @@ def test_general_answers_get_one_sentence_rewrite_beside_the_first_attempt(
                                    "evidence": [{"claim": source[:-1], "source_span_ids": ["P1"]}]}
                 assert stages["qa_verification"]["outcome"] == "failed"
                 assert stages["qa_repair_verification"]["outcome"] == "completed"
+                assert stages["qa_repair_verification"]["checks"]["revision_adopted"] is True
+                assert "revision_adopted" not in stages["qa_verification"]["checks"]
                 assert "Verified byline" in prompts[-1]
     assert len(prompts) == cases * (1 if reply == "supported" else 2)
 
