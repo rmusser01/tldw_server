@@ -10,7 +10,6 @@ from loguru import logger
 from starlette.responses import JSONResponse
 
 import tldw_Server_API.app.core.Ingestion_Media_Processing.code_utils as _code_utils
-import tldw_Server_API.app.core.Ingestion_Media_Processing.download_utils as _download_utils
 from tldw_Server_API.app.api.v1.API_Deps.billing_deps import propagate_billing_headers, require_within_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.media_code_deps import get_process_code_form
@@ -25,6 +24,7 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.code_utils import (
     chunk_code_lines,
     detect_code_language,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.download_batch import download_urls
 from tldw_Server_API.app.core.Ingestion_Media_Processing.input_sourcing import (
     TempDirManager,
     save_uploaded_files,
@@ -152,17 +152,7 @@ async def process_code_endpoint(
 
         # Handle URLs
         if urls:
-            tasks = [
-                _download_utils.download_url_async(
-                    client=None,
-                    url=u,
-                    target_dir=temp_dir,
-                    allowed_extensions=CODE_FILE_EXTENSIONS,
-                    check_extension=True,
-                )
-                for u in urls
-            ]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+            results = await download_urls(urls, target_dir=temp_dir, allowed_extensions=CODE_FILE_EXTENSIONS)
 
             for url, res in zip(urls, results):
                 if isinstance(res, Exception):
@@ -205,8 +195,9 @@ async def process_code_endpoint(
             propagate_billing_headers(injected_response, resp)
             return resp
         if not items and batch["results"]:
-            # Only validation/download errors; treat as partial failure
-            resp = JSONResponse(
+            # A URL batch can be large even when every download failed.
+            resp = await asyncio.to_thread(
+                JSONResponse,
                 status_code=status.HTTP_207_MULTI_STATUS,
                 content={**batch, "processed_count": 0, "errors_count": len(batch["results"])},
             )
