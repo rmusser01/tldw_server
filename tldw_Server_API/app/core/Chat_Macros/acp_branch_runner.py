@@ -8,7 +8,10 @@ import json
 from datetime import timedelta, timezone
 from typing import Any, Literal
 
+from loguru import logger
+
 from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
+    BranchRef,
     LinkedACPError,
     OperationReceipt,
     StopEvidence,
@@ -67,6 +70,31 @@ def _bounded_stop_key(session_id: str, generation: int) -> str:
     return f"stop:{digest}"
 
 
+def _prompt_storage_key(session_id: str, generation: int, caller_key: str) -> str:
+    encoded = json.dumps([session_id, generation, caller_key], ensure_ascii=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    return f"p:{hashlib.sha256(encoded).hexdigest()}"
+
+
+def _extract_session_usage(child_meta: dict[str, Any] | None) -> dict[str, int]:
+    if not isinstance(child_meta, dict):
+        return {}
+    usage: dict[str, int] = {}
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = child_meta.get(key)
+        if type(value) is int and value >= 0:
+            usage[key] = value
+    return usage
+
+
+def _drain_detached_stop(task: asyncio.Task[StopEvidence]) -> None:
+    try:
+        task.result()
+    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - detached cleanup failure is persisted in DB
+        logger.debug("Detached ACP stop task ended with {}", type(exc).__name__)
+
+
 def _create_fingerprint(execution_context: BranchExecutionContext, kind: str) -> str:
     payload = {
         "op": kind,
@@ -84,6 +112,103 @@ class ChatMacroACPBranchRunner:
     def __init__(self, lifecycle: ACPLinkedSessionService) -> None:
         """Bind the runner to a shared ACPLinkedSessionService instance."""
         self._lifecycle = lifecycle
+
+    def is_runtime_eligible(self) -> bool:
+        """Return whether the backing lifecycle service meets reviewed runtime eligibility."""
+        return self._lifecycle.is_runtime_eligible()
+
+    def reconcile_branch_receipts(self, branch: BranchRef, generation: int) -> int:
+        """Mark completed ACP receipts for one branch generation reconciled after ChaCha commit."""
+        return self._lifecycle.store.mark_generation_refs_reconciled(branch, generation)
+
+    def inspect_attempt_state(self, execution_context: BranchExecutionContext) -> BranchPromptResult | None:
+        """Read durable ACP state for one attempt after timeout or cancellation."""
+        store = self._lifecycle.store
+        branch = execution_context.branch
+        create_rcpt = store.get_operation(branch, execution_context.create_key, "create") or store.get_operation(
+            branch, execution_context.create_key, "reopen"
+        )
+        if create_rcpt is None:
+            return None
+        session_id = create_rcpt.session_id
+        generation = create_rcpt.generation
+        stop_rcpt = (
+            store.get_operation(branch, _bounded_stop_key(session_id, generation), "stop")
+            if session_id is not None and generation >= 1
+            else None
+        )
+        prompt_rcpt = (
+            store.get_operation_for_session(
+                branch.user_id,
+                session_id,
+                generation,
+                _prompt_storage_key(session_id, generation, execution_context.prompt_key),
+                "prompt",
+            )
+            if session_id is not None and generation >= 1
+            else None
+        )
+        child_meta = store.get_linked_session(session_id) if session_id is not None else None
+        fence = store.get_branch_fence(branch)
+
+        if create_rcpt.not_created or (
+            create_rcpt.runtime_state == "stopped" and create_rcpt.runtime_stopped and create_rcpt.resources_destroyed
+        ):
+            runtime_status: Literal["not_created", "creating", "active", "stopping", "stopped", "unknown"] = "stopped"
+        elif (
+            stop_rcpt is not None
+            and stop_rcpt.runtime_state == "stopped"
+            and stop_rcpt.runtime_stopped
+            and stop_rcpt.resources_destroyed
+        ):
+            runtime_status = "stopped"
+        elif (
+            create_rcpt.state == "recovery_required"
+            or (stop_rcpt is not None and stop_rcpt.state == "recovery_required")
+            or (prompt_rcpt is not None and prompt_rcpt.state == "recovery_required")
+        ):
+            runtime_status = "unknown"
+        elif stop_rcpt is not None and stop_rcpt.runtime_state == "stopping":
+            runtime_status = "stopping"
+        else:
+            runtime_status = create_rcpt.runtime_state
+
+        if child_meta is None:
+            history_status: Literal["none", "saved", "expired", "unavailable"] = "none"
+        elif child_meta.get("linked_history_status") == "expired":
+            history_status = "expired"
+        else:
+            history_status = "unavailable"
+
+        root_session_id = self._resolve_root_session_id(child_meta, fence, session_id)
+        session_ref = session_id if (child_meta is not None and execution_context.retain_history) else None
+        cleanup_receipt_id = (
+            stop_rcpt.receipt_id
+            if stop_rcpt is not None
+            else (create_rcpt.receipt_id if (create_rcpt.not_created or runtime_status != "stopped") else None)
+        )
+        cleanup_error_code = (
+            "recovery_required"
+            if runtime_status != "stopped"
+            else ("cleanup_pending" if (not execution_context.retain_history and child_meta is not None) else None)
+        )
+        return BranchPromptResult(
+            status="failed",
+            error_code="timeout",
+            error_message="ACP branch execution did not complete before timeout.",
+            usage=_extract_session_usage(child_meta),
+            acp_child_session_id=session_ref,
+            acp_root_session_id=root_session_id if session_ref is not None else None,
+            acp_latest_session_id=session_ref,
+            acp_generation=generation if generation >= 1 else None,
+            acp_history_revision=create_rcpt.history_revision,
+            acp_history_status=history_status,
+            acp_runtime_status=runtime_status,
+            acp_active_receipt_id=prompt_rcpt.receipt_id if prompt_rcpt is not None else create_rcpt.receipt_id,
+            acp_cleanup_receipt_id=cleanup_receipt_id,
+            cleanup_error_code=cleanup_error_code,
+            retry_disposition="recovery_required",
+        )
 
     async def run_branch(
         self,
@@ -188,8 +313,10 @@ class ChatMacroACPBranchRunner:
 
         child_session_id = create_rcpt.session_id
         generation = create_rcpt.generation
+        child_meta: dict[str, Any] | None = store.get_linked_session(child_session_id)
         prompt_rcpt: OperationReceipt | None = None
         captured_text = ""
+        captured_usage: dict[str, int] = {}
         prompt_saved = False
         prompt_failed_code: str | None = None
         prompt_failed_message: str | None = None
@@ -208,8 +335,9 @@ class ChatMacroACPBranchRunner:
                 execution_context.prompt_key,
                 [{"role": "user", "content": prompt}],
             )
+            child_meta = store.get_linked_session(child_session_id)
+            captured_usage = _extract_session_usage(child_meta)
             if prompt_rcpt.state == "completed" and prompt_rcpt.turn_id is not None:
-                child_meta = store.get_linked_session(child_session_id)
                 assistant_text = store.get_linked_turn_assistant_text(
                     branch.user_id,
                     child_session_id,
@@ -249,30 +377,43 @@ class ChatMacroACPBranchRunner:
             prompt_failed_message = redact_sensitive_text(str(exc) or type(exc).__name__)
             prompt_uncertain = True
         finally:
+            child_meta = store.get_linked_session(child_session_id) or child_meta
+            if not captured_usage:
+                captured_usage = _extract_session_usage(child_meta)
             stop_reason = (
                 "branch_cancelled"
                 if cancelled_exc is not None
                 else ("branch_complete" if prompt_saved else "branch_failed")
             )
             stop_op_id = _bounded_stop_key(child_session_id, generation)
-            try:
-                stop_evidence = await self._lifecycle.stop(
+            stop_task = asyncio.create_task(
+                self._lifecycle.stop(
                     None,
                     child_session_id,
                     generation,
                     stop_op_id,
                     stop_reason,
                 )
+            )
+            try:
+                stop_evidence = await asyncio.shield(stop_task)
                 stop_receipt_id = stop_evidence.operation_id
-            except (Exception, asyncio.CancelledError):  # noqa: BLE001 - preserve prompt outcome while flagging cleanup
+            except asyncio.CancelledError:
+                stop_task.add_done_callback(_drain_detached_stop)
                 stop_error_code = "recovery_required"
-                stop_receipt_id = create_rcpt.receipt_id
+                stop_rcpt = store.get_operation(branch, stop_op_id, "stop")
+                stop_receipt_id = stop_rcpt.receipt_id if stop_rcpt is not None else create_rcpt.receipt_id
+            except Exception:  # noqa: BLE001 - preserve prompt outcome while flagging cleanup
+                stop_error_code = "recovery_required"
+                stop_rcpt = store.get_operation(branch, stop_op_id, "stop")
+                stop_receipt_id = stop_rcpt.receipt_id if stop_rcpt is not None else create_rcpt.receipt_id
 
             stop_verified = stop_evidence is not None and can_release_runtime_slot(stop_evidence)
             if not stop_verified:
                 stop_error_code = "recovery_required"
                 if stop_receipt_id is None:
-                    stop_receipt_id = create_rcpt.receipt_id
+                    stop_rcpt = store.get_operation(branch, stop_op_id, "stop")
+                    stop_receipt_id = stop_rcpt.receipt_id if stop_rcpt is not None else create_rcpt.receipt_id
             elif not execution_context.retain_history:
                 self._mark_reconciled_quietly(create_rcpt.receipt_id)
                 if stop_receipt_id is not None and stop_receipt_id != create_rcpt.receipt_id:
@@ -297,13 +438,17 @@ class ChatMacroACPBranchRunner:
         history_expires_at = self._compute_expires_at(child_session_id) if history_status == "saved" else None
         keep_session_ref = execution_context.retain_history and not purged
         session_ref = child_session_id if keep_session_ref else None
+        root_session_id = (
+            self._resolve_root_session_id(child_meta, fence, child_session_id) if keep_session_ref else None
+        )
 
         if prompt_saved:
             return BranchPromptResult(
                 text=captured_text,
                 status="completed",
+                usage=captured_usage,
                 acp_child_session_id=session_ref,
-                acp_root_session_id=session_ref,
+                acp_root_session_id=root_session_id,
                 acp_latest_session_id=session_ref,
                 acp_generation=generation,
                 acp_history_revision=prompt_rcpt.history_revision if prompt_rcpt is not None else 0,
@@ -326,8 +471,9 @@ class ChatMacroACPBranchRunner:
             status="failed",
             error_code=prompt_failed_code or "branch_failed",
             error_message=prompt_failed_message or "ACP branch execution failed.",
+            usage=captured_usage,
             acp_child_session_id=session_ref,
-            acp_root_session_id=session_ref,
+            acp_root_session_id=root_session_id,
             acp_latest_session_id=session_ref,
             acp_generation=generation,
             acp_history_revision=prompt_rcpt.history_revision if prompt_rcpt is not None else expected_revision,
@@ -420,6 +566,18 @@ class ChatMacroACPBranchRunner:
         if anchor.tzinfo is None:
             anchor = anchor.replace(tzinfo=timezone.utc)
         return (anchor.astimezone(timezone.utc) + timedelta(days=retention_days)).isoformat()
+
+    @staticmethod
+    def _resolve_root_session_id(
+        child_meta: dict[str, Any] | None,
+        fence: dict[str, Any] | None,
+        fallback_session_id: str | None,
+    ) -> str | None:
+        if isinstance(child_meta, dict) and child_meta.get("linked_root_session_id"):
+            return str(child_meta["linked_root_session_id"])
+        if isinstance(fence, dict) and fence.get("root_session_id"):
+            return str(fence["root_session_id"])
+        return fallback_session_id
 
     @staticmethod
     def _resolve_history_status(

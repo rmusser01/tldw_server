@@ -163,6 +163,28 @@ def build_chat_macro_executor(
         output_profiles=_output_profiles_from_service(service),
     )
     runner = branch_runner or ChatMacroLLMBranchRunner()
+    resolved_acp_runner = acp_branch_runner
+    if resolved_acp_runner is None:
+        try:
+            from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import (
+                get_acp_linked_session_service,
+            )
+            from tldw_Server_API.app.core.Chat_Macros.acp_branch_runner import (
+                ChatMacroACPBranchRunner,
+            )
+
+            linked_svc = get_acp_linked_session_service()
+            if linked_svc is not None:
+                resolved_acp_runner = ChatMacroACPBranchRunner(linked_svc)
+        except Exception as exc:  # noqa: BLE001 - remain fail-closed if ACP service wiring is unavailable
+            logger.debug("Chat macro ACP runner wiring unavailable: {}", type(exc).__name__)
+    if resolved_acp_runner is None:
+        resolved_eligible = False
+    elif acp_runtime_eligible is not None:
+        resolved_eligible = bool(acp_runtime_eligible)
+    else:
+        probe = getattr(resolved_acp_runner, "is_runtime_eligible", None)
+        resolved_eligible = bool(probe()) if callable(probe) else True
 
     def _macro_loader(run: Any) -> Any:
         return _load_macro_definition_for_run(service, run)
@@ -181,12 +203,8 @@ def build_chat_macro_executor(
         repository=repository,
         macro_loader=_macro_loader,
         branch_runner=runner,
-        acp_branch_runner=acp_branch_runner,
-        acp_runtime_eligible=(
-            False
-            if acp_branch_runner is None and acp_runtime_eligible is None
-            else (True if acp_runtime_eligible is None else acp_runtime_eligible)
-        ),
+        acp_branch_runner=resolved_acp_runner,
+        acp_runtime_eligible=resolved_eligible,
         user_retain_preference=bool(user_settings.get("retain_scratch_branches", False)),
         settings=output_settings,
         post_back=_post_back,

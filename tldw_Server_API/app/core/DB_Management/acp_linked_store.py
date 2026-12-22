@@ -1141,6 +1141,30 @@ class ACPLinkedStore:
             if cursor.rowcount != 1:
                 raise LinkedACPError("operation_not_found")
 
+    def mark_generation_refs_reconciled(self, branch: BranchRef, generation: int) -> int:
+        """Mark all completed receipts for one branch generation as reconciled after commit."""
+        validated_branch = _validate_branch(branch)
+        validated_generation = _validate_positive_int(generation)
+        now = _utcnow_iso()
+        with self._write_tx() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE acp_linked_operation_receipts
+                SET refs_reconciled = 1, updated_at = ?
+                WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                  AND state = 'completed'
+                  AND refs_reconciled = 0
+                """,
+                (
+                    now,
+                    validated_branch.user_id,
+                    validated_branch.run_id,
+                    validated_branch.branch_id,
+                    validated_generation,
+                ),
+            )
+            return int(cursor.rowcount)
+
     def seed_linked_session(
         self,
         *,

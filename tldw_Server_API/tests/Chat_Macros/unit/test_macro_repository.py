@@ -510,14 +510,18 @@ def test_upsert_branch_preserves_lifecycle_refs_and_monotonic_counters(repo):
         label="Alpha done",
         status="completed",
         output_text="final output",
+        acp_child_session_id="sess-later-child",
+        acp_root_session_id="sess-later-root",
+        acp_latest_session_id="sess-newer-latest",
         acp_generation=1,
         acp_history_revision=0,
     )
     assert updated.output_text == "final output"
     assert updated.status == "completed"
+    # Origin refs are immutable once set; latest advances to the newest head.
     assert updated.acp_child_session_id == "sess-origin"
     assert updated.acp_root_session_id == "sess-root"
-    assert updated.acp_latest_session_id == "sess-latest"
+    assert updated.acp_latest_session_id == "sess-newer-latest"
     assert updated.acp_active_receipt_id == "rcpt-active"
     assert updated.acp_cleanup_receipt_id == "rcpt-cleanup"
     assert updated.acp_generation == 3

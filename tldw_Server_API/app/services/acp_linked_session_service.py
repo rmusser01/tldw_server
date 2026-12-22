@@ -211,6 +211,23 @@ class ACPLinkedSessionService:
         """Return the configured ACP history retention window in days."""
         return self._retention_days
 
+    def is_runtime_eligible(self) -> bool:
+        """Synchronously report whether limits and reviewed runtime profile allow background ACP."""
+        if self._limits is None or self._profile_provider is None:
+            return False
+        try:
+            measured = self._profile_provider()
+        except Exception:  # noqa: BLE001 - fail closed when profile probe fails
+            return False
+        if inspect.isawaitable(measured):
+            if hasattr(measured, "close"):
+                measured.close()
+            return False
+        if not isinstance(measured, tuple) or len(measured) != 2:
+            return False
+        profile, actual_fingerprint = measured
+        return is_macro_runtime_eligible(profile, actual_fingerprint)
+
     def _require_limits(self) -> LinkedCapacityLimits:
         if self._limits is None:
             raise LinkedACPError("runtime_unavailable")

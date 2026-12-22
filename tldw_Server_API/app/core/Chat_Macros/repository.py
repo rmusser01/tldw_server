@@ -435,7 +435,7 @@ class ChatMacroRepository:
                     citations = excluded.citations,
                     usage = excluded.usage,
                     acp_child_session_id = COALESCE(
-                        excluded.acp_child_session_id, chat_macro_run_branches.acp_child_session_id
+                        chat_macro_run_branches.acp_child_session_id, excluded.acp_child_session_id
                     ),
                     retained = excluded.retained,
                     execution_strategy = COALESCE(
@@ -451,7 +451,7 @@ class ChatMacroRepository:
                         excluded.retention_source, chat_macro_run_branches.retention_source
                     ),
                     acp_root_session_id = COALESCE(
-                        excluded.acp_root_session_id, chat_macro_run_branches.acp_root_session_id
+                        chat_macro_run_branches.acp_root_session_id, excluded.acp_root_session_id
                     ),
                     acp_latest_session_id = COALESCE(
                         excluded.acp_latest_session_id, chat_macro_run_branches.acp_latest_session_id
@@ -536,6 +536,7 @@ class ChatMacroRepository:
         receipt_id: str,
         *,
         new_generation: int | None = None,
+        root_session_id: str | None = None,
         user_id: str | None = None,
     ) -> bool:
         """Atomically advance a branch's linked ACP head while preserving its original session refs."""
@@ -551,6 +552,10 @@ class ChatMacroRepository:
             or expected_history_revision < 0
             or not session_id.strip()
             or not receipt_id.strip()
+            or (
+                root_session_id is not None
+                and (not isinstance(root_session_id, str) or not root_session_id.strip())
+            )
             or (user_id is not None and (not isinstance(user_id, str) or not user_id.strip()))
         ):
             raise ValueError("invalid ACP head advance arguments")
@@ -561,7 +566,7 @@ class ChatMacroRepository:
         user_clause = ""
         params: list[Any] = [
             session_id,
-            session_id,
+            root_session_id or session_id,
             session_id,
             target_generation,
             target_history_revision,

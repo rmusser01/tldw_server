@@ -35,7 +35,10 @@ from tldw_Server_API.app.api.v1.schemas.chat_macros import (
     ChatMacroValidateRequest,
     ChatMacroValidateResponse,
 )
-from tldw_Server_API.app.core.Chat_Macros.acp_adapter import capture_source_cut_for_admission
+from tldw_Server_API.app.core.Chat_Macros.acp_adapter import (
+    capture_source_cut_for_admission,
+    normalize_admission_acp_session_id,
+)
 from tldw_Server_API.app.core.Chat_Macros.context_snapshot import build_macro_context_snapshot
 from tldw_Server_API.app.core.Chat_Macros.exceptions import (
     MacroNotFoundError,
@@ -322,7 +325,9 @@ async def create_chat_macro_run(
             bool(user_settings.get("retain_scratch_branches", False)),
         )
         raw_context = dict(request.context_snapshot or {})
-        acp_session_id = request.acp_session_id or raw_context.get("acp_session_id")
+        acp_session_id = normalize_admission_acp_session_id(request.acp_session_id)
+        if acp_session_id is None:
+            acp_session_id = normalize_admission_acp_session_id(raw_context.get("acp_session_id"))
         source_cut, source_cut_error = await asyncio.to_thread(
             capture_source_cut_for_admission,
             user_id=service.user_id,

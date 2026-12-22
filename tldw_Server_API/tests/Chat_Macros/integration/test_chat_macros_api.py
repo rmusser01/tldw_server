@@ -557,5 +557,50 @@ def test_rest_and_slash_admission_freeze_retention_and_verified_source_cut(
         api_client.client.put(f"{PREFIX}/settings", json={"settings": {"retain_scratch_branches": False}})
         assert repo.get_run(omitted_run.run_id).context_snapshot["retention_intent"] is True
         assert repo.get_run(omitted_run.run_id).context_snapshot["retention_source"] == "user"
+
+        # Non-string acp_session_id fails cleanly with HTTP 400 / MacroValidationError; blank normalizes to None.
+        from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroValidationError
+
+        fastapi_app.dependency_overrides[try_get_acp_linked_store] = lambda: linked_store
+        fastapi_app.dependency_overrides[try_get_job_manager] = lambda: job_manager
+        try:
+            bad_ctx_resp = api_client.client.post(
+                f"{PREFIX}/run",
+                json={"macro_name": "wrapup", "context_snapshot": {"acp_session_id": 123}},
+            )
+            assert bad_ctx_resp.status_code == 400, bad_ctx_resp.text
+
+            blank_resp = api_client.client.post(
+                f"{PREFIX}/run",
+                json={"macro_name": "wrapup", "acp_session_id": "   "},
+            )
+            assert blank_resp.status_code == 202, blank_resp.text
+            blank_run = repo.get_run(blank_resp.json()["run_id"])
+            assert blank_run is not None and blank_run.context_snapshot is not None
+            assert blank_run.acp_session_id is None
+            assert blank_run.context_snapshot["acp_session_id"] is None
+            assert "source_cut_error" not in blank_run.context_snapshot["acp"]
+        finally:
+            fastapi_app.dependency_overrides.pop(try_get_acp_linked_store, None)
+            fastapi_app.dependency_overrides.pop(try_get_job_manager, None)
+
+        bad_slash_req = ChatCompletionRequest.model_validate(
+            {
+                "model": "gpt-test",
+                "messages": [{"role": "user", "content": "/wrapup"}],
+                "acp_session_id": {"bad": 1},
+            }
+        )
+        with pytest.raises(MacroValidationError, match="string"):
+            _create_chat_macro_run_payload(
+                request_data=bad_slash_req,
+                service=service,
+                item=item,
+                raw_args="",
+                selected_provider="openai",
+                selected_model="gpt-test",
+                job_manager=job_manager,
+                acp_linked_store=linked_store,
+            )
     finally:
         acp_db.close()

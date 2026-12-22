@@ -11,7 +11,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from tldw_Server_API.app.core.Chat import command_router
 from tldw_Server_API.app.core.Chat.chat_request_schemas import ChatCompletionRequest
-from tldw_Server_API.app.core.Chat_Macros.acp_adapter import capture_source_cut_for_admission
+from tldw_Server_API.app.core.Chat_Macros.acp_adapter import (
+    capture_source_cut_for_admission,
+    normalize_admission_acp_session_id,
+)
 from tldw_Server_API.app.core.Chat_Macros.context_snapshot import build_macro_context_snapshot
 from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroStorageError
 from tldw_Server_API.app.core.Chat_Macros.jobs import enqueue_chat_macro_run_job
@@ -195,7 +198,7 @@ def _create_chat_macro_run_payload(
         bool(user_settings.get("retain_scratch_branches", False)),
     )
     request_metadata = dict(request_data.__pydantic_extra__ or {})
-    acp_session_id = request_metadata.get("acp_session_id")
+    acp_session_id = normalize_admission_acp_session_id(request_metadata.get("acp_session_id"))
     source_cut, source_cut_error = capture_source_cut_for_admission(
         user_id=service.user_id,
         acp_session_id=acp_session_id,

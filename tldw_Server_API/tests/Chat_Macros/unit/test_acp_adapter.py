@@ -209,3 +209,43 @@ def test_auto_strategy_cannot_bypass_privacy_or_storage_denials(reason: str) -> 
     assert decision.strategy == "failed"
     assert decision.required_failed is True
     assert decision.error_code == reason
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["retention_capacity_exceeded", "runtime_capacity_exceeded", "history_expired", "history_not_restorable"],
+)
+def test_auto_strategy_cannot_bypass_denials_even_when_runtime_ineligible(reason: str) -> None:
+    cap = resolve_acp_branch_capability(
+        MacroContextSnapshot(
+            acp_session_id="acp-1",
+            acp={"forkable": True, "resumable": True, "source_cut_error": reason},
+        ),
+        runtime_eligible=False,
+    )
+    assert cap.available is False
+    assert cap.reason == reason
+    decision = select_branch_strategy(
+        step_strategy=None,
+        macro_strategy="auto",
+        capability=cap,
+    )
+    assert decision.strategy == "failed"
+    assert decision.required_failed is True
+    assert decision.error_code == reason
+
+
+def test_normalize_admission_acp_session_id_validates_type_length_and_blank() -> None:
+    from tldw_Server_API.app.core.Chat_Macros.acp_adapter import normalize_admission_acp_session_id
+    from tldw_Server_API.app.core.Chat_Macros.exceptions import MacroValidationError
+
+    assert normalize_admission_acp_session_id(None) is None
+    assert normalize_admission_acp_session_id("") is None
+    assert normalize_admission_acp_session_id("   \t  ") is None
+    assert normalize_admission_acp_session_id("  acp-123  ") == "acp-123"
+    with pytest.raises(MacroValidationError, match="string"):
+        normalize_admission_acp_session_id(123)
+    with pytest.raises(MacroValidationError, match="string"):
+        normalize_admission_acp_session_id({"bad": 1})
+    with pytest.raises(MacroValidationError, match="length"):
+        normalize_admission_acp_session_id("a" * 129)

@@ -137,7 +137,7 @@ async def test_retained_acp_branch_copies_prefix_captures_turn_and_stops_child(
     assert result.acp_generation == 1
     assert result.acp_history_revision == 1
     assert result.acp_latest_session_id is not None
-    assert result.acp_root_session_id == result.acp_latest_session_id
+    assert result.acp_root_session_id == "parent-1"
     assert result.acp_active_receipt_id is not None
     assert result.acp_cleanup_receipt_id is not None
     assert result.cleanup_error_code is None
@@ -468,3 +468,365 @@ def test_capture_source_cut_rejects_expired_missing_and_rich_content(
     conn.commit()
     with pytest.raises(LinkedACPError, match="^history_not_restorable$"):
         linked_store.capture_source_cut(7, "rich-1", now=now, retention_days=30)
+
+
+@pytest.mark.asyncio
+async def test_temporary_run_forwards_token_usage_before_purge(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_service: ACPLinkedSessionService,
+    fake_runtime: Any,
+    branch_ref: BranchRef,
+) -> None:
+    cut = _seed_parent_session(linked_db, linked_store)
+    fake_runtime.next_prompt_response = {
+        "status": "completed",
+        "events": [{"epoch": 1, "sequence": 1, "type": "text", "text": "Counted reply"}],
+        "barrier_sequence": 1,
+        "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+    }
+    res = await ChatMacroACPBranchRunner(linked_service).run_branch(
+        prompt="Count tokens",
+        snapshot=MacroContextSnapshot(acp_session_id="parent-1"),
+        model_selection={},
+        execution_context=_make_context(branch_ref, cut, retain_history=False, retention_source="temporary"),
+    )
+    assert res.status == "completed"
+    assert res.acp_history_status == "none"
+    assert res.usage == {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}
+
+
+@pytest.mark.asyncio
+async def test_close_failure_uses_real_stop_receipt_id_and_is_runtime_eligible(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_service: ACPLinkedSessionService,
+    fake_runtime: Any,
+    branch_ref: BranchRef,
+) -> None:
+    cut = _seed_parent_session(linked_db, linked_store)
+    runner = ChatMacroACPBranchRunner(linked_service)
+    assert runner.is_runtime_eligible() is True
+
+    ineligible_service = ACPLinkedSessionService(
+        linked_store,
+        fake_runtime,
+        linked_service._authorizer,
+        linked_service._clock,
+        None,
+        profile_provider=lambda: None,
+    )
+    assert ChatMacroACPBranchRunner(ineligible_service).is_runtime_eligible() is False
+
+    fake_runtime.fail_close = True
+    res = await runner.run_branch(
+        prompt="Fail close",
+        snapshot=MacroContextSnapshot(acp_session_id="parent-1"),
+        model_selection={},
+        execution_context=_make_context(branch_ref, cut, retain_history=True),
+    )
+    assert res.status == "completed"
+    assert res.acp_runtime_status == "unknown"
+    assert res.acp_cleanup_receipt_id is not None
+    # Real stop receipt ID, not the create receipt ID.
+    stop_rcpt = linked_store.get_operation_by_id(res.acp_cleanup_receipt_id)
+    assert stop_rcpt is not None and stop_rcpt.kind == "stop"
+
+
+async def _run_integrated_timeout_case(
+    *,
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_service: ACPLinkedSessionService,
+    fake_runtime: Any,
+    tmp_path: Any,
+    fail_close: bool,
+) -> tuple[Any, Any]:
+    from tldw_Server_API.app.core.Chat_Macros.executor import ChatMacroExecutor
+    from tldw_Server_API.app.core.Chat_Macros.parser import load_macro_definition
+    from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    cut = _seed_parent_session(linked_db, linked_store)
+    macro = load_macro_definition(
+        """
+schema_version: 1
+name: acp_timeout
+command: acp_timeout
+execution:
+  branch_strategy: acp_fork
+  timeout_seconds: 1
+  retries_per_branch: 0
+steps:
+  - id: summary
+    type: branch_prompt
+    label: Summary
+    output: summary
+    prompt: Slow prompt.
+  - id: merge
+    type: merge
+    consumes: [summary]
+    output: final
+"""
+    )
+
+    class _NoopNative:
+        async def run_branch(self, **_kwargs: Any) -> Any:
+            raise AssertionError("native runner must never run")
+
+    db = CharactersRAGDB(str(tmp_path / "timeout_macros.db"), client_id="acp_timeout_test")
+    try:
+        repo = ChatMacroRepository(db)
+        executor = ChatMacroExecutor(
+            repository=repo,
+            macro_loader=lambda _r: macro,
+            branch_runner=_NoopNative(),
+            acp_branch_runner=ChatMacroACPBranchRunner(linked_service),
+        )
+        fake_runtime.started = asyncio.Event()
+        fake_runtime.gate = asyncio.Event()
+        fake_runtime.fail_close = fail_close
+        run = repo.create_run(
+            user_id="7",
+            macro_name=macro.name,
+            macro_command=macro.command,
+            normalized_args={},
+            acp_session_id="parent-1",
+            context_snapshot={
+                "acp_session_id": "parent-1",
+                "source_cut": cut.model_dump(mode="json"),
+                "retention_intent": True,
+                "retention_source": "explicit",
+            },
+        )
+        saved = await executor.execute_run(run.run_id)
+        branch = repo.list_branches(run.run_id)[0]
+        return saved, branch
+    finally:
+        db.close_connection()
+
+
+@pytest.mark.asyncio
+async def test_integrated_executor_timeout_clean_stop(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_service: ACPLinkedSessionService,
+    fake_runtime: Any,
+    tmp_path: Any,
+) -> None:
+    saved, branch = await _run_integrated_timeout_case(
+        linked_db=linked_db,
+        linked_store=linked_store,
+        linked_service=linked_service,
+        fake_runtime=fake_runtime,
+        tmp_path=tmp_path,
+        fail_close=False,
+    )
+    assert saved.status == "failed"
+    assert branch.error_code == "timeout"
+    assert branch.acp_generation == 1
+    assert branch.acp_runtime_status == "stopped"
+    assert branch.acp_cleanup_receipt_id is not None
+    stop_rcpt = linked_store.get_operation_by_id(branch.acp_cleanup_receipt_id)
+    assert stop_rcpt is not None and stop_rcpt.kind == "stop"
+
+
+@pytest.mark.asyncio
+async def test_integrated_executor_timeout_failed_stop(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_service: ACPLinkedSessionService,
+    fake_runtime: Any,
+    tmp_path: Any,
+) -> None:
+    saved, branch = await _run_integrated_timeout_case(
+        linked_db=linked_db,
+        linked_store=linked_store,
+        linked_service=linked_service,
+        fake_runtime=fake_runtime,
+        tmp_path=tmp_path,
+        fail_close=True,
+    )
+    assert saved.status == "failed"
+    assert branch.error_code == "timeout"
+    assert branch.acp_generation == 1
+    assert branch.acp_runtime_status == "unknown"
+    assert branch.acp_cleanup_receipt_id is not None
+    stop_rcpt = linked_store.get_operation_by_id(branch.acp_cleanup_receipt_id)
+    assert stop_rcpt is not None and stop_rcpt.kind == "stop"
+
+
+@pytest.mark.asyncio
+async def test_integrated_retained_retry_preserves_origin_reconciles_and_reclaims_superseded(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_capacity_limits: LinkedCapacityLimits,
+    fake_runtime: Any,
+    tmp_path: Any,
+) -> None:
+    from datetime import timedelta
+
+    from tldw_Server_API.app.core.Chat_Macros.executor import ChatMacroExecutor
+    from tldw_Server_API.app.core.Chat_Macros.parser import load_macro_definition
+    from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+
+    base_now = datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc)
+    cut = _seed_parent_session(linked_db, linked_store, now=base_now)
+    fp = build_launch_fingerprint(
+        profile_key="reviewed-gc",
+        agent_version="1.0.0",
+        runner_version="1.0.0",
+        backend="acp_downstream",
+        config_fingerprint="cfg-gc",
+    )
+    profile = MacroRuntimeProfile(
+        profile_key="reviewed-gc",
+        agent_version="1.0.0",
+        runner_version="1.0.0",
+        backend="acp_downstream",
+        launch_fingerprint=fp,
+        proof_ref="proof-gc",
+        verified_checks=REQUIRED_CHECKS,
+    )
+
+    async def allow_owner(user_id: int, branch: BranchRef, session_id: str | None, action: str) -> None:
+        del session_id, action
+        if user_id != branch.user_id:
+            raise PermissionError("forbidden")
+
+    service = ACPLinkedSessionService(
+        linked_store,
+        fake_runtime,
+        allow_owner,
+        lambda: base_now,
+        linked_capacity_limits,
+        profile_provider=lambda: (profile, fp),
+        max_turn_bytes=1024,
+    )
+    real_runner = ChatMacroACPBranchRunner(service)
+
+    class _RetryingWrapper:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def is_runtime_eligible(self) -> bool:
+            return real_runner.is_runtime_eligible()
+
+        def reconcile_branch_receipts(self, branch: BranchRef, generation: int) -> int:
+            return real_runner.reconcile_branch_receipts(branch, generation)
+
+        async def run_branch(self, **kwargs: Any) -> Any:
+            self.calls += 1
+            if self.calls == 1:
+                fake_runtime.next_create_response = {"created": False, "not_created": True}
+                return await real_runner.run_branch(**kwargs)
+            res1 = await real_runner.run_branch(**kwargs)
+            assert res1.status == "completed"
+            return res1
+
+    macro = load_macro_definition(
+        """
+schema_version: 1
+name: acp_retry_gc
+command: acp_retry_gc
+execution:
+  branch_strategy: acp_fork
+  retries_per_branch: 1
+steps:
+  - id: summary
+    type: branch_prompt
+    label: Summary
+    output: summary
+    prompt: Retry then succeed.
+  - id: merge
+    type: merge
+    consumes: [summary]
+    output: final
+"""
+    )
+
+    class _NoopNative:
+        async def run_branch(self, **_kwargs: Any) -> Any:
+            raise AssertionError("native runner must never run")
+
+    db = CharactersRAGDB(str(tmp_path / "retry_gc_macros.db"), client_id="acp_retry_gc_test")
+    try:
+        repo = ChatMacroRepository(db)
+        run = repo.create_run(
+            user_id="7",
+            macro_name=macro.name,
+            macro_command=macro.command,
+            normalized_args={},
+            acp_session_id="parent-1",
+            context_snapshot={
+                "acp_session_id": "parent-1",
+                "source_cut": cut.model_dump(mode="json"),
+                "retention_intent": True,
+                "retention_source": "explicit",
+            },
+        )
+        executor = ChatMacroExecutor(
+            repository=repo,
+            macro_loader=lambda _r: macro,
+            branch_runner=_NoopNative(),
+            acp_branch_runner=_RetryingWrapper(),
+        )
+        saved = await executor.execute_run(run.run_id)
+        branch = repo.list_branches(run.run_id)[0]
+        assert saved.status == "completed"
+        assert branch.acp_generation == 2
+        assert branch.acp_history_status == "saved"
+        assert branch.acp_latest_session_id is not None
+        assert branch.acp_child_session_id == branch.acp_latest_session_id
+        assert branch.acp_root_session_id == "parent-1"
+
+        # Both gen 1 (not_created) and gen 2 (retained saved) receipts are reconciled!
+        future = datetime.now(timezone.utc) + timedelta(seconds=120)
+        reclaimed_rcpts = linked_store.reclaim_completed_receipts(future, receipt_replay_seconds=60)
+        assert reclaimed_rcpts >= 1
+        bref = BranchRef(user_id=7, run_id=run.run_id, branch_id=branch.branch_id)
+        gen1_rcpt = linked_store.get_operation(bref, f"macro:{run.run_id}:{branch.branch_id}:a1:create", "create")
+        assert gen1_rcpt is None
+
+        # Verify superseded gen-1 history copy is also reclaimed when gen 2 is active head.
+        bref2 = BranchRef(user_id=7, run_id="r-sup", branch_id="b-sup")
+        res_a = await real_runner.run_branch(
+            prompt="Old head",
+            snapshot=MacroContextSnapshot(acp_session_id="parent-1"),
+            model_selection={},
+            execution_context=_make_context(bref2, cut, attempt=1, retain_history=True),
+        )
+        res_b = await real_runner.run_branch(
+            prompt="New head",
+            snapshot=MacroContextSnapshot(acp_session_id="parent-1"),
+            model_selection={},
+            execution_context=_make_context(bref2, cut, attempt=2, retain_history=True),
+        )
+        assert res_a.acp_latest_session_id is not None and res_b.acp_latest_session_id is not None
+        # Origin root session preserved across generations (parent-1 lineage).
+        assert res_b.acp_root_session_id == "parent-1"
+        assert res_a.acp_root_session_id == "parent-1"
+        assert res_b.acp_latest_session_id != res_a.acp_latest_session_id
+        assert real_runner.reconcile_branch_receipts(bref2, 1) >= 1
+        assert real_runner.reconcile_branch_receipts(bref2, 2) >= 1
+        # Keep both live heads protected; only superseded res_a is reclaimed.
+        reclaimed_hist = linked_store.reclaim_history(
+            base_now + timedelta(minutes=1),
+            {branch.acp_latest_session_id, res_b.acp_latest_session_id},
+            retention_days=30,
+        )
+        assert reclaimed_hist == 1
+        assert linked_db.get_session(res_a.acp_latest_session_id) is None
+        assert linked_db.get_session(res_b.acp_latest_session_id) is not None
+        assert linked_db.get_session(branch.acp_latest_session_id) is not None
+        # Once the executor's retained head is superseded, it is also reclaimable (refs_reconciled=1).
+        reclaimed_executor_head = linked_store.reclaim_history(
+            base_now + timedelta(minutes=1),
+            {res_b.acp_latest_session_id},
+            retention_days=30,
+        )
+        assert reclaimed_executor_head == 1
+        assert linked_db.get_session(branch.acp_latest_session_id) is None
+    finally:
+        db.close_connection()
