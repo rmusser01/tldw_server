@@ -137,6 +137,7 @@ def _media(vector_store=None, runtime=None) -> dr.MediaDBRetriever:
     retriever.user_id = "42"
     retriever.config = dr.RetrievalConfig(max_results=3, use_vector=True, use_fts=False)
     retriever.credential_runtime = runtime
+    retriever.vector_warnings = set()
     return retriever
 
 
@@ -285,7 +286,7 @@ async def test_media_vector_search_never_embeds_with_an_unconfigured_scoped_mode
 async def test_media_vector_search_embeds_with_a_configured_scoped_model(rt_calls):
     store = _ScopedStore("huggingface", "sentence-transformers/all-MiniLM-L6-v2")
     documents = await _media(store)._retrieve_vector("configured scoped model", index_namespace="store", allowed_media_ids=[5])
-    assert [document.id for document in documents] == ["5"]
+    assert [document.id for document in documents] == ["media_5_chunk_0"]
     assert [(c["provider"], c["model_id"]) for c in rt_calls] == [
         ("huggingface", "huggingface:sentence-transformers/all-MiniLM-L6-v2")
     ]
