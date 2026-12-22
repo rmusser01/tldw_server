@@ -110,6 +110,52 @@ class Evidence:
         return {**{k: row.get(k) for k in fields}, "evidence": excerpts, "issues": json.loads(row["issues_json"])}
 
 
+def read_owned_media(media_db: Any, media_id: int, owner_id: str) -> dict:
+    """Load one live document the owner may read. Every refusal looks the same."""
+    row = media.get_media_by_id(media_db, media_id, include_deleted=False, include_trash=False)
+    if (
+        not row
+        or row.get("id") != media_id
+        or row.get("deleted")
+        or row.get("is_trash")
+        or row.get("system_operation_id")
+        or not row.get("uuid")
+        or not row.get("version")
+        or (
+            row.get("visibility", "personal") == "personal"
+            and row.get("owner_user_id") is not None
+            and str(row["owner_user_id"]) != owner_id
+        )
+    ):
+        raise ReviewUnavailable
+    return row
+
+
+def bind_source(link: dict, row: dict) -> tuple[Source, Document]:
+    """Fingerprint one selected link and its document text."""
+    mid, text = link["media_id"], row["content"]
+    source = Source(
+        link["id"],
+        link["version"],
+        mid,
+        str(row["uuid"]),
+        str(row["version"]),
+        digest(text),
+        source_type=link["source_type"] or "media",
+    )
+    metadata = {"source_type": "media", "source_id": str(mid), "media_id": mid}
+    return source, Document(id=f"media:{mid}", content=text, metadata=metadata)
+
+
+def judge_config() -> tuple[str, str | None, float]:
+    """Choose the verification model. A model never carries over to a different provider."""
+    provider, model, temperature = resolve_claims_llm_config()
+    override, override_model = resolve_claims_verification_llm_config()
+    if override and override != provider:
+        model = None
+    return override or provider, override_model or model, temperature
+
+
 def resolve(db: Any, media_db: Any, head: Head) -> Evidence:
     """Resolve the ordered selected association set. Never fall back to an unrelated summary."""
     store = db.workspace_store
@@ -125,47 +171,16 @@ def resolve(db: Any, media_db: Any, head: Head) -> Evidence:
         if not mid or mid in seen:
             raise ReviewUnavailable
         seen.add(mid)
-        row = media.get_media_by_id(media_db, mid, include_deleted=False, include_trash=False)
-        if (
-            not row
-            or row.get("id") != mid
-            or row.get("deleted")
-            or row.get("is_trash")
-            or row.get("system_operation_id")
-            or not row.get("uuid")
-            or not row.get("version")
-            or (
-                row.get("visibility", "personal") == "personal"
-                and row.get("owner_user_id") is not None
-                and str(row["owner_user_id"]) != head.owner_id
-            )
-        ):
-            raise ReviewUnavailable
+        row = read_owned_media(media_db, mid, head.owner_id)
         text = row.get("content")
         if not isinstance(text, str) or not text.strip():
             raise ReviewUnavailable
         total += len(text.encode())
         if total > 8 * 1024 * 1024:
             raise InvalidReview("Selected documents exceed the recheck budget.")
-        sources.append(
-            Source(
-                link["id"],
-                link["version"],
-                mid,
-                str(row["uuid"]),
-                str(row["version"]),
-                digest(text),
-                source_type=link["source_type"] or "media",
-            )
-        )
-        documents[link["id"]] = Document(
-            id=f"media:{mid}", content=text, metadata={"source_type": "media", "source_id": str(mid), "media_id": mid}
-        )
-    provider, model, temperature = resolve_claims_llm_config()
-    override, override_model = resolve_claims_verification_llm_config()
-    if override and override != provider:
-        model = None
-    provider, model = override or provider, override_model or model
+        source, documents[link["id"]] = bind_source(link, row)
+        sources.append(source)
+    provider, model, temperature = judge_config()
     policy = digest(
         canonical(
             [

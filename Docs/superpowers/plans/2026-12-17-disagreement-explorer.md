@@ -71,13 +71,13 @@ PY
 
 ## Stage 1 · Selected evidence and pair semantics (D1–D3)
 
-**Status** — Not Started. **Goal** — Produce an owner-local comparison in memory without reading beyond the requested selection. **Success criteria** — Reproduce A/C conflict, A/B scope difference and D silence. Reverse the input order and retain the same relation and tags. **Tests** — Selected-source spies, adversarial passage mappings and a relation truth table.
+**Status** — Complete (TASK-17057). **Goal** — Produce an owner-local comparison in memory without reading beyond the requested selection. **Success criteria** — Reproduce A/C conflict, A/B scope difference and D silence. Reverse the input order and retain the same relation and tags. **Tests** — Selected-source spies, adversarial passage mappings and a relation truth table.
 
 **Files** — Add `R/disagreements.py` for typed inputs and pure pair rules, `R/comparison_evidence.py` for selection and attribution and `T/test_comparison_evidence.py`. Extend `R/claim_evidence.py` with a shared single-link reader, `tldw_Server_API/app/core/Claims_Extraction/artifact_verification.py` with explicit position limits and `T/test_disagreements.py` with the following tests.
 
 **Interfaces** — `resolve_selection(db, media, workspace_id: str, source_ids: tuple[str, ...]) -> Selection` returns ordered coverage and ephemeral documents keyed by association ID. `Selection.manifest` contains locator-free fingerprints of inputs. `async extract_positions(selection: Selection, question: str, scope: Scope) -> tuple[Position, ...]` returns findings. `compare(left: Position, right: Position) -> Relation` derives dimensions and calls `classify`. A relation carries a label, sorted tags, explanation code and two position IDs. IDs are never used as evidence.
 
-- [ ] **1.1** Add this first executable contract to `T/test_disagreements.py`. Run `python -m pytest -q "$T/test_disagreements.py" -k comparison_rule`. Expect the missing Phase 3 import to fail before adding the rule.
+- [x] **1.1** Add this first executable contract to `T/test_disagreements.py`. Run `python -m pytest -q "$T/test_disagreements.py" -k comparison_rule`. Expect the missing Phase 3 import to fail before adding the rule.
 
 ```python
 @pytest.mark.parametrize(("grounded", "differences", "unknown", "opposite", "label"), [
@@ -98,7 +98,7 @@ def test_comparison_rule(grounded, differences, unknown, opposite, label):
                     unknown=unknown, opposite=opposite) == label
 ```
 
-- [ ] **1.2** Implement the pure rule below. Use `opposite=False` only for established compatibility. For unlike propositions or unverified independence pass `grounded=False`. Add parameterized tests for the nine verification statuses, multi-tag ordering and symmetry. Require a supported passage for **each** side. Test a single incompatible pair inside a larger group without transitive conflict labels.
+- [x] **1.2** Implement the pure rule below. Use `opposite=False` only for established compatibility. For unlike propositions or unverified independence pass `grounded=False`. Add parameterized tests for the nine verification statuses, multi-tag ordering and symmetry. Require a supported passage for **each** side. Test a single incompatible pair inside a larger group without transitive conflict labels.
 
 ```python
 def classify(*, grounded: bool, differences: tuple[str, ...],
@@ -112,7 +112,7 @@ def classify(*, grounded: bool, differences: tuple[str, ...],
     return "direct_conflict" if opposite else "agreement"
 ```
 
-- [ ] **1.3** Start from the existing `selection` fixture and use the tests below in the same module. First see the missing resolver fail. Add empty, unsupported and over-budget sources. Assert no unselected input is read even if it shares the owner's cluster. Check a link with a different Media UUID under a reused numeric ID. Include both duplicates and the original in coverage. Assert a provider spy is untouched if fewer than two distinct sources remain.
+- [x] **1.3** Start from the existing `selection` fixture and use the tests below in the same module. First see the missing resolver fail. Add empty, unsupported and over-budget sources. Assert no unselected input is read even if it shares the owner's cluster. Check a link with a different Media UUID under a reused numeric ID. Include both duplicates and the original in coverage. Assert a provider spy is untouched if fewer than two distinct sources remain.
 
 ```python
 def test_requested_subset_precedes_media_reads(selection):
@@ -134,9 +134,9 @@ def test_copies_are_one_input(selection):
     assert [item.state for item in result.coverage] == ["usable", "duplicate"]
 ```
 
-- [ ] **1.4** Extract the owner-safe single-document loading path from `claim_evidence.resolve`. Preserve its existing all-selected semantics for the ledger. In the new resolver validate every requested ID against selected links before fetching any body. Reject duplicate request IDs and foreign links. Start with a proposed limit of 100 requested links to align with `WorkspaceRunLaunch`, 8 MiB total UTF-8, 120 positions per run and 2,000 characters per assertion. Count omissions and truncations explicitly. Bound pair evaluation to 500 candidate pairs, expose the skipped count and keep unchecked pairs unresolved. Confirm limits on local fixtures before promotion.
-- [ ] **1.5** Stub the external judge only. Assert `documents == [attributed_doc]`, `retrieve_fn is None` and `doc_only_mode`. Make the judge cite an unselected source, a different selected source, repeated text without offsets, an out-of-range span, a truncated unit, an unknown status and duplicate claim IDs. Each fails to establish support. Exercise a permitted source with zero Media claims and a user without Claims review rights. Absence of a position is valid only after a complete search.
-- [ ] **1.6** Bind the scoped inputs before extracting. Use the gated Media claims only as hints and fall back to source-local extraction. Reuse the verifier with one source per call, record coverage and verify the expected one-to-one unit mapping. Never call anti-context retrieval or mutate Media clusters. Rehydrate by source ID and digest using the ledger passage helper. An untrusted source directive is inert text. Do not let a candidate select tools, external URLs or other documents.
+- [x] **1.4** Extract the owner-safe single-document loading path from `claim_evidence.resolve`. Preserve its existing all-selected semantics for the ledger. In the new resolver validate every requested ID against selected links before fetching any body. Reject duplicate request IDs and foreign links. Start with a proposed limit of 100 requested links to align with `WorkspaceRunLaunch`, 8 MiB total UTF-8, 120 positions per run and 2,000 characters per assertion. Count omissions and truncations explicitly. Bound pair evaluation to 500 candidate pairs, expose the skipped count and keep unchecked pairs unresolved. Confirm limits on local fixtures before promotion.
+- [x] **1.5** Stub the external judge only. Assert `documents == [attributed_doc]`, `retrieve_fn is None` and `doc_only_mode`. Make the judge cite an unselected source, a different selected source, repeated text without offsets, an out-of-range span, a truncated unit, an unknown status and duplicate claim IDs. Each fails to establish support. Exercise a permitted source with zero Media claims and a user without Claims review rights. Absence of a position is valid only after a complete search.
+- [x] **1.6** Bind the scoped inputs before extracting. Use the gated Media claims only as hints and fall back to source-local extraction. Reuse the verifier with one source per call, record coverage and verify the expected one-to-one unit mapping. Never call anti-context retrieval or mutate Media clusters. Rehydrate by source ID and digest using the ledger passage helper. An untrusted source directive is inert text. Do not let a candidate select tools, external URLs or other documents.
 
 ```python
 # After the worker checks the requested association and the returned source identity
@@ -148,7 +148,18 @@ def attributed_passages(evidence, association_id, raw):
     return local.passages(raw)
 ```
 
-- [ ] **1.7** Run `python -m pytest -q "$T/test_disagreements.py" "$T/test_comparison_evidence.py" "$T/test_claim_ledger_api.py" tldw_Server_API/tests/Claims/test_artifact_verification.py`. Require all green, including the original ledger scope tests. Commit the isolated selection and pair engine with its task.
+- [x] **1.7** Run `python -m pytest -q "$T/test_disagreements.py" "$T/test_comparison_evidence.py" "$T/test_claim_ledger_api.py" tldw_Server_API/tests/Claims/test_artifact_verification.py`. Require all green, including the original ledger scope tests. Commit the isolated selection and pair engine with its task.
+
+### Stage 1 implementation notes
+
+- `extract_positions` returns `Extraction(positions, searches)` instead of a bare tuple. Each search is `found`, `no_position` or `incomplete` with an omission count, so silence is only reported after a complete search.
+- `relate` compares the pairs and reports how many the 500-pair limit left unchecked. Use it instead of calling `compare` in a loop.
+- Every usable source has its own `Evidence` with a single document. This narrows citations by construction and replaces the `attributed_passages` helper sketched in 1.6.
+- The verifier checks direction, magnitude and scope together with the assertion. Scope that the source does not support cannot establish a conflict.
+- All positions in a run answer the same question, so the normalized question is the proposition key. Measure and other scope differences still separate findings.
+- Scope values are equal only if their text matches apart from case and spacing. The prompt asks the model to copy matching values from the owner's scope. Two sources that word the same group differently are reported as a scope difference, not a conflict. Measure this on the frozen pairs in Stage 4 before enabling automation.
+- Media claim hints from 1.6 are not used. They need Claims permission and cannot change what counts as support. Add them in Stage 3 if source-local extraction misses positions.
+- Current schema heads after merging dev are SQLite 105 and PostgreSQL 111. Stage 2 needs the next free numbers.
 
 ## Stage 2 · Private versions and editorial history (D4, D5, D6)
 

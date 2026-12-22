@@ -1,0 +1,54 @@
+---
+id: TASK-17057
+title: Compare positions from selected sources with conservative pair rules
+status: In Progress
+created_date: 2026-12-22 21:01
+dependencies:
+- TASK-16547
+labels:
+- research-workspace
+- studio
+updated_date: 2026-12-22 21:16
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Stage 1 of the Disagreement Explorer plan. Read only the requested selected sources, attribute each position to one of them and label pairs in memory. No storage, API or interface change.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [x] #1 Reject foreign, unselected or repeated source IDs before reading any document, and report why each excluded source was left out.
+- [x] #2 Label a pair as conflicting only when both sides have verified passages from their own source and the same known scope.
+- [x] #3 Keep incomplete searches, skipped pairs and omitted positions visible instead of reporting no disagreement.
+- [x] #4 Leave Claim Ledger evidence rules unchanged.
+<!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Docs/superpowers/plans/2026-12-17-disagreement-explorer.md, Stage 1. ADR required: no for this in-memory stage. ADR-348 governs ledger authority and is unchanged. ADR-349 stays proposed and gates Stage 2.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+Tests first. 95 passed in test_disagreements.py and test_comparison_evidence.py, 24 in test_claim_ledger_api.py (2 on PostgreSQL) and 33 in test_artifact_verification.py and test_claim_review_rules.py. Bandit found nothing in the four changed modules. Ruff reports only an import order issue already in dev. The external model is stubbed, so classifier accuracy is unmeasured. Deviations from the plan are listed under Stage 1 in the plan.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Compare attributed positions from an explicit source selection in memory. Requests are checked before any document is read, each citation is limited to its own document, and incomplete searches and skipped pairs stay visible. Nothing is stored or exposed yet.
+<!-- SECTION:FINAL_SUMMARY:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Acceptance criteria completed
+- [ ] #2 Tests or verification recorded
+- [ ] #3 Documentation updated when relevant
+- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [ ] #5 Final summary added
+- [ ] #6 Known skips or blockers documented
+<!-- DOD:END -->

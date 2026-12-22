@@ -234,3 +234,40 @@ def test_pair_gate_rejects_unaccounted_results(bad):
         predictions[-1]["label"] = "verified"
     with pytest.raises(ValueError):
         evaluate(predictions)
+
+
+@pytest.mark.parametrize(("grounded", "differences", "unknown", "opposite", "label"), [
+    (True, (), (), True, "direct_conflict"),
+    (True, (), (), False, "agreement"),
+    (True, (), (), None, "unresolved"),
+    (False, (), (), True, "unresolved"),
+    (True, (), ("denominator",), True, "unresolved"),
+    (True, ("population",), (), True, "context_difference"),
+    (True, ("method", "period"), ("unit",), True, "context_difference"),
+    (True, ("definition", "unit"), (), False, "context_difference"),
+    (False, ("method",), (), True, "unresolved"),
+])
+def test_comparison_rule(grounded, differences, unknown, opposite, label):
+    from tldw_Server_API.app.core.Research_Workspace.disagreements import classify
+
+    assert classify(grounded=grounded, differences=differences,
+                    unknown=unknown, opposite=opposite) == label
+
+
+def test_requested_subset_precedes_media_reads(selection):
+    from tldw_Server_API.app.core.Research_Workspace.comparison_evidence import resolve_selection
+
+    selection.links[2]["selected"] = True
+    result = resolve_selection(selection.db, selection.media, "ws", ("left", "right"))
+    assert list(result.documents) == ["left", "right"]
+    assert {call.args[0] for call in selection.media.get_media_by_id.call_args_list} == {1, 2}
+    assert "PRIVATE" not in str(result.manifest)
+
+
+def test_copies_are_one_input(selection):
+    from tldw_Server_API.app.core.Research_Workspace.comparison_evidence import resolve_selection
+
+    selection.rows[2]["content"] = selection.rows[1]["content"]
+    result = resolve_selection(selection.db, selection.media, "ws", ("left", "right"))
+    assert result.can_run is False
+    assert [item.state for item in result.coverage] == ["usable", "duplicate"]

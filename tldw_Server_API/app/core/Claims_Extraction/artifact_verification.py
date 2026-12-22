@@ -42,6 +42,7 @@ _MAX_UNITS_BY_ARTIFACT = {
     "audio_summary": 60,
     "audio_overview": 60,
     "mindmap": 120,
+    "comparison_position": 120,
 }
 _MAX_CLAIMS_PER_UNIT_BY_ARTIFACT = {
     "quiz": 8,
@@ -51,6 +52,7 @@ _MAX_CLAIMS_PER_UNIT_BY_ARTIFACT = {
     "audio_summary": 10,
     "audio_overview": 10,
     "mindmap": 6,
+    "comparison_position": 1,
 }
 _MAX_TEXT_CHARS_BY_ARTIFACT = {
     "quiz": 4_000,
@@ -60,6 +62,7 @@ _MAX_TEXT_CHARS_BY_ARTIFACT = {
     "audio_summary": 6_000,
     "audio_overview": 6_000,
     "mindmap": 3_000,
+    "comparison_position": 2_000,
 }
 
 
