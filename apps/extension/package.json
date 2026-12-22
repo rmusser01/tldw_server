@@ -80,7 +80,7 @@
     "@tldw/ui": "workspace:*",
     "@vitejs/plugin-react": "^6.0.1",
     "@xyflow/react": "^12.10.0",
-    "antd": "^6.2.0",
+    "antd": "^6.7.4",
     "caniuse-lite": "^1.0.30001765",
     "cheerio": "^1.1.2",
     "cytoscape": "^3.33.1",

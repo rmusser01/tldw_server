@@ -125,8 +125,6 @@ i18n
         shortcut: commandPaletteShortcut,
       },
     },
-    // Disable async loading - we have pre-bundled resources
-    initImmediate: true,
     i18nFormat: { bindI18nStore: "added" },
     react: {
       useSuspense: false,

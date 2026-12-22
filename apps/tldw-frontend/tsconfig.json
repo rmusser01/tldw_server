@@ -58,6 +58,7 @@
     "**/*.tsx",
     "../packages/ui/src/ambient.d.ts",
     "../packages/ui/src/types/epubjs.d.ts",
+    "../packages/ui/src/types/i18next.d.ts",
     "../packages/ui/src/wxt-augment.d.ts"
   ],
   "exclude": [
