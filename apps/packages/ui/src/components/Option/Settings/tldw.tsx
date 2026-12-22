@@ -1088,7 +1088,7 @@ export const TldwSettings = ({ onDirtyChange, onSavingChange, onOpenDiagnostics,
   return (
     <Spin
       spinning={loading}
-      tip={loading ? t('common:saving', 'Saving...') : undefined}>
+      description={loading ? t('common:saving', 'Saving...') : undefined}>
       <div className="max-w-2xl">
         {mfaPrompt}
         <RouteLeavePrompt

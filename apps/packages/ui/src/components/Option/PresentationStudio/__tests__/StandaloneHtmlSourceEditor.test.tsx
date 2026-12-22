@@ -1,3 +1,6 @@
+import { realpathSync } from "node:fs"
+import { createRequire } from "node:module"
+import { dirname, resolve } from "node:path"
 import React from "react"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
@@ -632,7 +635,7 @@ describe("StandaloneHtmlSourceEditor", () => {
   )
 })
 
-describe("StandaloneHtmlSourceEditor with pinned real Monaco 0.55.1", () => {
+describe("StandaloneHtmlSourceEditor with the installed real Monaco", () => {
   let actualMonaco: Record<string, any>
 
   beforeEach(async () => {
@@ -644,10 +647,12 @@ describe("StandaloneHtmlSourceEditor with pinned real Monaco 0.55.1", () => {
     }
     // Each initialization order needs fresh Monaco services. Cold-loading the editor is fixture setup.
     vi.resetModules()
+    // monaco-editor is only a peer of the React wrapper, so resolve it from there.
+    const wrapper = realpathSync(createRequire(import.meta.url).resolve("@monaco-editor/react"))
     actualMonaco = await vi.importActual<typeof actualMonaco>(
-      "../../../../../../../node_modules/.bun/monaco-editor@0.55.1/node_modules/monaco-editor/esm/vs/editor/editor.main.js"
+      resolve(dirname(wrapper), "../../../monaco-editor/esm/vs/editor/editor.main.js")
     )
-  }, 60_000)
+  }, 180_000)
 
   it.each(["control first", "standalone first"])(
     "keeps opener behavior and options editor-scoped when initialized %s",
