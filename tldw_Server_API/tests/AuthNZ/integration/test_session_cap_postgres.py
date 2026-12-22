@@ -470,13 +470,13 @@ async def test_cap_evicted_session_gets_session_replaced_over_http_postgres(
 
 @pytest.mark.asyncio
 async def test_scheduled_cleanup_keeps_refreshable_login(isolated_test_environment, monkeypatch) -> None:
-    import secrets
-
+    from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
     from tldw_Server_API.tests.helpers.session_cleanup import verify_refresh_after_cleanup
 
     client, _db_name = isolated_test_environment
     username = "pgretention"
-    password = secrets.token_urlsafe(18) + "Aa9!"
+    # A plain random token sometimes contains a run such as "abc" that the policy rejects.
+    password = PasswordService().generate_secure_password(username=username)
     registration = client.post(
         "/api/v1/auth/register",
         json={"username": username, "email": "pgretention@example.com", "password": password},

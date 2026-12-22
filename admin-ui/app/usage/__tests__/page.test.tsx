@@ -551,8 +551,9 @@ describe('UsagePage router analytics status shell', () => {
     render(<UsagePage />);
 
     await screen.findByRole('heading', { name: 'Usage Stats' });
-    const tokenSelect = screen.getByLabelText('Token');
-    await user.selectOptions(tokenSelect, '12');
+    // The token options load separately from the heading.
+    await screen.findByRole('option', { name: 'Ops' });
+    await user.selectOptions(screen.getByLabelText('Token'), '12');
 
     await waitFor(() => {
       expect(routerClientMock.getRouterAnalyticsStatus).toHaveBeenLastCalledWith(
