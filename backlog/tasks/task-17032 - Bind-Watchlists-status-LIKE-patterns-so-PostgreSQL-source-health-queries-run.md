@@ -1,11 +1,13 @@
 ---
 id: TASK-17032
 title: Bind Watchlists status LIKE patterns so PostgreSQL source health queries run
-status: In Progress
+status: Done
 labels:
 - watchlists
 - postgresql
 - bug
+references:
+- tldw_Server_API/app/core/DB_Management/Watchlists_DB.py
 ---
 
 ## Description
@@ -16,29 +18,31 @@ TASK-16951 added parameterised SQL with literal LIKE 'paused%' patterns to Watch
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 count_paused_sources and list_sources with every health filter return correct rows on SQLite and PostgreSQL
-- [ ] #2 get_overview_summary and the batched source-error run count work on PostgreSQL
-- [ ] #3 No parameterised SQL reachable on PostgreSQL in Watchlists_DB.py contains an unescaped literal percent
-- [ ] #4 Focused Watchlists tests, Ruff and Bandit pass on the touched files
+- [x] #1 count_paused_sources and list_sources with every health filter return correct rows on SQLite and PostgreSQL
+- [x] #2 get_overview_summary and the batched source-error run count work on PostgreSQL
+- [x] #3 No parameterised SQL reachable on PostgreSQL in Watchlists_DB.py contains an unescaped literal percent
+- [x] #4 Focused Watchlists tests, Ruff and Bandit pass on the touched files
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 ADR check: ADR required: no. This binds existing literal patterns as query parameters inside one DAL; no module boundary, API, schema or shared placeholder-conversion rule changes.
+Verification: before the fix 6 new PostgreSQL cases and 2 test_configured_store_outages cases failed (SQLite passed); after it all 29 in those two files pass. Focused Watchlists run: 460 passed, 2 failed in test_opml_complete_export.py; both fail identically with dev's Watchlists_DB.py and are repaired by open PR 5960. Ruff and Bandit: no new findings against dev.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Bound the literal LIKE patterns in _source_selection, _count_source_error_runs_batched and the get_overview_summary paused list. Left the shared placeholder conversion alone because existing callers already escape percent signs. Added SQLite/PostgreSQL regression tests.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
