@@ -1846,6 +1846,7 @@ jobs:
           - name: product-watchlists-a-r
             paths: >-
               tldw_Server_API/tests/Watchlists/test_admin_*.py
+              tldw_Server_API/tests/Watchlists/test_article_summary_storage.py
               tldw_Server_API/tests/Watchlists/test_audio_*.py
               tldw_Server_API/tests/Watchlists/test_companion_*.py
               tldw_Server_API/tests/Watchlists/test_dedup_*.py
@@ -3612,6 +3613,7 @@ jobs:
           - name: product-watchlists-a-r
             paths: >-
               tldw_Server_API/tests/Watchlists/test_admin_*.py
+              tldw_Server_API/tests/Watchlists/test_article_summary_storage.py
               tldw_Server_API/tests/Watchlists/test_audio_*.py
               tldw_Server_API/tests/Watchlists/test_companion_*.py
               tldw_Server_API/tests/Watchlists/test_dedup_*.py
@@ -5150,6 +5152,7 @@ jobs:
           - name: product-watchlists-a-r
             paths: >-
               tldw_Server_API/tests/Watchlists/test_admin_*.py
+              tldw_Server_API/tests/Watchlists/test_article_summary_storage.py
               tldw_Server_API/tests/Watchlists/test_audio_*.py
               tldw_Server_API/tests/Watchlists/test_companion_*.py
               tldw_Server_API/tests/Watchlists/test_dedup_*.py
