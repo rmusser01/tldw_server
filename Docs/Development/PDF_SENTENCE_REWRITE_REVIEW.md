@@ -2,7 +2,7 @@
 
 21 December 2026 · [PR #3480](https://github.com/rmusser01/tldw_server/pull/3480) · TASK-15505.58, search update TASK-15505.59
 
-**First answers did not improve. Mandate stayed at 77 usable out of 90. Rewriting the sentences the citation check disputed raised it to 83.** On five fresh PDFs, 30 of 60 answers were usable before and after rewriting. Five of those ten questions lacked a required fact that search had missed, and a rewrite cannot supply it. [Search has since been changed](#search-fix-after-the-trial), but no answers have been written with it yet.
+**First answers did not improve. Mandate stayed at 77 usable out of 90. Rewriting the sentences the citation check disputed raised it to 83.** On five fresh PDFs, 30 of 60 answers were usable before and after rewriting. Five of those ten questions lacked a required fact that search had missed, and a rewrite cannot supply it. [Search has since been changed](#search-fix-after-the-trial). The [next trial](PDF_SEARCH_POOL_REVIEW.md) tested it and found no gain on Mandate.
 
 ## Results
 

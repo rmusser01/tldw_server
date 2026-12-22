@@ -1,0 +1,301 @@
+{
+  "schema_version": 1,
+  "documents": [
+    {
+      "id": "radon",
+      "url": "https://www.epa.gov/sites/default/files/2016-12/documents/2016_a_citizens_guide_to_radon.pdf",
+      "source_sha256": "debdf8202700bad456c44a68d9055cfa787b72f1ee064d3b67614f3efe0c9492",
+      "pdf_pages": 16,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare short-term and long-term radon tests. Give how long each kind stays in the home, which one better shows the year-round average and why, and when to use each one as the follow-up after a first result of 4 pCi/L or higher. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 5,
+              "extracted_page_sha256": "bd8a00789e8a073d8264a4bda03b63d10fd1d28b5495e3ed793fd3396331976a"
+            },
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "731f6c37bd0444f7a2eebeee626906229921a7a65ac4d5b367e6fc5c1c0d3bc5"
+            }
+          ],
+          "expected_source_facts": [
+            "Short-term tests stay in the home for two to 90 days. Long-term tests stay for more than 90 days.",
+            "A long-term test is more likely to show the year-round average, because radon levels vary from day to day and season to season.",
+            "For the follow-up, take a long-term test for a better understanding of the year-round average, or a second short-term test if results are needed quickly or the first result was more than twice the action level."
+          ],
+          "evidence_anchors": [
+            "more than 90 days",
+            "season to season",
+            "second short-term test"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about radon in household water. Include which kinds of water source are more likely to have the problem, what to test before testing the water, how the risk from radon entering through soil compares with the risk from water, how most of the risk from radon in water reaches people, and how the two treatment methods differ. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "0970039d1a67d65dbb1f3eb85d0e429a58070091276dc7a5e95765f0f499845b"
+            }
+          ],
+          "expected_source_facts": [
+            "It is more likely with ground water, such as a private well or a public system that uses ground water, and not usually a problem with surface water.",
+            "Test the air in the home first.",
+            "Radon entering through soil is usually a much larger risk than radon entering through water.",
+            "Most of the risk comes from radon released into the air when water is used for showering and other household purposes.",
+            "Point-of-entry treatment removes radon before the water enters the home. Point-of-use treatment works at the tap on a small portion of the water and does not reduce the risk from breathing released radon."
+          ],
+          "evidence_anchors": [
+            "surface water",
+            "showering",
+            "Point-of-use"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "storms",
+      "url": "https://www.weather.gov/media/owlie/ttl6-10.pdf",
+      "source_sha256": "ea0c073826bb64386712d322a547bce1592a7f9e9c5edae5cf3ae8261180466a",
+      "pdf_pages": 20,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare a Tornado Watch with a Tornado Warning, saying what each one means and what danger a warning indicates. Then give the safest places to shelter from a tornado, the best alternative when none of those is available, and what people in mobile homes should do. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 13,
+              "extracted_page_sha256": "e4fcf8adf53b238cea3baa3069e25c441648da92e4b028c5ac1da6382f738617"
+            },
+            {
+              "pdf_page": 15,
+              "extracted_page_sha256": "067e01044a754854949038d12e613677da09af43e5a2ebf9929c2e172347d3b8"
+            }
+          ],
+          "expected_source_facts": [
+            "A watch means tornadoes are possible in the area (conditions are favorable).",
+            "A warning means a tornado is occurring or likely within minutes (spotted or indicated by radar), with imminent danger to life and property.",
+            "The safest places are an underground shelter, basement or safe room. Otherwise use a small, windowless interior room or hallway on the lowest level of a sturdy building.",
+            "People in mobile homes should abandon them and go to the nearest sturdy building or shelter immediately."
+          ],
+          "evidence_anchors": [
+            "tornadoes are possible",
+            "imminent danger",
+            "windowless interior room",
+            "Abandon mobile homes"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about lightning safety. Include how to estimate the distance to a lightning strike, one kind of shelter that protects people and one that does not, how long to stay inside after the last thunder, one thing to avoid indoors, and whether it is safe to touch someone who has been struck. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "4e46ab094ee45a90a9db56988ad97c381adcf9413e08e642435703898ef1dcdc"
+            },
+            {
+              "pdf_page": 12,
+              "extracted_page_sha256": "ff5f58b3a2f547c4f19f2711a3ac559c867a8c642e00b9477d9ed1723a00e902"
+            }
+          ],
+          "expected_source_facts": [
+            "Count the seconds between the flash and the thunder and divide by 5 to get the distance in miles.",
+            "A fully enclosed building with wiring and plumbing (or a hard-topped metal vehicle) protects. Sheds, picnic shelters, tents and covered porches do not.",
+            "Stay inside until 30 minutes after the last rumble of thunder.",
+            "One of: corded phones; electrical equipment, wiring or water pipes; baths, showers or other plumbing.",
+            "Lightning victims carry no electrical charge and should be helped immediately."
+          ],
+          "evidence_anchors": [
+            "by 5",
+            "covered porches",
+            "30 minutes after",
+            "carry no electrical charge"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "terms",
+      "url": "https://www.copyright.gov/circs/circ15a.pdf",
+      "source_sha256": "6ff3c5612e1cd56469b3eb7d35eba7fd3374843d82744c63ab909225f53b7aef",
+      "pdf_pages": 4,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare how long copyright lasts for a work by one named author created after 1977 with how long it lasts for a work made for hire. Then explain the minimum protection given to works that existed on January 1, 1978 but had been neither published nor registered, including both end dates. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 1,
+              "extracted_page_sha256": "7885ea8f8d7b7c53bbd036dcf3094c578e7957eb4d06bec85989c0a398c05669"
+            },
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "d0a0031681a3460352d6621131d823dc3babf9288e0aabe045fae31f3482f4da"
+            }
+          ],
+          "expected_source_facts": [
+            "One named author: the author's life plus 70 years.",
+            "Work made for hire: 95 years from first publication or 120 years from creation, whichever is shorter.",
+            "Unpublished, unregistered existing works were guaranteed at least 25 years. Their copyright could not expire before December 31, 2002, and if published before that date it extends another 45 years, through the end of 2047."
+          ],
+          "evidence_anchors": [
+            "95 years from",
+            "at least 25 years",
+            "end of 2047"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about copyright renewal for older United States works. Include the length of the first and renewal terms under the 1909 act, the maximum total term now for works already protected before 1978, what happened to works from 1950 to 1963 that were not renewed in time, how works from 1964 to 1977 are treated, and which published works are now in the public domain. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "d0a0031681a3460352d6621131d823dc3babf9288e0aabe045fae31f3482f4da"
+            },
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "02a23279d2ff7658cfffddfdf63df346d37d51dedeecd13e8eeb89d5aa05a9b1"
+            }
+          ],
+          "expected_source_facts": [
+            "Under the 1909 act the first term was 28 years and the renewal term was 28 years.",
+            "The maximum total term is now 95 years (28 plus 67).",
+            "Works copyrighted from 1950 to 1963 that were not renewed in time expired at the end of their 28th year, and protection was lost permanently.",
+            "Works from 1964 to 1977 are renewed automatically, and renewal registration is optional.",
+            "All works published in the United States before January 1, 1931 are in the public domain."
+          ],
+          "evidence_anchors": [
+            "renewal term of 28 years",
+            "lost permanently",
+            "optional",
+            "January 1, 1931"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "yellowstone",
+      "url": "https://pubs.usgs.gov/fs/2005/3024/fs2005-3024.pdf",
+      "source_sha256": "a6677df7d4f948b6c6b233934180b490069aa825cccd515c344f00eefcec7759",
+      "pdf_pages": 6,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare a large caldera-forming eruption at Yellowstone with a lava flow there. For each, say how likely it is, when the last one happened, and what its effects would be and how far they would reach. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 2,
+              "extracted_page_sha256": "d54139dae12ce29b0e2f53ee9cde169e95ec5439d2cf9e38ecfee35d495cea01"
+            },
+            {
+              "pdf_page": 3,
+              "extracted_page_sha256": "574e706d7226620ae28eca198c1dc7b3e47ec523c458efe7642d30e0011fc2af"
+            }
+          ],
+          "expected_source_facts": [
+            "A lava flow is more likely. The probability of a large caldera-forming eruption within the next few thousand years is exceedingly low.",
+            "The last caldera-forming eruption was 640,000 years ago. The last lava flow was about 70,000 years ago.",
+            "A caldera-forming eruption would have worldwide effects, with thick ash over vast areas of the United States and gases that could affect global climate.",
+            "A lava flow could cause havoc in the park, such as fires and lost roads and facilities, while more distant areas would probably remain largely unaffected."
+          ],
+          "evidence_anchors": [
+            "exceedingly low",
+            "70,000 years",
+            "worldwide",
+            "largely unaffected"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a general reader about hydrothermal explosions at Yellowstone. Include what causes them, one example with its date, the size and location of the largest crater documented in the world, whether the large ones of the past 16,000 years were followed by eruptions of magma, and whether scientists can reliably predict them. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 4,
+              "extracted_page_sha256": "5cf551080a4484b18e22fb69915549bbab15a2f316e41b53f7d0e45f2aebb4cb"
+            },
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "52d1000926fc44afd9c7b45e1ad7c0067f1246946f7112a1931c8092e44206f4"
+            }
+          ],
+          "expected_source_facts": [
+            "When pressure confining very hot deep water drops quickly, the water suddenly boils into steam and explodes.",
+            "One example with its date, such as Porkchop Geyser in 1989, Excelsior Geyser in the 1880s and early 1890s, or the Nymph Lake fissure in 2003.",
+            "The largest documented crater is 1.5 miles (2.6 km) across, at Mary Bay on the north edge of Yellowstone Lake.",
+            "None of the large events of the past 16,000 years was followed by an eruption of magma.",
+            "Reliably predicting them remains a challenge."
+          ],
+          "evidence_anchors": [
+            "Mary Bay",
+            "suddenly boil",
+            "past 16,000 years",
+            "remains a challenge"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cyber",
+      "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.1300.pdf",
+      "source_sha256": "1e77c1bd63d1e15c48c870b7c17b7c9a2edf6bd5103b0940e72828515c9f1881",
+      "pdf_pages": 9,
+      "cases": [
+        {
+          "id": "Q1",
+          "question": "Compare the Respond and Recover Functions in the NIST small business guide. For each, give its purpose and two things it says to assess. Then name three things a basic incident response plan should include and three elements of a recovery playbook. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 7,
+              "extracted_page_sha256": "666fed64082b82c9d8cdaca30172435fa184eb2c5374837be54a3865a7463a39"
+            },
+            {
+              "pdf_page": 8,
+              "extracted_page_sha256": "2cf5f2f0be8b8fc2a20014912f69ca4f76b212d2038b0a9feb54c88a46b551a5"
+            }
+          ],
+          "expected_source_facts": [
+            "Respond supports taking action on a detected incident. Recover covers restoring assets and operations affected by an incident.",
+            "Respond: assess the ability to respond, and assess the incident's severity, what happened or its root cause. Recover: assess what happened through an after-action report, and assess the integrity of backed-up data and assets before restoring from them.",
+            "Response plan: a business champion, who to call, and what, when and how to report.",
+            "Recovery playbook, three of: formal recovery processes; documentation of how critical resources are; documentation of systems that process and store information; a list of responsible personnel; a recovery communications plan."
+          ],
+          "evidence_anchors": [
+            "business champion",
+            "after-action report",
+            "root cause",
+            "recovery communications plan"
+          ]
+        },
+        {
+          "id": "Q2",
+          "question": "Write a 110–160 word summary for a small business owner about preventing and spotting cyberattacks. Include who should have access to sensitive information, what the guide says about multi-factor authentication and which accounts to start with, two other protective steps, two common signs of an incident, and what to do if the business cannot monitor its own networks. Cite the source.",
+          "source_pages": [
+            {
+              "pdf_page": 5,
+              "extracted_page_sha256": "82342b71955a05c623f44995d36446cdf24a7410a5c594fabff111b188b00eb5"
+            },
+            {
+              "pdf_page": 6,
+              "extracted_page_sha256": "21cc0aae7588c8292c56719fdfb39092647eca7119292193b5d0cefd6b537d5c"
+            }
+          ],
+          "expected_source_facts": [
+            "Restrict sensitive information to employees who need it to do their jobs.",
+            "Require multi-factor authentication on all accounts that offer it, starting with accounts that can access the most sensitive information.",
+            "Two of: password managers, changing default manufacturer passwords, updating and patching software, backing up data and testing backups, full-disk encryption, staff training, antivirus software.",
+            "Two of: loss of usual access, unusually sluggish network, antivirus alerts, multiple failed logins, many bounced emails with suspicious content, unusual network traffic.",
+            "Engage a service provider to monitor computers and networks for suspicious activity."
+          ],
+          "evidence_anchors": [
+            "need it to do their jobs",
+            "most sensitive information",
+            "sluggish network",
+            "engaging a service provider"
+          ]
+        }
+      ]
+    }
+  ]
+}
