@@ -1162,6 +1162,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     summary: WorkspaceSourceStatusListResponse["summary"]
     matches: ReturnType<typeof matchWorkspaceSourceStatuses>
     selectionExplicit?: boolean
+    userId?: string | number | null
     changedSources?: Set<string>
   } | null>(null)
   const [workspaceCapabilities, setWorkspaceCapabilities] =
@@ -1234,6 +1235,8 @@ const ResearchWorkspaceBody: React.FC = () => {
   const isOwnedWorkspace = activeWorkspaceOrigin?.kind === "server-owned"
   const serverWorkspace = useWorkspaceStore((s) => s.serverWorkspace)
   const workspaceScopeKey = serverWorkspace?.scopeKey
+  // A local workspace names no account; every other view binds one request scope.
+  const isAccountBound = isOwnedWorkspace || !!serverWorkspace
   const workspaceViewKey = JSON.stringify([
     workspaceId,
     workspaceScopeKey,
@@ -2312,7 +2315,8 @@ const ResearchWorkspaceBody: React.FC = () => {
           sourceStatus, current.sources, !isOwnedWorkspace && !current.serverWorkspace
         )
         setWorkspaceSourceStatus({
-          view: workspaceView, summary: sourceStatus.summary, matches, selectionExplicit
+          view: workspaceView, summary: sourceStatus.summary, matches, selectionExplicit,
+          userId: statusConnection.current?.options?.requestScope?.userId
         })
         for (const local of current.sources) {
           const source = matches.get(local.id)
@@ -2338,28 +2342,33 @@ const ResearchWorkspaceBody: React.FC = () => {
       try {
         const statusProjectionErrors: string[] = []
         let refreshed: ReturnType<typeof matchWorkspaceSourceStatuses> | undefined
-        // Bind once per owned view, not once per poll or recovery attempt.
+        // Bind once per view, not once per poll or recovery attempt.
         const connection = statusConnection.current
         if (!connection || connection.controller.signal.aborted) return
-        if (activeWorkspaceOrigin?.kind === "server-owned" && !connection.options) {
+        if (isAccountBound && !connection.options) {
           const snapshot = await loadServicePromptSnapshot([], { signal: connection.controller.signal })
           if (cancelled || connection.controller.signal.aborted || requestSeq !== workspaceStatusRequestSeqRef.current) {
             snapshot.release()
             return
           }
           const { config, userId } = snapshot.requestScope
-          const owner = activeWorkspaceOrigin.scope
-          const transport = resolveBrowserRequestTransport({ config, path: "/" })
-          const serverBase = transport.kind === "same-origin" ? window.location.origin : normalizeHttpBase(config.serverUrl)
-          const cookieSession = isCookieSessionBrowserTransport({
-            ...config, transportMode: transport.mode, transportKind: transport.kind, pageOrigin: window.location.origin
-          })
-          const organizationId = cookieSession || config.orgId == null ? null : String(config.orgId)
-          // Single-user snapshots identify the credential, not the profile ID verified at opening.
-          const principal = userId === null && config.authMode === "single-user" ? owner.principalId : userId
-          if (snapshot.scopeInvalidatedSignal.aborted || snapshot.scopeSignal.aborted ||
-            String(principal) !== owner.principalId || serverBase !== owner.serverBase ||
-            organizationId !== (owner.organizationId ?? null)) {
+          let principal = userId
+          // The installed scope key names the server, organization and account that opened the workspace.
+          let ownsView = snapshot.scopeKey === workspaceScopeKey
+          if (activeWorkspaceOrigin?.kind === "server-owned") {
+            const owner = activeWorkspaceOrigin.scope
+            const transport = resolveBrowserRequestTransport({ config, path: "/" })
+            const serverBase = transport.kind === "same-origin" ? window.location.origin : normalizeHttpBase(config.serverUrl)
+            const cookieSession = isCookieSessionBrowserTransport({
+              ...config, transportMode: transport.mode, transportKind: transport.kind, pageOrigin: window.location.origin
+            })
+            const organizationId = cookieSession || config.orgId == null ? null : String(config.orgId)
+            // Single-user snapshots identify the credential, not the profile ID verified at opening.
+            principal = userId === null && config.authMode === "single-user" ? owner.principalId : userId
+            ownsView = String(principal) === owner.principalId && serverBase === owner.serverBase &&
+              organizationId === (owner.organizationId ?? null)
+          }
+          if (snapshot.scopeInvalidatedSignal.aborted || snapshot.scopeSignal.aborted || !ownsView) {
             snapshot.release()
             retireStatusView()
             return
@@ -2503,7 +2512,7 @@ const ResearchWorkspaceBody: React.FC = () => {
     const resume = () => {
       if (document.visibilityState !== "hidden") void refreshWorkspaceStatusProjection()
     }
-    if (isOwnedWorkspace) {
+    if (isAccountBound) {
       document.addEventListener("visibilitychange", resume)
       window.addEventListener("online", resume)
     }
@@ -2518,6 +2527,8 @@ const ResearchWorkspaceBody: React.FC = () => {
   }, [
     isStoreHydrated,
     isOwnedWorkspace,
+    isAccountBound,
+    workspaceScopeKey,
     workspaceServerReady,
     workspaceView,
     activeWorkspaceOrigin,
@@ -2535,18 +2546,20 @@ const ResearchWorkspaceBody: React.FC = () => {
 
   const pendingVectorCommands = React.useRef(new Map<string, typeof workspaceView>())
   const vectorCommands = React.useMemo(() => {
-    if (!statusGuardrailsEnabled || !ownedWorkspaceReady || !workspaceId ||
-      activeWorkspaceOrigin?.kind !== "server-owned" || workspaceSourceStatus?.view !== workspaceView ||
+    if (!statusGuardrailsEnabled || !workspaceServerReady || !workspaceId ||
+      workspaceSourceStatus?.view !== workspaceView ||
       typeof tldwClient.submitWorkspaceVectorCommand !== "function") return
-    const expectedUserId = activeWorkspaceOrigin.scope.principalId
-    if (expectedUserId == null) return
+    // Only a bound view has a user; null means the scope could not verify one.
+    if (workspaceSourceStatus.userId == null) return
+    const expectedUserId = String(workspaceSourceStatus.userId)
 
     const currentSource = (source: WorkspaceSource) => {
       const state = useWorkspaceStore.getState()
       if (!isMountedRef.current || currentWorkspaceViewRef.current !== workspaceView ||
         retiredStatusView.current === workspaceView || state.workspaceId !== workspaceId ||
         state.activeWorkspaceOrigin !== activeWorkspaceOrigin || state.ownedWorkspaceAttempt ||
-        state.ownedWorkspaceBundle?.workspace.id !== workspaceId) return
+        (isOwnedWorkspace ? state.ownedWorkspaceBundle?.workspace.id !== workspaceId
+          : state.serverWorkspace?.scopeKey !== workspaceScopeKey)) return
       return state.sources.find(item => item.id === source.id && item.mediaId === source.mediaId)
     }
     const isCurrent = (source: WorkspaceSource) => {
@@ -2609,8 +2622,8 @@ const ResearchWorkspaceBody: React.FC = () => {
       }
     }
     return { scopeKey: workspaceView.key, isCurrent, submit }
-  }, [activeWorkspaceOrigin, ownedWorkspaceReady, projectSource, retireStatusView, statusGuardrailsEnabled,
-    workspaceId, workspaceSourceStatus, workspaceView])
+  }, [activeWorkspaceOrigin, isOwnedWorkspace, projectSource, retireStatusView, statusGuardrailsEnabled,
+    workspaceId, workspaceScopeKey, workspaceServerReady, workspaceSourceStatus, workspaceView])
 
   const refreshWorkspaceStorageUsage = React.useCallback(async () => {
     if (typeof window === "undefined") return
