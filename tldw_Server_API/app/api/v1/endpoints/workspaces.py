@@ -2481,7 +2481,7 @@ async def list_workspace_file_inventory_items(
 @router.get(
     "/{workspace_id}/sources/{source_id}/preview",
     response_model=WorkspaceSourcePreviewResponse,
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="Preview workspace source content and evidence",
 )
 async def get_source_preview(
@@ -2776,7 +2776,7 @@ async def get_workspace_output_status(
 @router.get(
     "/{workspace_id}/artifacts",
     response_model=list[WorkspaceArtifactResponse],
-    dependencies=[Depends(WORKSPACES_READ_RATE_LIMIT), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_READ_RATE_LIMIT)],
     summary="List workspace artifacts",
 )
 async def list_artifacts(
@@ -2797,7 +2797,7 @@ async def list_artifacts(
     "/{workspace_id}/artifacts",
     response_model=WorkspaceArtifactResponse,
     status_code=201,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Add artifact to workspace",
 )
 async def add_artifact(
@@ -2820,7 +2820,7 @@ async def add_artifact(
 @router.put(
     "/{workspace_id}/artifacts/{artifact_id}",
     response_model=WorkspaceArtifactResponse,
-    dependencies=[Depends(WORKSPACES_WRITE_RATE_LIMIT), Depends(require_expected_user)],
+    dependencies=[Depends(require_expected_user), Depends(WORKSPACES_WRITE_RATE_LIMIT)],
     summary="Update workspace artifact",
 )
 async def update_artifact(

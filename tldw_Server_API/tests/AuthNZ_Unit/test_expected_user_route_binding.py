@@ -90,4 +90,7 @@ def test_expected_user_guard_is_bound_only_to_scope_bound_routes() -> None:
         ("workspaces", "POST", "/{workspace_id}/notes"),
         ("workspaces", "PUT", "/{workspace_id}/notes/{note_id}"),
         ("workspaces", "DELETE", "/{workspace_id}/notes/{note_id}"),
+        ("workspaces", "GET", "/{workspace_id}/sources/{source_id}/preview"),
+        ("workspaces", "POST", "/{workspace_id}/artifacts"),
+        ("workspaces", "PUT", "/{workspace_id}/artifacts/{artifact_id}"),
     }
