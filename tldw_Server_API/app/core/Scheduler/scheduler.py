@@ -19,6 +19,7 @@ from .config import SchedulerConfig, get_config
 from .core.leader_election import LeaderElection
 from .core.worker_pool import WorkerPool
 from .core.write_buffer import SafeWriteBuffer
+from .recurring_skip import RecurringSkip
 from .services import DependencyService, LeaseService, PayloadService
 
 # An already-cancelled task can be cancelled again, while every settled state
@@ -181,7 +182,8 @@ class Scheduler:
                      metadata: Optional[dict[str, Any]] = None,
                      max_retries: Optional[int] = None,
                      auth_context: Optional[AuthContext] = None,
-                     recurring_occurrence: Optional[str] = None) -> str:
+                     recurring_occurrence: Optional[str] = None,
+                     recurring_skip: Optional[RecurringSkip] = None) -> str:
         """
         Submit a task to the scheduler.
 
@@ -194,12 +196,15 @@ class Scheduler:
             idempotency_key: Idempotency key for deduplication
             metadata: Additional metadata
             max_retries: Optional retry override for this submission
+            recurring_occurrence: Stable identity for one scheduled UTC slot.
+            recurring_skip: Internal recurring dispatch guard for independent cron tasks.
             auth_context: Authorization context for the request
 
         Returns:
             Task ID
         """
-        if not self._started or self.backend is None:
+        backend: QueueBackend | None = self.backend
+        if not self._started or backend is None:
             raise SchedulerError("Scheduler not started")
 
         if recurring_occurrence is not None and (not recurring_occurrence or idempotency_key or depends_on):
@@ -221,8 +226,16 @@ class Scheduler:
             return existing_task_id
         if task is None:
             raise SchedulerError("Task submission is not ready")
+
         if recurring_occurrence:
-            return await self.backend.enqueue_occurrence(task, recurring_occurrence)
+            if recurring_skip is None:
+                return await backend.enqueue_occurrence(task, recurring_occurrence)
+            # A replay must not replace the guard for a later, active occurrence.
+            if await backend.prepare_occurrence(task, recurring_occurrence):
+                return task.id
+            await recurring_skip.claim(backend, task)
+            async with asyncio.timeout(60):
+                return await backend.enqueue_occurrence(task, recurring_occurrence)
 
         commit_keyed = task.idempotency_key is not None
         if commit_keyed and depends_on:
@@ -252,9 +265,15 @@ class Scheduler:
                 # If detection can't be completed (e.g., due to buffered tasks), skip here
                 pass
 
+        if recurring_skip is not None:
+            # Publish directly so admission can inspect the exact task after a restart.
+            await recurring_skip.claim(backend, task)
+            async with asyncio.timeout(60):
+                return await backend.enqueue(task)
+
         # The backend decides which physical task ID a keyed submission returns.
         if commit_keyed:
-            return await self.backend.enqueue(task)
+            return await backend.enqueue(task)
 
         # Add to write buffer
         if self.write_buffer is None:

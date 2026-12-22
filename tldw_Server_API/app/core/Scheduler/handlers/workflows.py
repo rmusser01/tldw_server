@@ -23,6 +23,7 @@ from tldw_Server_API.app.core.DB_Management.DB_Manager import (
 )
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
 from tldw_Server_API.app.core.Scheduler.base.registry import task
+from tldw_Server_API.app.core.Scheduler.recurring_skip import current_skip_run_id
 from tldw_Server_API.app.core.Workflows.engine import RunMode, WorkflowEngine
 from tldw_Server_API.app.core.Watchlists.briefing_delivery import (
     BriefingArtifactsNotReadyError,
@@ -133,7 +134,16 @@ async def workflow_run(payload: dict[str, Any]) -> dict[str, Any]:
     validation_mode = str(payload.get("validation_mode") or "block")
 
     # Create run
-    run_id = resume_run_id or __import__("uuid").uuid4().hex
+    scheduled_id = current_skip_run_id()
+    run_id = resume_run_id or scheduled_id or __import__("uuid").uuid4().hex
+    previous = await asyncio.to_thread(db.get_run, scheduled_id) if scheduled_id and not resume_run_id else None
+    if previous is not None:
+        if str(previous.user_id) != user_id or previous.tenant_id != tenant_id:
+            raise ValueError("workflow_run: scheduled run not found")
+        # A reclaimed lease can find a row created just before an interrupted
+        # engine handoff. Reuse that queued ID and its quota admission.
+        if previous.status != "queued":
+            return {"run_id": scheduled_id, "status": previous.status}
     if resume_run_id:
         existing_run = db.get_run(resume_run_id)
         if (
@@ -143,7 +153,7 @@ async def workflow_run(payload: dict[str, Any]) -> dict[str, Any]:
         ):
             raise ValueError("workflow_run: resume run not found")
         db.update_run_metadata(resume_run_id, metadata)
-    else:
+    elif previous is None:
         from tldw_Server_API.app.core.Usage.quota_checks import workflows_runs_consume
 
         # The check and the daily-ledger write are one atomic operation keyed by
@@ -189,7 +199,12 @@ async def workflow_run(payload: dict[str, Any]) -> dict[str, Any]:
             retry_resume=True,
         )
     else:
-        engine.submit(run_id, mode=mode)
+        try:
+            engine.submit(run_id, mode=mode)
+        except Exception:
+            if scheduled_id:
+                await asyncio.to_thread(db.fail_unsubmitted_run, run_id)
+            raise
 
     # Optionally wait for terminal state when mode=sync
     if mode == RunMode.SYNC:
