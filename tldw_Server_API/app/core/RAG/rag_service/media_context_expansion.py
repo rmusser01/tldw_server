@@ -97,6 +97,133 @@ def _sentence_end(content: str, end: int, limit: int, page_map: list[dict[str, A
     return end + match.end()
 
 
+# A single capital or a short title before a period is an abbreviation, not the end of a sentence.
+_SENTENCE_STOP = re.compile(
+    r"(?<!\b[A-Z])(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!\bMrs)(?<!\bNo)(?<!\bvs)(?<!\bFig)(?<!\bSec)"
+    r"""[.!?]["'”’)\]*_]*(?:[ ]?<sup>[^<\n]{0,40}</sup>)?["'”’)\]*_]*(?=\s+[^a-z\s]|\s*\Z)"""
+)
+_LIST_ITEM = re.compile(r"[ \t]*(?:[-+*•]|\d{1,3}[.)])[ \t]+\S")
+# Text blocks end at a blank line, unless a sentence plainly runs on, and before each list item, row or heading.
+_BLOCK_BREAK = re.compile(
+    r"\n\n(?![a-z])|(?<=[^a-z,\n])\n\n|\n(?=[ \t]*(?:#|\||[-+*•][ \t]|\d{1,3}[.)][ \t]))"
+)
+
+
+def _sentence_bounds(
+    content: str, start: int, end: int, floor: int, limit: int, page_map: list[dict[str, Any]],
+) -> tuple[int, int]:
+    """Finish a sentence, list item or table row cut at either edge, within one verified page and section."""
+    lower = next((p["start_char"] for p in page_map if p["start_char"] <= start < p["end_char"]), start)
+    upper = next((p["end_char"] for p in page_map if p["start_char"] < end <= p["end_char"]), end)
+    lower, upper = max(lower, floor, start - 320), min(upper, limit, end + 320)
+
+    breaks = [m.end() for m in _BLOCK_BREAK.finditer(content, max(0, lower - 2), start) if m.end() >= lower]
+    if not breaks and (lower == 0 or content[lower - 1] == "\n"):
+        breaks = [lower]
+    begin = breaks[-1] if breaks else lower
+    stops = [m.end() for m in _SENTENCE_STOP.finditer(content, begin, min(len(content), start + 2))
+             if m.end() <= start]
+    if stops:
+        begin = stops[-1]
+    if (stops or breaks) and content[begin:start].strip():
+        start = begin + len(content[begin:start]) - len(content[begin:start].lstrip())
+
+    # The seed can already end with a complete sentence; look past its edge so "3." in "3.5" is not one.
+    tail = max(start, end - 80)
+    text_end = tail + len(content[tail:end].rstrip())
+    if any(m.end() == text_end for m in _SENTENCE_STOP.finditer(content, tail, min(len(content), end + 8))):
+        return start, end
+    block = _BLOCK_BREAK.search(content, text_end, min(len(content), upper + 3))
+    stop = max(end, block.start()) if block else upper
+    if stop > upper or not content[end:stop].strip():
+        return start, end
+    sentence = _SENTENCE_STOP.search(content, end, stop if block else min(len(content), upper + 2))
+    if sentence and sentence.end() <= upper:
+        return start, sentence.end()
+    line = content[content.rfind("\n", 0, end) + 1:stop]
+    if block and (_LIST_ITEM.match(line) or line.startswith("|") or not re.search(r"[a-z,]\s*$", line)):
+        return start, stop
+    return start, end
+
+
+def _list_end(content: str, start: int, end: int, limit: int, page_map: list[dict[str, Any]]) -> int:
+    """Keep the rest of a short list whose lead-in or first items were retrieved; never part of a longer one."""
+    page_end = next((p["end_char"] for p in page_map if p["start_char"] < end <= p["end_char"]), end)
+    upper = min(page_end, limit)
+    text = content[start:end].rstrip()
+    if not (text.endswith(":") or _LIST_ITEM.match(text[text.rfind("\n") + 1:])):
+        return end
+    cursor = start + len(text)
+    while gap := re.match(r"\n{1,2}(?=[ \t]*(?:[-+*•]|\d{1,3}[.)])[ \t]+\S)", content[cursor:cursor + 80]):
+        item = cursor + gap.end()
+        if item >= upper:
+            break
+        block = _BLOCK_BREAK.search(content, item, min(len(content), end + 643))
+        cursor = min(block.start() if block else len(content), upper)
+        if cursor > end + 640:
+            return end
+    return max(end, cursor)
+
+
+def _complete_edges(
+    documents: list[Document], content: str, page_map: list[dict[str, Any]], media_id: str,
+) -> list[Document]:
+    """Finish text cut at a chunk edge, keeping the matched range so ranking still scores the original hit."""
+    finished = []
+    for doc in documents:
+        start, end, metadata = doc.start_char, doc.end_char, doc.metadata or {}
+        if (start is None or end is None or metadata.get("media_id") != media_id
+                or metadata.get("chunk_type") == "table" or content[start:end] != doc.content):
+            finished.append(doc)
+            continue
+        floor, limit = _integer(metadata.get("section_start")), _integer(metadata.get("section_end"))
+        floor = floor if floor is not None and 0 <= floor <= start else 0
+        limit = limit if limit is not None and end <= limit <= len(content) else len(content)
+        left, right = start, end
+        if metadata.get("retrieval_method") == "vector":
+            left, right = _sentence_bounds(content, start, end, floor, limit, page_map)
+            right = _list_end(content, left, right, limit, page_map)
+        elif metadata.get("chunk_type") == "text" and doc.content.rstrip().endswith(":"):
+            right = _list_end(content, start, end, limit, page_map)
+        spans = page_spans_for_range(page_map, left, right)
+        if (left, right) == (start, end) or not spans:
+            finished.append(doc)
+            continue
+        page = spans[0]["page_number"]
+        finished.append(replace(
+            doc, content=content[left:right], start_char=left, end_char=right, page_number=page,
+            metadata={"matched_start_char": start, "matched_end_char": end, **metadata,
+                      "start_char": left, "end_char": right, "page_spans": spans, "page_number": page,
+                      "ranked_start_char": start, "ranked_end_char": end},
+        ))
+    return finished
+
+
+def ranking_view(documents: list[Document]) -> list[Document]:
+    """Show the ranker each hit without the text added to finish it, so a completed edge cannot reorder results."""
+    view = []
+    for doc in documents:
+        metadata = getattr(doc, "metadata", None) or {}
+        start, end = metadata.get("ranked_start_char"), metadata.get("ranked_end_char")
+        # A redacted or sanitized passage no longer lines up with its offsets, so rank it as it stands.
+        if start is None or end is None or len(doc.content) != doc.end_char - doc.start_char:
+            view.append(doc)
+        else:
+            view.append(replace(doc, content=doc.content[start - doc.start_char:end - doc.start_char],
+                                start_char=start, end_char=end))
+    return view
+
+
+def restore_completed(ranked: list[Document], completed: list[Document]) -> list[Document]:
+    """Put the finished text back on ranked hits, keeping their order, scores and metadata."""
+    full = {doc.id: doc for doc in completed if "ranked_start_char" in (getattr(doc, "metadata", None) or {})}
+    return [
+        replace(doc, content=full[doc.id].content, start_char=full[doc.id].start_char, end_char=full[doc.id].end_char)
+        if doc.id in full else doc
+        for doc in ranked
+    ]
+
+
 _TABLE_LABEL = re.compile(r"\btable[ \t]+([0-9]{1,5}(?:\.[0-9]{1,5})?[a-z]?)\b(?![./–—-]\w)", re.I)
 _TABLE_RULE = re.compile(r"\|(?:[ \t]*:?-{3,}:?[ \t]*\|){2,}")
 
@@ -1146,6 +1273,8 @@ async def expand_media_context(
                         _prioritize_pdf_detail(output, query, owned[0], owned[1], owned[2], neighbor_budget, target)
                 else:
                     _prioritize_pdf_detail(output, query, owned[0], owned[1], owned[2], neighbor_budget, None)
+            if owned and isinstance(owned[0], str) and owned[1] and owned[2]["type"] == "pdf":
+                output = _complete_edges(output, owned[0], owned[1], owned[2]["media_id"])
         stats["siblings_added_count"] = len(incorporated)
         return output, stats
 

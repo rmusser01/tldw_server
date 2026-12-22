@@ -89,3 +89,37 @@ def test_local_reranker_reads_a_whole_chunk():
     chunk = "Harbor history. " * 90 + "The late renewal fee is $40."
     reranker._score("late renewal fee", [Document(id="chunk", content=chunk, metadata={}, source=DataSource.MEDIA_DB)])
     assert seen[0]["text"].endswith("The late renewal fee is $40.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ranked", "failed", "redacted"])
+async def test_ranking_scores_the_original_hit_and_returns_the_finished_passage(monkeypatch, outcome):
+    """Text added to finish a cut sentence must not change which passages win a slot."""
+    full = "Permits last a year unless the board extends them."
+    cut = "Permits last a year "
+    content = "Permits last a year unless [REDACTED] extends them." if outcome == "redacted" else full
+    finished = Document(
+        id="finished", content=content, source=DataSource.MEDIA_DB, score=0.5, start_char=100, end_char=150,
+        metadata={"media_id": 1, "ranked_start_char": 100, "ranked_end_char": 120},
+    )
+    seen = []
+
+    async def retrieve(*args, **kwargs):
+        return [passage("other", 2000, 2500), finished]
+
+    async def rerank(query, candidates, *args):
+        seen.extend((doc.id, doc.content, doc.end_char) for doc in candidates)
+        if outcome == "failed":
+            raise RuntimeError("no reranker")
+        return [SimpleNamespace(document=doc, rerank_score=1.0) for doc in reversed(candidates)]
+
+    monkeypatch.setattr(up, "MultiDatabaseRetriever", lambda *a, **k: SimpleNamespace(retrieve=retrieve, retrievers={}))
+    monkeypatch.setattr(up, "create_reranker", lambda *a, **k: SimpleNamespace(rerank=rerank))
+    result = await up.unified_rag_pipeline(
+        query="harbor permit length", sources=["media_db"], top_k=2, rerank_top_k=2, enable_reranking=True,
+        enable_cache=False, enable_generation=False, reranking_strategy="flashrank",
+    )
+    expected = (content, 150) if outcome == "redacted" else (cut, 120)
+    assert ("finished", *expected) in seen
+    returned = {doc["id"]: doc["content"] for doc in (d if isinstance(d, dict) else vars(d) for d in result.documents)}
+    assert returned["finished"] == content

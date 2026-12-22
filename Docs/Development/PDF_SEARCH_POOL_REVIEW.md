@@ -103,9 +103,33 @@ The 14 previous Mandate trials ranged from 73 to 86 first answers, so 72 is the 
 
 ## What to try next
 
-- Complete a cut passage with the text next to it before sending it to the writer. Test that on earlier panels first.
+- Run a new paid trial on the completed passages described below, with new held-out documents.
+- Supply list items and sections that search did not select. Completing cut text does not find them.
 - Fix the "U.S. Geological Survey" false alarm.
 - Do not use sentence rewriting in the app yet. It has now repaired 14 Mandate answers and none on new PDFs.
+
+## Follow-up: completing cut passages
+
+Vector search returns pieces of a fixed length, so a passage can start or stop anywhere. The code that finished a cut sentence only worked when the cut followed a letter and the next word was lowercase. It missed the Chief of Staff sentence because that was cut after a comma. Nothing repaired the start of a passage unless it matched the question.
+
+Each selected passage is now finished to the nearest sentence, list item or table row at both ends, within its page and section and at most 320 characters each way. If it stops inside a list, or at a lead-in ending with a colon, the rest of the list is added when that takes at most 640 characters. Longer lists are left alone rather than cut again.
+
+This was tested without paid calls, on the saved search results for 115 questions from the last ten trials:
+
+| Passages after joining neighbours | Before | After |
+| --- | ---: | ---: |
+| Start in the middle of a sentence | 163 | 2 |
+| End in the middle of a sentence | 117 | 10 |
+| Required phrases supplied, of 434 | 419 | 420 |
+| Text sent to the writer | 819,000 characters | 844,000 characters (+3%) |
+
+Most of the remaining cuts are chart labels and page footers. No text that was supplied before is missing.
+
+The 25 questions from this trial were also run through the live search, with the old and the new code on copies of the same data and no provider keys. The old code returned exactly what the trial used. The new code returned the same passages in the same order for all 25 questions, with 4.5% more text and nothing lost. It supplied one more required phrase, "sluggish network". Three are still missing.
+
+An earlier version completed passages before the final ranking. The ranker then scored different text and swapped one or two passages in 19 of 25 questions, with no evidence that the new ones were better. Ranking now scores the original text and the completed passage is put back afterwards. The content filters still see the completed text.
+
+What this does not show: no answers were written from the completed passages, so the effect on scores is unknown. The Mandate summary now receives the exception, and the cybersecurity summary now receives the whole list of warning signs. That summary still lacks the advice to engage a service provider, and the comparison question still lacks the Respond section's list of things to assess. Search did not select either.
 
 ## Reproduction
 

@@ -411,7 +411,8 @@ async def test_vector_seed_inside_list_title_keeps_its_condition_and_actor(bound
     doc = seed(text, start, end, retrieval_method="vector", section_start=cut, section_end=end)
     result, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
                              finish_pdf_sentences=boundary != "disabled")
-    expected = len(prior) if boundary == "complete" else start
+    # An ordinary clipped sentence regains its own start, but not the actor of another paragraph.
+    expected = {"complete": len(prior), "ordinary": len(prior + actor)}.get(boundary, start)
     assert result[0].content == text[expected:end]
     assert result[0].metadata["page_spans"][0]["start_char"] == expected
     if expected != start:
@@ -485,7 +486,7 @@ async def test_scoped_vector_recovers_a_matching_paragraph_and_its_lead(scope):
     query = "What can bridge inspectors do for fiscal year 2031?" if scope != "unrelated" else "Who manages airports?"
     result, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
                              finish_pdf_sentences=True, query=query)
-    expected = hit if scope == "unrelated" else lead + hit
+    expected = lead + hit  # A cut sentence is always finished; the next paragraph must match the question.
     if scope == "same":
         expected += "\n\n" + paragraph
     assert result[0].content == expected
@@ -1095,7 +1096,7 @@ async def test_summary_preserves_clipped_subgroup_and_requested_previous_label(m
                 "other": "Summarize fares."}.get(mode, "Summarize all trips and fees.")
     hits, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
                            finish_pdf_sentences=True, query=question)
-    expected = 0 if mode == "recover" else start if mode == "lookup" else left
+    expected = 0 if mode == "recover" else left
     assert hits[0].content == text[expected:end]
     assert (hits[0].start_char, hits[0].end_char) == (expected, end)
     assert hits[0].page_number == (2 if mode == "page" else 1)
@@ -1357,3 +1358,79 @@ def test_named_comparison_requires_a_requested_subject_and_comparison(query):
     text = lead + "\n\nJules made the buttons."
     pages = [{"start_char": 0, "end_char": len(text)}]
     assert _named_comparison_end(text, 0, len(lead), len(text), pages, query, 800) == len(lead)
+
+
+async def finish_vector_hit(text, hit, *, page_end=None, section_end=None,
+                            question="What does the manual say?", **metadata):
+    db = OwnedParentReader(text)
+    if page_end is not None:
+        db.metadata["page_map"][0]["end_char"] = db.metadata["page_map"][1]["start_char"] = page_end
+    start = text.index(hit)
+    doc = seed(text, start, start + len(hit), section_start=0, section_end=section_end or len(text),
+               **{"retrieval_method": "vector", "chunk_type": "text", **metadata})
+    result, _ = await expand([doc], db, enable_parent_expansion=False, verify_locations=True,
+                             finish_pdf_sentences=True, query=question)
+    assert result[0].content == text[result[0].start_char:result[0].end_char]
+    return result[0].content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("hit", "expected"), [
+    # A cut after a comma hid the exception that follows it.
+    ("Every crew reports to the dock manager, ",
+     "Every crew reports to the dock manager, directly or by radio, unless the harbor board assigns another lead."),
+    ("The harbor closed on March ", "The harbor closed on March 14, 2031, after a storm."),
+    ("Visitors paid the U.S. ", "Visitors paid the U.S. Harbor Service in 2030."),
+    ("board assigns another lead. The harbor closed on March 14, 2031, after a storm.",
+     "Every crew reports to the dock manager, directly or by radio, unless the harbor board assigns another lead."
+     " The harbor closed on March 14, 2031, after a storm."),
+    ("Harbor Service in 2030.", "Visitors paid the U.S. Harbor Service in 2030."),
+    ("The harbor closed on March 14, 2031, after a storm.", "The harbor closed on March 14, 2031, after a storm."),
+])
+async def test_vector_hit_finishes_the_sentence_cut_at_either_edge(hit, expected):
+    text = ("Opening note.\n\nEvery crew reports to the dock manager, directly or by radio, unless the harbor board "
+            "assigns another lead. The harbor closed on March 14, 2031, after a storm. Visitors paid the U.S. "
+            "Harbor Service in 2030. A last remark.\n\nAnother topic." + " " * 400)
+    assert await finish_vector_hit(text, hit) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["page", "section", "long"])
+async def test_vector_hit_keeps_its_edge_when_no_sentence_end_is_in_reach(limit):
+    hit = "Every crew reports to the dock manager, "
+    rest = "directly or by radio, " * (20 if limit == "long" else 1) + "unless the board objects."
+    text = hit + rest + "\n\nAnother topic." + " " * 900
+    cut = len(hit) + 8
+    limits = {"page": {"page_end": cut}, "section": {"section_end": cut}}.get(limit, {})
+    assert await finish_vector_hit(text, hit, **limits) == hit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["cut_item", "lead_in", "lexical_lead_in", "lexical_item", "long", "page"])
+async def test_hit_that_stops_inside_a_short_list_keeps_the_rest_of_it(case):
+    lead = "Common warning signs are:"
+    items = ["- Loss of access to charts, tides or radio", "- A slow winch", "   - Extra noise", "2. Repeated alarms"]
+    if case == "long":
+        items[2] = "- " + "extra noise " * 60
+    listing = "\n\n".join([lead, *items])
+    text = listing + "\n\n**Reference:** Harbor manual." + " " * 1500
+    hit = lead if "lead_in" in case else items[1] if case == "lexical_item" else lead + "\n\n- Loss of access to charts, "
+    options = {"retrieval_method": "fts"} if "lexical" in case else {}
+    if case == "lexical_item":
+        options["chunk_type"] = "list"
+    if case == "page":
+        options["page_end"] = text.index("\n\n   - Extra")
+    expected = {
+        "lexical_item": items[1],
+        "long": "\n\n".join([lead, items[0]]),
+        "page": "\n\n".join([lead, *items[:2]]),
+    }.get(case, listing)
+    assert await finish_vector_hit(text, hit, **options) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["the harbor office in the U.S.", "Harbor Office, 5 Dock Street, Unit 20429**"])
+async def test_paragraph_without_an_ordinary_sentence_end_is_complete(ending):
+    hit = "**Crews send their forms to "
+    text = hit + ending + "\n\nAnother topic." + " " * 400
+    assert await finish_vector_hit(text, hit) == hit + ending

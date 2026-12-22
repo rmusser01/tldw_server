@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
+from ..media_context_expansion import ranking_view, restore_completed
 from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
@@ -521,9 +522,13 @@ async def run_rerank(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     state._otel_span_rk = None
             if up.create_reranker and up.RerankingStrategy and up.RerankingConfig:
                 await select_reranker(rcfg, state)
-                await apply_rerank(rcfg, state)
-
-                calibrate_rerank(rcfg, state)
+                completed = state.result.documents
+                state.result.documents = ranking_view(completed)
+                try:
+                    await apply_rerank(rcfg, state)
+                    calibrate_rerank(rcfg, state)
+                finally:
+                    state.result.documents = restore_completed(state.result.documents, completed)
 
             else:
                 state.result.errors.append("Reranking module not available")
