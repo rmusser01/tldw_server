@@ -503,7 +503,7 @@ The selected Watchlist review queue is user-facing "Updates" copy in the WebUI w
 - `has_alert`, `alert_status`, `alert_severity`, and `alert_rule_id` for content-alert-aware review queues.
 - `include_alert_summary=true` to attach compact alert context to each returned item.
 
-`GET /items/smart-counts` accepts the same Watchlist, source, search, date, status, and alert filters. It also supports `queue_run_id` for queued-count scoping.
+`GET /items/smart-counts` accepts the same Watchlist, source, search, date, status, and alert filters. It also supports `queue_run_id` for queued-count scoping. Item pages, smart counts and batch scopes treat `%`, `_` and `\` as literal characters when searching titles, summaries and article text.
 
 A run records an article every time it meets it. Outside a `run_id` or `job_id` scope, lists and counts show each article once per Watchlist: full text first, then the latest failed or filtered copy, then a repeat. A repeat keeps the read state; getting the full text makes an article unread again. Articles left out by filters are not unread unless `status=filtered` is asked for.
 
@@ -519,6 +519,8 @@ Batch triage uses `POST /items/batch-update`. Provide exactly one of:
 - `scope`: all-filtered item criteria using `run_id`, `job_id`, `source_id`, `status`, `reviewed`, `queued_for_briefing`, `q`, `search`, `since`, `until`, `has_alert`, `alert_status`, `alert_severity`, or `alert_rule_id`.
 
 The batch payload may set `reviewed`, `status`, and/or `queued_for_briefing`. `limit` defaults to `500` and is capped at `5000`. Responses include `matched`, `changed`, `unchanged`, `failed`, ID lists, `capped`, `exhausted`, and the effective `limit` so clients can explain partial results.
+
+Explicit IDs keep their first occurrence in request order. Missing and out-of-scope IDs within the limit appear in `failed_ids`. Filtered batches use newest creation time first, with higher item IDs first for ties. The selected changes commit together. A database failure rolls back the entire set.
 
 Saved item views are Watchlist-scoped and persist via `/{watchlist_id}/item-views`. Each view stores `name`, `filters`, `sort`, `is_default`, timestamps, and the owning `watchlist_id`. Filters are intentionally the same server-backed item filters used by the Updates queue.
 

@@ -6576,7 +6576,7 @@ async def batch_update_scraped_items(
         changed_patch["queued_for_briefing"] = payload.queued_for_briefing
     if changed_patch and result.get("changed_ids"):
         now = _utcnow_iso()
-        for row in db.get_items_by_ids(list(result.get("changed_ids", []))[:25]):
+        for row in db.get_items_by_ids(result["changed_ids"][:25], include_content=False):
             record_watchlist_item_updated(
                 user_id=current_user.id,
                 item=row,

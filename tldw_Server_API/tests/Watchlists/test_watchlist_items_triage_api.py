@@ -228,7 +228,12 @@ def test_items_endpoint_rejects_unsupported_triage_sort_and_preserves_static_cou
     assert counts.json()["all"] == 1
 
 
-def test_items_batch_update_endpoint_handles_ids_scope_and_caps(client_with_user):
+def test_items_batch_update_endpoint_handles_ids_scope_and_caps(client_with_user, monkeypatch):
+    activity_items = []
+    monkeypatch.setattr(
+        "tldw_Server_API.app.api.v1.endpoints.watchlists.record_watchlist_item_updated",
+        lambda **kwargs: activity_items.append(kwargs["item"]),
+    )
     client = client_with_user
     seeded = _seed_items_and_alert(client)
     watchlist_id = int(seeded["watchlist"]["id"])
@@ -267,6 +272,8 @@ def test_items_batch_update_endpoint_handles_ids_scope_and_caps(client_with_user
     )
 
     assert by_ids.status_code == 200, by_ids.text
+    assert {item.id for item in activity_items} == {seeded["older_id"], seeded["newer_id"]}
+    assert all(item.content is None and item.summary and item.reviewed for item in activity_items)
     body = by_ids.json()
     assert body["matched"] == 2
     assert body["changed"] == 2

@@ -1858,6 +1858,7 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_full_*.py
               tldw_Server_API/tests/Watchlists/test_include_*.py
               tldw_Server_API/tests/Watchlists/test_job_*.py
+              tldw_Server_API/tests/Watchlists/test_item_batch_storage.py
               tldw_Server_API/tests/Watchlists/test_newsletter_*.py
               tldw_Server_API/tests/Watchlists/test_operational_*.py
               tldw_Server_API/tests/Watchlists/test_opml_*.py
@@ -3624,6 +3625,7 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_full_*.py
               tldw_Server_API/tests/Watchlists/test_include_*.py
               tldw_Server_API/tests/Watchlists/test_job_*.py
+              tldw_Server_API/tests/Watchlists/test_item_batch_storage.py
               tldw_Server_API/tests/Watchlists/test_newsletter_*.py
               tldw_Server_API/tests/Watchlists/test_operational_*.py
               tldw_Server_API/tests/Watchlists/test_opml_*.py
@@ -5162,6 +5164,7 @@ jobs:
               tldw_Server_API/tests/Watchlists/test_full_*.py
               tldw_Server_API/tests/Watchlists/test_include_*.py
               tldw_Server_API/tests/Watchlists/test_job_*.py
+              tldw_Server_API/tests/Watchlists/test_item_batch_storage.py
               tldw_Server_API/tests/Watchlists/test_newsletter_*.py
               tldw_Server_API/tests/Watchlists/test_operational_*.py
               tldw_Server_API/tests/Watchlists/test_opml_*.py
