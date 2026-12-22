@@ -172,8 +172,8 @@ export const ExecutionPanel = ({ className = "", api }: ExecutionPanelProps) => 
         return {
           key: node.id,
           color: config.color,
-          dot: config.icon,
-          children: (
+          icon: config.icon,
+          content: (
             <div className="flex items-center justify-between gap-2">
               <div>
                 <button
