@@ -756,6 +756,8 @@ async def test_simple_endpoint_compat_strategy_uses_real_provider_boundaries(
     _label, db = prompt_studio_dual_backend_db
     _project, prompt, case = _seed_prompt_and_case(db)
     case_ids = [case["id"]]
+    if strategy == "iterative":
+        monkeypatch.setattr(TestRunner, "run_single_test", optimization_runtime_boundary["original_runner"])
     if strategy == "bootstrap":
         # Three distinct model-visible inputs make a runnable bootstrap launch.
         db.update_test_case(case["id"], {"expected_outputs": {"response": "not hello"}})
@@ -781,6 +783,8 @@ async def test_simple_endpoint_compat_strategy_uses_real_provider_boundaries(
                 if self.boundary == "executor"
                 else "not hello"
             )
+            if strategy == "iterative" and "Always answer with hello." in (request.get("system_message") or ""):
+                content = "hello"
             return {
                 "choices": [{"message": {"content": content}}],
                 "usage": {"total_tokens": 2},
@@ -864,6 +868,12 @@ async def test_simple_endpoint_compat_strategy_uses_real_provider_boundaries(
     assert row.get("status") == "completed"
     assert result.get("status") == "completed"
     assert int(result.get("iterations_completed") or 0) >= 1
+    if strategy == "iterative":
+        assert row["optimized_prompt_id"] != prompt["id"]
+        assert result["initial_score"] == row["initial_metrics"]["score"] == 0.5
+        assert result["final_score"] == row["final_metrics"]["score"] == 1.0
+        assert result["total_tokens"] == row["total_tokens"] == 2 * len(adapter_requests)
+        assert result["total_cost"] is row["total_cost"] is None
     expected_boundaries = (
         {"runner"}
         if strategy == "bootstrap"
