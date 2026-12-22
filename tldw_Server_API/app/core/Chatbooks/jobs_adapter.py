@@ -7,10 +7,9 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.Chatbooks.chatbook_models import ExportStatus, ImportStatus
+from tldw_Server_API.app.core.DB_Management.jobs_exception_policy import JOB_DATABASE_ERRORS
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.testing import is_truthy
-
-_CHATBOOKS_DOMAIN = "chatbooks"
 
 
 def _env_bool(key: str, default: bool = False) -> bool:
@@ -34,14 +33,6 @@ def _jobs_manager() -> JobManager:
         return JobManager()
     backend = "postgres" if db_url.startswith("postgres") else None
     return JobManager(backend=backend, db_url=db_url)
-
-
-def _job_id_from_row(job: dict[str, Any]) -> str | None:
-    payload = job.get("payload") or {}
-    candidate = payload.get("chatbooks_job_id") or job.get("uuid") or job.get("id")
-    if candidate is None:
-        return None
-    return str(candidate)
 
 
 def _map_export_status(status: str | None) -> ExportStatus | None:
@@ -118,68 +109,21 @@ class ChatbooksJobsAdapter:
         limit: int,
     ) -> dict[str, dict[str, Any]]:
         wanted = {str(job_id) for job_id in job_ids if job_id}
-        if not wanted:
+        # The input IDs already define the page. A second queue limit can hide matches.
+        if not wanted or not self._owner_user_id:
             return {}
-        jobs = self._jm.list_jobs(
-            domain=_CHATBOOKS_DOMAIN,
-            queue=None,
-            status=None,
-            owner_user_id=self._owner_user_id,
-            job_type=job_type,
-            limit=max(limit, len(wanted)),
-        )
+        try:
+            jobs = self._jm.chatbook_jobs(owner=self._owner_user_id, job_type=job_type, business_ids=wanted)
+        except JOB_DATABASE_ERRORS:
+            logger.warning("Queue status unavailable for Chatbook {} jobs", job_type)
+            return {}
         mapping: dict[str, dict[str, Any]] = {}
         for job in jobs:
-            cid = _job_id_from_row(job)
-            if cid and cid in wanted:
-                mapping[cid] = job
+            mapping.setdefault(job["chatbooks_job_id"], job)
         return mapping
 
     def _get_job(self, job_id: str, job_type: str) -> dict[str, Any] | None:
-        job = None
-        if job_id:
-            try:
-                job = self._jm.get_job_by_uuid(job_id)
-            except Exception:
-                job = None
-        if job is None and job_id and job_id.isdigit():
-            try:
-                job = self._jm.get_job(int(job_id))
-            except Exception:
-                job = None
-        if self._is_match(job, job_id, job_type):
-            return job
-
-        try:
-            jobs = self._jm.list_jobs(
-                domain=_CHATBOOKS_DOMAIN,
-                queue=None,
-                status=None,
-                owner_user_id=self._owner_user_id,
-                job_type=job_type,
-                limit=200,
-            )
-        except Exception as exc:
-            logger.debug(f"Chatbooks jobs adapter list failed: {exc}")
-            return None
-
-        for candidate in jobs:
-            if self._is_match(candidate, job_id, job_type):
-                return candidate
-        return None
-
-    def _is_match(self, job: dict[str, Any] | None, job_id: str, job_type: str) -> bool:
-        if not job:
-            return False
-        if str(job.get("domain")) != _CHATBOOKS_DOMAIN:
-            return False
-        if str(job.get("job_type")) != str(job_type):
-            return False
-        owner = job.get("owner_user_id")
-        if owner is not None and self._owner_user_id is not None and str(owner) != str(self._owner_user_id):
-            return False
-        cid = _job_id_from_row(job)
-        return bool(cid and str(cid) == str(job_id))
+        return self.map_jobs(job_ids=[job_id], job_type=job_type, limit=1).get(job_id)
 
 
 __all__ = ["ChatbooksJobsAdapter"]

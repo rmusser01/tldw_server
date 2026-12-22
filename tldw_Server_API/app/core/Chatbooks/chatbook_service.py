@@ -56,6 +56,7 @@ from ..DB_Management.ChaChaNotes_DB import (
 )
 from ..DB_Management.backends.base import DatabaseError as BackendDatabaseError
 from ..DB_Management.db_path_utils import DatabasePaths
+from ..DB_Management.jobs_exception_policy import JOB_DATABASE_ERRORS
 from ..Notes.organization_capture import active_coordinator, capture_note_upsert, stable_note_id
 from ..Templating.template_renderer import (
     TemplateContext,
@@ -9192,6 +9193,27 @@ class ChatbookService:
 
         return result
 
+    def _cancel_core_jobs(self, job_id: str, job_type: str) -> None:
+        """Best-effort propagation after the business cancellation has committed."""
+        from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+        try:
+            manager = getattr(self, "_core_jobs", None) or JobManager()
+            matches = manager.chatbook_jobs(
+                owner=self.user_id, job_type=job_type, business_ids={job_id}, active_only=True
+            )
+        except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, *JOB_DATABASE_ERRORS):
+            logger.warning("Could not locate active Chatbook {} jobs during cancellation", job_type)
+            return
+        for row in matches:
+            try:
+                manager.cancel_job(
+                    row["id"], expected_uuid=row["uuid"], expected_domain="chatbooks", expected_job_type=job_type,
+                    expected_owner_user_id=self.user_id, expected_chatbook_id=job_id,
+                )
+            except (*_CHATBOOK_NONCRITICAL_EXCEPTIONS, *JOB_DATABASE_ERRORS):
+                logger.warning("Could not cancel a mapped Chatbook {} job", job_type)
+
     def cancel_export_job(self, job_id: str) -> bool:
         """Cancel an export job."""
         job = self._get_export_job(job_id)
@@ -9202,31 +9224,17 @@ class ChatbookService:
             return False
 
         job.status = ExportStatus.CANCELLED
-        if not self._save_export_job(job, active_only=True) and self._get_export_job(job_id).status != ExportStatus.CANCELLED:
-            return False
+        if not self._save_export_job(job, active_only=True):
+            current = self._get_export_job(job_id)
+            if current is None or current.status != ExportStatus.CANCELLED:
+                return False
         # Best-effort cancel of in-process task
         task = self._tasks.pop(job_id, None)
         if task:
             with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
         # Core backend: cancel queued or request cancel for processing in core Jobs
-        try:
-            from tldw_Server_API.app.core.Jobs.manager import JobManager
-            jm = getattr(self, "_core_jobs", None) or JobManager()
-            # scan recent jobs for this user and domain
-            for st in ("queued", "processing"):
-                jobs = jm.list_jobs(domain="chatbooks", queue="default", status=st, owner_user_id=self.user_id, limit=50)
-                for j in jobs:
-                    try:
-                        payload = j.get("payload") or {}
-                        job_uuid = str(j.get("uuid") or j.get("id"))
-                        if payload.get("chatbooks_job_id") == job_id or job_uuid == job_id:
-                            jm.cancel_job(int(j["id"]))
-                    except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                        pass
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-            pass
-
+        self._cancel_core_jobs(job_id, "export")
         # Audit is performed at the API layer.
 
         return True
@@ -9239,27 +9247,15 @@ class ChatbookService:
         if job.status in [ImportStatus.COMPLETED, ImportStatus.FAILED]:
             return False
         job.status = ImportStatus.CANCELLED
-        if not self._save_import_job(job, active_only=True) and self._get_import_job(job_id).status != ImportStatus.CANCELLED:
-            return False
+        if not self._save_import_job(job, active_only=True):
+            current = self._get_import_job(job_id)
+            if current is None or current.status != ImportStatus.CANCELLED:
+                return False
         task = self._tasks.pop(job_id, None)
         if task:
             with contextlib.suppress(*_CHATBOOK_NONCRITICAL_EXCEPTIONS):
                 task.cancel()
-        try:
-            from tldw_Server_API.app.core.Jobs.manager import JobManager
-            jm = getattr(self, "_core_jobs", None) or JobManager()
-            for st in ("queued", "processing"):
-                jobs = jm.list_jobs(domain="chatbooks", queue="default", status=st, owner_user_id=self.user_id, limit=50)
-                for j in jobs:
-                    try:
-                        payload = j.get("payload") or {}
-                        job_uuid = str(j.get("uuid") or j.get("id"))
-                        if payload.get("chatbooks_job_id") == job_id or job_uuid == job_id:
-                            jm.cancel_job(int(j["id"]))
-                    except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-                        pass
-        except _CHATBOOK_NONCRITICAL_EXCEPTIONS:
-            pass
+        self._cancel_core_jobs(job_id, "import")
         from .leased_execution import retire_cancelled_import
         retire_cancelled_import(self, job)
         return True

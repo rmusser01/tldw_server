@@ -14,6 +14,8 @@ try:
 except ImportError:
     _PG_ERRORS = ()
 
+JOB_DATABASE_ERRORS: tuple[type[BaseException], ...] = (sqlite3.Error, *_PG_ERRORS)
+
 _JOB_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
     BadRequestError,
@@ -29,6 +31,5 @@ _JOB_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     UnicodeDecodeError,
     ValueError,
     json.JSONDecodeError,
-    sqlite3.Error,
-    *_PG_ERRORS,
+    *JOB_DATABASE_ERRORS,
 )
