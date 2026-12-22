@@ -21,12 +21,16 @@ from tldw_Server_API.app.core.LLM_Calls.error_utils import (
 )
 from tldw_Server_API.app.core.LLM_Calls.providers.base import ChatProvider
 from tldw_Server_API.app.core.LLM_Calls.providers.cohere_adapter import CohereAdapter
+from tldw_Server_API.app.core.LLM_Calls.providers.deepseek_adapter import DeepSeekAdapter
+from tldw_Server_API.app.core.LLM_Calls.providers.google_adapter import GoogleAdapter
 from tldw_Server_API.app.core.LLM_Calls.providers.huggingface_adapter import (
     HuggingFaceAdapter,
 )
+from tldw_Server_API.app.core.LLM_Calls.providers.mistral_adapter import MistralAdapter
 from tldw_Server_API.app.core.LLM_Calls.providers.moonshot_adapter import (
     MoonshotAdapter,
 )
+from tldw_Server_API.app.core.LLM_Calls.providers.qwen_adapter import QwenAdapter
 from tldw_Server_API.app.core.LLM_Calls.providers.zai_adapter import ZaiAdapter
 
 _PUBLIC_UNAVAILABLE_MESSAGE = "Error received from the chat provider API."
@@ -161,6 +165,37 @@ def test_base_error_normalization_preserves_taxonomy_without_reflecting_upstream
 _SPENT_QUOTA_BODY = {
     "error": {"message": "private-quota-body", "type": "insufficient_quota", "code": "insufficient_quota"}
 }
+
+
+def _httpx_401_with_key_in_body() -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://private-url-401.example/chat?key=sk-private-query-key")
+    response = httpx.Response(
+        401,
+        request=request,
+        json={"error": {"message": "Incorrect API key provided: sk-private-body-key"}},
+    )
+    return httpx.HTTPStatusError("private-exception sk-private-exception-key", request=request, response=response)
+
+
+_PRIVATE_401_VALUES = ("sk-private-query-key", "sk-private-body-key", "sk-private-exception-key", "private-url-401")
+
+
+@pytest.mark.parametrize("adapter_cls", [GoogleAdapter, MistralAdapter, QwenAdapter, DeepSeekAdapter])
+def test_a_rejected_key_is_reported_without_upstream_text(adapter_cls: type[ChatProvider]) -> None:
+    """These four once had their own normalize_error; they must keep the shared bounded policy."""
+    adapter = adapter_cls()
+
+    normalized = adapter.normalize_error(_httpx_401_with_key_in_body())
+    with pytest.raises(ChatAuthenticationError) as raised:
+        adapter._raise_sanitized_provider_failure(_httpx_401_with_key_in_body(), phase="chat")
+
+    for error in (normalized, raised.value):
+        assert isinstance(error, ChatAuthenticationError)
+        assert error.message == "Authentication failed with the chat provider."
+        assert error.status_code == 401
+        rendered = f"{error} {error!r}"
+        for private_value in _PRIVATE_401_VALUES:
+            assert private_value not in rendered
 
 
 def _httpx_429(content: bytes, *, read: bool = True) -> httpx.HTTPStatusError:
