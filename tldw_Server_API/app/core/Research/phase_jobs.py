@@ -227,7 +227,7 @@ def dispatch_pending_phase(jm: Any, db: ResearchSessionsDB, session: ResearchSes
     if updated is not None:
         return _settle_bound_candidate(jm, db, updated, job)
     current = db.get_session(session.id)
-    if _current_candidate_authorized(current, job):
+    if current is not None and _current_candidate_authorized(current, job):
         current_dispatch = read_phase_dispatch(current.phase_dispatch_json)
         if current.active_job_id == str(job["id"]) and current_dispatch["job_uuid"] == job["uuid"]:
             return _settle_bound_candidate(jm, db, current, job)
@@ -334,7 +334,7 @@ def retire_unbound_cancelled_job(jm: Any, session: ResearchSessionRow, job: dict
 def settle_cancel_request(jm: Any, db: ResearchSessionsDB, session: ResearchSessionRow) -> ResearchSessionRow:
     """Replay durable intent against the bound job and settle an acknowledged queue cancellation."""
     lookup = getattr(jm, "get_job_or_archived", None)
-    if lookup is None or not str(session.active_job_id).isdigit():
+    if lookup is None or session.active_job_id is None or not str(session.active_job_id).isdigit():
         return session
     job_id = int(session.active_job_id)
     session_id = session.id

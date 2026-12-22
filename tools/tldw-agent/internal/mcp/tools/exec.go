@@ -2,7 +2,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os/exec"
@@ -252,10 +251,12 @@ func (e *ExecTools) executeCommand(cmdStr, cwd string, timeout time.Duration, en
 		cmd.Env = append(cmd.Env, env...)
 	}
 
-	// Capture output
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	maxOutput := e.config.Execution.MaxOutputBytes
+	if maxOutput <= 0 {
+		maxOutput = 1024 * 1024
+	}
+	stdout, stderr := &outputPrefix{limit: maxOutput}, &outputPrefix{limit: maxOutput}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 
 	start := time.Now()
 	err := cmd.Run()
@@ -263,7 +264,7 @@ func (e *ExecTools) executeCommand(cmdStr, cwd string, timeout time.Duration, en
 
 	result := &ExecResult{
 		DurationMs: duration.Milliseconds(),
-		Truncated:  false,
+		Truncated:  stdout.truncated() || stderr.truncated(),
 	}
 
 	// Get exit code
@@ -279,26 +280,8 @@ func (e *ExecTools) executeCommand(cmdStr, cwd string, timeout time.Duration, en
 		}
 	}
 
-	// Get output, truncating if too large
-	maxOutput := e.config.Execution.MaxOutputBytes
-	if maxOutput <= 0 {
-		maxOutput = 1024 * 1024 // 1MB default
-	}
-	stdoutBytes := stdout.Bytes()
-	stderrBytes := stderr.Bytes()
-
-	if len(stdoutBytes) > maxOutput {
-		stdoutBytes = stdoutBytes[:maxOutput]
-		result.Truncated = true
-	}
-	if len(stderrBytes) > maxOutput {
-		stderrBytes = stderrBytes[:maxOutput]
-		result.Truncated = true
-	}
-
-	result.Stdout = string(stdoutBytes)
-	result.Stderr = string(stderrBytes)
-
+	result.Stdout = stdout.String()
+	result.Stderr = stderr.String()
 	return result, nil
 }
 

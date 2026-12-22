@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from tldw_Server_API.app.core.Embeddings import connection_pool as pool_mod
@@ -75,6 +77,9 @@ async def test_connection_pool_transport_errors_count_single_failure(monkeypatch
 
     stats = pool.get_stats()
     assert stats["failed_requests"] == 1
+    assert stats["total_requests"] == 1
+    assert stats["success_rate"] == 0
+    assert stats["average_response_time"] > 0
 
 
 @pytest.mark.asyncio
@@ -109,3 +114,69 @@ async def test_credential_scoped_failures_do_not_open_shared_breaker(monkeypatch
 
     assert result == {"ok": True}
     assert calls == ["Bearer invalid-key"] * 5 + ["Bearer valid-key"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_pool_attempts_settle_together_after_stats_reset(monkeypatch):
+    pool = ConnectionPool(provider="test-provider", retry_attempts=1)
+    ready = asyncio.Event()
+    release = asyncio.Event()
+    attempts = 0
+
+    async def fetch(**kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 3:
+            ready.set()
+        await release.wait()
+        if kwargs["url"].endswith("timeout"):
+            raise TimeoutError("timed out")
+        return _DummyResponse(503 if kwargs["url"].endswith("error") else 200)
+
+    monkeypatch.setattr(pool_mod, "afetch", fetch)
+    pending = [
+        asyncio.create_task(pool.request("POST", "https://example.invalid/" + name))
+        for name in ("timeout", "error", "success")
+    ]
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=3)
+        pool.reset_stats()
+        assert pool.get_stats()["active_connections"] == 3
+    finally:
+        release.set()
+        results = await asyncio.gather(*pending, return_exceptions=True)
+    assert isinstance(results[0], TimeoutError)
+    assert isinstance(results[1], NetworkError)
+    assert results[2] == {"ok": True}
+    stats = pool.get_stats()
+    assert (stats["total_requests"], stats["failed_requests"], stats["active_connections"]) == (3, 2, 0)
+    assert stats["success_rate"] == pytest.approx(100 / 3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", [asyncio.CancelledError(), ValueError("decode failed"), RuntimeError("close failed")]
+)
+async def test_failed_response_processing_is_counted_once(monkeypatch, failure):
+    pool = ConnectionPool(provider="test-provider", retry_attempts=1)
+
+    class Response(_DummyResponse):
+        def json(self):
+            if isinstance(failure, ValueError):
+                raise failure
+            return {"ok": True}
+
+        async def aclose(self):
+            if isinstance(failure, RuntimeError):
+                raise failure
+
+    async def fetch(**kwargs):
+        if isinstance(failure, asyncio.CancelledError):
+            raise failure
+        return Response(200)
+
+    monkeypatch.setattr(pool_mod, "afetch", fetch)
+    with pytest.raises(type(failure)):
+        await pool.request("POST", "https://example.invalid/embeddings")
+    stats = pool.get_stats()
+    assert (stats["total_requests"], stats["failed_requests"], stats["active_connections"]) == (1, 1, 0)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import zipfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.Persona.visual_portability.preview import (
     _read_required_json,
     _section_list,
     _section_record,
+    iter_target_packs,
 )
 from tldw_Server_API.app.core.Persona.visual_service import PersonaVisualService
 from tldw_Server_API.app.core.Persona.visuals import (
@@ -60,11 +61,13 @@ class PersonaVisualPackImporter:
         db: Any,
         repo: PersonaVisualPortabilityRepository,
         user_id: str,
+        record_result: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.db = db
         self.repo = repo
         self.user_id = str(user_id)
         self.service = PersonaVisualService(db)
+        self.record_result = record_result
 
     def import_preview(
         self,
@@ -93,7 +96,8 @@ class PersonaVisualPackImporter:
         archive_path = Path(str(preview.get("archive_path") or ""))
         self._validate_preview_ready(preview=preview, archive_path=archive_path)
         self._progress(progress, "revalidating_preview", {"preview_id": str(preview_id)})
-        target_packs = self.db.list_persona_visual_packs(
+        target_packs = iter_target_packs(
+            self.db,
             persona_id=target_persona_id,
             user_id=self.user_id,
         )
@@ -212,13 +216,24 @@ class PersonaVisualPackImporter:
                 )
             except CompanionBehaviorValidationError as exc:
                 raise ValueError("malformed_companion_behavior") from exc
-            updated_pack = self.db.update_persona_visual_pack_payload(
-                pack_id=str(created_pack["id"]),
-                user_id=self.user_id,
-                manifest=validation.manifest,
-                companion_behavior=behavior,
-                expected_version=int(created_pack["version"]),
-            )
+            with self.db.transaction():
+                updated_pack = self.db.update_persona_visual_pack_payload(
+                    pack_id=str(created_pack["id"]),
+                    user_id=self.user_id,
+                    manifest=validation.manifest,
+                    companion_behavior=behavior,
+                    expected_version=int(created_pack["version"]),
+                )
+                result = self._publish_import(
+                    preview_id=str(preview_id),
+                    target_persona_id=target_persona_id,
+                    target_mode=target_mode_value,
+                    updated_pack=updated_pack,
+                    replacement_pack=replacement_pack,
+                    imported_assets=imported_assets,
+                    id_maps=id_maps,
+                    progress=progress,
+                )
         except Exception:
             if created_pack is not None:
                 self._cleanup_created_pack(
@@ -226,49 +241,8 @@ class PersonaVisualPackImporter:
                     target_persona_id=target_persona_id,
                 )
             raise
-        replaced_pack_id = None
-        if replacement_pack is not None:
-            replaced_pack_id = str(replacement_pack["id"])
-            try:
-                self._progress(
-                    progress,
-                    "replacing_draft",
-                    {"target_pack_id": replaced_pack_id, "pack_id": str(created_pack["id"])},
-                )
-                replaced = self.db.soft_delete_persona_visual_pack_with_assets(
-                    pack_id=replaced_pack_id,
-                    persona_id=target_persona_id,
-                    user_id=self.user_id,
-                    expected_version=int(replacement_pack["version"]),
-                    allowed_statuses=_REPLACEABLE_IMPORT_TARGET_STATUSES,
-                )
-            except Exception:
-                self._cleanup_created_pack(
-                    pack_id=str(created_pack["id"]),
-                    target_persona_id=target_persona_id,
-                )
-                raise
-            if not replaced:
-                self._cleanup_created_pack(
-                    pack_id=str(created_pack["id"]),
-                    target_persona_id=target_persona_id,
-                )
-                raise ValueError("import_target_pack_not_replaceable")
         self._notify_committed(progress, str(created_pack["id"]), len(imported_assets))
-        return {
-            "status": "imported",
-            "preview_id": str(preview_id),
-            "pack_id": str(created_pack["id"]),
-            "target_mode": target_mode_value,
-            "replaced_pack_id": replaced_pack_id,
-            "pack": updated_pack,
-            "id_maps": id_maps,
-            "created_records": {
-                "pack_id": str(created_pack["id"]),
-                "asset_ids": [str(asset["id"]) for asset in imported_assets],
-                "replaced_pack_id": replaced_pack_id,
-            },
-        }
+        return result
 
     def _import_codex_pet_archive(
         self,
@@ -345,63 +319,77 @@ class PersonaVisualPackImporter:
                 available_asset_dimensions=asset_dimensions,
                 require_activatable=False,
             )
-            updated_pack = self.db.update_persona_visual_pack_manifest(
-                pack_id=str(created_pack["id"]),
-                persona_id=target_persona_id,
-                user_id=self.user_id,
-                manifest=validation.manifest,
-                expected_version=int(created_pack["version"]),
-            )
+            with self.db.transaction():
+                updated_pack = self.db.update_persona_visual_pack_manifest(
+                    pack_id=str(created_pack["id"]),
+                    persona_id=target_persona_id,
+                    user_id=self.user_id,
+                    manifest=validation.manifest,
+                    expected_version=int(created_pack["version"]),
+                )
+                result = self._publish_import(
+                    preview_id=str(preview_id),
+                    target_persona_id=target_persona_id,
+                    target_mode=target_mode_value,
+                    updated_pack=updated_pack,
+                    replacement_pack=replacement_pack,
+                    imported_assets=imported_assets,
+                    id_maps=id_maps,
+                    progress=progress,
+                )
         except Exception:
             self._cleanup_created_pack(
                 pack_id=str(created_pack["id"]),
                 target_persona_id=target_persona_id,
             )
             raise
+        self._notify_committed(progress, str(created_pack["id"]), len(imported_assets))
+        return result
+
+    def _publish_import(
+        self,
+        *,
+        preview_id: str,
+        target_persona_id: str,
+        target_mode: str,
+        updated_pack: dict[str, Any],
+        replacement_pack: dict[str, Any] | None,
+        imported_assets: list[dict[str, Any]],
+        id_maps: dict[str, Any],
+        progress: Any | None,
+    ) -> dict[str, Any]:
+        """Publish the final manifest, draft replacement and result in one transaction."""
+        pack_id = str(updated_pack["id"])
         replaced_pack_id = None
         if replacement_pack is not None:
             replaced_pack_id = str(replacement_pack["id"])
-            try:
-                self._progress(
-                    progress,
-                    "replacing_draft",
-                    {"target_pack_id": replaced_pack_id, "pack_id": str(created_pack["id"])},
-                )
-                replaced = self.db.soft_delete_persona_visual_pack_with_assets(
-                    pack_id=replaced_pack_id,
-                    persona_id=target_persona_id,
-                    user_id=self.user_id,
-                    expected_version=int(replacement_pack["version"]),
-                    allowed_statuses=_REPLACEABLE_IMPORT_TARGET_STATUSES,
-                )
-            except Exception:
-                self._cleanup_created_pack(
-                    pack_id=str(created_pack["id"]),
-                    target_persona_id=target_persona_id,
-                )
-                raise
-            if not replaced:
-                self._cleanup_created_pack(
-                    pack_id=str(created_pack["id"]),
-                    target_persona_id=target_persona_id,
-                )
+            self._progress(progress, "replacing_draft", {"target_pack_id": replaced_pack_id, "pack_id": pack_id})
+            if not self.db.soft_delete_persona_visual_pack_with_assets(
+                pack_id=replaced_pack_id,
+                persona_id=target_persona_id,
+                user_id=self.user_id,
+                expected_version=int(replacement_pack["version"]),
+                allowed_statuses=_REPLACEABLE_IMPORT_TARGET_STATUSES,
+            ):
                 raise ValueError("import_target_pack_not_replaceable")
 
-        self._notify_committed(progress, str(created_pack["id"]), len(imported_assets))
-        return {
+        result = {
             "status": "imported",
             "preview_id": preview_id,
-            "pack_id": str(created_pack["id"]),
-            "target_mode": target_mode_value,
+            "pack_id": pack_id,
+            "target_mode": target_mode,
             "replaced_pack_id": replaced_pack_id,
             "pack": updated_pack,
             "id_maps": id_maps,
             "created_records": {
-                "pack_id": str(created_pack["id"]),
+                "pack_id": pack_id,
                 "asset_ids": [str(asset["id"]) for asset in imported_assets],
                 "replaced_pack_id": replaced_pack_id,
             },
         }
+        if self.record_result is not None:
+            self.record_result(result)
+        return result
 
     def _replacement_pack_or_error(
         self,
