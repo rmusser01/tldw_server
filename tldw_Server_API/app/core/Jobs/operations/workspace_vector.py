@@ -325,7 +325,7 @@ def read_vector_attempts(
     attempts: dict[str, dict[str, Any]] = {}
     while page := tuple(islice(sources, 128)):
         rows = store.execute(
-            "SELECT v.*, j.status AS live_status, j.error_code, j.progress_percent "  # nosec B608 - bound values only.
+            "SELECT v.*, j.id AS job_id, j.status AS live_status, j.error_code, j.progress_percent "  # nosec B608 - bound values only.
             "FROM workspace_vector_attempts v LEFT JOIN jobs j ON j.uuid=v.job_uuid "
             "AND j.owner_user_id=v.owner_user_id AND j.resource_authority_uuid=v.authority_uuid "
             "AND j.resource_generation=v.resource_generation AND j.resource_settings_fingerprint=v.settings_fingerprint "

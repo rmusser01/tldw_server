@@ -71,6 +71,7 @@ def test_only_dedicated_settlement_can_close_protected_attempt(vector_manager: J
     assert _state(jm, other["uuid"]) == ("queued", "reserved")
     assert admin_operations.batch_cancel(jm, **BULK, dry_run=False) == 1
     assert _state(jm, other["uuid"]) == ("cancelled", "settled")
+    assert jm.get_job(other["id"])["error_code"] is None
 
     job_id = attempt.job_id
     identity = _identity(attempt)
@@ -114,6 +115,8 @@ def test_release_only_before_dispatch(vector_manager: JobManager) -> None:
     assert _state(jm, attempt.job_uuid) == ("processing", "dispatched")
     assert jm.cancel_job(attempt.job_id, expected_uuid=attempt.job_uuid)
     assert _state(jm, attempt.job_uuid) == ("cancelled", "settled")
+    # The provider may already have charged, which the settled attempt no longer records.
+    assert jm.get_job(attempt.job_id)["error_code"] == "workspace_vector_dispatch_uncertain"
 
 
 def test_pointer_failure_rolls_back_bulk_cancel(vector_manager: JobManager, monkeypatch: pytest.MonkeyPatch) -> None:

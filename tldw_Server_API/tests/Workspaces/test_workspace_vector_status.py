@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.DB_Management.media_vector_proof import VectorProof
 from tldw_Server_API.app.core.Workspaces import vector_policy as policy
 from tldw_Server_API.app.core.Workspaces.status_projection import build_source_status_projection
@@ -233,3 +234,86 @@ async def test_tombstone_requires_new_initial_confirmation(source, monkeypatch):
     assert fresh.action == "initial" and fresh.generation == 12
     assert fresh.offer_revision != offer.offer_revision
     assert admit(source.jobs, **fresh.payload(13)).kind == "created"
+
+
+@pytest.mark.parametrize("edited", [False, True])
+async def test_owner_can_cancel_queued_work_no_worker_can_claim(source, monkeypatch, edited):
+    """A changed deployment strands a queued job in the owner's only slot, even after the text changes."""
+    import httpx
+    from fastapi import FastAPI
+
+    from tldw_Server_API.app.api.v1.endpoints.media import ingest_jobs as api
+    from tldw_Server_API.app.core.Workspaces import vector_status as status
+
+    source.route.destination = "remote"
+    monkeypatch.setattr(status, "read_vector_status_state", Mock(return_value=({}, {}, set())))
+    rows = source.workspace.list_workspace_sources("ws")
+
+    async def read():
+        projection = build_source_status_projection(workspace_id="ws", sources=rows, media_db=source.media, jobs=[])
+        result = await status.enrich_vector_status(
+            source.principal, "ws", rows, projection, media_db=source.media, jm=source.jobs, workspace={},
+        )
+        return result["sources"][0]
+
+    offer = await policy.resolve_vector_offer(source.principal, "ws", "s")
+    job = admit(source.jobs, **offer.payload(11)).job
+    queue, changed = vector_queue("default"), "e" * 64
+    source.jobs.withdraw_vector_worker(queue=queue, worker_id="indexer")
+    source.jobs.register_vector_worker(queue=queue, worker_id="indexer", deployment_id=changed)
+    monkeypatch.setattr(policy, "vector_deployment_id", lambda: changed)
+    assert source.jobs.acquire_vector_job(worker_id="indexer", queue=queue, deployment_id=changed) is None
+    if edited:
+        source.media.apply_media_item_update(media_id=offer.snapshot.media_id, fields={"content": "other text"})
+
+    row = await read()
+    assert row["vector_index"]["activity"] == "queued"
+    assert row["vector_index"]["reason"] == "vector_worker_unavailable"
+    assert "action" not in row["vector_index"]
+    assert row["job"]["id"] == job["id"] and row["job"]["uuid"] == job["uuid"]
+
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/v1/media")
+    user = SimpleNamespace(id=402)
+    app.dependency_overrides[api.get_request_user] = lambda: user
+    app.dependency_overrides[api.get_auth_principal] = lambda: AuthPrincipal(kind="user", user_id=user.id)
+    app.dependency_overrides[api.get_scoped_job_manager] = lambda: source.jobs
+    app.dependency_overrides[api.check_rate_limit] = lambda: None
+    url = f"/api/v1/media/ingest/jobs/{job['id']}"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.delete(url)).status_code == 403
+        user.id = 401
+        assert (await client.delete(url)).status_code == 200
+        assert (await client.delete(url)).status_code == 400
+
+    row = await read()
+    assert row["vector_index"]["activity"] == ("idle" if edited else "cancelled")
+    if not edited:
+        assert row["vector_index"]["reason"] == "vector_index_cancelled"
+        # The new deployment is a new binding, so the owner confirms it from the start.
+        fresh = await policy.resolve_vector_offer(source.principal, "ws", "s")
+        assert row["vector_index"]["action"] == fresh.action == "initial" and fresh.deployment_id == changed
+        payload = fresh.payload(12)
+        monkeypatch.setattr("tldw_Server_API.tests.Jobs.workspace_vector_helpers.DEPLOYMENT", changed)
+        assert admit(source.jobs, **payload).kind == "created"
+
+
+async def test_cancelling_dispatched_work_keeps_the_charge_warning(source, monkeypatch):
+    from tldw_Server_API.app.core.Workspaces import vector_status as status
+    from tldw_Server_API.tests.Jobs.workspace_vector_helpers import acquire
+
+    source.route.destination = "remote"
+    monkeypatch.setattr(status, "read_vector_status_state", Mock(return_value=({}, {}, set())))
+    offer = await policy.resolve_vector_offer(source.principal, "ws", "s")
+    admit(source.jobs, **offer.payload(11))
+    attempt = acquire(source.jobs)
+    assert source.jobs.mark_vector_dispatched(attempt)
+    rows = source.workspace.list_workspace_sources("ws")
+    projection = build_source_status_projection(workspace_id="ws", sources=rows, media_db=source.media, jobs=[])
+    assert source.jobs.cancel_job(attempt.job_id, expected_uuid=attempt.job_uuid)
+    result = await status.enrich_vector_status(
+        source.principal, "ws", rows, projection, media_db=source.media, jm=source.jobs, workspace={},
+    )
+    index = result["sources"][0]["vector_index"]
+    assert index["activity"] == "cancelled" and index["action"] == "retry", index
+    assert index["reason"] == "vector_dispatch_uncertain"

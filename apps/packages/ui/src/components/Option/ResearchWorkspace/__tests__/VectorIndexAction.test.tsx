@@ -54,6 +54,29 @@ const view = (
     </ConfigProvider>
   </I18nextProvider>
 )
+const work = (
+  onCancel: () => Promise<void>,
+  activity: WorkspaceVectorIndex["activity"],
+  overrides: Partial<WorkspaceVectorIndex> = {},
+  jobType = "workspace_source_reindex"
+) => (
+  <I18nextProvider i18n={i18n}>
+    <VectorIndexAction
+      source={{
+        ...source,
+        statusDetails: {
+          vectorIndex: {
+            availability: "needs_indexing", activity, reason: `vector_${activity}`, ...overrides
+          },
+          job: { id: 31, uuid: predecessor_uuid, status: "queued", jobType }
+        }
+      }}
+      scopeKey="server/account/workspace"
+      onSubmit={submit()}
+      onCancel={onCancel}
+    />
+  </I18nextProvider>
+)
 const index = "Index for vector search"
 const trigger = () => screen.getByRole("button", { name: index })
 const confirm = (name = index) => within(screen.getByRole("dialog")).getByRole("button", { name })
@@ -238,6 +261,45 @@ describe("VectorIndexAction", () => {
     expect(screen.queryByText(/same request/i)).toBeNull()
     expect(screen.queryByRole("button")).toBeNull()
     expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(["queued", "processing"] as const)("cancels %s work by keyboard and announces the result", async activity => {
+    let finish!: () => void
+    const onCancel = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    const { rerender } = render(work(onCancel, activity))
+    const user = userEvent.setup()
+    await user.tab()
+    if (document.activeElement === screen.getByRole("status")) await user.tab()
+    expect(screen.getByRole("button", { name: "Cancel indexing" })).toHaveFocus()
+    await user.keyboard("{Enter}")
+    expect(screen.getByRole("button", { name: "Cancel indexing" })).toBeDisabled()
+    expect(screen.getByRole("status")).toHaveFocus()
+    expect(screen.getByRole("status")).toHaveTextContent(/waiting for the server/i)
+    rerender(work(onCancel, "cancelled", { reason: "vector_dispatch_uncertain" }))
+    await act(async () => finish())
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("button")).toBeNull()
+    expect(screen.getByRole("status")).toHaveTextContent(/cancelled.*already have charged/i)
+    expect(screen.getByRole("status")).toHaveFocus()
+  })
+
+  it("explains a failed cancellation and allows another attempt", async () => {
+    const onCancel = vi.fn(async () => { throw new Error("secret") })
+    render(work(onCancel, "queued"))
+    await userEvent.setup().click(screen.getByRole("button", { name: "Cancel indexing" }))
+    expect(screen.getByRole("status")).toHaveTextContent(/could not cancel/i)
+    expect(document.body).not.toHaveTextContent("secret")
+    expect(screen.getByRole("button", { name: "Cancel indexing" })).toBeEnabled()
+  })
+
+  it("never offers to cancel saving, finished work or an ingest", () => {
+    const onCancel = vi.fn(async () => {})
+    const { rerender } = render(work(onCancel, "verifying"))
+    expect(screen.queryByRole("button")).toBeNull()
+    rerender(work(onCancel, "failed"))
+    expect(screen.queryByRole("button")).toBeNull()
+    rerender(work(onCancel, "queued", {}, "media_ingest_item"))
+    expect(screen.queryByRole("button")).toBeNull()
   })
 
   it("announces verification without announcing timestamp changes on every poll", () => {

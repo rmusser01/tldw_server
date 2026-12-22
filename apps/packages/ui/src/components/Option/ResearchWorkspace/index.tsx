@@ -2628,7 +2628,39 @@ const ResearchWorkspaceBody: React.FC = () => {
         if (pending.get(id) === workspaceView) pending.delete(id)
       }
     }
-    return { scopeKey: workspaceView.key, isCurrent, submit }
+    const cancel = async (source: WorkspaceSource) => {
+      const { id, mediaId } = source
+      const job = workspaceStatusProjectionRef.current.matches?.get(id)?.job
+      const options = statusConnection.current?.options
+      const pending = pendingVectorCommands.current
+      if (!currentSource(source) || !options?.requestScope || options.signal?.aborted ||
+        job?.id == null || job.job_type !== "workspace_source_reindex" ||
+        pending.get(id) === workspaceView) throw new Error("refresh_failed")
+
+      pending.set(id, workspaceView)
+      workspaceStatusRequestSeqRef.current += 1
+      workspaceStatusInFlightRef.current = false
+      try {
+        let failure: unknown
+        try {
+          await tldwClient.cancelWorkspaceVectorJob(job.id, options)
+        } catch (error) {
+          if (isRequestConfigScopeChangedError(error)) {
+            retireStatusView()
+            throw new Error("refresh_failed")
+          }
+          failure = error
+        }
+        const refreshed = await workspaceStatusTickRef.current?.(true)
+        const row = refreshed?.get(id)
+        if (!currentSource(source) || row?.media_id !== mediaId) throw new Error("refresh_failed")
+        // The server names only unfinished jobs, so a lost reply is harmless once this one is gone.
+        if (failure && row.job?.id === job.id) throw failure
+      } finally {
+        if (pending.get(id) === workspaceView) pending.delete(id)
+      }
+    }
+    return { scopeKey: workspaceView.key, isCurrent, submit, cancel }
   }, [activeWorkspaceOrigin, isOwnedWorkspace, projectSource, retireStatusView, statusGuardrailsEnabled,
     workspaceId, workspaceScopeKey, workspaceServerReady, workspaceSourceStatus, workspaceView])
 

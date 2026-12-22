@@ -12,6 +12,7 @@ interface Props {
   source: WorkspaceSource
   scopeKey: string
   onSubmit: (command: VectorIndexCommand) => Promise<void>
+  onCancel?: () => Promise<void>
 }
 
 const reasons: Record<string, string> = {
@@ -74,7 +75,7 @@ function describeDialog(node: HTMLDivElement | null) {
   node?.closest('[role="dialog"]')?.setAttribute("aria-describedby", node.id)
 }
 
-export default function VectorIndexAction({ source, scopeKey, onSubmit }: Props) {
+export default function VectorIndexAction({ source, scopeKey, onSubmit, onCancel }: Props) {
   const index = source.statusDetails?.vectorIndex
   if (!scopeKey || !index) return null
   return (
@@ -83,6 +84,7 @@ export default function VectorIndexAction({ source, scopeKey, onSubmit }: Props)
       index={index}
       source={source}
       onSubmit={onSubmit}
+      onCancel={onCancel}
     />
   )
 }
@@ -90,7 +92,8 @@ export default function VectorIndexAction({ source, scopeKey, onSubmit }: Props)
 function SourceAction({
   source,
   index,
-  onSubmit
+  onSubmit,
+  onCancel
 }: Omit<Props, "scopeKey"> & {
   index: WorkspaceVectorIndex
 }) {
@@ -175,6 +178,42 @@ function SourceAction({
     }
   }
 
+  const job = source.statusDetails?.job
+  const cancellable =
+    onCancel &&
+    (activity === "queued" || activity === "processing") &&
+    job?.jobType === "workspace_source_reindex" &&
+    job.id != null
+
+  const stop = async () => {
+    if (!onCancel || submitting.current) return
+    submitting.current = true
+    setPending(true)
+    setNotice(undefined)
+    status.current?.focus()
+    try {
+      await onCancel()
+    } catch (error) {
+      const blocked = error instanceof Error && error.message === "refresh_failed"
+      setNotice({
+        offer,
+        blocked,
+        text: blocked
+          ? t(
+              "sources.vectorAction.reload",
+              "Could not refresh the index status. Reload the workspace before trying again."
+            )
+          : t(
+              "sources.vectorAction.stopFailed",
+              "Could not cancel indexing. Check its current status before trying again."
+            )
+      })
+    } finally {
+      submitting.current = false
+      setPending(false)
+    }
+  }
+
   const label =
     command &&
     t(
@@ -231,6 +270,11 @@ function SourceAction({
           ? t("sources.vectorAction.pending", "Waiting for the server to confirm the request…")
           : feedback?.text !== explanation && feedback?.text}
       </div>
+      {cancellable && !feedback?.blocked && (
+        <Button size="small" disabled={pending} aria-busy={pending} onClick={() => void stop()}>
+          {t("sources.vectorAction.stop", "Cancel indexing")}
+        </Button>
+      )}
       {command && !feedback?.blocked && (
         <>
           {checking && (

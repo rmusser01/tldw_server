@@ -2098,6 +2098,8 @@
       "delayed": "Indexing is delayed until a worker is available.",
       "available": "Text search is still available.",
       "pending": "Waiting for the server to confirm the request…",
+      "stop": "Cancel indexing",
+      "stopFailed": "Could not cancel indexing. Check its current status before trying again.",
       "checked": "Index check complete.",
       "confirmed": "Indexing request confirmed.",
       "uncertain": "The result is uncertain. You can send the same request again to recover its status.",

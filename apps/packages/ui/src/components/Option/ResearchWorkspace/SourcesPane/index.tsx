@@ -407,6 +407,7 @@ interface SourcesPaneProps {
     scopeKey: string
     isCurrent: (source: WorkspaceSource) => boolean
     submit: (source: WorkspaceSource, command: VectorIndexCommand) => Promise<void>
+    cancel: (source: WorkspaceSource) => Promise<void>
   }
   onCaptureArticle?: (source: WorkspaceSource) => void
   citationPreviewRequest?: { sourceId: string; excerpt?: string } | null
@@ -2610,6 +2611,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                           scopeKey={vectorCommands.scopeKey}
                           source={statusDetailsSource}
                           onSubmit={command => vectorCommands.submit(statusDetailsSource, command)}
+                          onCancel={() => vectorCommands.cancel(statusDetailsSource)}
                         />
                       ) : vector.verified_at && (
                         <div>

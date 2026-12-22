@@ -104,8 +104,10 @@ def _attempt_status(
     if active or status != "completed":
         row["job"] = {"uuid": attempt["job_uuid"], "status": status, "job_type": contract.JOB_TYPE}
         progress = attempt.get("progress_percent")
-        if active and isinstance(progress, (int, float)) and 0 <= progress <= 100:
-            row["job"]["progress_percent"] = progress
+        if active:
+            row["job"]["id"] = attempt["job_id"]
+            if isinstance(progress, (int, float)) and 0 <= progress <= 100:
+                row["job"]["progress_percent"] = progress
 
 
 def _usable_proof(proof: VectorProof, route: ApprovedRoute | None) -> bool:
@@ -139,9 +141,12 @@ def _project_row(
         or current["source_id"] != source_id or current["removed_at"] is not None
     ):
         raise ValueError("vector_pointer_mismatch")
-    if current and current["media_uuid"] == snapshot.media_uuid and policy.matches_source_binding(
-        current["binding_revision"], owner, workspace_id, source_id, snapshot, added_at,
-    ):
+    # Unfinished work holds the owner's only slot, so show it even after the source changed.
+    if current and (current["phase"] != "settled" or (
+        current["media_uuid"] == snapshot.media_uuid and policy.matches_source_binding(
+            current["binding_revision"], owner, workspace_id, source_id, snapshot, added_at,
+        )
+    )):
         _attempt_status(row, current, access, index)
     if attempts is None:
         index.update(activity="unknown", reason="jobs_unavailable")
@@ -289,6 +294,9 @@ def _project(
         except InputError as exc:
             reason = "vector_limit" if "exceeds" in str(exc) else "vector_source_unavailable"
             row["vector_index"] = {"availability": "unsupported", "activity": "idle", "reason": reason}
+            current = attempts.get(row["id"]) if attempts else None
+            if current and current["phase"] != "settled":
+                _attempt_status(row, current, access, row["vector_index"])
         except Exception:  # noqa: BLE001 - isolate a single unreadable row from siblings and text search
             logger.warning("Workspace vector status unavailable for one source")
             row["vector_index"] = {"availability": "unknown", "activity": "unknown", "reason": "vector_refresh_required"}

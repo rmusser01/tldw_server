@@ -1839,6 +1839,15 @@ export const workspaceApiMethods = {
     })
   },
 
+  /** Indexing uses the ingest Jobs domain, whose cancel route checks the job's owner. */
+  async cancelWorkspaceVectorJob(jobId: number, options?: ScopedRequestOptions): Promise<void> {
+    await bgRequest<unknown>({
+      path: `/api/v1/media/ingest/jobs/${encodeURIComponent(String(jobId))}`,
+      method: "DELETE",
+      ...workspaceStatusScopeFields(options)
+    })
+  },
+
   async getWorkspaceCapabilities(
     workspaceId: string,
     options?: ScopedRequestOptions

@@ -603,6 +603,12 @@ class ResourceMutation:
             raise RuntimeError("protected workspace vector attempt requires dedicated settlement")
         next_phase = "reserved" if status in ("queued", "processing") else "settled"
         p = self.store.marker
+        if status == "cancelled" and phase == "dispatched":
+            # Settling erases the phase. Keep the possible charge with the Job, as a failure does.
+            self.store.execute(
+                f"UPDATE jobs SET error_code={p} WHERE id={p} AND uuid={p}",  # nosec B608 - backend placeholders only.
+                ("workspace_vector_dispatch_uncertain", job_id, before["uuid"]),
+            )
         changed = self.store.execute(
             f"UPDATE workspace_vector_attempts SET status={p},phase={p},updated_at={p} "  # nosec B608 - backend placeholders only.
             f"WHERE owner_user_id={p} AND job_uuid={p} AND status={p} AND phase={p}",

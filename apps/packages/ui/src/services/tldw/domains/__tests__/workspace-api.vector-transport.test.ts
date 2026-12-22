@@ -31,6 +31,7 @@ describe("owned workspace vector deployment transport", () => {
     await workspaceApiMethods.getWorkspaceContext("ws", options)
     await workspaceApiMethods.getWorkspaceSourcesStatus("ws", options)
     await workspaceApiMethods.getWorkspaceCapabilities("ws", options)
+    await workspaceApiMethods.cancelWorkspaceVectorJob(31, options)
 
     const base = "https://research.example/teams/alpha/api/v1/workspaces/ws"
     expect(transport.fetch.mock.calls.map(([url, init]) => [String(url), init.method])).toEqual([
@@ -38,7 +39,8 @@ describe("owned workspace vector deployment transport", () => {
       [base + "/sources/src/vector-index", "POST"],
       [base + "/context", "GET"],
       [base + "/sources/status", "GET"],
-      [base + "/capabilities", "GET"]
+      [base + "/capabilities", "GET"],
+      ["https://research.example/teams/alpha/api/v1/media/ingest/jobs/31", "DELETE"]
     ])
     for (const [, init] of transport.fetch.mock.calls) {
       const headers = new Headers(init.headers)

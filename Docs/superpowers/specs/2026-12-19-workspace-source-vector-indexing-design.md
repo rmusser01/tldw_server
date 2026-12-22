@@ -86,6 +86,8 @@ is off, omit both fields and let ordinary embeddings make a source
 queryable, as releases without this feature do.
 
 - Match owner, workspace, source, current media identity and revision.
+  Unfinished work holds the owner's only slot, so show it, with Cancel,
+  even after its source changed.
   Exclude reindex jobs from generic URL/title/media matching. Never attach
   another workspace's job or authorization, even for the same Media item.
   A shared verified publication can inform both owned references.
@@ -234,7 +236,9 @@ in-memory Chroma or implicit pgvector fallback. Register a short-lived
 capability in Jobs storage only after startup preflight. Record instance,
 queue, command version, nonsecret deployment/storage identity and database
 time. Refresh every 15 seconds, expire after 60 seconds and withdraw on
-drain. Do not confuse process registration or an individual job lease
+drain. A failed deployment check also withdraws the consumer. Retry with
+bounded backoff and register again under the then-current deployment.
+Do not confuse process registration or an individual job lease
 with readiness. Reject new work on paused queues, absent compatible
 consumers, mixed unsupported consumers, unavailable Jobs, unresolvable
 credentials or unsuitable storage; surface a setup reason. Upgrade or
@@ -281,7 +285,8 @@ execution. Reject over-limit input as a whole; never publish a prefix.
    and generation again. No cross-database transaction is assumed.
    Under the Jobs head and exact live attempt lock, atomically transition
    to publishing or lose to cancellation. If cancellation wins there is
-   no write. After this cutoff reject late cancellation (409; bulk skips
+   no write, and work already dispatched keeps its possible-charge warning.
+   After this cutoff reject late cancellation (409; bulk skips
    and reports protected rows). Do not infer the cutoff from progress.
    Persist publishing across expiry: recovery reconciles only, never calls
    a provider or reopens dispatch. Under the Media session a recovered

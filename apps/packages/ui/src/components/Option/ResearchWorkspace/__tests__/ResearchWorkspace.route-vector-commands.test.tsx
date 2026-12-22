@@ -10,7 +10,7 @@ import { ResearchWorkspaceRouteGate } from "../ResearchWorkspaceRouteGate"
 const api = vi.hoisted(() => ({
   getWorkspace: vi.fn(), getWorkspaceSources: vi.fn(), getWorkspaceArtifacts: vi.fn(), getWorkspaceNotes: vi.fn(),
   upsertWorkspace: vi.fn(), addWorkspaceSource: vi.fn(), getMediaDetails: vi.fn(),
-  getWorkspaceContext: vi.fn(), submitWorkspaceVectorCommand: vi.fn()
+  getWorkspaceContext: vi.fn(), submitWorkspaceVectorCommand: vi.fn(), cancelWorkspaceVectorJob: vi.fn()
 }))
 const account = vi.hoisted(() => ({
   open: vi.fn(), bind: vi.fn(), release: vi.fn(), invalidated: new AbortController()
@@ -71,6 +71,13 @@ const offered = {
   provider: "Provider", model: "Model", destination: "remote"
 }
 const ready = { availability: "ready", activity: "idle" }
+const queued = { availability: "needs_indexing", activity: "queued", reason: "vector_worker_unavailable" }
+const busy = () => {
+  const value = context(queued)
+  return { ...value, sources: { ...value.sources, items: value.sources.items.map(item => ({
+    ...item, job: { id: 31, uuid: "job", status: "queued", job_type: "workspace_source_reindex" }
+  })) } }
+}
 const context = (index: object = offered, id = WORKSPACE) => ({
   workspace_id: id,
   workspace: { id, source_selection_explicit: false },
@@ -164,6 +171,30 @@ describe("vector commands on a workspace opened by the route", { timeout: 60_000
     expect(screen.queryByText("Text searchable")).toBeNull()
     expect(screen.queryByText("Vector search")).toBeNull()
     expect(statusBar.mock.lastCall?.[0].vectorSearch).toBeUndefined()
+  })
+
+  it.each(["confirmed", "lost"])("cancels stranded work once through the bound scope after a %s reply", async reply => {
+    api.getWorkspaceContext.mockResolvedValue(busy())
+    api.cancelWorkspaceVectorJob.mockReset().mockImplementation(async () => {
+      api.getWorkspaceContext.mockResolvedValue(context({ ...queued, activity: "cancelled", reason: "vector_index_cancelled" }))
+      if (reply === "lost") throw new Error("lost")
+    })
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel indexing" }, wait))
+    await waitFor(() => expect(indexStatus()?.activity).toBe("cancelled"), wait)
+    await flush()
+    expect(api.cancelWorkspaceVectorJob).toHaveBeenCalledExactlyOnceWith(31, pinned())
+    expect(screen.queryByText(/Could not cancel/)).toBeNull()
+    expect(screen.queryByRole("button", { name: "Cancel indexing" })).toBeNull()
+  })
+
+  it("keeps the action when the server refuses to cancel", async () => {
+    api.getWorkspaceContext.mockResolvedValue(busy())
+    api.cancelWorkspaceVectorJob.mockReset().mockRejectedValue(new Error("refused"))
+    await open()
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel indexing" }, wait))
+    expect(await screen.findByText(/Could not cancel/, {}, wait)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Cancel indexing" })).toBeEnabled()
   })
 
   it("keeps plain status without commands when the installed scope key is out of date", async () => {
