@@ -1,5 +1,7 @@
 # Repeat the 15-question PDF comparison
 
+The [completed passages trial](PDF_COMPLETED_PASSAGES_REVIEW.md) reports three passes per writer with passages finished to whole sentences. First answers scored 77/90 and reached 82/90 after adopted rewrites.
+
 The [wider search trial](PDF_SEARCH_POOL_REVIEW.md) reports three passes per writer with 12 search results instead of eight. First answers scored 72/90 and reached 77/90 after adopted rewrites.
 
 The [sentence rewrite review](PDF_SENTENCE_REWRITE_REVIEW.md) reports three passes per writer with one rewrite for each disputed sentence. First answers stayed at 77/90 and reached 83/90 after adopted rewrites.

@@ -90,7 +90,8 @@ def planning_prompt(question: str, sources: dict[str, str]) -> str:
     )
 
 
-_UNRESOLVED = re.compile(r"^(?:they|their|he|his|she|her|it|its|we|our|you|your)\b", re.I)
+# "You" always means the reader, so guides written to the reader keep their rules.
+_UNRESOLVED = re.compile(r"^(?:they|their|he|his|she|her|it|its|we|our)\b", re.I)
 _RESTRICTED = re.compile(r"^(?:only|some|most|few|certain|eligible|qualifying)\b", re.I)
 
 

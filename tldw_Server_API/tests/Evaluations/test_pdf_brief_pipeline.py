@@ -148,6 +148,18 @@ def test_outline_excludes_unresolved_subjects_instead_of_reassigning_duties(acto
     assert evidence_plan(json.dumps({"claims": [unresolved, exact]}), source) == [exact]
 
 
+@pytest.mark.parametrize(("actor", "action"), [
+    ("You", "must renew the permit each spring"),
+    ("Your landlord", "may inspect the garden twice a year"),
+    ("you", "must have held a permit for two seasons"),
+])
+def test_guides_that_address_the_reader_keep_their_rules_in_the_outline(actor, action):
+    source = {"P1": "You must renew the permit each spring. Your landlord may inspect the garden twice a year. "
+                    "First, you must have held a permit for two seasons."}
+    row = dict(ROW, actor=actor, action=action, condition="")
+    assert evidence_plan(json.dumps({"claims": [row]}), source) == [row]
+
+
 @pytest.mark.parametrize("actor", ["operators", "licensed operators", "Only licensed operators", ""])
 def test_scope_limited_subject_is_kept_whole_in_the_outline(actor):
     source = {"P1": "Only licensed operators in coastal districts may apply."}

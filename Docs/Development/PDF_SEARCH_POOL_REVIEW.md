@@ -4,7 +4,9 @@
 
 **The wider search did not raise Mandate scores. First answers scored 72 out of 90, and 77 after rewrites. The last trial scored 77 and 83.** Five new PDFs scored 44 of 60, then 45. Eight of the ten new questions worked at least four times out of six. Both questions on the cybersecurity guide failed all six times.
 
-**The main problem is now incomplete passages.** Eighteen of the 28 answers that stayed unusable came from three questions where the writer received part of a sentence or part of a list.
+The [next trial](PDF_COMPLETED_PASSAGES_REVIEW.md) tested completed passages. Mandate returned to 77, then 82.
+
+**The main problem was incomplete passages.** Eighteen of the 28 answers that stayed unusable came from three questions where the writer received part of a sentence or part of a list.
 
 ## Results
 
@@ -103,7 +105,6 @@ The 14 previous Mandate trials ranged from 73 to 86 first answers, so 72 is the 
 
 ## What to try next
 
-- Run a new paid trial on the completed passages described below, with new held-out documents.
 - Supply list items and sections that search did not select. Completing cut text does not find them.
 - Fix the "U.S. Geological Survey" false alarm.
 - Do not use sentence rewriting in the app yet. It has now repaired 14 Mandate answers and none on new PDFs.
@@ -129,7 +130,7 @@ The 25 questions from this trial were also run through the live search, with the
 
 An earlier version completed passages before the final ranking. The ranker then scored different text and swapped one or two passages in 19 of 25 questions, with no evidence that the new ones were better. Ranking now scores the original text and the completed passage is put back afterwards. The content filters still see the completed text.
 
-What this does not show: no answers were written from the completed passages, so the effect on scores is unknown. The Mandate summary now receives the exception, and the cybersecurity summary now receives the whole list of warning signs. That summary still lacks the advice to engage a service provider, and the comparison question still lacks the Respond section's list of things to assess. Search did not select either.
+This check wrote no answers. The [next trial](PDF_COMPLETED_PASSAGES_REVIEW.md) measured the effect on scores. The Mandate summary now receives the exception, and the cybersecurity summary now receives the whole list of warning signs. That summary still lacks the advice to engage a service provider, and the comparison question still lacks the Respond section's list of things to assess. Search did not select either.
 
 ## Reproduction
 
