@@ -7,10 +7,9 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
-from cachetools import LRUCache
 from fastapi import Request
 
-from tldw_Server_API.app.api.v1.endpoints.audio import audio_history, audio_jobs, audio_tts
+from tldw_Server_API.app.api.v1.endpoints.audio import audio_history, audio_tts
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends import DatabaseBackendFactory
@@ -33,9 +32,6 @@ OWNERS = (91, 92)
 
 @pytest.fixture(params=["sqlite", "postgres", "postgres-v20"])
 def history_store(request, tmp_path, monkeypatch):
-    # The API caches by JOBS_DB_URL (or "default"), while the worker reads
-    # JOBS_DB_PATH. Never reuse an earlier test's manager for this store.
-    monkeypatch.setattr(audio_jobs, "_job_manager_cache", LRUCache(maxsize=audio_jobs.MAX_CACHED_JOB_MANAGER_INSTANCES))
     # Colocate the two owners so every read/write exercises history's own owner predicate.
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     if request.param != "sqlite":
@@ -116,6 +112,9 @@ def history_api(history_store, test_client, auth_headers, monkeypatch, sample_au
     monkeypatch.setitem(overrides, audio_history.get_media_db_for_user, native_media)
     monkeypatch.setitem(overrides, audio_tts.try_get_media_db_for_user, native_media)
     monkeypatch.setitem(overrides, audio_tts.get_tts_service, local_speech)
+    # The API caches managers by JOBS_DB_URL (or "default"), while the worker reads
+    # JOBS_DB_PATH. Never reuse an earlier test's manager for this store.
+    monkeypatch.setitem(overrides, audio_tts.get_job_manager, lambda: JobManager())
 
     def headers(owner):
         return {**auth_headers, "X-Test-Speech-Account": str(owner)}
