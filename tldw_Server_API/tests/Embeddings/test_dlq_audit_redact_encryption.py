@@ -20,7 +20,8 @@ def test_dlq_list_decrypt_and_redact(disable_heavy_startup, admin_user, redis_cl
         "api_key": "sk-THIS-IS-A-TEST-KEY",
         "authorization": "Bearer SECRET",
         "nested": {"token": "should-redact", "ok": "value"},
-        "plain": "hello",
+        "plain": "private note",
+        "media_id": "42",
     }
     enc = encrypt_payload_if_configured(sensitive)
     assert enc is not None
@@ -63,8 +64,9 @@ def test_dlq_list_decrypt_and_redact(disable_heavy_startup, admin_user, redis_cl
     assert payload.get("authorization") == "***REDACTED***"
     assert isinstance(payload.get("nested"), dict)
     assert payload["nested"].get("token") == "***REDACTED***"
-    # Non-sensitive fields preserved
-    assert payload.get("plain") == "hello"
+    # Only approved diagnostic fields are preserved.
+    assert payload.get("media_id") == "42"
+    assert "plain" not in payload
 
 
 class _StubAuditService:
