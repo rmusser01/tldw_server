@@ -16,10 +16,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+import psutil
 
 HERE = Path(__file__).resolve().parent
-WEB = HERE.parents[2] / "apps/tldw-frontend"
-
+ROOT = HERE.parents[2]
+WEB = ROOT / "apps/tldw-frontend"
+# No service may use the checkout's own databases; see runtime.build_env.
+SHARED_STORAGE = (ROOT / "Databases", ROOT / "tldw_Server_API/Databases")
 
 INDEX = ["start", "index:ok"]
 QUERY = ["start", "query:ok"]
@@ -133,6 +136,8 @@ class Run:
             "NEXT_PUBLIC_API_URL": self.api,
             "NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE": "advanced",
             "NEXT_TELEMETRY_DISABLED": "1",
+            # The production profile would discard NEXT_PUBLIC_API_URL.
+            "TLDW_BUILD_PROFILE": "development",
             "TLDW_WEB_AUTOSTART": "false",
             "TLDW_WEB_URL": self.web,
         }
@@ -145,24 +150,30 @@ class Run:
                 stdout=log,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
-                cwd=WEB if name == "web" else None,
+                cwd=WEB if name in {"build", "web"} else ROOT,
                 env=self.provider_env
                 if name == "provider"
-                else (self.web_env if name in {"web", "chrome"} else self.env),
+                else (self.web_env if name in {"build", "web", "chrome"} else self.env),
             )
         self.services[name] = proc
         if ready:
             self.wait(name, ready)
 
+    def build(self) -> None:
+        """Compile every route now; a dev server would evict and recompile them between steps."""
+        self.start("build")
+        if self.services["build"].wait(timeout=1800):
+            raise RuntimeError("WebUI build failed")
+        self.stop("build")
+        print("web built", flush=True)
+
     def wait(self, name: str, ready: str) -> None:
         """Check readiness without exposing application response bodies."""
         proc = self.services[name]
-        # Next compiles a route during its first request; abandoning that request only queues another.
-        patience, limit = (900, 1800) if name == "web" else (5, 600)
 
         async def respond() -> None:
             """Keep at most one request outstanding."""
-            async with httpx.AsyncClient(timeout=patience, trust_env=False) as client:
+            async with httpx.AsyncClient(timeout=5, trust_env=False) as client:
                 while True:
                     with suppress(httpx.HTTPError):
                         if (await client.get(ready)).is_success:
@@ -172,7 +183,7 @@ class Run:
         async def watch() -> bool:
             """Notice an exited process while its request is still outstanding."""
             request = asyncio.create_task(respond())
-            deadline = time.monotonic() + limit
+            deadline = time.monotonic() + 600
             while not request.done() and proc.poll() is None and time.monotonic() < deadline:
                 await asyncio.wait({request}, timeout=1)
             if request.done():
@@ -186,7 +197,7 @@ class Run:
 
     def stop(self, name: str) -> None:
         """Stop this child's process group, including Next's worker."""
-        proc = self.services.pop(name)
+        proc = self.services[name]
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGTERM)
             try:
@@ -194,15 +205,31 @@ class Run:
             except subprocess.TimeoutExpired:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
+        # Forget it only now, so an interrupted stop is retried during cleanup.
+        del self.services[name]
 
     def alive(self, name: str) -> None:
         """Presence in Jobs outlives its process, so check the process as well."""
         if self.services[name].poll() is not None:
             raise RuntimeError(f"{name} exited")
 
+    def check_storage(self) -> None:
+        """Fail if any process in a service's group has the checkout's databases open."""
+        groups = {proc.pid: name for name, proc in self.services.items()}
+        for pid in psutil.pids():
+            # Processes may exit while being listed; an unreadable service must still fail.
+            with suppress(ProcessLookupError, PermissionError, psutil.NoSuchProcess):
+                name = groups.get(os.getpgid(pid))
+                if name is None:
+                    continue
+                for file in psutil.Process(pid).open_files():
+                    if any(Path(file.path).is_relative_to(shared) for shared in SHARED_STORAGE):
+                        raise RuntimeError(f"{name} opened checkout storage: {file.path}")
+
     def step(self, kind: str, action: str) -> None:
         """Isolate every vector probe and browser session from prior caches."""
         print(kind, action, flush=True)
+        self.check_storage()
         check_calls(self.root, self.expected)
         browser = kind == "ui"
         env = {**self.web_env, "TLDW_VECTOR_UAT_STEP": action} if browser else self.env
@@ -242,7 +269,7 @@ class Run:
             with (self.root / f"{kind}-{action}.log").open("ab") as log:
                 subprocess.run(  # nosec B603 - fixed scenario commands and scripts
                     cmd,
-                    cwd=WEB if browser else None,
+                    cwd=WEB if browser else ROOT,
                     env=env,
                     stdout=log,
                     stderr=subprocess.STDOUT,
@@ -270,9 +297,11 @@ class Run:
                 "--no-first-run",
                 f"--remote-debugging-port={urlsplit(self.cdp).port}",
             ],
-            web=["./node_modules/.bin/next", "dev", "--webpack", "-H", "127.0.0.1", "-p", str(urlsplit(self.web).port)],
+            build=["node", "scripts/build-with-profile.mjs", "--bundler=turbopack"],
+            web=["./node_modules/.bin/next", "start", "-H", "127.0.0.1", "-p", str(urlsplit(self.web).port)],
         )
         try:
+            self.build()
             self.start("provider")
             self.start("web")
             self.start("api", self.api + "/health")
@@ -280,10 +309,9 @@ class Run:
             self.start("clone")
             self.start("chrome", self.cdp + "/json/version")
             self.wait("provider", self.embed + "/health")
-            # Browser steps have short timeouts; compile both of their routes first.
-            self.wait("web", self.web + "/settings/tldw")
             self.wait("web", self.web + "/research-workspace")
             scenario(self.step)
+            self.check_storage()
             # Drain every caller, so a call made after the last step cannot be missed.
             for name in ("clone", "ingest", "api"):
                 self.stop(name)
@@ -293,6 +321,7 @@ class Run:
                 input("Failed. Inspect private diagnostics, then press Return to clean up.")
             raise
         finally:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)  # Finish cleanup once it has begun.
             for name in reversed(list(self.services)):
                 self.stop(name)
 
@@ -300,6 +329,8 @@ class Run:
 def main() -> None:
     """Keep logs, profiles, credentials and storage private to one run."""
     os.umask(0o077)
+    # The default action would skip cleanup, orphaning services in their own sessions.
+    signal.signal(signal.SIGTERM, lambda signum, _: sys.exit(128 + signum))
     with tempfile.TemporaryDirectory(prefix="workspace-vector-") as directory:
         root = Path(directory).resolve()
         print(f"Private runtime: {root}", flush=True)

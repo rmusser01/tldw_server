@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
+ROOT = Path(__file__).resolve().parents[3]
+
 
 def _endpoint(name: str, suffix: str = "") -> str:
     """Accept only the coordinator's explicit IPv4 loopback endpoints."""
@@ -98,6 +100,10 @@ vector_store_type = chromadb
     elif config.is_symlink() or config.read_text(encoding="utf-8") != contents:
         raise ValueError("Vector acceptance configuration changed during run")
 
+    # The default file registers modules that open the checkout's own databases.
+    modules = root / "mcp_modules.yaml"
+    modules.write_text("modules: []\n", encoding="utf-8")
+
     # Inherit executable discovery and locale, never provider credentials, proxies or test flags.
     inherit = ("PATH", "VIRTUAL_ENV", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
     return {
@@ -108,8 +114,11 @@ vector_store_type = chromadb
         "TLDW_VECTOR_UAT_WEB": web,
         "TLDW_VECTOR_UAT_EMBED": embed,
         "TLDW_VECTOR_UAT_CDP": cdp,
-        "PYTHONPATH": os.pathsep.join(("packages/tldw_profile_core/src", ".", "apps/mcp-unified/src")),
+        "PYTHONPATH": os.pathsep.join(
+            str(ROOT / source) for source in ("packages/tldw_profile_core/src", ".", "apps/mcp-unified/src")
+        ),
         "PYTHONDONTWRITEBYTECODE": "1",
+        "HOME": str(root),
         "HF_HOME": str(root / "huggingface"),
         "MPLCONFIGDIR": str(root / "matplotlib"),
         "TMPDIR": str(root),
@@ -132,6 +141,36 @@ vector_store_type = chromadb
         "AUDIT_SHARED_DB_PATH": str(root / "audit.db"),
         "CIRCUIT_BREAKER_REGISTRY_DB_PATH": str(root / "circuits.db"),
         "JOBS_DB_PATH": str(root / "jobs.db"),
+        # Everything below otherwise defaults to a path in the checkout.
+        "SCHEDULER_DATABASE_URL": f"sqlite:///{root / 'scheduler.db'}",
+        "SCHEDULER_BASE_PATH": str(root / "scheduler"),
+        "MCP_MODULES_CONFIG": str(modules),
+        "MONITORING_ALERTS_DB": str(root / "monitoring_alerts.db"),
+        # Without the allowed directory, the file setting is refused in favor of the default.
+        "MONITORING_NOTIFY_ALLOWED_DIRS": str(root),
+        "MONITORING_NOTIFY_FILE": str(root / "monitoring_notifications.log"),
+        "MODERATION_REVIEW_DB_PATH": str(root / "moderation_review.db"),
+        "MODERATION_USER_OVERRIDES_FILE": str(root / "moderation_user_overrides.json"),
+        "MODERATION_RUNTIME_OVERRIDES_FILE": str(root / "moderation_runtime_overrides.json"),
+        "SYSTEM_OPS_STORE_PATH": str(root / "system_ops.json"),
+        "SYSTEM_LOG_FILE_PATH": str(root / "system_logs.jsonl"),
+        "SECURITY_ALERT_FILE_PATH": str(root / "security_alerts.log"),
+        "ACP_AUDIT_DB_PATH": str(root / "acp_audit.db"),
+        "ACP_SESSIONS_DB_PATH": str(root / "acp_sessions.db"),
+        "JOBS_AUDIT_DB_PATH": str(root / "jobs_audit.db"),
+        "JOBS_WEBHOOKS_CURSOR_PATH": str(root / "jobs_webhooks_cursor.txt"),
+        "RAG_SEMANTIC_CACHE_DIR": str(root / "semantic_cache"),
+        "MEDIA_STORAGE_PATH": str(root / "media_storage"),
+        "WORKFLOWS_ARTIFACTS_DIR": str(root / "artifacts"),
+        "TLDW_CONFIG_PROFILES_FILE": str(root / "config_profiles.json"),
+        "EMAIL_MOCK_FILE_PATH": str(root / "mock_emails"),
+        "CODEGRAPH_INDEX_BASE_DIR": str(root / "codegraph"),
+        "SANDBOX_SNAPSHOT_PATH": str(root / "sandbox_snapshots"),
+        "WATCHLIST_TEMPLATE_DIR": str(root / "watchlist_templates"),
+        "EMBEDDINGS_STORAGE_ALLOWLIST_ROOT": str(root / "models"),
+        "EMBEDDINGS_MODEL_STORAGE_DIR": str(root / "models"),
+        # This sink only accepts paths under Databases/observability, so turn it off.
+        "RAG_PAYLOAD_EXEMPLAR_SAMPLING": "0",
         "TLDW_WORKERS_SIDECAR_MODE": "1",
         "MEDIA_INGEST_JOBS_WORKER_ENABLED": "0",
         "SHARED_WORKSPACE_CLONE_JOBS_WORKER_ENABLED": "0",

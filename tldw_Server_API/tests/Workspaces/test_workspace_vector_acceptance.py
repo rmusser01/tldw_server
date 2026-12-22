@@ -1,16 +1,22 @@
 """Safety controls for the opt-in, loopback-only vector UAT runner."""
 
+import os
+import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from configparser import ConfigParser
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import psutil
 import pytest
+import yaml
 from Helper_Scripts.Workspaces.vector_acceptance import run as runner
 from Helper_Scripts.Workspaces.vector_acceptance.run import scenario
 
@@ -38,6 +44,46 @@ def test_acceptance_proves_both_recovery_branches() -> None:
     assert events[events.index(("ui", "negative")) - 1] == ("oracle", "miss")
 
 
+HOST_SETTINGS = {"PATH", "VIRTUAL_ENV", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "PYTHONPATH"}
+# Each of these otherwise names a file or directory in the checkout.
+REDIRECTED = {
+    "ACP_AUDIT_DB_PATH",
+    "ACP_SESSIONS_DB_PATH",
+    "AUDIT_SHARED_DB_PATH",
+    "CIRCUIT_BREAKER_REGISTRY_DB_PATH",
+    "CODEGRAPH_INDEX_BASE_DIR",
+    "DATABASE_URL",
+    "EMAIL_MOCK_FILE_PATH",
+    "EMBEDDINGS_MODEL_STORAGE_DIR",
+    "EMBEDDINGS_STORAGE_ALLOWLIST_ROOT",
+    "FILE_STORAGE_PATH",
+    "JOBS_AUDIT_DB_PATH",
+    "JOBS_DB_PATH",
+    "JOBS_WEBHOOKS_CURSOR_PATH",
+    "MCP_MODULES_CONFIG",
+    "MEDIA_STORAGE_PATH",
+    "MODERATION_REVIEW_DB_PATH",
+    "MODERATION_RUNTIME_OVERRIDES_FILE",
+    "MODERATION_USER_OVERRIDES_FILE",
+    "MONITORING_ALERTS_DB",
+    "MONITORING_NOTIFY_ALLOWED_DIRS",
+    "MONITORING_NOTIFY_FILE",
+    "RAG_SEMANTIC_CACHE_DIR",
+    "SANDBOX_SNAPSHOT_PATH",
+    "SCHEDULER_BASE_PATH",
+    "SCHEDULER_DATABASE_URL",
+    "SECURITY_ALERT_FILE_PATH",
+    "SYSTEM_LOG_FILE_PATH",
+    "SYSTEM_OPS_STORE_PATH",
+    "TLDW_CONFIG_PROFILES_FILE",
+    "TLDW_CONTENT_SQLITE_PATH",
+    "TLDW_DB_BACKUP_PATH",
+    "USER_DB_BASE_DIR",
+    "WATCHLIST_TEMPLATE_DIR",
+    "WORKFLOWS_ARTIFACTS_DIR",
+}
+
+
 def test_runtime_requires_private_storage_and_loopback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An opt-in probe cannot load an existing auth store or provider configuration."""
     from Helper_Scripts.Workspaces.vector_acceptance.runtime import build_env
@@ -60,6 +106,33 @@ def test_runtime_requires_private_storage_and_loopback(tmp_path: Path, monkeypat
     assert Path(env["JOBS_DB_PATH"]).parent == tmp_path
     assert env["JWT_SECRET_KEY"] == build_env()["JWT_SECRET_KEY"]
     assert env["REDIS_ENABLED"] == "false"
+    assert env["HOME"] == str(tmp_path)
+
+    # Children inherit nothing else, so a storage setting left out falls back to the checkout.
+    assert env.keys() >= REDIRECTED
+    config = ConfigParser(interpolation=None)
+    config.read(env["TLDW_CONFIG_FILE"])
+    settings = {f"{section}.{key}": value for section in config.sections() for key, value in config[section].items()}
+    settings |= {name: value for name, value in env.items() if name not in HOST_SETTINGS}
+    paths = {
+        name: Path(value.removeprefix("sqlite:///"))
+        for name, value in settings.items()
+        if "http://" not in value
+        and name != "Embeddings.embedding_model"
+        and ("/" in value or name.upper().endswith(("PATH", "DIR", "_FILE", "_DB", "_HOME", "_CONFIG", "DATABASE_URL")))
+    }
+    assert paths.keys() >= REDIRECTED
+    escaping = {
+        name: str(path)
+        for name, path in paths.items()
+        if not path.is_absolute() or not path.resolve().is_relative_to(tmp_path)
+    }
+    assert escaping == {}
+    assert yaml.safe_load(Path(env["MCP_MODULES_CONFIG"]).read_text(encoding="utf-8")) == {"modules": []}
+    assert env["RAG_PAYLOAD_EXEMPLAR_SAMPLING"] == "0"  # This sink refuses paths outside the checkout.
+    # Code still comes from this checkout, wherever the runner was started.
+    for entry in env["PYTHONPATH"].split(os.pathsep):
+        assert Path(entry).is_absolute() and Path(entry).is_dir()
 
 
 def test_ledger_rejects_unsolicited_and_unfinished_calls(tmp_path: Path) -> None:
@@ -139,8 +212,183 @@ def _harness(root: Path, monkeypatch: pytest.MonkeyPatch, body: Callable[[list[s
     (root / "calls").touch()
     monkeypatch.setattr(run, "stop", lambda name: None)
     monkeypatch.setattr(run, "start", lambda name, ready=None: None)
+    monkeypatch.setattr(run, "check_storage", lambda: None)
     monkeypatch.setattr(subprocess, "run", lambda cmd, **_: body(cmd))
     return run
+
+
+def test_open_checkout_storage_in_a_service_group_fails_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The live run proves isolation itself, including for processes a service starts."""
+    shared, private = tmp_path / "Databases", tmp_path / "run"
+    for directory in (shared, private):
+        directory.mkdir()
+        (directory / "held.db").touch()
+    monkeypatch.setattr(runner, "SHARED_STORAGE", (shared,))
+    run = object.__new__(runner.Run)
+    hold = "import sys, time; f = open(sys.argv[1]); print('open', flush=True); time.sleep(30)"
+    nested = "import subprocess, sys; subprocess.run([sys.executable, '-c', *sys.argv[1:]])"
+
+    def check(*argv: str) -> None:
+        """Check one service that holds a file directly or through a child."""
+        with subprocess.Popen([sys.executable, "-c", *argv], stdout=subprocess.PIPE, start_new_session=True) as proc:
+            try:
+                assert proc.stdout is not None and proc.stdout.readline() == b"open\n"
+                run.services = {"api": proc}
+                run.check_storage()
+            finally:
+                os.killpg(proc.pid, signal.SIGKILL)
+
+    check(hold, str(private / "held.db"))
+    for argv in ((hold,), (nested, hold)):
+        with pytest.raises(RuntimeError, match=r"api .*held\.db"):
+            check(*argv, str(shared / "held.db"))
+
+
+def test_storage_is_checked_before_every_step_and_before_the_final_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first step follows startup; steps and the final drain stop services, losing evidence."""
+    events: list[str] = []
+    run = _harness(tmp_path, monkeypatch, lambda cmd: events.append("step"))
+    run.commands, run.api, run.web, run.embed, run.cdp = {}, *["http://127.0.0.1:4001"] * 4
+    monkeypatch.setattr(run, "check_storage", lambda: events.append("check"))
+    monkeypatch.setattr(run, "stop", lambda name: events.append("stop"))
+    run.step("oracle", "hide")
+    assert events == ["check", "stop", "stop", "stop", "step"]
+
+    events.clear()
+    monkeypatch.setattr(run, "build", lambda: None)
+    monkeypatch.setattr(run, "wait", lambda name, ready: None)
+    monkeypatch.setattr(runner, "scenario", lambda step: events.append("scenario"))
+    # Restored afterwards: execute ignores SIGTERM once it starts cleaning up.
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        run.execute()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert events[:3] == ["scenario", "check", "stop"]
+
+
+def test_children_do_not_depend_on_the_callers_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Repository-relative defaults and imports must resolve from any starting directory."""
+    checkout = Path(__file__).resolve().parents[3]
+    seen: list[object] = []
+    run = object.__new__(runner.Run)
+    run.root, run.expected, run.env, run.web_env, run.provider_env = tmp_path, [], {}, {}, {}
+    run.services, run.commands = {}, {"api": [], "web": []}
+    (tmp_path / "calls").touch()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **options: seen.append(options["cwd"]))
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **options: seen.append(options["cwd"]))
+    run.start("api")
+    run.start("web")
+    run.services = {}
+    run.step("oracle", "restore")
+    assert seen == [checkout, checkout / "apps/tldw-frontend", checkout]
+
+
+def test_webui_is_built_once_for_this_api_before_any_service_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dev server evicts and recompiles routes between steps; a finished build cannot."""
+    tmp_path.chmod(0o700)
+    for name in ("DIR", "API", "WEB", "EMBED", "CDP"):
+        monkeypatch.setenv(f"TLDW_VECTOR_UAT_{name}", "")  # Run overwrites these; restore them afterwards.
+    run = runner.Run(tmp_path)
+    started: list[tuple[str, list[str], dict[str, str], object]] = []
+    code = 1
+
+    def launch(cmd: list[str], **options: object) -> SimpleNamespace:
+        """Record a child that has already exited, in case of the build with a chosen code."""
+        name = Path(options["stdout"].name).stem  # type: ignore[attr-defined]
+        started.append((name, cmd, options["env"], options["cwd"]))  # type: ignore[arg-type]
+        return SimpleNamespace(pid=-1, poll=lambda: code, wait=lambda timeout=None: code)
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(run, "wait", lambda name, ready: None)
+    monkeypatch.setattr(run, "check_storage", lambda: None)
+    monkeypatch.setattr(runner, "scenario", lambda step: None)
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with pytest.raises(RuntimeError, match="build"):
+            run.execute()
+        assert [name for name, *_ in started] == ["build"]
+        started.clear()
+        code = 0
+        run.execute()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    names = [name for name, *_ in started]
+    assert names[0] == "build" and names.count("build") == 1
+    commands = {name: (cmd, env, cwd) for name, cmd, env, cwd in started}
+    build, build_env, build_cwd = commands["build"]
+    serve, web_env, web_cwd = commands["web"]
+    assert build == ["node", "scripts/build-with-profile.mjs", "--bundler=turbopack"]
+    assert serve[:2] == ["./node_modules/.bin/next", "start"]
+    assert build_env == web_env and build_cwd == web_cwd == runner.WEB
+    # The origin is inlined; the production profile would discard it.
+    assert build_env["NEXT_PUBLIC_API_URL"] == run.api
+    assert build_env["TLDW_BUILD_PROFILE"] == "development"
+
+
+@pytest.mark.parametrize(("phase", "children"), [("build", 1), ("serving", 7)])
+def test_sigterm_stops_every_service_and_removes_the_run(tmp_path: Path, phase: str, children: int) -> None:
+    """A terminated runner must not orphan its services or leave private data behind."""
+    driver = """
+import sys
+import time
+from pathlib import Path
+from Helper_Scripts.Workspaces.vector_acceptance import run as runner
+
+start = runner.Run.start
+
+def inert(self, name, ready=None):
+    self.commands[name] = ["/bin/sh", "-c", "trap 'sleep 0.3; exit' TERM; sleep 60 & wait"]
+    building = name == "build" and sys.argv[1] == "build"
+    if name == "build" and not building:
+        self.commands[name] = ["/bin/sh", "-c", "exit 0"]
+    start(self, name)
+    print("service", self.services[name].pid, flush=True)
+    if building:
+        print("waiting", flush=True)
+
+def block(self, name, ready):
+    print("waiting", flush=True)
+    time.sleep(60)
+
+runner.WEB = Path.cwd()
+runner.Run.start, runner.Run.wait = inert, block
+runner.main()
+"""
+    checkout = Path(__file__).resolve().parents[3]
+    env = {**os.environ, "PYTHONPATH": str(checkout), "TMPDIR": str(tmp_path)}
+    proc = subprocess.Popen(
+        [sys.executable, "-c", driver, phase], cwd=tmp_path, env=env, stdout=subprocess.PIPE, text=True
+    )
+    pids: list[int] = []
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if line.startswith("service"):
+                pids.append(int(line.split()[1]))
+            elif line.startswith("waiting"):
+                break
+        assert len(pids) == children and list(tmp_path.iterdir())
+        proc.terminate()
+        time.sleep(0.5)
+        proc.terminate()  # An impatient second signal must not cut the cleanup short.
+        assert proc.wait(timeout=20) == 128 + signal.SIGTERM
+        assert [pid for pid in pids if psutil.pid_exists(pid)] == []
+        assert list(tmp_path.iterdir()) == []
+    finally:
+        proc.kill()
+        proc.communicate()
+        for pid in pids:
+            with suppress(ProcessLookupError):
+                os.killpg(pid, signal.SIGKILL)
 
 
 def test_step_rejects_a_call_made_between_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -186,7 +434,7 @@ def test_restart_requires_a_live_replacement_with_its_own_heartbeat(
 
 @contextmanager
 def _slow_server(delay: float) -> Iterator[tuple[str, list[float]]]:
-    """Answer 200 only after a delay, like the first compile of a Next route."""
+    """Answer 200 only after a delay."""
     arrivals: list[float] = []
     released = threading.Event()
 
@@ -209,15 +457,6 @@ def _slow_server(delay: float) -> Iterator[tuple[str, list[float]]]:
         released.set()
         server.shutdown()
         server.server_close()
-
-
-def test_web_warmup_waits_for_one_slow_compile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Abandoning a compile after five seconds restarts it until the cap is spent."""
-    run = _harness(tmp_path, monkeypatch, lambda cmd: None)
-    run.services["web"] = SimpleNamespace(poll=lambda: None)
-    with _slow_server(6) as (url, arrivals):
-        run.wait("web", url)
-    assert len(arrivals) == 1
 
 
 def test_wait_fails_promptly_when_the_process_exits_mid_request(
