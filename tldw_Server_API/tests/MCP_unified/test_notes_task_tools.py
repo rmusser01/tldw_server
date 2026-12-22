@@ -35,6 +35,7 @@ class _FakeTaskDB:
 
     def __init__(self) -> None:
         self.client_id = "7"
+        self.note_store = self  # The real note store is an attribute of the database.
         self.notes: dict[str, dict[str, Any]] = {
             "note-1": {"id": "note-1", "title": "Inbox", "version": 1, "content": "- [ ] Seed\n"},
             "note-2": {"id": "note-2", "title": "Later", "version": 3, "content": ""},
