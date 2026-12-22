@@ -503,6 +503,8 @@ async def chatbooks_health():
     """Lightweight health endpoint for the Chatbooks subsystem."""
     from datetime import datetime, timezone
 
+    from tldw_Server_API.app.core.exceptions import StoragePathValidationError
+
     health = {
         "service": "chatbooks",
         "status": "healthy",
@@ -511,30 +513,13 @@ async def chatbooks_health():
     }
 
     try:
-        base_data_dir = DatabasePaths.get_user_db_base_dir()
-
-        def _check_storage() -> tuple[bool, bool]:
-            _exists = base_data_dir.exists()
-            _writable = False
-            if _exists:
-                try:
-                    test_file = base_data_dir / ".chatbooks_health_check"
-                    test_file.parent.mkdir(parents=True, exist_ok=True)
-                    with open(test_file, "w") as f:
-                        f.write("ok")
-                    os.remove(test_file)
-                    _writable = True
-                except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
-                    pass
-            return _exists, _writable
-
-        exists, writable = await asyncio.to_thread(_check_storage)
+        base_data_dir, exists, writable = await asyncio.to_thread(DatabasePaths.probe_user_db_storage)
 
         health["components"]["storage_base"] = {"path": str(base_data_dir), "exists": exists, "writable": writable}
 
         if not exists or not writable:
             health["status"] = "degraded"
-    except _CHATBOOKS_NONCRITICAL_EXCEPTIONS:
+    except (*_CHATBOOKS_NONCRITICAL_EXCEPTIONS, StoragePathValidationError):
         health["status"] = "unhealthy"
         health["error"] = "Chatbooks health check failed"
 

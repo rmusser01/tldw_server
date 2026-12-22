@@ -99,6 +99,40 @@ async def test_partial_archive_failure_is_not_reported_as_complete(world_archive
     assert result["failed_items"] == 1 and result["imported_items"]["note"] == 1  # nosec B101 -- Retain failure and partial success.
 
 
+@pytest.mark.parametrize("queued", [False, True])
+async def test_skipped_note_cannot_hide_world_book_failure(world_archive, monkeypatch, queued):
+    from tldw_Server_API.app.api.v1.endpoints.chatbooks import _import_job_response
+
+    db, service, path = world_archive
+    db.add_note("Rowan Note", "Keep destination content.")
+
+    def refuse_world_write(*_args, **_kwargs):
+        raise RuntimeError("Synthetic world-book storage failure")
+
+    monkeypatch.setattr(WorldBookService, "import_world_book", refuse_world_write)
+    if queued:
+        job = ImportJob(
+            job_id="skipped-note",
+            user_id="2",
+            status=ImportStatus.PENDING,
+            chatbook_path=str(path),
+        )
+        service._save_import_job(job)
+        await service._import_chatbook_async(job.job_id, str(path), None, ConflictResolution.SKIP, False, True, True)
+        saved = service._get_import_job(job.job_id)
+        assert saved.status is ImportStatus.FAILED
+        result = _import_job_response(saved).model_dump(mode="json")
+    else:
+        okay, message, result = await service.import_chatbook(
+            str(path), conflict_resolution=ConflictResolution.SKIP, prefix_imported=False, async_mode=False
+        )
+        assert not okay
+        assert "0 imported, 1 skipped" in message
+    assert (result["successful_items"], result["skipped_items"], result["failed_items"]) == (0, 1, 1)
+    assert any("Error importing world book" in row for row in result["warnings"])
+    assert [note["content"] for note in db.list_notes()] == ["Keep destination content."]
+
+
 @pytest.mark.parametrize("lane", ["legacy", "sdk", "core", "core-refusal"])
 async def test_failed_import_jobs_retain_partial_counts_and_diagnostics(world_archive, monkeypatch, lane):
     db, service, path = world_archive

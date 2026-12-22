@@ -1204,18 +1204,17 @@ async def tts_reading_item(
     if payload.stream:
         return StreamingResponse(_stream_chunks(), media_type=content_type, headers=headers)
 
-    audio_bytes = b""
+    audio_bytes = bytearray()
     try:
         async for chunk in speech_iter:
             if chunk:
-                audio_bytes += chunk
+                audio_bytes.extend(chunk)
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
         _raise_for_tts_error(exc)
 
-    audio_bytes = audio_bytes.replace(b"--final_boundary_for_non_streamed--", b"")
     if not audio_bytes:
         raise HTTPException(status_code=500, detail="reading_tts_no_audio")
-    return Response(content=audio_bytes, media_type=content_type, headers=headers)
+    return Response(content=bytes(audio_bytes), media_type=content_type, headers=headers)
 
 
 @router.patch(

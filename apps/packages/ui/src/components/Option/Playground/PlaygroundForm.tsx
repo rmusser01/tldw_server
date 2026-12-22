@@ -122,9 +122,6 @@ import {
   derivePromptAssistAuthorizationRevision,
 } from "@/services/chat-surface-scope";
 import {
-  DISCUSS_WATCHLIST_PROMPT_SETTING,
-} from "@/services/settings/ui-settings";
-import {
   isChatSubmitSuccess,
   normalizeChatSubmitResult,
 } from "@/hooks/chat/chat-action-utils";
@@ -3615,39 +3612,27 @@ export const PlaygroundForm = ({
   const {
     watchlistHandoffContext,
     dismissWatchlistHandoff,
-    applyDiscussWatchlistPayload,
+    undoWatchlistRagSources,
+    startCleanChatForHandoff,
   } = useWatchlistChatHandoff({
     currentMessage: String(form.values.message || ""),
+    currentChatMode: chatMode,
+    currentRagMediaIds: ragMediaIds,
+    currentFileRetrievalEnabled: fileRetrievalEnabled,
+    activeCharacterName: selectedCharacter?.name ?? null,
+    hasChatHistory: history.length > 0,
+    draftReady,
+    homeScope,
+    handoffBoundaryRevisionRef: handoffBoundaryRevision,
+    onClearCharacter: () => void setSelectedCharacter(null),
+    onStartCleanChat: () =>
+      void startSavedChat({ clearChat, setTemporaryChat, setSelectedCharacter }),
     setChatMode,
     setRagMediaIds,
     setFileRetrievalEnabled,
     setMessageValue,
     textAreaFocus,
   });
-
-  // Seed composer when a watchlist item requests discussion
-  React.useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const payload = await getSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
-      if (cancelled || !payload) return;
-      applyDiscussWatchlistPayload(payload);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [applyDiscussWatchlistPayload]);
-
-  React.useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent).detail;
-      applyDiscussWatchlistPayload(detail);
-    };
-    window.addEventListener("tldw:discuss-watchlist", handler as any);
-    return () => {
-      window.removeEventListener("tldw:discuss-watchlist", handler as any);
-    };
-  }, [applyDiscussWatchlistPayload]);
 
   React.useEffect(() => {
     if (document.activeElement === document.body) textAreaFocus();
@@ -6212,6 +6197,8 @@ export const PlaygroundForm = ({
                 context={watchlistHandoffContext}
                 onReturn={(returnPath) => navigate(returnPath)}
                 onDismiss={dismissWatchlistHandoff}
+                onUndoRagSources={undoWatchlistRagSources}
+                onStartCleanChat={startCleanChatForHandoff}
               />
               {mediaHandoffConflict ? (
                 <div role="status" aria-label={t("mediaHandoff.conflictLabel", "Media handoff conflict")} className="mb-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">

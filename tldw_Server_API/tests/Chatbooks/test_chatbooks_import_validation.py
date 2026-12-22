@@ -459,6 +459,7 @@ def test_v1_1_import_uses_verified_explicit_content_item_path(service):
         zf.writestr(fallback_path, fallback_payload)
         zf.writestr("manifest.json", json.dumps(manifest))
 
+    service.db.note_store.find_live_title.return_value = None
     service.db.add_note = MagicMock(return_value=123)
 
     success, message, details = service._import_chatbook_sync(
@@ -481,6 +482,7 @@ def test_v1_1_import_uses_verified_explicit_content_item_path(service):
         "skipped_items": 0,
         "id_maps": {"media": {}, "notes": {"1": "123"}},
     }
+    service.db.note_store.find_live_title.assert_called_once_with("Verified Note")
     service.db.add_note.assert_called_once_with(
         title="Verified Note",
         content="Verified body",

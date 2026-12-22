@@ -112,27 +112,32 @@ def test_bedrock_adapter_base_url_from_runtime_endpoint(monkeypatch):
         monkeypatch.delenv("BEDROCK_RUNTIME_ENDPOINT", raising=False)
 
 
-def test_bedrock_adapter_runtime_endpoint_openai_suffix_is_normalized(monkeypatch):
+@pytest.mark.parametrize("suffix", ["", "/openai", "/openai/v1", "/openai/v1/chat/completions/"])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_bedrock_adapter_runtime_endpoint_openai_suffix_is_normalized(
+    monkeypatch: pytest.MonkeyPatch, suffix: str, streaming: bool
+) -> None:
+    """Runtime endpoint variants resolve to the same signed transport URL."""
     from tldw_Server_API.app.core.LLM_Calls.providers import bedrock_adapter as mod
 
-    fake = _FakeClient(post_resp=_FakeResp(status_code=200, json_obj={"ok": True}))
+    fake = _FakeClient(stream_lines=["data: [DONE]"])
     monkeypatch.setattr(mod, "http_client_factory", lambda *a, **k: fake)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAEXAMPLE123")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret-example-key")
     monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
-    monkeypatch.setenv("BEDROCK_RUNTIME_ENDPOINT", "https://bedrock-runtime.us-test-1.amazonaws.com/openai")
-
-    try:
-        adapter = mod.BedrockAdapter()
-        adapter.chat(
-            {
-                "messages": [{"role": "user", "content": "ping"}],
-                "model": "meta.llama3-8b-instruct",
-            }
-        )
-        assert fake.last_url == "https://bedrock-runtime.us-test-1.amazonaws.com/openai/v1/chat/completions"
-    finally:
-        monkeypatch.delenv("BEDROCK_RUNTIME_ENDPOINT", raising=False)
+    host = "https://bedrock-runtime.us-test-1.amazonaws.com"
+    monkeypatch.setenv("BEDROCK_RUNTIME_ENDPOINT", host + suffix)
+    adapter = mod.BedrockAdapter()
+    request = {
+        "messages": [{"role": "user", "content": "ping"}],
+        "model": "meta.llama3-8b-instruct",
+    }
+    if streaming:
+        list(adapter.stream(request))
+    else:
+        adapter.chat(request)
+    assert fake.last_url == host + "/openai/v1/chat/completions"  # nosec B101
+    assert fake.last_headers["Authorization"].startswith("AWS4-HMAC-SHA256 ")  # nosec B101
 
 
 def test_bedrock_adapter_infers_region_from_host_before_env(monkeypatch):

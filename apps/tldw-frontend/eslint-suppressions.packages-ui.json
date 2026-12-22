@@ -2005,7 +2005,7 @@
   },
   "packages/ui/src/components/Option/Playground/PlaygroundForm.tsx": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 18
+      "count": 16
     }
   },
   "packages/ui/src/components/Option/Playground/PlaygroundImageGenModal.tsx": {
@@ -2041,11 +2041,6 @@
   "packages/ui/src/components/Option/Playground/SessionInsightsPanel.tsx": {
     "@typescript-eslint/no-explicit-any": {
       "count": 2
-    }
-  },
-  "packages/ui/src/components/Option/Playground/WatchlistChatHandoffBanner.tsx": {
-    "react-hooks/refs": {
-      "count": 1
     }
   },
   "packages/ui/src/components/Option/Playground/__tests__/Playground.coordinator.integration.test.tsx": {
@@ -2759,11 +2754,6 @@
     }
   },
   "packages/ui/src/components/Option/Watchlists/shared/WatchlistsCatalog.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "packages/ui/src/components/Option/Watchlists/shared/WatchlistsCommandPalette.tsx": {
     "react-hooks/set-state-in-effect": {
       "count": 1
     }
@@ -4202,10 +4192,10 @@
   },
   "packages/ui/src/services/watchlists.ts": {
     "@typescript-eslint/no-explicit-any": {
-      "count": 85
+      "count": 78
     },
     "no-restricted-syntax": {
-      "count": 85
+      "count": 78
     }
   },
   "packages/ui/src/services/web-clipper/content-extract.ts": {
