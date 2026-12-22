@@ -1565,10 +1565,12 @@ def test_upsert_workspace_maps_input_error_to_400(workspace_fastapi_app):
             workspace_id: str,
             name: str,
             *,
+            description: str | None,
+            archived: bool | None,
             study_materials_policy: str,
-            workspace_profile: str,
+            workspace_profile: str | None,
         ):
-            _ = (workspace_id, name, study_materials_policy, workspace_profile)
+            _ = (workspace_id, name, description, archived, study_materials_policy, workspace_profile)
             raise InputError("invalid workspace create")
 
     async def _allow_rate_limit() -> None:
@@ -1601,10 +1603,12 @@ def test_upsert_workspace_maps_database_error_to_contextual_500(workspace_fastap
             workspace_id: str,
             name: str,
             *,
+            description: str | None,
+            archived: bool | None,
             study_materials_policy: str,
-            workspace_profile: str,
+            workspace_profile: str | None,
         ):
-            _ = (workspace_id, name, study_materials_policy, workspace_profile)
+            _ = (workspace_id, name, description, archived, study_materials_policy, workspace_profile)
             raise CharactersRAGDBError("sqlite backend unavailable")
 
     async def _allow_rate_limit() -> None:

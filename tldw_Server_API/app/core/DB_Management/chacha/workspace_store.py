@@ -853,12 +853,18 @@ class WorkspaceStore:
         Internal import callers may opt out on creation when the source cannot
         represent a Persona choice. With create_only, an existing identity is a
         conflict even when another writer reserves it during this transaction.
+        An omitted archive flag preserves the current state or defaults to
+        active for a new workspace. A racing create can replay unchanged
+        fields but cannot overwrite an unseen version.
 
         Returns:
             A dict representing the workspace row.
 
         Raises:
             InputError: If *workspace_id* or *name* are empty.
+            ConflictError: A deleted or staged ID, differing concurrent create,
+                or stale version maps to HTTP 409.
+            NotFoundError: An invisible conflicting ID maps to HTTP 404.
             CharactersRAGDBError: On database errors.
         """
         if not workspace_id or not name:
@@ -871,77 +877,83 @@ class WorkspaceStore:
             else "research"
         )
         existing = self.get_workspace(workspace_id)
-        if existing is not None:
-            if create_only:
-                raise ConflictError("Workspace identity is already in use.", entity="workspaces", entity_id=workspace_id)
-            updates: dict[str, Any] = {}
-            if existing.get("name") != name:
-                updates["name"] = name
-            if description is not None and existing.get("description") != description:
-                updates["description"] = description
-            if archived is not None and bool(existing.get("archived")) != archived:
-                updates["archived"] = archived
-            if metadata_json is not None and existing.get("metadata_json") != metadata_json:
-                updates["metadata_json"] = metadata_json
-            if existing.get("study_materials_policy") != normalized_policy:
-                updates["study_materials_policy"] = normalized_policy
-            if (
-                workspace_profile is not None
-                and existing.get("workspace_profile", "research") != normalized_profile
-            ):
-                updates["workspace_profile"] = normalized_profile
-            if not updates:
-                return existing
-            return self.update_workspace(workspace_id, updates, expected_version=int(existing["version"]))
+        created_concurrently = False
+        if existing is None:
+            now = self._ctx.utc_now_iso()
+            client_id = self._ctx.client_id or "unknown"
+            query = (
+                "INSERT INTO workspaces "
+                "(id, name, description, metadata_json, study_materials_policy, workspace_profile, "
+                "created_at, last_modified, deleted, client_id, version, assistant_defaults_explicit_none, archived) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?) ON CONFLICT(id) DO NOTHING"
+            )
+            params = (
+                workspace_id,
+                name,
+                description,
+                metadata_json or "{}",
+                normalized_policy,
+                normalized_profile,
+                now,
+                now,
+                client_id,
+                initial_assistant_opt_out,
+                bool(archived),
+            )
+            try:
+                with self._ctx.transaction() as conn:
+                    # The primary key arbitrates competing creates. Read the
+                    # resulting row before committing our own insert.
+                    # Retain the caller's transaction if an unrelated SQL
+                    # error aborts a nested PostgreSQL statement.
+                    nested_postgres = (
+                        self._ctx.backend_type == BackendType.POSTGRESQL and self._ctx.connection_state().tx_depth > 1
+                    )
+                    with _workspace_savepoint(conn) if nested_postgres else contextlib.nullcontext():
+                        inserted = conn.execute(query, params).rowcount == 1
+                        existing = self._get_workspace_internal_with_conn(conn, workspace_id, include_deleted=True)
+                    if existing is None:
+                        # The owner scope may hide a reserved identity.
+                        raise NotFoundError("Workspace not found")  # noqa: TRY003 -- Use the same missing-workspace response for identities hidden by the owner filter.
+                    if existing["deleted"] or existing["system_operation_state"] is not None:
+                        raise ConflictError(
+                            f"Workspace '{workspace_id}' already exists.",
+                            entity="workspaces",
+                            entity_id=workspace_id,
+                        )
+                    if inserted:
+                        return existing
+                    created_concurrently = True
+            except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
+                raise CharactersRAGDBError("Workspace creation failed.") from exc  # noqa: TRY003 -- Keep backend details out of the public creation error.
 
-        now = self._ctx.utc_now_iso()
-        client_id = self._ctx.client_id or "unknown"
-        query = (
-            "INSERT INTO workspaces "
-            "(id, name, description, metadata_json, study_materials_policy, workspace_profile, "
-            "created_at, last_modified, deleted, client_id, version, assistant_defaults_explicit_none, archived) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?)"
-        )
-        params = (
-            workspace_id,
-            name,
-            description,
-            metadata_json or "{}",
-            normalized_policy,
-            normalized_profile,
-            now,
-            now,
-            client_id,
-            initial_assistant_opt_out,
-            bool(archived),
-        )
-        try:
-            with self._ctx.transaction() as conn:
-                # This insert can hit an invisible or concurrently-created target.
-                # PostgreSQL needs a rollback before the ownership read below.
-                nested_postgres = (
-                    self._ctx.backend_type == BackendType.POSTGRESQL and self._ctx.connection_state().tx_depth > 1
-                )
-                with _workspace_savepoint(conn) if nested_postgres else contextlib.nullcontext():
-                    conn.execute(query, params)
-        except (sqlite3.IntegrityError, BackendDatabaseError) as exc:
-            # Race condition: another thread inserted between our check and insert.
-            existing = self.get_workspace(workspace_id)
-            if existing is not None:
-                if create_only:
-                    raise ConflictError("Workspace identity is already in use.", entity="workspaces", entity_id=workspace_id) from exc
-                return existing
-            if self._get_workspace_internal(workspace_id, include_deleted=True) is not None:
-                raise ConflictError(
-                    f"Workspace '{workspace_id}' already exists.",
-                    entity="workspaces",
-                    entity_id=workspace_id,
-                ) from exc
-            if isinstance(exc, UniqueConstraintError):
-                # RLS can hide a conflicting ID; do not disclose its owner or row.
-                raise NotFoundError("Workspace not found") from exc
-            raise CharactersRAGDBError("Workspace creation failed.") from exc
-        return self.get_workspace(workspace_id)  # type: ignore[return-value]  # Reload the workspace after its successful write. The shared getter also supports missing IDs.
+        if create_only:
+            raise ConflictError("Workspace identity is already in use.", entity="workspaces", entity_id=workspace_id)
+        updates: dict[str, Any] = {}
+        if existing.get("name") != name:
+            updates["name"] = name
+        if description is not None and existing.get("description") != description:
+            updates["description"] = description
+        if archived is not None and bool(existing.get("archived")) != archived:
+            updates["archived"] = archived
+        if metadata_json is not None and existing.get("metadata_json") != metadata_json:
+            updates["metadata_json"] = metadata_json
+        if existing.get("study_materials_policy") != normalized_policy:
+            updates["study_materials_policy"] = normalized_policy
+        if (
+            workspace_profile is not None
+            and existing.get("workspace_profile", "research") != normalized_profile
+        ):
+            updates["workspace_profile"] = normalized_profile
+        if not updates:
+            return existing
+        if created_concurrently:
+            raise ConflictError(
+                "Workspace created concurrently with different fields.",
+                entity="workspaces",
+                entity_id=workspace_id,
+            )
+        return self.update_workspace(workspace_id, updates, expected_version=int(existing["version"]))
 
     def get_workspace(
         self,
@@ -1332,7 +1344,16 @@ class WorkspaceStore:
                     entity="workspaces",
                     entity_id=workspace_id,
                 )
-        return self.get_workspace(workspace_id)  # type: ignore[return-value]  # Reload the workspace after its successful write. The shared getter also supports missing IDs.
+            # Capture the accepted version before another writer can
+            # change the response or remove the row after commit.
+            updated = self.get_workspace(workspace_id, conn=conn)
+            if updated is None:
+                raise ConflictError(
+                    f"Workspace '{workspace_id}' not found.",
+                    entity="workspaces",
+                    entity_id=workspace_id,
+                )
+            return updated
 
     def _require_outermost_workspace_delete(self, workspace_id: str) -> None:
         """A staged delete must be able to commit admission closure on its own."""
