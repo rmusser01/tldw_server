@@ -418,3 +418,104 @@ async def test_media_evidence_handles_unset_pipeline_state_slots_and_respects_sa
     init_run(base_cfg, initialized)
     assert initialized.retriever is None
     assert initialized.config is None
+
+
+async def test_media_evidence_search_resets_inherited_query_vector_and_forwards_vector_mode_hyde() -> None:
+    """Vector mode forwards HyDE vectors while clearing stale inherited config.query_vector."""
+    from types import SimpleNamespace
+
+    seen: list[tuple[Any, Any]] = []
+
+    class _MediaBackend:
+        def __init__(self) -> None:
+            self.config = SimpleNamespace(max_results=10, query_vector=[9.0, 9.0])
+
+        async def _retrieve_vector(self, **kwargs: Any) -> list[Document]:
+            seen.append((self.config.query_vector, kwargs.get("query_vector")))
+            return [Document(id="1", content="match", metadata={"media_id": 1}, source=DataSource.MEDIA_DB, score=0.9)]
+
+    registry = SimpleNamespace(retrievers={DataSource.MEDIA_DB: _MediaBackend()})
+    inherited = SimpleNamespace(max_results=10, query_vector=[1.0, 2.0])
+    evidence = pv.MediaEvidence(registry=registry, config=inherited)
+
+    await evidence.search("claim lookup", limit=3, mode="vector", alpha=0.7)
+    await evidence.search("hyde lookup", limit=3, mode="vector", alpha=0.7, vector=[0.5, 0.5])
+
+    assert inherited.query_vector == [1.0, 2.0]
+    assert seen == [(None, None), (None, [0.5, 0.5])]
+
+
+async def test_scoped_media_accepts_serialized_dict_base_documents(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serialized dict base_documents (from adaptive_rerun) match DataSource.MEDIA_DB Documents."""
+    from types import SimpleNamespace
+
+    kept = Document(id="1", content="kept", metadata={"media_id": 1}, source=DataSource.MEDIA_DB, score=0.8)
+    other = Document(id="2", content="other", metadata={"media_id": 2}, source=DataSource.MEDIA_DB, score=0.9)
+    seen: list[Document] = []
+
+    class _Backend:
+        async def retrieve_hybrid(self, **_kwargs: Any) -> list[Document]:
+            return [other, kept]
+
+    class _Claims:
+        def __init__(self, _analyze: Any) -> None:
+            pass
+
+        async def run(self, **kwargs: Any) -> dict[str, Any]:
+            seen.extend(await kwargs["retrieve_fn"]("claim", 5))
+            return {"claims": [], "summary": {"total": 0, "supported": 0, "unsupported": 0, "refuted": 0}}
+
+    async def _build(self: Any) -> tuple[Any, Any, dict[str, bool]]:
+        return _Claims(None), None, {"used": False}
+
+    monkeypatch.setattr(pv, "MultiDatabaseRetriever", lambda *a, **k: SimpleNamespace(retrievers={DataSource.MEDIA_DB: _Backend()}))
+    monkeypatch.setattr(pv, "ClaimsEngine", _Claims)
+    monkeypatch.setattr(pv.PostGenerationVerifier, "_build_claims_engine", _build)
+
+    serialized_doc = {"id": "1", "content": "kept", "source": "media_db", "metadata": {"media_id": 1}}
+    await pv.PostGenerationVerifier().verify_and_maybe_fix(
+        query="question",
+        answer="answer",
+        base_documents=[serialized_doc],  # type: ignore[list-item]
+        media_db_path="media.db",
+    )
+    assert seen == [kept]
+
+
+async def test_timeout_with_credential_runtime_drains_owned_worker_before_returning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Timeout with an active credential_runtime waits for owned mark_used before returning."""
+    closed = False
+    marked = False
+    started = asyncio.Event()
+
+    class _Runtime:
+        async def mark_used(self, _handle: Any) -> None:
+            nonlocal marked
+            if closed:
+                raise RuntimeError("Provider credential runtime is closed")
+            marked = True
+
+    class _Claims:
+        def __init__(self, _analyze: Any) -> None:
+            pass
+
+        async def run(self, **_kwargs: Any) -> dict[str, Any]:
+            started.set()
+            await asyncio.sleep(0.05)
+            return {"claims": [], "summary": {"total": 0, "supported": 0, "unsupported": 0, "refuted": 0}}
+
+    async def _build(self: Any) -> tuple[Any, Any, dict[str, bool]]:
+        return _Claims(None), object(), {"used": True}
+
+    monkeypatch.setattr(pv, "ClaimsEngine", _Claims)
+    monkeypatch.setattr(pv.PostGenerationVerifier, "_build_claims_engine", _build)
+
+    verifier = pv.PostGenerationVerifier(time_budget_sec=0.01, credential_runtime=_Runtime())
+    outcome = await verifier.verify_and_maybe_fix(query="question", answer="answer", base_documents=[])
+    closed = True
+
+    assert outcome.failure_code == "verification_timeout"
+    assert started.is_set()
+    assert marked is True

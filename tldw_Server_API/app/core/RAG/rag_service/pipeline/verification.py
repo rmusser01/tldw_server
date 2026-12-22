@@ -505,6 +505,8 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
         new_ratio = None
         verified = False
         if up.PostGenerationVerifier and (new_result.generated_answer or "").strip():
+            from .claims import _optional_state_attr, media_evidence
+
             v2 = await up.PostGenerationVerifier(
                 max_retries=0,
                 max_claims=min(10, rcfg.verification.adaptive_max_claims),
@@ -523,9 +525,10 @@ async def adaptive_rerun(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 user_id=rcfg.scope.user_id,
                 generation_model=rcfg.generation.generation_model,
                 generation_provider=rcfg.generation.generation_provider,
-                search_mode=rcfg.retrieval.search_mode,
+                search_mode=state.retrieval_search_mode,
                 hybrid_alpha=state.hybrid_alpha,
                 top_k=state.top_k,
+                evidence=media_evidence(rcfg, state, _optional_state_attr(state, "retriever")),
             )
             from ..post_generation_verifier import recheck_counts
 

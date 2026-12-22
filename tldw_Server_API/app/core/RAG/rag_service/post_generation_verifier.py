@@ -216,6 +216,8 @@ class MediaEvidence:
         if config is not None:
             media.config = copy(config)
             media.config.max_results = limit
+            if hasattr(media.config, "query_vector"):
+                media.config.query_vector = None
         kwargs: dict[str, Any] = {
             "query": query,
             "allowed_media_ids": self.allowed_ids,
@@ -226,6 +228,8 @@ class MediaEvidence:
                 kwargs["query_vector"] = vector
             docs = await media.retrieve_hybrid(alpha=alpha, **kwargs)
         elif mode == "vector" and hasattr(media, "_retrieve_vector"):
+            if vector is not None:
+                kwargs["query_vector"] = vector
             docs = await media._retrieve_vector(**kwargs)
         else:
             docs = await media.retrieve(**kwargs)
@@ -243,10 +247,24 @@ def _check_deadline(deadline: float | None) -> None:
         raise asyncio.CancelledError
 
 
-def _finish_cancelled(task: asyncio.Task) -> None:
+_DETACHED_VERIFICATION_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _finish_cancelled(task: asyncio.Task[Any]) -> None:
     """Observe late completion while credential-owned work drains."""
+    _DETACHED_VERIFICATION_TASKS.discard(task)
     if not task.cancelled() and task.exception() is not None:
         logger.debug("Post-verification cleanup failed")
+
+
+def _normalized_doc_key(doc: Any) -> tuple[str, str]:
+    if isinstance(doc, dict):
+        src = doc.get("source")
+        doc_id = doc.get("id")
+    else:
+        src = getattr(doc, "source", None)
+        doc_id = getattr(doc, "id", None)
+    return (str(getattr(src, "value", src) or ""), str(doc_id))
 
 
 
@@ -506,7 +524,11 @@ class PostGenerationVerifier:
                 await asyncio.gather(task, return_exceptions=True)
                 raise
             task.cancel()
-            task.add_done_callback(_finish_cancelled)
+            if self._credential_runtime is not None:
+                await asyncio.gather(task, return_exceptions=True)
+            else:
+                _DETACHED_VERIFICATION_TASKS.add(task)
+                task.add_done_callback(_finish_cancelled)
 
         observe_histogram("rag_postcheck_duration_seconds", time.monotonic() - start_ts, labels={"outcome": "timeout"})
         return VerificationOutcome(
@@ -690,10 +712,10 @@ class PostGenerationVerifier:
                     )
                 # Standalone callers supply only the original document selection.
                 # A pipeline-owned registry carries its own, potentially wider, scope.
-                selected = {(doc.source, str(doc.id)) for doc in base_documents or []}
+                selected = {_normalized_doc_key(doc) for doc in base_documents or []}
                 evidence = MediaEvidence(
                     registry,
-                    filter_documents=lambda docs: [doc for doc in docs if (doc.source, str(doc.id)) in selected],
+                    filter_documents=lambda docs: [doc for doc in docs if _normalized_doc_key(doc) in selected],
                 )
             return evidence
 
