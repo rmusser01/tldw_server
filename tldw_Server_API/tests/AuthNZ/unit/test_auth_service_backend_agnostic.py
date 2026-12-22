@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -379,10 +380,19 @@ async def test_mark_user_verified_normalizes_naive_postgres_timestamp_to_utc() -
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_apply_password_reset_normalizes_naive_postgres_timestamps_to_utc() -> None:
-    db = AsyncMock()
-    db._authnz_profile_user_backend = "postgres"
-    db.execute = AsyncMock(return_value="UPDATE 1")
+async def test_apply_password_reset_normalizes_naive_postgres_timestamps_to_utc(monkeypatch) -> None:
+    calls = []
+
+    async def execute(sql: str, *params: Any) -> str:
+        calls.append((sql, params))
+        return "UPDATE 1"
+
+    async def revoke(user_id: int, reason: str, *, conn: Any) -> None:
+        calls.append(("revoke", (user_id, reason, conn)))
+
+    db = SimpleNamespace(_authnz_profile_user_backend="postgres", execute=execute)
+    blacklist = SimpleNamespace(revoke_all_user_tokens=revoke)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.token_blacklist.get_token_blacklist", lambda: blacklist)
 
     applied = await auth_service.apply_password_reset(
         db,
@@ -394,8 +404,10 @@ async def test_apply_password_reset_normalizes_naive_postgres_timestamps_to_utc(
 
     expected = datetime(2026, 2, 9, 15, 0, tzinfo=timezone.utc)
     assert applied is True
-    assert db.execute.await_args_list[0].args[1] == expected  # the token's used_at, spent first
-    assert db.execute.await_args_list[1].args[2] == expected  # the users row's updated_at
+    assert len(calls) == 3
+    assert calls[0][1][0] == expected  # spent token's used_at
+    assert calls[1][1][1] == expected  # account's updated_at
+    assert calls[2] == ("revoke", (12, "Password reset", db))
 
 
 @pytest.mark.unit

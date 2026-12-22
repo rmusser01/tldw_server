@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config_sections.jobs import jobs_events_outbox_enabled, jobs_lease_max_seconds
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import (
     EmbeddingsDLQRecovery,
 )
@@ -52,6 +53,7 @@ from tldw_Server_API.app.core.testing import (
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
+from tldw_Server_API.app.core.Utils import recovery_fence
 from tldw_Server_API.app.core.Utils.jobs_errors import JobPayloadDecryptionError
 
 from .audio_stages import AudioStageSuccessor
@@ -623,6 +625,7 @@ class JobManager:
 
         Currently supports SQLite. A future path will add Postgres support via db_url.
         """
+        recovery_fence.start_worker()
         # Determine backend from explicit arg or env URL
         if backend is None:
             env_url = os.getenv("JOBS_DB_URL", "")
@@ -781,6 +784,7 @@ class JobManager:
 
     # Connection helper
     def _connect(self, *, check_same_thread: bool = True):
+        recovery_fence.require_connection()
         if self.backend == "postgres":
             import psycopg
 
@@ -1048,6 +1052,7 @@ class JobManager:
         finally:
             conn.close()
 
+    @recovery_fence.claim
     def acquire_slides_reconciliation_lease(
         self,
         *,
@@ -1799,7 +1804,7 @@ class JobManager:
                         "AND job_type='presentation.generate' AND owner_user_id=? "
                         "AND idempotency_key=? ORDER BY archived_at DESC, uuid LIMIT 1"
                     )
-                    archived_params = (owner_user_id, idempotency_key)
+                    archived_params: tuple[str, ...] = (owner_user_id, idempotency_key)
                 else:
                     archived_query = (
                         "SELECT * FROM jobs_archive WHERE domain='slides' AND queue='default' "
@@ -2940,7 +2945,7 @@ class JobManager:
             with contextlib.closing(cursor):
                 self._persist_sla_breach(
                     cursor, job=job, kind=kind, value=value, threshold=threshold,
-                    outbox_enabled=self._is_truthy(os.getenv("JOBS_EVENTS_OUTBOX", "")),
+                    outbox_enabled=jobs_events_outbox_enabled(),
                     side_effects=side_effects,
                 )
         _run_post_commit_side_effects(side_effects)
@@ -3469,6 +3474,7 @@ class JobManager:
         finally:
             conn.close()
 
+    @recovery_fence.admission()
     def admit_idempotent_operation(
         self,
         command: IdempotentOperationCommand,
@@ -3524,7 +3530,7 @@ class JobManager:
                     raise IdempotentOperationPayloadRejectedError("Jobs secret policy rejected the exact payload")
                 if reject_secrets:
                     suffix = "..." if len(where) > 3 else ""
-                    raise ValueError(  # noqa: TRY003
+                    raise ValueError(
                         f"Payload appears to contain secrets at: {where[:3]}{suffix}"
                     )
                 payload = cleaned
@@ -3875,6 +3881,7 @@ class JobManager:
 
         return replace(command, payload=payload, priority=priority), replay_only_error
 
+    @recovery_fence.admission()
     def admit_resource_job(self, command: CreateJobCommand, *, request: ResourceAdmissionRequest) -> ResourceAdmission:
         """Atomically replay, reuse, conflict or admit a registered resource Job.
 
@@ -3889,10 +3896,10 @@ class JobManager:
                 if prepared.outcome is OperationOutcome.ADMISSION_REJECTED:
                     return prepared
                 raise RuntimeError("unexpected resource preparation replay")
-            prepared, _ = prepared
-            if not prepared.trace_id:
-                prepared = replace(prepared, trace_id=str(_uuid.uuid4()))
-            return prepared
+            ready, _ = prepared
+            if not ready.trace_id:
+                ready = replace(ready, trace_id=str(_uuid.uuid4()))
+            return ready
 
         conn = self._connect()
         try:
@@ -4000,6 +4007,7 @@ class JobManager:
         if self._media_upload_job_uuids(executor, params):
             raise MediaUploadConflict("Upload was already submitted")
 
+    @recovery_fence.admission()
     def admit_job(
         self,
         *,
@@ -4136,8 +4144,8 @@ class JobManager:
         )
         if isinstance(prepared, AdmissionResult):
             return prepared
-        prepared, replay_only_error = prepared
-        payload, priority = prepared.payload, prepared.priority
+        ready, replay_only_error = prepared
+        payload, priority = ready.payload, ready.priority
         conn = self._connect()
         try:
             try:
@@ -4193,12 +4201,14 @@ class JobManager:
                     quarantine_threshold=quarantine_threshold,
                 )
                 advisory_xact_lock_key = None
-                pre_admission_lookup = None
+                pre_admission_lookup: Callable[[Any], dict[str, Any] | None] | None = None
                 if cancellable_upload:
                     advisory_xact_lock_key = self._media_upload_lock_key(str(owner_user_id), str(batch_group))
 
-                    def pre_admission_lookup(cur: Any) -> None:
+                    def check_pg_upload(cur: Any) -> None:
                         self._check_media_upload_admission(cur, command)
+
+                    pre_admission_lookup = check_pg_upload
 
                 elif owner_scope_admission is not None:
                     advisory_xact_lock_key = self._pg_advisory_key(
@@ -4209,19 +4219,21 @@ class JobManager:
                         job_type,
                     )
 
-                    def pre_admission_lookup(cur: Any) -> dict[str, Any] | None:
+                    def lookup_pg_owner(cur: Any) -> dict[str, Any] | None:
                         return self._owner_scope_admission_lookup(
                             cur,
                             command=command,
                             policy=owner_scope_admission,
                         )
 
+                    pre_admission_lookup = lookup_pg_owner
+
                 elif slides_generation:
                     advisory_xact_lock_key = self._pg_advisory_key(
                         *_SLIDES_GENERATION_CORRELATION_LOCK_PARTS
                     )
 
-                    def pre_admission_lookup(cur: Any) -> dict[str, Any] | None:
+                    def lookup_pg_slides(cur: Any) -> dict[str, Any] | None:
                         return self._lookup_ready_slides_generation_job_in_connection(
                             conn,
                             owner_user_id=str(owner_user_id),
@@ -4230,6 +4242,8 @@ class JobManager:
                             quarantine_threshold=quarantine_threshold,
                             cursor=cur,
                         )
+
+                    pre_admission_lookup = lookup_pg_slides
 
                 result = _postgres_create_job_admission(
                     conn,
@@ -4245,6 +4259,8 @@ class JobManager:
                     replay_only_error=replay_only_error,
                     pre_admission_lookup=pre_admission_lookup,
                 )
+                if not isinstance(result, AdmissionResult):
+                    raise RuntimeError("Unexpected resource admission for an ordinary job")
                 if result.outcome not in {
                     OperationOutcome.APPLIED,
                     OperationOutcome.NO_TRANSITION,
@@ -4286,19 +4302,23 @@ class JobManager:
                 )
                 pre_admission_lookup = None
                 if cancellable_upload:
-                    def pre_admission_lookup(active_conn: Any) -> None:
+                    def check_sqlite_upload(active_conn: Any) -> None:
                         self._check_media_upload_admission(active_conn, command)
 
+                    pre_admission_lookup = check_sqlite_upload
+
                 elif owner_scope_admission is not None:
-                    def pre_admission_lookup(active_conn: Any) -> dict[str, Any] | None:
+                    def lookup_sqlite_owner(active_conn: Any) -> dict[str, Any] | None:
                         return self._owner_scope_admission_lookup(
                             active_conn,
                             command=command,
                             policy=owner_scope_admission,
                         )
 
+                    pre_admission_lookup = lookup_sqlite_owner
+
                 elif slides_generation:
-                    def pre_admission_lookup(active_conn: Any) -> dict[str, Any] | None:
+                    def lookup_sqlite_slides(active_conn: Any) -> dict[str, Any] | None:
                         return self._lookup_ready_slides_generation_job_in_connection(
                             active_conn,
                             owner_user_id=str(owner_user_id),
@@ -4306,6 +4326,8 @@ class JobManager:
                             expired_lease_policy=expired_lease_policy,
                             quarantine_threshold=quarantine_threshold,
                         )
+
+                    pre_admission_lookup = lookup_sqlite_slides
 
                 for attempt in range(2):
                     try:
@@ -4324,6 +4346,8 @@ class JobManager:
                             ),
                             pre_admission_lookup=pre_admission_lookup,
                         )
+                        if not isinstance(result, AdmissionResult):
+                            raise RuntimeError("Unexpected resource admission for an ordinary job")
                         if result.outcome not in {
                             OperationOutcome.APPLIED,
                             OperationOutcome.NO_TRANSITION,
@@ -4405,6 +4429,7 @@ class JobManager:
         )
         return self._map_admission_result(result)
 
+    @recovery_fence.admission()
     def retry_failed_job_admission(
         self,
         *,
@@ -4529,7 +4554,7 @@ class JobManager:
         )
         max_seconds = max(
             1,
-            int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600"),
+            jobs_lease_max_seconds(),
         )
         capped_command = replace(
             command,
@@ -4588,6 +4613,14 @@ class JobManager:
     ) -> PreparedDispositionResult:
         """Apply one exact prepared transition and observe it once post-commit."""
 
+        if command.disposition.kind in (PreparedDispositionKind.RETRY, PreparedDispositionKind.DEFER):
+            with recovery_fence.admission():
+                return self._apply_prepared_disposition(command)
+        return self._apply_prepared_disposition(command)
+
+    def _apply_prepared_disposition(
+        self, command: ApplyPreparedDispositionCommand,
+    ) -> PreparedDispositionResult:
         delivery_id = _require_canonical_admin_webhook_identity(
             domain=command.domain,
             queue=command.queue,
@@ -6159,6 +6192,7 @@ class JobManager:
         after_id: int | None = None,
         before_id: int | None = None,
         limit: int = 100,
+        offset: int = 0,
         sort_by: str = "created_at",
         sort_order: str = "desc",
     ) -> list[dict[str, Any]]:
@@ -6173,6 +6207,7 @@ class JobManager:
             missing_batch_group: Keep only rows with no batch group (jobs created
                 before the column was populated).
             limit: Max rows to return (default 100).
+            offset: Rows to skip after filtering and ordering, before decoding.
             after_id: Exclusive (created_after, id) cursor when listing oldest first.
             before_id: Exclusive (created_before, id) cursor when listing newest first.
             Dates without a cursor id are inclusive.
@@ -6182,7 +6217,7 @@ class JobManager:
         if after_id is not None and (
             created_after is None or sort_col != "created_at" or sort_ord != "ASC"
         ):
-            raise BadRequestError("after_id requires created_after with created_at ASC ordering")  # noqa: TRY003
+            raise BadRequestError("after_id requires created_after with created_at ASC ordering")
         if before_id is not None and (
             created_before is None or sort_col != "created_at" or sort_ord != "DESC"
         ):
@@ -6231,6 +6266,9 @@ class JobManager:
                 else:
                     query += f" ORDER BY {sort_col} {sort_ord} LIMIT %s"
                 params.append(limit)
+                if offset:
+                    query += " OFFSET %s"
+                    params.append(max(0, int(offset)))
                 with self._pg_cursor(conn) as cur:
                     cur.execute(query, params)
                     rows = cur.fetchall()
@@ -6294,6 +6332,9 @@ class JobManager:
                 else:
                     query += f" ORDER BY {sort_col} {sort_ord} LIMIT ?"
                 params.append(limit)
+                if offset:
+                    query += " OFFSET ?"
+                    params.append(max(0, int(offset)))
                 try:
                     rows = conn.execute(query, params).fetchall()
                 except sqlite3.OperationalError as exc:
@@ -6827,6 +6868,7 @@ class JobManager:
         """Return whether this exact lease was recovered under the job's retry policy."""
         return bool(lease_id and self._recover_expired_processing_jobs(job_id=job_id, lease_id=lease_id))
 
+    @recovery_fence.admission()
     def _recover_expired_processing_jobs(
         self,
         *,
@@ -7116,6 +7158,7 @@ class JobManager:
                 )
         return len(recovered)
 
+    @recovery_fence.claim
     def acquire_next_job(
         self,
         *,
@@ -7213,7 +7256,7 @@ class JobManager:
                 self._reconcile_terminal_dependents(**reconciliation_scope, conn=tick_conn)
         finally:
             _close_connection_nonfatal(tick_conn, operation="acquire tick")
-        max_lease = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
+        max_lease = jobs_lease_max_seconds()
         # Adaptive default when seconds <= 0 and enabled
         try:
             req = int(lease_seconds)
@@ -7396,7 +7439,7 @@ class JobManager:
         progress_message: str | None = None,
         require_unexpired: bool = False,
     ) -> LifecycleResult:
-        max_lease = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
+        max_lease = jobs_lease_max_seconds()
         seconds = max(1, min(max_lease, int(seconds)))
         if enforce is None:
             enforce = self._should_enforce_ack()
@@ -7457,7 +7500,7 @@ class JobManager:
         """Extend only an unexpired, uncancelled delivery, atomically on database time."""
         if not lease_id:
             return False
-        seconds = max(1, min(int(seconds), int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")))
+        seconds = max(1, min(int(seconds), jobs_lease_max_seconds()))
         postgres = self.backend == "postgres"
         p = "%s" if postgres else "?"
         deadline = ("GREATEST(leased_until, clock_timestamp() + %s * INTERVAL '1 second')" if postgres
@@ -7468,9 +7511,9 @@ class JobManager:
             if postgres:
                 with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
                     cur.execute(query, (seconds, int(job_id), lease_id))
-                    return cur.rowcount == 1
+                    return int(cur.rowcount) == 1
             with conn:
-                return conn.execute(query, (seconds, int(job_id), lease_id)).rowcount == 1
+                return int(conn.execute(query, (seconds, int(job_id), lease_id)).rowcount) == 1
         finally:
             conn.close()
 
@@ -7484,7 +7527,7 @@ class JobManager:
         """
         placeholder = "%s" if self.backend == "postgres" else "?"
         condition = self._live_lease_condition(placeholder, cancel_requested=cancel_requested)
-        params = (int(job_id), lease_id)
+        params: tuple[int | str, ...] = (int(job_id), lease_id)
         if cancelled_uuid is not None:
             if not cancel_requested:
                 raise ValueError("Terminal cancellation requires a cancellation guard")
@@ -7600,11 +7643,11 @@ class JobManager:
                         # Evaluate expiration only after competing row writers release their lock.
                         cur.execute("SELECT id FROM jobs WHERE id = %s AND lease_id = %s FOR UPDATE", (job_id, lease_id))
                     cur.execute(statement, tuple(params))
-                    return cur.rowcount > 0
+                    return int(cur.rowcount) > 0
             with conn:
                 if lease_id is not None:
                     conn.execute("BEGIN IMMEDIATE")
-                return conn.execute(statement, tuple(params)).rowcount > 0
+                return int(conn.execute(statement, tuple(params)).rowcount) > 0
         finally:
             conn.close()
 
@@ -7655,7 +7698,7 @@ class JobManager:
                         "AND (NOT %s OR (status IN ('queued', 'processing') AND (completion_token IS NULL OR completion_token = %s)))",
                         (json.dumps(res_obj) if res_obj is not None else None, int(job_id), active_only, delivery_token),
                     )
-                    return cur.rowcount > 0
+                    return int(cur.rowcount) > 0
             else:
                 with conn:
                     cur = conn.execute(
@@ -8282,6 +8325,7 @@ class JobManager:
         finally:
             conn.close()
 
+    @recovery_fence.admission()
     def complete_audio_stage(
         self,
         job: dict[str, Any],
@@ -8984,7 +9028,7 @@ class JobManager:
         headroom = float(os.getenv("JOBS_ADAPTIVE_LEASE_HEADROOM", "1.3") or "1.3")
         window_h = int(os.getenv("JOBS_ADAPTIVE_LEASE_WINDOW_HOURS", "6") or "6")
         min_s = int(os.getenv("JOBS_ADAPTIVE_LEASE_MIN_SECONDS", "15") or "15")
-        max_s = int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600")
+        max_s = jobs_lease_max_seconds()
         value: float | None = None
         conn = self._connect()
         try:
@@ -9040,7 +9084,7 @@ class JobManager:
                         seconds=max(
                             1,
                             min(
-                                int(os.getenv("JOBS_LEASE_MAX_SECONDS", "3600") or "3600"),
+                                jobs_lease_max_seconds(),
                                 int(item.get("seconds") or 0),
                             ),
                         ),
@@ -9708,6 +9752,7 @@ class JobManager:
             on_queued_cancel()
         return bool(result)
 
+    @recovery_fence.admission()
     def release_job(
         self,
         job_id: int,
@@ -9716,12 +9761,19 @@ class JobManager:
         lease_id: str | None = None,
         reason: str | None = None,
         enforce: bool | None = None,
+        delay_seconds: int = 0,
     ) -> bool:
-        """Release a processing job back to queued without retry penalties."""
+        """Release without consuming a retry; a delay requires the current live lease."""
+        if delay_seconds:
+            enforce = True
         if enforce is None:
             enforce = self._should_enforce_ack()
         if enforce and (not worker_id or not lease_id):
             return False
+        command = ReleaseJobCommand(
+            job_id=int(job_id), enforce=bool(enforce), worker_id=worker_id,
+            lease_id=lease_id, reason=reason, delay_seconds=delay_seconds,
+        )
         released_job: dict[str, Any] | None = None
         conn = self._connect()
         try:
@@ -9729,13 +9781,7 @@ class JobManager:
                 result = _postgres_release_job(
                     conn,
                     self._pg_cursor,
-                    command=ReleaseJobCommand(
-                        job_id=int(job_id),
-                        enforce=bool(enforce),
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        reason=reason,
-                    ),
+                    command=command,
                     clock=self._clock.now_utc,
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                 )
@@ -9749,13 +9795,7 @@ class JobManager:
             else:
                 result = _sqlite_release_job(
                     conn,
-                    command=ReleaseJobCommand(
-                        job_id=int(job_id),
-                        enforce=bool(enforce),
-                        worker_id=worker_id,
-                        lease_id=lease_id,
-                        reason=reason,
-                    ),
+                    command=command,
                     clock=self._clock.now_utc,
                     counters_enabled=JobManager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
                 )
@@ -10032,6 +10072,7 @@ class JobManager:
     def _retain_archive_failure_diagnostics(self, executor: Any, exact_uuids: set[str]) -> None:
         """Fill missing diagnostics on verified archive copies before removing their live rows."""
         ids = sorted(exact_uuids)
+        params: tuple[list[str]] | tuple[str, ...]
         if self.backend == "postgres":
             predicate = "live.uuid = ANY(%s)"
             params = (ids,)
@@ -11374,6 +11415,7 @@ class JobManager:
         return out
 
     # --- Admin reschedule / retry-now helpers ---
+    @recovery_fence.admission()
     def reschedule_jobs(
         self,
         *,
@@ -11672,6 +11714,7 @@ class JobManager:
         finally:
             conn.close()
 
+    @recovery_fence.admission()
     def retry_now_jobs(
         self,
         *,

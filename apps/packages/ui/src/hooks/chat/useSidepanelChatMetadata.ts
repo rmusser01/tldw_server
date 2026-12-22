@@ -10,6 +10,7 @@ import { getSelectedAssistantOperationRevision, type SelectedAssistantCommitOpti
 import { resolveServerChatAssistantIdentity } from "@/hooks/chat/useServerChatLoader"
 import { characterToAssistantSelection, personaToAssistantSelection, type AssistantSelection } from "@/types/assistant-selection"
 import { normalizeConversationState } from "@/utils/conversation-state"
+import { QueuedRequestBlockedError } from "@/utils/chat-request-queue"
 
 const METADATA_FAILURE = "Conversation details could not be loaded. Retry before sending queued requests."
 const METADATA_WAITING = "Waiting for conversation details before sending queued requests."
@@ -152,17 +153,17 @@ export const useSidepanelChatMetadata = (
       const state = useStoreMessageOption.getState()
       if (!lifetime.current.active || lifetime.current.revision !== revision || state.serverChatId !== expectedServerChatId ||
         state.historyId !== expectedHistoryId) {
-        throw new Error("Conversation changed. The queued request was not sent.")
+        throw new QueuedRequestBlockedError("Conversation changed. The queued request was not sent.")
       }
     }
     const assertCurrent = () => {
       assertOwner()
       const state = useStoreMessageOption.getState()
       if (conversationId && conversationId !== state.historyId && conversationId !== state.serverChatId) {
-        throw new Error("Conversation changed. The queued request was not sent.")
+        throw new QueuedRequestBlockedError("Conversation changed. The queued request was not sent.")
       }
       if (state.serverChatId && !state.serverChatMetaLoaded) {
-        throw new Error(state.serverChatLoadState === "failed" ? METADATA_FAILURE : METADATA_WAITING)
+        throw new QueuedRequestBlockedError(state.serverChatLoadState === "failed" ? METADATA_FAILURE : METADATA_WAITING)
       }
     }
     assertCurrent()
@@ -170,7 +171,7 @@ export const useSidepanelChatMetadata = (
       assertOwner()
       const expected = field === "serverChatId" ? expectedServerChatId : expectedHistoryId
       if (expected && !(field === "historyId" && expected === "temp") && id !== expected) {
-        throw new Error("Conversation changed. The queued request was not sent.")
+        throw new QueuedRequestBlockedError("Conversation changed. The queued request was not sent.")
       }
       ownPublication.current = { field, id }
       try {
@@ -180,7 +181,7 @@ export const useSidepanelChatMetadata = (
       }
       if (!lifetime.current.active || lifetime.current.completionRevision !== ownedCompletionRevision ||
         useStoreMessageOption.getState()[field] !== id) {
-        throw new Error("Conversation changed. The queued request was not sent.")
+        throw new QueuedRequestBlockedError("Conversation changed. The queued request was not sent.")
       }
       if (field === "serverChatId") expectedServerChatId = id
       else expectedHistoryId = id

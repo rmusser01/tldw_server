@@ -47,7 +47,7 @@ const NotesSaveStatus: React.FC<NotesSaveStatusProps> = ({
   return (
     <>
       <span
-        className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] ${config?.textClass ?? ''}`}
+        className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-caption ${config?.textClass ?? ''}`}
         data-testid="notes-save-status"
         data-state={state}
       >

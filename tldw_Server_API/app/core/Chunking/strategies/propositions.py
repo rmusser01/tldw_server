@@ -227,7 +227,7 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
 
     def _propositions_via_spacy(self, text: str, aggressiveness: int, min_prop_len: int) -> list[str]:
         try:
-            import spacy  # type: ignore
+            import spacy
         except Exception:
             logger.info("spaCy not installed; cannot use 'spacy' engine")
             return []
@@ -384,6 +384,8 @@ class PropositionChunkingStrategy(BaseChunkingStrategy):
 
     def call_llm_window(self, prompt: str) -> str | None:
         """Call the configured analyzer and expose failures to its dispatch owner."""
+        if self.llm_call_func is None:
+            raise TypeError("Proposition analyzer is unavailable")
         config = self.llm_config
         return call_chunk_analyzer(self.llm_call_func, config, (
             config.get("api_name", "openai"), prompt, None, config.get("api_key"),
