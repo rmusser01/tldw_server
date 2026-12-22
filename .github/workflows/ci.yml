@@ -1140,6 +1140,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_endpoint.py
               tldw_Server_API/tests/Chunking/test_chunking_offsets_property.py
               tldw_Server_API/tests/Chunking/test_chunking_overlap_properties.py
+              tldw_Server_API/tests/Chunking/test_source_window_progress.py
               tldw_Server_API/tests/Chunking/test_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_chunking_template_endpoint_errors.py
               tldw_Server_API/tests/Chunking/test_ebook_front_matter.py
@@ -2964,6 +2965,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_endpoint.py
               tldw_Server_API/tests/Chunking/test_chunking_offsets_property.py
               tldw_Server_API/tests/Chunking/test_chunking_overlap_properties.py
+              tldw_Server_API/tests/Chunking/test_source_window_progress.py
               tldw_Server_API/tests/Chunking/test_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_chunking_template_endpoint_errors.py
               tldw_Server_API/tests/Chunking/test_ebook_front_matter.py
@@ -4508,6 +4510,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_endpoint.py
               tldw_Server_API/tests/Chunking/test_chunking_offsets_property.py
               tldw_Server_API/tests/Chunking/test_chunking_overlap_properties.py
+              tldw_Server_API/tests/Chunking/test_source_window_progress.py
               tldw_Server_API/tests/Chunking/test_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_chunking_template_endpoint_errors.py
               tldw_Server_API/tests/Chunking/test_ebook_front_matter.py

@@ -52,12 +52,12 @@ def test_long_front_matter_obeys_size_overlap_and_source_offsets(entry_point):
     assert all(text[start:end] == content for start, end, content in spans)
 
 
-def test_unmarked_book_keeps_its_existing_size_split():
+def test_unmarked_book_stops_at_first_complete_size_window():
     text = "  Préface   alpha beta gamma delta "
     strategy = EbookChapterChunkingStrategy()
-    assert strategy.chunk(text, max_size=3, overlap=1) == ["Préface alpha beta", "beta gamma delta", "delta"]
+    assert strategy.chunk(text, max_size=3, overlap=1) == ["Préface alpha beta", "beta gamma delta"]
     chunks = strategy.chunk_with_metadata(text, max_size=3, overlap=1)
-    assert [c.text for c in chunks] == ["Préface   alpha beta", "beta gamma delta", "delta"]
+    assert [c.text for c in chunks] == ["Préface   alpha beta", "beta gamma delta"]
     assert all(c.metadata.options == {"no_chapters": True} for c in chunks)
 
 
