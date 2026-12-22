@@ -1405,6 +1405,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_fts_query_translation_edge_cases.py
               tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py
               tldw_Server_API/tests/RAG_NEW/unit/test_phase_metrics.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_cost_tracker.py
               tldw_Server_API/tests/RAG_NEW/unit/test_prompt_templates_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_quick_wins_spell_check_compat.py
               tldw_Server_API/tests/RAG_NEW/unit/test_schema_corpus_alias.py
@@ -3230,6 +3231,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_fts_query_translation_edge_cases.py
               tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py
               tldw_Server_API/tests/RAG_NEW/unit/test_phase_metrics.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_cost_tracker.py
               tldw_Server_API/tests/RAG_NEW/unit/test_prompt_templates_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_quick_wins_spell_check_compat.py
               tldw_Server_API/tests/RAG_NEW/unit/test_schema_corpus_alias.py
@@ -4774,6 +4776,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/unit/test_fts_query_translation_edge_cases.py
               tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py
               tldw_Server_API/tests/RAG_NEW/unit/test_phase_metrics.py
+              tldw_Server_API/tests/RAG_NEW/unit/test_cost_tracker.py
               tldw_Server_API/tests/RAG_NEW/unit/test_prompt_templates_sanitizers.py
               tldw_Server_API/tests/RAG_NEW/unit/test_quick_wins_spell_check_compat.py
               tldw_Server_API/tests/RAG_NEW/unit/test_schema_corpus_alias.py
