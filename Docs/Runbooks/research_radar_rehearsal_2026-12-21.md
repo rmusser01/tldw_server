@@ -166,7 +166,7 @@ The repository's PostgreSQL fixtures used a local server that was already runnin
 
 ### Numbers changed on 2026-12-22
 
-Other open pull requests or local branches also used 17 of this branch's task numbers and all six of its proposed ADR numbers (TASK-17014). The Radar copies now have new ones. TASK-16946, TASK-17012 and TASK-17013 did not clash and are unchanged.
+Other open pull requests or local branches also used 17 of this branch's task numbers and all six of its proposed ADR numbers (TASK-17055). The Radar copies now have new ones. TASK-16946, TASK-17012 and TASK-17013 did not clash and are unchanged.
 
 Commits on this branch before the change use the old numbers. The table applies to Radar only, because each old number now belongs to other work.
 
