@@ -717,7 +717,7 @@ class ACPLinkedStore:
                 )
 
     def bind_recovered_runtime(self, receipt_id: str, session_id: str, owner_id: str, epoch: int) -> None:
-        """Bind a discovered live runtime to an unbound recovery_required create/reopen receipt."""
+        """Bind a discovered live runtime to an unbound pending/recovery_required create/reopen receipt."""
         validated_receipt_id = _validate_identifier(receipt_id)
         validated_session_id = _validate_identifier(session_id)
         validated_owner_id = _validate_identifier(owner_id)
@@ -733,7 +733,7 @@ class ACPLinkedStore:
                 raise LinkedACPError("operation_not_found")
             if (
                 row["kind"] not in {"create", "reopen"}
-                or row["state"] != "recovery_required"
+                or row["state"] not in {"pending", "recovery_required"}
                 or row["session_id"] is not None
                 or bool(row["not_created"])
                 or (bool(row["runtime_stopped"]) and bool(row["resources_destroyed"]))
@@ -792,13 +792,14 @@ class ACPLinkedStore:
                 ):
                     raise LinkedACPError("stale_owner_epoch")
 
-            # Preserve state='recovery_required' until stop evidence is positively verified.
+            # Hold state='recovery_required' until stop evidence is positively verified.
             conn.execute(
                 """
                 UPDATE acp_linked_operation_receipts
                 SET session_id = ?,
                     owner_id = ?,
                     epoch = ?,
+                    state = 'recovery_required',
                     runtime_state = CASE
                         WHEN runtime_state IN ('not_created', 'creating', 'active') THEN 'unknown'
                         ELSE runtime_state
@@ -2395,14 +2396,31 @@ class ACPLinkedStore:
         conn = self._db._get_conn()
         row = conn.execute(
             """
-            SELECT receipt_id
-            FROM acp_linked_operation_receipts
-            WHERE session_id = ? AND generation = ? AND kind IN ('stop', 'create', 'reopen')
-            ORDER BY CASE WHEN state = 'recovery_required' THEN 0 WHEN kind = 'stop' THEN 1 ELSE 2 END ASC,
-                     updated_at DESC
+            SELECT o.receipt_id
+            FROM acp_linked_operation_receipts o
+            WHERE o.generation = ?
+              AND o.kind IN ('stop', 'create', 'reopen')
+              AND (
+                  o.session_id = ?
+                  OR (
+                      o.session_id IS NULL
+                      AND EXISTS (
+                          SELECT 1
+                          FROM sessions s
+                          WHERE s.session_id = ?
+                            AND s.linked_run_id IS NOT NULL
+                            AND s.user_id = o.user_id
+                            AND s.linked_run_id = o.run_id
+                            AND s.linked_branch_id = o.branch_id
+                            AND s.linked_generation = o.generation
+                      )
+                  )
+              )
+            ORDER BY CASE WHEN o.state = 'recovery_required' THEN 0 WHEN o.kind = 'stop' THEN 1 ELSE 2 END ASC,
+                     o.updated_at DESC
             LIMIT 1
             """,
-            (validated_session_id, validated_generation),
+            (validated_generation, validated_session_id, validated_session_id),
         ).fetchone()
         return str(row["receipt_id"]) if row is not None else None
 

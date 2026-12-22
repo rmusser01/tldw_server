@@ -184,6 +184,9 @@ class ChatMacroExecutor:
                 error_message="A branch result could not be persisted.",
             )
 
+        if any(branch.status not in _TERMINAL_RUN_STATUSES for branch in branches):
+            return cast(MacroRunRecord, await self._repo_call("get_run", run_id) or started)
+
         completed = [branch for branch in branches if branch.status == "completed"]
         failed = [branch for branch in branches if branch.status != "completed"]
         latest = await self._repo_call("get_run", run_id)
@@ -671,18 +674,40 @@ class ChatMacroExecutor:
             retention_source=retention_source,
             min_acp_generation=0,
         )
-        if branch_record.acp_generation > 0:
+        if branch_record.acp_generation > 0 and branch_record.status in _TERMINAL_RUN_STATUSES:
             return branch_record
         branch_ref = BranchRef(user_id=owner_id, run_id=run_id, branch_id=branch_record.branch_id)
         max_attempts = max(1, macro.execution.retries_per_branch + 1)
-        attempts = 0
+        attempts = max(0, min(max_attempts, branch_record.attempt_count))
         last_error_code = "branch_failed"
         last_error = "branch failed"
         last_result: BranchPromptResult | None = None
         completed_stopped_generations: set[int] = set()
         attempt_min_gen = branch_record.acp_generation
+        if branch_record.acp_generation > 0 and attempts >= max_attempts:
+            last_result = self._inspect_attempt_state(
+                BranchExecutionContext(
+                    branch=branch_ref,
+                    attempt=attempts,
+                    create_key=_bounded_key(f"macro:{run_id}:{branch_record.branch_id}:a{attempts}:create"),
+                    prompt_key=_bounded_key(f"macro:{run_id}:{branch_record.branch_id}:a{attempts}:prompt"),
+                    source_cut=source_cut,
+                    strategy="acp_fork",
+                    retain_history=retain_history,
+                    retention_source=retention_source,
+                )
+            )
+            if last_result is not None:
+                if last_result.error_code:
+                    last_error_code = last_result.error_code
+                if last_result.error_message:
+                    last_error = redact_sensitive_text(last_result.error_message)
+                if last_result.acp_generation is not None:
+                    attempt_min_gen = max(attempt_min_gen, last_result.acp_generation)
+                    if last_result.acp_generation >= 1 and last_result.acp_runtime_status == "stopped":
+                        completed_stopped_generations.add(last_result.acp_generation)
 
-        for _ in range(max_attempts):
+        for _ in range(max_attempts - attempts):
             cancelled_branch = await self._cancelled_branch_if_requested(
                 run_id,
                 step,

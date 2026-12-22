@@ -1900,3 +1900,170 @@ async def test_executor_cancel_between_acp_retries_preserves_attempt_count_and_r
     assert branch.attempt_count == 1
     assert branch.retained is True
     assert branch.acp_generation == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retries", [1, 0])
+async def test_executor_resumes_non_terminal_running_acp_branch_or_terminalizes(repo, retries: int) -> None:
+    definition = _acp_macro("auto", retries=retries)
+    run = _create_run(
+        repo,
+        definition,
+        context_snapshot=_snapshot_dict(
+            acp_session_id="parent-1",
+            source_cut=_verified_cut(),
+            retention_intent=True,
+            retention_source="explicit",
+        ),
+    )
+    repo.upsert_branch(
+        run.run_id,
+        branch_id="resume-1",
+        step_id="summary",
+        status="running",
+        attempt_count=1,
+        acp_child_session_id="child-1",
+        acp_root_session_id="child-1",
+        acp_latest_session_id="child-1",
+        acp_generation=1,
+        acp_history_revision=0,
+        acp_history_status="unavailable",
+        acp_runtime_status="stopped",
+        execution_strategy="acp_fork",
+        retained=True,
+    )
+    attempts_seen: list[int] = []
+    inspected_attempts: list[int] = []
+
+    class _ResumeRunner:
+        async def run_branch(
+            self,
+            *,
+            prompt: str,
+            snapshot: MacroContextSnapshot,
+            model_selection: dict[str, Any],
+            execution_context: Any | None = None,
+        ) -> BranchPromptResult:
+            del prompt, snapshot, model_selection
+            assert execution_context is not None
+            attempts_seen.append(execution_context.attempt)
+            return BranchPromptResult(
+                text="Attempt 2 succeeded",
+                status="completed",
+                acp_child_session_id="child-2",
+                acp_root_session_id="child-1",
+                acp_latest_session_id="child-2",
+                acp_generation=2,
+                acp_history_revision=1,
+                acp_history_status="saved",
+                acp_runtime_status="stopped",
+                acp_active_receipt_id="rcpt-2",
+                acp_cleanup_receipt_id="stop-2",
+            )
+
+        def inspect_attempt_state(self, execution_context: Any) -> BranchPromptResult:
+            inspected_attempts.append(execution_context.attempt)
+            return BranchPromptResult(
+                status="failed",
+                error_code="timeout",
+                error_message="Attempt 1 timed out.",
+                acp_child_session_id="child-1",
+                acp_root_session_id="child-1",
+                acp_latest_session_id="child-1",
+                acp_generation=1,
+                acp_history_revision=0,
+                acp_history_status="unavailable",
+                acp_runtime_status="stopped",
+                acp_active_receipt_id="prompt-1",
+                acp_cleanup_receipt_id="stop-1",
+                retry_disposition="recovery_required",
+            )
+
+    executor = ChatMacroExecutor(
+        repository=repo,
+        macro_loader=lambda _run: definition,
+        branch_runner=RecordingBranchRunner(),
+        acp_branch_runner=_ResumeRunner(),
+        acp_runtime_eligible=True,
+    )
+
+    saved = await executor.execute_run(run.run_id)
+    branch = repo.list_branches(run.run_id)[0]
+    if retries == 1:
+        assert attempts_seen == [2]
+        assert branch.status == "completed"
+        assert branch.output_text == "Attempt 2 succeeded"
+        assert branch.acp_generation == 2
+        assert branch.attempt_count == 2
+        assert saved.status == "completed"
+    else:
+        assert attempts_seen == []
+        assert inspected_attempts == [1]
+        assert branch.status == "failed"
+        assert branch.error_code == "timeout"
+        assert branch.attempt_count == 1
+        assert branch.acp_generation == 1
+        assert saved.status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_executor_stale_worker_losing_to_running_newer_branch_does_not_finalize_run(repo) -> None:
+    definition = _acp_macro("auto", retries=0)
+    run = _create_run(
+        repo,
+        definition,
+        context_snapshot=_snapshot_dict(
+            acp_session_id="parent-1",
+            source_cut=_verified_cut(),
+            retention_intent=True,
+            retention_source="explicit",
+        ),
+    )
+
+    class _LoseToRunningRunner:
+        async def run_branch(
+            self,
+            *,
+            prompt: str,
+            snapshot: MacroContextSnapshot,
+            model_selection: dict[str, Any],
+            execution_context: Any | None = None,
+        ) -> BranchPromptResult:
+            del prompt, snapshot, model_selection
+            assert execution_context is not None
+            repo.advance_acp_head(
+                execution_context.branch.run_id,
+                execution_context.branch.branch_id,
+                0,
+                0,
+                "live-gen2-sess",
+                "live-gen2-rcpt",
+                new_generation=2,
+            )
+            return BranchPromptResult(
+                status="failed",
+                error_code="branch_failed",
+                acp_generation=1,
+                acp_history_status="unavailable",
+                acp_runtime_status="stopped",
+                acp_cleanup_receipt_id="stale-stop-1",
+            )
+
+    executor = ChatMacroExecutor(
+        repository=repo,
+        macro_loader=lambda _run: definition,
+        branch_runner=RecordingBranchRunner(),
+        acp_branch_runner=_LoseToRunningRunner(),
+        acp_runtime_eligible=True,
+    )
+
+    saved = await executor.execute_run(run.run_id)
+    assert saved.status == "running"
+    assert saved.final_output is None
+    reloaded = repo.get_run(run.run_id)
+    assert reloaded is not None
+    assert reloaded.status == "running"
+    assert reloaded.final_output is None
+    branch = repo.list_branches(run.run_id)[0]
+    assert branch.status == "running"
+    assert branch.acp_generation == 2

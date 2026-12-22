@@ -1229,3 +1229,95 @@ def test_normalize_linked_prompt_accepts_acp_v1_text_blocks_and_ensure_ascii_fin
     ):
         with pytest.raises(LinkedACPError, match="^invalid_operation_claim$"):
             normalize_linked_prompt(bad)
+
+
+@pytest.mark.asyncio
+async def test_reconcile_session_unbound_create_and_pending_crash_recovery(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_capacity_limits: LinkedCapacityLimits,
+    fake_runtime: Any,
+) -> None:
+    from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import SourceCut
+
+    src_id, src_idx, src_fp = _make_source_session(linked_db, session_id="src-r2-rec")
+    cut = SourceCut(session_id=src_id, message_index=src_idx, fingerprint=src_fp)
+    svc = _make_service(linked_store, fake_runtime, linked_capacity_limits, max_turn_bytes=512)
+    orig_request = fake_runtime.request
+    create_error: list[BaseException | None] = [None]
+
+    async def _wrapped_request(command: Any) -> dict[str, object]:
+        if command.method == "create" and create_error[0] is not None:
+            err = create_error[0]
+            create_error[0] = None
+            raise err
+        return await orig_request(command)
+
+    fake_runtime.request = _wrapped_request
+
+    # 1. reconcile_session finds unbound timed-out create via seeded session_id (not_created=True).
+    b_nc = BranchRef(user_id=7, run_id="r-rs-nc", branch_id="b-rs-nc")
+    r_nc = linked_store.claim_operation(b_nc, 0, 0, "c-rs-nc", "create", "fp-rs-nc")
+    create_error[0] = TimeoutError("lost ack nc")
+    with pytest.raises(LinkedACPError, match="^owner_command_failed$"):
+        await svc.create_child(7, r_nc.receipt_id, cut, mode="background")
+    seeded_nc = linked_store.get_seeded_linked_session_id(7, b_nc.run_id, b_nc.branch_id, 1)
+    assert seeded_nc is not None
+    fake_runtime.next_lookup_response = {"exists": False, "not_created": True}
+    rec_nc = await svc.reconcile_session(7, seeded_nc, 1)
+    assert rec_nc.receipt_id == r_nc.receipt_id
+    assert rec_nc.not_created is True
+    assert rec_nc.runtime_state == "stopped"
+    assert linked_store.get_linked_session(seeded_nc) is None
+
+    # 2. reconcile_session finds unbound timed-out create via seeded session_id (exists=True, closed=False).
+    b_live = BranchRef(user_id=7, run_id="r-rs-live", branch_id="b-rs-live")
+    r_live = linked_store.claim_operation(b_live, 0, 0, "c-rs-live", "create", "fp-rs-live")
+    create_error[0] = TimeoutError("lost ack live")
+    with pytest.raises(LinkedACPError, match="^owner_command_failed$"):
+        await svc.create_child(7, r_live.receipt_id, cut, mode="background")
+    seeded_live = linked_store.get_seeded_linked_session_id(7, b_live.run_id, b_live.branch_id, 1)
+    assert seeded_live is not None
+    fake_runtime.sessions[seeded_live] = {"owner_id": "owner-1", "generation": 1, "epoch": 1}
+    fake_runtime.next_lookup_response = {
+        "session_id": seeded_live,
+        "exists": True,
+        "closed": False,
+        "owner_id": "owner-1",
+        "epoch": 1,
+    }
+    rec_live = await svc.reconcile_session(7, seeded_live, 1)
+    assert rec_live.receipt_id == r_live.receipt_id
+    assert rec_live.session_id == seeded_live
+    assert rec_live.runtime_stopped is True
+    assert linked_store.is_session_teardown_verified(seeded_live) is True
+
+    # 3. Hard-crashed state='pending' unbound create recovers cleanly on reconcile(exists=True, closed=False).
+    b_pend = BranchRef(user_id=7, run_id="r-pend-crash", branch_id="b-pend-crash")
+    r_pend = linked_store.claim_operation(b_pend, 0, 0, "c-pend-crash", "create", "fp-pend-crash")
+    sid_pend = "seeded-pend-crash-1"
+    linked_store.seed_linked_session(
+        session_id=sid_pend,
+        user_id=7,
+        run_id=b_pend.run_id,
+        branch_id=b_pend.branch_id,
+        generation=1,
+        history_status="none",
+        needs_bootstrap=True,
+    )
+    assert linked_store.get_operation_by_id(r_pend.receipt_id).state == "pending"
+    fake_runtime.sessions[sid_pend] = {"owner_id": "owner-1", "generation": 1, "epoch": 1}
+    fake_runtime.next_lookup_response = {
+        "session_id": sid_pend,
+        "exists": True,
+        "closed": False,
+        "owner_id": "owner-1",
+        "epoch": 1,
+    }
+    rec_pend = await svc.reconcile(r_pend.receipt_id)
+    assert rec_pend.session_id == sid_pend
+    assert rec_pend.runtime_state == "stopped"
+    assert rec_pend.runtime_stopped is True
+    assert rec_pend.resources_destroyed is True
+    assert linked_store.is_session_teardown_verified(sid_pend) is True
+    assert sid_pend in fake_runtime.closed_session_ids
