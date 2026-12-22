@@ -27,24 +27,25 @@ class _LoggerStub:
 
 async def _run_one_gc_iteration(monkeypatch: pytest.MonkeyPatch, db: Any, logger: _LoggerStub) -> None:
     stop_event = asyncio.Event()
-    monkeypatch.setenv("WORKFLOWS_ARTIFACT_GC_INTERVAL_SEC", "1")
-    monkeypatch.setenv("WORKFLOWS_ARTIFACT_RETENTION_DAYS", "1")
-    monkeypatch.setattr(service, "logger", logger)
-    # The test owns this instance and inspects it after the cycle.
-    monkeypatch.setattr(db, "close", lambda: None, raising=False)
-    if not hasattr(db, "backend"):
-        db.backend = None
-    monkeypatch.setattr(service.maintenance, "get_content_backend_instance", lambda: object())
-    monkeypatch.setattr(service.maintenance, "create_workflows_database", lambda backend: db)
+    with monkeypatch.context() as patch:
+        patch.setenv("WORKFLOWS_ARTIFACT_GC_INTERVAL_SEC", "1")
+        patch.setenv("WORKFLOWS_ARTIFACT_RETENTION_DAYS", "1")
+        patch.setattr(service, "logger", logger)
+        # The test owns this instance and inspects it after the cycle.
+        patch.setattr(db, "close", lambda: None, raising=False)
+        if not hasattr(db, "backend"):
+            patch.setattr(db, "backend", None, raising=False)
+        patch.setattr(service.maintenance, "get_content_backend_instance", lambda: object())
+        patch.setattr(service.maintenance, "create_workflows_database", lambda backend: db)
 
-    async def _fake_wait_for(awaitable: Any, timeout: float) -> None:
-        if hasattr(awaitable, "close"):
-            awaitable.close()
-        stop_event.set()
+        async def _fake_wait_for(awaitable: Any, timeout: float) -> None:
+            if hasattr(awaitable, "close"):
+                awaitable.close()
+            stop_event.set()
 
-    monkeypatch.setattr(service.asyncio, "wait_for", _fake_wait_for)
+        patch.setattr(service.asyncio, "wait_for", _fake_wait_for)
 
-    await service.run_workflows_artifact_gc_worker(stop_event)
+        await service.run_workflows_artifact_gc_worker(stop_event)
 
 
 @pytest.mark.asyncio
