@@ -94,8 +94,10 @@ async def validate_engine_inputs(
 
 def local_hf_model_config(config: dict[str, Any], model_id: str | None) -> HFModelCfg:
     """Share local model settings between input budgeting and dispatch."""
+    # The config model rejects a missing name with its own validation error.
+    model_name: Any = config.get("model_name_or_path", model_id)
     return HFModelCfg(
-        provider="huggingface", model_name_or_path=config.get("model_name_or_path", model_id),
+        provider="huggingface", model_name_or_path=model_name,
         trust_remote_code=config.get("trust_remote_code", False),
         hf_cache_dir_subpath=config.get("hf_cache_dir_subpath", "huggingface_cache"),
         revision=config.get("revision"), max_length=config.get("max_length", 512),
