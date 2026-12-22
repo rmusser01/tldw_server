@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import os
 import re
 from typing import Any, NoReturn
 
@@ -223,17 +222,17 @@ async def _check_open_acp_policy_and_requests(
     user_id: int,
 ) -> tuple[Any | None, bool]:
     """Verify fail-closed Resource Governor policy/governor and charge requests once per entity."""
-    from tldw_Server_API.app.core.config import rg_enabled
+    from tldw_Server_API.app.core.config import rg_enabled, rg_policy_store
     from tldw_Server_API.app.core.Resource_Governance.governor import RGRequest
     from tldw_Server_API.app.core.Resource_Governance.policy_loader import default_policy_loader
 
     policy_id = "chat_macros.open_acp"
-    db_store_mode = os.getenv("RG_POLICY_STORE", "").strip().lower() == "db"
+    db_store_mode = rg_policy_store("file").strip().lower() == "db"
     try:
         loader = getattr(request.app.state, "rg_policy_loader", None)
+        if db_store_mode and (loader is None or getattr(request.app.state, "rg_policy_store", "db") != "db"):
+            _raise_linked_restore_http("policy_unavailable")
         if loader is None:
-            if db_store_mode:
-                _raise_linked_restore_http("policy_unavailable")
             if bool(rg_enabled(True)):
                 loader = default_policy_loader()
                 await loader.load_once()

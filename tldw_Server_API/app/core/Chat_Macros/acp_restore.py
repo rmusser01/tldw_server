@@ -9,7 +9,8 @@ import os
 import threading
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal
+from enum import Enum
+from typing import Any, Final, Literal
 
 from loguru import logger
 
@@ -31,6 +32,14 @@ from tldw_Server_API.app.services.acp_linked_session_service import (
     ACPLinkedSessionService,
     _bounded_key,
 )
+from tldw_Server_API.app.services.chacha_owner_sweep import sqlite_chacha_database_missing
+
+
+class _UnsetType(Enum):
+    UNSET = 0
+
+
+_UNSET: Final = _UnsetType.UNSET
 
 CHAT_MACROS_DOMAIN = "chat_macros"
 CHAT_MACRO_ACP_OPEN_JOB_TYPE = "chat_macro_acp_open"
@@ -778,6 +787,16 @@ async def _admit_and_enqueue_receipt(
                     await _commit_rg_handle(*rg_lease)
                 store.mark_recovery_required(bound.receipt_id)
                 raise
+            if str(after_reject.get("status") or "").strip().lower() in _TERMINAL_JOB_STATUSES:
+                if rg_lease is not None:
+                    await _commit_rg_handle(*rg_lease)
+                return _resolve_terminal_job_receipt(
+                    store,
+                    bound.receipt_id,
+                    user_id=bound.branch.user_id,
+                    now_dt=now_dt,
+                    retention_days=retention_days,
+                )
             if rg_lease is not None:
                 register_rg_lease(job_key, *rg_lease)
             return bound
@@ -829,6 +848,16 @@ async def _admit_and_enqueue_receipt(
             await _commit_rg_handle(*rg_lease)
         store.mark_recovery_required(bound.receipt_id)
         raise
+    if str(created_job.get("status") or "").strip().lower() in _TERMINAL_JOB_STATUSES:
+        if rg_lease is not None:
+            await _commit_rg_handle(*rg_lease)
+        return _resolve_terminal_job_receipt(
+            store,
+            bound.receipt_id,
+            user_id=bound.branch.user_id,
+            now_dt=now_dt,
+            retention_days=retention_days,
+        )
     if rg_lease is not None:
         register_rg_lease(job_key, *rg_lease)
     return bound
@@ -855,7 +884,7 @@ async def open_acp_branch(
     key: str,
     *,
     repository: ChatMacroRepository | None = None,
-    linked_service: ACPLinkedSessionService | None = None,
+    linked_service: ACPLinkedSessionService | None | _UnsetType = _UNSET,
     job_manager: Any | None = None,
     authorizer: AuthorizerFn | None = None,
     rg_checker: RGCheckerFn | None = None,
@@ -870,18 +899,26 @@ async def open_acp_branch(
     exp_rev = _validate_exact_non_negative_int(expected_history_revision, name="expected_history_revision")
     validated_key = _validate_client_idempotency_key(key)
 
-    if linked_service is None:
+    if isinstance(linked_service, _UnsetType):
+        from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import (
+            get_acp_linked_session_service,
+        )
+
+        resolved_service: ACPLinkedSessionService | None = get_acp_linked_session_service()
+    else:
+        resolved_service = linked_service
+    if resolved_service is None:
         raise LinkedACPError("runtime_unavailable")
     resolved_jm = job_manager if job_manager is not None else JobManager()
     if resolved_jm is None:
         raise LinkedACPError("runtime_unavailable")
 
     now_dt = (clock or _utcnow)()
-    store = linked_service.store
-    effective_retention = linked_service.retention_days if retention_days is None else retention_days
-    effective_max_ctx = linked_service.max_context_bytes if max_context_bytes is None else max_context_bytes
+    store = resolved_service.store
+    effective_retention = resolved_service.retention_days if retention_days is None else retention_days
+    effective_max_ctx = resolved_service.max_context_bytes if max_context_bytes is None else max_context_bytes
     target_queue = queue or _default_queue()
-    auth_fn = authorizer or linked_service._authorizer
+    auth_fn = authorizer or resolved_service._authorizer
 
     owned_db = None
     repo = repository
@@ -915,7 +952,8 @@ async def open_acp_branch(
         # Authorize BEFORE any ChaChaNotes projection write.
         await auth_fn(validated_user_id, branch_ref, auth_session_id, "reopen")
 
-        branch = sync_branch_projection_from_acp(
+        branch = await asyncio.to_thread(
+            chacha_operation(independent=True)(sync_branch_projection_from_acp),
             branch,
             user_id=validated_user_id,
             repository=repo,
@@ -1170,6 +1208,9 @@ async def handle_chat_macro_acp_open_job(
             return {"status": "stopped", "receipt_id": receipt.receipt_id, "generation": receipt.generation}
 
         if repo is None:
+            if await asyncio.to_thread(sqlite_chacha_database_missing, receipt.branch.user_id):
+                _mark_unlaunched_not_created(store, receipt.receipt_id)
+                raise LinkedACPError("branch_not_found")
             owned_db = await get_chacha_db_for_user_id(
                 receipt.branch.user_id,
                 client_id=f"chat-macro-restore-{receipt.branch.user_id}",
@@ -1335,6 +1376,8 @@ async def _try_sync_after_reconcile(
     repo = repository
     try:
         if repo is None:
+            if await asyncio.to_thread(sqlite_chacha_database_missing, receipt.branch.user_id):
+                return
             owned_db = await get_chacha_db_for_user_id(
                 receipt.branch.user_id,
                 client_id=f"chat-macro-reconcile-{receipt.branch.user_id}",
@@ -1378,6 +1421,9 @@ async def _reconcile_stopped_generation(
     repo = repository
     try:
         if repo is None:
+            if await asyncio.to_thread(sqlite_chacha_database_missing, branch_ref.user_id):
+                linked_service.store.mark_generation_refs_reconciled(branch_ref, generation)
+                return
             owned_db = await get_chacha_db_for_user_id(
                 branch_ref.user_id,
                 client_id=f"chat-macro-reconcile-{branch_ref.user_id}",
@@ -1399,11 +1445,11 @@ async def _reconcile_stopped_generation(
                 retention_days=linked_service.retention_days,
                 now=now_dt,
             )
-    except Exception as exc:  # noqa: BLE001 - deleted owner/run still allows reconciling stopped generation
-        logger.debug("Skipped branch sync for stopped generation reconcile: {}", type(exc).__name__)
+        linked_service.store.mark_generation_refs_reconciled(branch_ref, generation)
+    except Exception as exc:  # noqa: BLE001 - retry transient ChaChaNotes errors before reconciling refs
+        logger.warning("Skipped branch sync for stopped generation reconcile: {}", type(exc).__name__)
     finally:
         _close_owned_db(owned_db)
-    linked_service.store.mark_generation_refs_reconciled(branch_ref, generation)
 
 
 def _is_receipt_older_than(rcpt: OperationReceipt, cutoff: datetime) -> bool:
@@ -1481,37 +1527,42 @@ async def handle_chat_macro_acp_reconcile_job(
     retry_error_code: str | None = None
 
     for rcpt in targets:
-        if rcpt.kind == "reopen" and rcpt.job_key is not None and rcpt.session_id is None and not rcpt.not_created:
-            try:
-                job_row = _lookup_restore_job(
-                    jm,
-                    job_key=rcpt.job_key,
-                    owner_user_id=rcpt.branch.user_id,
-                    queue=target_queue,
-                )
-            except Exception as exc:  # noqa: BLE001 - keep receipt for bounded retry
-                err_code = type(exc).__name__
-                errors.append(err_code)
-                recorded = store.record_reconcile_attempt(rcpt.receipt_id, error_code=err_code, now=now_dt)
-                if recorded.reconcile_attempts >= max_attempts:
-                    exhausted += 1
-                else:
-                    retry_error_code = retry_error_code or "recovery_required"
-                continue
-            if job_row is not None:
+        if rcpt.kind == "reopen" and rcpt.session_id is None and not rcpt.not_created:
+            if rcpt.job_key is not None:
                 try:
-                    validate_restore_job(job_row, rcpt, expected_queue=target_queue)
-                except LinkedACPError as exc:
-                    store.mark_recovery_required(rcpt.receipt_id)
-                    store.record_reconcile_attempt(rcpt.receipt_id, error_code=exc.code, now=now_dt)
-                    errors.append(exc.code)
-                    exhausted += 1
+                    job_row = _lookup_restore_job(
+                        jm,
+                        job_key=rcpt.job_key,
+                        owner_user_id=rcpt.branch.user_id,
+                        queue=target_queue,
+                    )
+                except Exception as exc:  # noqa: BLE001 - keep receipt for bounded retry
+                    err_code = type(exc).__name__
+                    errors.append(err_code)
+                    recorded = store.record_reconcile_attempt(rcpt.receipt_id, error_code=err_code, now=now_dt)
+                    if recorded.reconcile_attempts >= max_attempts:
+                        exhausted += 1
+                    else:
+                        retry_error_code = retry_error_code or "recovery_required"
                     continue
-                if str(job_row.get("status") or "").strip().lower() not in _TERMINAL_JOB_STATUSES:
+                if job_row is not None:
+                    try:
+                        validate_restore_job(job_row, rcpt, expected_queue=target_queue)
+                    except LinkedACPError as exc:
+                        store.mark_recovery_required(rcpt.receipt_id)
+                        store.record_reconcile_attempt(rcpt.receipt_id, error_code=exc.code, now=now_dt)
+                        errors.append(exc.code)
+                        exhausted += 1
+                        continue
+                    if str(job_row.get("status") or "").strip().lower() not in _TERMINAL_JOB_STATUSES:
+                        in_progress += 1
+                        continue
+                elif rcpt.state == "pending" and not _is_receipt_older_than(rcpt, cutoff):
+                    # Do not race an in-flight create_job whose DB commit may not be visible yet.
                     in_progress += 1
                     continue
             elif rcpt.state == "pending" and not _is_receipt_older_than(rcpt, cutoff):
-                # Do not race an in-flight create_job whose DB commit may not be visible yet.
+                # Do not race an in-flight claim before bind_job_key completes.
                 in_progress += 1
                 continue
 

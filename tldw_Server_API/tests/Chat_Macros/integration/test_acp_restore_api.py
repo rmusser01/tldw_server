@@ -602,6 +602,21 @@ def test_rg_idempotent_202_replay_lease_release_db_store_and_errors(
     assert r_db_missing.json()["detail"]["code"] == "policy_unavailable"
     monkeypatch.delenv("RG_POLICY_STORE", raising=False)
 
+    # rg_policy_store() == "db" with app.state.rg_policy_store == "file" -> 503 policy_unavailable.
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.config.rg_policy_store",
+        lambda default="file": "db",
+    )
+    restore_env.app.state.rg_policy_loader = _SimpleLoader()
+    restore_env.app.state.rg_policy_store = "file"
+    r_db_file_fallback = restore_env.client.post(
+        f"{PREFIX}/runs/run-api-1/branches/branch-api-1/open-acp",
+        json={"idempotency_key": "k-rg-db-fallback", "expected_generation": 2, "expected_history_revision": 1},
+    )
+    assert r_db_file_fallback.status_code == 503
+    assert r_db_file_fallback.json()["detail"]["code"] == "policy_unavailable"
+    restore_env.app.state.rg_policy_store = "db"
+
     # Governor exception -> 503 policy_unavailable (never 500).
     class _BrokenGov:
         async def reserve(self, *args: Any, **kwargs: Any) -> Any:
