@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier
 
@@ -14,6 +15,7 @@ from pydantic import ValidationError
 from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
     BranchRef,
     LinkedACPError,
+    LinkedCapacityLimits,
     OperationReceipt,
     SourceCut,
     StopEvidence,
@@ -781,6 +783,12 @@ def test_acp_v20_to_v21_upgrade_preserves_existing_rows_and_installs_linked_sche
             "acp_linked_operation_receipts",
             "acp_linked_capacity_reservations",
         }.issubset(tables)
+        fence_cols = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info('acp_linked_branch_fences')").fetchall()
+        }
+        assert "stopped_generation" in fence_cols
+        indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+        assert "idx_sessions_linked_branch" in indexes
 
         # Ensure metadata/budget/status/close updates leave linked_conversation_activity_at untouched.
         store = ACPLinkedStore(db)
@@ -809,3 +817,497 @@ def test_acp_v20_to_v21_upgrade_preserves_existing_rows_and_installs_linked_sche
         updated = db.get_session("linked-1")
         assert updated is not None
         assert updated["linked_conversation_activity_at"] == anchor
+
+
+def _make_limits(**overrides: object) -> LinkedCapacityLimits:
+    defaults: dict[str, object] = {
+        "owner_history_bytes": 4096,
+        "global_history_bytes": 8192,
+        "owner_copies": 4,
+        "global_copies": 8,
+        "owner_receipts": 16,
+        "global_receipts": 32,
+        "owner_runtime_slots": 4,
+        "global_runtime_slots": 8,
+        "receipt_replay_seconds": 60,
+    }
+    defaults.update(overrides)
+    return LinkedCapacityLimits(**defaults)  # type: ignore[arg-type]  # helper overrides are valid ints
+
+
+def test_fresh_schema_installs_stopped_generation_and_linked_branch_index(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "fresh_acp.db"))
+    try:
+        conn = db._get_conn()
+        fence_cols = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info('acp_linked_branch_fences')").fetchall()
+        }
+        assert "stopped_generation" in fence_cols
+        indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+        assert "idx_sessions_linked_branch" in indexes
+    finally:
+        db.close()
+
+
+def test_reopen_after_reclaim_completed_receipts_and_prompt_reports_cleanup_pending(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "reopen_after_gc.db"))
+    try:
+        store = ACPLinkedStore(db)
+        limits = _make_limits()
+        branch = BranchRef(user_id=7, run_id="run-gc-reopen", branch_id="b1")
+        c1 = store.claim_operation(branch, 0, 0, "c1", "create", "fp-c1")
+        store.reserve_capacity(c1.receipt_id, 512, 1, 1, 1, limits)
+        store.record_runtime(c1.receipt_id, "sess-1", "owner-1", 1)
+        store.seed_linked_session(
+            session_id="sess-1",
+            user_id=7,
+            run_id=branch.run_id,
+            branch_id=branch.branch_id,
+            generation=1,
+            history_status="saved",
+            history_bytes=512,
+        )
+        assert (
+            store.mark_stop(
+                c1.receipt_id,
+                StopEvidence(
+                    operation_id=c1.receipt_id,
+                    runtime_stopped=True,
+                    resources_destroyed=True,
+                    not_created=False,
+                ),
+            )
+            is True
+        )
+        store.mark_refs_reconciled(c1.receipt_id)
+        assert store.reclaim_completed_receipts(datetime.now(timezone.utc) + timedelta(days=2)) == 1
+        assert store.get_operation_by_id(c1.receipt_id) is None
+
+        fence = store.get_branch_fence(branch)
+        assert fence is not None
+        assert fence["current_generation"] == 1
+        assert fence["stopped_generation"] == 1
+
+        # Prompting a reclaimed stopped generation reports cleanup_pending, not operation_in_progress.
+        with pytest.raises(LinkedACPError) as exc_prompt:
+            store.claim_operation(branch, 1, 0, "p1", "prompt", "fp-p1")
+        assert exc_prompt.value.code == "cleanup_pending"
+
+        # Reopen succeeds once stopped_generation >= current_gen and no live session/reservation remains.
+        reopened = store.claim_operation(branch, 1, 0, "r2", "reopen", "fp-r2")
+        assert reopened.generation == 2
+
+        # Negative guard 1: stopped_generation < current_gen blocks reopen even when receipts are gone.
+        branch_unmarked = BranchRef(user_id=7, run_id="run-gc-unmarked", branch_id="b1")
+        cu = store.claim_operation(branch_unmarked, 0, 0, "cu", "create", "fp-cu")
+        store.reserve_capacity(cu.receipt_id, 0, 0, 1, 1, limits)
+        store.mark_stop(
+            cu.receipt_id,
+            StopEvidence(operation_id=cu.receipt_id, runtime_stopped=False, resources_destroyed=False, not_created=True),
+        )
+        store.mark_refs_reconciled(cu.receipt_id)
+        assert store.reclaim_completed_receipts(datetime.now(timezone.utc) + timedelta(days=2)) == 1
+        conn = db._get_conn()
+        with conn:
+            conn.execute(
+                "UPDATE acp_linked_branch_fences SET stopped_generation = 0 WHERE run_id = ?",
+                (branch_unmarked.run_id,),
+            )
+        with pytest.raises(LinkedACPError) as exc_unmarked:
+            store.claim_operation(branch_unmarked, 1, 0, "r-unmarked", "reopen", "fp-ru")
+        assert exc_unmarked.value.code == "cleanup_pending"
+
+        # Negative guard 2: active or unverified session for current_gen blocks reopen after receipt GC.
+        with conn:
+            conn.execute(
+                "UPDATE acp_linked_branch_fences SET stopped_generation = 1 WHERE run_id = ?",
+                (branch_unmarked.run_id,),
+            )
+        store.seed_linked_session(
+            session_id="sess-ghost",
+            user_id=7,
+            run_id=branch_unmarked.run_id,
+            branch_id=branch_unmarked.branch_id,
+            generation=1,
+            history_status="saved",
+        )
+        with pytest.raises(LinkedACPError) as exc_ghost_active:
+            store.claim_operation(branch_unmarked, 1, 0, "r-ghost", "reopen", "fp-rg")
+        assert exc_ghost_active.value.code == "cleanup_pending"
+
+        # Negative guard 3: closed+verified session with unreleased reservation linked via session_id blocks reopen.
+        with conn:
+            conn.execute(
+                "UPDATE sessions SET status = 'closed', linked_teardown_verified = 1 WHERE session_id = 'sess-ghost'"
+            )
+        other_branch = BranchRef(user_id=7, run_id="run-holder", branch_id="b-h")
+        holder = store.claim_operation(other_branch, 0, 0, "ch", "create", "fp-ch")
+        store.reserve_capacity(holder.receipt_id, 0, 0, 1, 1, limits)
+        with conn:
+            conn.execute(
+                "UPDATE acp_linked_capacity_reservations SET session_id = 'sess-ghost' WHERE receipt_id = ?",
+                (holder.receipt_id,),
+            )
+        with pytest.raises(LinkedACPError) as exc_unrel:
+            store.claim_operation(branch_unmarked, 1, 0, "r-unrel", "reopen", "fp-rul")
+        assert exc_unrel.value.code == "cleanup_pending"
+    finally:
+        db.close()
+
+
+def test_record_runtime_binds_in_flight_create_when_stop_arrives_and_backfills_stop_sibling(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "race_bind_stop.db"))
+    try:
+        store = ACPLinkedStore(db)
+        branch = BranchRef(user_id=7, run_id="run-race-1", branch_id="b1")
+        created = store.claim_operation(branch, 0, 0, "c1", "create", "fp-c1")
+        stop = store.claim_operation(branch, 1, 0, "s1", "stop", "fp-s1")
+        assert created.session_id is None
+        assert stop.session_id is None
+
+        # Initial create bind succeeds despite stop sibling, keeps runtime_state='stopping', and backfills stop.
+        store.record_runtime(created.receipt_id, "sess-race", "owner-1", 1)
+        saved_create = store.get_operation_by_id(created.receipt_id)
+        saved_stop = store.get_operation_by_id(stop.receipt_id)
+        assert saved_create is not None and saved_stop is not None
+        assert saved_create.session_id == "sess-race"
+        assert saved_create.owner_id == "owner-1"
+        assert saved_create.epoch == 1
+        assert saved_create.runtime_state == "stopping"
+        assert saved_stop.session_id == "sess-race"
+
+        # Stop sibling can no longer falsely claim not_created=True.
+        with pytest.raises(LinkedACPError) as exc_nc:
+            store.mark_stop(
+                stop.receipt_id,
+                StopEvidence(
+                    operation_id=stop.receipt_id,
+                    runtime_stopped=False,
+                    resources_destroyed=False,
+                    not_created=True,
+                ),
+            )
+        assert exc_nc.value.code == "stop_evidence_mismatch"
+
+        # Once already bound, create cannot be re-bound while stopping.
+        with pytest.raises(LinkedACPError) as exc_rebind:
+            store.record_runtime(created.receipt_id, "sess-race", "owner-1", 2)
+        assert exc_rebind.value.code == "invalid_operation_claim"
+
+        # Also works when stop intent marked create 'stopping' without a stop receipt row yet.
+        branch_intent = BranchRef(user_id=7, run_id="run-race-intent", branch_id="b1")
+        c2 = store.claim_operation(branch_intent, 0, 0, "c2", "create", "fp-c2")
+        conn = db._get_conn()
+        with conn:
+            conn.execute(
+                "UPDATE acp_linked_operation_receipts SET runtime_state = 'stopping' WHERE receipt_id = ?",
+                (c2.receipt_id,),
+            )
+        store.record_runtime(c2.receipt_id, "sess-race-2", "owner-1", 1)
+        saved_c2 = store.get_operation_by_id(c2.receipt_id)
+        assert saved_c2 is not None
+        assert saved_c2.session_id == "sess-race-2"
+        assert saved_c2.runtime_state == "stopping"
+    finally:
+        db.close()
+
+
+def test_claim_stop_on_already_verified_stopped_or_reclaimed_generation_completes_immediately(
+    tmp_path: Path,
+) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "race_stop_after_stopped.db"))
+    try:
+        store = ACPLinkedStore(db)
+        limits = _make_limits()
+
+        # Case A: live stopped generation (1, 1, 0), refs_reconciled=0 -> stop completes with refs_reconciled=0.
+        b_live = BranchRef(user_id=7, run_id="run-stop-live", branch_id="b1")
+        c_live = store.claim_operation(b_live, 0, 0, "c1", "create", "fp-c1")
+        store.record_runtime(c_live.receipt_id, "sess-live", "owner-1", 1)
+        assert (
+            store.mark_stop(
+                c_live.receipt_id,
+                StopEvidence(
+                    operation_id=c_live.receipt_id,
+                    runtime_stopped=True,
+                    resources_destroyed=True,
+                    not_created=False,
+                ),
+            )
+            is True
+        )
+        s_unrec = store.claim_operation(b_live, 1, 0, "s-unrec", "stop", "fp-su")
+        assert s_unrec.state == "completed"
+        assert s_unrec.runtime_state == "stopped"
+        assert (s_unrec.runtime_stopped, s_unrec.resources_destroyed, s_unrec.not_created) == (True, True, False)
+        assert s_unrec.refs_reconciled is False
+        assert s_unrec.completed_at is not None
+
+        # Once all existing receipts are reconciled, a new stop inherits refs_reconciled=1.
+        store.mark_refs_reconciled(c_live.receipt_id)
+        store.mark_refs_reconciled(s_unrec.receipt_id)
+        s_rec = store.claim_operation(b_live, 1, 0, "s-rec", "stop", "fp-sr")
+        assert s_rec.state == "completed"
+        assert s_rec.runtime_state == "stopped"
+        assert s_rec.refs_reconciled is True
+        assert store.claim_operation(b_live, 1, 0, "r2", "reopen", "fp-r2").generation == 2
+
+        # Case B: reclaimed not_created generation (latest_session_id is None) -> (0, 0, 1).
+        b_nc = BranchRef(user_id=7, run_id="run-stop-gc-nc", branch_id="b1")
+        c_nc = store.claim_operation(b_nc, 0, 0, "c-nc", "create", "fp-cnc")
+        store.reserve_capacity(c_nc.receipt_id, 0, 0, 1, 1, limits)
+        store.mark_stop(
+            c_nc.receipt_id,
+            StopEvidence(
+                operation_id=c_nc.receipt_id, runtime_stopped=False, resources_destroyed=False, not_created=True
+            ),
+        )
+        store.mark_refs_reconciled(c_nc.receipt_id)
+        assert store.reclaim_completed_receipts(datetime.now(timezone.utc) + timedelta(days=2)) == 1
+        s_gc_nc = store.claim_operation(b_nc, 1, 0, "s-gc-nc", "stop", "fp-sgcnc")
+        assert s_gc_nc.state == "completed"
+        assert s_gc_nc.runtime_state == "stopped"
+        assert (s_gc_nc.runtime_stopped, s_gc_nc.resources_destroyed, s_gc_nc.not_created) == (False, False, True)
+        assert s_gc_nc.refs_reconciled is True
+        assert s_gc_nc.completed_at is not None
+
+        # Case C: reclaimed created generation (latest_session_id is set) -> (1, 1, 0).
+        b_gc = BranchRef(user_id=7, run_id="run-stop-gc-sess", branch_id="b1")
+        c_gc = store.claim_operation(b_gc, 0, 0, "c-gc", "create", "fp-cgc")
+        store.reserve_capacity(c_gc.receipt_id, 128, 1, 1, 1, limits)
+        store.record_runtime(c_gc.receipt_id, "sess-gc", "owner-1", 1)
+        store.seed_linked_session(
+            session_id="sess-gc",
+            user_id=7,
+            run_id=b_gc.run_id,
+            branch_id=b_gc.branch_id,
+            generation=1,
+            history_status="saved",
+            history_bytes=128,
+        )
+        store.mark_stop(
+            c_gc.receipt_id,
+            StopEvidence(
+                operation_id=c_gc.receipt_id, runtime_stopped=True, resources_destroyed=True, not_created=False
+            ),
+        )
+        store.mark_refs_reconciled(c_gc.receipt_id)
+        assert store.reclaim_completed_receipts(datetime.now(timezone.utc) + timedelta(days=2)) == 1
+        s_gc = store.claim_operation(b_gc, 1, 0, "s-gc", "stop", "fp-sgc")
+        assert s_gc.state == "completed"
+        assert s_gc.runtime_state == "stopped"
+        assert (s_gc.runtime_stopped, s_gc.resources_destroyed, s_gc.not_created) == (True, True, False)
+        assert s_gc.refs_reconciled is True
+        assert s_gc.completed_at is not None
+    finally:
+        db.close()
+
+
+def test_mark_stop_rejects_contradictory_not_created_and_checks_prompt_owner_epoch(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "stop_evidence_gaps.db"))
+    try:
+        store = ACPLinkedStore(db)
+
+        # Contradictory not_created + stopped/destroyed flags must be rejected even with no session_id.
+        b_nc = BranchRef(user_id=7, run_id="run-nc-contradict", branch_id="b1")
+        c_nc = store.claim_operation(b_nc, 0, 0, "c-nc", "create", "fp-cnc")
+        for rt_stopped, res_destroyed in ((True, False), (False, True), (True, True)):
+            with pytest.raises(LinkedACPError) as exc_bad:
+                store.mark_stop(
+                    c_nc.receipt_id,
+                    StopEvidence(
+                        operation_id=c_nc.receipt_id,
+                        runtime_stopped=rt_stopped,
+                        resources_destroyed=res_destroyed,
+                        not_created=True,
+                    ),
+                )
+            assert exc_bad.value.code == "stop_evidence_mismatch"
+
+        # Generation-wide max epoch includes prompt siblings.
+        b_ep = BranchRef(user_id=7, run_id="run-prompt-epoch", branch_id="b1")
+        c_ep = store.claim_operation(b_ep, 0, 0, "c-ep", "create", "fp-cep")
+        store.record_runtime(c_ep.receipt_id, "sess-ep", "owner-1", 1)
+        p_ep = store.claim_operation(b_ep, 1, 0, "p-ep", "prompt", "fp-pep")
+        store.record_runtime(p_ep.receipt_id, "sess-ep", "owner-2", 2)
+
+        with pytest.raises(LinkedACPError) as exc_stale:
+            store.mark_stop(
+                c_ep.receipt_id,
+                StopEvidence(
+                    operation_id=c_ep.receipt_id,
+                    runtime_stopped=True,
+                    resources_destroyed=True,
+                    not_created=False,
+                ),
+                owner_id="owner-1",
+                epoch=1,
+            )
+        assert exc_stale.value.code == "stale_owner_epoch"
+
+        with pytest.raises(LinkedACPError) as exc_owner:
+            store.mark_stop(
+                c_ep.receipt_id,
+                StopEvidence(
+                    operation_id=c_ep.receipt_id,
+                    runtime_stopped=True,
+                    resources_destroyed=True,
+                    not_created=False,
+                ),
+                owner_id="owner-1",
+                epoch=2,
+            )
+        assert exc_owner.value.code == "stop_evidence_mismatch"
+
+        with pytest.raises(LinkedACPError) as exc_future:
+            store.mark_stop(
+                c_ep.receipt_id,
+                StopEvidence(
+                    operation_id=c_ep.receipt_id,
+                    runtime_stopped=True,
+                    resources_destroyed=True,
+                    not_created=False,
+                ),
+                owner_id="owner-2",
+                epoch=3,
+            )
+        assert exc_future.value.code == "stop_evidence_mismatch"
+
+        assert (
+            store.mark_stop(
+                c_ep.receipt_id,
+                StopEvidence(
+                    operation_id=c_ep.receipt_id,
+                    runtime_stopped=True,
+                    resources_destroyed=True,
+                    not_created=False,
+                ),
+                owner_id="owner-2",
+                epoch=2,
+            )
+            is True
+        )
+    finally:
+        db.close()
+
+
+def test_is_session_teardown_verified_rejects_recovery_required_or_unstopped_receipt(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "verify_teardown.db"))
+    try:
+        store = ACPLinkedStore(db)
+        branch = BranchRef(user_id=7, run_id="run-verify", branch_id="b1")
+        created = store.claim_operation(branch, 0, 0, "c1", "create", "fp-c1")
+        store.record_runtime(created.receipt_id, "sess-v", "owner-1", 1)
+        prompt = store.claim_operation(branch, 1, 0, "p1", "prompt", "fp-p1")
+        store.seed_linked_session(
+            session_id="sess-v",
+            user_id=7,
+            run_id=branch.run_id,
+            branch_id=branch.branch_id,
+            generation=1,
+            history_status="saved",
+        )
+        conn = db._get_conn()
+        with conn:
+            conn.execute(
+                "UPDATE sessions SET status = 'closed', linked_teardown_verified = 1 WHERE session_id = 'sess-v'"
+            )
+        # Inconsistent create still active -> must return False.
+        assert store.is_session_teardown_verified("sess-v") is False
+
+        # Create stopped, but prompt sibling is recovery_required -> must return False.
+        assert (
+            store.mark_stop(
+                created.receipt_id,
+                StopEvidence(
+                    operation_id=created.receipt_id,
+                    runtime_stopped=True,
+                    resources_destroyed=True,
+                    not_created=False,
+                ),
+            )
+            is True
+        )
+        store.mark_recovery_required(prompt.receipt_id)
+        assert store.is_session_teardown_verified("sess-v") is False
+        assert store.is_session_teardown_verified("sess-v", operation_id=created.receipt_id) is False
+
+        # Once prompt is completed (no recovery_required), teardown verification returns True.
+        with conn:
+            conn.execute(
+                "UPDATE acp_linked_operation_receipts SET state = 'completed' WHERE receipt_id = ?",
+                (prompt.receipt_id,),
+            )
+        assert store.is_session_teardown_verified("sess-v") is True
+        assert store.is_session_teardown_verified("sess-v", operation_id=created.receipt_id) is True
+    finally:
+        db.close()
+
+
+def test_seed_linked_session_validates_inputs_and_backfills_reservations_atomically(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "seed_validation.db"))
+    try:
+        store = ACPLinkedStore(db)
+        limits = _make_limits()
+        bad_cases: list[dict[str, object]] = [
+            {"session_id": "   "},
+            {"user_id": -1},
+            {"user_id": True},
+            {"run_id": ""},
+            {"branch_id": ""},
+            {"generation": 0},
+            {"generation": False},
+            {"root_session_id": " "},
+            {"history_status": "bogus"},
+            {"history_bytes": -1},
+            {"agent_type": ""},
+        ]
+        for override in bad_cases:
+            kwargs: dict[str, object] = {
+                "session_id": "sess-ok",
+                "user_id": 7,
+                "run_id": "run-seed",
+                "branch_id": "b1",
+                "generation": 1,
+                "history_status": "saved",
+                "history_bytes": 128,
+                "agent_type": "custom",
+            }
+            kwargs.update(override)
+            with pytest.raises(LinkedACPError) as exc_bad:
+                store.seed_linked_session(**kwargs)  # type: ignore[arg-type]  # intentionally invalid input cases
+            assert exc_bad.value.code == "invalid_operation_claim"
+        assert db.get_session("sess-ok") is None
+
+        branch = BranchRef(user_id=7, run_id="run-seed", branch_id="b1")
+        created = store.claim_operation(branch, 0, 0, "c1", "create", "fp-c1")
+        store.reserve_capacity(created.receipt_id, 256, 1, 1, 1, limits)
+        seeded = store.seed_linked_session(
+            session_id="sess-backfill",
+            user_id=7,
+            run_id=branch.run_id,
+            branch_id=branch.branch_id,
+            generation=1,
+            history_status="saved",
+            history_bytes=256,
+        )
+        assert seeded["linked_run_id"] == branch.run_id
+        conn = db._get_conn()
+        res_sid = conn.execute(
+            "SELECT session_id FROM acp_linked_capacity_reservations WHERE receipt_id = ?",
+            (created.receipt_id,),
+        ).fetchone()[0]
+        assert res_sid == "sess-backfill"
+
+        with pytest.raises(sqlite3.IntegrityError):
+            store.seed_linked_session(
+                session_id="sess-backfill",
+                user_id=7,
+                run_id=branch.run_id,
+                branch_id=branch.branch_id,
+                generation=1,
+                history_status="saved",
+                history_bytes=256,
+            )
+    finally:
+        db.close()

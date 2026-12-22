@@ -95,6 +95,9 @@ CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_created_agent ON sessions(created_at, agent_type);
 CREATE INDEX IF NOT EXISTS idx_sessions_forked ON sessions(forked_from);
 CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_linked_branch
+    ON sessions(user_id, linked_run_id, linked_branch_id)
+    WHERE linked_run_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS session_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -240,6 +243,7 @@ CREATE TABLE IF NOT EXISTS acp_linked_branch_fences (
     run_id TEXT NOT NULL,
     branch_id TEXT NOT NULL,
     current_generation INTEGER NOT NULL DEFAULT 0,
+    stopped_generation INTEGER NOT NULL DEFAULT 0,
     history_revision INTEGER NOT NULL DEFAULT 0,
     latest_session_id TEXT,
     root_session_id TEXT,
@@ -481,6 +485,29 @@ def _session_expired(
     return (now - last_active).total_seconds() >= ttl
 
 
+def _linked_session_expired(
+    created_at: str,
+    linked_conversation_activity_at: str | None,
+    last_activity_at: str | None,
+    now_iso: str,
+    ttl: int,
+    max_duration: int,
+) -> bool:
+    """Check linked session expiry without letting inherited history expire a fresh reopen."""
+    created = parse_iso_utc(created_at)
+    if created is None:
+        return False
+    now = datetime.fromisoformat(now_iso)
+    if (now - created).total_seconds() >= max_duration:
+        return True
+    if linked_conversation_activity_at is not None:
+        raw_activity = parse_iso_utc(linked_conversation_activity_at)
+    else:
+        raw_activity = parse_iso_utc(last_activity_at)
+    idle_anchor = max(created, raw_activity) if raw_activity is not None else created
+    return (now - idle_anchor).total_seconds() >= ttl
+
+
 def _session_duration_expired(created_at: str, now_iso: str, max_duration: int) -> bool:
     """Return True when a session has reached or exceeded max duration."""
     created = parse_iso_utc(created_at)
@@ -579,6 +606,7 @@ class ACPSessionsDB:
             os.makedirs(os.path.dirname(self._db_path), exist_ok=True)
             conn = open_versioned_sqlite_connection(self._db_path, "ACP sessions", _SCHEMA_VERSION)
             conn.create_function("acp_session_expired", 5, _session_expired, deterministic=True)
+            conn.create_function("acp_linked_session_expired", 6, _linked_session_expired, deterministic=True)
             conn.create_function("acp_session_duration_expired", 3, _session_duration_expired, deterministic=True)
             self._conn_local.conn = conn
         self._ensure_schema()
@@ -618,6 +646,17 @@ class ACPSessionsDB:
         with sqlite_schema_upgrade(conn, "ACP sessions", _SCHEMA_VERSION) as current_version:
             if current_version == _SCHEMA_VERSION:
                 return
+            if 0 < current_version < 21:
+                # _SCHEMA_SQL creates idx_sessions_linked_branch on existing sessions tables.
+                has_sessions = (
+                    conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'"
+                    ).fetchone()
+                    is not None
+                )
+                if has_sessions:
+                    _ensure_column(conn, "sessions", "linked_run_id", "linked_run_id TEXT")
+                    _ensure_column(conn, "sessions", "linked_branch_id", "linked_branch_id TEXT")
             execute_sqlite_schema(conn, _SCHEMA_SQL)
             if current_version < 2:
                 execute_sqlite_schema(conn, """
@@ -1021,6 +1060,7 @@ class ACPSessionsDB:
                 run_id TEXT NOT NULL,
                 branch_id TEXT NOT NULL,
                 current_generation INTEGER NOT NULL DEFAULT 0,
+                stopped_generation INTEGER NOT NULL DEFAULT 0,
                 history_revision INTEGER NOT NULL DEFAULT 0,
                 latest_session_id TEXT,
                 root_session_id TEXT,
@@ -1821,9 +1861,23 @@ class ACPSessionsDB:
                          AND (? IS NULL OR s.session_id != ?)
                          AND NOT EXISTS (
                              SELECT 1 FROM acp_linked_capacity_reservations r
-                             WHERE r.session_id = s.session_id
-                               AND r.runtime_slots > 0
+                             WHERE r.runtime_slots > 0
                                AND r.runtime_released = 0
+                               AND (
+                                   r.session_id = s.session_id
+                                   OR (
+                                       r.session_id IS NULL
+                                       AND EXISTS (
+                                           SELECT 1
+                                           FROM acp_linked_operation_receipts o
+                                           WHERE o.receipt_id = r.receipt_id
+                                             AND o.user_id = s.user_id
+                                             AND o.run_id = s.linked_run_id
+                                             AND o.branch_id = s.linked_branch_id
+                                             AND o.generation = s.linked_generation
+                                       )
+                                   )
+                               )
                          ))
                 """,
                 (exclude_session_id, exclude_session_id),
@@ -1843,9 +1897,23 @@ class ACPSessionsDB:
                          AND (? IS NULL OR s.session_id != ?)
                          AND NOT EXISTS (
                              SELECT 1 FROM acp_linked_capacity_reservations r
-                             WHERE r.session_id = s.session_id
-                               AND r.runtime_slots > 0
+                             WHERE r.runtime_slots > 0
                                AND r.runtime_released = 0
+                               AND (
+                                   r.session_id = s.session_id
+                                   OR (
+                                       r.session_id IS NULL
+                                       AND EXISTS (
+                                           SELECT 1
+                                           FROM acp_linked_operation_receipts o
+                                           WHERE o.receipt_id = r.receipt_id
+                                             AND o.user_id = s.user_id
+                                             AND o.run_id = s.linked_run_id
+                                             AND o.branch_id = s.linked_branch_id
+                                             AND o.generation = s.linked_generation
+                                       )
+                                   )
+                               )
                          ))
                 """,
                 (user_id, user_id, user_id, exclude_session_id, exclude_session_id),
@@ -2210,14 +2278,11 @@ class ACPSessionsDB:
                       )
                       OR (
                           linked_run_id IS NOT NULL
-                          AND (COALESCE(julianday(created_at) <= julianday(:now, :creation_window), 1)
-                               OR (linked_conversation_activity_at IS NOT NULL
-                                   AND COALESCE(julianday(linked_conversation_activity_at) <= julianday(:now, :idle_window), 1))
-                               OR (linked_conversation_activity_at IS NULL
-                                   AND COALESCE(julianday(last_activity_at) <= julianday(:now, :idle_window), 1)))
-                          AND acp_session_expired(
+                          AND COALESCE(julianday(created_at) <= julianday(:now, :creation_window), 1)
+                          AND acp_linked_session_expired(
                               created_at,
-                              COALESCE(linked_conversation_activity_at, last_activity_at),
+                              linked_conversation_activity_at,
+                              last_activity_at,
                               :now,
                               :ttl,
                               :max_duration

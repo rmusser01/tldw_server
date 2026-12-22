@@ -536,6 +536,7 @@ class ChatMacroRepository:
         receipt_id: str,
         *,
         new_generation: int | None = None,
+        user_id: str | None = None,
     ) -> bool:
         """Atomically advance a branch's linked ACP head while preserving its original session refs."""
         if (
@@ -550,15 +551,35 @@ class ChatMacroRepository:
             or expected_history_revision < 0
             or not session_id.strip()
             or not receipt_id.strip()
+            or (user_id is not None and (not isinstance(user_id, str) or not user_id.strip()))
         ):
             raise ValueError("invalid ACP head advance arguments")
         target_generation = expected_generation + 1 if new_generation is None else new_generation
-        if target_generation <= expected_generation:
-            raise ValueError("new_generation must advance acp_generation")
+        if target_generation < expected_generation or target_generation < 1:
+            raise ValueError("new_generation must not regress acp_generation")
         target_history_revision = expected_history_revision + 1
+        user_clause = ""
+        params: list[Any] = [
+            session_id,
+            session_id,
+            session_id,
+            target_generation,
+            target_history_revision,
+            receipt_id,
+            run_id,
+            branch_id,
+            expected_generation,
+            expected_history_revision,
+        ]
+        if user_id is not None:
+            user_clause = (
+                " AND EXISTS (SELECT 1 FROM chat_macro_runs r"
+                " WHERE r.run_id = chat_macro_run_branches.run_id AND r.user_id = ?)"
+            )
+            params.append(user_id)
         with self.db.transaction() as conn:
             cursor = conn.execute(
-                """
+                f"""
                 UPDATE chat_macro_run_branches
                    SET acp_child_session_id = COALESCE(acp_child_session_id, ?),
                        acp_root_session_id = COALESCE(acp_root_session_id, ?),
@@ -569,20 +590,9 @@ class ChatMacroRepository:
                  WHERE run_id = ?
                    AND branch_id = ?
                    AND acp_generation = ?
-                   AND acp_history_revision = ?
-                """,
-                (
-                    session_id,
-                    session_id,
-                    session_id,
-                    target_generation,
-                    target_history_revision,
-                    receipt_id,
-                    run_id,
-                    branch_id,
-                    expected_generation,
-                    expected_history_revision,
-                ),
+                   AND acp_history_revision = ?{user_clause}
+                """,  # nosec B608  # static clause with bound parameter
+                tuple(params),
             )
         return cursor.rowcount == 1
 

@@ -1139,13 +1139,25 @@ def test_evict_budget_and_purge_isolate_linked_sessions(tmp_path: Path) -> None:
 
         # Ordinary expired session is closed and purged.
         db.register_session("ord-expired", user_id=7)
-        # Linked session expired by TTL via linked_conversation_activity_at.
+        # Linked session expired by TTL via created_at + old linked_conversation_activity_at
+        # (even with a fresh metadata last_activity_at touch).
+        ttl_created = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
         rcpt_ttl, _ = _seed_active_linked(
             store,
             run_id="r-ttl",
             branch_id="b-ttl",
             key="c-ttl",
             session_id="linked-ttl",
+            conversation_activity_at=anchor,
+            limits=limits,
+        )
+        # Freshly reopened session inheriting old linked_conversation_activity_at must NOT be evicted.
+        _rcpt_reopen, _ = _seed_active_linked(
+            store,
+            run_id="r-reopen",
+            branch_id="b-reopen",
+            key="c-reopen",
+            session_id="linked-reopened",
             conversation_activity_at=anchor,
             limits=limits,
         )
@@ -1160,6 +1172,10 @@ def test_evict_budget_and_purge_isolate_linked_sessions(tmp_path: Path) -> None:
             limits=limits,
         )
         conn = db._get_conn()
+        conn.execute(
+            "UPDATE sessions SET created_at = ?, last_activity_at = ? WHERE session_id = ?",
+            (ttl_created, fresh_anchor, "linked-ttl"),
+        )
         conn.execute("UPDATE sessions SET created_at = ? WHERE session_id = ?", (anchor, "linked-dur"))
         conn.execute(
             "UPDATE sessions SET created_at = ?, last_activity_at = ? WHERE session_id = ?",
@@ -1167,7 +1183,7 @@ def test_evict_budget_and_purge_isolate_linked_sessions(tmp_path: Path) -> None:
         )
         conn.commit()
 
-        db.configure_quotas(session_ttl_seconds=3600, max_session_duration_seconds=3600)
+        db.configure_quotas(session_ttl_seconds=3600, max_session_duration_seconds=86400)
         assert db.evict_expired_sessions() == 3
 
         assert db.get_session("ord-expired")["status"] == "closed"  # type: ignore[index]  # session exists from prior setup
@@ -1180,6 +1196,13 @@ def test_evict_budget_and_purge_isolate_linked_sessions(tmp_path: Path) -> None:
         assert ttl_sess["linked_conversation_activity_at"] == anchor
         assert store.get_operation_by_id(rcpt_ttl).runtime_state == "stopping"  # type: ignore[union-attr]  # receipt exists from prior setup
 
+        reopen_sess = db.get_session("linked-reopened")
+        assert reopen_sess is not None
+        assert reopen_sess["status"] == "active"
+        assert reopen_sess["linked_stop_intent_at"] is None
+        assert reopen_sess["linked_stop_reason"] is None
+        assert reopen_sess["linked_conversation_activity_at"] == anchor
+
         dur_sess = db.get_session("linked-dur")
         assert dur_sess is not None
         assert dur_sess["status"] == "active"
@@ -1188,7 +1211,7 @@ def test_evict_budget_and_purge_isolate_linked_sessions(tmp_path: Path) -> None:
         assert dur_sess["linked_conversation_activity_at"] == fresh_anchor
         assert store.get_operation_by_id(rcpt_dur).runtime_state == "stopping"  # type: ignore[union-attr]  # receipt exists from prior setup
 
-        assert store.capacity_usage(7)["owner_runtime_slots"] == 2
+        assert store.capacity_usage(7)["owner_runtime_slots"] == 3
 
         # Budget enforcement closes ordinary session, records stop intent on linked session.
         db.register_session("ord-budget", user_id=7, token_budget=10, auto_terminate_at_budget=True)
@@ -1407,21 +1430,14 @@ def test_mark_stop_cascades_recovery_required_stop_sibling_and_rejects_not_creat
         assert store.capacity_usage(7)["owner_runtime_slots"] == 0
         assert db.get_session("linked-cascade-1")["linked_teardown_verified"] is True  # type: ignore[index]  # session exists from prior setup
 
-        # Reopen works cleanly once recovery_required stop sibling is resolved, and GC can reclaim receipts.
+        # Reopen works cleanly once recovery_required stop sibling is resolved, and GC reclaims stop then create.
         reopened = store.claim_operation(branch, 1, 0, "reopen-1", "reopen", "fp-reopen-1")
         assert reopened.generation == 2
         store.mark_refs_reconciled(create_id)
         store.mark_refs_reconciled(stop_rcpt.receipt_id)
-        assert store.reclaim_completed_receipts(datetime.now(timezone.utc) + timedelta(days=2)) == 1
+        # stop_rcpt is ordered before create_id and inherits create_id's stored replay_window_seconds=60.
+        assert store.reclaim_completed_receipts(datetime.now(timezone.utc) + timedelta(days=2)) == 2
         assert store.get_operation_by_id(create_id) is None
-        # stop_rcpt has no reservation row (stored replay window is NULL), so it needs an explicit override.
-        assert (
-            store.reclaim_completed_receipts(
-                datetime.now(timezone.utc) + timedelta(days=2),
-                receipt_replay_seconds=60,
-            )
-            == 1
-        )
         assert store.get_operation_by_id(stop_rcpt.receipt_id) is None
 
         # Defense-in-depth: not_created=True must be rejected if a matching linked session row already exists.
@@ -1707,7 +1723,11 @@ def test_evict_expired_sessions_second_sweep_idempotent_and_skips_fresh_null_act
             conversation_activity_at=None,
             limits=limits,
         )
-        db.configure_quotas(session_ttl_seconds=3600, max_session_duration_seconds=3600)
+        old_created = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        conn = db._get_conn()
+        with conn:
+            conn.execute("UPDATE sessions SET created_at = ? WHERE session_id = ?", (old_created, "linked-old"))
+        db.configure_quotas(session_ttl_seconds=3600, max_session_duration_seconds=86400)
 
         assert db.evict_expired_sessions() == 1
         assert db.evict_expired_sessions() == 0
@@ -1721,5 +1741,194 @@ def test_evict_expired_sessions_second_sweep_idempotent_and_skips_fresh_null_act
         assert fresh_sess is not None
         assert fresh_sess["linked_stop_intent_at"] is None
         assert fresh_sess["linked_stop_reason"] is None
+    finally:
+        db.close()
+
+
+def test_capacity_and_quota_avoid_double_counting_unbound_reservations_and_prereserved_receipts(
+    tmp_path: Path,
+) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "no_double_count.db"))
+    try:
+        db.configure_quotas(max_concurrent_per_user=1)
+        store = ACPLinkedStore(db)
+        limits = _valid_limits(
+            owner_history_bytes=1024,
+            global_history_bytes=1024,
+            owner_copies=1,
+            global_copies=1,
+            owner_receipts=2,
+            global_receipts=2,
+            owner_runtime_slots=1,
+            global_runtime_slots=1,
+        )
+        branch = BranchRef(user_id=7, run_id="run-dedupe", branch_id="b1")
+        created = store.claim_operation(branch, 0, 0, "c1", "create", "fp-c1")
+        store.reserve_capacity(created.receipt_id, 512, 1, 2, 1, limits)
+
+        # Simulate an unbound reservation (r.session_id IS NULL, o.session_id IS NULL) paired with a linked session row.
+        conn = db._get_conn()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO sessions (
+                    session_id, user_id, agent_type, name, status, cwd, created_at, last_activity_at,
+                    linked_run_id, linked_branch_id, linked_generation, linked_root_session_id,
+                    linked_conversation_activity_at, linked_history_status, linked_history_bytes
+                ) VALUES ('sess-unbound', 7, 'custom', '', 'active', '', ?, ?, ?, ?, 1, 'sess-unbound', ?, 'saved', 512)
+                """,
+                (now_iso, now_iso, branch.run_id, branch.branch_id, now_iso),
+            )
+
+        usage = store.capacity_usage(7)
+        assert usage["owner_history_bytes"] == 512
+        assert usage["global_history_bytes"] == 512
+        assert usage["owner_copies"] == 1
+        assert usage["global_copies"] == 1
+        assert usage["owner_receipts"] == 2
+        assert usage["global_receipts"] == 2
+        assert usage["owner_runtime_slots"] == 1
+        assert usage["global_runtime_slots"] == 1
+        assert db._count_active_runtime_slots(conn, 7) == 1
+        assert db._count_active_runtime_slots(conn) == 1
+        quota_err = db.check_session_quota(7)
+        assert quota_err is not None
+        assert quota_err["current"] == 1
+
+        # Pre-reserved teardown receipt: claiming stop must stay within owner_receipts=2 and reserve receipts=0.
+        stop = store.claim_operation(branch, 1, 0, "s1", "stop", "fp-s1")
+        assert store.capacity_usage(7)["owner_receipts"] == 2
+        assert store.capacity_usage(7)["global_receipts"] == 2
+        store.reserve_capacity(stop.receipt_id, 0, 0, 0, 0, limits)
+        assert store.capacity_usage(7)["owner_receipts"] == 2
+        assert store.capacity_usage(7)["global_receipts"] == 2
+
+        # reconcile_accounting backfills r.session_id from matching sessions rows even when o.session_id IS NULL.
+        summary = store.reconcile_accounting()
+        assert summary["linked_reservations_reconciled"] == 2
+        bound_sids = {
+            row[0]
+            for row in conn.execute(
+                "SELECT session_id FROM acp_linked_capacity_reservations WHERE receipt_id IN (?, ?)",
+                (created.receipt_id, stop.receipt_id),
+            ).fetchall()
+        }
+        assert bound_sids == {"sess-unbound"}
+    finally:
+        db.close()
+
+
+def test_reclaim_completed_receipts_and_history_unconditional_guards_and_stop_ordering(tmp_path: Path) -> None:
+    db = ACPSessionsDB(db_path=str(tmp_path / "gc_unconditional.db"))
+    try:
+        store = ACPLinkedStore(db)
+        limits = _valid_limits(
+            owner_history_bytes=4096,
+            global_history_bytes=8192,
+            owner_copies=4,
+            global_copies=8,
+            owner_receipts=10,
+            global_receipts=20,
+            owner_runtime_slots=4,
+            global_runtime_slots=8,
+            receipt_replay_seconds=60,
+        )
+        t0 = datetime(2026, 12, 22, 12, 0, 0, tzinfo=timezone.utc)
+        r_create, branch = _seed_active_linked(
+            store,
+            run_id="run-uncond",
+            branch_id="b1",
+            session_id="s-uncond",
+            history_bytes=512,
+            conversation_activity_at=(t0 - timedelta(days=45)).isoformat(),
+            limits=limits,
+        )
+        p_rcpt = store.claim_operation(branch, 1, 0, "p1", "prompt", "pfp-1")
+        store.reserve_capacity(p_rcpt.receipt_id, 128, 0, 1, 0, limits)
+        store.mark_completed(p_rcpt.receipt_id, refs_reconciled=True)
+        s_rcpt = store.claim_operation(branch, 1, 0, "s1", "stop", "sfp-1")
+        assert (
+            store.mark_stop(
+                s_rcpt.receipt_id,
+                StopEvidence(operation_id=s_rcpt.receipt_id, runtime_stopped=True, resources_destroyed=True, not_created=False),
+            )
+            is True
+        )
+        store.mark_refs_reconciled(r_create)
+        store.mark_refs_reconciled(s_rcpt.receipt_id)
+
+        # Simulate unverified session even though len(lifecycle_rows) == 2 (> 1) and receipts are all stopped.
+        conn = db._get_conn()
+        with conn:
+            conn.execute(
+                "UPDATE sessions SET status = 'active', linked_teardown_verified = 0 WHERE session_id = 's-uncond'"
+            )
+            conn.execute(
+                "UPDATE acp_linked_operation_receipts SET completed_at = ?",
+                (t0.isoformat(),),
+            )
+        assert store.reclaim_completed_receipts(t0 + timedelta(days=2)) == 0
+        assert store.reclaim_history(t0 + timedelta(days=2), set(), retention_days=0) == 0
+        assert db.get_session("s-uncond") is not None
+
+        # Restore verified closed session, but make prompt newer (not yet expired).
+        # Neither stop nor create may be deleted while prompt still exists.
+        with conn:
+            conn.execute(
+                "UPDATE sessions SET status = 'closed', linked_teardown_verified = 1 WHERE session_id = 's-uncond'"
+            )
+            conn.execute(
+                "UPDATE acp_linked_operation_receipts SET completed_at = ? WHERE receipt_id = ?",
+                ((t0 + timedelta(seconds=50)).isoformat(), p_rcpt.receipt_id),
+            )
+        assert store.reclaim_completed_receipts(t0 + timedelta(seconds=70)) == 0
+        assert store.get_operation_by_id(s_rcpt.receipt_id) is not None
+        assert store.get_operation_by_id(r_create) is not None
+
+        # Once all are expired, stop waits for prompt, then create waits for stop;
+        # batch_limit=1 deletes strictly prompt -> stop (inheriting window 60s) -> create.
+        assert store.reclaim_completed_receipts(t0 + timedelta(seconds=120), batch_limit=1) == 1
+        assert store.get_operation_by_id(p_rcpt.receipt_id) is None
+        assert store.get_operation_by_id(s_rcpt.receipt_id) is not None
+        assert store.get_operation_by_id(r_create) is not None
+
+        # Stop has no reservation of its own, yet inherits replay_window_seconds=60 from create.
+        assert store.reclaim_completed_receipts(t0 + timedelta(seconds=120), batch_limit=1) == 1
+        assert store.get_operation_by_id(s_rcpt.receipt_id) is None
+        assert store.get_operation_by_id(r_create) is not None
+
+        assert store.reclaim_completed_receipts(t0 + timedelta(seconds=120), batch_limit=1) == 1
+        assert store.get_operation_by_id(r_create) is None
+        assert store.capacity_usage(7)["owner_history_bytes"] == 640
+
+        # Separate branch: create expired while stop is NOT yet expired -> create must wait for stop.
+        r_c2, b2 = _seed_active_linked(
+            store,
+            run_id="run-wait-stop",
+            branch_id="b2",
+            session_id="s-wait-stop",
+            history_bytes=128,
+            limits=limits,
+        )
+        s_2 = store.claim_operation(b2, 1, 0, "s2", "stop", "sfp-2")
+        store.mark_stop(
+            s_2.receipt_id,
+            StopEvidence(operation_id=s_2.receipt_id, runtime_stopped=True, resources_destroyed=True, not_created=False),
+        )
+        store.mark_refs_reconciled(r_c2)
+        store.mark_refs_reconciled(s_2.receipt_id)
+        with conn:
+            conn.execute(
+                "UPDATE acp_linked_operation_receipts SET completed_at = ? WHERE receipt_id = ?",
+                (t0.isoformat(), r_c2),
+            )
+            conn.execute(
+                "UPDATE acp_linked_operation_receipts SET completed_at = ? WHERE receipt_id = ?",
+                ((t0 + timedelta(seconds=50)).isoformat(), s_2.receipt_id),
+            )
+        assert store.reclaim_completed_receipts(t0 + timedelta(seconds=70)) == 0
+        assert store.get_operation_by_id(r_c2) is not None
+        assert store.get_operation_by_id(s_2.receipt_id) is not None
     finally:
         db.close()

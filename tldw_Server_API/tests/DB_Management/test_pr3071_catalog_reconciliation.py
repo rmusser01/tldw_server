@@ -725,6 +725,41 @@ def test_chat_macro_branch_linked_columns_upgrade_parity(db_factory, monkeypatch
         assert row["acp_generation"] == 0
         assert row["acp_history_revision"] == 0
 
+    from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
+
+    repo = ChatMacroRepository(upgraded)
+    created_run = repo.create_run(
+        user_id="7",
+        macro_name="wrapup",
+        macro_command="wrapup",
+        normalized_args={},
+    )
+    repo.upsert_branch(
+        created_run.run_id,
+        branch_id="b-rt",
+        step_id="s-rt",
+        status="running",
+    )
+    assert repo.advance_acp_head(created_run.run_id, "b-rt", 0, 0, "sess-rt-1", "rcpt-rt-1", user_id="7") is True
+    assert (
+        repo.advance_acp_head(
+            created_run.run_id, "b-rt", 1, 1, "sess-rt-2", "rcpt-rt-2", new_generation=1, user_id="7"
+        )
+        is True
+    )
+    assert (
+        repo.advance_acp_head(
+            created_run.run_id, "b-rt", 1, 2, "sess-wrong-owner", "rcpt-wrong-owner", new_generation=1, user_id="999"
+        )
+        is False
+    )
+    branch_rt = repo.list_branches(created_run.run_id)[0]
+    assert branch_rt.acp_root_session_id == "sess-rt-1"
+    assert branch_rt.acp_latest_session_id == "sess-rt-2"
+    assert branch_rt.acp_active_receipt_id == "rcpt-rt-2"
+    assert branch_rt.acp_generation == 1
+    assert branch_rt.acp_history_revision == 2
+
 
 def test_pg_v111_installs_chat_macro_linked_columns_before_version_bump(monkeypatch):
     backend, connection = Mock(), object()

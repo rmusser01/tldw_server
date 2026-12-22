@@ -567,8 +567,43 @@ def test_advance_acp_head_cas_preserves_origin_refs_and_rejects_stale_writers(re
     assert second.acp_generation == 3
     assert second.acp_history_revision == 2
 
-    with pytest.raises(ValueError, match="advance"):
-        repo.advance_acp_head(run.run_id, "branch-1", 3, 2, "sess-same", "rcpt-same", new_generation=3)
+    # Intra-generation head update keeps acp_generation and advances acp_history_revision.
+    assert (
+        repo.advance_acp_head(run.run_id, "branch-1", 3, 2, "sess-same", "rcpt-same", new_generation=3) is True
+    )
+    same_gen = repo.list_branches(run.run_id)[0]
+    assert same_gen.acp_child_session_id == "sess-1"
+    assert same_gen.acp_root_session_id == "sess-1"
+    assert same_gen.acp_latest_session_id == "sess-same"
+    assert same_gen.acp_active_receipt_id == "rcpt-same"
+    assert same_gen.acp_generation == 3
+    assert same_gen.acp_history_revision == 3
+
+    # Optional user_id enforces ownership on the parent run.
+    assert (
+        repo.advance_acp_head(
+            run.run_id, "branch-1", 3, 3, "sess-wrong-user", "rcpt-wrong-user", new_generation=3, user_id="999"
+        )
+        is False
+    )
+    assert repo.list_branches(run.run_id)[0].acp_latest_session_id == "sess-same"
+    assert (
+        repo.advance_acp_head(
+            run.run_id, "branch-1", 3, 3, "sess-owned", "rcpt-owned", new_generation=3, user_id="7"
+        )
+        is True
+    )
+    owned = repo.list_branches(run.run_id)[0]
+    assert owned.acp_latest_session_id == "sess-owned"
+    assert owned.acp_generation == 3
+    assert owned.acp_history_revision == 4
+
+    with pytest.raises(ValueError, match="regress"):
+        repo.advance_acp_head(run.run_id, "branch-1", 3, 4, "sess-back", "rcpt-back", new_generation=2)
+    with pytest.raises(ValueError, match="regress"):
+        repo.advance_acp_head(run.run_id, "branch-1", 0, 0, "sess-zero", "rcpt-zero", new_generation=0)
+    with pytest.raises(ValueError, match="invalid ACP head advance arguments"):
+        repo.advance_acp_head(run.run_id, "branch-1", 3, 4, "sess-blank-user", "rcpt-blank-user", user_id="   ")
     for bad_gen, bad_rev, bad_new in (
         (True, 2, None),
         (False, 2, None),
