@@ -1820,7 +1820,7 @@ class WatchlistsDatabase:
                     (),
                 )
         if not _col_exists("watchlists", "paused_job_ids_json"):
-            with contextlib.suppress(_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_WATCHLISTS_DB_NONCRITICAL_EXCEPTIONS):
                 self.backend.execute(
                     "ALTER TABLE watchlists ADD COLUMN paused_job_ids_json TEXT",
                     (),
@@ -2168,7 +2168,7 @@ class WatchlistsDatabase:
                     SET active = 1, updated_at = ?
                     WHERE user_id = ? AND watchlist_id = ? AND id IN ({placeholders})
                     """,  # nosec B608
-                    tuple([now, self.user_id, watchlist_id, *paused_job_ids]),
+                    (now, self.user_id, watchlist_id, *paused_job_ids),
                     connection=conn,
                 )
             return self.get_watchlist(watchlist_id, connection=conn)

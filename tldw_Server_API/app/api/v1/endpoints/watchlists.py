@@ -8090,7 +8090,8 @@ async def restore_output(
         error_status=500,
         invalid_detail="invalid user_id",
     )
-    return await _row_to_output(restored, user_id=user_id)
+    resolved_user_id = int(user_id) if user_id is not None else None
+    return await _row_to_output(restored, user_id=resolved_user_id)
 
 
 @router.get(
