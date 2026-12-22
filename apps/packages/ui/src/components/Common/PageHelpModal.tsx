@@ -300,9 +300,14 @@ export function PageHelpModal({
     availableTutorials.length > 0 ? "tutorials" : "shortcuts"
   const [activeTab, setActiveTab] = useState<TabKey>(initialTab ?? defaultTab)
 
-  useEffect(() => {
+  // Reset while rendering, not in an effect: an effect also runs after the
+  // first commit and would overwrite a tab clicked before it.
+  const tabResetKey = `${initialTab}|${defaultTab}|${location.pathname}`
+  const [lastTabResetKey, setLastTabResetKey] = useState(tabResetKey)
+  if (tabResetKey !== lastTabResetKey) {
+    setLastTabResetKey(tabResetKey)
     setActiveTab(initialTab ?? defaultTab)
-  }, [initialTab, defaultTab, location.pathname])
+  }
 
   useEffect(() => {
     if (isOpen) closeButtonRef.current?.focus()
