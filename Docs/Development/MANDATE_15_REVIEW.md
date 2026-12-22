@@ -1,5 +1,7 @@
 # Repeat the 15-question PDF comparison
 
+The [claim coverage review](PDF_CLAIM_COVERAGE_REVIEW.md) reports three more passes per writer. Mandate stayed at 77/90, all 13 failures were Luna's, and nearly every citation check completed.
+
 The [follow-up evidence review](PDF_FOLLOWUP_EVIDENCE_REVIEW.md) covers three passes per writer, two live controls on earlier PDFs and a fresh five-document panel. It separates missed evidence, unsupported claims and incomplete verification.
 
 The [passage boundary review](PDF_CONTIGUOUS_EVIDENCE_REVIEW.md) compares three passes per writer on identical initial Mandate passages and shows where the cited text still loses conditions or broadens a role.

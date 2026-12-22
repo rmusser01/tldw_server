@@ -4,6 +4,8 @@ Run one source-scoped question set per document. Use a macOS or Linux checkout w
 
 ## Choose a panel
 
+To repeat the [claim coverage review](PDF_CLAIM_COVERAGE_REVIEW.md), set `BANK=Helper_Scripts/Evals/configs/pdf_claim_coverage_10.v1.json` and save the [five PDFs](../../Helper_Scripts/Evals/configs/pdf_claim_coverage_10.v1.json) as `solar.pdf`, `wells.pdf`, `eclipses.pdf`, `berries.pdf` and `bat.pdf`. Check each frozen fact against the retrieved text as well as the anchors, and check whether a fact appears only in a source heading. This panel is now for regression checks. Freeze new documents for a held-out test.
+
 To repeat the [follow-up evidence review](PDF_FOLLOWUP_EVIDENCE_REVIEW.md), set `BANK=Helper_Scripts/Evals/configs/pdf_followup_evidence_10.v1.json` and save the [five PDFs](../../Helper_Scripts/Evals/configs/pdf_followup_evidence_10.v1.json) as `compost.pdf`, `hubble.pdf`, `monarch.pdf`, `hazard.pdf` and `thermal.pdf`. Reingest the originals to apply column ordering before indexing. Check both sides of each citation boundary and compare the outline, writer selection and cited text. This panel is now for regression checks. Freeze new documents for a held-out test.
 
 For the [passage boundary review](PDF_CONTIGUOUS_EVIDENCE_REVIEW.md), use `BANK=Helper_Scripts/Evals/configs/pdf_contiguous_evidence_10.v1.json`. Save the [linked PDFs](../../Helper_Scripts/Evals/configs/pdf_contiguous_evidence_10.v1.json) as `cycle.pdf`, `energy.pdf`, `earth.pdf`, `tides.pdf` and `pioneers.pdf`. Compare the initial passages with the exact writer selection. Inspect the adjacent text at each missing fact, including a new sentence that continues the same subject. Keep this bank for regressions and freeze unseen documents for a new panel.
