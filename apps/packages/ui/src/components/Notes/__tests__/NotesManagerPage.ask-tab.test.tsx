@@ -172,7 +172,8 @@ describe("NotesManagerPage Ask tab", { timeout: 60_000 }, () => {
     fireEvent.click(screen.getByTestId("notes-inspector-tab-ask"))
     fireEvent.change(await screen.findByLabelText("Ask about your notes"), { target: { value: "Light?" } })
     fireEvent.click(screen.getByRole("button", { name: "Ask" }))
-    expect(await screen.findByText("Ferns need shade.")).toBeVisible()
+    // The answer is revealed once the lazy preview loads, so wait for it to show.
+    await waitFor(() => expect(screen.getByText("Ferns need shade.")).toBeVisible())
     fireEvent.click(screen.getByTestId("notes-inspector-tab-links"))
     expect(screen.getByText("Ferns need shade.")).not.toBeVisible()
     fireEvent.click(screen.getByTestId("notes-inspector-tab-ask"))
