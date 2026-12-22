@@ -2,27 +2,42 @@
 
 import asyncio
 import threading
-from collections.abc import Callable
-from functools import partial
+from collections.abc import Callable, Generator
 from typing import Any
 
 from tldw_Server_API.app.core.LLM_Calls import bounded_daemon
 
 
-async def run_web_summary(analyze: Callable[..., str], *, recursive_summarization: bool = False, **options: Any) -> str:
+async def run_web_summary(
+    analyze: Callable[..., str | Generator[str, None, None]],
+    *,
+    recursive_summarization: bool = False,
+    **options: Any,
+) -> str:
     """Keep the provider slot until the synchronous call exits, including on cancellation."""
     # A fetch can request cancellation and return without another suspension.
     await asyncio.sleep(0)
     cancel_event = threading.Event() if recursive_summarization else None
     if recursive_summarization:
         options.update(recursive_summarization=True, cancel_event=cancel_event)
+
+    def summarize() -> str:
+        result = analyze(**options)
+        if isinstance(result, str):
+            return result
+        # This boundary only stores complete text. Retire an unexpected stream
+        # on the worker before releasing its provider slot.
+        result.close()
+        return "Error: Unexpected streaming response for article summary."
+
     try:
-        return await bounded_daemon.await_bounded_sync_call(
-            partial(analyze, **options),
+        result: str = await bounded_daemon.await_bounded_sync_call(
+            summarize,
             pool=bounded_daemon.SYNC_ADAPTER_CALL_POOL,
             cancel_event=cancel_event,
             exhaustion_message="Web article summary capacity is exhausted.",
         )
+        return result
     except bounded_daemon.DaemonCapacityError as error:
         return f"Error: {error}"
 

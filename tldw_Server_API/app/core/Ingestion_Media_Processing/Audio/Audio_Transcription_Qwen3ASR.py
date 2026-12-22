@@ -770,7 +770,7 @@ def transcribe_with_qwen3_asr(
             raise STTExecutionPlanError(
                 "Invalid Qwen3-ASR execution route"
             )
-        settings = dict(runtime)
+        planned_settings = dict(runtime)
         if route.backend == "vllm_http":
             endpoint, egress, endpoint_id = _normalize_audio_endpoint(
                 str(runtime.get("endpoint") or "")
@@ -785,12 +785,12 @@ def transcribe_with_qwen3_asr(
                 raise STTExecutionPlanError(
                     "Qwen3-ASR endpoint does not match its plan"
                 )
-            settings["endpoint"] = endpoint
-            settings["endpoint_id"] = endpoint_id
+            planned_settings["endpoint"] = endpoint
+            planned_settings["endpoint_id"] = endpoint_id
             resolved_path = _resolve_audio_path(audio_path, base_dir)
             artifact = _transcribe_vllm_http(
                 resolved_path,
-                settings,
+                planned_settings,
                 execution_plan.language,
                 cancel_check,
             )
@@ -812,20 +812,20 @@ def transcribe_with_qwen3_asr(
                 raise STTExecutionPlanError(
                     "Qwen3-ASR local route does not match its plan"
                 )
-            settings["planned_device"] = route.device
+            planned_settings["planned_device"] = route.device
             resolved_path = _resolve_audio_path(audio_path, base_dir)
             _check_cancel(cancel_check, label="audio loading")
             audio_np, sample_rate, duration_seconds = _load_audio(
                 resolved_path,
                 target_sample_rate=int(
-                    settings.get("sample_rate") or 16000
+                    planned_settings.get("sample_rate") or 16000
                 ),
             )
             artifact = _transcribe_local(
                 audio_np=audio_np,
                 sample_rate=sample_rate,
                 duration_seconds=duration_seconds,
-                settings=settings,
+                settings=planned_settings,
                 language=None,
                 word_timestamps=False,
                 cancel_check=cancel_check,

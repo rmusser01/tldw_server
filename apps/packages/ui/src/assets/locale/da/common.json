@@ -1006,5 +1006,12 @@
     "failed": "Vi kunne ikke bekræfte det fortsatte svar. Din oprindelige udveksling og kladde er bevaret. Genindlæs denne chat, og kontrollér, om svaret er gemt, før du prøver igen."
   },
   "saveToNotesUnavailable": "Noter er ikke tilgængelig på denne server.",
-  "openNote": "Åbn note"
+  "openNote": "Åbn note",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }

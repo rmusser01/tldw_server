@@ -194,7 +194,7 @@ def test_inflight_thread_outlives_closed_http_owner_without_early_return(enrichm
     f = enrichment_runtime
     conversation = _seed(f)
     entered, release = threading.Event(), threading.Event()
-    count = f.db.get_recent_tagging_messages
+    count = f.db.message_store.get_recent_tagging_messages
 
     def gated_count(*args, **kwargs):
         value = count(*args, **kwargs)
@@ -202,7 +202,7 @@ def test_inflight_thread_outlives_closed_http_owner_without_early_return(enrichm
         assert release.wait(timeout=10)
         return value
 
-    monkeypatch.setattr(f.db, "get_recent_tagging_messages", gated_count)
+    monkeypatch.setattr(f.db.message_store, "get_recent_tagging_messages", gated_count)
     try:
         with chacha_operation(independent=True):
             enrichment.schedule_auto_tagging(f.db, conversation, owner_user_id=3)
@@ -223,7 +223,7 @@ def test_actual_database_failure_releases_callback_checkout(enrichment_runtime, 
     def database_failure(*_args, **_kwargs):
         f.db.execute_query("SELECT missing_enrichment_fixture_column FROM conversations")
 
-    monkeypatch.setattr(f.db, "get_recent_tagging_messages", database_failure)
+    monkeypatch.setattr(f.db.message_store, "get_recent_tagging_messages", database_failure)
     enrichment.schedule_auto_tagging(f.db, conversation, owner_user_id=3)
     _join(f)
     assert f.tags == []
@@ -272,3 +272,114 @@ def test_inline_scheduler_keeps_existing_caller_transaction(enrichment_runtime, 
         raise CallerRollback()
     with chacha_operation(independent=True):
         assert f.db.get_note_by_id(note)["title"] == "Original"
+
+
+def test_fifty_posts_during_tagging_reach_one_trailing_pass(enrichment_runtime, monkeypatch):
+    """A snapshot taken before the burst must not consume the last scheduling request."""
+    from tldw_Server_API.app.core.Character_Chat.modules.character_chat import post_message_to_conversation
+
+    f = enrichment_runtime
+    cid = _seed(f)
+    entered, release = threading.Event(), threading.Event()
+    read = f.db.get_recent_tagging_messages
+
+    def pause_after_snapshot(*args, **kwargs):
+        rows = read(*args, **kwargs)
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(timeout=20)
+        return rows
+
+    monkeypatch.setattr(f.db, "get_recent_tagging_messages", pause_after_snapshot)
+    try:
+        enrichment.schedule_auto_tagging(f.db, cid, owner_user_id=3)
+        assert entered.wait(timeout=10)
+        with chacha_operation(independent=True):
+            for index in range(50):
+                last = post_message_to_conversation(f.db, cid, "Fixture", f"Invoice {index}", True, owner_user_id="3")
+            assert last and f.db.count_messages_for_conversation(cid) == 51
+        assert len(f.threads) == 1
+    finally:
+        release.set()
+        _join(f)
+    _assert_returned(f)
+    assert [tag.reason for tag in f.tags] == ["insufficient_new_messages", "updated"]
+    with chacha_operation(independent=True):
+        assert f.db.get_conversation_by_id(cid)["topic_last_tagged_message_id"] == last
+
+
+@pytest.mark.parametrize("pairs", [True, False])
+def test_history_import_enriches_once_after_fifty_messages(enrichment_runtime, monkeypatch, pairs):
+    """Both compatibility formats should publish a single completed batch."""
+    import json
+
+    from tldw_Server_API.app.core.Character_Chat.modules import character_chat, character_io
+
+    f = enrichment_runtime
+    payload = (
+        {"history": {"internal": [[f"Invoice {i}", f"Reply {i}"] for i in range(25)]}}
+        if pairs
+        else {"messages": [{"role": "user", "content": f"Invoice {i}"} for i in range(50)]}
+    )
+    bumps = []
+    bump = character_chat._bump_conversation_metadata
+
+    def observe_bump(db, cid):
+        bumps.append(db.count_messages_for_conversation(cid))
+        bump(db, cid)
+
+    monkeypatch.setattr(character_chat, "_bump_conversation_metadata", observe_bump)
+    with chacha_operation(independent=True):
+        char = f.db.add_character_card({"name": "History", "first_message": "Greeting"})
+        cid, _ = character_io.load_chat_history_from_file_and_save_to_db(f.db, char, file_content=json.dumps(payload))
+        assert cid
+    _join(f)
+    _assert_returned(f)
+    assert bumps == [50]
+    assert len(f.threads) == 1
+    assert [tag.reason for tag in f.tags] == ["updated"]
+    with chacha_operation(independent=True):
+        assert f.db.count_messages_for_conversation(cid) == 50
+        last = f.db.get_recent_tagging_messages(cid, 1)[0]["id"]
+        assert f.db.get_conversation_by_id(cid)["topic_last_tagged_message_id"] == last
+
+
+def test_clustering_coalesces_while_another_owner_progresses(enrichment_runtime, monkeypatch, tmp_path):
+    """A writer alias must not split one owner's work or drop a distinct client filter."""
+    f = enrichment_runtime
+    path = tmp_path / "shared.db"
+    first = CharactersRAGDB(path, client_id="phone", owner_user_id="1")
+    alias = CharactersRAGDB(path, client_id="desktop", owner_user_id="1")
+    entered, release, other_done = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+    cluster = enrichment.cluster_conversations_for_user
+
+    def observe(db, *, client_id=None):
+        if db is f.db:
+            result = cluster(db, client_id=client_id)
+            other_done.set()
+            return result
+        calls.append(client_id or db.client_id)
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(timeout=10)
+        return cluster(db, client_id=client_id)
+
+    monkeypatch.setattr(enrichment, "cluster_conversations_for_user", observe)
+    try:
+        enrichment.schedule_conversation_clustering(first)
+        assert entered.wait(timeout=10)
+        for _ in range(25):
+            enrichment.schedule_conversation_clustering(first)
+            enrichment.schedule_conversation_clustering(alias, client_id="phone")
+        enrichment.schedule_conversation_clustering(alias)
+        enrichment.schedule_conversation_clustering(f.db)
+        assert other_done.wait(timeout=10)
+        assert len(f.threads) == 2
+    finally:
+        release.set()
+        _join(f)
+        first.close_all_connections()
+        alias.close_all_connections()
+    assert calls == ["phone", "phone", "desktop"]
+    _assert_returned(f)

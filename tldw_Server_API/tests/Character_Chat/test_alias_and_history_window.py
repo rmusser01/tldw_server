@@ -58,7 +58,7 @@ class _MessageFetchSpy:
         self.db = db
         self.calls: list[dict[str, Any]] = []
         self._original = db.get_messages_for_conversation
-        db.get_messages_for_conversation = self._fetch  # type: ignore[method-assign]
+        db.get_messages_for_conversation = self._fetch
 
     def _fetch(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         self.calls.append(kwargs if kwargs else {"args": args})
@@ -66,7 +66,7 @@ class _MessageFetchSpy:
 
     def uninstall(self) -> None:
         try:
-            del self.db.get_messages_for_conversation  # type: ignore[attr-defined]
+            del self.db.get_messages_for_conversation
         except AttributeError:
             pass
 
