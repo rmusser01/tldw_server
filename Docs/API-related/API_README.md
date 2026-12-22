@@ -71,6 +71,8 @@ For comprehensive documentation, see:
   - RBAC: requires `sql.read`
   - ACL: target must pass connector ACL checks via `sql.target:*` or `sql.target:<target_id>` (returns `403` with `unauthorized_target` when denied)
   - SQL policy: single read-only statement with guardrails and deterministic limit enforcement
+  - SQLite returns up to 500 whole rows within a 1 MiB JSON budget for columns and rows. Text keeps 512 characters. BLOBs use a `{"base64": "..."}` object containing up to 384 input bytes.
+  - `guardrail.result_budget` distinguishes omitted rows from shortened cells. HTTP 413 indicates an oversized SQLite value, record or column list. HTTP 504 indicates the SQL deadline expired. See [SQLite result and timeout limits](../../tldw_Server_API/app/core/Text2SQL/README.md#reading-query-results).
 
 Notes:
 - Unified RAG can include SQL retrieval by setting `sources` to include `sql` and optionally `sql_target_id` in `POST /api/v1/rag/search`.

@@ -18,7 +18,7 @@ class Text2SQLRequest(BaseModel):
 
 
 class Text2SQLResultBudget(BaseModel):
-    """Applied response limits, omitted rows and shortened text cells."""
+    """Applied response limits, omitted rows and shortened text or binary cells."""
 
     applied_max_rows: int
     max_cell_chars: int
