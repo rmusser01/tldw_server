@@ -47,6 +47,7 @@ from tldw_Server_API.app.core.Chat.chat_helpers import (
 from tldw_Server_API.app.core.Chat.chat_service import (
     perform_chat_api_call_async as chat_api_call_async,
 )
+from tldw_Server_API.app.core.Chat.conversation_scope import require_live_conversation
 from tldw_Server_API.app.core.Chat.streaming_utils import (
     await_bounded_owned_operation,
 )
@@ -571,6 +572,11 @@ async def run_speech_chat_turn(
     audio_np, sample_rate = await await_owned_worker(
         asyncio.to_thread(_decode_input_audio, request_data.input_audio, request_data.input_audio_format)
     )
+
+    # Avoid transcription for stale sessions. Resolution after STT rechecks
+    # the target because a deletion can commit while transcription runs.
+    if request_data.session_id:
+        await asyncio.to_thread(require_live_conversation, chat_db, request_data.session_id)
 
     # --- STT ---
     stt_start = time.time()

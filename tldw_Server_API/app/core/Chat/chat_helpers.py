@@ -17,6 +17,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Character_Chat.constants import DEFAULT_CHARACTER_NAME
 from tldw_Server_API.app.core.Chat.chat_request_schemas import ChatCompletionRequest
+from tldw_Server_API.app.core.Chat.conversation_scope import require_live_conversation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -487,20 +488,15 @@ async def get_or_create_conversation(
     was_created = False
 
     if conversation_id:
-        # Verify existing conversation
-        conv_details = await asyncio.to_thread(db.get_conversation_by_id, conversation_id)
-        if conv_details:
-            # Validate ownership and character match
-            if (conv_details.get('character_id') == character_id and
-                conv_details.get('client_id') == client_id):
-                return conversation_id, False
-            else:
-                logger.warning(
-                    f"Conversation {conversation_id} mismatch - expected char:{character_id}, "
-                    f"client:{client_id}, got char:{conv_details.get('character_id')}, "
-                    f"client:{conv_details.get('client_id')}"
-                )
-                conversation_id = None
+        conv_details = await asyncio.to_thread(require_live_conversation, db, conversation_id)
+        if conv_details.get("character_id") == character_id and conv_details.get("client_id") == client_id:
+            return conversation_id, False
+        logger.warning(
+            f"Conversation {conversation_id} mismatch - expected char:{character_id}, "
+            f"client:{client_id}, got char:{conv_details.get('character_id')}, "
+            f"client:{conv_details.get('client_id')}"
+        )
+        conversation_id = None
 
     # Create new conversation if needed with retry logic for race conditions
     if not conversation_id:
@@ -566,7 +562,7 @@ async def load_conversation_history(
         db: Database instance
         conversation_id: Conversation ID
         character_card: Character card for context
-        limit: Maximum messages to load
+        limit: Maximum recent messages to return, oldest first
         loop: Event loop
 
     Returns:
@@ -578,15 +574,10 @@ async def load_conversation_history(
     historical_messages = []
 
     try:
-        # Load messages from database
-        raw_history = await asyncio.to_thread(db.get_messages_for_conversation,
-            conversation_id,
-            limit,
-            0,
-            "ASC"
-        )
+        # Limit newest first using the store's stable timestamp, last_modified, id order.
+        raw_history = await asyncio.to_thread(db.get_messages_for_conversation, conversation_id, limit, 0, "DESC")
 
-        for db_msg in raw_history:
+        for db_msg in reversed(raw_history):
             sender_val = str(db_msg.get("sender", "") or "")
             sender_lower = sender_val.lower()
             if sender_lower == "user":

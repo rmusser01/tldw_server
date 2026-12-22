@@ -83,6 +83,8 @@ Key fields:
 - Tools: `tools`, `tool_choice` (provider-dependent tool/function calling). `tool_choice` requires `tools` or the request is rejected.
 - `response_format`: `{ "type": "text" | "json_object" }` (provider-dependent).
 - Chat extensions: `character_id`, `conversation_id` (context hooks), `save_to_db` (persistence toggle).
+  - To start a new saved chat, omit `conversation_id`. A supplied ID that does not exist or was deleted returns `404 Conversation not found`.
+  - For non-streaming `POST /api/v1/audio/chat`, omit `session_id` for a new session. Missing or deleted targets return the same 404. The model receives the latest 20 stored messages in chronological order before the new transcript.
 - Continuation controls (tldw extension): `tldw_continuation` (optional).
   - Shape:
     - `from_message_id` (string, required): anchor message ID (max 128 chars).
