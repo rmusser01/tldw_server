@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, status
 from loguru import logger
 
 from tldw_Server_API.app.core.config import settings
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
 @dataclass(frozen=True)
@@ -113,7 +118,7 @@ def check_import_size(file_size_bytes: int, limits: CharacterLimits | None = Non
     return True
 
 
-def check_chat_limit(user_id: int, current_chat_count: int, limits: CharacterLimits | None = None) -> bool:
+def check_chat_limit(user_id: int | str, current_chat_count: int, limits: CharacterLimits | None = None) -> bool:
     limits = limits or get_character_limits()
     if current_chat_count >= limits.max_chats_per_user:
         logger.warning(
@@ -167,3 +172,46 @@ def check_soft_message_limit(chat_id: str, current_message_count: int, limits: C
             ),
         )
     return True
+
+
+@contextmanager
+def admit_chat_creation(
+    db: CharactersRAGDB, user_id: int | str, limits: CharacterLimits | None, *, client_chat_id: str | None = None,
+) -> Iterator[None]:
+    """Hold the strict workspace startup owner lock through any new conversation write."""
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError
+
+    owner_id = str(user_id)
+    with db.transaction() as conn:
+        store = db.conversation_store
+        try:
+            store.lock_chat_owner(owner_id, conn=conn)
+            if client_chat_id and db.get_conversation_by_id(client_chat_id, include_deleted=True):
+                # A racing insert won. Use the same fingerprint and tombstone checks as a PK conflict.
+                raise ConflictError("Chat id in use", entity="conversations", entity_id=client_chat_id)
+            live_count = store.count_live_chats_for_owner(owner_id, conn=conn)
+        except ConflictError:
+            raise
+        except CharactersRAGDBError as exc:
+            logger.error("Failed to enforce chat quota for user {}: {}", user_id, exc)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Quota enforcement unavailable",
+            ) from exc
+        check_chat_limit(user_id, live_count, limits)
+        yield
+
+
+@contextmanager
+def admit_message_write(
+    db: CharactersRAGDB, chat_id: str, limits: CharacterLimits | None, *, slots: int = 1,
+    message_id: str | None = None,
+) -> Iterator[Any]:
+    """Reserve capacity at persistence, after generation, until all rows commit or roll back."""
+    with db.transaction() as conn:
+        count = db.message_store.lock_and_count_messages(chat_id, conn=conn)
+        # A replay still goes through the writer's identity and payload checks.
+        existing = db.get_message_by_id(message_id) if message_id else None
+        if not existing or existing["conversation_id"] != chat_id:
+            check_message_limit(chat_id, count + slots, limits)
+        yield conn

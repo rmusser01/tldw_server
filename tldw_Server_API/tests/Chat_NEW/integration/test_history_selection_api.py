@@ -521,7 +521,8 @@ def test_legacy_review_returns_complete_bound_source(history_api):
     assert db.count_messages_for_conversation(cid) == 4
 
 
-def test_character_settlement_uses_owner_admission_and_rejects_forged_retry(history_api, monkeypatch):
+@pytest.mark.parametrize("at_limit", [False, True])
+def test_character_settlement_uses_owner_admission_and_rejects_forged_retry(history_api, monkeypatch, at_limit):
     client, db, cid, headers = history_api
     body = capture(client, cid, headers).json()
     selection = resolve_history_selection(body["snapshot"], body["view"], "send", "client-only")["selection"]
@@ -540,6 +541,16 @@ def test_character_settlement_uses_owner_admission_and_rejects_forged_retry(hist
     monkeypatch.setattr(character_chat_sessions, "_resolve_chat_turn_context", no_live_context)
     monkeypatch.setattr(character_chat_sessions, "_safe_resolve_character_visual_identity", no_live_context)
     db.add_message({"id": "later-branch", "conversation_id": cid, "sender": "user", "content": "later", "parent_message_id": None})
+    if at_limit:
+        from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import CharacterRateLimiter
+
+        limiter = CharacterRateLimiter(enabled=False, max_messages_per_chat=3)
+        monkeypatch.setattr(character_chat_sessions, "get_character_rate_limiter", lambda: limiter)
+        refused = client.post(
+            f"/api/v1/chats/{cid}/completions/persist", headers=headers,
+            json={**payload, "assistant_message_id": "new-result"},
+        )
+        assert refused.status_code == 403, refused.text
     replay = client.post(f"/api/v1/chats/{cid}/completions/persist", headers=headers, json=payload)
     assert replay.status_code == 200, replay.text
     conflict = client.post(f"/api/v1/chats/{cid}/completions/persist", headers=headers,

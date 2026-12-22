@@ -124,12 +124,11 @@ def quota_client(quota_db, monkeypatch):
 def test_create_chat_uses_real_quota_and_rejects_at_limit(quota_db, quota_client, workspace, with_character):
     character = quota_db.add_character_card({"name": "Quota character", "first_message": "Hello"})
     quota_db.workspace_store.upsert_workspace("ws-quota", "Quota workspace")
-    _add_conversation(quota_db, character_id=character, workspace=workspace)
+    # Quota is owner-wide across global and workspace scopes; deleted chats and other owners do not count.
+    _add_conversation(quota_db, character_id=character, workspace="ws-quota" if workspace is None else None)
     _add_conversation(quota_db, character_id=character, workspace=workspace, deleted=True)
-    # Neither another owner nor another scope may consume this quota.
     for _ in range(2):
         _add_conversation(quota_db, owner="2", character_id=character, workspace=workspace)
-        _add_conversation(quota_db, character_id=character, workspace="ws-quota" if workspace is None else None)
     scope = {"scope_type": "workspace", "workspace_id": workspace} if workspace else {}
     payload = {"title": "Accepted chat", **scope}
     if with_character:
@@ -139,12 +138,16 @@ def test_create_chat_uses_real_quota_and_rejects_at_limit(quota_db, quota_client
     stored = quota_db.get_conversation_by_id(created.json()["id"])
     assert stored["client_id"] == "1"
     assert stored["character_id"] == (character if with_character else None)
-    assert quota_db.count_conversations_for_user("1", **scope) == 2
+    assert quota_db.count_conversations_for_user("1", **scope) == 1
+    with quota_db.transaction() as conn:
+        assert quota_db.conversation_store.count_live_chats_for_owner("1", conn=conn) == 2
 
     denied = quota_client.post("/api/v1/chats/", json={**payload, "title": "Must not be written"})
     assert denied.status_code == 403, denied.text
     assert "Chat limit exceeded" in denied.json()["detail"]
-    assert quota_db.count_conversations_for_user("1", **scope) == 2
+    assert quota_db.count_conversations_for_user("1", **scope) == 1
+    with quota_db.transaction() as conn:
+        assert quota_db.conversation_store.count_live_chats_for_owner("1", conn=conn) == 2
     assert all(row["title"] != "Must not be written" for row in quota_db.get_conversations_for_user("1", **scope))
 
 
@@ -152,7 +155,7 @@ def test_create_chat_fails_closed_when_quota_storage_fails(quota_db, quota_clien
     def unavailable_count(*_args, **_kwargs):
         raise CharactersRAGDBError("Controlled quota storage failure")
 
-    monkeypatch.setattr(quota_db, "count_conversations_for_user", unavailable_count)
+    monkeypatch.setattr(quota_db.conversation_store, "count_live_chats_for_owner", unavailable_count)
     response = quota_client.post("/api/v1/chats/", json={"title": "Must not be written"})
     assert response.status_code == 503
     assert "Quota enforcement unavailable" in response.json()["detail"]
