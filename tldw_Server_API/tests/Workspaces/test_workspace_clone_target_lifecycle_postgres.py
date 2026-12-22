@@ -229,6 +229,8 @@ def test_postgres_workspace_clone_graph_is_tenant_isolated(
             )
             backend.execute(
                 "GRANT SELECT ON workspaces, workspace_sources, workspace_notes, "
+                # Workspace notes also project any linked canonical note.
+                "research_quick_note_links, notes, "
                 "workspace_artifacts, workspace_artifact_versions, "
                 f"workspace_resource_memberships TO {ident(role_name)}",
                 connection=connection,

@@ -34,7 +34,7 @@ def _receive_json_until_non_ping(ws, *, max_frames: int = 12) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_ws_failopen_cap_exhausted_sends_error_and_closes(monkeypatch):
+async def test_ws_failopen_cap_exhausted_sends_error_and_closes(monkeypatch, offline_silero_vad):
     """
     Exercise the bounded fail-open path in the WS streaming handler:
 

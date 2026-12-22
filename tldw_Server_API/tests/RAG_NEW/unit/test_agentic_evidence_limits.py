@@ -129,12 +129,12 @@ async def test_timed_out_index_leaves_event_loop_and_cache_available(monkeypatch
             await asyncio.sleep(0.01)
             ticked.set()
 
+    cfg = settings(time_budget_sec=0.1, agentic_use_provider_embeddings_within=True, max_tokens_read=2, top_k_docs=1)
+    # A cold provider import can use the whole budget, so the held call would never start.
+    embedding_setup(cfg, False)
     pulse = asyncio.create_task(heartbeat())
     start = time.monotonic()
     try:
-        cfg = settings(
-            time_budget_sec=0.1, agentic_use_provider_embeddings_within=True, max_tokens_read=2, top_k_docs=1
-        )
         content, _, _ = await execution.tool_loop(
             [doc("a", "first paragraph"), doc("b", "excluded paragraph")], "q", cfg
         )

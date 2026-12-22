@@ -8,6 +8,7 @@ import configparser
 import contextlib
 import copy
 import json
+import locale
 import os
 import platform
 import threading
@@ -413,7 +414,13 @@ def _load_config_parser(*, reload: bool = False) -> configparser.ConfigParser:
         return config_parser
 
     try:
-        config_parser.read(config_path_obj)
+        try:
+            config_parser.read(config_path_obj, encoding="utf-8")
+        except UnicodeDecodeError:
+            # Windows installs read this file in the system encoding before 0.1.48.
+            _log_warning(f"{str(config_path_obj)} is not UTF-8; reading it in the system encoding. Save it as UTF-8.")
+            config_parser = configparser.ConfigParser()
+            config_parser.read(config_path_obj, encoding=locale.getpreferredencoding(False))
     except configparser.Error as e:
         _log_error(
             f"Error parsing config file {str(config_path_obj)}: {e}",

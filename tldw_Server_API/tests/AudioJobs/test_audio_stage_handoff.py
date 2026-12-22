@@ -198,7 +198,7 @@ async def test_mounted_audio_pipeline_preserves_input_and_stores_real_analysis(
     stop_gpu = asyncio.Event()
     gpu_task = asyncio.create_task(gpu_worker.run_audio_transcribe_gpu_worker(stop_gpu)) if gpu else None
     try:
-        await _run_worker_until(worker, settled, seconds=4)
+        await _run_worker_until(worker, settled, seconds=20)  # five stages; slow Windows disks
     finally:
         stop_gpu.set()
         if gpu_task is not None:

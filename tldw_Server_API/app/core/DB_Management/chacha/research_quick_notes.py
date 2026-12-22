@@ -36,7 +36,9 @@ class ResearchQuickNoteCheckpointPending(CharactersRAGDBError):
 
 def project_sql(ctx):
     if ctx.backend_type == BackendType.POSTGRESQL:
-        return PROJECT + " AND (l.note_id IS NULL OR n.client_id=l.owner_id)"
+        # Notes store an instant, workspace rows a bare UTC time; mixing them adds a zone to every row.
+        project = PROJECT.replace("n.last_modified", "(n.last_modified AT TIME ZONE 'UTC')")
+        return project + " AND (l.note_id IS NULL OR n.client_id=l.owner_id)"
     return PROJECT
 
 

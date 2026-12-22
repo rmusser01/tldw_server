@@ -129,10 +129,24 @@ def test_existing_sdk_does_not_create_uri_shaped_directories(config, seeded, tmp
     assert json.loads(completed.stdout) == [], "Native reader created URI-shaped directories in its private cwd"
 
 
-def test_existing_sdk_preserves_special_path_identity_non_target_and_quota(config, tmp_path):
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "cafe",
+        pytest.param(
+            "caf\u00e9",
+            marks=pytest.mark.xfail(
+                sys.platform == "win32",
+                reason="Chroma's native index writer does not persist under a non-ASCII Windows path",
+                strict=True,
+            ),
+        ),
+    ],
+)
+def test_existing_sdk_preserves_special_path_identity_non_target_and_quota(config, tmp_path, suffix):
     from tldw_Server_API.app.core.DB_Management.chroma_read_validation import ChromaPreflightLimits
 
-    config["USER_DB_BASE_DIR"] = str(tmp_path / "space ' hash# percent% %2F %3F %25 &mode=rwc caf\u00e9")
+    config["USER_DB_BASE_DIR"] = str(tmp_path / f"space ' hash# percent% %2F %3F %25 &mode=rwc {suffix}")
     paths, collection_ids = {}, {}
     for owner, offset in (("1", 0.0), ("2", 100.0)):
         with ChromaDBManager(owner, config) as manager:

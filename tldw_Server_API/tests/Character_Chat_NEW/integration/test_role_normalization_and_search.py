@@ -20,7 +20,10 @@ def _allow_slow_chacha_test_db_init(monkeypatch):
     """Give Windows CI enough time for fresh ChaChaNotes schema migrations."""
     from tldw_Server_API.app.core.DB_Management.chacha.runtime import get_chacha_runtime
 
-    monkeypatch.setattr(get_chacha_runtime(), "watchdog_secs", 10.0)
+    runtime = get_chacha_runtime()
+    monkeypatch.setattr(runtime, "watchdog_secs", 10.0)
+    # A stalled runner disk has held single migration steps for eight seconds.
+    monkeypatch.setattr(runtime, "init_timeout_secs", 90.0)
 
 
 @pytest.mark.integration

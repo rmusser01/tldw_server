@@ -1150,6 +1150,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "chacha-core-stores",
             "chacha-character-conversation",
             "chacha-content-persona",
+            "chacha-workspaces",
             "db-management-a-c",
             "db-management-d-l",
             "db-management-m",

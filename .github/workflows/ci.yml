@@ -1081,6 +1081,9 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_notes_organization_migration_v57.py
               tldw_Server_API/tests/ChaChaNotesDB/test_web_clipper_migration_v56.py
               tldw_Server_API/tests/ChaChaNotesDB/test_web_clipper_postgres_tenancy.py
+              tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
+          - name: chacha-workspaces
+            paths: &chacha_workspaces_paths >-
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_assistant_defaults_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_resource_memberships_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_workspace_source_saved_views_db.py
@@ -1108,7 +1111,6 @@ jobs:
               tldw_Server_API/tests/Workspaces/test_scratch_diff_pty_worktree_horizon3.py
               tldw_Server_API/tests/Workspaces/test_workspace_instructions_and_rls_horizon3.py
               tldw_Server_API/tests/Workspaces/test_workspace_tool_preview.py
-              tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
               tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
               tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
@@ -3002,6 +3004,8 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_conversation_*.py
           - name: chacha-content-persona
             paths: *chacha_content_persona_paths
+          - name: chacha-workspaces
+            paths: *chacha_workspaces_paths
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
           - name: db-management-a-c
             paths: >-
@@ -4607,6 +4611,8 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_conversation_*.py
           - name: chacha-content-persona
             paths: *chacha_content_persona_paths
+          - name: chacha-workspaces
+            paths: *chacha_workspaces_paths
           # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
           - name: db-management-a-c
             paths: >-

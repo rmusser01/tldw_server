@@ -1446,7 +1446,7 @@ def _append_trusted_embeddings(models: list[str]) -> None:
 
     parser = ConfigParser()
     config_path = setup_manager.get_config_file_path()
-    parser.read(config_path)
+    parser.read(config_path, encoding="utf-8")
     section = 'Embeddings'
     current = []
     if parser.has_option(section, 'trusted_hf_remote_code_models'):

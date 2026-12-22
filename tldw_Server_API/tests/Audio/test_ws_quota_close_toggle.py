@@ -52,7 +52,7 @@ def _receive_disconnect_code(ws, *, max_frames: int = 12) -> int:
 
 
 @pytest.mark.parametrize("toggle_value", ["1", "y"])
-def test_ws_quota_close_code_toggle_to_1008(monkeypatch, toggle_value):
+def test_ws_quota_close_code_toggle_to_1008(monkeypatch, offline_silero_vad, toggle_value):
 
 
     """When AUDIO_WS_QUOTA_CLOSE_1008=1, quota closes should use code 1008 instead of legacy 4003."""

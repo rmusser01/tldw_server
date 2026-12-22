@@ -51,7 +51,7 @@ def _receive_disconnect_code(ws, *, max_frames: int = 12) -> int:
     raise AssertionError("Did not observe websocket disconnect within limit")
 
 
-def test_audio_ws_quota_error_includes_error_type_and_closes_1008(monkeypatch):
+def test_audio_ws_quota_error_includes_error_type_and_closes_1008(monkeypatch, offline_silero_vad):
     """Quota errors should include error_type and close with code 1008.
 
     Compatibility: also accepts legacy top-level 'quota' while data.quota remains the canonical field.
@@ -97,7 +97,7 @@ def test_audio_ws_quota_error_includes_error_type_and_closes_1008(monkeypatch):
             assert _receive_disconnect_code(ws) == 1008
 
 
-def test_audio_ws_quota_error_without_compat_alias(monkeypatch):
+def test_audio_ws_quota_error_without_compat_alias(monkeypatch, offline_silero_vad):
     """When AUDIO_WS_COMPAT_ERROR_TYPE=0, omit error_type/top-level quota alias."""
     from tldw_Server_API.app.main import app
     from tldw_Server_API.app.core.AuthNZ.settings import get_settings

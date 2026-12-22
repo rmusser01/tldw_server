@@ -329,7 +329,7 @@ class TTSConfigManager:
                 import configparser
 
                 config = configparser.ConfigParser()
-                config.read(self.config_txt_path)
+                config.read(self.config_txt_path, encoding="utf-8")
             else:
                 config = load_comprehensive_config()
 

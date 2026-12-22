@@ -171,3 +171,11 @@ def test_registration_rejects_invalid_attempts_and_timeout(settings: Path, optio
     provider = external.ExternalProviderConfig("https://speech.example.test", **options)
     assert external.add_external_provider("myapi", provider) is False
     assert external.load_external_provider_config("myapi").model == "test-model"
+
+
+@pytest.mark.unit
+def test_config_saved_in_the_windows_encoding_still_loads(settings: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings.write_text(_SECTION, encoding="cp1252")
+    monkeypatch.setattr(config.locale, "getpreferredencoding", lambda _do_setlocale=True: "cp1252")
+    parser = config._load_config_parser(reload=True)
+    assert parser.get("external_providers.myapi", "prompt", raw=True) == "100% français"

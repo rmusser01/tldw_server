@@ -32,7 +32,7 @@ def _receive_json_until_non_ping(ws, *, max_frames: int = 12) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_ws_quota_exceeded_structured_error(monkeypatch):
+async def test_ws_quota_exceeded_structured_error(monkeypatch, offline_silero_vad):
     """Ensure WS sends structured quota error and closes with code 4003."""
     from tldw_Server_API.app.main import app
     from tldw_Server_API.app.core.AuthNZ.settings import get_settings
