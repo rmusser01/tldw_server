@@ -1030,10 +1030,6 @@ def test_v61_rejects_task_authority_mismatch_before_blessing_existing_row(
                 (note_id, "Task parent", "Body", OWNER),
             )
             conn.execute(
-                "INSERT INTO notes(id,title,content,client_id) VALUES (?,?,?,?)",
-                (note_id, "Task parent", "Body", OWNER),
-            )
-            conn.execute(
                 """
                 INSERT INTO note_tasks(
                   owner_user_id,dataset_id,id,note_id,text,status,metadata_json,

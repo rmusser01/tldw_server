@@ -111,10 +111,16 @@ def test_http_flashcard_import_is_atomic_per_row(request, tmp_path, engine, form
             assert _tags(db, failed) == []
             assert db.get_keyword_by_text("Temporary") is None
             assert store.get_deck_by_name("Default", include_deleted=True) is None
-            row = store.get_flashcard(first)
-            assert row["deck_id"] == store.get_deck_by_name("Keep")["id"]
-            assert row["version"] == 1
-            assert json.loads(row["tags_json"]) == _tags(db, first) == ["Current"]
+            if format_name == "apkg":
+                # An archive is one unit, so the earlier card is rolled back too.
+                assert store.get_flashcard(first) is None
+                assert _tags(db, first) == []
+                assert store.get_deck_by_name("Keep", include_deleted=True) is None
+            else:
+                row = store.get_flashcard(first)
+                assert row["deck_id"] == store.get_deck_by_name("Keep")["id"]
+                assert row["version"] == 1
+                assert json.loads(row["tags_json"]) == _tags(db, first) == ["Current"]
         retry = upload(client, retry=True)
         assert retry.status_code == 200, retry.text
         item, = retry.json()["items"]
