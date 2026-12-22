@@ -23,6 +23,7 @@ import tldw_Server_API.app.core.AuthNZ.identity_write_limits as _identity_write_
 import tldw_Server_API.app.core.AuthNZ.principal_model as _principal_model
 import tldw_Server_API.app.core.AuthNZ.repos.users_repo as _users_repo
 import tldw_Server_API.app.core.UserProfiles.command_service as _command_service
+import tldw_Server_API.app.services.auth_service as _auth_service
 import tldw_Server_API.app.services.storage_quota_service as _storage_quota_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
@@ -104,7 +105,6 @@ from tldw_Server_API.app.services.storage_quota_service import (
     quota_view,
     with_resolved_storage_quota,
 )
-import tldw_Server_API.app.services.auth_service as _auth_service
 
 _USERS_AUDIT_EXCEPTIONS = (
     AttributeError,

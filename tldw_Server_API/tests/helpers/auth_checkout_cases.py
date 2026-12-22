@@ -105,6 +105,12 @@ class AuthCheckoutCases:
         assert success.status_code == 200, success.text
         assert missing.status_code == 404, missing.text
         assert refused.status_code == 400, refused.text
+        other = await create_authnz_test_user(
+            checkout_pool,
+            username="other",
+            email="other@example.com",
+        )
+        app.dependency_overrides[users.get_auth_principal] = lambda: users.AuthPrincipal(kind="user", user_id=other)
         assert (await redeem(valid)).status_code == 410
         inactive = await create_authnz_test_user(
             checkout_pool,

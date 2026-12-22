@@ -13,15 +13,15 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_auth_principal,
     get_db_transaction,
 )
-from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
-    UserProfileUpdateRequest,
-)
 from tldw_Server_API.app.api.v1.endpoints.users import (
     _USERS_AUDIT_EXCEPTIONS,
     _emit_user_profile_audit_event,
     _notify_email_change,
     _requested_email,
     _require_principal_active_verified,
+)
+from tldw_Server_API.app.api.v1.schemas.user_profile_schemas import (
+    UserProfileUpdateRequest,
 )
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
