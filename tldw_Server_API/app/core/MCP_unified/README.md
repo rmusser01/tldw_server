@@ -148,6 +148,17 @@ drain. There is no separate idempotency lock-TTL environment variable. Lock TTL
 is derived as the greater of the replay TTL and twice the module timeout plus
 the finalization bound, with a hard maximum of 604800 seconds.
 
+## Note task pagination
+
+`notes.tasks.list` filters tasks across all permitted notes before applying
+`offset` and `limit`. Tasks appear oldest first, with task ID breaking ties.
+An empty explicit note scope returns no tasks.
+
+For a list restricted to explicit note IDs, `reconcile_limit` caps how many
+notes the tool checks for checklist changes in note ID order. Tasks already
+stored for other permitted notes remain eligible for the same page. Use
+`reconcile_limit=0` for a read-only list.
+
 ## Internal Bounded Model Completion
 
 The default runtime dependency bundle supplies a lazy
@@ -520,6 +531,19 @@ export MCP_MODULES="example=tldw_Server_API.app.core.MCP_unified.modules.impleme
 ```
 export MCP_ENABLE_MEDIA_MODULE=true
 ```
+
+For `search_media` with `search_type="hybrid"`, the media module combines keyword and
+vector ranks before applying `offset` and `limit`. Each source contributes
+`1 / (60 + rank)` once per media ID, starting at rank 1. Ties follow keyword order
+first, then vector order. Overlapping hits retain the keyword fields and the best
+ranked chunk’s `semantic_score`, with `score_type="hybrid"`. Single-source hits
+use `fts` or `semantic`.
+
+The module setting `hybrid_fetch_ceiling` (default 200) bounds candidates per source.
+When there are keyword hits, each page uses that same window so a later overlap
+cannot reorder earlier pages. Without keyword hits, the vector query initially
+fetches through the requested page and can expand to the ceiling for duplicate
+chunks. The hybrid `total` counts distinct media IDs in the retrieved window.
 
 Tool results include the serving module:
 ```
