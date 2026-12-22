@@ -5,12 +5,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 
+import tldw_Server_API.app.core.Jobs.owned_status as _owned_status
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.schemas.jobs_owned import OwnedJobStatus
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.Jobs.manager import JobManager
-from tldw_Server_API.app.core.Jobs.owned_status import get_owned_job_status
-import tldw_Server_API.app.core.Jobs.owned_status as _owned_status
+from tldw_Server_API.app.core.Jobs.owned_status import get_owned_job_status as get_owned_job_status
 
 router = APIRouter()
 

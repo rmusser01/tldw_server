@@ -223,7 +223,7 @@ def test_live_requires_on_mode_fresh_runtime_and_bounded_backlog_age() -> None:
 @pytest.mark.unit
 def test_activation_check_rejects_invalid_phase_and_backlog_bound() -> None:
     with pytest.raises(TypeError, match="phase"):
-        evaluate_activation_readiness(  # type: ignore[arg-type]
+        evaluate_activation_readiness(  # type: ignore[arg-type]  # Pass raw text to exercise the phase enum check.
             _status(mode="migrate"),
             phase="predeploy",
             max_backlog_age_seconds=300,
@@ -233,5 +233,5 @@ def test_activation_check_rejects_invalid_phase_and_backlog_bound() -> None:
             evaluate_activation_readiness(
                 _status(mode="migrate"),
                 phase=AdminWebhookActivationPhase.PREDEPLOY,
-                max_backlog_age_seconds=value,  # type: ignore[arg-type]
+                max_backlog_age_seconds=value,  # type: ignore[arg-type]  # Include a boolean among the invalid backlog bounds.
             )

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any
 
 from tldw_Server_API.app.core.LLM_Calls.provider_identity import canonical_provider_name
 
@@ -106,7 +107,7 @@ _as_candidate = normalize_candidate
 
 def _matches_capabilities(
     candidate: RoutingCandidate,
-    requested_capabilities: Optional[Mapping[str, Any]],
+    requested_capabilities: Mapping[str, Any] | None,
 ) -> bool:
     if not requested_capabilities:
         return True
@@ -135,7 +136,7 @@ def build_candidate_pool(
     boundary_mode: str,
     pinned_provider: str | None = None,
     server_default_provider: str | None = None,
-    requested_capabilities: Optional[Mapping[str, Any]] = None,
+    requested_capabilities: Mapping[str, Any] | None = None,
     catalog: Iterable[RoutingCandidate | Mapping[str, Any]],
 ) -> list[RoutingCandidate]:
     """Normalize and filter the candidate catalog for routing."""
@@ -169,7 +170,7 @@ def build_candidate_pool(
 def choose_ranked_candidate(
     candidates: Iterable[RoutingCandidate | Mapping[str, Any]],
     *,
-    provider_order: Optional[Mapping[str, list[str]]] = None,
+    provider_order: Mapping[str, list[str]] | None = None,
     objective: str = "highest_quality",
 ) -> RoutingCandidate | None:
     """Return the best candidate using explicit rank fields, then admin order."""
@@ -186,17 +187,22 @@ def choose_ranked_candidate(
 
     priorities = {_normalize_provider(key): models for key, models in (provider_order or {}).items()}
 
+    positions: dict[tuple[str, str], int] = {}
+    missing_positions: dict[str, int] = {}
+    for provider in {candidate.provider for candidate in normalized}:
+        models = priorities.get(provider) or []
+        missing_positions[provider] = len(models) if models else 10_000
+        for index, model in enumerate(models):
+            # Match list.index for duplicates, including the original gaps in rank.
+            positions.setdefault((provider, model), index)
+
     def _admin_index(candidate: RoutingCandidate) -> int:
-        provider_models = priorities.get(candidate.provider) or []
-        try:
-            return provider_models.index(candidate.model)
-        except ValueError:
-            return len(provider_models) if provider_models else 10_000
+        return positions.get((candidate.provider, candidate.model), missing_positions[candidate.provider])
 
     def _rank_or_max(value: int | None) -> int:
         return value if value is not None else 10_000
 
-    def _sort_key(candidate: RoutingCandidate) -> tuple[int, ...]:
+    def _sort_key(candidate: RoutingCandidate) -> tuple[int | str, ...]:
         if objective == "balanced":
             quality_rank = _rank_or_max(candidate.quality_rank)
             latency_rank = _rank_or_max(candidate.latency_rank)

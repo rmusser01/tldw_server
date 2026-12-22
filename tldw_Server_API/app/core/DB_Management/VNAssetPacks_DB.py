@@ -12,14 +12,17 @@ from contextvars import copy_context
 from functools import partial
 from threading import Lock
 from typing import Any, ParamSpec, TypeVar
+from uuid import uuid4
 
 from anyio.to_thread import current_default_thread_limiter
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
+    DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
     ERROR_ITEM_LIMIT_EXCEEDED,
+    ERROR_SLOT_VARIANT_LIMIT_EXCEEDED,
 )
 from tldw_Server_API.app.core.DB_Management.vn_asset_contracts import VNAssetApprovalFile
 from tldw_Server_API.app.core.DB_Management.vn_asset_slot_state import derive_slot_status
@@ -31,6 +34,7 @@ from tldw_Server_API.app.core.exceptions import (
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
+_ReplayResult = TypeVar("_ReplayResult", bound=dict[str, Any] | None)
 
 LegacyActivityReader = Callable[
     [int, int, int, Mapping[int, str], set[tuple[int, int, str]], tuple[int, str] | None], tuple[bool, bool]
@@ -80,6 +84,7 @@ CREATE TABLE IF NOT EXISTS vn_asset_packs (
     default_dimensions_json TEXT,
     style_lock_json TEXT,
     generation_budget_json TEXT,
+    cast_json TEXT,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     version INTEGER NOT NULL DEFAULT 1,
@@ -347,6 +352,8 @@ def ensure_vn_asset_tables(db: CharactersRAGDB) -> None:
     with db.transaction() as conn:
         for statement in VN_ASSET_SCHEMA_STATEMENTS:
             conn.execute(statement)
+        if "cast_json" not in {row[1] for row in conn.execute("PRAGMA table_info(vn_asset_packs)")}:
+            conn.execute("ALTER TABLE vn_asset_packs ADD COLUMN cast_json TEXT")
         _ensure_batch_fanout_columns(conn)
         _ensure_recipe_outcome_columns(conn)
         _ensure_slot_failure_column(conn)
@@ -1287,6 +1294,7 @@ class VNAssetPacksRepository:
         default_dimensions: Mapping[str, Any] | None = None,
         style_lock: Mapping[str, Any] | None = None,
         generation_budget: Mapping[str, Any] | None = None,
+        cast: Mapping[str, int] | None = None,
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
 
@@ -1315,9 +1323,9 @@ class VNAssetPacksRepository:
                     default_model,
                     default_dimensions_json,
                     style_lock_json,
-                    generation_budget_json
+                    generation_budget_json, cast_json
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     owner_user_id,
@@ -1334,6 +1342,7 @@ class VNAssetPacksRepository:
                     default_dimensions_json,
                     style_lock_json,
                     generation_budget_json,
+                    _json_or_none(cast),
                 ),
             )
             pack_id = cursor.lastrowid
@@ -1366,6 +1375,41 @@ class VNAssetPacksRepository:
             )
         staged = self.import_staging_ids()["packs"]
         return [dict(row) for row in cursor.fetchall() if row["id"] not in staged]
+
+    def planned_output_counts(self, *, owner_user_id: int, pack_id: int | None = None) -> dict[int, int]:
+        """Sum visible variants for one owned pack or all of them, defaulting absent groups to zero.
+
+        Exclude slots from pending checkpoints in the same snapshot as the aggregate.
+        Keep the checkpoint predicate in sync with import_staging_ids.
+        """
+        self._ensure_schema_initialized()
+        rows = self.db.execute_query(
+            """
+            WITH private_slots AS (
+                SELECT slot.value AS slot_id
+                FROM vn_pack_import_journal AS journal, json_each(journal.created_records_json, '$.slot_ids') AS slot
+                WHERE journal.completed_at IS NULL
+                  AND json_extract(journal.created_records_json, '$.checkpoint_version') = 1
+                  AND COALESCE(json_extract(journal.cleanup_status_json, '$.status'), '') NOT IN ('completed', 'discarded')
+                  AND (:pack_id IS NULL OR json_extract(journal.created_records_json, '$.pack_id') = :pack_id)
+                  AND slot.value IS NOT NULL
+            )
+            SELECT slot.pack_id, SUM(slot.variant_count) AS planned_output_count
+            FROM vn_asset_slots AS slot
+            WHERE slot.pack_id IN (
+                -- Keep single-pack reads on the primary key instead of walking every active pack.
+                SELECT id FROM vn_asset_packs
+                WHERE id = :pack_id AND owner_user_id = :owner_user_id AND deleted = 0
+                UNION ALL
+                SELECT id FROM vn_asset_packs
+                WHERE :pack_id IS NULL AND owner_user_id = :owner_user_id AND deleted = 0
+            )
+              AND slot.id NOT IN (SELECT slot_id FROM private_slots)
+            GROUP BY slot.pack_id
+            """,
+            {"pack_id": pack_id, "owner_user_id": owner_user_id},
+        )
+        return {int(row["pack_id"]): int(row["planned_output_count"]) for row in rows.fetchall()}
 
     def list_packs_for_setup(
         self,
@@ -1516,9 +1560,12 @@ class VNAssetPacksRepository:
         depends_on_slot_id: int | None = None,
         status: str = "planned",
         last_error: str | None = None,
+        item_limit: int | None = DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     ) -> dict[str, Any]:
         self._ensure_schema_initialized()
         with self.db.transaction() as conn:
+            if item_limit is not None:
+                _check_planned_outputs(conn, pack_id, (variant_count,), item_limit)
             slot_id = self._insert_slot_row(
                 conn,
                 pack_id=pack_id,
@@ -1550,13 +1597,15 @@ class VNAssetPacksRepository:
         *,
         pack_id: int,
         slot_specs: list[Mapping[str, Any]],
+        item_limit: int = DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     ) -> list[dict[str, Any]]:
         self._ensure_schema_initialized()
         if not slot_specs:
             return []
 
         created_slot_ids: list[int] = []
-        with self.db.transaction() as conn:
+        with self.db.savepoint_transaction() as conn:
+            _check_planned_outputs(conn, pack_id, (spec.get("variant_count", 1) for spec in slot_specs), item_limit)
             slot_keys = [str(spec["slot_key"]) for spec in slot_specs]
             if len(set(slot_keys)) != len(slot_keys):
                 raise ValueError("slot_already_exists")
@@ -1626,6 +1675,19 @@ class VNAssetPacksRepository:
         status: str = "planned",
         last_error: str | None = None,
     ) -> int:
+        if asset_type == "sprite" and labels and "member_key" in labels:
+            # Check inside the same transaction for custom slots and starter matrices.
+            dimensions = ("member_key", "emotion", "pose", "action")
+            rows = conn.execute(
+                """SELECT s.labels_json FROM vn_asset_slots s
+                   JOIN vn_asset_packs p ON p.id = s.pack_id
+                   WHERE s.pack_id = ? AND s.asset_type = 'sprite' AND p.cast_json IS NOT NULL""",
+                (pack_id,),
+            )
+            for row in rows:
+                existing = json.loads(row[0])
+                if all(existing.get(key) == labels.get(key) for key in dimensions):
+                    raise ValueError("duplicate_cast_sprite")
         cursor = conn.execute(
             """
             INSERT INTO vn_asset_slots (
@@ -1702,7 +1764,9 @@ class VNAssetPacksRepository:
                 existing.add(str(row["slot_key"]))
         return existing
 
-    def update_slot(self, slot_id: int, fields: Mapping[str, Any]) -> dict[str, Any] | None:
+    def update_slot(
+        self, slot_id: int, fields: Mapping[str, Any], *, item_limit: int = DEFAULT_VN_ASSET_PACK_ITEM_LIMIT
+    ) -> dict[str, Any] | None:
         self._ensure_schema_initialized()
         json_fields = {"labels", "seed_policy"}
         bool_fields = {"requires_review", "required_for_runtime"}
@@ -1721,7 +1785,12 @@ class VNAssetPacksRepository:
         if not update_values:
             return self.get_slot(slot_id)
 
-        with self.db.transaction() as conn:
+        with self.db.savepoint_transaction() as conn:
+            if "variant_count" in fields:
+                slot = conn.execute("SELECT pack_id FROM vn_asset_slots WHERE id = ?", (slot_id,)).fetchone()
+                if slot is None:
+                    return None
+                _check_planned_outputs(conn, slot["pack_id"], (fields["variant_count"],), item_limit, replace_id=slot_id)
             for field_name, value in update_values:
                 statement = _slot_update_statement(field_name)
                 if statement is None:
@@ -3468,8 +3537,8 @@ class VNAssetPacksRepository:
         )
 
     async def run_worker_replay_operation(
-        self, operation: Callable[[], dict[str, Any] | None],
-    ) -> dict[str, Any] | None:
+        self, operation: Callable[[], _ReplayResult],
+    ) -> _ReplayResult:
         """Await a complete worker replay read/transition on a fresh owning thread.
 
         The callback must materialize its result and finish all cursor/transaction
@@ -3907,6 +3976,34 @@ class VNAssetPacksRepository:
             )
         return self.get_batch(batch_id)
 
+    def retire_import_character(self, *, character_id: int, pack_id: int) -> bool:
+        """Retire an unchanged import card unless another record has adopted it."""
+        self._ensure_schema_initialized()
+        with self.db.transaction() as conn:
+            card = self.get_character(character_id)
+            if card is None or card["version"] != 1 or card["client_id"] != self.db.client_id:
+                return False
+            referenced = conn.execute(
+                """
+                SELECT 1 FROM vn_asset_packs WHERE primary_character_id = ? AND id <> ?
+                UNION ALL SELECT 1 FROM conversations WHERE character_id = ?
+                UNION ALL SELECT 1 FROM character_exemplars WHERE character_id = ?
+                UNION ALL SELECT 1 FROM persona_profiles WHERE character_card_id = ?
+                LIMIT 1
+                """,
+                (character_id, pack_id, character_id, character_id, character_id),
+            ).fetchone()
+            if referenced:
+                return False
+            # Deleted cards still occupy their unique name. Free it for retries
+            # while preserving the deleted pack's foreign key and sync history.
+            store = self.db.character_store
+            if not store.update_character_card(character_id, {"name": f"Discarded VN import {uuid4()}"}, 1):
+                raise RuntimeError("import_character_rename_failed")
+            if not store.soft_delete_character_card(character_id, 2):
+                raise RuntimeError("import_character_delete_failed")
+            return True
+
     def get_character(self, character_id: int) -> dict[str, Any] | None:
         self._ensure_schema_initialized()
         cursor = self.db.execute_query(
@@ -4089,6 +4186,31 @@ def _execute_portability_update(
         statement,
         tuple(value for _, value in update_values) + tuple(where_params),
     )
+
+
+def _check_planned_outputs(
+    conn: sqlite3.Connection,
+    pack_id: int,
+    incoming: Iterable[int],
+    item_limit: int,
+    *,
+    replace_id: int | None = None,
+) -> None:
+    """Check capacity under ChaCha's BEGIN IMMEDIATE, including slots awaiting import publication.
+
+    Excluding the edited slot by ID avoids subtracting a stale variant count read before admission.
+    """
+    requested = 0
+    for count in incoming:
+        if type(count) is not int or not 0 <= count <= DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT:
+            raise ValueError(ERROR_SLOT_VARIANT_LIMIT_EXCEEDED)
+        requested += count
+    row = conn.execute(
+        "SELECT COALESCE(SUM(variant_count), 0) AS reserved FROM vn_asset_slots WHERE pack_id = ? AND id IS NOT ?",
+        (pack_id, replace_id),
+    ).fetchone()
+    if int(row["reserved"]) + requested > item_limit:
+        raise ValueError(ERROR_ITEM_LIMIT_EXCEEDED)
 
 
 def _slot_insert_kwargs(spec: Mapping[str, Any]) -> dict[str, Any]:

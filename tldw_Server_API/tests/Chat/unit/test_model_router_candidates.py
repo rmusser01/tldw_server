@@ -98,3 +98,49 @@ def test_aliases_survive_objective_ranking_and_router_choice():
     )
     assert validate_llm_router_choice(raw_choice={"provider": "llama", "model": "b"}, candidates=pool) == pool[1]
     assert validate_llm_router_choice(raw_choice={"provider": "tabby", "model": "b"}, candidates=pool) is None
+
+
+@pytest.mark.unit
+def test_priority_models_are_visited_once_per_provider():
+    class CountedOrder(list):
+        visits = 0
+
+        def __iter__(self):
+            for model in super().__iter__():
+                self.visits += 1
+                yield model
+
+        def index(self, model):
+            position = super().index(model)
+            self.visits += position + 1
+            return position
+
+    models = [f"model-{i}" for i in range(1000)]
+    priorities = CountedOrder(models)
+    chosen = choose_ranked_candidate(
+        candidates=({"provider": "p", "model": model} for model in reversed(models)),
+        provider_order={"p": priorities},
+    )
+    assert chosen.model == models[0]
+    assert priorities.visits == len(models)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("objective", ["highest_quality", "lowest_cost", "lowest_latency", "balanced"])
+@pytest.mark.parametrize(
+    "orders, winner",
+    [
+        ({"a": ["other", "first", "other"], "b": ["first", "second"]}, "b"),
+        ({"a": ["other", "other"], "b": ["other", "first"]}, "b"),
+        ({"a": ["first", "other", "first"], "b": ["first"]}, "a"),
+        ({"a": [], "b": ["other"]}, "b"),
+        ({}, "a"),
+    ],
+)
+def test_admin_priority_preserves_first_position_missing_models_and_ties(objective, orders, winner):
+    chosen = choose_ranked_candidate(
+        candidates=[{"provider": provider, "model": "first", "quality_rank": 1} for provider in ("b", "a")],
+        provider_order=orders,
+        objective=objective,
+    )
+    assert chosen.provider == winner

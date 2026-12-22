@@ -143,7 +143,10 @@ class McpHubEventBus:
             first_in_ring = self._published - len(self._events) + 1
             offset = queue.first_dropped_sequence - first_in_ring
             queue.first_dropped_sequence = None
-            return list(self._events)[offset:] if offset >= 0 else None
+            if offset < 0:
+                return None
+            repaired: list[dict[str, Any] | None] = list(self._events)
+            return repaired[offset:]
 
     async def subscribe(self) -> McpHubEventQueue:
         queue = McpHubEventQueue(maxsize=self._max_queue_size)
@@ -373,15 +376,15 @@ class McpHubAuditReplay:
 
         candidates = {event["event_id"] for event in ring} | pending_ids
         if self.anchor is None:
-            seen = {
+            seen: set[str] = {
                 row["event_id"] for row in self.initial_rows
                 if row["event_id"] in candidates and self._matching_event(row) is not None
             }
-            if anchor_in_ring:
+            if anchor_in_ring and self.after_event_id is not None:
                 seen.add(self.after_event_id)
             return ring, seen
 
-        seen: set[str] = {self.anchor[1]}
+        seen = {self.anchor[1]}
         keys: dict[str, tuple[str, str]] = {}
         ids = list(candidates)
         for start in range(0, len(ids), 256):

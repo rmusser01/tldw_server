@@ -109,6 +109,7 @@ class OpenWebUIHydrationPreview:
     references: tuple[OpenWebUIHydrationReference, ...] = ()
     items: tuple[OpenWebUIHydrationPreviewItem, ...] = ()
     warnings: tuple[str, ...] = ()
+    omitted_unsupported: int = 0
 
 
 @dataclass(frozen=True)
@@ -227,6 +228,7 @@ def extract_openwebui_hydration_references(
     """Resolve each destination and file once, preferring imported message metadata over chat_file rows."""
     references: list[OpenWebUIHydrationReference] = []
     items: list[OpenWebUIHydrationPreviewItem] = []
+    omitted_unsupported = 0
     seen_keys: set[tuple[str, str | None, str]] = set()
     chat_file_contexts: dict[str, list[tuple[str, dict[str, str]]]] = {}
 
@@ -243,8 +245,10 @@ def extract_openwebui_hydration_references(
             for raw_ref_index, raw_ref in enumerate(raw_refs):
                 file_id = _file_id_from_reference(raw_ref)
                 if file_id is None:
-                    _append_preview_warning(
-                        items,
+                    if len(items) >= MAX_PREVIEW_WARNING_ITEMS:
+                        omitted_unsupported += 1
+                        continue
+                    items.append(
                         OpenWebUIHydrationPreviewItem(
                             conversation_id=conversation_id,
                             message_id=message_id,
@@ -292,6 +296,7 @@ def extract_openwebui_hydration_references(
     return OpenWebUIHydrationPreview(
         references=tuple(references),
         items=tuple(items),
+        omitted_unsupported=omitted_unsupported,
     )
 
 
@@ -495,7 +500,7 @@ def register_non_image_reference(
             root.mkdir(parents=True, mode=0o700, exist_ok=True)
             staged = files.enter_context(tempfile.TemporaryFile(dir=root))
             checksum, size = _stage_original(resolved_file.path, staged)
-        except Exception:
+        except (OSError, RuntimeError, TypeError, ValueError):
             return _media_result_item(
                 reference, "media_registration_failed", job_id=job_id,
                 source_key=f"openwebui:file:{reference.file_id}" if reference.file_id else None,
@@ -503,7 +508,7 @@ def register_non_image_reference(
             )
         return _register_staged_original(
             chacha_db, media_db, reference, resolved_file, message_id=message_id,
-            staged=staged, checksum=checksum, size=size, owner_user_id=owner_user_id,
+            source_name=resolved_file.path.name, staged=staged, checksum=checksum, size=size, owner_user_id=owner_user_id,
             storage_root=root, job_id=job_id, process_supported_files=process_supported_files,
             processing_hook=processing_hook, run_dedupe_cache=run_dedupe_cache,
         )
@@ -511,7 +516,7 @@ def register_non_image_reference(
 
 def _register_staged_original(
     chacha_db: Any, media_db: Any, reference: OpenWebUIHydrationReference,
-    resolved_file: OpenWebUIHydrationResolvedFile, *, message_id: str, staged: BinaryIO,
+    resolved_file: OpenWebUIHydrationResolvedFile, *, message_id: str, source_name: str, staged: BinaryIO,
     checksum: str, size: int, owner_user_id: int, storage_root: Path, job_id: str | None,
     process_supported_files: bool, processing_hook: Callable[..., Any] | None,
     run_dedupe_cache: MutableMapping[tuple[str, str], int] | None,
@@ -546,7 +551,7 @@ def _register_staged_original(
         )
 
     source_file_id = _coerce_optional_text(reference.file_id) or _coerce_optional_text(resolved_file.file_id)
-    filename = _safe_storage_filename(resolved_file.filename or resolved_file.path.name)
+    filename = _safe_storage_filename(resolved_file.filename or source_name)
     mime_type = resolved_file.mime_type or _guess_mime_type(filename)
     media_url = _openwebui_media_url(
         owner_user_id=owner_user_id,
@@ -770,14 +775,9 @@ def _classify_file_path(path: Path) -> tuple[str, str | None]:
     except OSError:
         return "unknown", None
 
-    if header.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image", "image/png"
-    if header.startswith(b"\xff\xd8\xff"):
-        return "image", "image/jpeg"
-    if header.startswith((b"GIF87a", b"GIF89a")):
-        return "image", "image/gif"
-    if len(header) >= 12 and header.startswith(b"RIFF") and header[8:12] == b"WEBP":
-        return "image", "image/webp"
+    mime = _sniff_image_mime(header)
+    if mime:
+        return "image", mime
     if header.startswith(b"%PDF"):
         return "document", "application/pdf"
     return "file", None
@@ -796,7 +796,8 @@ def _sniff_image_mime(data: bytes) -> str | None:
 
 
 def _source_key_for_reference(reference: OpenWebUIHydrationReference, data: bytes) -> str:
-    return _source_key_for_digest(reference, hashlib.sha256(data).hexdigest())
+    digest = "" if reference.file_id else hashlib.sha256(data).hexdigest()
+    return _source_key_for_digest(reference, digest)
 
 
 def _source_key_for_digest(reference: OpenWebUIHydrationReference, digest: str) -> str:
@@ -1132,14 +1133,6 @@ def _file_id_from_reference(raw_ref: Any) -> str | None:
             if file_id:
                 return file_id
     return None
-
-
-def _append_preview_warning(
-    items: list[OpenWebUIHydrationPreviewItem],
-    item: OpenWebUIHydrationPreviewItem,
-) -> None:
-    if len(items) < MAX_PREVIEW_WARNING_ITEMS:
-        items.append(item)
 
 
 def _row_text(row: Mapping[str, Any], key: str) -> str | None:

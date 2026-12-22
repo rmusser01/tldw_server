@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from functools import partial
@@ -16,10 +16,22 @@ from urllib.parse import urljoin, urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
+import tldw_Server_API.app.core.Image_Generation.listing as _listing
 import tldw_Server_API.app.core.LLM_Calls.adapter_registry as llm_adapter_registry
+import tldw_Server_API.app.core.LLM_Calls.provider_model_inventory as _provider_model_inventory
+import tldw_Server_API.app.core.LLM_Calls.provider_readiness as __provider_readiness
+import tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver as _tokenizer_resolver
+import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
+import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
+import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
+import tldw_Server_API.app.core.Utils.egress as _egress
 from tldw_Server_API.app.core.Chat.provider_manager import get_provider_manager
 from tldw_Server_API.app.core.config_llm_providers import (
-    ALL_SUPPORTED_PROVIDER_NAMES_LIST,
+    ALL_SUPPORTED_PROVIDER_NAMES_LIST as ALL_SUPPORTED_PROVIDER_NAMES_LIST,
 )
 from tldw_Server_API.app.core.custom_openai_providers import (
     custom_openai_config_option_names,
@@ -86,18 +98,6 @@ from tldw_Server_API.app.core.Security.egress import (
     ConfiguredEndpointScope,
     URLPolicyResult,
 )
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.api.v1.API_Deps.usage_quota_deps as _usage_quota_deps
-import tldw_Server_API.app.core.Image_Generation.listing as _listing
-import tldw_Server_API.app.core.LLM_Calls.provider_model_inventory as _provider_model_inventory
-import tldw_Server_API.app.core.LLM_Calls.provider_readiness as __provider_readiness
-import tldw_Server_API.app.core.LLM_Calls.tokenizer_resolver as _tokenizer_resolver
-import tldw_Server_API.app.core.Provider_Credentials.byok_runtime as _byok_runtime
-import tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides as _llm_provider_overrides
-import tldw_Server_API.app.core.Usage.pricing_catalog as _pricing_catalog
-import tldw_Server_API.app.core.Utils.egress as _egress
-import tldw_Server_API.app.core.config as _config
-import tldw_Server_API.app.core.config_llm_providers as _config_llm_providers
 
 #######################################################################################################################
 #
@@ -322,7 +322,7 @@ def _discover_llamacpp_vision(
     return confirmed
 
 
-def _dedupe_preserve_order(values: list[str]) -> list[str]:
+def _dedupe_preserve_order(values: Sequence[str]) -> list[str]:
     seen = set()
     ordered: list[str] = []
     for v in values:
@@ -1004,15 +1004,18 @@ def get_configured_providers(
         warnings: list[str] = []
         invalid_configured_providers: set[str] = set()
 
-        # Check if we have the required sections or env-only custom OpenAI config
+        # MLX and custom OpenAI providers can be configured without API sections.
+        mlx_env_model = os.getenv("MLX_MODEL_PATH", "").strip()
         has_env_custom_openai = any(
             has_custom_openai_env_configuration(provider_name)
             for provider_name in iter_custom_openai_provider_names()
         )
         if (
-            not config_parser.has_section('API')
-            and not config_parser.has_section('Local-API')
+            not config_parser.has_section("API")
+            and not config_parser.has_section("Local-API")
             and not has_env_custom_openai
+            and not mlx_env_model
+            and not resolve_provider_model_value("mlx", config_parser, "MLX", "mlx_model_path")
             and not provider_overrides
         ):
             logger.warning("No API or Local-API sections found in config")
@@ -1368,11 +1371,8 @@ def get_configured_providers(
             if model_value:
                 models = parse_model_string(model_value)
             # Env-based model path for MLX when no config section is present
-            if provider_name == "mlx" and not models:
-                env_model = os.getenv("MLX_MODEL_PATH", "")
-                if env_model:
-                    models = parse_model_string(env_model)
-                    is_configured = True
+            if provider_name == "mlx" and not models and mlx_env_model:
+                models = parse_model_string(mlx_env_model)
             if provider_name == "mlx" and models and not is_configured:
                 is_configured = True
             configured_model_names = {str(m).strip() for m in models if str(m).strip()}
