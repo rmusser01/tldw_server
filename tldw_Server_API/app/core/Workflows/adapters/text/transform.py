@@ -228,8 +228,9 @@ async def run_template_render_adapter(config: dict[str, Any], context: dict[str,
         return {"error": "missing_template", "text": ""}
 
     variables = config.get("variables") or {}
-    # Merge context inputs
-    render_context = {**context.get("inputs", {}), **variables}
+    # The run context, as the engine and Prompt Template use it; bare input names
+    # first so `{{ value }}` from the inputs keeps working.
+    render_context = {**(context.get("inputs") or {}), **context, **variables}
     render_context["prev"] = context.get("prev") or context.get("last") or {}
 
     try:

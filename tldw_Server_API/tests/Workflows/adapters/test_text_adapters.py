@@ -775,6 +775,25 @@ class TestTemplateRenderAdapter:
         assert result.get("__status__") == "cancelled"
 
     @pytest.mark.asyncio
+    async def test_template_render_file_reads_the_run_context(self, monkeypatch, tmp_path):
+        """A template loaded from a file sees the run inputs and the previous step, as an inline one does."""
+        from tldw_Server_API.app.core.Workflows.adapters.text import run_template_render_adapter
+
+        template_path = tmp_path / "context.j2"
+        template_path.write_text("{{ inputs.topic }}/{{ prev.text }}/{{ value }}", encoding="utf-8")
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.Workflows.adapters.text.transform.resolve_workflow_file_path",
+            lambda *args, **kwargs: template_path,
+        )
+
+        result = await run_template_render_adapter(
+            {"template_file": "context.j2"},
+            {"inputs": {"topic": "autumn", "value": "v"}, "prev": {"text": "p"}},
+        )
+
+        assert result == {"text": "autumn/p/v"}
+
+    @pytest.mark.asyncio
     async def test_template_render_sanitizes_template_file_errors(self, monkeypatch):
         """Test template file errors hide path resolution details."""
         from tldw_Server_API.app.core.Workflows.adapters.text import run_template_render_adapter
