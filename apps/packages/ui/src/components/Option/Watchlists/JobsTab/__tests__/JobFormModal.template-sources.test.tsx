@@ -198,7 +198,7 @@ describe("JobFormModal template source options", () => {
     const selectorPlaceholder = await screen.findByText("Select a template")
     fireEvent.mouseDown(selectorPlaceholder)
 
-    expect(await screen.findByText("briefing_markdown (MD) · Outputs template")).toBeTruthy()
+    expect(await screen.findByText("briefing_markdown (MD) · Reports template")).toBeTruthy()
     expect(await screen.findByText("legacy_only · Legacy watchlists template")).toBeTruthy()
     expect(screen.queryByText("briefing_markdown · Legacy watchlists template")).toBeNull()
   })
