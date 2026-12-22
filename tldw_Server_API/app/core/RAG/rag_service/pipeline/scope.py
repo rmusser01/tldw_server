@@ -1,10 +1,12 @@
 """scope code moved from unified_pipeline.py (TASK-13950.24)."""
 
+import os
 from collections import Counter
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
+from tldw_Server_API.app.core.testing import is_truthy
 
 from ..pipeline import run_state as _run_state
 from .run_config import RagRunConfig
@@ -23,13 +25,17 @@ def resolve_sources(rcfg: RagRunConfig, state: "PipelineState") -> None:
             include_note_ids=rcfg.scope.include_note_ids,
         )
         state.vector_selection = None
-        if up.DataSource.MEDIA_DB in explicit_include_sources:
+        workspace_vectors = (
+            state.workspace_id is not None
+            and rcfg.scope.include_media_ids is not None
+            and is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED"))
+        )
+        if workspace_vectors and up.DataSource.MEDIA_DB in explicit_include_sources:
             from ..database_retrievers import VectorSelection
 
             state.vector_selection = VectorSelection()
         elif (
-            state.workspace_id is not None
-            and rcfg.scope.include_media_ids is not None
+            workspace_vectors
             and not explicit_include_sources
             and up.DataSource.MEDIA_DB in state.resolved_data_sources
         ):

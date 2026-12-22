@@ -113,7 +113,7 @@ async def prepare_retriever(rcfg: RagRunConfig, state: "PipelineState") -> None:
     state.config = up.RetrievalConfig(
         max_results=state.retrieval_top_k,
         min_score=state.retrieval_min_score,
-        workspace_vector_scope=state.workspace_id is not None and rcfg.scope.include_media_ids is not None,
+        workspace_vector_scope=state.vector_selection is not None,
         vector_selection=state.vector_selection,
         require_existing_index=rcfg.runtime.evaluation_fixed_base or arm_query_vector is not None,
         query_vector=arm_query_vector,
@@ -314,7 +314,7 @@ async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") ->
         try:
             media_retr = state.retriever.retrievers.get(up.DataSource.MEDIA_DB)
             if media_retr and hasattr(media_retr, "retrieve_hybrid"):
-                if state.hyde_query and media_retr._uses_selected_chroma(rcfg.scope.include_media_ids):
+                if state.hyde_query and media_retr._uses_selected_chroma():
                     hyde_docs = await state.retriever.retrieve(
                         query=state.hyde_query,
                         sources=[up.DataSource.MEDIA_DB],

@@ -286,6 +286,16 @@ class PipelineState:
                 index_namespace=self.retrieval_index_namespace,
             )
 
+    def workspace_vector_options(self) -> dict[str, Any]:
+        """Retrieval settings only an enabled workspace adds; every other pass keeps its own defaults."""
+        if self.vector_selection is None:
+            return {}
+        return {
+            "workspace_vector_scope": True,
+            "vector_selection": self.vector_selection,
+            "hybrid_alpha": self.hybrid_alpha,
+        }
+
     def filter_vector_selection(self, documents: list[up.Document]) -> list[up.Document]:
         """Recheck buffered evidence after a pass may have invalidated the request pin."""
         selection = self.vector_selection

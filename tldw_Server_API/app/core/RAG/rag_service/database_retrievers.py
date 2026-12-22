@@ -11,6 +11,7 @@ import contextlib
 import copy
 import heapq
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -68,7 +69,7 @@ from tldw_Server_API.app.core.Embeddings.provider_resolution import (
 from tldw_Server_API.app.core.Kanban.vector_search import create_kanban_vector_search
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
 from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
-from tldw_Server_API.app.core.testing import is_production_like_env
+from tldw_Server_API.app.core.testing import is_production_like_env, is_truthy
 
 from .hyde import _embed_texts_via_runtime
 from .retrieval_plan import RetrievalPlan
@@ -2413,11 +2414,15 @@ class MediaDBRetriever(BaseRetriever):
             )
         return None
 
-    def _uses_selected_chroma(self, allowed_media_ids: Any) -> bool:
-        """Include a missing store so a scoped vector miss cannot masquerade as FTS."""
+    def _uses_selected_chroma(self) -> bool:
+        """Only an enabled workspace needs publication proofs; ordinary vectors have none.
+
+        A missing store counts, so a scoped vector miss cannot masquerade as FTS.
+        """
         return (
-            not self.config.require_existing_index
-            and (self.config.workspace_vector_scope or allowed_media_ids is not None)
+            self.config.workspace_vector_scope
+            and is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED"))
+            and not self.config.require_existing_index
             and (self.vector_store is None or isinstance(self.vector_store, ChromaDBAdapter))
         )
 
@@ -2530,7 +2535,7 @@ class MediaDBRetriever(BaseRetriever):
         """
         allow_fts_fallback = kwargs.pop("allow_fts_fallback", True)
         vector_store = self.vector_store
-        selected = self._uses_selected_chroma(kwargs.get("allowed_media_ids"))
+        selected = self._uses_selected_chroma()
         selection = self.config.vector_selection if selected else None
         if selection is not None and selection.invalidated:
             return []
@@ -3016,7 +3021,7 @@ class MediaDBRetriever(BaseRetriever):
         """
         def _merge(fts: list[Document], vectors: list[Document]) -> list[Document]:
             selection = None
-            if self._uses_selected_chroma(kwargs.get("allowed_media_ids")):
+            if self._uses_selected_chroma():
                 selection = self.config.vector_selection
                 if selection is not None and selection.invalidated:
                     vectors = []

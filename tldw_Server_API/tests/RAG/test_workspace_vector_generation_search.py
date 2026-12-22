@@ -22,6 +22,7 @@ pytestmark = pytest.mark.asyncio
 @pytest_asyncio.fixture
 async def media(tmp_path, monkeypatch):
     monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", "true")
     monkeypatch.setitem(config.settings, "HYDE_ENABLED", False)
     storage = {"USER_DB_BASE_DIR": str(tmp_path), "chroma_client_settings": {"backend": "persistent"}}
     store = ChromaDBAdapter(VectorStoreConfig(VectorStoreType.CHROMADB, {}, 2, user_id="43"))
@@ -29,6 +30,7 @@ async def media(tmp_path, monkeypatch):
     await store.initialize()
     monkeypatch.setattr(retrieval, "create_from_settings_for_user", lambda *_: store)
     retriever = retrieval.MediaDBRetriever(None, user_id="43", media_db=object())
+    retriever.config.workspace_vector_scope = True
     monkeypatch.setattr(retrieval, "_embed_texts_via_runtime", AsyncMock(return_value=[[1.0, 0.0]]))
     models = {
         f"local_api:{name}": {"provider": "local_api", "api_url": "http://localhost:9999/v1"}
@@ -45,10 +47,17 @@ async def media(tmp_path, monkeypatch):
         await store.close()
 
 
-async def test_missing_proof_is_vector_miss_but_hybrid_keeps_text(media, monkeypatch):
-    media.vector_store.manager.publish_media_vectors(
-        1, 1, texts=["uncertified"], embeddings=[[1.0, 0.0]], metadatas=[{"media_id": "1"}], model="fixture"
-    )
+def embed_ordinarily(media, *ids):
+    """Index the way ingestion does: a complete Media generation without workspace provenance."""
+    for generation, mid in enumerate(ids, 1):
+        media.vector_store.manager.publish_media_vectors(
+            mid, generation, texts=[f"ordinary {mid}"], embeddings=[[1.0, 0.0]],
+            metadatas=[{"media_id": str(mid), "kind": "chunk"}], model="fixture",
+        )
+
+
+async def test_ordinary_vectors_miss_in_an_enabled_workspace_but_hybrid_keeps_text(media, monkeypatch):
+    embed_ordinarily(media, 1)
     text = retrieval.Document(id="text", content="lexical", source=retrieval.DataSource.MEDIA_DB, score=1, metadata={})
     lexical = AsyncMock(return_value=[text])
     monkeypatch.setattr(media, "_retrieve_fts", lexical)
@@ -59,6 +68,36 @@ async def test_missing_proof_is_vector_miss_but_hybrid_keeps_text(media, monkeyp
     assert docs[0].metadata["retrieval_mode"] == "fts"
     lexical.assert_awaited_once()
     retrieval._embed_texts_via_runtime.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("enabled", "workspace"), [(False, False), (False, True), (True, False)])
+async def test_chosen_documents_find_ordinary_vectors_outside_an_enabled_workspace(
+    media, monkeypatch, enabled, workspace,
+):
+    """Search over chosen documents needs no workspace proof, and stays inside the choice."""
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", str(enabled))
+    media.config.workspace_vector_scope = workspace
+    embed_ordinarily(media, 1, 2, 3)
+    monkeypatch.setattr(media, "_retrieve_fts", AsyncMock(return_value=[]))
+
+    async def found(search, *ids):
+        return {doc.content for doc in await search("query", allowed_media_ids=list(ids))}
+
+    for search in (media._retrieve_vector, media.retrieve_hybrid):
+        assert await found(search, 1) == {"ordinary 1"}
+        assert await found(search, 1, 2) == {"ordinary 1", "ordinary 2"}
+        # Not in this owner's library.
+        assert await found(search, 99) == set()
+    docs = await media._retrieve_vector("query", allowed_media_ids=[1])
+    assert "retrieval_mode" not in docs[0].metadata
+
+
+async def test_missing_store_still_falls_back_to_text_when_disabled(media, monkeypatch):
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", "false")
+    media.vector_store = None
+    text = retrieval.Document(id="text", content="lexical", metadata={})
+    monkeypatch.setattr(media, "_retrieve_fts", AsyncMock(return_value=[text]))
+    assert await media._retrieve_vector("query", allowed_media_ids=[1]) == [text]
 
 
 def publish(media, generation, *, mid=1, model="alpha", kind="chunk"):

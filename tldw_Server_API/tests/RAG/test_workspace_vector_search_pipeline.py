@@ -14,6 +14,7 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.fixture
 def pipeline(monkeypatch):
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", "true")
     cache = MagicMock()
     retriever = MagicMock()
     retriever.retrieve = AsyncMock(
@@ -25,11 +26,11 @@ def pipeline(monkeypatch):
     return cache, retriever
 
 
-async def _run(ids, *, top_k=1, query="selected evidence", **kwargs):
+async def _run(ids, *, top_k=1, query="selected evidence", workspace_id="research-1", **kwargs):
     return await up.unified_rag_pipeline(
         query=query,
         sources=["media_db"],
-        workspace_id="research-1",
+        workspace_id=workspace_id,
         include_media_ids=ids,
         top_k=top_k,
         enable_cache=True,
@@ -58,6 +59,24 @@ async def test_selected_hyde_embeds_only_through_the_pinned_media_search(pipelin
     assert extra["config"].workspace_vector_scope
     assert extra["config"].vector_selection is not None
     assert extra["config"].vector_selection is base["config"].vector_selection
+
+
+@pytest.mark.parametrize(("enabled", "workspace"), [(False, "research-1"), (True, None)])
+async def test_ordinary_selection_keeps_the_original_passes(pipeline, monkeypatch, enabled, workspace):
+    """Without an enabled workspace, HyDE precomputes its vector and no pass carries a generation pin."""
+    _, retriever = pipeline
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", str(enabled))
+    embed = AsyncMock(return_value=[1.0, 0.0])
+    monkeypatch.setattr(up, "generate_hypothetical_answer", MagicMock(return_value="hypothesis"))
+    monkeypatch.setattr(up, "hyde_embed_text", embed)
+    result = await _run([7], workspace_id=workspace, search_mode="hybrid", enable_hyde=True)
+
+    embed.assert_awaited_once_with("hypothesis")
+    assert retriever.retrieve.await_count == 1, result.errors
+    config = retriever.retrieve.await_args.kwargs["config"]
+    assert not config.workspace_vector_scope and config.vector_selection is None
+    extra = retriever.retrievers[DataSource.MEDIA_DB].retrieve_hybrid.await_args.kwargs
+    assert extra.keys() == {"query", "alpha", "index_namespace", "query_vector"}
 
 
 async def test_selected_custom_store_hyde_uses_precomputed_vector(pipeline, monkeypatch):
