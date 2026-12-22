@@ -1143,6 +1143,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_chunking_template_endpoint_errors.py
               tldw_Server_API/tests/Chunking/test_ebook_front_matter.py
+              tldw_Server_API/tests/Chunking/test_ebook_marker_worker.py
           - name: ai-chunking-templates
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestDatabaseOperations
@@ -2967,6 +2968,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_chunking_template_endpoint_errors.py
               tldw_Server_API/tests/Chunking/test_ebook_front_matter.py
+              tldw_Server_API/tests/Chunking/test_ebook_marker_worker.py
           - name: ai-chunking-templates
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestDatabaseOperations
@@ -4511,6 +4513,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_chunking_regressions.py
               tldw_Server_API/tests/Chunking/test_chunking_template_endpoint_errors.py
               tldw_Server_API/tests/Chunking/test_ebook_front_matter.py
+              tldw_Server_API/tests/Chunking/test_ebook_marker_worker.py
           - name: ai-chunking-templates
             paths: >-
               tldw_Server_API/tests/Chunking/test_chunking_templates.py::TestDatabaseOperations
