@@ -327,7 +327,7 @@ ONNX supports single-waveform exports and recurrent exports with `input`, option
 - `default_streaming_transcription_model` (str): WebSocket streaming default model id when clients omit `model` (default: `auto`; resolves to `parakeet-mlx` on macOS and `parakeet-tdt-0.6b-v3-onnx` on Linux/Windows; legacy alias `parakeet-onnx` is still accepted).
 - `default_transcriber` (str): legacy provider default (`faster-whisper|parakeet|canary|...`) used for compatibility when explicit model defaults are absent.
 - `nemo_model_variant` (str), `nemo_device` (str), `nemo_cache_dir` (path)
-- `nemo_chunk_duration|nemo_overlap_duration` (sec): longest chunk, and how far back from its end the Parakeet ONNX route looks for a pause to split at (its chunks do not overlap).
+- `nemo_chunk_duration|nemo_overlap_duration` (sec): longest chunk, and how far back from its end the Parakeet ONNX route looks for a pause to split at, up to a quarter of the chunk (its chunks do not overlap).
 - `parakeet_onnx_model_id` (str): Hugging Face repository id used by Parakeet ONNX loader (default: `istupakov/parakeet-tdt-0.6b-v3-onnx`).
 - `parakeet_onnx_revision` (str|empty): optional pinned revision/commit for deterministic ONNX downloads. Graphs, external data and tokenizer files are fetched together from that revision. A complete cached Hub snapshot works offline.
   - A local standalone export needs exactly one top-level ONNX graph with a waveform or feature input and a primary output of token IDs or vocabulary logits. Install its matching `tokenizer.json`, `vocab.json` or `vocab.txt` beside it. A full Hugging Face tokenizer uses its exported decoder. When several vocabulary files are present, their token IDs must agree.

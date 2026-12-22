@@ -424,13 +424,16 @@ def _prepare_onnx_inputs(
         tensor = _prepare_waveform_input(audio)
         length = valid_samples
     else:
-        features = get_mel_features(audio, sample_rate)
+        # Padding must not reach the extractor: silence would skew its normalisation.
+        features = get_mel_features(audio[:valid_samples], sample_rate)
         if features.size == 0:
             return None
-        tensor = np.expand_dims(features, axis=0)
         length = features.shape[0]
-        if layout.lengths and valid_samples < len(audio):
-            length = _mel_frame_count(valid_samples, centered=_optional_librosa() is not None)
+        padding = _mel_frame_count(len(audio), centered=_optional_librosa() is not None) - length
+        if padding > 0:
+            # Each band's lowest level reads as quiet to graphs without a length input.
+            features = np.pad(features, ((0, padding), (0, 0)), mode="minimum")
+        tensor = np.expand_dims(features, axis=0)
 
     inputs = {layout.signal: tensor} if layout.signal is not None else {}
     for key in layout.lengths:
@@ -680,8 +683,9 @@ def _chunk_spans(
 
     'middle' ends each chunk at the quietest point of its last overlap_duration
     seconds and starts the next one there. The recogniser returns plain text, so
-    text heard twice in an overlap cannot be located and removed reliably. Other
-    algorithms keep fixed, overlapping chunks.
+    text heard twice in an overlap cannot be located and removed reliably. The
+    last chunk keeps at least the searched length, so it is not a sliver without
+    context. Other algorithms keep fixed, overlapping chunks.
     """
     total = len(audio)
     chunk = max(1, int(chunk_duration * sample_rate))
@@ -691,12 +695,12 @@ def _chunk_spans(
         count = max(1, int(np.ceil((total - overlap) / stride)))
         return [(i * stride, min(i * stride + chunk, total)) for i in range(count)]
 
-    # Searching at most half a chunk keeps every chunk at least half full.
-    search = min(overlap, chunk // 2)
+    # Searching at most a quarter chunk keeps all but the last at least half full.
+    search = min(overlap, chunk // 4)
     spans: list[tuple[int, int]] = []
     start = 0
     while total - start > chunk:
-        limit = start + chunk
+        limit = min(start + chunk, total - search)
         end = _quietest_sample(audio, limit - search, limit, sample_rate) if search else limit
         spans.append((start, end))
         start = end

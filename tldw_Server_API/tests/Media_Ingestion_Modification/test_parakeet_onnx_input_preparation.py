@@ -69,6 +69,15 @@ def test_wav_uses_target_frame_clock(tmp_path, monkeypatch, rate, target, channe
     )
 
 
+def _assert_padded_features(actual, real, padded):
+    """Features describe the real audio alone; the filler repeats each band's lowest level."""
+    features = parakeet.get_mel_features(real, 16000)
+    assert actual.shape == parakeet.get_mel_features(padded, 16000).shape  # nosec B101
+    np.testing.assert_array_equal(actual[: len(features)], features, strict=True)
+    filler = actual[len(features) :]
+    np.testing.assert_array_equal(filler, np.broadcast_to(features.min(axis=0), filler.shape))
+
+
 def _session(monkeypatch, name, rank):
     metadata = [
         SimpleNamespace(name="seq_len", shape=[1]),
@@ -126,7 +135,7 @@ def test_feature_graph_preserves_ordered_features_and_valid_frames(monkeypatch, 
     for start in range(0, len(samples), width):
         window = samples[start : start + width]
         padded = np.pad(window, (0, width - len(window)))
-        expected.append((parakeet.get_mel_features(padded, 16000)[None], len(parakeet.get_mel_features(window, 16000))))
+        expected.append((window, padded))
     session = _session(monkeypatch, "audio_signal", 3)
     extract = Mock(wraps=parakeet.get_mel_features)
     monkeypatch.setattr(parakeet, "get_mel_features", extract)
@@ -134,12 +143,13 @@ def test_feature_graph_preserves_ordered_features_and_valid_frames(monkeypatch, 
         samples, 16000, chunk_duration=chunk_size / 16000 if chunk_size else None, overlap_duration=0
     )
     assert result == " ".join(["heard"] * len(expected))  # nosec B101
-    for call, (features, frames) in zip(session.run.call_args_list, expected, strict=True):
+    assert extract.call_count == len(expected)  # nosec B101
+    for call, (window, padded) in zip(session.run.call_args_list, expected, strict=True):
         feed = call.args[1]
-        np.testing.assert_array_equal(feed["audio_signal"], features, strict=True)
+        _assert_padded_features(feed["audio_signal"][0], window, padded)
+        frames = len(parakeet.get_mel_features(window, 16000))
         np.testing.assert_array_equal(feed["seq_len"], np.array([frames], dtype=np.int64), strict=True)
         assert feed["batch_size"].tolist() == [1]  # nosec B101
-    assert extract.call_count == len(expected)  # nosec B101
     session.get_inputs.assert_called_once_with()
 
 
@@ -192,5 +202,5 @@ def test_installed_librosa_stereo_feature_windows(tmp_path, monkeypatch):
     for start, call in zip(range(0, len(mono), 1600), session.run.call_args_list, strict=True):
         real = mono[start : start + 1600]
         padded = np.pad(real, (0, 1600 - len(real)))
-        np.testing.assert_array_equal(call.args[1]["features"][0], parakeet.get_mel_features(padded, target))
+        _assert_padded_features(call.args[1]["features"][0], real, padded)
         assert call.args[1]["seq_len"].item() == len(parakeet.get_mel_features(real, target))  # nosec B101
