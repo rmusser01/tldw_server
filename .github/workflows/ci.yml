@@ -1305,6 +1305,7 @@ jobs:
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_secondary_retrieval.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py
@@ -3130,6 +3131,7 @@ jobs:
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_secondary_retrieval.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py
@@ -4674,6 +4676,7 @@ jobs:
           - name: rag-new-integration-agentic
             paths: >-
               tldw_Server_API/tests/RAG_NEW/integration/test_agentic_evidence_limits_api.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_agentic_secondary_retrieval.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_agentic_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_agent_loop.py
               tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py
