@@ -116,14 +116,32 @@ class RGSimpleMiddleware:
 
     async def _ensure_loader_matches_env(self, request: Request) -> None:
         """Apply a configured file change without replacing the active governor's loader."""
-        if not os.getenv("RG_POLICY_PATH"):
+        env_path = os.getenv("RG_POLICY_PATH")
+        if not env_path:
             return
+        state = request.app.state
+        env_store = (os.getenv("RG_POLICY_STORE") or "").strip().lower()
+        if env_store not in {"", "file"}:
+            return
+        loader = getattr(state, "rg_policy_loader", None)
+        if loader is not None and getattr(state, "rg_policy_store", None) == "file":
+            if (
+                getattr(state, "rg_policy_retry_store", None) is None
+                and getattr(state, "rg_policy_env_path", None) == env_path
+            ):
+                return
+            if getattr(state, "rg_policy_failed_env_path", None) == env_path:
+                return
         from .policy_loader import desired_policy_store, publish_policy
 
         try:
             if desired_policy_store(request.app) == "file":
                 await publish_policy(request.app, "file")
+                state.rg_policy_env_path = env_path
+                state.rg_policy_failed_env_path = None
         except Exception:  # noqa: BLE001 - retain the last good policy on a failed read
+            if getattr(state, "rg_policy_loader", None) is not None and getattr(state, "rg_policy_store", None) == "file":
+                state.rg_policy_failed_env_path = env_path
             logger.debug("Resource governor policy file refresh failed")
 
     def _derive_policy_id(self, request: Request, *, ingress_path: str | None = None) -> str | None:

@@ -213,7 +213,9 @@ async def upsert_policy(
                 expected_version = 0
             elif body.version is None or body.version < 1:
                 return JSONResponse({"detail": "Updating a policy requires its current version."}, status_code=422)
-            await admin.write_policy_if_current(policy_id, body.payload, 0 if body.mode == "create" else int(body.version))
+            else:
+                expected_version = int(body.version)
+            await admin.write_policy_if_current(policy_id, body.payload, expected_version)
         refresh = await _refresh_after_write("upsert")
         return JSONResponse({"status": "ok", "policy_id": policy_id, "refresh": refresh})
     except PolicyVersionConflictError:

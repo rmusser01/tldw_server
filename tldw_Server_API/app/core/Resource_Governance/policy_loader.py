@@ -353,6 +353,8 @@ async def publish_policy(app: Any, store: str, *, force: bool = False) -> Policy
             snapshot = await loader.load_once()
         state.rg_policy_store = store
         state.rg_policy_retry_store = None
+        state.rg_policy_env_path = os.getenv("RG_POLICY_PATH") if store == "file" else None
+        state.rg_policy_failed_env_path = None
         if snapshot is not None:
             state.rg_policy_version = snapshot.version
             state.rg_policy_count = len(snapshot.policies)

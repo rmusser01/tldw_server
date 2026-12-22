@@ -184,3 +184,83 @@ async def test_configured_database_recovers_after_startup_fallback(live, monkeyp
     await catalog.upsert_policy("probe", {"requests": {"rpm": 1}}, version=6)
     assert (await client.get(URL)).json()["version"] == 6
     assert await _two_requests(running, "user:recovery") == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_authnz_policy_store_wraps_asyncpg_and_authnz_database_errors(tmp_path, monkeypatch):
+    """PostgreSQL driver and AuthNZ database errors trigger fallback_on_startup and refresh retry."""
+    import asyncpg
+
+    from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
+    from tldw_Server_API.app.core.Resource_Governance.authnz_policy_store import AuthNZPolicyStore
+    from tldw_Server_API.app.core.Resource_Governance.policy_loader import PolicyLoader, PolicyReloadConfig
+
+    policy_file = tmp_path / "fallback.yaml"
+    policy_file.write_text("schema_version: 1\npolicies:\n  probe:\n    requests:\n      rpm: 3\n")
+    monkeypatch.setenv("RG_POLICY_PATH", str(policy_file))
+    monkeypatch.delenv("RG_POLICY_STORE", raising=False)
+
+    for err in (asyncpg.UndefinedTableError("rg_policies missing"), AuthNZDatabaseError("pool unavailable")):
+        class _FailingPool:
+            def __init__(self, exc: BaseException) -> None:
+                self._exc = exc
+
+            async def fetchall(self, *_args, **_kwargs):
+                raise self._exc
+
+        store = AuthNZPolicyStore(pool=_FailingPool(err))
+        with pytest.raises(RuntimeError, match="Policy store unavailable"):
+            await store.get_latest_policy()
+
+        loader = PolicyLoader(
+            str(policy_file),
+            PolicyReloadConfig(enabled=False),
+            store=store,
+        )
+        loader.fallback_on_startup = True
+        snap = await loader.load_once()
+        assert "probe" in snap.policies
+
+
+@pytest.mark.asyncio
+async def test_middleware_fast_path_skips_lock_and_path_resolution_when_env_unchanged(tmp_path, monkeypatch):
+    """Repeated requests with unchanged RG_POLICY_PATH avoid lock acquisition and filesystem syscalls."""
+    from types import SimpleNamespace
+
+    from tldw_Server_API.app.core.Resource_Governance import policy_loader
+    from tldw_Server_API.app.core.Resource_Governance.middleware_simple import RGSimpleMiddleware
+
+    policy_file = tmp_path / "rg.yaml"
+    policy_file.write_text("schema_version: 1\npolicies:\n  probe:\n    requests:\n      rpm: 5\n")
+    monkeypatch.setenv("RG_POLICY_PATH", str(policy_file))
+    monkeypatch.delenv("RG_POLICY_STORE", raising=False)
+
+    app = SimpleNamespace(state=SimpleNamespace())
+    req = SimpleNamespace(app=app)
+    mw = RGSimpleMiddleware(app=lambda *_a, **_k: None)
+
+    await mw._ensure_loader_matches_env(req)
+    assert getattr(app.state, "rg_policy_env_path", None) == str(policy_file)
+
+    calls = 0
+    real_publish = policy_loader.publish_policy
+
+    async def _counting_publish(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return await real_publish(*args, **kwargs)
+
+    monkeypatch.setattr(policy_loader, "publish_policy", _counting_publish)
+    await mw._ensure_loader_matches_env(req)
+    await mw._ensure_loader_matches_env(req)
+    assert calls == 0
+
+    # Broken new path fails once and does not retry synchronously on every subsequent request.
+    broken = tmp_path / "broken.yaml"
+    broken.write_text(":::bad: [yaml")
+    monkeypatch.setenv("RG_POLICY_PATH", str(broken))
+    await mw._ensure_loader_matches_env(req)
+    assert calls == 1
+    await mw._ensure_loader_matches_env(req)
+    await mw._ensure_loader_matches_env(req)
+    assert calls == 1

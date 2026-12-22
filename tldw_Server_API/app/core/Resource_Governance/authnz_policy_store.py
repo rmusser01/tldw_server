@@ -9,8 +9,19 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
+from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDatabaseError
 
-_STORE_NONCRITICAL_EXCEPTIONS = (
+try:
+    import asyncpg
+except ImportError:  # pragma: no cover - optional Postgres driver
+    asyncpg = None  # type: ignore[assignment]
+
+_PG_STORE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    (asyncpg.PostgresError, asyncpg.InterfaceError) if asyncpg is not None else ()
+)
+
+_STORE_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    AuthNZDatabaseError,
     ConnectionError,
     OSError,
     RuntimeError,
@@ -18,6 +29,7 @@ _STORE_NONCRITICAL_EXCEPTIONS = (
     TimeoutError,
     TypeError,
     ValueError,
+    *_PG_STORE_EXCEPTIONS,
 )
 _ROW_PARSE_EXCEPTIONS = (
     AttributeError,
