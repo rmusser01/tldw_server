@@ -2916,20 +2916,25 @@ class WatchlistsDatabase:
                 params.extend(ids)
         if health_status:
             normalized_health = str(health_status).strip().lower()
+            # Bind the patterns: psycopg reads a literal % in parameterised SQL as a placeholder.
             error_predicate = (
                 "(COALESCE(consec_errors, 0) > 0 "
-                "OR LOWER(COALESCE(status, '')) LIKE 'error%' "
-                "OR LOWER(COALESCE(status, '')) LIKE 'partial:%' "
+                "OR LOWER(COALESCE(status, '')) LIKE ? "
+                "OR LOWER(COALESCE(status, '')) LIKE ? "
                 "OR LOWER(COALESCE(status, '')) IN ('deferred', 'forum_disabled'))"
             )
             if normalized_health == "paused":
-                where.append("active = 0 AND LOWER(COALESCE(status, '')) LIKE 'paused%'")
+                where.append("active = 0 AND LOWER(COALESCE(status, '')) LIKE ?")
+                params.append("paused%")
             elif normalized_health == "inactive":
-                where.append("active = 0 AND LOWER(COALESCE(status, '')) NOT LIKE 'paused%'")
+                where.append("active = 0 AND LOWER(COALESCE(status, '')) NOT LIKE ?")
+                params.append("paused%")
             elif normalized_health == "error":
                 where.append(f"active = 1 AND {error_predicate}")
+                params.extend(["error%", "partial:%"])
             elif normalized_health == "healthy":
                 where.append(f"active = 1 AND NOT {error_predicate}")
+                params.extend(["error%", "partial:%"])
         return " AND ".join(where), params
 
     def list_collection_feeds(self, *, q: str | None, limit: int, offset: int) -> tuple[list[SourceRow], int]:
@@ -4352,9 +4357,9 @@ class WatchlistsDatabase:
             batch_where = [
                 run_where_sql,
                 "sr.stats_json IS NOT NULL",
-                "(LOWER(sr.stats_json) LIKE '%\"source_errors\"%' OR LOWER(sr.stats_json) LIKE '%error%' OR LOWER(sr.stats_json) LIKE '%partial:%')",
+                "(LOWER(sr.stats_json) LIKE ? OR LOWER(sr.stats_json) LIKE ? OR LOWER(sr.stats_json) LIKE ?)",
             ]
-            batch_params = list(run_params)
+            batch_params = [*run_params, '%"source_errors"%', "%error%", "%partial:%"]
             if last_seen_id is not None:
                 batch_where.append("sr.id > ?")
                 batch_params.append(last_seen_id)
@@ -4531,11 +4536,11 @@ class WatchlistsDatabase:
                    s.last_scraped_at, s.updated_at
             FROM sources s
             WHERE {src_where_sql}
-              AND LOWER(COALESCE(s.status, '')) LIKE 'paused%'
+              AND LOWER(COALESCE(s.status, '')) LIKE ?
             ORDER BY COALESCE(s.updated_at, s.created_at) DESC, s.id DESC
             LIMIT 10
             """,  # nosec B608
-            tuple(src_params),
+            (*src_params, "paused%"),
         ).rows
         paused_sources = [
             {
