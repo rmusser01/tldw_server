@@ -10,7 +10,8 @@ import type {
   StepCategory,
   ConfigFieldSchema,
   PortDefinition,
-  WorkflowStepTypeInfo
+  WorkflowStepTypeInfo,
+  WorkflowNode
 } from "@/types/workflow-editor"
 
 // Re-export for consumers
@@ -1528,6 +1529,12 @@ export const getStepMetadata = (
   registry: StepRegistry = BASE_STEP_REGISTRY
 ): StepTypeMetadata | undefined =>
   registry[type] || createFallbackMetadata(type)
+
+/** A step's name in messages: its label, else its type's name; never its id. */
+export const stepLabel = (node: WorkflowNode, registry: StepRegistry = BASE_STEP_REGISTRY): string =>
+  (node.data.label ?? "").trim() ||
+  getStepMetadata(node.data.stepType, registry)?.label ||
+  node.data.stepType
 
 export const getStepsByCategory = (
   category: StepCategory,

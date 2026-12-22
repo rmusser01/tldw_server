@@ -64,6 +64,40 @@ describe("nameStepsInMessage", () => {
     })
   })
 
+  it("renames a quoted id only where the message names a step", () => {
+    const nodes = [{ id: "message", data: { label: "Log" } }] as WorkflowNode[]
+    expect(nameStepsInMessage("Invalid config for step 'message': missing required field 'message'", nodes, nameOf)).toEqual({
+      message: `Invalid config for step "Log": missing required field 'message'`,
+      stepIds: ["message"]
+    })
+  })
+
+  it("leaves a quoted id that does not follow 'step'", () => {
+    const nodes = [{ id: "message", data: { label: "Log" } }] as WorkflowNode[]
+    expect(nameStepsInMessage("unknown field 'message'", nodes, nameOf)).toEqual({ message: "unknown field 'message'", stepIds: [] })
+  })
+
+  it("names both steps in a routing message", () => {
+    const nodes = [{ id: "a", data: { label: "First" } }, { id: "b", data: { label: "Second" } }] as WorkflowNode[]
+    expect(nameStepsInMessage("Step 'a' on_success points to unknown step 'b'", nodes, nameOf)).toEqual({
+      message: `Step "First" on_success points to unknown step "Second"`,
+      stepIds: ["a", "b"]
+    })
+  })
+
+  it("names an unlabelled step by its type in a compile error", () => {
+    const value = canvas(1)
+    const step = value.nodes.find((node) => node.id === "step-0")!
+    step.data = { ...step.data, label: "", stepType: "branch" }
+    expect(() => compileWorkflowCanvas(value)).toThrow("Unsupported routing or configuration in Branch.")
+  })
+
+  it("labels a reopened unnamed step by its type", () => {
+    const definition = { name: "Plain", version: 1, steps: [{ id: "s1", type: "wait_for_human", config: {} }] }
+    const reopened = reopenWorkflowDefinition({ id: 4, name: "Plain", version: 1, is_active: true, definition } as never)
+    expect(reopened.nodes.find((node) => node.id === "s1")?.data.label).toBe("Human Approval")
+  })
+
   it("lets the longer of two overlapping ids name its own step", () => {
     const nodes = [{ id: "a", data: { label: "First" } }, { id: "a'b", data: { label: "Second" } }] as WorkflowNode[]
     expect(nameStepsInMessage("Invalid config for step 'a'b': missing required field 'message'", nodes, nameOf)).toEqual({

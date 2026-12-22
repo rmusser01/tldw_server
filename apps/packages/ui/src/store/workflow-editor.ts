@@ -53,6 +53,7 @@ import {
   BASE_STEP_REGISTRY,
   buildStepRegistry,
   getStepMetadata,
+  stepLabel,
   humanizeStepType,
   type StepRegistry
 } from "@/services/workflow-editor/step-registry"
@@ -324,12 +325,6 @@ const initialState = {
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
-
-/** A step's name in messages: its label, else its type's name; never its id. */
-export const stepLabel = (node: WorkflowNode, registry: StepRegistry): string =>
-  node.data.label.trim() ||
-  getStepMetadata(node.data.stepType, registry)?.label ||
-  node.data.stepType
 
 const generateId = () =>
   `node-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`

@@ -29,22 +29,29 @@ import { message } from "antd"
 
 import { getComputedTokens } from "@/themes/runtime-tokens"
 import type { WorkflowStepType, WorkflowNode, WorkflowNodeData, WorkflowEdge } from "@/types/workflow-editor"
-import { stepLabel, useWorkflowEditorStore } from "@/store/workflow-editor"
+import { useWorkflowEditorStore } from "@/store/workflow-editor"
 import { buildWorkflowNodeTypes } from "./nodes/WorkflowNode"
-import { getStepMetadata, type StepRegistry } from "@/services/workflow-editor/step-registry"
+import { getStepMetadata, stepLabel, type StepRegistry } from "@/services/workflow-editor/step-registry"
 import { refusedDragReason, validateWorkflowConnection } from "./connection-validation"
 import { isEditableTarget } from "@/utils/editable-target"
 
-/** Gives each edge a screen-reader name from its end nodes' labels. */
+/** Gives each edge a screen-reader name from its end nodes' labels, and the output it leaves when its step has more than one. */
 export const labelEdges = (
   edges: WorkflowEdge[],
   nodes: WorkflowNode[],
   registry: StepRegistry
 ): WorkflowEdge[] => {
+  const byId = new Map(nodes.map((n) => [n.id, n]))
   const labels = new Map(nodes.map((n) => [n.id, stepLabel(n, registry)]))
+  const outputOf = (e: WorkflowEdge) => {
+    const source = byId.get(e.source)
+    const outputs = source ? getStepMetadata(source.data.stepType, registry)?.outputs ?? [] : []
+    const output = outputs.length > 1 ? outputs.find((o) => o.id === e.sourceHandle) : undefined
+    return output ? ` (${output.label})` : ""
+  }
   return edges.map((e) => ({
     ...e,
-    ariaLabel: `Connection from ${labels.get(e.source) ?? e.source} to ${labels.get(e.target) ?? e.target}`
+    ariaLabel: `Connection from ${labels.get(e.source) ?? e.source}${outputOf(e)} to ${labels.get(e.target) ?? e.target}`
   }))
 }
 

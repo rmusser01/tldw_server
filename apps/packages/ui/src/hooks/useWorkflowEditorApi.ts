@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
 import { compileWorkflowCanvas, nameStepsInMessage, reopenWorkflowDefinition, workflowCanvasKey, workflowInputSchema } from "@/services/workflow-editor-definition"
 import { controlWorkflowRun, getWorkflowDefinition, getWorkflowInvestigation, getWorkflowRun, getWorkflowRunSteps, listWorkflowDefinitions, preflightWorkflowDefinition, retryWorkflowRun, reviewWorkflowStep, runSavedWorkflow, saveWorkflowDefinition, type WorkflowRequestOptions } from "@/services/tldw/workflows"
-import { stepLabel, useWorkflowEditorStore, type WorkflowEditorState } from "@/store/workflow-editor"
+import { useWorkflowEditorStore, type WorkflowEditorState } from "@/store/workflow-editor"
+import { stepLabel } from "@/services/workflow-editor/step-registry"
 import type { SavedWorkflowDefinition, SavedWorkflowSummary, ServerWorkflowRun, WorkflowInputValidator, WorkflowRunStepSummary, StepExecutionState } from "@/types/workflow-editor"
 
 const terminal = (status: ServerWorkflowRun["status"]) => ["succeeded", "failed", "cancelled"].includes(status)
