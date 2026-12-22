@@ -88,7 +88,7 @@ class Owner:
     artifact: str
 
     def head(self) -> Head:
-        head = self.db.workspace_store.claim_reviews.head(self.workspace, self.artifact)
+        head: Head | None = self.db.workspace_store.claim_reviews.head(self.workspace, self.artifact)
         if not head:
             raise ReviewUnavailable
         return head

@@ -55,7 +55,7 @@ class ClaimReviewStore:
             "SELECT source_revision FROM workspaces WHERE id=? AND deleted=FALSE "
             "AND system_operation_state IS NULL AND native_chat_admission_closed=FALSE"
         )
-        params = (ws,)
+        params: tuple[str, ...] = (ws,)
         if self.db.backend_type == BackendType.POSTGRESQL:
             sql += " AND client_id=? FOR UPDATE"
             params += (owner,)
@@ -162,7 +162,7 @@ class ClaimReviewStore:
             return None
         if row["request_digest"] != fingerprint or not row["outcome_id"]:
             raise ReviewConflict
-        return row["outcome_id"]
+        return str(row["outcome_id"])
 
     @staticmethod
     def _record(
@@ -349,7 +349,8 @@ class ClaimReviewStore:
 
     def occurrences(self, base: Head, *, current: Inputs) -> list[dict]:
         """Return the bounded full-table projection only while all checked inputs still match."""
-        return self.checked_snapshot(base, current=current)[1]
+        rows: list[dict] = self.checked_snapshot(base, current=current)[1]
+        return rows
 
     @owns_chacha_checkouts
     def checked_snapshot(self, base: Head, *, current: Inputs) -> tuple[dict, list[dict]]:

@@ -61,7 +61,7 @@ class Evidence:
         by_id = {doc.id: (key, doc.content) for key, doc in self.documents.items()}
         passages = []
         for item in raw:
-            pair = by_id.get(item.get("doc_id"))
+            pair = by_id.get(item.get("doc_id") or "")
             snippet = item.get("snippet")
             if not pair or not isinstance(snippet, str) or not snippet.strip() or len(snippet) > 4000:
                 continue

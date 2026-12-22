@@ -302,7 +302,8 @@ async def _verify(item: Evidence, positions: list[Position], ask: Any) -> list[P
     for unit, position in zip(units, positions, strict=True):
         claim_id = f"{unit.unit_id}:c1"
         claim, report = by_id.get(claim_id), reports.get(unit.unit_id)
-        status, passages = VerificationStatus.UNVERIFIED.value, ()
+        status = VerificationStatus.UNVERIFIED.value
+        passages: tuple[Passage, ...] = ()
         if (
             claim
             and report

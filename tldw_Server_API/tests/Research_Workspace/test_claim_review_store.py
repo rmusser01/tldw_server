@@ -117,6 +117,8 @@ def test_sqlite_upgrade_preserves_untrusted_card_and_refuses_incomplete_schema(t
         old = CharactersRAGDB(path, "101")
         try:
             _create(old)
+            # The ledger tables do not exist yet, so an edit must not touch them.
+            old.workspace_store.update_workspace_artifact(*SCOPE, {"content": "new"}, expected_version=1)
         finally:
             old.close_connection()
     with _scope():

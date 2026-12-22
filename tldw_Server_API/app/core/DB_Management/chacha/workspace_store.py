@@ -180,15 +180,15 @@ class WorkspaceStore:
     def _invalidate_claim_reviews(self, conn: Any, workspace_id: str, artifact_id: str | None = None) -> None:
         """Fence pending checks and clear approval on a new version or soft deletion."""
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            if self._ctx.postgres_schema_version < 110:
+            if self._ctx.postgres_schema_version < 111:
                 return
-        elif self._ctx.code_schema_version < 104:
+        elif self._ctx.code_schema_version < 105:
             return
         query = (
             "UPDATE workspace_claim_ledgers SET current_run_id=NULL, revision=revision+1 "
             "WHERE owner_id=? AND workspace_id=?"
         )
-        params = (self._ctx.owner_user_id, workspace_id)
+        params: tuple[str, ...] = (self._ctx.owner_user_id, workspace_id)
         if artifact_id is not None:
             query += " AND artifact_id=?"
             params += (artifact_id,)

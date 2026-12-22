@@ -55,7 +55,7 @@ def _command(op: Reservation) -> IdempotentOperationCommand:
 def _job(jobs: Any, op: Reservation) -> dict:
     if not op.job_uuid:
         raise ReviewConflict
-    job = jobs.get_job_or_archived_by_uuid(op.job_uuid, domain=DOMAIN, owner_user_id=op.base.owner_id)
+    job: dict | None = jobs.get_job_or_archived_by_uuid(op.job_uuid, domain=DOMAIN, owner_user_id=op.base.owner_id)
     if (
         not job
         or job["uuid"] != op.job_uuid
@@ -168,7 +168,7 @@ async def execute(job: dict, jobs: Any, db: Any, media: Any) -> dict:
     store = RecheckStore(db)
     op, actual = _bound(job, jobs, store)
     lease = job.get("lease_id")
-    if not lease or actual.get("lease_id") != lease or not jobs.should_enforce_leases():
+    if not op.job_uuid or not lease or actual.get("lease_id") != lease or not jobs.should_enforce_leases():
         raise ReviewConflict
     base = op.base
     if store.head(base.workspace_id, base.artifact_id) != base:
@@ -209,7 +209,8 @@ async def execute(job: dict, jobs: Any, db: Any, media: Any) -> dict:
     with jobs.lock_live_lease(job["id"], lease) as valid:
         if not valid:
             raise ReviewConflict
-    return store.stage(op, run)
+    staged: dict = store.stage(op, run)
+    return staged
 
 
 def reconcile(job: dict, jobs: Any, db: Any, media: Any) -> str | None:
@@ -230,7 +231,8 @@ def reconcile(job: dict, jobs: Any, db: Any, media: Any) -> str | None:
         if store.head(op.base.workspace_id, op.base.artifact_id) != op.base:
             raise ReviewConflict
         current = claim_evidence.resolve(db, media, op.base).inputs
-        return store.publish(op, actual["result"], digest(token), current)
+        outcome: str = store.publish(op, actual["result"], digest(token), current)
+        return outcome
     except (ReviewConflict, ReviewUnavailable):
         store.supersede(op)
         return None

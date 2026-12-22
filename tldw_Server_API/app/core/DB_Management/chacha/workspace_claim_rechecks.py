@@ -98,7 +98,7 @@ class RecheckStore(ClaimReviewStore):
         fingerprint = digest(canonical(["recheck", asdict(base), targets]))
         with self.db.savepoint_transaction() as conn:
             live, _ = self._live(conn, base, inputs)
-            existing = self.lookup(base.ledger_id, operation, expected=base)
+            existing: Reservation | None = self.lookup(base.ledger_id, operation, expected=base)
             if existing:
                 if existing.fingerprint != fingerprint:
                     raise ReviewConflict
@@ -209,7 +209,7 @@ class RecheckStore(ClaimReviewStore):
             if not op or op.job_uuid != reservation.job_uuid:
                 raise ReviewConflict
             if op.outcome:
-                return op.outcome
+                return str(op.outcome)
             op.require_live(current)
             if live != base:
                 raise ReviewConflict

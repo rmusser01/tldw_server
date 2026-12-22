@@ -142,7 +142,7 @@ def table_rows(content: str) -> list[list[str]]:
     lines = [line.strip() for line in content.splitlines() if line.strip().startswith("|")]
     if len(lines) < 3 or not re.fullmatch(r"\|(?:\s*:?-{3,}:?\s*\|)+\s*", lines[1]):
         raise InvalidReview("Missing table header or body.")
-    rows = []
+    rows: list[list[str]] = []
     for line in lines:
         cells = [cell.strip() for cell in line.removeprefix("|").removesuffix("|").split("|")]
         if "\\|" in line or not all(cells) or (rows and len(cells) != len(rows[0])):
