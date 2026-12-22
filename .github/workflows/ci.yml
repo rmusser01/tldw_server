@@ -1049,6 +1049,7 @@ jobs:
               tldw_Server_API/tests/ChaChaNotesDB/test_quiz_*.py
               tldw_Server_API/tests/ChaChaNotesDB/test_quizzes_basic.py
               tldw_Server_API/tests/ChaChaNotesDB/test_source_review_plans*.py
+              tldw_Server_API/tests/ChaChaNotesDB/test_source_folder_key_diff.py
               tldw_Server_API/tests/ChaChaNotesDB/test_web_clipper_db.py
               tldw_Server_API/tests/ChaChaNotesDB/test_notes_link_migration_v58.py
               tldw_Server_API/tests/ChaChaNotesDB/test_notes_moodboard_studio_sync_migration_v61.py
