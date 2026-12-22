@@ -310,6 +310,17 @@ def test_disabled_indexing_keeps_a_ready_source_ready_during_another_ingest(monk
     assert result["summary"]["processing"] == 0
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("indexing", [False, True])
+def test_ingest_reports_the_same_readiness_as_the_status_page(monkeypatch, indexing) -> None:
+    from tldw_Server_API.app.core.Workspaces.status_projection import derive_workspace_source_media_status
+
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", str(indexing))
+    status = derive_workspace_source_media_status({"content": "text", "vector_processing": 1}, media_id=7)
+    assert status["state"] == ("partially_queryable" if indexing else "queryable")
+    assert status["readiness"]["vector_ready"] is not indexing
+
+
 @pytest.mark.integration
 def test_workspace_capabilities_fail_closed_without_queryable_sources(
     workspace_status_app,

@@ -68,7 +68,10 @@ const work = (
           vectorIndex: {
             availability: "needs_indexing", activity, reason: `vector_${activity}`, ...overrides
           },
-          job: { id: 31, uuid: predecessor_uuid, status: "queued", jobType }
+          job: {
+            id: 31, uuid: predecessor_uuid, status: "queued", jobType,
+            progressPercent: null, progressMessage: null, errorMessage: null
+          }
         }
       }}
       scopeKey="server/account/workspace"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import builtins
 import contextlib
 import copy
 import hmac
@@ -67,7 +68,7 @@ def _same_slides_jobs_key(left: object, right: object) -> bool:
 
 def exception_types(exc: BaseException) -> str:
     """Name what failed for a log line. Messages can hold source text, endpoints or credentials."""
-    if isinstance(exc, BaseExceptionGroup):
+    if isinstance(exc, builtins.BaseExceptionGroup):
         return ", ".join(exception_types(inner) for inner in exc.exceptions)
     return type(exc).__name__
 

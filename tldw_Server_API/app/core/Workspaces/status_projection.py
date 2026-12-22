@@ -38,12 +38,10 @@ def build_source_status_projection(
         jobs or [], complete=jobs is not None,
     )
     job_index = _build_job_index(workspace_id, sources, snapshot.jobs)
-    # Without workspace indexing, ordinary embeddings decide readiness as they always have.
-    indexing = is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED"))
     statuses = []
     active_jobs = {}
     for source in sources:
-        status = _build_source_status(source, media_db=media_db, job_index=job_index, indexing=indexing)
+        status = _build_source_status(source, media_db=media_db, job_index=job_index)
         if not snapshot.complete:
             status["vector_index"].update(activity="unknown", reason="jobs_unavailable")
         job = status["job"]
@@ -51,7 +49,7 @@ def build_source_status_projection(
             active_jobs[job["uuid"] or job["id"]] = job
         statuses.append(status)
     summary = _summarize_sources(statuses)
-    if not indexing:
+    if not _indexing_enabled():
         del summary["vector_search"]
         for status in statuses:
             del status["vector_index"]
@@ -81,12 +79,7 @@ def derive_workspace_source_media_status(
         "selected": True,
         "added_at": "",
     }
-    return _status_from_media(
-        source,
-        media,
-        media_db=media_db,
-        media_id=int(resolved_media_id or 0),
-    )
+    return _status_from_media(source, media)
 
 
 def build_workspace_capability_projection(
@@ -226,13 +219,12 @@ def _build_source_status(
     *,
     media_db: Any | None,
     job_index: dict[str, dict[str, Any]],
-    indexing: bool,
 ) -> dict[str, Any]:
     matched_job = job_index.get(str(source["id"]))
     media_id = _coerce_int(source.get("media_id"))
     media = _get_media(media_db, media_id) if media_id is not None and media_id > 0 else None
     media_status = (
-        _status_from_media(source, media, indexing=indexing)
+        _status_from_media(source, media)
         if media is not None and media_id is not None
         else None
     )
@@ -268,15 +260,16 @@ def _build_source_status(
             progress_message="Media item is missing or unavailable.",
         )
 
-    return media_status or _status_from_media(source, media, indexing=indexing)
+    return media_status or _status_from_media(source, media)
 
 
-def _status_from_media(
-    source: dict[str, Any],
-    media: dict[str, Any],
-    *,
-    indexing: bool,
-) -> dict[str, Any]:
+def _indexing_enabled() -> bool:
+    """Without workspace indexing, ordinary embeddings decide readiness as they always have."""
+    return is_truthy(os.getenv("WORKSPACE_VECTOR_INDEX_ENABLED"))
+
+
+def _status_from_media(source: dict[str, Any], media: dict[str, Any]) -> dict[str, Any]:
+    indexing = _indexing_enabled()
     source = {**source, "catalog_item_version": media.get("version")}
     text_ready = _media_has_text(media)
     chunking_status = str(media.get("chunking_status") or "").strip().lower()

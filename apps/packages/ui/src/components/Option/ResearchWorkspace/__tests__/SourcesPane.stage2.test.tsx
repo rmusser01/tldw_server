@@ -581,7 +581,7 @@ describe("SourcesPane Stage 2 source highlighting", () => {
     }
     workspaceStoreState.sources = [source]
     const submit = vi.fn()
-    const vectorCommands = { scopeKey: "owned", isCurrent: vi.fn(() => true), submit }
+    const vectorCommands = { scopeKey: "owned", isCurrent: vi.fn(() => true), submit, cancel: vi.fn() }
     const view = render(<SourcesPane />)
     fireEvent.click(screen.getByRole("button", { name: "View source status details for Source One" }))
     expect(screen.queryByText("owned Source One")).toBeNull()
