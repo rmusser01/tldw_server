@@ -167,6 +167,7 @@ const PaletteItem = ({
       title={step.description}
       placement="right"
       mouseEnterDelay={0.5}
+      trigger={["hover", "focus"]}
     >
       <div
         draggable

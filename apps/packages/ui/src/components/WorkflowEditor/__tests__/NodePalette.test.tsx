@@ -135,4 +135,26 @@ describe("NodePalette step-type loading UX", () => {
     const first = screen.getAllByRole("button", { name: /^Add / })[0]
     expect(first).toHaveAccessibleName("Add LLM")
   })
+
+  it("shows the server's descriptions for Prompt Template and Template Render", async () => {
+    const copy = {
+      prompt: "Fill in a text template from the run inputs and earlier steps' outputs. It does not call a model.",
+      template_render: "Fill in a template from the run inputs and earlier steps' outputs, as Prompt Template does; it can also load the template from a file (template_file). It does not call a model."
+    }
+    useWorkflowEditorStore.setState({
+      stepRegistry: buildStepRegistry(Object.entries(copy).map(([name, description]) => ({ name, description }))),
+      stepTypesStatus: "ready",
+      stepTypesError: null
+    })
+
+    render(<NodePalette />)
+    fireEvent.change(screen.getByPlaceholderText("Search nodes..."), {
+      target: { value: "template" }
+    })
+
+    for (const [name, text] of [["Add Prompt Template", copy.prompt], ["Add Template Render", copy.template_render]]) {
+      fireEvent.focus(screen.getByRole("button", { name }))
+      expect(await screen.findByText(text)).toBeInTheDocument()
+    }
+  })
 })

@@ -103,7 +103,7 @@ export const BASE_STEP_REGISTRY: StepRegistry = {
     type: "prompt",
     label: "Prompt Template",
     description:
-      "Fill in a text template from the inputs and earlier steps. It does not call a model.",
+      "Fill in a text template from the run inputs and earlier steps' outputs. It does not call a model.",
     category: "text",
     icon: "MessageSquare",
     color: "bg-purple-500",
