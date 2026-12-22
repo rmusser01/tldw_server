@@ -1043,11 +1043,17 @@ async def test_every_case_stubs_the_provider(monkeypatch: pytest.MonkeyPatch) ->
         attempts.append(address)
         raise OSError("network access is not allowed in the golden test")
 
-    monkeypatch.setattr(socket.socket, "connect", _guard)
-    monkeypatch.setattr(socket.socket, "connect_ex", _guard)
-    for case in GOLDEN_CASES:
-        await run_case(case, monkeypatch)
+    # Windows asyncio may build a loopback socket pair during fixture teardown.
+    # Keep both guards through stream draining and settling, then restore the outer guards.
+    original = socket.socket.connect, socket.socket.connect_ex
+    with monkeypatch.context() as network:
+        network.setattr(socket.socket, "connect", _guard)
+        network.setattr(socket.socket, "connect_ex", _guard)
+        for case in GOLDEN_CASES:
+            await run_case(case, monkeypatch)
     assert not attempts, attempts  # nosec B101
+    if (socket.socket.connect, socket.socket.connect_ex) != original:
+        pytest.fail("Golden socket guards leaked into event loop teardown")
 
 
 def test_golden_covers_every_appendix_c_case() -> None:

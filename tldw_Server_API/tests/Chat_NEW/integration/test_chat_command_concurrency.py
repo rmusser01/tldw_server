@@ -4,6 +4,7 @@ import threading
 import pytest
 
 from tldw_Server_API.app.core.Chat import command_router
+from tldw_Server_API.app.core.Moderation import async_execution
 
 
 @pytest.fixture(autouse=True)
@@ -54,6 +55,17 @@ async def test_chat_command_concurrency_respects_rate_limit(
         return res
 
     monkeypatch.setattr(command_router, "async_dispatch_command", wrapped_async_dispatch)
+
+    # Moderation admits four offloads and refuses the rest with 503 by design.
+    # Queue for those slots so a slow runner still exercises the command limit.
+    slots = asyncio.Semaphore(4)
+    run_offload = async_execution._run_moderation_offload
+
+    async def queued_offload(call, *, scope):
+        async with slots:
+            return await run_offload(call, scope=scope)
+
+    monkeypatch.setattr(async_execution, "_run_moderation_offload", queued_offload)
 
     def fake_call(**kwargs):
         return {
