@@ -1895,6 +1895,7 @@ jobs:
           - name: product-workflows-step-adapters
             paths: >-
               tldw_Server_API/tests/Workflows/test_new_step_adapters.py
+              tldw_Server_API/tests/Workflows/test_generation_adapter_failures.py
           - name: product-workflows-step-registry
             paths: >-
               tldw_Server_API/tests/Workflows/test_step_registry_runtime_coverage.py
@@ -3661,6 +3662,7 @@ jobs:
           - name: product-workflows-step-adapters
             paths: >-
               tldw_Server_API/tests/Workflows/test_new_step_adapters.py
+              tldw_Server_API/tests/Workflows/test_generation_adapter_failures.py
           - name: product-workflows-step-registry
             paths: >-
               tldw_Server_API/tests/Workflows/test_step_registry_runtime_coverage.py
@@ -5199,6 +5201,7 @@ jobs:
           - name: product-workflows-step-adapters
             paths: >-
               tldw_Server_API/tests/Workflows/test_new_step_adapters.py
+              tldw_Server_API/tests/Workflows/test_generation_adapter_failures.py
           - name: product-workflows-step-registry
             paths: >-
               tldw_Server_API/tests/Workflows/test_step_registry_runtime_coverage.py
