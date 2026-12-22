@@ -262,22 +262,27 @@ async def _project_transcript_messages(
 ) -> list[dict[str, Any]]:
     """Project the canonical workflow transcript from answers and dialogue rounds."""
     run_id = str(run["run_id"])
-    answers_by_step = {
-        int(answer["step_index"]): answer
-        for answer in await _db_call_async(db, "list_answers", run_id)
-    }
-    current_step = await service.get_current_step(run_id) if run.get("status") == "active" else None
+    steps = _get_run_steps(run)
+    answers = await _db_call_async(db, "list_answers", run_id)
+    answers_by_step = {int(answer["step_index"]): answer for answer in answers}
+    rounds_by_step: dict[int, list[dict[str, Any]]] = {}
+    if any(step.get("step_type") == "dialogue_round_step" for step in steps):
+        for row in await _db_call_async(db, "list_rounds", run_id):
+            rounds_by_step.setdefault(int(row["step_index"]), []).append(row)
+
     current_step_index = int(run.get("current_step_index", 0))
+    current_step = None
+    if run.get("status") == "active":
+        current_step = await service.project_current_step(
+            run, answers=answers, rounds=rounds_by_step.get(current_step_index, [])
+        )
     messages: list[dict[str, Any]] = []
 
     # Existing runs store answers and rounds by array position, including older noncanonical snapshots.
-    for step_index, step in enumerate(_get_run_steps(run)):
+    for step_index, step in enumerate(steps):
         step_type = str(step.get("step_type") or "question_step")
         if step_type == "dialogue_round_step":
-            rounds = [
-                _serialize_round(round_row)
-                for round_row in await _db_call_async(db, "list_rounds", run_id, step_index)
-            ]
+            rounds = [_serialize_round(row) for row in rounds_by_step.get(step_index, [])]
             for round_row in rounds:
                 if round_row.get("user_message"):
                     messages.append(
@@ -362,35 +367,8 @@ async def _project_transcript_messages(
     return messages
 
 
-async def _build_run_response(
-    *,
-    db: ChatWorkflowsDatabase,
-    service: ChatWorkflowService,
-    run: dict[str, Any],
-) -> dict[str, Any]:
-    """Build the canonical run response, including current question state."""
-    answers = [
-        _serialize_answer(answer)
-        for answer in await _db_call_async(db, "list_answers", run["run_id"])
-    ]
-    current_question: str | None = None
-    current_step_kind: str | None = None
-    current_prompt: str | None = None
-    current_round_index: int | None = None
-    rounds: list[dict[str, Any]] = []
-    if run.get("status") == "active":
-        current_step = await service.get_current_step(run["run_id"])
-        if current_step is not None:
-            current_question = current_step.get("displayed_question")
-            current_step_kind = str(current_step.get("step_type") or "question_step")
-            current_prompt = current_step.get("current_prompt") or current_question
-            if current_step_kind == "dialogue_round_step":
-                current_round_index = int(run.get("active_round_index", 0))
-                rounds = [
-                    _serialize_round(round_row)
-                    for round_row in current_step.get("rounds", [])
-                ]
-
+def _serialize_run_result(run: dict[str, Any]) -> dict[str, Any]:
+    """Serialize a service projection without reading the run a second time."""
     return {
         "run_id": run["run_id"],
         "template_id": run.get("template_id"),
@@ -401,13 +379,13 @@ async def _build_run_response(
         "completed_at": run.get("completed_at"),
         "canceled_at": run.get("canceled_at"),
         "free_chat_conversation_id": run.get("free_chat_conversation_id"),
-        "selected_context_refs": _json_loads(run.get("selected_context_refs_json"), default=[]),
-        "current_question": current_question,
-        "current_step_kind": current_step_kind,
-        "current_prompt": current_prompt,
-        "current_round_index": current_round_index,
-        "rounds": rounds,
-        "answers": answers,
+        "selected_context_refs": run["selected_context_refs"],
+        "current_question": run["current_question"],
+        "current_step_kind": run["current_step_kind"],
+        "current_prompt": run["current_prompt"],
+        "current_round_index": run["current_round_index"],
+        "rounds": [_serialize_round(row) for row in run["rounds"]],
+        "answers": [_serialize_answer(answer) for answer in run["answers"]],
     }
 
 
@@ -611,7 +589,7 @@ async def start_run(
         await _db_call_async(db, "get_run", created_run["run_id"]),
         user_context=user_context,
     )
-    return await _build_run_response(db=db, service=service, run=run)
+    return _serialize_run_result(await service.project_run(run))
 
 
 @router.get(
@@ -630,7 +608,7 @@ async def get_run(
         await _db_call_async(db, "get_run", run_id),
         user_context=user_context,
     )
-    return await _build_run_response(db=db, service=service, run=run)
+    return _serialize_run_result(await service.project_run(run))
 
 
 @router.get(
@@ -678,7 +656,7 @@ async def answer_run_step(
     )
 
     try:
-        await service.record_answer(
+        result = await service.record_answer(
             run_id=run_id,
             step_index=payload.step_index,
             answer_text=payload.answer_text,
@@ -689,11 +667,7 @@ async def answer_run_step(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    updated_run = _require_run_access(
-        await _db_call_async(db, "get_run", run_id),
-        user_context=user_context,
-    )
-    return await _build_run_response(db=db, service=service, run=updated_run)
+    return _serialize_run_result(_require_run_access(result, user_context=user_context))
 
 
 @router.post(
@@ -716,7 +690,7 @@ async def respond_to_run_round(
     )
 
     try:
-        await service.respond_to_round(
+        result = await service.respond_to_round(
             run_id=run_id,
             round_index=round_index,
             user_message=payload.user_message,
@@ -727,11 +701,7 @@ async def respond_to_run_round(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    updated_run = _require_run_access(
-        await _db_call_async(db, "get_run", run_id),
-        user_context=user_context,
-    )
-    return await _build_run_response(db=db, service=service, run=updated_run)
+    return _serialize_run_result(_require_run_access(result, user_context=user_context))
 
 
 @router.post(
@@ -769,7 +739,7 @@ async def cancel_run(
         await _db_call_async(db, "get_run", run_id),
         user_context=user_context,
     )
-    return await _build_run_response(db=db, service=service, run=updated_run)
+    return _serialize_run_result(await service.project_run(updated_run))
 
 
 def _materialize_workflow_conversation(
@@ -801,14 +771,14 @@ def _materialize_workflow_conversation(
 
     existing_id = str(run.get("free_chat_conversation_id") or "").strip()
     if existing_id and existing_id != conv_id:
-        existing = chacha_db.get_conversation_by_id(existing_id, include_deleted=True)
+        existing = chacha_db.conversation_store.get_conversation_by_id(existing_id, include_deleted=True)
         if existing is None:
             # Early versions published a random ID without creating the chat.
             conv_id = existing_id
         elif belongs_to_run(existing):
             return existing_id
 
-    if belongs_to_run(chacha_db.get_conversation_by_id(conv_id)):
+    if belongs_to_run(chacha_db.conversation_store.get_conversation_by_id(conv_id)):
         return conv_id
 
     character_id = ensure_default_character(chacha_db)
@@ -823,7 +793,7 @@ def _materialize_workflow_conversation(
     title = f"{template_title} (Workflow)"
     try:
         with chacha_db.transaction() as conn:
-            created_id = chacha_db.add_conversation(
+            created_id = chacha_db.conversation_store.add_conversation(
                 {
                     "id": conv_id,
                     "character_id": character_id,
@@ -846,7 +816,7 @@ def _materialize_workflow_conversation(
                 if not content.strip():
                     continue
                 raw_role = str(entry.get("role") or "assistant").strip().lower()
-                msg_id = chacha_db.add_message(
+                msg_id = chacha_db.message_store.add_message(
                     {
                         "conversation_id": created_id,
                         "parent_message_id": parent_message_id,
@@ -856,7 +826,7 @@ def _materialize_workflow_conversation(
                     },
                     conn=conn,
                 )
-                if not msg_id or not chacha_db.add_message_metadata(
+                if not msg_id or not chacha_db.message_store.add_message_metadata(
                     msg_id,
                     extra={
                         "chat_workflow": {
@@ -870,7 +840,7 @@ def _materialize_workflow_conversation(
                     raise HTTPException(status_code=500, detail="Failed to store workflow transcript")
                 parent_message_id = msg_id
     except ConflictError as exc:
-        if not belongs_to_run(chacha_db.get_conversation_by_id(conv_id)):
+        if not belongs_to_run(chacha_db.conversation_store.get_conversation_by_id(conv_id)):
             raise HTTPException(status_code=409, detail="Workflow chat unavailable") from exc
     return conv_id
 

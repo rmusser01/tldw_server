@@ -294,8 +294,8 @@ class ChatWorkflowDialogueOrchestrator:
         if not any(context_payload.values()):
             return ""
         serialized = json.dumps(context_payload, default=str, indent=2, sort_keys=True)
-        return "Context:\n" + self._truncate_text(
-            serialized,
+        return self._truncate_text(
+            "Context:\n" + serialized,
             max_chars=self.MAX_CONTEXT_BLOCK_CHARS,
         )
 
@@ -327,7 +327,8 @@ class ChatWorkflowDialogueOrchestrator:
         """Bound prompt sections before they are sent to provider adapters."""
         if len(text) <= max_chars:
             return text
-        return text[:max_chars].rstrip() + "\n[truncated]"
+        marker = "\n[truncated]"
+        return text[: max_chars - len(marker)].rstrip() + marker
 
     def _extract_llm_text(self, response: Any) -> str:
         """Extract text content from a chat-orchestrator response payload."""

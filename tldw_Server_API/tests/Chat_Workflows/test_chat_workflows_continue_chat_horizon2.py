@@ -52,7 +52,7 @@ def _build_app(
     app.include_router(chat_workflows_mod.router)
     principal = _make_principal(permissions=perms)
 
-    async def _fake_get_auth_principal(request: Request) -> AuthPrincipal:  # type: ignore[override]
+    async def _fake_get_auth_principal(request: Request) -> AuthPrincipal:
         request.state.auth = AuthContext(
             principal=principal,
             ip="127.0.0.1",
@@ -280,7 +280,7 @@ def test_partial_transcript_rollback_leaves_no_chat(tmp_path, monkeypatch) -> No
     url = f"/api/v1/chat-workflows/runs/{run_id}/continue-chat"
     with TestClient(_build_app(workflow, chats), raise_server_exceptions=False) as client:
         with monkeypatch.context() as patch:
-            patch.setattr(chats, "add_message_metadata", lambda *args, **kwargs: False)
+            patch.setattr(chats.message_store, "add_message_metadata", lambda *args, **kwargs: False)
             assert client.post(url).status_code == 500
         assert chats.count_conversations_for_user("1") == 0
         assert workflow.list_events(run_id) == []

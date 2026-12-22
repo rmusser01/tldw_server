@@ -61,11 +61,21 @@ Chat_Workflows implements template-driven multi-step chat workflows and moderate
 - `selected_context_refs` are stored with runs and passed into dialogue orchestration, while `resolved_context_snapshot` remains empty unless a caller adds source resolution.
 - Database instances are cached per user by dependency helpers, so tests that override paths should use the existing dependency override fixtures.
 
+Answer and dialogue transitions return the projected run to the endpoint. After checking access, the endpoint serializes that result. The service reuses the answer list to render a new question or report the completed answer count.
+
+The latest `question_rendered` event for the run and step supplies the displayed question and its generation metadata. Transcripts load dialogue rounds once per run in step and round order, then use the same rows for the active prompt.
+
 ### Security And Operations
 
 - Permission boundaries live at the endpoint and dependency layer. Service code assumes it is called with a user-scoped database handle and should not open a global workflow DB.
 - Moderator decisions are parsed from model output. Treat parser changes as behavior changes and cover malformed, continue, and finish cases.
 - Repeated answer or dialogue requests must stay idempotent for matching keys and reject key reuse with different content.
+
+### Questions and dialogue prompts
+
+Stock steps use the authored question. For `llm_phrased` steps the built-in renderer returns that question with `fallback_used=true` and reason `renderer_unavailable`, even when a model was selected. If an injected renderer raises, the reason is `renderer_error`. The workflow records the exception type and omits the exception message from its warning and metadata. The `question_rendered` event stores the fallback flag and metadata. After submission, clients can read the reason in `answers[].question_generation_meta`.
+
+Both debate and moderator calls keep fixed rules in the system message. The user message carries workflow instructions, selected context, prior rounds and the current turn. The sorted JSON context and chronological history each have a separate 1,200-character limit, including their section heading and any trailing `[truncated]` marker. Both calls share the same prefixes. These limits apply only to those two sections. They leave the stored data and current turn intact.
 
 ### Extension Checklist
 

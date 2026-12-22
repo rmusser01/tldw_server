@@ -27,8 +27,8 @@ def version(messages: list[dict]) -> int:
 
 
 def _validate_details(record: dict) -> None:
-    from ..DB_Management.research_chat_citations import validate_citations
     from .chat_files import MAX_TOTAL_BYTES, validate_descriptors
+    from .research_chat_citations import validate_citations
     from .research_chat_tools import validate_tools
 
     scope = attachment_scope(record["workspace_id"], record["id"])
@@ -102,13 +102,14 @@ def _check_graph(messages: list[dict]) -> None:
 
     # Resolve each edge once. A child can sort before its parent at the same instant.
     resolved = set()
-    for key in parents:
+    for start in parents:
+        current: str | None = start
         chain = set()
-        while key is not None and key not in resolved:
-            if key in chain or key not in parents:
+        while current is not None and current not in resolved:
+            if current in chain or current not in parents:
                 raise ValueError("Cyclic or incomplete Research message graph")
-            chain.add(key)
-            key = parents[key]
+            chain.add(current)
+            current = parents[current]
         resolved.update(chain)
 
 
