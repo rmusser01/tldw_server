@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from fnmatch import fnmatch
 from pathlib import Path
+from threading import Event
 from typing import Any, Optional
 
 import numpy as np
@@ -456,12 +457,22 @@ class _LocalModelReranker(BaseReranker):
             return []
         # Independent loops submit to the same model's serial executor. Cancelling
         # queued work skips it; running native work keeps its turn until it returns.
-        if self._loaded_model is None:
-            return await asyncio.to_thread(self._score, query, documents, original_scores)
-        return await asyncio.wrap_future(self._loaded_model.submit(self._score, query, documents, original_scores))
+        stopped = Event()
+        args = (query, documents, original_scores, stopped)
+        try:
+            if self._loaded_model is None:
+                return await asyncio.to_thread(self._score, *args)
+            return await asyncio.wrap_future(self._loaded_model.submit(self._score, *args))
+        except asyncio.CancelledError:
+            # Native calls cannot be interrupted. Skip subsequent batches as soon
+            # as the current tokenizer or model call returns to Python.
+            stopped.set()
+            raise
 
     @abstractmethod
-    def _score(self, query: str, documents: list[Document], original_scores: Optional[list[float]]) -> list[ScoredDocument]:
+    def _score(
+        self, query: str, documents: list[Document], original_scores: Optional[list[float]], stopped: Event
+    ) -> list[ScoredDocument]:
         """Score one nonempty request on the worker assigned to the model."""
 
 
@@ -524,26 +535,22 @@ class FlashRankReranker(_LocalModelReranker):
                 e,
             )
 
+    def _fallback(self, documents: list[Document], original_scores: Optional[list[float]]) -> list[ScoredDocument]:
+        """Keep the first K retrieval scores on either load or inference failure."""
+        if self.config.fail_closed_on_error:
+            raise RAGError("Local reranking failed.", operation="reranking") from None
+        result = []
+        for i, doc in enumerate(documents[: self.config.top_k]):
+            score = original_scores[i] if original_scores else doc.score
+            result.append(ScoredDocument(document=doc, original_score=score, rerank_score=score, relevance_score=score))
+        return result
+
     def _score(
-        self,
-        query: str,
-        documents: list[Document],
-        original_scores: Optional[list[float]] = None
+        self, query: str, documents: list[Document], original_scores: Optional[list[float]], stopped: Event
     ) -> list[ScoredDocument]:
         """Rerank using FlashRank."""
         if not self._ranker:
-            if self.config.fail_closed_on_error:
-                raise RAGError("Local reranking failed.", operation="reranking")
-            # Fallback to original scores
-            return [
-                ScoredDocument(
-                    document=doc,
-                    original_score=original_scores[i] if original_scores else doc.score,
-                    rerank_score=original_scores[i] if original_scores else doc.score,
-                    relevance_score=original_scores[i] if original_scores else doc.score
-                )
-                for i, doc in enumerate(documents)
-            ]
+            return self._fallback(documents, original_scores)
 
         # Prepare passages for reranking
         passages = [
@@ -555,7 +562,10 @@ class FlashRankReranker(_LocalModelReranker):
         try:
             # Create rerank request - FlashRank rerank() takes a RerankRequest
             from flashrank import RerankRequest
+
             request = RerankRequest(query=query, passages=passages)
+            if stopped.is_set():
+                return []
             results = self._ranker.rerank(request)
             if self.config.fail_closed_on_error:
                 results = list(results)
@@ -590,17 +600,7 @@ class FlashRankReranker(_LocalModelReranker):
 
         except Exception as e:  # noqa: BLE001 - fallback to original order
             logger.error("FlashRank reranking failed (error_type={})", type(e).__name__)
-            if self.config.fail_closed_on_error:
-                raise RAGError("Local reranking failed.", operation="reranking") from None
-            # Fallback to original order
-            return [
-                ScoredDocument(
-                    document=doc,
-                    original_score=original_scores[i] if original_scores else doc.score,
-                    rerank_score=original_scores[i] if original_scores else doc.score
-                )
-                for i, doc in enumerate(documents[:self.config.top_k])
-            ]
+            return self._fallback(documents, original_scores)
 
 
 class LlamaCppReranker(BaseReranker):
@@ -968,7 +968,7 @@ class TransformersCrossEncoderReranker(_LocalModelReranker):
                 logger.warning("Failed to load transformers reranker model (error_type={})", type(e).__name__)
 
     def _score(
-        self, query: str, documents: list[Document], original_scores: Optional[list[float]] = None
+        self, query: str, documents: list[Document], original_scores: Optional[list[float]], stopped: Event
     ) -> list[ScoredDocument]:
 
         if self._ce is None and not hasattr(self, "_model"):
@@ -992,6 +992,8 @@ class TransformersCrossEncoderReranker(_LocalModelReranker):
             raw_scores: list[Any]
             if self._using_st and self._ce is not None:
                 # sentence-transformers CrossEncoder
+                if stopped.is_set():
+                    return []
                 raw_scores = list(self._ce.predict(pairs, batch_size=self.config.batch_size))
             else:
                 # Raw transformers inference
@@ -1001,13 +1003,24 @@ class TransformersCrossEncoderReranker(_LocalModelReranker):
                 all_scores: list[float] = []
                 bs = max(1, int(self.config.batch_size))
                 for i in range(0, len(pairs), bs):
-                    batch = pairs[i:i+bs]
+                    if stopped.is_set():
+                        return []
+                    batch = pairs[i : i + bs]
                     texts1 = [a for a, _ in batch]
                     texts2 = [b for _, b in batch]
-                    enc = tok(texts1, texts2, padding=True, truncation=True, max_length=self._max_length or 512, return_tensors="pt")
+                    enc = tok(
+                        texts1,
+                        texts2,
+                        padding=True,
+                        truncation=True,
+                        max_length=self._max_length or 512,
+                        return_tensors="pt",
+                    )
                     with torch.no_grad():
                         if self._device != "auto":
                             enc = {k: v.to(self._device) for k, v in enc.items()}
+                        if stopped.is_set():
+                            return []
                         model_out = model(**enc)
                         logits = model_out.logits
                         # If single logit, apply sigmoid; if two logits, take softmax prob of class 1
@@ -1199,10 +1212,7 @@ class Qwen3CausalLMReranker(_LocalModelReranker):
             return [float(s) for s in scores]
 
     def _score(
-        self,
-        query: str,
-        documents: list[Document],
-        original_scores: Optional[list[float]] = None,
+        self, query: str, documents: list[Document], original_scores: Optional[list[float]], stopped: Event
     ) -> list[ScoredDocument]:
 
         # Prefer unique YAML override for Qwen3 reranker, else fallback to default
@@ -1223,8 +1233,12 @@ class Qwen3CausalLMReranker(_LocalModelReranker):
         bs = max(1, int(self.config.batch_size))
         all_scores: list[float] = []
         for i in range(0, len(pairs), bs):
-            batch_pairs = pairs[i:i+bs]
+            if stopped.is_set():
+                return []
+            batch_pairs = pairs[i : i + bs]
             inputs = self._process_inputs(batch_pairs)
+            if stopped.is_set():
+                return []
             all_scores.extend(self._compute_logits(inputs))
 
         # Turn into ScoredDocument list and sort
@@ -1286,89 +1300,54 @@ class DiversityReranker(BaseReranker):
         scores = original_scores if original_scores else [doc.score for doc in documents]
         norm_scores = self._normalize_scores(scores)
 
-        # Initialize result set
-        selected_indices = []
-        selected_docs = []
-        remaining_indices = set(range(len(documents)))
-
-        # Select first document (highest relevance)
-        first_idx = int(np.argmax(norm_scores))
-        selected_indices.append(first_idx)
-        selected_docs.append(ScoredDocument(
-            document=documents[first_idx],
-            original_score=scores[first_idx],
-            rerank_score=norm_scores[first_idx],
-            relevance_score=norm_scores[first_idx],
-            diversity_score=0.0
-        ))
-        remaining_indices.remove(first_idx)
-
-        # Precompute word sets once (was: both documents re-tokenized on every
-        # pairwise comparison — O(top_k x n x L) redundant splits).
-        word_sets: list[set[str]] = [
-            set(doc.content.lower().split()) if getattr(doc, "content", None) else set()
-            for doc in documents
+        latest = int(np.argmax(norm_scores))
+        selected_docs = [
+            ScoredDocument(
+                document=documents[latest],
+                original_score=scores[latest],
+                rerank_score=norm_scores[latest],
+                relevance_score=norm_scores[latest],
+                diversity_score=0.0,
+            )
         ]
+        if self.config.top_k <= 1 or len(documents) == 1:
+            return selected_docs
 
-        # Select remaining documents
-        while remaining_indices and len(selected_docs) < self.config.top_k:
-            mmr_scores = []
+        word_sets = [set((doc.content or "").lower().split()) for doc in documents]
+        # Insertion order preserves the original index as the tie-breaker.
+        max_similarity = dict.fromkeys(range(len(documents)), 0.0)
+        del max_similarity[latest]
 
-            for idx in sorted(remaining_indices):
-                # Relevance score
-                relevance = norm_scores[idx]
+        def mmr(idx: int) -> float:
+            return self.lambda_param * norm_scores[idx] - (1 - self.lambda_param) * max_similarity[idx]
 
-                # Maximum similarity to selected documents (Jaccard over the
-                # precomputed sets)
-                max_sim = 0.0
-                cand_set = word_sets[idx]
-                for selected_idx in selected_indices:
-                    sel_set = word_sets[selected_idx]
-                    if not cand_set or not sel_set:
-                        sim = 0.0
-                    else:
-                        union = len(cand_set | sel_set)
-                        sim = (len(cand_set & sel_set) / union) if union else 0.0
-                    max_sim = max(max_sim, sim)
+        while max_similarity and len(selected_docs) < self.config.top_k:
+            # Earlier selections are already accounted for in each running maximum.
+            for idx, previous in max_similarity.items():
+                similarity = self._compute_similarity(word_sets[idx], word_sets[latest])
+                max_similarity[idx] = max(previous, similarity)
 
-                # MMR score
-                mmr = self.lambda_param * relevance - (1 - self.lambda_param) * max_sim
-                mmr_scores.append((idx, mmr, relevance, 1 - max_sim))
-
-            # Select document with highest MMR
-            if mmr_scores:
-                best_idx, best_mmr, rel_score, div_score = max(mmr_scores, key=lambda x: x[1])
-                best_idx_int = int(best_idx)
-                selected_indices.append(best_idx_int)
-                selected_docs.append(ScoredDocument(
-                    document=documents[best_idx_int],
-                    original_score=scores[best_idx_int],
-                    rerank_score=best_mmr,
-                    relevance_score=rel_score,
-                    diversity_score=div_score
-                ))
-                remaining_indices.remove(best_idx_int)
+            latest = max(max_similarity, key=mmr)
+            selected_docs.append(
+                ScoredDocument(
+                    document=documents[latest],
+                    original_score=scores[latest],
+                    rerank_score=mmr(latest),
+                    relevance_score=norm_scores[latest],
+                    diversity_score=1 - max_similarity[latest],
+                )
+            )
+            del max_similarity[latest]
 
         return selected_docs
 
-    def _compute_similarity(self, text1: str, text2: str) -> float:
-        """
-        Compute similarity between two texts.
-
-        Simple Jaccard similarity for demonstration.
-        In production, use embeddings or more sophisticated methods.
-        """
-        # Simple word-based Jaccard similarity
-        words1 = set(text1.lower().split())
-        words2 = set(text2.lower().split())
-
+    @staticmethod
+    def _compute_similarity(words1: set[str], words2: set[str]) -> float:
+        """Compute Jaccard similarity without allocating a union for each pair."""
         if not words1 or not words2:
             return 0.0
-
-        intersection = words1 & words2
-        union = words1 | words2
-
-        return len(intersection) / len(union) if union else 0.0
+        intersection = len(words1 & words2)
+        return intersection / (len(words1) + len(words2) - intersection)
 
 
 class MultiCriteriaReranker(BaseReranker):
