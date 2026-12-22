@@ -1167,6 +1167,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_xml_*.py
               tldw_Server_API/tests/Chunking/test_code_source_spans.py
               tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
+              tldw_Server_API/tests/Chunking/test_structure_range_progress.py
           - name: ai-chunking-semantic-security
             paths: >-
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
@@ -2992,6 +2993,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_xml_*.py
               tldw_Server_API/tests/Chunking/test_code_source_spans.py
               tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
+              tldw_Server_API/tests/Chunking/test_structure_range_progress.py
           - name: ai-chunking-semantic-security
             paths: >-
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
@@ -4536,6 +4538,7 @@ jobs:
               tldw_Server_API/tests/Chunking/test_xml_*.py
               tldw_Server_API/tests/Chunking/test_code_source_spans.py
               tldw_Server_API/tests/Chunking/test_structured_source_chunks.py
+              tldw_Server_API/tests/Chunking/test_structure_range_progress.py
           - name: ai-chunking-semantic-security
             paths: >-
               tldw_Server_API/tests/Chunking/test_hierarchical_*.py
