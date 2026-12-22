@@ -9,7 +9,7 @@ describe("PlaygroundMessage keyboard shortcut guard", () => {
 
     expect(source).toContain("resolvePlaygroundMessageShortcutAction")
     expect(source).toContain("hasMessageKeyboardShortcuts")
-    expect(source).toContain("tabIndex={hasMessageKeyboardShortcuts ? 0 : undefined}")
+    expect(source).toContain("tabIndex={hasMessageKeyboardShortcuts ? 0 : useTranscriptHeadings ? -1 : undefined}")
     expect(source).toContain("onKeyDown={hasMessageKeyboardShortcuts ? handleMessageShortcut : undefined}")
     expect(source).toContain("variant_prev")
     expect(source).toContain("variant_next")

@@ -12,6 +12,7 @@ import { safeExternalUrl } from "@/utils/safe-external-url"
 import { getRequestRecovery, translateRequestRecovery } from "@/utils/server-error-message"
 import { parseHttpOrigin } from "@/utils/absolute-url-guard"
 import { useWorkspaceStore } from "@/store/workspace"
+import { isWorkspaceSourcePartiallyQueryable } from "@/store/workspace-source-status"
 
 const SOURCE_PREVIEW_MAX_CHARS = 3000
 const SOURCE_PREVIEW_CHUNK_LIMIT = 3
@@ -321,8 +322,9 @@ export const WorkspaceSourcePreview = ({
           const previewStatus = statusGuardrailsEnabled
             ? previewSource.status || "ready"
             : "ready"
-          const previewStatusLabel =
-            previewStatus === "processing"
+          const previewStatusLabel = isWorkspaceSourcePartiallyQueryable(previewSource)
+            ? t("playground:sources.statusTextSearchable", "Text searchable")
+            : previewStatus === "processing"
               ? t("playground:sources.statusProcessing", "Processing")
               : previewStatus === "error"
                 ? t("playground:sources.statusErrorShort", "Error")

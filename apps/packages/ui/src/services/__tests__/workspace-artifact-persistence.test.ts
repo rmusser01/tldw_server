@@ -429,11 +429,11 @@ describe("cold artifact review authority", () => {
             if (input.method === "PUT") stored = { ...stored, ...JSON.parse(String(init?.body)), version: stored.version + 1 };
             const data = input.method === "GET" ? [stored] : stored;
             const response = Response.json(data);
-            vi.spyOn(response, "json").mockImplementation(async () => {
+            vi.spyOn(response, "text").mockImplementation(async () => {
               if (outcome === "deadline") await wait(180_000, init?.signal);
               else if (outcome === "slow reads" || outcome === "account cancellation" || outcome === "workspace change" ||
                 (outcome === "slow write body" && input.method === "PUT")) await wait(20_000, init?.signal);
-              return data;
+              return JSON.stringify(data);
             });
             return response;
           },
