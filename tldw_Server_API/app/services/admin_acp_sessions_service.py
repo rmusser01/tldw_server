@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import fnmatch
 from collections.abc import Callable, Coroutine
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
@@ -28,7 +27,6 @@ from tldw_Server_API.app.core.Agent_Client_Protocol.session_capacity import (
 )
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
 from tldw_Server_API.app.core.Usage.pricing_catalog import compute_token_cost, find_model_token_rates
-
 
 # ---------------------------------------------------------------------------
 # Data structures

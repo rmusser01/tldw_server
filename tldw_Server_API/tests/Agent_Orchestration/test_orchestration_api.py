@@ -1212,21 +1212,28 @@ async def test_dispatch_restores_unbound_claim_on_late_refusal(dispatch_admissio
 
 
 async def test_dispatch_competes_for_last_session_and_loser_can_retry(dispatch_admission):
-    """Both requests pass the optimistic check before either session can be registered."""
+    """Durable admission fences the second dispatch before it can open a runner."""
     db, http, store, runner = dispatch_admission
     project = db.create_project("Project")
     tasks = [db.create_task(project.id, name, agent_type="codex") for name in ("One", "Two")]
     await store.register_session("other-owner", 2)
-    both_opening = asyncio.Event()
+    entered, resume = asyncio.Event(), asyncio.Event()
 
-    async def synchronize():
-        if len(runner.create_session_calls) == 2:
-            both_opening.set()
-        await asyncio.wait_for(both_opening.wait(), 5)
+    async def hold_winner():
+        if len(runner.create_session_calls) == 1:
+            entered.set()
+            await asyncio.wait_for(resume.wait(), 5)
 
-    runner.before_open = synchronize
+    runner.before_open = hold_winner
     urls = [f"/agent-orchestration/tasks/{task.id}/run" for task in tasks]
-    responses = await asyncio.gather(*(http.post(url, json={}) for url in urls))
+    first = asyncio.create_task(http.post(urls[0], json={}))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        second = await asyncio.wait_for(http.post(urls[1], json={}), 5)
+    finally:
+        resume.set()
+        first_response = await first
+    responses = [first_response, second]
     assert sorted(response.status_code for response in responses) == [200, 429]
     lost = next(i for i, response in enumerate(responses) if response.status_code == 429)
     assert responses[lost].json()["detail"]["code"] == "quota_exceeded"
@@ -1236,6 +1243,7 @@ async def test_dispatch_competes_for_last_session_and_loser_can_retry(dispatch_a
     assert runner.prompted == [winner.session_id]
     assert runner.closed == [sid for sid in runner.opened if sid != winner.session_id]
     assert (await store.get_session("other-owner")).status == "active"
+    runner.before_open = None
     await store.close_session(winner.session_id)
     assert (await http.post(urls[lost], json={})).status_code == 200
     assert len(db.list_runs(tasks[lost].id)) == 1
@@ -1411,8 +1419,8 @@ async def test_task_completion_signal_rejects_too_many_artifacts():
 async def test_task_completion_signal_rejects_oversized_direct_dict_payload():
     """Direct dict signals should be size bounded like marker JSON strings."""
     from tldw_Server_API.app.core.Agent_Orchestration.completion_signals import (
-        CompletionSignalValidationError,
         MAX_COMPLETION_SIGNAL_JSON_CHARS,
+        CompletionSignalValidationError,
         validate_task_completion_signal,
     )
 
@@ -1432,8 +1440,8 @@ async def test_task_completion_signal_rejects_oversized_direct_dict_payload():
 async def test_task_completion_signal_rejects_oversized_summary():
     """Completion summaries should have an explicit bound below full JSON size."""
     from tldw_Server_API.app.core.Agent_Orchestration.completion_signals import (
-        CompletionSignalValidationError,
         MAX_COMPLETION_SUMMARY_CHARS,
+        CompletionSignalValidationError,
         validate_task_completion_signal,
     )
 

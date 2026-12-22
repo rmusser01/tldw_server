@@ -84,7 +84,9 @@ async def reserve_session_slots(
         yield token
     except asyncio.CancelledError as exc:
         if lost:
-            raise SessionAdmissionUnavailable("ACP session reservation expired") from exc
+            remaining = owner.uncancel() if owner is not None else 0
+            if remaining == 0:
+                raise SessionAdmissionUnavailable("ACP session reservation expired") from exc
         raise
     finally:
         done.set()

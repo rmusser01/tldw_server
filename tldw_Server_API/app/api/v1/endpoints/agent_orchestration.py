@@ -22,6 +22,7 @@ import tldw_Server_API.app.core.Agent_Orchestration.db_factory as _db_factory
 from tldw_Server_API.app.api.v1.API_Deps.acp_admission import admit_acp_sessions
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import TokenScopeGuard, User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
+from tldw_Server_API.app.core.Agent_Client_Protocol.session_capacity import SessionQuotaExceeded
 from tldw_Server_API.app.core.Agent_Orchestration.artifact_promotion import (
     ACPArtifactPromotionResult,
 )
@@ -1889,20 +1890,6 @@ async def dispatch_run(
             detail="Task already has a running run",
         )
 
-    from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
-
-    # A reviewer needs its own live session while the primary remains available.
-    slots = 2 if task.reviewer_agent_type else 1
-    async with admit_acp_sessions(get_acp_session_store, _user_id_int(user), slots) as (store, token):
-        return await _dispatch_admitted(db, task, payload, user, canonical_db, store, token)
-
-
-async def _dispatch_admitted(
-    db: OrchestrationDB, task: AgentTask, payload: RunDispatchRequest,
-    user: User, canonical_db: CharactersRAGDB, store: ACPSessionStore, token: str,
-) -> dict[str, Any]:
-    """Run the approved task and optional review under one capacity lease."""
-    task_id = task.id
     # --- CWD resolution: explicit > workspace root > "." ---
     project = await _run_sync(lambda: db.get_project(task.project_id))
     workspace = None
@@ -1913,6 +1900,30 @@ async def _dispatch_admitted(
         payload.cwd,
         workspace_root=workspace.root_path if workspace else None,
     )
+
+    from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
+
+    # A reviewer needs its own live session while the primary remains available.
+    slots = 2 if task.reviewer_agent_type else 1
+    async with admit_acp_sessions(get_acp_session_store, _user_id_int(user), slots) as (store, token):
+        return await _dispatch_admitted(
+            db, task, payload, user, canonical_db, store, token, (project, workspace, effective_cwd),
+        )
+
+
+async def _dispatch_admitted(
+    db: OrchestrationDB,
+    task: AgentTask,
+    payload: RunDispatchRequest,
+    user: User,
+    canonical_db: CharactersRAGDB,
+    store: ACPSessionStore,
+    token: str,
+    resolved: tuple[Any, ACPWorkspace | None, str],
+) -> dict[str, Any]:
+    """Run the approved task and optional review under one capacity lease."""
+    task_id = task.id
+    project, workspace, effective_cwd = resolved
 
     # Gather workspace MCP servers for injection
     workspace_mcp_servers: list[dict[str, Any]] = []

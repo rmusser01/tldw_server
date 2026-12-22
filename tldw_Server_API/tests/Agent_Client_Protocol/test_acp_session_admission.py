@@ -354,3 +354,55 @@ async def test_scheduler_warns_without_leaking_close_error(system, monkeypatch):
     assert result["error"] is None
     warning.assert_called_once_with("Failed to close temporary ACP runner session")
     assert await system.store.check_session_quota(USER.id) is None
+
+
+@pytest.mark.asyncio
+async def test_lost_lease_uncancels_owner_and_preserves_external_cancellation(system, monkeypatch):
+    from tldw_Server_API.app.core.Agent_Client_Protocol import session_capacity
+
+    monkeypatch.setattr(session_capacity, "SESSION_LEASE_SECONDS", 0.09)
+
+    async def lose_lease_cleanly() -> int:
+        with pytest.raises(session_capacity.SessionAdmissionUnavailable):
+            async with session_capacity.reserve_session_slots(system.db, USER.id, ephemeral=True):
+                conn = system.db._get_conn()
+                conn.execute("DELETE FROM session_reservations")
+                conn.commit()
+                await asyncio.Event().wait()
+        task = asyncio.current_task()
+        assert task is not None
+        return task.cancelling()
+
+    assert await asyncio.wait_for(lose_lease_cleanly(), 5) == 0
+
+    entered = asyncio.Event()
+    renew_called = asyncio.Event()
+    real_renew = system.db.renew_session_slots
+
+    def fail_renew(user_id: int, token: str) -> bool:
+        renew_called.set()
+        return False
+
+    monkeypatch.setattr(system.db, "renew_session_slots", fail_renew)
+
+    async def wait_under_reservation() -> None:
+        async with session_capacity.reserve_session_slots(system.db, USER.id, ephemeral=True):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                # Yield once while already cancelled so an external cancel stacks if pending.
+                pass
+
+    owner_task = asyncio.create_task(wait_under_reservation())
+    await asyncio.wait_for(entered.wait(), 5)
+    # Wait until renew fails and cancels owner_task, then immediately stack an external cancel
+    # before owner_task resumes on the next event-loop turn.
+    await asyncio.wait_for(renew_called.wait(), 5)
+    # Give the thread callback one tick so renew() calls owner.cancel(), then stack an external cancel.
+    while owner_task.cancelling() == 0 and not owner_task.done():
+        await asyncio.sleep(0)
+    owner_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(owner_task, 5)
+    monkeypatch.setattr(system.db, "renew_session_slots", real_renew)
