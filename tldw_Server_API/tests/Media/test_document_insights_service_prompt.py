@@ -83,6 +83,9 @@ def context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleN
 
         db_path_str = str(tmp_path / "media.db")
 
+        def get_document_source_revision(self, media_id: int) -> dict[str, Any]:
+            return {"uuid": str(media_id), "version": 1}
+
         def get_media_by_id(self, media_id: int, **kwargs: Any) -> dict[str, Any]:
             """Return the controlled document at the media database boundary."""
             return {"id": media_id, "content": state.content, "type": "pdf"}
