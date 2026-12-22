@@ -643,7 +643,9 @@ def iter_target_packs(db: Any, *, persona_id: str, user_id: str) -> Iterator[Map
     offset = 0
     page_size = 100
     while True:
-        page = db.list_persona_visual_packs(persona_id=persona_id, user_id=user_id, limit=page_size, offset=offset)
+        page = db.persona_state_store.list_persona_visual_packs(
+            persona_id=persona_id, user_id=user_id, limit=page_size, offset=offset
+        )
         yield from page
         if len(page) < page_size:
             return

@@ -3,6 +3,7 @@
 #
 # Imports
 import pytest
+import re
 import sqlite3
 import json
 import uuid
@@ -149,6 +150,24 @@ class TestDBInitialization:
         finally:
             db.close_connection()
 
+    def test_current_version_marker_beside_another_table_is_refused_unchanged(self, db_path, client_id):
+        with sqlite3.connect(str(db_path)) as conn:
+            conn.executescript(
+                "CREATE TABLE db_schema_version (schema_name TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL);"
+                "CREATE TABLE user_data (value TEXT); INSERT INTO user_data VALUES ('keep me');"
+            )
+            conn.execute(
+                "INSERT INTO db_schema_version (schema_name, version) VALUES (?, ?)",
+                (CharactersRAGDB._SCHEMA_NAME, CharactersRAGDB._CURRENT_SCHEMA_VERSION),
+            )
+        conn.close()
+        before = db_path.read_bytes()
+
+        with pytest.raises(CharactersRAGDBError, match="Missing SQLite Sync outbox"):
+            CharactersRAGDB(db_path, client_id)
+
+        assert db_path.read_bytes() == before
+
     def test_in_memory_db(self, client_id):
 
         db = CharactersRAGDB(":memory:", client_id)
@@ -194,9 +213,9 @@ class TestDBInitialization:
         conn.commit()
         db.close_connection()
 
-        # Match the wrapped message from CharactersRAGDBError
-        expected_message_part = "Database initialization failed: Schema initialization/migration for 'rag_char_chat_schema' failed: Database schema 'rag_char_chat_schema' version .* is newer than supported by code"
-        with pytest.raises(CharactersRAGDBError, match=expected_message_part):
+        current = CharactersRAGDB._CURRENT_SCHEMA_VERSION
+        expected = f"ChaCha database version {current + 1} is newer than supported ({current})."
+        with pytest.raises(CharactersRAGDBError, match=re.escape(expected)):
             CharactersRAGDB(db_path, client_id)
 
 
