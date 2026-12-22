@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import os
 import re
-import uuid
 from typing import Any, NoReturn
 
 import yaml
@@ -49,7 +50,6 @@ from tldw_Server_API.app.core.Chat_Macros.acp_restore import (
     is_restore_receipt_ready,
     open_acp_branch,
     project_branch_lifecycle,
-    sync_branch_projection_from_acp,
 )
 from tldw_Server_API.app.core.Chat_Macros.context_snapshot import build_macro_context_snapshot
 from tldw_Server_API.app.core.Chat_Macros.exceptions import (
@@ -217,54 +217,109 @@ def _raise_linked_restore_http(code: str) -> NoReturn:
     )
 
 
-async def _enforce_open_acp_rg(
+async def _check_open_acp_policy_and_requests(
     request: Request,
     *,
     user_id: int,
-) -> tuple[Any | None, str | None]:
-    """Enforce fail-closed Resource Governor admission for chat_macros.open_acp."""
+) -> tuple[Any | None, bool]:
+    """Verify fail-closed Resource Governor policy/governor and charge requests once per entity."""
     from tldw_Server_API.app.core.config import rg_enabled
     from tldw_Server_API.app.core.Resource_Governance.governor import RGRequest
     from tldw_Server_API.app.core.Resource_Governance.policy_loader import default_policy_loader
 
     policy_id = "chat_macros.open_acp"
-    loader = getattr(request.app.state, "rg_policy_loader", None)
-    if loader is None:
-        if bool(rg_enabled(True)):
-            loader = default_policy_loader()
-            await loader.load_once()
-        else:
-            return None, None
-    policy = loader.get_policy(policy_id)
-    if not isinstance(policy, dict) or not policy:
+    db_store_mode = os.getenv("RG_POLICY_STORE", "").strip().lower() == "db"
+    try:
+        loader = getattr(request.app.state, "rg_policy_loader", None)
+        if loader is None:
+            if db_store_mode:
+                _raise_linked_restore_http("policy_unavailable")
+            if bool(rg_enabled(True)):
+                loader = default_policy_loader()
+                await loader.load_once()
+            else:
+                return None, False
+        policy = loader.get_policy(policy_id)
+        if not isinstance(policy, dict) or not policy:
+            _raise_linked_restore_http("policy_unavailable")
+
+        governor = getattr(request.app.state, "rg_governor", None)
+        if governor is None:
+            if bool(rg_enabled(True)):
+                _raise_linked_restore_http("policy_unavailable")
+            return None, True
+
+        entity = f"user:{user_id}"
+        already_charged_requests = (
+            getattr(request.state, "rg_policy_id", None) == policy_id
+            and getattr(request.state, "rg_ingress_entity", None) == entity
+        )
+        if not already_charged_requests:
+            decision, req_handle = await governor.reserve(
+                RGRequest(
+                    entity=entity,
+                    categories={"requests": {"units": 1}},
+                    tags={"policy_id": policy_id, "endpoint": policy_id},
+                ),
+                op_id=f"open-acp-req:{user_id}:{id(request)}",
+            )
+            if not getattr(decision, "allowed", False):
+                retry_after = getattr(decision, "retry_after", None)
+                headers = {"Retry-After": str(int(retry_after))} if retry_after is not None else None
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail={"code": "runtime_capacity_exceeded", "message": "runtime_capacity_exceeded"},
+                    headers=headers,
+                )
+            if req_handle is not None:
+                await governor.commit(req_handle, actuals={"requests": 1})
+        return governor, True
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - fail closed on any RG loader/backend failure
+        logger.warning("open-acp Resource Governor unavailable: {}", type(exc).__name__)
         _raise_linked_restore_http("policy_unavailable")
 
-    governor = getattr(request.app.state, "rg_governor", None)
-    if governor is None:
-        if bool(rg_enabled(True)):
-            _raise_linked_restore_http("policy_unavailable")
-        return None, None
 
-    categories: dict[str, dict[str, int]] = {"jobs": {"units": 1}}
-    if getattr(request.state, "rg_policy_id", None) != policy_id:
-        categories["requests"] = {"units": 1}
-    decision, handle_id = await governor.reserve(
-        RGRequest(
-            entity=f"user:{user_id}",
-            categories=categories,
-            tags={"policy_id": policy_id, "endpoint": policy_id},
-        ),
-        op_id=f"open-acp-{uuid.uuid4().hex}",
-    )
-    if not getattr(decision, "allowed", False):
-        retry_after = getattr(decision, "retry_after", None)
-        headers = {"Retry-After": str(int(retry_after))} if retry_after is not None else None
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail={"code": "runtime_capacity_exceeded", "message": "runtime_capacity_exceeded"},
-            headers=headers,
-        )
-    return governor, handle_id
+def _make_open_acp_jobs_rg_checker(
+    governor: Any,
+    *,
+    user_id: int,
+    run_id: str,
+    branch_id: str,
+    idempotency_key: str,
+    expected_generation: int,
+    expected_history_revision: int,
+) -> Any:
+    from tldw_Server_API.app.core.Resource_Governance.governor import RGRequest
+
+    policy_id = "chat_macros.open_acp"
+    digest = hashlib.sha256(
+        f"{user_id}:{run_id}:{branch_id}:{idempotency_key}:{expected_generation}:{expected_history_revision}".encode()
+    ).hexdigest()
+    op_id = f"open-acp-job:{digest}"
+
+    async def _reserve_jobs(uid: int, branch_ref: Any) -> tuple[Any, str] | None:
+        del branch_ref
+        if governor is None:
+            return None
+        try:
+            decision, handle_id = await governor.reserve(
+                RGRequest(
+                    entity=f"user:{uid}",
+                    categories={"jobs": {"units": 1}},
+                    tags={"policy_id": policy_id, "endpoint": policy_id},
+                ),
+                op_id=op_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - fail closed on any RG reserve failure
+            logger.warning("open-acp jobs RG reserve failed: {}", type(exc).__name__)
+            raise LinkedACPError("policy_unavailable") from None
+        if not getattr(decision, "allowed", False):
+            raise LinkedACPError("runtime_capacity_exceeded")
+        return (governor, str(handle_id)) if handle_id is not None else None
+
+    return _reserve_jobs
 
 
 def _branch_summary(
@@ -274,6 +329,7 @@ def _branch_summary(
     run_status: str = "completed",
     linked_store: Any = None,
     retention_days: int = 30,
+    max_context_bytes: int | None = None,
 ) -> ChatMacroBranchSummary:
     """Map a durable branch record to its sanitized public status summary."""
     lifecycle: dict[str, Any] = {}
@@ -284,6 +340,7 @@ def _branch_summary(
             run_status=run_status,
             linked_store=linked_store,
             retention_days=retention_days,
+            max_context_bytes=max_context_bytes,
         )
     raw_active_op = lifecycle.get("active_operation")
     active_op = ChatMacroBranchActiveOperationSummary(**raw_active_op) if isinstance(raw_active_op, dict) else None
@@ -528,32 +585,25 @@ async def get_chat_macro_run(
     acp_linked_store: Any = Depends(try_get_acp_linked_store),
     linked_service: Any = Depends(try_get_acp_linked_session_service),
 ) -> ChatMacroRunDetailResponse:
-    """Return a user-owned macro run and its sanitized branch lifecycle summaries."""
+    """Return a user-owned macro run and its sanitized, read-only branch lifecycle summaries."""
     try:
         run = await asyncio.to_thread(_get_user_run, service, run_id)
         stored_branches = await asyncio.to_thread(service.repository.list_branches, run_id)
         owner_id = int(service.user_id)
         retention_days = int(linked_service.retention_days) if linked_service is not None else 30
+        max_context_bytes = linked_service.max_context_bytes if linked_service is not None else None
         store = linked_service.store if linked_service is not None else acp_linked_store
-        branches: list[ChatMacroBranchSummary] = []
-        for branch in stored_branches:
-            synced = await asyncio.to_thread(
-                sync_branch_projection_from_acp,
+        branches = [
+            _branch_summary(
                 branch,
                 user_id=owner_id,
-                repository=service.repository,
+                run_status=run.status,
                 linked_store=store,
                 retention_days=retention_days,
+                max_context_bytes=max_context_bytes,
             )
-            branches.append(
-                _branch_summary(
-                    synced,
-                    user_id=owner_id,
-                    run_status=run.status,
-                    linked_store=store,
-                    retention_days=retention_days,
-                )
-            )
+            for branch in stored_branches
+        ]
         return ChatMacroRunDetailResponse(run=_run_record_response(run), branches=branches)
     except HTTPException:
         raise
@@ -585,8 +635,20 @@ async def open_chat_macro_acp_branch(
     if principal.user_id is None:
         _raise_linked_restore_http("permission_denied")
     owner_id = int(principal.user_id)
-    governor, rg_handle = await _enforce_open_acp_rg(request, user_id=owner_id)
-    keep_rg_lease = False
+    governor, _ = await _check_open_acp_policy_and_requests(request, user_id=owner_id)
+    rg_checker = (
+        _make_open_acp_jobs_rg_checker(
+            governor,
+            user_id=owner_id,
+            run_id=run_id,
+            branch_id=branch_id,
+            idempotency_key=payload.idempotency_key,
+            expected_generation=payload.expected_generation,
+            expected_history_revision=payload.expected_history_revision,
+        )
+        if governor is not None
+        else None
+    )
     try:
         receipt = await open_acp_branch(
             owner_id,
@@ -598,10 +660,9 @@ async def open_chat_macro_acp_branch(
             repository=service.repository,
             linked_service=linked_service,
             job_manager=job_manager,
+            rg_checker=rg_checker,
         )
         ready = is_restore_receipt_ready(receipt)
-        if not ready:
-            keep_rg_lease = True
         response.status_code = status.HTTP_200_OK if ready else status.HTTP_202_ACCEPTED
         return ChatMacroOpenACPBranchResponse(
             status="ready" if ready else "pending",
@@ -620,12 +681,6 @@ async def open_chat_macro_acp_branch(
         _raise_linked_restore_http(exc.code)
     except MacroStorageError as exc:
         raise _macro_http_exception(exc) from exc
-    finally:
-        if governor is not None and rg_handle is not None and not keep_rg_lease:
-            try:
-                await governor.commit(rg_handle, actuals={})
-            except Exception as exc:  # noqa: BLE001 - best-effort RG lease release
-                logger.debug("open-acp RG lease release skipped: {}", type(exc).__name__)
 
 
 @router.post("/runs/{run_id}/cancel", response_model=ChatMacroCancelResponse)

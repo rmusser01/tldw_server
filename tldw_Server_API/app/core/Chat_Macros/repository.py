@@ -19,6 +19,24 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 _TERMINAL_RUN_STATUSES = {"completed", "failed", "cancelled"}
 _VALID_ACP_HISTORY_STATUSES = {"none", "saved", "expired", "unavailable"}
 _VALID_ACP_RUNTIME_STATUSES = {"not_created", "creating", "active", "stopping", "stopped", "unknown"}
+_ACP_RUNTIME_STATUS_RANK = {
+    "not_created": 0,
+    "creating": 1,
+    "active": 2,
+    "stopping": 3,
+    "unknown": 4,
+    "stopped": 5,
+}
+_ACP_RUNTIME_RANK_CASE = (
+    "CASE acp_runtime_status "
+    "WHEN 'not_created' THEN 0 "
+    "WHEN 'creating' THEN 1 "
+    "WHEN 'active' THEN 2 "
+    "WHEN 'stopping' THEN 3 "
+    "WHEN 'unknown' THEN 4 "
+    "WHEN 'stopped' THEN 5 "
+    "ELSE 0 END"
+)
 _UNSET: Any = object()
 
 
@@ -578,6 +596,10 @@ class ChatMacroRepository:
         new_history_revision: int | None = None,
         root_session_id: str | None = None,
         user_id: str | None = None,
+        acp_history_status: str = _UNSET,
+        acp_runtime_status: str = _UNSET,
+        acp_history_expires_at: str | None = _UNSET,
+        clear_cleanup_receipt_id: bool = False,
     ) -> bool:
         """Atomically advance a branch's linked ACP head while preserving its original session refs."""
         if (
@@ -603,6 +625,10 @@ class ChatMacroRepository:
             or (user_id is not None and (not isinstance(user_id, str) or not user_id.strip()))
         ):
             raise ValueError("invalid ACP head advance arguments")
+        if acp_history_status is not _UNSET and acp_history_status not in _VALID_ACP_HISTORY_STATUSES:
+            raise ValueError("invalid acp_history_status")
+        if acp_runtime_status is not _UNSET and acp_runtime_status not in _VALID_ACP_RUNTIME_STATUSES:
+            raise ValueError("invalid acp_runtime_status")
         target_generation = expected_generation + 1 if new_generation is None else new_generation
         if target_generation < expected_generation or target_generation < 1:
             raise ValueError("new_generation must not regress acp_generation")
@@ -611,7 +637,14 @@ class ChatMacroRepository:
         )
         if target_history_revision < expected_history_revision:
             raise ValueError("new_history_revision must not regress acp_history_revision")
-        user_clause = ""
+        assignments = [
+            "acp_child_session_id = COALESCE(acp_child_session_id, ?)",
+            "acp_root_session_id = COALESCE(acp_root_session_id, ?)",
+            "acp_latest_session_id = ?",
+            "acp_generation = ?",
+            "acp_history_revision = ?",
+            "acp_active_receipt_id = ?",
+        ]
         params: list[Any] = [
             session_id,
             root_session_id or session_id,
@@ -619,32 +652,37 @@ class ChatMacroRepository:
             target_generation,
             target_history_revision,
             receipt_id,
-            run_id,
-            branch_id,
-            expected_generation,
-            expected_history_revision,
         ]
+        if acp_history_status is not _UNSET:
+            assignments.append("acp_history_status = ?")
+            params.append(acp_history_status)
+        if acp_runtime_status is not _UNSET:
+            assignments.append("acp_runtime_status = ?")
+            params.append(acp_runtime_status)
+        if acp_history_expires_at is not _UNSET:
+            assignments.append("acp_history_expires_at = ?")
+            params.append(acp_history_expires_at)
+        if clear_cleanup_receipt_id:
+            assignments.append("acp_cleanup_receipt_id = NULL")
+        params.extend([run_id, branch_id, expected_generation, expected_history_revision])
+        user_clause = ""
         if user_id is not None:
             user_clause = (
                 " AND EXISTS (SELECT 1 FROM chat_macro_runs r"
                 " WHERE r.run_id = chat_macro_run_branches.run_id AND r.user_id = ?)"
             )
             params.append(user_id)
+        set_sql = ", ".join(assignments)
         with self.db.transaction() as conn:
             cursor = conn.execute(
                 f"""
                 UPDATE chat_macro_run_branches
-                   SET acp_child_session_id = COALESCE(acp_child_session_id, ?),
-                       acp_root_session_id = COALESCE(acp_root_session_id, ?),
-                       acp_latest_session_id = ?,
-                       acp_generation = ?,
-                       acp_history_revision = ?,
-                       acp_active_receipt_id = ?
+                   SET {set_sql}
                  WHERE run_id = ?
                    AND branch_id = ?
                    AND acp_generation = ?
                    AND acp_history_revision = ?{user_clause}
-                """,  # nosec B608  # static clause with bound parameter
+                """,  # nosec B608  # static column names with bound parameters
                 tuple(params),
             )
         return cursor.rowcount == 1
@@ -662,6 +700,7 @@ class ChatMacroRepository:
         acp_runtime_status: str = _UNSET,
         acp_active_receipt_id: str | None = _UNSET,
         acp_cleanup_receipt_id: str | None = _UNSET,
+        clear_cleanup_receipt_id: bool = False,
         acp_history_expires_at: str | None = _UNSET,
         user_id: str | None = None,
     ) -> bool:
@@ -688,7 +727,7 @@ class ChatMacroRepository:
         params: list[Any] = [acp_generation, acp_generation, acp_history_revision, acp_history_revision]
 
         if acp_latest_session_id is not _UNSET:
-            assignments.append("acp_latest_session_id = ?")
+            assignments.append("acp_latest_session_id = COALESCE(?, acp_latest_session_id)")
             params.append(acp_latest_session_id)
         if acp_root_session_id is not _UNSET and acp_root_session_id is not None:
             assignments.append("acp_root_session_id = COALESCE(acp_root_session_id, ?)")
@@ -702,15 +741,27 @@ class ChatMacroRepository:
         if acp_active_receipt_id is not _UNSET:
             assignments.append("acp_active_receipt_id = ?")
             params.append(acp_active_receipt_id)
-        if acp_cleanup_receipt_id is not _UNSET:
+        if clear_cleanup_receipt_id:
+            assignments.append("acp_cleanup_receipt_id = NULL")
+        elif acp_cleanup_receipt_id is not _UNSET:
             assignments.append("acp_cleanup_receipt_id = ?")
             params.append(acp_cleanup_receipt_id)
         if acp_history_expires_at is not _UNSET:
             assignments.append("acp_history_expires_at = ?")
             params.append(acp_history_expires_at)
 
-        user_clause = ""
         params.extend([run_id, branch_id, acp_generation, acp_generation, acp_history_revision])
+        if acp_runtime_status is not _UNSET:
+            target_rank = _ACP_RUNTIME_STATUS_RANK[acp_runtime_status]
+            equal_gen_rev_clause = (
+                f"acp_generation = ? AND acp_history_revision = ? AND {_ACP_RUNTIME_RANK_CASE} <= ?"
+            )
+            params.extend([acp_generation, acp_history_revision, target_rank])
+        else:
+            equal_gen_rev_clause = "acp_generation = ? AND acp_history_revision = ?"
+            params.extend([acp_generation, acp_history_revision])
+
+        user_clause = ""
         if user_id is not None:
             user_clause = (
                 " AND EXISTS (SELECT 1 FROM chat_macro_runs r"
@@ -728,7 +779,8 @@ class ChatMacroRepository:
                    AND branch_id = ?
                    AND (
                        acp_generation < ?
-                       OR (acp_generation = ? AND acp_history_revision <= ?)
+                       OR (acp_generation = ? AND acp_history_revision < ?)
+                       OR ({equal_gen_rev_clause})
                    ){user_clause}
                 """,  # nosec B608  # static column names with bound parameters
                 tuple(params),

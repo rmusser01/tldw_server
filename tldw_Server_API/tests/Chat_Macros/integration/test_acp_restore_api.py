@@ -524,3 +524,118 @@ def test_prompt_operation_status_endpoint_contract(restore_env: RestoreEnv) -> N
         f"/api/v1/acp/sessions/child-api-1/prompt-operations/caller-prompt-1?generation={create_rcpt.generation}"
     )
     assert r_revoked.status_code == 403
+
+
+def test_rg_idempotent_202_replay_lease_release_db_store_and_errors(
+    restore_env: RestoreEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Chat_Macros.acp_restore import handle_chat_macro_acp_open_job
+    from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor
+
+    _seed_branch(restore_env)
+
+    class _SimpleLoader:
+        def get_policy(self, policy_id: str) -> dict[str, Any] | None:
+            if policy_id == "chat_macros.open_acp":
+                return {
+                    "requests": {"rpm": 60, "burst": 2.0},
+                    "jobs": {"max_concurrent": 4, "ttl_sec": 120},
+                    "scopes": ["user", "api_key"],
+                    "fail_mode": "fail_closed",
+                }
+            return None
+
+    gov = MemoryResourceGovernor(policy_loader=_SimpleLoader())
+    restore_env.app.state.rg_policy_loader = _SimpleLoader()
+    restore_env.app.state.rg_governor = gov
+
+    # 5+ idempotent 202 retries with the same key must NOT exhaust max_concurrent=4.
+    for _ in range(6):
+        resp = restore_env.client.post(
+            f"{PREFIX}/runs/run-api-1/branches/branch-api-1/open-acp",
+            json={
+                "idempotency_key": "k-rg-idem",
+                "expected_generation": 1,
+                "expected_history_revision": 1,
+            },
+        )
+        assert resp.status_code == 202, resp.text
+
+    # Completing the restore job releases the jobs lease immediately.
+    rcpt = restore_env.store.get_operation(
+        BranchRef(user_id=TEST_USER_ID, run_id="run-api-1", branch_id="branch-api-1"),
+        "k-rg-idem",
+        "reopen",
+    )
+    assert rcpt is not None and rcpt.job_key is not None
+    job = restore_env.jm.get_job_or_archived_by_idempotency_key(
+        idempotency_key=rcpt.job_key,
+        domain="chat_macros",
+        queue="default",
+        job_type="chat_macro_acp_open",
+        owner_user_id=str(TEST_USER_ID),
+    )
+    assert job is not None
+    import asyncio
+
+    asyncio.run(
+        handle_chat_macro_acp_open_job(
+            job,
+            repository=restore_env.repo,
+            linked_service=restore_env.linked_svc,
+            clock=lambda: datetime.now(timezone.utc),
+        )
+    )
+    # After completion, active leases map should be empty for the user.
+    lease_map = gov._get_lease_map("chat_macros.open_acp", "jobs", "user", str(TEST_USER_ID))
+    assert lease_map == {}
+
+    # RG_POLICY_STORE=db with missing loader -> 503 policy_unavailable (no YAML fallback).
+    monkeypatch.setenv("RG_POLICY_STORE", "db")
+    restore_env.app.state.rg_policy_loader = None
+    r_db_missing = restore_env.client.post(
+        f"{PREFIX}/runs/run-api-1/branches/branch-api-1/open-acp",
+        json={"idempotency_key": "k-rg-db", "expected_generation": 2, "expected_history_revision": 1},
+    )
+    assert r_db_missing.status_code == 503
+    assert r_db_missing.json()["detail"]["code"] == "policy_unavailable"
+    monkeypatch.delenv("RG_POLICY_STORE", raising=False)
+
+    # Governor exception -> 503 policy_unavailable (never 500).
+    class _BrokenGov:
+        async def reserve(self, *args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("redis down")
+
+    restore_env.app.state.rg_policy_loader = _SimpleLoader()
+    restore_env.app.state.rg_governor = _BrokenGov()
+    r_broken = restore_env.client.post(
+        f"{PREFIX}/runs/run-api-1/branches/branch-api-1/open-acp",
+        json={"idempotency_key": "k-rg-broken", "expected_generation": 2, "expected_history_revision": 1},
+    )
+    assert r_broken.status_code == 503
+    assert r_broken.json()["detail"]["code"] == "policy_unavailable"
+
+
+def test_run_detail_poll_is_strictly_read_only_and_checks_max_context_bytes(
+    restore_env: RestoreEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_branch(restore_env)
+    sync_calls: list[Any] = []
+    monkeypatch.setattr(
+        restore_env.repo,
+        "sync_acp_branch_projection",
+        lambda *args, **kwargs: sync_calls.append((args, kwargs)) or True,
+    )
+    detail = restore_env.client.get(f"{PREFIX}/runs/run-api-1")
+    assert detail.status_code == 200
+    assert sync_calls == []
+
+    # Oversized context relative to max_context_bytes disables replay_eligible and open_acp.
+    restore_env.linked_svc._max_context_bytes = 5
+    detail_oversized = restore_env.client.get(f"{PREFIX}/runs/run-api-1")
+    assert detail_oversized.status_code == 200
+    b0 = detail_oversized.json()["branches"][0]
+    assert b0["replay_eligible"] is False
+    assert b0["permitted_actions"] == []

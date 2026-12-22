@@ -116,6 +116,8 @@ class OperationReceipt(_StrictContract):
     resources_destroyed: bool = False
     not_created: bool = False
     refs_reconciled: bool = False
+    reconcile_attempts: _NonNegativeInt = 0
+    reconcile_error_code: _NonBlankIdentifier | None = None
     created_at: str | None = None
     updated_at: str | None = None
     completed_at: str | None = None

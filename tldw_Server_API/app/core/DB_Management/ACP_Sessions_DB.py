@@ -27,7 +27,7 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
-_SCHEMA_VERSION = 21
+_SCHEMA_VERSION = 22
 _WEBHOOK_WINDOW_SECONDS = 60
 _WEBHOOK_RECEIPT_SECONDS = 300
 
@@ -277,6 +277,8 @@ CREATE TABLE IF NOT EXISTS acp_linked_operation_receipts (
     resources_destroyed INTEGER NOT NULL DEFAULT 0,
     not_created INTEGER NOT NULL DEFAULT 0,
     refs_reconciled INTEGER NOT NULL DEFAULT 0,
+    reconcile_attempts INTEGER NOT NULL DEFAULT 0,
+    reconcile_error_code TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     completed_at TEXT,
@@ -372,6 +374,10 @@ _ALLOWED_MIGRATION_COLUMNS = {
     },
     "permission_policies": {
         "conditions_json": "conditions_json TEXT",
+    },
+    "acp_linked_operation_receipts": {
+        "reconcile_attempts": "reconcile_attempts INTEGER NOT NULL DEFAULT 0",
+        "reconcile_error_code": "reconcile_error_code TEXT",
     },
 }
 
@@ -992,6 +998,8 @@ class ACPSessionsDB:
                 _backfill_current_day(conn)
             if current_version < 21:
                 ACPSessionsDB._upgrade_schema_v21(conn)
+            if current_version < 22:
+                ACPSessionsDB._upgrade_schema_v22(conn)
 
     @staticmethod
     def _upgrade_schema_v16(conn: sqlite3.Connection) -> None:
@@ -1095,6 +1103,8 @@ class ACPSessionsDB:
                 resources_destroyed INTEGER NOT NULL DEFAULT 0,
                 not_created INTEGER NOT NULL DEFAULT 0,
                 refs_reconciled INTEGER NOT NULL DEFAULT 0,
+                reconcile_attempts INTEGER NOT NULL DEFAULT 0,
+                reconcile_error_code TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 completed_at TEXT,
@@ -1128,6 +1138,21 @@ class ACPSessionsDB:
                 ON sessions(user_id, linked_run_id, linked_branch_id)
                 WHERE linked_run_id IS NOT NULL;
             """,
+        )
+
+    @staticmethod
+    def _upgrade_schema_v22(conn: sqlite3.Connection) -> None:
+        _ensure_column(
+            conn,
+            "acp_linked_operation_receipts",
+            "reconcile_attempts",
+            "reconcile_attempts INTEGER NOT NULL DEFAULT 0",
+        )
+        _ensure_column(
+            conn,
+            "acp_linked_operation_receipts",
+            "reconcile_error_code",
+            "reconcile_error_code TEXT",
         )
 
     # ------------------------------------------------------------------

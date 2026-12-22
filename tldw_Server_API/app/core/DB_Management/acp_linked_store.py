@@ -104,6 +104,7 @@ class ACPLinkedStore:
 
     @staticmethod
     def _row_to_receipt(row: sqlite3.Row, *, history_revision: int = 0) -> OperationReceipt:
+        row_keys = set(row.keys())
         return OperationReceipt(
             receipt_id=row["receipt_id"],
             branch=BranchRef(
@@ -129,6 +130,12 @@ class ACPLinkedStore:
             resources_destroyed=bool(row["resources_destroyed"]),
             not_created=bool(row["not_created"]),
             refs_reconciled=bool(row["refs_reconciled"]),
+            reconcile_attempts=(
+                int(row["reconcile_attempts"])
+                if "reconcile_attempts" in row_keys and row["reconcile_attempts"] is not None
+                else 0
+            ),
+            reconcile_error_code=row["reconcile_error_code"] if "reconcile_error_code" in row_keys else None,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             completed_at=row["completed_at"],
@@ -270,7 +277,14 @@ class ACPLinkedStore:
                 SELECT *
                 FROM acp_linked_operation_receipts
                 WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
-                ORDER BY updated_at DESC, receipt_id DESC
+                ORDER BY CASE
+                    WHEN state = 'recovery_required' THEN 0
+                    WHEN state = 'pending' THEN 1
+                    WHEN kind IN ('create', 'reopen', 'stop') THEN 2
+                    ELSE 3
+                END ASC,
+                updated_at DESC,
+                receipt_id DESC
                 LIMIT ?
                 """,
                 (validated.user_id, validated.run_id, validated.branch_id, generation, bounded_limit),
@@ -281,7 +295,15 @@ class ACPLinkedStore:
                 SELECT *
                 FROM acp_linked_operation_receipts
                 WHERE user_id = ? AND run_id = ? AND branch_id = ?
-                ORDER BY generation DESC, updated_at DESC, receipt_id DESC
+                ORDER BY CASE
+                    WHEN state = 'recovery_required' THEN 0
+                    WHEN state = 'pending' THEN 1
+                    WHEN kind IN ('create', 'reopen', 'stop') THEN 2
+                    ELSE 3
+                END ASC,
+                generation DESC,
+                updated_at DESC,
+                receipt_id DESC
                 LIMIT ?
                 """,
                 (validated.user_id, validated.run_id, validated.branch_id, bounded_limit),
@@ -294,10 +316,13 @@ class ACPLinkedStore:
         before: datetime,
         kinds: tuple[str, ...] = ("create", "reopen", "stop", "prompt"),
         limit: int = 50,
+        max_attempts: int | None = None,
     ) -> list[OperationReceipt]:
-        """Return bounded pending/recovery_required receipts last updated at or before ``before``."""
+        """Return bounded pending/recovery_required receipts eligible for reconciliation."""
         if not _is_exact_int(limit):
             raise ValueError("limit must be an exact integer")
+        if max_attempts is not None and (not _is_exact_int(max_attempts) or max_attempts < 1):
+            raise ValueError("max_attempts must be a positive exact integer")
         if limit <= 0 or not kinds:
             return []
         validated_kinds = tuple(k for k in kinds if isinstance(k, str) and k in _VALID_OPERATION_KINDS)
@@ -306,20 +331,96 @@ class ACPLinkedStore:
         cutoff_iso = _normalize_utc(before).isoformat()
         bounded_limit = min(limit, 500)
         placeholders = ", ".join("?" for _ in validated_kinds)
+        attempt_clause = ""
+        params: list[Any] = [*validated_kinds, cutoff_iso]
+        if max_attempts is not None:
+            attempt_clause = " AND reconcile_attempts < ?"
+            params.append(max_attempts)
+        params.append(bounded_limit)
         conn = self._db._get_conn()
         rows = conn.execute(
             f"""
             SELECT *
             FROM acp_linked_operation_receipts
             WHERE state IN ('pending', 'recovery_required')
+              AND NOT (kind = 'prompt' AND state = 'recovery_required')
               AND kind IN ({placeholders})
-              AND updated_at <= ?
+              AND updated_at <= ?{attempt_clause}
             ORDER BY updated_at ASC, receipt_id ASC
             LIMIT ?
             """,  # nosec B608
-            (*validated_kinds, cutoff_iso, bounded_limit),
+            tuple(params),
         ).fetchall()
         return [self._row_to_receipt(row, history_revision=self._history_revision_for_row(conn, row)) for row in rows]
+
+    def record_reconcile_attempt(
+        self,
+        receipt_id: str,
+        *,
+        error_code: str | None = None,
+        now: datetime | None = None,
+    ) -> OperationReceipt:
+        """Increment durable per-receipt reconciliation attempt count with a sanitized error code."""
+        validated_receipt_id = _validate_identifier(receipt_id)
+        sanitized_code: str | None = None
+        if isinstance(error_code, str) and error_code.strip():
+            sanitized_code = error_code.strip()[:_MAX_IDENTIFIER_LENGTH]
+        now_iso = _normalize_utc(now).isoformat() if now is not None else _utcnow_iso()
+        with self._write_tx() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE acp_linked_operation_receipts
+                SET reconcile_attempts = reconcile_attempts + 1,
+                    reconcile_error_code = ?,
+                    updated_at = ?
+                WHERE receipt_id = ?
+                """,
+                (sanitized_code, now_iso, validated_receipt_id),
+            )
+            if cursor.rowcount != 1:
+                raise LinkedACPError("operation_not_found")
+            row = conn.execute(
+                "SELECT * FROM acp_linked_operation_receipts WHERE receipt_id = ?",
+                (validated_receipt_id,),
+            ).fetchone()
+            assert row is not None  # nosec B101
+            return self._row_to_receipt(row, history_revision=self._history_revision_for_row(conn, row))
+
+    def list_unreconciled_stopped_generations(self, *, limit: int = 50) -> list[tuple[BranchRef, int]]:
+        """List verified-stopped branch generations that still hold refs_reconciled = 0 receipts."""
+        if not _is_exact_int(limit):
+            raise ValueError("limit must be an exact integer")
+        if limit <= 0:
+            return []
+        bounded_limit = min(limit, 500)
+        conn = self._db._get_conn()
+        rows = conn.execute(
+            """
+            SELECT user_id, run_id, branch_id, generation
+            FROM acp_linked_operation_receipts
+            WHERE generation >= 1
+            GROUP BY user_id, run_id, branch_id, generation
+            HAVING SUM(CASE WHEN refs_reconciled = 0 THEN 1 ELSE 0 END) > 0
+               AND SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END) = 0
+               AND SUM(CASE WHEN kind IN ('create', 'reopen', 'stop') THEN 1 ELSE 0 END) > 0
+               AND SUM(CASE
+                   WHEN kind IN ('create', 'reopen', 'stop')
+                        AND (
+                            state != 'completed'
+                            OR runtime_state != 'stopped'
+                            OR (not_created = 0 AND NOT (runtime_stopped = 1 AND resources_destroyed = 1))
+                        )
+                   THEN 1 ELSE 0
+               END) = 0
+            ORDER BY MAX(updated_at) ASC, user_id ASC, run_id ASC, branch_id ASC, generation ASC
+            LIMIT ?
+            """,
+            (bounded_limit,),
+        ).fetchall()
+        return [
+            (BranchRef(user_id=int(r["user_id"]), run_id=str(r["run_id"]), branch_id=str(r["branch_id"])), int(r["generation"]))
+            for r in rows
+        ]
 
     def claim_operation(
         self,

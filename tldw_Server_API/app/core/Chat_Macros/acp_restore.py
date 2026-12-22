@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import threading
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
@@ -40,7 +41,8 @@ DEFAULT_MAX_RECONCILE_ATTEMPTS = 3
 
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 _VALID_HISTORY_STATUSES = frozenset({"none", "saved", "expired", "unavailable"})
-_TERMINAL_JOB_STATUSES = frozenset({"completed", "failed", "cancelled", "dead_letter"})
+_TERMINAL_JOB_STATUSES = frozenset({"completed", "failed", "cancelled", "quarantined", "dead_letter"})
+_CAPACITY_REJECTION_MARKERS = ("quota", "concurrent job limit", "fair-share", "limit_exceeded")
 _PRELAUNCH_DEFINITE_CODES = frozenset(
     {
         "retention_capacity_exceeded",
@@ -53,8 +55,38 @@ _PRELAUNCH_DEFINITE_CODES = frozenset(
     }
 )
 
+_RG_LEASES_LOCK = threading.Lock()
+_ACTIVE_RG_LEASES: dict[str, tuple[Any, str]] = {}
+
 AuthorizerFn = Callable[[int, BranchRef, str | None, str], Awaitable[None]]
-RGCheckerFn = Callable[[int, BranchRef], Awaitable[None] | None]
+RGCheckerFn = Callable[[int, BranchRef], Awaitable[tuple[Any, str] | None] | tuple[Any, str] | None]
+
+
+def register_rg_lease(job_key: str, governor: Any, handle_id: str) -> None:
+    """Track an active in-process Resource Governor lease so the open worker releases it promptly."""
+    if not job_key or governor is None or not handle_id:
+        return
+    with _RG_LEASES_LOCK:
+        _ACTIVE_RG_LEASES[job_key] = (governor, handle_id)
+
+
+async def release_rg_lease(job_key: str | None) -> None:
+    """Release a tracked in-process Resource Governor lease if present."""
+    if not job_key:
+        return
+    with _RG_LEASES_LOCK:
+        entry = _ACTIVE_RG_LEASES.pop(job_key, None)
+    if entry is None:
+        return
+    governor, handle_id = entry
+    await _commit_rg_handle(governor, handle_id)
+
+
+async def _commit_rg_handle(governor: Any, handle_id: str) -> None:
+    try:
+        await governor.commit(handle_id, actuals={})
+    except Exception as exc:  # noqa: BLE001 - TTL remains as crash backstop
+        logger.debug("open-acp RG lease release skipped: {}", type(exc).__name__)
 
 
 def _default_queue() -> str:
@@ -72,6 +104,7 @@ def _normalize_utc(value: datetime) -> datetime:
 
 
 def _validate_exact_non_negative_int(value: object, *, name: str) -> int:
+    del name
     if type(value) is not int or value < 0 or value > (1 << 63) - 1:
         raise LinkedACPError("invalid_operation_claim")
     return value
@@ -158,7 +191,11 @@ def validate_restore_job(
     target_queue = expected_queue or _default_queue()
     expected_key = receipt.job_key or restore_job_key(receipt.receipt_id)
     raw_owner = job.get("owner_user_id")
-    owner_ok = raw_owner is not None and not isinstance(raw_owner, bool) and str(raw_owner) == str(receipt.branch.user_id)
+    owner_ok = (
+        raw_owner is not None
+        and not isinstance(raw_owner, bool)
+        and str(raw_owner) == str(receipt.branch.user_id)
+    )
     if (
         job.get("domain") != expected_domain
         or job.get("queue") != target_queue
@@ -242,7 +279,10 @@ def _derive_runtime_status(
     curr_ops = [op for op in ops if op.generation == fence_gen]
     if any(op.kind == "stop" and op.state == "pending" for op in curr_ops):
         return "stopping"
-    if any(op.kind in {"create", "reopen"} and op.state == "pending" and op.runtime_state == "creating" for op in curr_ops):
+    if any(
+        op.kind in {"create", "reopen"} and op.state == "pending" and op.runtime_state == "creating"
+        for op in curr_ops
+    ):
         return "creating"
     if latest_meta is not None:
         if latest_meta.get("linked_stop_intent_at") is not None:
@@ -293,6 +333,33 @@ def _derive_history_status(
     return "unavailable"
 
 
+def _check_active_prompt_state(store: ACPLinkedStore, branch_ref: BranchRef, generation: int) -> None:
+    if generation < 1:
+        return
+    gen_ops = store.list_branch_operations(branch_ref, generation=generation, limit=20)
+    if any(op.kind == "prompt" and op.state == "recovery_required" for op in gen_ops):
+        raise LinkedACPError("recovery_required")
+    if any(op.kind == "prompt" and op.state == "pending" for op in gen_ops):
+        raise LinkedACPError("prompt_in_progress")
+
+
+def _assert_generation_safe_to_publish(
+    store: ACPLinkedStore,
+    branch_ref: BranchRef,
+    generation: int,
+    session_id: str,
+) -> dict[str, Any]:
+    gen_ops = store.list_branch_operations(branch_ref, generation=generation, limit=20)
+    if any(op.state == "recovery_required" or op.runtime_state == "unknown" for op in gen_ops):
+        raise LinkedACPError("recovery_required")
+    if any(op.kind == "stop" for op in gen_ops):
+        raise LinkedACPError("cleanup_pending")
+    meta = store.get_linked_session(session_id)
+    if meta is None or meta.get("status") != "active" or meta.get("linked_stop_intent_at") is not None:
+        raise LinkedACPError("cleanup_pending")
+    return meta
+
+
 def sync_branch_projection_from_acp(
     branch: MacroBranchRecord,
     *,
@@ -319,6 +386,9 @@ def sync_branch_projection_from_acp(
     latest_meta = linked_store.get_linked_session(latest_sid) if latest_sid else None
     ops = linked_store.list_branch_operations(branch_ref, limit=20)
     runtime_status = _derive_runtime_status(branch=branch, fence=fence, latest_meta=latest_meta, ops=ops)
+    if runtime_status == "creating" and fence_gen > branch.acp_generation and latest_sid == branch.acp_latest_session_id:
+        # Keep the branch head on the last published session until the open worker binds and CAS-publishes.
+        return branch
     history_status = _derive_history_status(
         branch=branch,
         latest_meta=latest_meta,
@@ -350,10 +420,22 @@ def sync_branch_projection_from_acp(
         acp_history_expires_at=expires_at,
         user_id=str(user_id),
     )
-    if not updated:
-        return branch
-    refreshed = repository.get_branch(branch.run_id, branch.branch_id)
-    return refreshed if refreshed is not None else branch
+    refreshed = repository.get_branch(branch.run_id, branch.branch_id) if updated else branch
+    result_branch = refreshed if refreshed is not None else branch
+    if (
+        fence_gen >= 1
+        and runtime_status == "stopped"
+        and (
+            updated
+            or (
+                result_branch.acp_generation == fence_gen
+                and result_branch.acp_history_revision == fence_rev
+                and result_branch.acp_runtime_status == "stopped"
+            )
+        )
+    ):
+        linked_store.mark_generation_refs_reconciled(branch_ref, fence_gen)
+    return result_branch
 
 
 def project_branch_lifecycle(
@@ -363,6 +445,7 @@ def project_branch_lifecycle(
     run_status: str,
     linked_store: ACPLinkedStore | None = None,
     retention_days: int = 30,
+    max_context_bytes: int | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Build sanitized lifecycle metadata for run detail without exposing handles or content."""
@@ -418,6 +501,7 @@ def project_branch_lifecycle(
                 latest_sid,
                 now=now_dt,
                 retention_days=retention_days,
+                max_context_bytes=max_context_bytes,
             )
         except LinkedACPError:
             restorable_check_ok = False
@@ -463,7 +547,9 @@ def project_branch_lifecycle(
         }
 
     restore_boundary: Literal["history_only"] | None = (
-        "history_only" if lifecycle_state in {"saved", "active"} and branch.execution_strategy != "chat_native" else None
+        "history_only"
+        if lifecycle_state in {"saved", "active"} and branch.execution_strategy != "chat_native"
+        else None
     )
     return {
         "execution_strategy": branch.execution_strategy,
@@ -549,7 +635,7 @@ def _mark_unlaunched_not_created(store: ACPLinkedStore, receipt_id: str) -> None
     ):
         return
     try:
-        store.mark_stop(
+        stopped = store.mark_stop(
             receipt_id,
             StopEvidence(
                 operation_id=receipt_id,
@@ -558,8 +644,62 @@ def _mark_unlaunched_not_created(store: ACPLinkedStore, receipt_id: str) -> None
                 not_created=True,
             ),
         )
+        if stopped and latest.generation >= 1:
+            store.mark_generation_refs_reconciled(latest.branch, latest.generation)
     except LinkedACPError:
         return
+
+
+def _resolve_terminal_job_receipt(
+    store: ACPLinkedStore,
+    receipt_id: str,
+    *,
+    user_id: int,
+    now_dt: datetime,
+    retention_days: int,
+) -> OperationReceipt:
+    """Re-read receipt state after seeing a terminal job so completion races never corrupt live sessions."""
+    latest = store.get_operation_by_id(receipt_id)
+    if latest is None:
+        raise LinkedACPError("operation_not_found")
+    if (
+        latest.not_created
+        or latest.runtime_state == "stopped"
+        or (latest.runtime_stopped and latest.resources_destroyed)
+    ):
+        raise LinkedACPError("operation_closed_refresh_required")
+    if is_restore_receipt_ready(latest) and latest.session_id is not None:
+        sess = store.get_linked_session(latest.session_id)
+        if sess is None or sess.get("status") != "active" or sess.get("linked_stop_intent_at") is not None:
+            raise LinkedACPError("operation_closed_refresh_required")
+        _check_active_prompt_state(store, latest.branch, latest.generation)
+        store.read_linked_messages(
+            user_id,
+            latest.session_id,
+            now=now_dt,
+            retention_days=retention_days,
+            allow_unprompted_bootstrap=True,
+        )
+        return latest
+    if latest.state == "pending":
+        try:
+            store.mark_recovery_required(latest.receipt_id)
+        except LinkedACPError as exc:
+            if exc.code == "invalid_operation_claim":
+                reread = store.get_operation_by_id(latest.receipt_id)
+                if reread is not None and (
+                    reread.not_created
+                    or reread.runtime_state == "stopped"
+                    or (reread.runtime_stopped and reread.resources_destroyed)
+                ):
+                    raise LinkedACPError("operation_closed_refresh_required") from None
+            raise
+    raise LinkedACPError("recovery_required")
+
+
+def _is_capacity_rejection_message(message: str) -> bool:
+    lowered = message.lower()
+    return any(marker in lowered for marker in _CAPACITY_REJECTION_MARKERS)
 
 
 async def _admit_and_enqueue_receipt(
@@ -568,11 +708,16 @@ async def _admit_and_enqueue_receipt(
     job_manager: Any,
     receipt: OperationReceipt,
     queue: str,
+    now_dt: datetime,
+    retention_days: int,
+    rg_lease: tuple[Any, str] | None = None,
 ) -> OperationReceipt:
     job_key = receipt.job_key or restore_job_key(receipt.receipt_id)
     store.bind_job_key(receipt.receipt_id, job_key)
     bound = store.get_operation_by_id(receipt.receipt_id)
     if bound is None:
+        if rg_lease is not None:
+            await _commit_rg_handle(*rg_lease)
         raise LinkedACPError("operation_not_found")
 
     try:
@@ -583,18 +728,31 @@ async def _admit_and_enqueue_receipt(
             queue=queue,
         )
     except Exception:  # noqa: BLE001 - preserve pending identity when lookup is temporarily unavailable
+        if rg_lease is not None:
+            register_rg_lease(job_key, *rg_lease)
         return bound
 
     if existing_job is not None:
         try:
             validate_restore_job(existing_job, bound, expected_queue=queue)
         except LinkedACPError:
+            if rg_lease is not None:
+                await _commit_rg_handle(*rg_lease)
             store.mark_recovery_required(bound.receipt_id)
             raise
         status_str = str(existing_job.get("status") or "").strip().lower()
         if status_str in _TERMINAL_JOB_STATUSES:
-            store.mark_recovery_required(bound.receipt_id)
-            raise LinkedACPError("recovery_required")
+            if rg_lease is not None:
+                await _commit_rg_handle(*rg_lease)
+            return _resolve_terminal_job_receipt(
+                store,
+                bound.receipt_id,
+                user_id=bound.branch.user_id,
+                now_dt=now_dt,
+                retention_days=retention_days,
+            )
+        if rg_lease is not None:
+            register_rg_lease(job_key, *rg_lease)
         return bound
 
     try:
@@ -609,16 +767,24 @@ async def _admit_and_enqueue_receipt(
                 queue=queue,
             )
         except Exception:  # noqa: BLE001 - lookup failure leaves admission uncertain
+            if rg_lease is not None:
+                register_rg_lease(job_key, *rg_lease)
             return bound
         if after_reject is not None:
             try:
                 validate_restore_job(after_reject, bound, expected_queue=queue)
             except LinkedACPError:
+                if rg_lease is not None:
+                    await _commit_rg_handle(*rg_lease)
                 store.mark_recovery_required(bound.receipt_id)
                 raise
+            if rg_lease is not None:
+                register_rg_lease(job_key, *rg_lease)
             return bound
+        if rg_lease is not None:
+            await _commit_rg_handle(*rg_lease)
         _mark_unlaunched_not_created(store, bound.receipt_id)
-        if "quota" in str(exc).lower():
+        if _is_capacity_rejection_message(str(exc)):
             raise LinkedACPError("runtime_capacity_exceeded") from None
         raise LinkedACPError("runtime_unavailable") from None
     except Exception:  # noqa: BLE001 - unknown admission preserves receipt, job_key, and reservations
@@ -630,21 +796,54 @@ async def _admit_and_enqueue_receipt(
                 queue=queue,
             )
         except Exception:  # noqa: BLE001 - keep pending/job_key intact for reconciliation
+            if rg_lease is not None:
+                register_rg_lease(job_key, *rg_lease)
             return bound
         if recovered is not None:
             try:
                 validate_restore_job(recovered, bound, expected_queue=queue)
             except LinkedACPError:
+                if rg_lease is not None:
+                    await _commit_rg_handle(*rg_lease)
                 store.mark_recovery_required(bound.receipt_id)
                 raise
+            status_str = str(recovered.get("status") or "").strip().lower()
+            if status_str in _TERMINAL_JOB_STATUSES:
+                if rg_lease is not None:
+                    await _commit_rg_handle(*rg_lease)
+                return _resolve_terminal_job_receipt(
+                    store,
+                    bound.receipt_id,
+                    user_id=bound.branch.user_id,
+                    now_dt=now_dt,
+                    retention_days=retention_days,
+                )
+        if rg_lease is not None:
+            register_rg_lease(job_key, *rg_lease)
         return bound
 
     try:
         validate_restore_job(created_job, bound, expected_queue=queue)
     except LinkedACPError:
+        if rg_lease is not None:
+            await _commit_rg_handle(*rg_lease)
         store.mark_recovery_required(bound.receipt_id)
         raise
+    if rg_lease is not None:
+        register_rg_lease(job_key, *rg_lease)
     return bound
+
+
+def _close_owned_db(db: Any) -> None:
+    if db is None:
+        return
+    try:
+        if hasattr(db, "release_context_connection"):
+            db.release_context_connection()
+        elif hasattr(db, "close_connection"):
+            db.close_connection()
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        logger.debug("Restore DB cleanup skipped for {}.", type(db).__name__)
 
 
 async def open_acp_branch(
@@ -655,9 +854,9 @@ async def open_acp_branch(
     expected_history_revision: int,
     key: str,
     *,
-    repository: ChatMacroRepository,
-    linked_service: ACPLinkedSessionService | None,
-    job_manager: Any | None,
+    repository: ChatMacroRepository | None = None,
+    linked_service: ACPLinkedSessionService | None = None,
+    job_manager: Any | None = None,
     authorizer: AuthorizerFn | None = None,
     rg_checker: RGCheckerFn | None = None,
     retention_days: int | None = None,
@@ -670,7 +869,11 @@ async def open_acp_branch(
     exp_gen = _validate_exact_non_negative_int(expected_generation, name="expected_generation")
     exp_rev = _validate_exact_non_negative_int(expected_history_revision, name="expected_history_revision")
     validated_key = _validate_client_idempotency_key(key)
-    if linked_service is None or job_manager is None:
+
+    if linked_service is None:
+        raise LinkedACPError("runtime_unavailable")
+    resolved_jm = job_manager if job_manager is not None else JobManager()
+    if resolved_jm is None:
         raise LinkedACPError("runtime_unavailable")
 
     now_dt = (clock or _utcnow)()
@@ -680,181 +883,251 @@ async def open_acp_branch(
     target_queue = queue or _default_queue()
     auth_fn = authorizer or linked_service._authorizer
 
-    run = repository.get_run(run_id)
-    branch = repository.get_branch(run_id, branch_id)
-    if run is None or branch is None or str(run.user_id) != str(validated_user_id):
-        raise LinkedACPError("branch_not_found")
-
-    branch = sync_branch_projection_from_acp(
-        branch,
-        user_id=validated_user_id,
-        repository=repository,
-        linked_store=store,
-        retention_days=effective_retention,
-        now=now_dt,
-    )
-    branch_ref = BranchRef(user_id=validated_user_id, run_id=run_id, branch_id=branch_id)
-    await auth_fn(validated_user_id, branch_ref, branch.acp_latest_session_id, "reopen")
-    if rg_checker is not None:
-        checked = rg_checker(validated_user_id, branch_ref)
-        if asyncio.iscoroutine(checked):
-            await checked
-
-    fingerprint = compute_reopen_input_fingerprint(
-        validated_user_id,
-        run_id,
-        branch_id,
-        exp_gen,
-        exp_rev,
-    )
-
-    existing = store.get_operation(branch_ref, validated_key, "reopen")
-    if existing is not None:
-        replay_or_conflict(
-            existing,
-            input_fingerprint=fingerprint,
-            expected_generation=exp_gen,
-            expected_history_revision=exp_rev,
-        )
-        if (
-            existing.not_created
-            or existing.runtime_state == "stopped"
-            or (existing.runtime_stopped and existing.resources_destroyed)
-        ):
-            raise LinkedACPError("operation_closed_refresh_required")
-        if is_restore_receipt_ready(existing) and existing.session_id is not None:
-            sess = store.get_linked_session(existing.session_id)
-            if sess is None or sess.get("status") != "active" or sess.get("linked_stop_intent_at") is not None:
-                raise LinkedACPError("operation_closed_refresh_required")
-            store.read_linked_messages(
+    owned_db = None
+    repo = repository
+    rg_lease: tuple[Any, str] | None = None
+    rg_lease_handed_off = False
+    try:
+        if repo is None:
+            owned_db = await get_chacha_db_for_user_id(
                 validated_user_id,
-                existing.session_id,
-                now=now_dt,
-                retention_days=effective_retention,
-                allow_unprompted_bootstrap=True,
+                client_id=f"chat-macro-open-{validated_user_id}",
             )
-            return existing
-        if existing.state == "pending" and existing.runtime_state == "active" and existing.session_id is not None:
-            return existing
-        if existing.job_key is not None:
-            try:
-                job_row = _lookup_restore_job(
-                    job_manager,
-                    job_key=existing.job_key,
-                    owner_user_id=validated_user_id,
-                    queue=target_queue,
+            repo = chacha_operation(independent=True)(ChatMacroRepository)(owned_db)
+            await asyncio.to_thread(chacha_operation(independent=True)(repo.ensure_ready))
+
+        run = await asyncio.to_thread(chacha_operation(independent=True)(repo.get_run), run_id)
+        branch = await asyncio.to_thread(
+            chacha_operation(independent=True)(repo.get_branch),
+            run_id,
+            branch_id,
+        )
+        if run is None or branch is None or str(run.user_id) != str(validated_user_id):
+            raise LinkedACPError("branch_not_found")
+
+        branch_ref = BranchRef(user_id=validated_user_id, run_id=run_id, branch_id=branch_id)
+        fence = store.get_branch_fence(branch_ref)
+        auth_session_id = (
+            str(fence["latest_session_id"])
+            if fence is not None and fence.get("latest_session_id")
+            else branch.acp_latest_session_id
+        )
+        # Authorize BEFORE any ChaChaNotes projection write.
+        await auth_fn(validated_user_id, branch_ref, auth_session_id, "reopen")
+
+        branch = sync_branch_projection_from_acp(
+            branch,
+            user_id=validated_user_id,
+            repository=repo,
+            linked_store=store,
+            retention_days=effective_retention,
+            now=now_dt,
+        )
+
+        fingerprint = compute_reopen_input_fingerprint(
+            validated_user_id,
+            run_id,
+            branch_id,
+            exp_gen,
+            exp_rev,
+        )
+
+        existing = store.get_operation(branch_ref, validated_key, "reopen")
+        if existing is not None:
+            replay_or_conflict(
+                existing,
+                input_fingerprint=fingerprint,
+                expected_generation=exp_gen,
+                expected_history_revision=exp_rev,
+            )
+            if (
+                existing.not_created
+                or existing.runtime_state == "stopped"
+                or (existing.runtime_stopped and existing.resources_destroyed)
+            ):
+                raise LinkedACPError("operation_closed_refresh_required")
+            if is_restore_receipt_ready(existing) and existing.session_id is not None:
+                sess = store.get_linked_session(existing.session_id)
+                if sess is None or sess.get("status") != "active" or sess.get("linked_stop_intent_at") is not None:
+                    raise LinkedACPError("operation_closed_refresh_required")
+                _check_active_prompt_state(store, branch_ref, existing.generation)
+                store.read_linked_messages(
+                    validated_user_id,
+                    existing.session_id,
+                    now=now_dt,
+                    retention_days=effective_retention,
+                    allow_unprompted_bootstrap=True,
                 )
-            except Exception:  # noqa: BLE001 - keep pending receipt intact for polling
                 return existing
-            if job_row is not None:
+            if existing.state == "pending" and existing.runtime_state == "active" and existing.session_id is not None:
+                return existing
+            if existing.job_key is not None:
                 try:
-                    validate_restore_job(job_row, existing, expected_queue=target_queue)
-                except LinkedACPError:
-                    store.mark_recovery_required(existing.receipt_id)
-                    raise
-                if str(job_row.get("status") or "").strip().lower() in _TERMINAL_JOB_STATUSES:
-                    if existing.state == "pending":
+                    job_row = _lookup_restore_job(
+                        resolved_jm,
+                        job_key=existing.job_key,
+                        owner_user_id=validated_user_id,
+                        queue=target_queue,
+                    )
+                except Exception:  # noqa: BLE001 - keep pending receipt intact for polling
+                    return existing
+                if job_row is not None:
+                    try:
+                        validate_restore_job(job_row, existing, expected_queue=target_queue)
+                    except LinkedACPError:
                         store.mark_recovery_required(existing.receipt_id)
+                        raise
+                    if str(job_row.get("status") or "").strip().lower() in _TERMINAL_JOB_STATUSES:
+                        return _resolve_terminal_job_receipt(
+                            store,
+                            existing.receipt_id,
+                            user_id=validated_user_id,
+                            now_dt=now_dt,
+                            retention_days=effective_retention,
+                        )
+                    return existing
+                if existing.state == "recovery_required":
                     raise LinkedACPError("recovery_required")
                 return existing
             if existing.state == "recovery_required":
                 raise LinkedACPError("recovery_required")
-            return existing
-        if existing.state == "recovery_required":
+            if rg_checker is not None:
+                checked = rg_checker(validated_user_id, branch_ref)
+                if asyncio.iscoroutine(checked):
+                    checked = await checked
+                if isinstance(checked, tuple) and len(checked) == 2:
+                    rg_lease = checked
+            rg_lease_handed_off = True
+            return await _admit_and_enqueue_receipt(
+                store=store,
+                job_manager=resolved_jm,
+                receipt=existing,
+                queue=target_queue,
+                now_dt=now_dt,
+                retention_days=effective_retention,
+                rg_lease=rg_lease,
+            )
+
+        if run.status not in _TERMINAL_STATUSES or branch.status not in _TERMINAL_STATUSES:
+            raise LinkedACPError("macro_run_not_terminal")
+
+        ops = store.list_branch_operations(branch_ref, limit=20)
+        if branch.acp_runtime_status == "unknown" or any(op.state == "recovery_required" for op in ops):
             raise LinkedACPError("recovery_required")
-        return await _admit_and_enqueue_receipt(
-            store=store,
-            job_manager=job_manager,
-            receipt=existing,
-            queue=target_queue,
+        if branch.acp_runtime_status == "stopping" or any(op.kind == "stop" and op.state == "pending" for op in ops):
+            raise LinkedACPError("cleanup_pending")
+        if (
+            branch.execution_strategy == "chat_native"
+            or not branch.acp_latest_session_id
+            or branch.acp_history_status == "none"
+        ):
+            raise LinkedACPError("branch_not_retained")
+        if branch.acp_history_status == "expired":
+            raise LinkedACPError("history_expired")
+        if branch.acp_history_status != "saved":
+            raise LinkedACPError("history_not_restorable")
+
+        fence = store.get_branch_fence(branch_ref)
+        current_gen = int(fence["current_generation"]) if fence is not None else branch.acp_generation
+        current_rev = int(fence["history_revision"]) if fence is not None else branch.acp_history_revision
+        if exp_gen != current_gen or exp_rev != current_rev:
+            raise LinkedACPError("stale_branch_precondition")
+
+        latest_sid = (
+            str(fence["latest_session_id"])
+            if (fence is not None and fence.get("latest_session_id"))
+            else branch.acp_latest_session_id
         )
+        if not latest_sid:
+            raise LinkedACPError("branch_not_retained")
 
-    if run.status not in _TERMINAL_STATUSES or branch.status not in _TERMINAL_STATUSES:
-        raise LinkedACPError("macro_run_not_terminal")
-    ops = store.list_branch_operations(branch_ref, limit=20)
-    if branch.acp_runtime_status == "unknown" or any(op.state == "recovery_required" for op in ops):
-        raise LinkedACPError("recovery_required")
-    if branch.acp_runtime_status == "stopping" or any(op.kind == "stop" and op.state == "pending" for op in ops):
-        raise LinkedACPError("cleanup_pending")
-    if (
-        branch.execution_strategy == "chat_native"
-        or not branch.acp_latest_session_id
-        or branch.acp_history_status == "none"
-    ):
-        raise LinkedACPError("branch_not_retained")
-    if branch.acp_history_status == "expired":
-        raise LinkedACPError("history_expired")
-    if branch.acp_history_status != "saved":
-        raise LinkedACPError("history_not_restorable")
+        # Active-generation convergence: a different key converges to the live authorized session.
+        latest_meta = store.get_linked_session(latest_sid)
+        if (
+            latest_meta is not None
+            and latest_meta.get("status") == "active"
+            and latest_meta.get("linked_stop_intent_at") is None
+            and branch.acp_runtime_status == "active"
+        ):
+            _check_active_prompt_state(store, branch_ref, current_gen)
+            store.read_linked_messages(
+                validated_user_id,
+                latest_sid,
+                now=now_dt,
+                retention_days=effective_retention,
+                allow_unprompted_bootstrap=True,
+            )
+            gen_ops = store.list_branch_operations(branch_ref, generation=current_gen, limit=20)
+            active_rcpt = next(
+                (
+                    op
+                    for op in gen_ops
+                    if op.kind in {"create", "reopen"}
+                    and op.session_id == latest_sid
+                    and op.runtime_state == "active"
+                ),
+                None,
+            )
+            if active_rcpt is None and fence is not None and fence.get("active_receipt_id"):
+                candidate = store.get_operation_by_id(str(fence["active_receipt_id"]))
+                if (
+                    candidate is not None
+                    and candidate.generation == current_gen
+                    and candidate.kind in {"create", "reopen"}
+                    and candidate.session_id == latest_sid
+                    and candidate.runtime_state == "active"
+                ):
+                    active_rcpt = candidate
+            if active_rcpt is not None:
+                return active_rcpt
 
-    fence = store.get_branch_fence(branch_ref)
-    current_gen = int(fence["current_generation"]) if fence is not None else branch.acp_generation
-    current_rev = int(fence["history_revision"]) if fence is not None else branch.acp_history_revision
-    if exp_gen != current_gen or exp_rev != current_rev:
-        raise LinkedACPError("stale_branch_precondition")
-
-    latest_sid = str(fence["latest_session_id"]) if (fence is not None and fence.get("latest_session_id")) else branch.acp_latest_session_id
-    if not latest_sid:
-        raise LinkedACPError("branch_not_retained")
-
-    # Active-generation convergence: a different key converges to the live authorized session.
-    latest_meta = store.get_linked_session(latest_sid)
-    if (
-        latest_meta is not None
-        and latest_meta.get("status") == "active"
-        and latest_meta.get("linked_stop_intent_at") is None
-        and branch.acp_runtime_status == "active"
-    ):
-        store.read_linked_messages(
+        # Verify latest retained source cut before reserving capacity or claiming a new generation.
+        store.capture_source_cut(
             validated_user_id,
             latest_sid,
             now=now_dt,
             retention_days=effective_retention,
-            allow_unprompted_bootstrap=True,
+            max_context_bytes=effective_max_ctx,
         )
-        active_rcpt = next(
-            (
-                op
-                for op in ops
-                if op.generation == current_gen
-                and op.kind in {"create", "reopen"}
-                and op.session_id == latest_sid
-                and op.runtime_state == "active"
-            ),
-            None,
-        )
-        if active_rcpt is not None:
-            return active_rcpt
 
-    # Verify latest retained source cut before claiming a new generation.
-    store.capture_source_cut(
-        validated_user_id,
-        latest_sid,
-        now=now_dt,
-        retention_days=effective_retention,
-        max_context_bytes=effective_max_ctx,
-    )
+        # Reserve jobs RG lease ONLY for genuinely new creations (after replay & convergence).
+        if rg_checker is not None:
+            checked = rg_checker(validated_user_id, branch_ref)
+            if asyncio.iscoroutine(checked):
+                checked = await checked
+            if isinstance(checked, tuple) and len(checked) == 2:
+                rg_lease = checked
 
-    try:
-        claimed, _ = store.claim_operation_with_status(
-            branch_ref,
-            exp_gen,
-            exp_rev,
-            validated_key,
-            "reopen",
-            fingerprint,
+        try:
+            claimed, _ = store.claim_operation_with_status(
+                branch_ref,
+                exp_gen,
+                exp_rev,
+                validated_key,
+                "reopen",
+                fingerprint,
+            )
+        except LinkedACPError as exc:
+            if exc.code == "stale_branch_generation":
+                raise LinkedACPError("stale_branch_precondition") from exc
+            raise
+
+        rg_lease_handed_off = True
+        return await _admit_and_enqueue_receipt(
+            store=store,
+            job_manager=resolved_jm,
+            receipt=claimed,
+            queue=target_queue,
+            now_dt=now_dt,
+            retention_days=effective_retention,
+            rg_lease=rg_lease,
         )
-    except LinkedACPError as exc:
-        if exc.code == "stale_branch_generation":
-            raise LinkedACPError("stale_branch_precondition") from exc
+    except BaseException:
+        if rg_lease is not None and not rg_lease_handed_off:
+            await _commit_rg_handle(*rg_lease)
         raise
-
-    return await _admit_and_enqueue_receipt(
-        store=store,
-        job_manager=job_manager,
-        receipt=claimed,
-        queue=target_queue,
-    )
+    finally:
+        _close_owned_db(owned_db)
 
 
 async def handle_chat_macro_acp_open_job(
@@ -886,15 +1159,16 @@ async def handle_chat_macro_acp_open_job(
     if receipt is None:
         raise LinkedACPError("operation_not_found")
     validate_restore_job(job, receipt, expected_queue=queue)
-
-    if receipt.not_created or (receipt.runtime_stopped and receipt.resources_destroyed):
-        return {"status": "stopped", "receipt_id": receipt.receipt_id, "generation": receipt.generation}
+    rg_key = receipt.job_key or restore_job_key(receipt.receipt_id)
 
     owned_db = None
     repo = repository
     now_dt = (clock or _utcnow)()
     auth_fn = authorizer or linked_service._authorizer
     try:
+        if receipt.not_created or (receipt.runtime_stopped and receipt.resources_destroyed):
+            return {"status": "stopped", "receipt_id": receipt.receipt_id, "generation": receipt.generation}
+
         if repo is None:
             owned_db = await get_chacha_db_for_user_id(
                 receipt.branch.user_id,
@@ -913,7 +1187,10 @@ async def handle_chat_macro_acp_open_job(
             _mark_unlaunched_not_created(store, receipt.receipt_id)
             raise LinkedACPError("branch_not_found")
 
-        if receipt.session_id is not None and receipt.runtime_state == "active":
+        if receipt.session_id is not None:
+            _assert_generation_safe_to_publish(store, receipt.branch, receipt.generation, receipt.session_id)
+            if receipt.runtime_state != "active":
+                raise LinkedACPError("recovery_required")
             created = receipt
         else:
             if receipt.state == "recovery_required":
@@ -955,9 +1232,14 @@ async def handle_chat_macro_acp_open_job(
                 raise
 
         if created.not_created or created.session_id is None:
+            if created.not_created and created.generation >= 1:
+                store.mark_generation_refs_reconciled(created.branch, created.generation)
             return {"status": "not_created", "receipt_id": created.receipt_id, "generation": created.generation}
 
         new_session_id = created.session_id
+        # Verify no concurrent stop intent or recovery state before publishing head.
+        new_meta = _assert_generation_safe_to_publish(store, receipt.branch, created.generation, new_session_id)
+
         # Post-create expiry recheck before publishing the session reference.
         if linked_service.retention_days >= 0:
             try:
@@ -979,12 +1261,12 @@ async def handle_chat_macro_acp_open_job(
                     )
                 raise
 
-        new_meta = store.get_linked_session(new_session_id)
         root_session_id = (
             str(new_meta["linked_root_session_id"])
-            if new_meta is not None and new_meta.get("linked_root_session_id")
+            if new_meta.get("linked_root_session_id")
             else (branch.acp_root_session_id or new_session_id)
         )
+        expires_at = _compute_expires_at(new_meta, retention_days=linked_service.retention_days)
         advanced = await asyncio.to_thread(
             chacha_operation(independent=True)(repo.advance_acp_head),
             receipt.branch.run_id,
@@ -997,6 +1279,10 @@ async def handle_chat_macro_acp_open_job(
             new_history_revision=receipt.expected_history_revision,
             root_session_id=root_session_id,
             user_id=str(receipt.branch.user_id),
+            acp_history_status="saved",
+            acp_runtime_status="active",
+            acp_history_expires_at=expires_at,
+            clear_cleanup_receipt_id=True,
         )
         if not advanced:
             current_branch = await asyncio.to_thread(
@@ -1019,23 +1305,11 @@ async def handle_chat_macro_acp_open_job(
                     "head_cas_conflict",
                 )
                 raise LinkedACPError("stale_branch_generation")
-
-        expires_at = _compute_expires_at(new_meta, retention_days=linked_service.retention_days)
-        await asyncio.to_thread(
-            chacha_operation(independent=True)(repo.sync_acp_branch_projection),
-            receipt.branch.run_id,
-            receipt.branch.branch_id,
-            acp_generation=created.generation,
-            acp_history_revision=receipt.expected_history_revision,
-            acp_latest_session_id=new_session_id,
-            acp_root_session_id=root_session_id,
-            acp_history_status="saved",
-            acp_runtime_status="active",
-            acp_active_receipt_id=receipt.receipt_id,
-            acp_history_expires_at=expires_at,
-            user_id=str(receipt.branch.user_id),
-        )
-        store.mark_completed(receipt.receipt_id, refs_reconciled=True)
+        # Active reopen stays refs_reconciled=False until verified stop is projected.
+        store.mark_completed(receipt.receipt_id, refs_reconciled=False)
+        # Reconcile the superseded prior generation now that ChaChaNotes moved to the new head.
+        if receipt.expected_generation >= 1:
+            store.mark_generation_refs_reconciled(receipt.branch, receipt.expected_generation)
         return {
             "status": "ready",
             "receipt_id": receipt.receipt_id,
@@ -1046,14 +1320,8 @@ async def handle_chat_macro_acp_open_job(
             "history_revision": receipt.expected_history_revision,
         }
     finally:
-        if owned_db is not None:
-            try:
-                if hasattr(owned_db, "release_context_connection"):
-                    owned_db.release_context_connection()
-                elif hasattr(owned_db, "close_connection"):
-                    owned_db.close_connection()
-            except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
-                logger.debug("Restore worker DB cleanup skipped for {}.", type(owned_db).__name__)
+        await release_rg_lease(rg_key)
+        _close_owned_db(owned_db)
 
 
 async def _try_sync_after_reconcile(
@@ -1095,14 +1363,56 @@ async def _try_sync_after_reconcile(
     except Exception as exc:  # noqa: BLE001 - owner/run deletion must not block stop-only cleanup
         logger.debug("Skipped macro branch projection sync after reconcile: {}", type(exc).__name__)
     finally:
-        if owned_db is not None:
-            try:
-                if hasattr(owned_db, "release_context_connection"):
-                    owned_db.release_context_connection()
-                elif hasattr(owned_db, "close_connection"):
-                    owned_db.close_connection()
-            except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
-                logger.debug("Reconcile worker DB cleanup skipped for {}.", type(owned_db).__name__)
+        _close_owned_db(owned_db)
+
+
+async def _reconcile_stopped_generation(
+    branch_ref: BranchRef,
+    generation: int,
+    *,
+    repository: ChatMacroRepository | None,
+    linked_service: ACPLinkedSessionService,
+    now_dt: datetime,
+) -> None:
+    owned_db = None
+    repo = repository
+    try:
+        if repo is None:
+            owned_db = await get_chacha_db_for_user_id(
+                branch_ref.user_id,
+                client_id=f"chat-macro-reconcile-{branch_ref.user_id}",
+            )
+            repo = chacha_operation(independent=True)(ChatMacroRepository)(owned_db)
+            await asyncio.to_thread(chacha_operation(independent=True)(repo.ensure_ready))
+        branch = await asyncio.to_thread(
+            chacha_operation(independent=True)(repo.get_branch),
+            branch_ref.run_id,
+            branch_ref.branch_id,
+        )
+        if branch is not None:
+            await asyncio.to_thread(
+                chacha_operation(independent=True)(sync_branch_projection_from_acp),
+                branch,
+                user_id=branch_ref.user_id,
+                repository=repo,
+                linked_store=linked_service.store,
+                retention_days=linked_service.retention_days,
+                now=now_dt,
+            )
+    except Exception as exc:  # noqa: BLE001 - deleted owner/run still allows reconciling stopped generation
+        logger.debug("Skipped branch sync for stopped generation reconcile: {}", type(exc).__name__)
+    finally:
+        _close_owned_db(owned_db)
+    linked_service.store.mark_generation_refs_reconciled(branch_ref, generation)
+
+
+def _is_receipt_older_than(rcpt: OperationReceipt, cutoff: datetime) -> bool:
+    if not rcpt.updated_at:
+        return True
+    updated_dt = parse_iso_utc(rcpt.updated_at)
+    if updated_dt is None:
+        return True
+    return updated_dt <= _normalize_utc(cutoff)
 
 
 async def handle_chat_macro_acp_reconcile_job(
@@ -1129,33 +1439,47 @@ async def handle_chat_macro_acp_reconcile_job(
     target_queue = queue or _default_queue()
     now_dt = (clock or _utcnow)()
     raw_payload = job.get("payload")
-    if raw_payload is None:
-        payload: dict[str, Any] = {}
-    else:
-        payload = _decode_job_payload(raw_payload)
+    payload: dict[str, Any] = {} if raw_payload is None else _decode_job_payload(raw_payload)
 
-    retry_count = int(job.get("retry_count") or 0)
-    max_attempts = int(payload.get("max_attempts") or DEFAULT_MAX_RECONCILE_ATTEMPTS)
-    if retry_count >= max(1, max_attempts):
-        return {"reconciled": 0, "skipped_exhausted": True}
+    raw_max_attempts = payload.get("max_attempts")
+    max_attempts = (
+        int(raw_max_attempts)
+        if type(raw_max_attempts) is int and raw_max_attempts >= 1
+        else DEFAULT_MAX_RECONCILE_ATTEMPTS
+    )
+    raw_stale = payload.get("stale_after_seconds")
+    stale_after = int(raw_stale) if type(raw_stale) is int and raw_stale >= 0 else 60
+    cutoff = _normalize_utc(now_dt) - timedelta(seconds=stale_after)
+
+    raw_batch = payload.get("batch_limit")
+    batch_limit = (
+        min(int(raw_batch), MAX_RECONCILE_BATCH)
+        if type(raw_batch) is int and raw_batch > 0
+        else MAX_RECONCILE_BATCH
+    )
 
     receipt_id = payload.get("receipt_id")
+    single_target = type(receipt_id) is str and bool(receipt_id.strip())
     targets: list[OperationReceipt] = []
-    if type(receipt_id) is str and receipt_id.strip():
-        one = store.get_operation_by_id(receipt_id)
+    if single_target:
+        one = store.get_operation_by_id(str(receipt_id))
         if one is not None:
+            if one.reconcile_attempts >= max_attempts:
+                return {"reconciled": 0, "in_progress": 0, "exhausted": 1, "error_count": 0}
             targets.append(one)
     else:
-        raw_batch = payload.get("batch_limit")
-        batch_limit = min(int(raw_batch), MAX_RECONCILE_BATCH) if type(raw_batch) is int and raw_batch > 0 else MAX_RECONCILE_BATCH
-        raw_stale = payload.get("stale_after_seconds")
-        stale_after = int(raw_stale) if type(raw_stale) is int and raw_stale >= 0 else 60
-        cutoff = _normalize_utc(now_dt) - timedelta(seconds=stale_after)
-        targets = store.list_stale_operations(before=cutoff, limit=batch_limit)
+        targets = store.list_stale_operations(
+            before=cutoff,
+            limit=batch_limit,
+            max_attempts=max_attempts,
+        )
 
     reconciled = 0
     in_progress = 0
+    exhausted = 0
     errors: list[str] = []
+    retry_error_code: str | None = None
+
     for rcpt in targets:
         if rcpt.kind == "reopen" and rcpt.job_key is not None and rcpt.session_id is None and not rcpt.not_created:
             try:
@@ -1166,38 +1490,88 @@ async def handle_chat_macro_acp_reconcile_job(
                     queue=target_queue,
                 )
             except Exception as exc:  # noqa: BLE001 - keep receipt for bounded retry
-                errors.append(type(exc).__name__)
+                err_code = type(exc).__name__
+                errors.append(err_code)
+                recorded = store.record_reconcile_attempt(rcpt.receipt_id, error_code=err_code, now=now_dt)
+                if recorded.reconcile_attempts >= max_attempts:
+                    exhausted += 1
+                else:
+                    retry_error_code = retry_error_code or "recovery_required"
                 continue
             if job_row is not None:
                 try:
                     validate_restore_job(job_row, rcpt, expected_queue=target_queue)
                 except LinkedACPError as exc:
                     store.mark_recovery_required(rcpt.receipt_id)
+                    store.record_reconcile_attempt(rcpt.receipt_id, error_code=exc.code, now=now_dt)
                     errors.append(exc.code)
+                    exhausted += 1
                     continue
                 if str(job_row.get("status") or "").strip().lower() not in _TERMINAL_JOB_STATUSES:
                     in_progress += 1
                     continue
+            elif rcpt.state == "pending" and not _is_receipt_older_than(rcpt, cutoff):
+                # Do not race an in-flight create_job whose DB commit may not be visible yet.
+                in_progress += 1
+                continue
 
         try:
             updated = await linked_service.reconcile(rcpt.receipt_id)
         except LinkedACPError as exc:
             errors.append(exc.code)
+            recorded = store.record_reconcile_attempt(rcpt.receipt_id, error_code=exc.code, now=now_dt)
+            if recorded.reconcile_attempts >= max_attempts:
+                exhausted += 1
+            else:
+                retry_error_code = retry_error_code or exc.code
             continue
         except Exception as exc:  # noqa: BLE001 - bounded failure leaves recovery_required intact
-            errors.append(type(exc).__name__)
+            err_code = type(exc).__name__
+            errors.append(err_code)
+            recorded = store.record_reconcile_attempt(rcpt.receipt_id, error_code=err_code, now=now_dt)
+            if recorded.reconcile_attempts >= max_attempts:
+                exhausted += 1
+            else:
+                retry_error_code = retry_error_code or "recovery_required"
             continue
+
         await _try_sync_after_reconcile(
             updated,
             repository=repository,
             linked_service=linked_service,
             now_dt=now_dt,
         )
-        reconciled += 1
+        is_settled = updated.not_created or (updated.runtime_stopped and updated.resources_destroyed)
+        if not is_settled and updated.state in {"pending", "recovery_required"}:
+            recorded = store.record_reconcile_attempt(
+                updated.receipt_id,
+                error_code="recovery_required",
+                now=now_dt,
+            )
+            if recorded.reconcile_attempts >= max_attempts:
+                exhausted += 1
+            else:
+                retry_error_code = retry_error_code or "recovery_required"
+        else:
+            reconciled += 1
+
+    if not single_target:
+        for branch_ref, gen in store.list_unreconciled_stopped_generations(limit=max(1, batch_limit)):
+            await _reconcile_stopped_generation(
+                branch_ref,
+                gen,
+                repository=repository,
+                linked_service=linked_service,
+                now_dt=now_dt,
+            )
+
+    if single_target and retry_error_code is not None and exhausted == 0:
+        raise LinkedACPError(retry_error_code)
 
     return {
         "reconciled": reconciled,
         "in_progress": in_progress,
+        "exhausted": exhausted,
         "error_count": len(errors),
     }
 
@@ -1211,6 +1585,8 @@ __all__ = [
     "is_restore_receipt_ready",
     "open_acp_branch",
     "project_branch_lifecycle",
+    "register_rg_lease",
+    "release_rg_lease",
     "restore_job_key",
     "sync_branch_projection_from_acp",
     "validate_restore_job",
