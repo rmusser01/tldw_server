@@ -9,7 +9,6 @@ import asyncio
 import os
 import shutil
 import time
-from collections import defaultdict
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -30,6 +29,7 @@ from tldw_Server_API.app.api.v1.API_Deps.provider_credentials_deps import (
     require_provider_override_snapshot,
 )
 from tldw_Server_API.app.api.v1.utils.flashcards_import_transport import flashcards_import_max_body_bytes
+from tldw_Server_API.app.api.v1.utils.in_memory_limits import SlidingWindowLimiter
 from tldw_Server_API.app.core import config as config_mod
 from tldw_Server_API.app.core.AuthNZ import settings as auth_settings
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
@@ -658,25 +658,17 @@ def _configured_validation_endpoint(
 # ---------------------------------------------------------------------------
 _VALIDATE_RATE_LIMIT = 5  # max calls
 _VALIDATE_RATE_WINDOW = 60  # seconds
-_validate_call_log: dict[str, list[float]] = defaultdict(list)
+_validate_call_log = SlidingWindowLimiter(_VALIDATE_RATE_WINDOW, clock=lambda: time.monotonic())
 
 
 def _check_validate_rate_limit(client_ip: str) -> None:
     """Raise 429 if the caller exceeds the provider-validation rate limit."""
-    now = time.monotonic()
-    window_start = now - _VALIDATE_RATE_WINDOW
-
-    # Prune expired entries
-    timestamps = _validate_call_log[client_ip]
-    _validate_call_log[client_ip] = [t for t in timestamps if t > window_start]
-
-    if len(_validate_call_log[client_ip]) >= _VALIDATE_RATE_LIMIT:
+    allowed, _ = _validate_call_log.allow(client_ip, _VALIDATE_RATE_LIMIT)
+    if not allowed:
         raise HTTPException(
             status_code=429,
             detail=f"Rate limit exceeded: max {_VALIDATE_RATE_LIMIT} validation requests per {_VALIDATE_RATE_WINDOW}s",
         )
-
-    _validate_call_log[client_ip].append(now)
 
 
 def _key_hint(api_key: str) -> str:

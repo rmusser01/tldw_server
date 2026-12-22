@@ -1959,10 +1959,10 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             visual_identity_character_file,
             "tldw_Server_API/tests/Visual_Identities",
         }
-        # test_character_rate_limiter_429.py lives outside Character_Chat but
-        # is bundled with the legacy character rate-limit tests it mirrors.
+        # These rate-limit tests share the legacy character rate-limit shard.
         legacy_character_extra_files = {
             "tldw_Server_API/tests/RateLimiting/test_character_rate_limiter_429.py",
+            "tldw_Server_API/tests/RateLimiting/test_in_memory_limits.py",
         }
         legacy_character_files = {
             str(path)
