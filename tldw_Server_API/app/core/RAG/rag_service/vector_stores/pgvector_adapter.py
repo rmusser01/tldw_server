@@ -799,13 +799,16 @@ class PGVectorAdapter(VectorStoreAdapter):
             f"WHERE attrelid = %s::regclass AND attname = 'embedding') FROM {tbl}",
             (tbl,),
         )
-        count, dimension = rows[0]
+        count, dimension = rows[0] if rows else (0, None)
+        resolved_dim = (
+            int(dimension) if isinstance(dimension, int) and dimension > 0 else self.config.embedding_dim
+        )
         return {
             "collection": collection_name,
             "table": tbl,
             "count": int(count),
-            "dim": dimension,
-            "dimension": dimension,
+            "dim": resolved_dim,
+            "dimension": resolved_dim,
             "metric": self.config.distance_metric,
         }
 

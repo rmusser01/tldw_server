@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from fastapi import status as http_status
+
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores import factory
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import (
@@ -18,7 +21,12 @@ if TYPE_CHECKING:
 
 async def get_adapter_for_user(user: User, embedding_dim: int) -> VectorStoreAdapter:
     """Preserve the configured backend and use the dimension requested for this store."""
-    uid = str(getattr(user, "id", settings.get("SINGLE_USER_FIXED_ID", "1")))
+    uid = str(
+        _auth_deps.resolve_user_id_for_request(
+            user,
+            error_status=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+    )
     base = factory.create_from_settings_for_user(settings, uid)
     config = getattr(base, "config", None)
     if config is None:

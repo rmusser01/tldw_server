@@ -143,6 +143,85 @@ async def test_adapter_uses_request_user_and_dimension(monkeypatch, configured):
     assert base.embedding_dim == 384
 
 
+@pytest.mark.asyncio
+async def test_get_adapter_for_user_rejects_missing_user_id(monkeypatch):
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.core.AuthNZ import User_DB_Handling
+
+    monkeypatch.setattr(User_DB_Handling, "is_single_user_mode", lambda: False)
+    with pytest.raises(HTTPException) as exc:
+        await vector_store_deps.get_adapter_for_user(types.SimpleNamespace(), 768)
+    assert exc.value.status_code == 500
+
+
+@pytest.mark.asyncio
+async def test_import_existing_media_embeddings_preserves_404_for_unowned_store(monkeypatch):
+    from fastapi import HTTPException
+
+    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as vector_ep
+
+    class _MissingStoreAdapter:
+        async def initialize(self):
+            pass
+
+        async def close(self):
+            pass
+
+        async def has_collection(self, _store_id):
+            return False
+
+        async def list_collections(self):
+            return []
+
+    async def _fake_get_adapter(_user, _dim):
+        return _MissingStoreAdapter()
+
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", _fake_get_adapter)
+    monkeypatch.setattr(
+        vector_ep._vector_store_batches_db,
+        "create_batch",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not create batch before ownership check")),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await vector_ep._import_existing_media_embeddings(
+            User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True),
+            "1",
+            "vs_missing",
+            "vsb_1",
+            iter([1]),
+            8,
+            1,
+        )
+    assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_typmod", [-1, None])
+async def test_pgvector_get_collection_stats_guards_unconstrained_typmod(raw_typmod):
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.base import VectorStoreConfig, VectorStoreType
+    from tldw_Server_API.app.core.RAG.rag_service.vector_stores.pgvector_adapter import PGVectorAdapter
+
+    adapter = PGVectorAdapter(
+        VectorStoreConfig(
+            store_type=VectorStoreType.PGVECTOR,
+            connection_params={},
+            embedding_dim=384,
+            user_id="7",
+        )
+    )
+
+    async def _fake_query(_sql, _params):
+        return [(4, raw_typmod)]
+
+    adapter._query = _fake_query
+    stats = await adapter.get_collection_stats("notes")
+    assert stats["dimension"] == 384
+    assert stats["dim"] == 384
+    assert stats["count"] == 4
+
+
 @pytest.fixture()
 def client(monkeypatch):
     fake = FakeAdapter()

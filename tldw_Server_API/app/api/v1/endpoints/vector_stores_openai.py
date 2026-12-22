@@ -1612,15 +1612,15 @@ async def _import_existing_media_embeddings(
 ) -> dict[str, Any]:
     """Import worker vectors, reporting only pages the destination acknowledged."""
     copied = 0
-    try:
-        _vector_store_batches_db.create_batch(
-            batch_id, store_id=store_id, user_id=uid, meta={"source": "create_from_media", "items": item_count},
-        )
-        async with contextlib.AsyncExitStack() as resources:
-            adapter = await vector_store_deps.get_adapter_for_user(current_user, dimension)
-            resources.push_async_callback(adapter.close)
-            await adapter.initialize()
-            await _require_owned_collection(adapter, store_id)
+    async with contextlib.AsyncExitStack() as resources:
+        adapter = await vector_store_deps.get_adapter_for_user(current_user, dimension)
+        resources.push_async_callback(adapter.close)
+        await adapter.initialize()
+        await _require_owned_collection(adapter, store_id)
+        try:
+            _vector_store_batches_db.create_batch(
+                batch_id, store_id=store_id, user_id=uid, meta={"source": "create_from_media", "items": item_count},
+            )
             source = resources.enter_context(_media_embedding_source(adapter, uid))
             if source is not None:
                 for media_id in media_ids:
@@ -1636,30 +1636,32 @@ async def _import_existing_media_embeddings(
                             if count < _EXISTING_EMBEDDINGS_PAGE_SIZE:
                                 break
                             offset += count
-        _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="completed", upserted=copied)
-    except (Exception, asyncio.CancelledError) as exc:
-        error = "Existing media embedding import failed"
-        try:
-            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="failed", upserted=copied, error=error)
-        except Exception:  # noqa: BLE001 - preserve the import error if its separate ledger is unavailable
-            logger.warning("Could not record failure for vector import batch {}", batch_id)
-        if isinstance(exc, asyncio.CancelledError):
-            logger.warning(
-                "Existing media embedding import cancelled for batch {} (store {}, upserted={})",
+            _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="completed", upserted=copied)
+        except HTTPException:
+            raise
+        except (Exception, asyncio.CancelledError) as exc:
+            error = "Existing media embedding import failed"
+            try:
+                _vector_store_batches_db.update_batch(batch_id, user_id=uid, status="failed", upserted=copied, error=error)
+            except Exception:  # noqa: BLE001 - preserve the import error if its separate ledger is unavailable
+                logger.warning("Could not record failure for vector import batch {}", batch_id)
+            if isinstance(exc, asyncio.CancelledError):
+                logger.warning(
+                    "Existing media embedding import cancelled for batch {} (store {}, upserted={})",
+                    batch_id,
+                    store_id,
+                    copied,
+                )
+                raise
+            logger.exception(
+                "Existing media embedding import failed for batch {} (store {}, upserted={})",
                 batch_id,
                 store_id,
                 copied,
             )
-            raise
-        logger.exception(
-            "Existing media embedding import failed for batch {} (store {}, upserted={})",
-            batch_id,
-            store_id,
-            copied,
-        )
-        raise HTTPException(500, detail={
-            "status": "failed", "error": error, "store_id": store_id, "batch_id": batch_id, "upserted": copied,
-        }) from exc
+            raise HTTPException(500, detail={
+                "status": "failed", "error": error, "store_id": store_id, "batch_id": batch_id, "upserted": copied,
+            }) from exc
     return {"store_id": store_id, "batch_id": batch_id, "upserted": copied}
 
 
