@@ -218,7 +218,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
 | [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
 | [ADR-348](348-workspace-claim-review-authority.md) | Accepted | Keep owner reviews private to the native Studio card and bind each decision to the saved version, verification run and occurrence. |
-| [ADR-349](349-workspace-private-comparison-drafts.md) | Proposed | Keep private comparison versions and reversible corrections in the owner workspace outside portable Studio history. |
+| [ADR-349](349-workspace-private-comparison-drafts.md) | Accepted | Keep private comparison versions and reversible corrections in the owner workspace outside portable Studio history. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 

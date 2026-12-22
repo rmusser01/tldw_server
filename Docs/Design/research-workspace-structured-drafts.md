@@ -2,7 +2,7 @@
 
 **Phase 3 design for review · TASK-16547 · 17 December 2026**
 
-**ADR check** — ADR required: yes for durable private comparison versions. [ADR-349](../ADR/349-workspace-private-comparison-drafts.md) is proposed. Existing [ADR-348](../ADR/348-workspace-claim-review-authority.md) limits what can establish approval. [ADR-145](../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) governs Studio and evidence integrity. This design leaves all three existing contracts for generation, history and review intact.
+**ADR check** — ADR required: yes for durable private comparison versions. [ADR-349](../ADR/349-workspace-private-comparison-drafts.md) was accepted on 2026-12-22. Existing [ADR-348](../ADR/348-workspace-claim-review-authority.md) limits what can establish approval. [ADR-145](../ADR/145-research-workspace-calm-ia-evidence-integrity-and-server-first-persistence.md) governs Studio and evidence integrity. This design leaves all three existing contracts for generation, history and review intact.
 
 [Implementation plan](../superpowers/plans/2026-12-17-disagreement-explorer.md) · [Characterization tests](../../tldw_Server_API/tests/Research_Workspace/test_disagreements.py) · Phase 3 follows the [Claim Ledger](research-workspace-claim-review.md). Scope comes from TASK-16534, sections 4 and 7 of `Docs/Product/Research_Workspace_Evidence_and_Interactive_Briefs_PRD.md` at commit `af3b9e67d06`. This checkout contains the implementation through `f26edffee64`. The comparison API, jobs and UI below are new work.
 

@@ -10,7 +10,7 @@
 
 **Spec** — [Reuse review and D1–D6 design](../../Design/research-workspace-structured-drafts.md) · TASK-16547 follows TASK-16534 and TASK-16546. Baseline `f26edffee64`. The original PRD and roadmap live in planning commit `af3b9e67d06`. Read section 4 and the release criteria there.
 
-**ADR check** — ADR required: yes before new persistence. [ADR-349](../../ADR/349-workspace-private-comparison-drafts.md) is proposed. [ADR-348](../../ADR/348-workspace-claim-review-authority.md) already governs review authority. Owner acceptance of the draft design precedes migrations, writes or API exposure.
+**ADR check** — ADR required: yes before new persistence. [ADR-349](../../ADR/349-workspace-private-comparison-drafts.md) was accepted by the owner on 2026-12-22. [ADR-348](../../ADR/348-workspace-claim-review-authority.md) already governs review authority. TASK-17058 must be decided before Stage 2 fixes the stored position shape.
 
 ## Global constraints
 
@@ -174,7 +174,7 @@ def attributed_passages(evidence, association_id, raw):
 
 **Interfaces** — `store.read(workspace_id, comparison_id, current) -> Draft`, `store.apply(draft, edit, current) -> Receipt`, `store.install(reservation, completion, current) -> Receipt` and `store.resolve_positions(ref, current) -> tuple[Position, ...]`. The store derives the actor from the authenticated DB scope. `current` is a freshly resolved manifest. `Edit` is a strict union of split, merge, relabel, dismiss, undo and settlement-note commands.
 
-- [ ] **2.1** Obtain a recorded owner decision on ADR-349. Inspect the live parent key and schema pins again. Current heads are SQLite 105 and PostgreSQL 111. Allocate the next free steps at implementation time. First test a fresh database, upgrade of a populated workspace, failed upgrade rollback and missing owner policy through the repository fixture. Expect missing comparison tables.
+- [ ] **2.1** ADR-349 was accepted on 2026-12-22. Settle TASK-17058 first. Inspect the live parent key and schema pins again. Current heads are SQLite 105 and PostgreSQL 111. Allocate the next free steps at implementation time. First test a fresh database, upgrade of a populated workspace, failed upgrade rollback and missing owner policy through the repository fixture. Expect missing comparison tables.
 - [ ] **2.2** Implement one private head per workspace lifetime and comparison, immutable versions, append-only edits, reservations, candidates and receipts. Use an owner key in every relationship, composite foreign keys and deletion cascades. Force owner RLS on **all** new PostgreSQL tables and use the authenticated SQLite database. Wrap public DML in `@owns_chacha_checkouts`. Follow the existing migration registries and bootstrap validation. Reject a newer incompatible DB on rollback. Never silently downgrade.
 - [ ] **2.3** Test two independent actors with identical workspace, comparison and operation IDs. Inject failure between version creation, receipt and pointer advance. Race a correction against an installation. Enforce the revision check and source lock inside one transaction. Check the exact receipt after authorization and before rejecting a replay against an advanced revision.
 

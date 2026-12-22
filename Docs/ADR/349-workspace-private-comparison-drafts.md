@@ -1,9 +1,9 @@
 # ADR-349: Keep Disagreement Explorer drafts private to the workspace owner
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-17
 **Backfilled from:** not backfilled
-**Decision owner:** Research Workspace owner, pending review
+**Decision owner:** Research Workspace owner (accepted 2026-12-22)
 **Related task:** TASK-16547 under TASK-16534
 **Related spec/plan:** [Structured drafts](../Design/research-workspace-structured-drafts.md) · [Phase 3 implementation plan](../superpowers/plans/2026-12-17-disagreement-explorer.md)
 
@@ -34,4 +34,4 @@ The existing `compare_sources` output is a Markdown synthesis. [Studio Sync](../
 
 ## Follow-up
 
-Review the [ownership and lifecycle proposal](../Design/research-workspace-structured-drafts.md#private-versions-and-corrections) before authorizing migrations or exposing routes. Validate the exact workspace key on both engines, membership and erasure paths, restored backups, non-owner access and rollback. Until accepted, the schema and API remain proposals.
+Review the [ownership and lifecycle proposal](../Design/research-workspace-structured-drafts.md#private-versions-and-corrections) during implementation. Validate the exact workspace key on both engines, membership and erasure paths, restored backups, non-owner access and rollback.
