@@ -42,7 +42,10 @@ and Jobs, Media and persistent Chroma need not share a transaction.
    destination, credential scope and policy revisions. Enforce both at
    admission and execution. Never switch provider, endpoint or billing scope
    silently. Reject unsupported dimensions, incompatible model spaces and
-   over-budget input before paid work.
+   over-budget input before paid work. Embedding calls apply
+   [ADR-030](030-configured-local-llm-egress-policy.md): only the exact
+   `embedding_api_url` of a server-configured `local_api` deployment gets a
+   scoped egress exception. Any other endpoint stays under the ordinary policy.
 2. **Admission and deployment.** Use [ADR-003](003-jobs-vs-scheduler-default.md)
    and [ADR-094](094-jobs-resource-admission-and-domain-publication.md).
    One active indexing Job per owner initially; reuse equal commands,

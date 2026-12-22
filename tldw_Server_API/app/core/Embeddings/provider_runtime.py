@@ -36,6 +36,7 @@ from tldw_Server_API.app.core.Embeddings import sync_loop_thread as _sync_bridge
 from tldw_Server_API.app.core.Embeddings.async_embeddings import EmbeddingProviderError as RuntimeEmbeddingProviderError
 from tldw_Server_API.app.core.Embeddings.provider_resolution import (
     _embedding_model_spec_from_config,
+    configured_local_embedding_scope,
     embedding_call_target,
     split_provider_model,
 )
@@ -910,6 +911,7 @@ async def embed_pinned_local_batch(
             sensitive_observability=True,
             max_response_bytes=8 * 1024 * 1024,
             transport="httpx",
+            configured_endpoint=configured_local_embedding_scope(endpoint),
         )
         try:
             if not 200 <= response.status_code < 300:

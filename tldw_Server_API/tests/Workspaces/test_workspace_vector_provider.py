@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -186,6 +187,29 @@ async def test_strict_single_batch(owner, deployment, post, monkeypatch):
     assert args["allow_redirects"] is False
     assert args["sensitive_observability"] is True
     assert not cache.mock_calls
+
+
+async def test_default_egress_policy_reaches_the_configured_loopback_server(owner, deployment, monkeypatch):
+    """Without a stubbed transport: the shipped policy blocks private addresses and this port."""
+    monkeypatch.setenv("WORKFLOWS_EGRESS_BLOCK_PRIVATE", "true")
+    monkeypatch.setenv("WORKFLOWS_EGRESS_ALLOWED_PORTS", "80,443,8080")
+    requests = []
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = await reader.readuntil(b"\r\n\r\n")
+        length = next(int(line.split(b":")[1]) for line in head.lower().split(b"\r\n") if b"content-length" in line)
+        requests.append(json.loads(await reader.readexactly(length)))
+        body = json.dumps({"embeddings": [[1.0] * 384]}).encode()
+        writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    async with server:
+        deployment["embedding_api_url"] = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/embed"
+        route = await vp.resolve_approved_route(owner)
+        assert await vp.embed_approved_batch(route, ["sample"], before_send=AsyncMock()) == [[1.0] * 384]
+    assert requests == [{"texts": ["sample"], "model": MODEL}]
 
 
 @pytest.mark.parametrize("status,vector", [(307, [1] * 384), (429, []), (503, []), (200, [1]), (200, [0] * 384)])

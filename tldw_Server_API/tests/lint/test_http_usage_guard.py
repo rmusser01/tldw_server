@@ -319,6 +319,15 @@ SCOPE_ALLOWLIST: dict[str, str] = {
         "discovery scope is the caller's inventory_endpoint_scope (server-config base only) or the strict call "
         "policy's required_endpoint_scope, the same decision generation makes for that endpoint."
     ),
+    "tldw_Server_API/app/core/Embeddings/provider_runtime.py": (
+        "scope from provider_resolution.configured_local_embedding_scope: the server's own "
+        "EMBEDDING_CONFIG embedding_api_url for provider local_api, only when the call's endpoint equals it; "
+        "caller app config, BYOK and per-request endpoints cannot supply the origin (ADR-030)."
+    ),
+    "tldw_Server_API/app/core/Embeddings/Embeddings_Server/Embeddings_Create.py": (
+        "same configured_local_embedding_scope decision for the explicit local_api call; any other "
+        "base_url_override gets no scope (ADR-030)."
+    ),
 }
 
 

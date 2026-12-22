@@ -29,6 +29,10 @@ SQLite backend, standalone clone and media workers, Next.js and a local
 Before starting any service, the runner makes a production WebUI build for this
 run's API address, with a 30-minute limit, then serves it with `next start`. A
 development server is unsuitable: it drops and recompiles routes between steps.
+The run uses the default outbound (egress) policy and sets no
+`WORKFLOWS_EGRESS_*` override. The loopback encoder is reachable only because
+its exact URL is the server's configured `local_api` endpoint
+([ADR-030](../ADR/030-configured-local-llm-egress-policy.md)).
 `--diagnose` in a terminal holds a failed fixture until Return. Logs,
 browser artifacts and the fixture contain private data; do not post them.
 Keep only sanitized pass/fail results and counts. The standalone Playwright
