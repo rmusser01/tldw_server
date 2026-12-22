@@ -87,6 +87,7 @@ def invalidate_rag_caches(
     *,
     namespaces: Iterable[str] | None = None,
     media_id: int | None = None,
+    owner_user_id: int | str | None = None,
 ) -> None:
     """Compatibility wrapper around the core cache invalidation helper."""
 
@@ -94,4 +95,5 @@ def invalidate_rag_caches(
         current_user,
         namespaces=namespaces,
         media_id=media_id,
+        owner_user_id=owner_user_id,
     )

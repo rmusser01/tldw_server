@@ -564,8 +564,9 @@ async def test_unified_pipeline_cache_namespace_includes_workspace_scope(
     await up.unified_rag_pipeline(**common_kwargs)
     await up.unified_rag_pipeline(**common_kwargs, workspace_id="ws-1")
 
-    assert len(namespaces) >= 2
-    assert namespaces[0] != namespaces[1]
+    await up.unified_rag_pipeline(**common_kwargs, workspace_id="global")
+
+    assert len(set(namespaces)) == 3
     assert namespaces[0]
     assert namespaces[1]
     assert "global" not in namespaces[0]

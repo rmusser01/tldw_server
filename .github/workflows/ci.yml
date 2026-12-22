@@ -1318,6 +1318,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_benchmarks_ablation.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_retriever_pgvector_multi_search.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_semantic_cache_pipeline_scope.py
           - name: rag-new-property-core
             paths: >-
               tldw_Server_API/tests/RAG_NEW/property/test_*.py
@@ -3143,6 +3144,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_benchmarks_ablation.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_retriever_pgvector_multi_search.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_semantic_cache_pipeline_scope.py
           - name: rag-new-property-core
             paths: >-
               tldw_Server_API/tests/RAG_NEW/property/test_*.py
@@ -4687,6 +4689,7 @@ jobs:
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_benchmarks_ablation.py
               tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py
               tldw_Server_API/tests/RAG_NEW/integration/test_retriever_pgvector_multi_search.py
+              tldw_Server_API/tests/RAG_NEW/integration/test_semantic_cache_pipeline_scope.py
           - name: rag-new-property-core
             paths: >-
               tldw_Server_API/tests/RAG_NEW/property/test_*.py

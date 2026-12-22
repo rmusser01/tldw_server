@@ -1,6 +1,19 @@
 # RAG Notes
 
+## Clearing cached retrieval results
 
+Media mutations invalidate the authenticated owner's pipeline partitions across all
+workspaces and retrieval settings. A workspace named `global` has its own partition.
+Only retrieval evidence is reused. Generation uses the current request's model and prompt.
+
+`POST /api/v1/rag/cache/clear` requires the existing system logs permission. It clears
+the serving process's live semantic caches, resets their statistics and removes managed
+pipeline snapshots in its cache directory. A failure returns HTTP 500, even if some
+partitions were already cleared. Other worker processes can retain live entries.
+Clear each worker when running multiple processes. In-flight searches can repopulate
+an entry after a clear. Older unscoped snapshots are ignored by the pipeline.
+
+## Context ordering
 
 Limit context size
 Order preservation of chunks
