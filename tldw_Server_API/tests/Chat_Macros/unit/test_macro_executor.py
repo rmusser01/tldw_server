@@ -1631,3 +1631,272 @@ async def test_executor_timeout_inspects_durable_attempt_state_without_stale_ref
     assert branch.acp_runtime_status == "unknown"
     assert branch.acp_cleanup_receipt_id == "stop-2"
     assert branch.usage["cleanup_error_code"] == "recovery_required"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale_mode", ["failed", "timeout", "exception", "cancel", "temporary_completed", "post_cas"])
+async def test_executor_stale_worker_cannot_overwrite_newer_generation_and_reconciles_cas_loss(
+    repo,
+    stale_mode: str,
+) -> None:
+    retain_history = stale_mode != "temporary_completed"
+    definition = _acp_macro("auto", retries=0)
+    reconciled: list[tuple[str, int]] = []
+
+    def _seed_newer(run_id: str, branch_id: str) -> None:
+        repo.advance_acp_head(
+            run_id,
+            branch_id,
+            0,
+            0,
+            "newer-sess",
+            "newer-rcpt",
+            new_generation=2,
+        )
+        repo.upsert_branch(
+            run_id,
+            branch_id=branch_id,
+            step_id="summary",
+            status="completed",
+            output_text="Newer committed output",
+            attempt_count=1,
+            acp_latest_session_id="newer-sess",
+            acp_generation=2,
+            acp_history_revision=1,
+            acp_history_status="saved",
+            acp_runtime_status="stopped",
+            acp_active_receipt_id="newer-rcpt",
+            acp_cleanup_receipt_id="newer-stop",
+            execution_strategy="acp_fork",
+            retained=True,
+        )
+
+    class _StaleWorkerRunner:
+        async def run_branch(
+            self,
+            *,
+            prompt: str,
+            snapshot: MacroContextSnapshot,
+            model_selection: dict[str, Any],
+            execution_context: Any | None = None,
+        ) -> BranchPromptResult:
+            del prompt, snapshot, model_selection
+            assert execution_context is not None
+            run_id = execution_context.branch.run_id
+            branch_id = execution_context.branch.branch_id
+            if stale_mode != "post_cas":
+                _seed_newer(run_id, branch_id)
+            if stale_mode == "timeout":
+                raise TimeoutError()
+            if stale_mode == "exception":
+                raise RuntimeError("stale boom")
+            if stale_mode == "cancel":
+                raise asyncio.CancelledError()
+            if stale_mode == "failed":
+                return BranchPromptResult(
+                    status="failed",
+                    error_code="branch_failed",
+                    acp_generation=1,
+                    acp_history_status="unavailable",
+                    acp_runtime_status="stopped",
+                    acp_cleanup_receipt_id="stale-stop",
+                )
+            return BranchPromptResult(
+                text="Stale completed output",
+                status="completed",
+                acp_child_session_id=None if not retain_history else "stale-sess",
+                acp_root_session_id=None if not retain_history else "stale-sess",
+                acp_latest_session_id=None if not retain_history else "stale-sess",
+                acp_generation=1,
+                acp_history_revision=1,
+                acp_history_status="none" if not retain_history else "saved",
+                acp_runtime_status="stopped",
+                acp_active_receipt_id="stale-rcpt",
+                acp_cleanup_receipt_id="stale-stop",
+            )
+
+        def inspect_attempt_state(self, execution_context: Any) -> BranchPromptResult:
+            del execution_context
+            return BranchPromptResult(
+                status="failed",
+                error_code="timeout",
+                acp_generation=1,
+                acp_history_status="unavailable",
+                acp_runtime_status="stopped",
+                acp_cleanup_receipt_id="stale-stop",
+            )
+
+        def reconcile_branch_receipts(self, branch: Any, generation: int) -> int:
+            reconciled.append((branch.branch_id, generation))
+            return 1
+
+    orig_advance = repo.advance_acp_head
+
+    def _raced_advance(*args: Any, **kwargs: Any) -> bool:
+        ok = orig_advance(*args, **kwargs)
+        if stale_mode == "post_cas" and ok:
+            # Worker 2 advances gen 1 -> 2 right after Worker 1 won 0 -> 1 and before upsert_branch.
+            run_id, branch_id = args[0], args[1]
+            orig_advance(run_id, branch_id, 1, 1, "newer-sess", "newer-rcpt", new_generation=2)
+            repo.upsert_branch(
+                run_id,
+                branch_id=branch_id,
+                step_id="summary",
+                status="completed",
+                output_text="Newer committed output",
+                attempt_count=1,
+                acp_latest_session_id="newer-sess",
+                acp_generation=2,
+                acp_history_revision=2,
+                acp_history_status="saved",
+                acp_runtime_status="stopped",
+                acp_active_receipt_id="newer-rcpt",
+                acp_cleanup_receipt_id="newer-stop",
+                execution_strategy="acp_fork",
+                retained=True,
+            )
+        return ok
+
+    if stale_mode == "post_cas":
+        repo.advance_acp_head = _raced_advance  # type: ignore[method-assign]  # simulate post-CAS concurrent writer
+
+    run = _create_run(
+        repo,
+        definition,
+        context_snapshot=_snapshot_dict(
+            acp_session_id="parent-1",
+            source_cut=_verified_cut(),
+            retention_intent=retain_history,
+            retention_source="explicit" if retain_history else "temporary",
+        ),
+    )
+    executor = ChatMacroExecutor(
+        repository=repo,
+        macro_loader=lambda _run: definition,
+        branch_runner=RecordingBranchRunner(),
+        acp_branch_runner=_StaleWorkerRunner(),
+        acp_runtime_eligible=True,
+    )
+
+    if stale_mode == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await executor._run_acp_branch_with_retries(
+                run_id=run.run_id,
+                user_id="7",
+                step=definition.steps[0],
+                snapshot=MacroContextSnapshot.model_validate(run.context_snapshot),
+                model_selection={},
+                macro=definition,
+                strategy_metadata={"requested": "auto"},
+                retain_history=True,
+                retention_source="explicit",
+            )
+    else:
+        await executor.execute_run(run.run_id)
+
+    branch = repo.list_branches(run.run_id)[0]
+    assert branch.status == "completed"
+    assert branch.output_text == "Newer committed output"
+    assert branch.acp_generation == 2
+    assert branch.acp_latest_session_id == "newer-sess"
+    assert branch.acp_active_receipt_id == "newer-rcpt"
+    assert branch.acp_cleanup_receipt_id == "newer-stop"
+    assert branch.acp_history_status == "saved"
+    assert branch.acp_runtime_status == "stopped"
+    assert branch.retained is True
+    assert [gen for _, gen in reconciled] == [1]
+
+
+@pytest.mark.asyncio
+async def test_executor_initial_running_upsert_returns_already_advanced_branch_without_running(repo) -> None:
+    definition = _acp_macro("auto", retries=0)
+    run = _create_run(
+        repo,
+        definition,
+        context_snapshot=_snapshot_dict(
+            acp_session_id="parent-1",
+            source_cut=_verified_cut(),
+            retention_intent=True,
+            retention_source="explicit",
+        ),
+    )
+    repo.upsert_branch(
+        run.run_id,
+        branch_id="already-gen-2",
+        step_id="summary",
+        status="completed",
+        output_text="Already done",
+        acp_latest_session_id="sess-2",
+        acp_generation=2,
+        acp_history_revision=1,
+        acp_history_status="saved",
+        acp_runtime_status="stopped",
+        execution_strategy="acp_fork",
+        retained=True,
+    )
+    runner = _FakeACPBranchRunner([])
+    executor = ChatMacroExecutor(
+        repository=repo,
+        macro_loader=lambda _run: definition,
+        branch_runner=RecordingBranchRunner(),
+        acp_branch_runner=runner,
+        acp_runtime_eligible=True,
+    )
+    await executor.execute_run(run.run_id)
+    assert runner.contexts == []
+    branch = repo.list_branches(run.run_id)[0]
+    assert branch.acp_generation == 2
+    assert branch.status == "completed"
+    assert branch.output_text == "Already done"
+
+
+@pytest.mark.asyncio
+async def test_executor_cancel_between_acp_retries_preserves_attempt_count_and_retained(repo) -> None:
+    definition = _acp_macro("auto", retries=1)
+    run = _create_run(
+        repo,
+        definition,
+        context_snapshot=_snapshot_dict(
+            acp_session_id="parent-1",
+            source_cut=_verified_cut(),
+            retention_intent=True,
+            retention_source="explicit",
+        ),
+    )
+
+    class _FailThenCancelRunner:
+        async def run_branch(
+            self,
+            *,
+            prompt: str,
+            snapshot: MacroContextSnapshot,
+            model_selection: dict[str, Any],
+            execution_context: Any | None = None,
+        ) -> BranchPromptResult:
+            del prompt, snapshot, model_selection
+            assert execution_context is not None
+            repo.request_cancel(execution_context.branch.run_id)
+            return BranchPromptResult(
+                status="failed",
+                error_code="branch_failed",
+                acp_generation=1,
+                acp_history_status="unavailable",
+                acp_runtime_status="stopped",
+                acp_cleanup_receipt_id="stop-1",
+                retry_disposition="retryable_after_stop",
+            )
+
+    executor = ChatMacroExecutor(
+        repository=repo,
+        macro_loader=lambda _run: definition,
+        branch_runner=RecordingBranchRunner(),
+        acp_branch_runner=_FailThenCancelRunner(),
+        acp_runtime_eligible=True,
+    )
+
+    await executor.execute_run(run.run_id)
+    branch = repo.list_branches(run.run_id)[0]
+    assert branch.status == "cancelled"
+    assert branch.attempt_count == 1
+    assert branch.retained is True
+    assert branch.acp_generation == 1

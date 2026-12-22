@@ -312,8 +312,8 @@ async def test_cancellation_during_prompt_stops_child_in_finally(
     assert bool(cancelled_sess["linked_teardown_verified"]) is True
     # Only the active parent session occupies a slot; the cancelled child slot was released.
     assert linked_store.capacity_usage(7)["owner_runtime_slots"] == 1
-    # Prompt outcome remains recovery_required until reconciled, so is_session_teardown_verified stays False.
-    assert linked_store.is_session_teardown_verified(cancelled_sid) is False
+    # A prompt receipt in recovery_required marks history untrusted, not a live runtime.
+    assert linked_store.is_session_teardown_verified(cancelled_sid) is True
 
 
 @pytest.mark.asyncio
@@ -830,3 +830,90 @@ steps:
         assert linked_db.get_session(branch.acp_latest_session_id) is None
     finally:
         db.close_connection()
+
+
+@pytest.mark.asyncio
+async def test_prompt_recovery_required_vs_pending_teardown_temp_purge_and_reclaim(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_service: ACPLinkedSessionService,
+    fake_runtime: Any,
+) -> None:
+    from datetime import timedelta
+
+    cut = _seed_parent_session(linked_db, linked_store)
+    baseline = linked_store.capacity_usage(7)
+    runner = ChatMacroACPBranchRunner(linked_service)
+
+    # (a) In-flight pending prompt must still keep is_session_teardown_verified False.
+    b_pend = BranchRef(user_id=7, run_id="r-pend", branch_id="b-pend")
+    c_pend = linked_store.claim_operation(b_pend, 0, 0, "c-pend", "create", "fp-pend")
+    sid_pend = "linked-pend-1"
+    linked_store.record_runtime(c_pend.receipt_id, sid_pend, "owner-1", 1)
+    linked_store.seed_linked_session(
+        session_id=sid_pend,
+        user_id=7,
+        run_id=b_pend.run_id,
+        branch_id=b_pend.branch_id,
+        generation=1,
+        history_status="saved",
+    )
+    linked_store.claim_operation(b_pend, 1, 0, "p-pend", "prompt", "fp-p-pend")
+    stop_pend = await linked_service.stop(None, sid_pend, 1, "stop-pend-1", "done")
+    assert stop_pend.runtime_stopped is True
+    assert linked_store.is_session_teardown_verified(sid_pend) is False
+
+    # (b) Temporary branch with failed/timed-out prompt purges scratch copy and releases copies + history_bytes.
+    baseline = linked_store.capacity_usage(7)
+    orig_request = fake_runtime.request
+
+    async def _timeout_prompt_request(command: Any) -> dict[str, object]:
+        if command.method == "prompt":
+            raise TimeoutError("temp prompt timeout")
+        return await orig_request(command)
+
+    fake_runtime.request = _timeout_prompt_request
+    b_tmp = BranchRef(user_id=7, run_id="r-tmp-fail", branch_id="b-tmp-fail")
+    tmp_res = await runner.run_branch(
+        prompt="Temp failing turn",
+        snapshot=MacroContextSnapshot(acp_session_id="parent-1"),
+        model_selection={},
+        execution_context=_make_context(b_tmp, cut, retain_history=False, retention_source="temporary"),
+    )
+    assert tmp_res.status == "failed"
+    assert tmp_res.acp_runtime_status == "stopped"
+    assert tmp_res.acp_history_status == "none"
+    assert len(fake_runtime.created_session_ids) == 1
+    tmp_sid = fake_runtime.created_session_ids[0]
+    assert linked_db.get_session(tmp_sid) is None
+    after_tmp = linked_store.capacity_usage(7)
+    assert after_tmp["owner_copies"] == baseline["owner_copies"]
+    assert after_tmp["owner_history_bytes"] == baseline["owner_history_bytes"]
+    assert after_tmp["owner_runtime_slots"] == baseline["owner_runtime_slots"]
+
+    # (c) Retained branch with failed prompt is reclaimable by reclaim_history once superseded/expired,
+    # releasing storage while keeping recovery_required prompt receipt intact (never deleted by GC).
+    b_ret = BranchRef(user_id=7, run_id="r-ret-fail", branch_id="b-ret-fail")
+    ret_res = await runner.run_branch(
+        prompt="Retained failing turn",
+        snapshot=MacroContextSnapshot(acp_session_id="parent-1"),
+        model_selection={},
+        execution_context=_make_context(b_ret, cut, retain_history=True, retention_source="explicit"),
+    )
+    assert ret_res.status == "failed"
+    assert ret_res.acp_latest_session_id is not None
+    ret_sid = ret_res.acp_latest_session_id
+    assert linked_store.is_session_teardown_verified(ret_sid) is True
+    assert runner.reconcile_branch_receipts(b_ret, 1) >= 1
+    reclaimed = linked_store.reclaim_history(datetime(2026, 9, 27, 13, 0, tzinfo=timezone.utc), set(), retention_days=30)
+    assert reclaimed == 1
+    assert linked_db.get_session(ret_sid) is None
+    after_ret = linked_store.capacity_usage(7)
+    assert after_ret["owner_copies"] == baseline["owner_copies"]
+    assert after_ret["owner_history_bytes"] == baseline["owner_history_bytes"]
+    far_future = datetime.now(timezone.utc) + timedelta(days=2)
+    linked_store.reclaim_completed_receipts(far_future, receipt_replay_seconds=60)
+    assert ret_res.acp_active_receipt_id is not None
+    kept_prompt = linked_store.get_operation_by_id(ret_res.acp_active_receipt_id)
+    assert kept_prompt is not None
+    assert kept_prompt.state == "recovery_required"

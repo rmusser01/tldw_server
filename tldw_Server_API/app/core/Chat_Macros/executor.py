@@ -382,6 +382,14 @@ class ChatMacroExecutor:
         self,
         run_id: str,
         step: MacroStep,
+        *,
+        branch_id: str | None = None,
+        attempt_count: int = 0,
+        retained: bool = False,
+        execution_strategy: str | None = None,
+        retention_intent: bool | None = None,
+        retention_source: RetentionSource | None = None,
+        min_acp_generation: int | None = None,
     ) -> MacroBranchRecord | None:
         current = await self._repo_call("get_run", run_id)
         if current is None or (current.status != "cancel_requested" and not current.cancel_requested_at):
@@ -390,10 +398,17 @@ class ChatMacroExecutor:
             "upsert_branch",
             run_id,
             step_id=step.id,
+            branch_id=branch_id,
             label=step.label,
             status="cancelled",
+            attempt_count=attempt_count,
+            retained=retained,
+            execution_strategy=execution_strategy,
+            retention_intent=retention_intent,
+            retention_source=retention_source,
             error_code="cancelled",
             error_message="Macro run was cancelled before this branch started.",
+            min_acp_generation=min_acp_generation,
         )
 
     async def _cancelled_run_if_requested(
@@ -586,6 +601,7 @@ class ChatMacroExecutor:
                     retention_source=retention_source,
                     error_code="acp_unavailable" if self.acp_branch_runner is None else "source_cut_unavailable",
                     error_message="ACP execution is unavailable for this branch.",
+                    min_acp_generation=0,
                 ),
             )
 
@@ -611,6 +627,7 @@ class ChatMacroExecutor:
                     retention_source=retention_source,
                     error_code="invalid_owner_id",
                     error_message="Invalid branch owner identifier.",
+                    min_acp_generation=0,
                 ),
             )
 
@@ -635,6 +652,7 @@ class ChatMacroExecutor:
                     retention_source=retention_source,
                     error_code="source_cut_unavailable",
                     error_message="ACP source cut is invalid or unavailable.",
+                    min_acp_generation=0,
                 ),
             )
 
@@ -651,7 +669,10 @@ class ChatMacroExecutor:
             execution_strategy="acp_fork",
             retention_intent=retain_history,
             retention_source=retention_source,
+            min_acp_generation=0,
         )
+        if branch_record.acp_generation > 0:
+            return branch_record
         branch_ref = BranchRef(user_id=owner_id, run_id=run_id, branch_id=branch_record.branch_id)
         max_attempts = max(1, macro.execution.retries_per_branch + 1)
         attempts = 0
@@ -659,15 +680,27 @@ class ChatMacroExecutor:
         last_error = "branch failed"
         last_result: BranchPromptResult | None = None
         completed_stopped_generations: set[int] = set()
+        attempt_min_gen = branch_record.acp_generation
 
         for _ in range(max_attempts):
-            cancelled_branch = await self._cancelled_branch_if_requested(run_id, step)
+            cancelled_branch = await self._cancelled_branch_if_requested(
+                run_id,
+                step,
+                branch_id=branch_record.branch_id,
+                attempt_count=attempts,
+                retained=retain_history,
+                execution_strategy="acp_fork",
+                retention_intent=retain_history,
+                retention_source=retention_source,
+                min_acp_generation=branch_record.acp_generation,
+            )
             if cancelled_branch is not None:
                 self._reconcile_generations(branch_ref, completed_stopped_generations)
                 return cancelled_branch
             attempts += 1
             pre_gen = branch_record.acp_generation
             pre_rev = branch_record.acp_history_revision
+            attempt_min_gen = pre_gen
             execution_context = BranchExecutionContext(
                 branch=branch_ref,
                 attempt=attempts,
@@ -692,6 +725,8 @@ class ChatMacroExecutor:
                 last_error_code = "timeout"
                 last_error = f"Branch timed out after {macro.execution.timeout_seconds} seconds."
                 last_result = self._inspect_attempt_state(execution_context)
+                if last_result is not None and last_result.acp_generation is not None:
+                    attempt_min_gen = max(pre_gen, last_result.acp_generation)
                 if (
                     last_result is not None
                     and last_result.acp_generation is not None
@@ -702,6 +737,7 @@ class ChatMacroExecutor:
                 break
             except asyncio.CancelledError:
                 inspected = self._inspect_attempt_state(execution_context)
+                inspected_gen = inspected.acp_generation if (inspected and inspected.acp_generation is not None) else 0
                 if inspected is not None and inspected.acp_generation is not None and inspected.acp_generation >= 1:
                     if inspected.acp_runtime_status == "stopped":
                         completed_stopped_generations.add(inspected.acp_generation)
@@ -730,6 +766,7 @@ class ChatMacroExecutor:
                     retention_source=retention_source,
                     error_code="cancelled",
                     error_message="ACP branch execution was cancelled.",
+                    min_acp_generation=max(pre_gen, inspected_gen),
                 )
                 self._reconcile_generations(branch_ref, completed_stopped_generations)
                 raise
@@ -737,8 +774,14 @@ class ChatMacroExecutor:
                 last_error_code = "recovery_required"
                 last_error = redact_sensitive_text(str(exc) or type(exc).__name__)
                 last_result = self._inspect_attempt_state(execution_context)
+                if last_result is not None and last_result.acp_generation is not None:
+                    attempt_min_gen = max(pre_gen, last_result.acp_generation)
+                    if last_result.acp_generation >= 1 and last_result.acp_runtime_status == "stopped":
+                        completed_stopped_generations.add(last_result.acp_generation)
                 break
 
+            result_gen = result.acp_generation if result.acp_generation is not None else 0
+            attempt_min_gen = max(pre_gen, result_gen)
             if (
                 result.acp_generation is not None
                 and result.acp_generation >= 1
@@ -749,6 +792,7 @@ class ChatMacroExecutor:
             if result.acp_generation is not None and result.acp_generation < branch_record.acp_generation:
                 existing = await self._get_branch_by_id(run_id, branch_record.branch_id)
                 if existing is not None:
+                    self._reconcile_generations(branch_ref, completed_stopped_generations)
                     return existing
 
             last_result = result
@@ -784,6 +828,7 @@ class ChatMacroExecutor:
                 if not head_advanced:
                     existing = await self._get_branch_by_id(run_id, branch_record.branch_id)
                     if existing is not None:
+                        self._reconcile_generations(branch_ref, completed_stopped_generations)
                         return existing
                 saved_branch = cast(
                     MacroBranchRecord,
@@ -813,6 +858,7 @@ class ChatMacroExecutor:
                         execution_strategy="acp_fork",
                         retention_intent=retain_history,
                         retention_source=retention_source,
+                        min_acp_generation=attempt_min_gen,
                     ),
                 )
                 self._reconcile_generations(branch_ref, completed_stopped_generations)
@@ -845,11 +891,25 @@ class ChatMacroExecutor:
                 execution_strategy="acp_fork",
                 retention_intent=retain_history,
                 retention_source=retention_source,
+                min_acp_generation=attempt_min_gen,
             )
+            if branch_record.acp_generation > attempt_min_gen:
+                self._reconcile_generations(branch_ref, completed_stopped_generations)
+                return branch_record
             if result.retry_disposition not in {"retryable_prelaunch", "retryable_after_stop"}:
                 break
             if attempts < max_attempts:
-                cancelled_branch = await self._cancelled_branch_if_requested(run_id, step)
+                cancelled_branch = await self._cancelled_branch_if_requested(
+                    run_id,
+                    step,
+                    branch_id=branch_record.branch_id,
+                    attempt_count=attempts,
+                    retained=retain_history,
+                    execution_strategy="acp_fork",
+                    retention_intent=retain_history,
+                    retention_source=retention_source,
+                    min_acp_generation=branch_record.acp_generation,
+                )
                 if cancelled_branch is not None:
                     self._reconcile_generations(branch_ref, completed_stopped_generations)
                     return cancelled_branch
@@ -883,6 +943,7 @@ class ChatMacroExecutor:
                 retention_source=retention_source,
                 error_code=last_error_code,
                 error_message=last_error,
+                min_acp_generation=attempt_min_gen,
             ),
         )
         self._reconcile_generations(branch_ref, completed_stopped_generations)

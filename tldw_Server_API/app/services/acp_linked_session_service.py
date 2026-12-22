@@ -482,6 +482,7 @@ class ACPLinkedSessionService:
                     new_session_id,
                     now=self._clock(),
                     retention_days=self._retention_days,
+                    allow_unprompted_bootstrap=True,
                 )
             except LinkedACPError as exc:
                 if exc.code == "history_expired":
@@ -621,6 +622,8 @@ class ACPLinkedSessionService:
                         validated_session_id,
                         now=self._clock(),
                         retention_days=self._retention_days,
+                        allow_unprompted_bootstrap=True,
+                        exclude_receipt_id=rcpt.receipt_id,
                     )
                 except LinkedACPError as exc:
                     if exc.code == "history_expired":
@@ -1066,14 +1069,25 @@ class ACPLinkedSessionService:
         ):
             return rcpt
 
-        target_session_id = rcpt.session_id or rcpt.receipt_id
+        candidate_session_id = rcpt.session_id or (
+            self._store.get_seeded_linked_session_id(
+                rcpt.branch.user_id,
+                rcpt.branch.run_id,
+                rcpt.branch.branch_id,
+                rcpt.generation,
+            )
+            if rcpt.generation >= 1
+            else None
+        )
+        target_session_id = candidate_session_id or rcpt.receipt_id
         binding = (
-            self._store.get_linked_runtime_binding(rcpt.session_id, rcpt.generation)
-            if rcpt.session_id is not None and rcpt.generation >= 1
+            self._store.get_linked_runtime_binding(candidate_session_id, rcpt.generation)
+            if candidate_session_id is not None and rcpt.generation >= 1
             else None
         )
         owner_id = (binding["owner_id"] if binding else None) or rcpt.owner_id
         epoch = (binding["epoch"] if binding else None) or rcpt.epoch
+        cleanup_handle = (binding["cleanup_handle"] if binding else None) or rcpt.cleanup_handle
         lookup_owner = owner_id or self._default_owner_id
         lookup_epoch = int(epoch) if epoch is not None else 1
 
@@ -1086,8 +1100,8 @@ class ACPLinkedSessionService:
             operation_id=rcpt.receipt_id,
         )
         lookup_params: dict[str, Any] = {"receipt_id": rcpt.receipt_id}
-        if rcpt.cleanup_handle is not None:
-            lookup_params["cleanup_handle"] = rcpt.cleanup_handle
+        if cleanup_handle is not None:
+            lookup_params["cleanup_handle"] = cleanup_handle
         command = OwnerCommand(
             owner_id=lookup_owner,
             session_id=target_session_id,
@@ -1108,9 +1122,12 @@ class ACPLinkedSessionService:
         if isinstance(response, dict):
             if (
                 response.get("not_created") is True
+                and response.get("exists") is not True
                 and rcpt.kind in {"create", "reopen"}
                 and rcpt.session_id is None
             ):
+                if candidate_session_id is not None:
+                    self._store.delete_uncreated_recovery_linked_copy(rcpt.receipt_id, candidate_session_id)
                 self._store.mark_stop(
                     rcpt.receipt_id,
                     StopEvidence(
@@ -1120,6 +1137,53 @@ class ACPLinkedSessionService:
                         not_created=True,
                     ),
                 )
+            elif response.get("exists") is True and candidate_session_id is not None:
+                newly_bound = rcpt.session_id is None and rcpt.kind in {"create", "reopen"}
+                raw_owner = response.get("owner_id")
+                raw_epoch = response.get("epoch")
+                resolved_owner_id = (
+                    raw_owner
+                    if type(raw_owner) is str and raw_owner.strip() and len(raw_owner) <= _MAX_IDENTIFIER_LENGTH
+                    else lookup_owner
+                )
+                resolved_epoch = raw_epoch if _is_exact_int(raw_epoch) and raw_epoch >= 1 else lookup_epoch
+                if newly_bound:
+                    self._store.bind_recovered_runtime(
+                        rcpt.receipt_id,
+                        candidate_session_id,
+                        resolved_owner_id,
+                        resolved_epoch,
+                    )
+                    stop_owner_id: str | None = resolved_owner_id
+                    stop_epoch: int | None = resolved_epoch
+                else:
+                    stop_owner_id = owner_id
+                    stop_epoch = epoch
+
+                if response.get("runtime_stopped") is True and response.get("resources_destroyed") is True:
+                    self._store.mark_stop(
+                        rcpt.receipt_id,
+                        StopEvidence(
+                            operation_id=rcpt.receipt_id,
+                            runtime_stopped=True,
+                            resources_destroyed=True,
+                            not_created=False,
+                        ),
+                        owner_id=stop_owner_id,
+                        epoch=stop_epoch,
+                    )
+                elif response.get("closed") is not True:
+                    sess = self._store.get_linked_session(candidate_session_id)
+                    if (
+                        newly_bound
+                        or rcpt.kind == "stop"
+                        or (sess is not None and sess.get("linked_stop_intent_at") is not None)
+                    ):
+                        await self.stop(None, candidate_session_id, rcpt.generation, rcpt.receipt_id, "reconcile_stop")
+                    else:
+                        return self._store.mark_recovery_required(rcpt.receipt_id)
+                else:
+                    return self._store.mark_recovery_required(rcpt.receipt_id)
             elif response.get("runtime_stopped") is True and response.get("resources_destroyed") is True:
                 self._store.mark_stop(
                     rcpt.receipt_id,
@@ -1132,12 +1196,6 @@ class ACPLinkedSessionService:
                     owner_id=owner_id,
                     epoch=epoch,
                 )
-            elif response.get("exists") is True and response.get("closed") is not True and rcpt.session_id is not None:
-                sess = self._store.get_linked_session(rcpt.session_id)
-                if rcpt.kind == "stop" or (sess is not None and sess.get("linked_stop_intent_at") is not None):
-                    await self.stop(None, rcpt.session_id, rcpt.generation, rcpt.receipt_id, "reconcile_stop")
-                else:
-                    return self._store.mark_recovery_required(rcpt.receipt_id)
             else:
                 return self._store.mark_recovery_required(rcpt.receipt_id)
         else:

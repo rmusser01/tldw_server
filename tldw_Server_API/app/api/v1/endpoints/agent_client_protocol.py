@@ -2237,6 +2237,10 @@ async def _handle_client_message(
             await _send_ws_linked_error(stream, session_id, exc.code)
             return
         if linked_ctx is not None:
+            _, linked_rec = linked_ctx
+            if user_id is None or int(linked_rec.user_id) != int(user_id):
+                await _send_ws_linked_error(stream, session_id, "session_not_found")
+                return
             await _send_ws_linked_error(stream, session_id, "unsupported_owner_command")
             return
 
@@ -2279,6 +2283,10 @@ async def _handle_client_message(
             await _send_ws_linked_error(stream, session_id, exc.code)
             return
         if linked_ctx is not None:
+            _, linked_rec = linked_ctx
+            if user_id is None or int(linked_rec.user_id) != int(user_id):
+                await _send_ws_linked_error(stream, session_id, "session_not_found")
+                return
             await _send_ws_linked_error(stream, session_id, "unsupported_owner_command")
             return
 
@@ -3821,6 +3829,12 @@ async def acp_session_ask_user_answer(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """Answer or cancel a structured Ask-User card over REST (A06)."""
+    linked_ctx = await _get_linked_session_context_http(session_id)
+    if linked_ctx is not None:
+        _, linked_rec = linked_ctx
+        if int(linked_rec.user_id) != int(user.id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
+        _raise_linked_http_error("unsupported_owner_command")
     await _authorized_runner(get_runner_client, session_id=session_id, user_id=int(user.id))
     from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
         get_acp_interactive_control_hub,
@@ -3880,7 +3894,11 @@ async def acp_session_steer(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """Queue or live-forward a safe-boundary steering directive for the active run (A09; never satisfies approval)."""
-    if await _get_linked_session_context_http(session_id) is not None:
+    linked_ctx = await _get_linked_session_context_http(session_id)
+    if linked_ctx is not None:
+        _, linked_rec = linked_ctx
+        if int(linked_rec.user_id) != int(user.id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
         _raise_linked_http_error("unsupported_owner_command")
     client = await _authorized_runner(get_runner_client, session_id=session_id, user_id=int(user.id))
     from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
@@ -3912,7 +3930,11 @@ async def acp_session_redirect(
     user: User = Depends(get_request_user),
 ) -> dict[str, Any]:
     """Record and live-forward an interrupting redirect directive preserving completed tools (A09)."""
-    if await _get_linked_session_context_http(session_id) is not None:
+    linked_ctx = await _get_linked_session_context_http(session_id)
+    if linked_ctx is not None:
+        _, linked_rec = linked_ctx
+        if int(linked_rec.user_id) != int(user.id):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
         _raise_linked_http_error("unsupported_owner_command")
     client = await _authorized_runner(get_runner_client, session_id=session_id, user_id=int(user.id))
     from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (
@@ -4030,8 +4052,9 @@ async def acp_session_close(
             LinkedACPError,
             can_release_runtime_slot,
         )
+        from tldw_Server_API.app.services.acp_linked_session_service import _bounded_key
 
-        linked_store, linked_rec = linked_ctx
+        _, linked_rec = linked_ctx
         if int(linked_rec.user_id) != int(user.id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
         try:
@@ -4044,32 +4067,25 @@ async def acp_session_close(
         actual_gen = getattr(linked_rec, "linked_generation", None)
         if type(actual_gen) is int and linked_gen != actual_gen:
             _raise_linked_http_error("stale_branch_generation")
+        linked_svc = get_acp_linked_session_service()
+        if linked_svc is None:
+            _raise_linked_http_error("runtime_unavailable")
         close_reason = payload.reason or "user_close"
+        op_id = payload.operation_id or _bounded_key("stop", payload.session_id, f"g{linked_gen}")
         _acp_mark_reconciliation(
             session_id=payload.session_id,
             status_value="teardown_started",
             reason_code="teardown_requested",
         )
         try:
-            if payload.operation_id is not None:
-                linked_svc = get_acp_linked_session_service()
-                if linked_svc is None:
-                    raise LinkedACPError("runtime_unavailable")
-                evidence = await linked_svc.stop(
-                    int(user.id),
-                    payload.session_id,
-                    linked_gen,
-                    payload.operation_id,
-                    close_reason,
-                )
-                stopped = can_release_runtime_slot(evidence)
-            else:
-                stopped = bool(
-                    await linked_store.request_linked_session_stop(
-                        payload.session_id,
-                        reason=close_reason,
-                    )
-                )
+            evidence = await linked_svc.stop(  # type: ignore[union-attr]  # guarded by None check above
+                int(user.id),
+                payload.session_id,
+                linked_gen,
+                op_id,
+                close_reason,
+            )
+            stopped = can_release_runtime_slot(evidence)
         except PermissionError:
             _acp_mark_reconciliation(
                 session_id=payload.session_id,
@@ -4169,18 +4185,40 @@ async def acp_session_teardown(
     _acp_enforce_control_rate_limit(user_id=int(user.id), action="teardown")
     linked_ctx = await _get_linked_session_context_http(session_id)
     if linked_ctx is not None:
-        from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+        from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
+            LinkedACPError,
+            can_release_runtime_slot,
+        )
+        from tldw_Server_API.app.services.acp_linked_session_service import _bounded_key
 
-        linked_store, linked_rec = linked_ctx
+        _, linked_rec = linked_ctx
         if int(linked_rec.user_id) != int(user.id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="session_not_found")
+        try:
+            linked_gen = _resolve_linked_generation(
+                None,
+                getattr(linked_rec, "linked_generation", None),
+            )
+        except LinkedACPError as exc:
+            _raise_linked_http_error(exc.code)
+        linked_svc = get_acp_linked_session_service()
+        if linked_svc is None:
+            _raise_linked_http_error("runtime_unavailable")
+        op_id = _bounded_key("stop", session_id, f"g{linked_gen}")
         _acp_mark_reconciliation(
             session_id=session_id,
             status_value="teardown_started",
             reason_code="teardown_requested",
         )
         try:
-            stopped = bool(await linked_store.request_linked_session_stop(session_id, reason="user_teardown"))
+            evidence = await linked_svc.stop(  # type: ignore[union-attr]  # guarded by None check above
+                int(user.id),
+                session_id,
+                linked_gen,
+                op_id,
+                "user_teardown",
+            )
+            stopped = can_release_runtime_slot(evidence)
         except PermissionError:
             _acp_mark_reconciliation(
                 session_id=session_id,

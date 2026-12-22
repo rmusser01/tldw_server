@@ -415,11 +415,7 @@ class ChatMacroACPBranchRunner:
                     stop_rcpt = store.get_operation(branch, stop_op_id, "stop")
                     stop_receipt_id = stop_rcpt.receipt_id if stop_rcpt is not None else create_rcpt.receipt_id
             elif not execution_context.retain_history:
-                self._mark_reconciled_quietly(create_rcpt.receipt_id)
-                if stop_receipt_id is not None and stop_receipt_id != create_rcpt.receipt_id:
-                    self._mark_reconciled_quietly(stop_receipt_id)
-                if prompt_rcpt is not None and prompt_rcpt.state == "completed":
-                    self._mark_reconciled_quietly(prompt_rcpt.receipt_id)
+                self._mark_reconciled_quietly(branch, generation)
                 purged = store.purge_temporary_branch_session(child_session_id)
                 if not purged:
                     stop_error_code = "recovery_required" if prompt_uncertain else "cleanup_pending"
@@ -545,9 +541,9 @@ class ChatMacroACPBranchRunner:
             retry_disposition="recovery_required",
         )
 
-    def _mark_reconciled_quietly(self, receipt_id: str) -> None:
+    def _mark_reconciled_quietly(self, branch: BranchRef, generation: int) -> None:
         try:
-            self._lifecycle.store.mark_refs_reconciled(receipt_id)
+            self._lifecycle.store.mark_generation_refs_reconciled(branch, generation)
         except LinkedACPError:
             return
 

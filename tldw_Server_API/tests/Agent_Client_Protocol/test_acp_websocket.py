@@ -1391,6 +1391,7 @@ class TestLinkedACPEndpointRouting:
 
         rec = self._linked_record(session_id="linked-rest-1", user_id=1, generation=2)
         stop_requests: list[tuple[str, str]] = []
+        svc_stop_calls: list[tuple[int, str, int, str, str]] = []
         cancel_calls: list[tuple[int, str, int]] = []
         prompt_calls: list[str] = []
         direct_close_calls: list[str] = []
@@ -1431,6 +1432,15 @@ class TestLinkedACPEndpointRouting:
                     input_fingerprint="b" * 64,
                     session_id=session_id,
                     turn_id="turn-rest-1",
+                )
+
+            async def stop(self, user_id, session_id, generation, operation_id, reason):
+                svc_stop_calls.append((user_id, session_id, generation, operation_id, reason))
+                return StopEvidence(
+                    operation_id=operation_id,
+                    runtime_stopped=False,
+                    resources_destroyed=False,
+                    not_created=False,
                 )
 
             async def cancel(self, user_id, session_id, generation, reason="user_cancel"):
@@ -1482,7 +1492,8 @@ class TestLinkedACPEndpointRouting:
         with pytest.raises(HTTPException) as close_err:
             await acp_endpoints.acp_session_close(ACPSessionCloseRequest(session_id="linked-rest-1"), user=user)
         assert close_err.value.status_code == 503
-        assert stop_requests == [("linked-rest-1", "user_close")]
+        assert svc_stop_calls == [(1, "linked-rest-1", 2, "stop:linked-rest-1:g2", "user_close")]
+        assert stop_requests == []
         assert direct_close_calls == []
 
         # Cancel delegates to linked service.
@@ -1516,11 +1527,14 @@ class TestLinkedACPEndpointRouting:
             BranchRef,
             LinkedACPError,
             OperationReceipt,
+            StopEvidence,
         )
 
         rec = self._linked_record(session_id="linked-ctrl-1", user_id=1, generation=3)
         stop_requests: list[tuple[str, str]] = []
+        svc_stop_calls: list[tuple[int, str, int, str, str]] = []
         reconcile_calls: list[tuple[int, str, int]] = []
+        deny_stop = False
 
         class _Store:
             async def get_session_metadata(self, session_id: str):
@@ -1534,6 +1548,17 @@ class TestLinkedACPEndpointRouting:
                 raise AssertionError("Linked teardown must never call DB-only store.close_session")
 
         class _LinkedSvc:
+            async def stop(self, user_id, session_id, generation, operation_id, reason):
+                if deny_stop:
+                    raise PermissionError("secret-stop-denial")
+                svc_stop_calls.append((user_id, session_id, generation, operation_id, reason))
+                return StopEvidence(
+                    operation_id=operation_id,
+                    runtime_stopped=True,
+                    resources_destroyed=True,
+                    not_created=False,
+                )
+
             async def reconcile_session(self, user_id, session_id, generation):
                 reconcile_calls.append((user_id, session_id, generation))
                 return OperationReceipt(
@@ -1573,11 +1598,37 @@ class TestLinkedACPEndpointRouting:
                 user=user,
             )
         assert unwired.value.status_code == 503
+        # Unwired close/teardown must fail closed before mutating linked_stop_intent_at.
+        from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import ACPSessionCloseRequest
+
+        with pytest.raises(HTTPException) as unwired_close:
+            await acp_endpoints.acp_session_close(ACPSessionCloseRequest(session_id="linked-ctrl-1"), user=user)
+        assert unwired_close.value.status_code == 503
+        with pytest.raises(HTTPException) as unwired_td:
+            await acp_endpoints.acp_session_teardown("linked-ctrl-1", user=user)
+        assert unwired_td.value.status_code == 503
+        assert stop_requests == []
 
         monkeypatch.setattr(acp_endpoints, "get_acp_linked_session_service", lambda: _LinkedSvc())
         td = await acp_endpoints.acp_session_teardown("linked-ctrl-1", user=user)
         assert td["status"] == "ok"
-        assert stop_requests == [("linked-ctrl-1", "user_teardown")]
+        assert svc_stop_calls == [(1, "linked-ctrl-1", 3, "stop:linked-ctrl-1:g3", "user_teardown")]
+        assert stop_requests == []
+
+        close_no_op = await acp_endpoints.acp_session_close(
+            ACPSessionCloseRequest(session_id="linked-ctrl-1"), user=user
+        )
+        assert close_no_op == {"status": "ok"}
+        assert svc_stop_calls[-1] == (1, "linked-ctrl-1", 3, "stop:linked-ctrl-1:g3", "user_close")
+
+        deny_stop = True
+        with pytest.raises(HTTPException) as td_perm:
+            await acp_endpoints.acp_session_teardown("linked-ctrl-1", user=user)
+        assert td_perm.value.status_code == 403
+        with pytest.raises(HTTPException) as close_perm:
+            await acp_endpoints.acp_session_close(ACPSessionCloseRequest(session_id="linked-ctrl-1"), user=user)
+        assert close_perm.value.status_code == 403
+        deny_stop = False
 
         reconcile_resp = await acp_endpoints.acp_session_reconcile("linked-ctrl-1", user=user)
         assert reconcile_resp["receipt_state"] == "recovery_required"
@@ -1768,3 +1819,45 @@ class TestLinkedACPEndpointRouting:
 
             ws.send_json({"type": "ask_user_response", "session_id": "test-session", "request_id": "ask-1"})
             assert ws.receive_json()["code"] == "unsupported_owner_command"
+
+        # 8. Cross-user calls must get 404 / session_not_found on REST and WS control commands (no existence oracle).
+        from tldw_Server_API.app.api.v1.schemas.agent_client_protocol import ACPAskUserAnswerRequest
+
+        other_user = types.SimpleNamespace(id=2)
+        with pytest.raises(HTTPException) as owner_ask_err:
+            await acp_endpoints.acp_session_ask_user_answer(
+                "test-session", "ask-1", ACPAskUserAnswerRequest(cancelled=True), user=user
+            )
+        assert owner_ask_err.value.status_code == 409
+        assert owner_ask_err.value.detail["code"] == "unsupported_owner_command"
+
+        with pytest.raises(HTTPException) as other_steer:
+            await acp_endpoints.acp_session_steer("test-session", ACPSteerDirectiveRequest(content="x"), user=other_user)
+        assert other_steer.value.status_code == 404
+        with pytest.raises(HTTPException) as other_redir:
+            await acp_endpoints.acp_session_redirect("test-session", ACPSteerDirectiveRequest(content="x"), user=other_user)
+        assert other_redir.value.status_code == 404
+        with pytest.raises(HTTPException) as other_ask:
+            await acp_endpoints.acp_session_ask_user_answer(
+                "test-session", "ask-1", ACPAskUserAnswerRequest(cancelled=True), user=other_user
+            )
+        assert other_ask.value.status_code == 404
+
+        rec_other = self._linked_record(session_id="test-session", user_id=2, generation=2)
+
+        class _OtherOwnerStore:
+            async def get_session_metadata(self, session_id: str):
+                return rec_other if session_id == rec_other.session_id else None
+
+        async def _get_other_store():
+            return _OtherOwnerStore()
+
+        monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_other_store)
+        with client_user_only.websocket_connect(STREAM, headers=AUTH) as ws:
+            assert ws.receive_json()["type"] == "connected"
+            ws.send_json({"type": "steer", "session_id": "test-session", "content": "pivot"})
+            assert ws.receive_json()["code"] == "session_not_found"
+            ws.send_json({"type": "redirect", "session_id": "test-session", "content": "abort"})
+            assert ws.receive_json()["code"] == "session_not_found"
+            ws.send_json({"type": "ask_user_response", "session_id": "test-session", "request_id": "ask-1"})
+            assert ws.receive_json()["code"] == "session_not_found"

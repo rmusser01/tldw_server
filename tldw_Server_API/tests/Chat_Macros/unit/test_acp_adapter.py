@@ -188,6 +188,13 @@ def test_browser_forkable_hint_cannot_override_runtime_ineligible_or_source_cut_
     assert missing_cut_cap.available is False
     assert missing_cut_cap.reason == "source_cut_unavailable"
 
+    # Even without require_source_cut=True, explicit runtime_eligible=True must ignore browser hints.
+    no_cut_explicit_eligible = resolve_acp_branch_capability(
+        MacroContextSnapshot(acp_session_id="acp-1", acp={"forkable": True, "resumable": True}),
+        runtime_eligible=True,
+    )
+    assert no_cut_explicit_eligible.available is False
+
 
 @pytest.mark.parametrize(
     "reason",

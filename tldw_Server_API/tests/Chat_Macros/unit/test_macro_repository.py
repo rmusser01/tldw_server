@@ -518,10 +518,10 @@ def test_upsert_branch_preserves_lifecycle_refs_and_monotonic_counters(repo):
     )
     assert updated.output_text == "final output"
     assert updated.status == "completed"
-    # Origin refs are immutable once set; latest advances to the newest head.
+    # Explicit stale generation (1 < 3) must not regress origin or lifecycle columns.
     assert updated.acp_child_session_id == "sess-origin"
     assert updated.acp_root_session_id == "sess-root"
-    assert updated.acp_latest_session_id == "sess-newer-latest"
+    assert updated.acp_latest_session_id == "sess-latest"
     assert updated.acp_active_receipt_id == "rcpt-active"
     assert updated.acp_cleanup_receipt_id == "rcpt-cleanup"
     assert updated.acp_generation == 3
@@ -533,6 +533,21 @@ def test_upsert_branch_preserves_lifecycle_refs_and_monotonic_counters(repo):
     assert updated.execution_strategy == "acp_fork"
     assert updated.fallback_reason == "none"
     assert updated.acp_history_expires_at == "2026-10-27T00:00:00+00:00"
+
+    # Explicit non-regressing generation (3 == 3) advances acp_latest_session_id while preserving origin refs.
+    advanced = repo.upsert_branch(
+        run.run_id,
+        step_id="branch-step",
+        label="Alpha refreshed",
+        status="completed",
+        acp_latest_session_id="sess-newer-latest",
+        acp_generation=3,
+        acp_history_revision=2,
+    )
+    assert advanced.acp_child_session_id == "sess-origin"
+    assert advanced.acp_root_session_id == "sess-root"
+    assert advanced.acp_latest_session_id == "sess-newer-latest"
+    assert advanced.acp_generation == 3
 
 
 def test_advance_acp_head_cas_preserves_origin_refs_and_rejects_stale_writers(repo):
@@ -780,3 +795,103 @@ def test_context_snapshot_round_trip_preserves_frozen_retention_and_source_cut(r
     assert reloaded.retention_source == "explicit"
     assert reloaded.source_cut == cut
     assert "source_cut_error" not in reloaded.acp
+
+
+def test_upsert_branch_min_acp_generation_atomic_guard_and_validation(repo):
+    run = repo.create_run(
+        user_id="7",
+        macro_name="wrapup",
+        macro_command="wrapup",
+        normalized_args={},
+    )
+    for bad_gen in (-1, True, False, "1"):
+        with pytest.raises(ValueError, match="min_acp_generation"):
+            repo.upsert_branch(
+                run.run_id,
+                step_id="guarded-step",
+                status="running",
+                min_acp_generation=bad_gen,
+            )
+
+    inserted = repo.upsert_branch(
+        run.run_id,
+        branch_id="guarded-1",
+        step_id="guarded-step",
+        status="completed",
+        output_text="gen 2 answer",
+        acp_latest_session_id="sess-2",
+        acp_active_receipt_id="rcpt-2",
+        acp_cleanup_receipt_id="stop-2",
+        acp_generation=2,
+        acp_history_revision=1,
+        acp_history_status="saved",
+        acp_runtime_status="stopped",
+        acp_history_expires_at="2027-01-01T00:00:00+00:00",
+        retained=True,
+        min_acp_generation=0,
+    )
+    assert inserted.acp_generation == 2
+
+    # Lower min_acp_generation is an atomic no-op and returns the untouched newer row.
+    ignored = repo.upsert_branch(
+        run.run_id,
+        branch_id="guarded-1",
+        step_id="guarded-step",
+        status="failed",
+        output_text=None,
+        attempt_count=9,
+        error_code="timeout",
+        error_message="stale timeout",
+        acp_latest_session_id="sess-1",
+        acp_active_receipt_id="rcpt-1",
+        acp_cleanup_receipt_id="stop-1",
+        acp_generation=1,
+        acp_history_status="unavailable",
+        acp_runtime_status="unknown",
+        acp_history_expires_at="2026-01-01T00:00:00+00:00",
+        retained=False,
+        min_acp_generation=1,
+    )
+    assert ignored.status == "completed"
+    assert ignored.output_text == "gen 2 answer"
+    assert ignored.attempt_count == 0
+    assert ignored.error_code is None
+    assert ignored.acp_generation == 2
+    assert ignored.acp_latest_session_id == "sess-2"
+    assert ignored.acp_active_receipt_id == "rcpt-2"
+    assert ignored.acp_cleanup_receipt_id == "stop-2"
+    assert ignored.acp_history_status == "saved"
+    assert ignored.acp_runtime_status == "stopped"
+    assert ignored.acp_history_expires_at == "2027-01-01T00:00:00+00:00"
+    assert ignored.retained is True
+
+    # Explicit stale generation without min_acp_generation still does not regress lifecycle columns.
+    stale_lifecycle = repo.upsert_branch(
+        run.run_id,
+        step_id="guarded-step",
+        status="completed",
+        acp_latest_session_id="sess-old",
+        acp_active_receipt_id="rcpt-old",
+        acp_cleanup_receipt_id="stop-old",
+        acp_generation=1,
+        acp_history_status="unavailable",
+        acp_runtime_status="unknown",
+        acp_history_expires_at="2025-01-01T00:00:00+00:00",
+    )
+    assert stale_lifecycle.acp_latest_session_id == "sess-2"
+    assert stale_lifecycle.acp_active_receipt_id == "rcpt-2"
+    assert stale_lifecycle.acp_cleanup_receipt_id == "stop-2"
+    assert stale_lifecycle.acp_history_status == "saved"
+    assert stale_lifecycle.acp_runtime_status == "stopped"
+    assert stale_lifecycle.acp_history_expires_at == "2027-01-01T00:00:00+00:00"
+
+    # Equal min_acp_generation succeeds.
+    updated = repo.upsert_branch(
+        run.run_id,
+        step_id="guarded-step",
+        status="completed",
+        output_text="gen 2 refined",
+        acp_generation=2,
+        min_acp_generation=2,
+    )
+    assert updated.output_text == "gen 2 refined"

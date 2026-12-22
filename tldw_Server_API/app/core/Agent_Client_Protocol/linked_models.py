@@ -231,15 +231,25 @@ def compute_source_cut_fingerprint(messages: list[dict[str, str]]) -> str:
 
 
 def normalize_linked_prompt(prompt: object) -> list[dict[str, str]]:
-    """Strictly validate and copy supported text-only prompt messages."""
+    """Strictly validate and copy supported text-only prompt messages or ACP v1 text blocks."""
     if not isinstance(prompt, list) or not prompt:
         raise LinkedACPError("invalid_operation_claim")
     normalized: list[dict[str, str]] = []
     for item in prompt:
-        if not isinstance(item, dict) or set(item.keys()) != {"role", "content"}:
+        if not isinstance(item, dict):
             raise LinkedACPError("invalid_operation_claim")
-        role = item["role"]
-        content = item["content"]
+        keys = set(item.keys())
+        if keys == {"role", "content"}:
+            role = item["role"]
+            content = item["content"]
+        elif keys == {"type", "text"} and type(item["type"]) is str and item["type"] == "text":
+            role = "user"
+            content = item["text"]
+        elif keys == {"role", "type", "text"} and type(item["type"]) is str and item["type"] == "text":
+            role = item["role"]
+            content = item["text"]
+        else:
+            raise LinkedACPError("invalid_operation_claim")
         if type(role) is not str or role not in _ALLOWED_TEXT_ROLES or type(content) is not str:
             raise LinkedACPError("invalid_operation_claim")
         normalized.append({"role": role, "content": content})
@@ -249,7 +259,7 @@ def normalize_linked_prompt(prompt: object) -> list[dict[str, str]]:
 def canonical_prompt_fingerprint(prompt: list[dict[str, str]]) -> str:
     """Return canonical SHA-256 hex digest for a strictly validated linked prompt."""
     normalized = normalize_linked_prompt(prompt)
-    encoded = json.dumps(normalized, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
+    encoded = json.dumps(normalized, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode(
         "utf-8"
     )
     return hashlib.sha256(encoded).hexdigest()

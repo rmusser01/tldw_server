@@ -1032,3 +1032,200 @@ async def test_predispatch_delegation_failure_create_receipts_empty_completed_an
     bad_seq_rcpt = await svc.prompt(7, s3, 1, "badseq-k1", [{"role": "user", "content": "badseq"}])
     assert bad_seq_rcpt.state == "recovery_required"
     assert linked_store.get_linked_session(s3)["linked_history_status"] == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_reconcile_unbound_create_timeout_not_created_and_live_orphan(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_capacity_limits: LinkedCapacityLimits,
+    fake_runtime: Any,
+) -> None:
+    from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import SourceCut
+
+    src_id, src_idx, src_fp = _make_source_session(linked_db, session_id="src-unbound-rec")
+    cut = SourceCut(session_id=src_id, message_index=src_idx, fingerprint=src_fp)
+    svc = _make_service(linked_store, fake_runtime, linked_capacity_limits)
+    baseline = linked_store.capacity_usage(7)
+    orig_request = fake_runtime.request
+    create_error: list[BaseException | None] = [None]
+
+    async def _wrapped_request(command: Any) -> dict[str, object]:
+        if command.method == "create" and create_error[0] is not None:
+            err = create_error[0]
+            create_error[0] = None
+            raise err
+        return await orig_request(command)
+
+    fake_runtime.request = _wrapped_request
+
+    # Path A: create times out -> reconcile gets not_created=True -> purges scratch copy & releases capacity.
+    b_nc = BranchRef(user_id=7, run_id="r-ub-nc", branch_id="b-ub-nc")
+    r_nc = linked_store.claim_operation(b_nc, 0, 0, "c-ub-nc", "create", "fp-ub-nc")
+    create_error[0] = TimeoutError("lost ack")
+    with pytest.raises(LinkedACPError, match="^owner_command_failed$"):
+        await svc.create_child(7, r_nc.receipt_id, cut, mode="background")
+    seeded_nc = linked_store.get_seeded_linked_session_id(7, b_nc.run_id, b_nc.branch_id, 1)
+    assert seeded_nc is not None
+
+    fake_runtime.next_lookup_response = {"exists": False, "not_created": True}
+    rec_nc = await svc.reconcile(r_nc.receipt_id)
+    assert rec_nc.state == "completed"
+    assert rec_nc.not_created is True
+    assert rec_nc.runtime_state == "stopped"
+    assert linked_store.get_linked_session(seeded_nc) is None
+    assert linked_store.capacity_usage(7)["owner_copies"] == baseline["owner_copies"]
+    assert linked_store.capacity_usage(7)["owner_history_bytes"] == baseline["owner_history_bytes"]
+    assert linked_store.capacity_usage(7)["owner_runtime_slots"] == baseline["owner_runtime_slots"]
+    lookup_nc = [c for c in fake_runtime.commands if c.method == "lookup"][-1]
+    assert lookup_nc.session_id == seeded_nc
+
+    # Path B: create times out while runtime actually launched -> reconcile binds (preserving recovery_required) and stops.
+    b_live = BranchRef(user_id=7, run_id="r-ub-live", branch_id="b-ub-live")
+    r_live = linked_store.claim_operation(b_live, 0, 0, "c-ub-live", "create", "fp-ub-live")
+    create_error[0] = TimeoutError("lost ack after launch")
+    with pytest.raises(LinkedACPError, match="^owner_command_failed$"):
+        await svc.create_child(7, r_live.receipt_id, cut, mode="background")
+    seeded_live = linked_store.get_seeded_linked_session_id(7, b_live.run_id, b_live.branch_id, 1)
+    assert seeded_live is not None
+    fake_runtime.sessions[seeded_live] = {"owner_id": "owner-1", "generation": 1, "epoch": 1}
+    fake_runtime.next_lookup_response = {
+        "session_id": seeded_live,
+        "exists": True,
+        "closed": False,
+        "owner_id": "owner-1",
+        "epoch": 1,
+    }
+
+    rec_live = await svc.reconcile(r_live.receipt_id)
+    assert rec_live.session_id == seeded_live
+    assert rec_live.runtime_state == "stopped"
+    assert rec_live.runtime_stopped is True
+    assert rec_live.resources_destroyed is True
+    assert linked_store.is_session_teardown_verified(seeded_live) is True
+    assert seeded_live in fake_runtime.closed_session_ids
+
+    # Path C: stop receipt lookup includes binding cleanup_handle.
+    linked_store.set_cleanup_handle(r_live.receipt_id, "ch-binding-1")
+    b_ch = BranchRef(user_id=7, run_id="r-ch", branch_id="b-ch")
+    r_ch = linked_store.claim_operation(b_ch, 0, 0, "c-ch", "create", "fp-ch")
+    sid_ch = "linked-ch-1"
+    linked_store.record_runtime(r_ch.receipt_id, sid_ch, "owner-1", 1)
+    linked_store.seed_linked_session(session_id=sid_ch, user_id=7, run_id=b_ch.run_id, branch_id=b_ch.branch_id, generation=1)
+    linked_store.set_cleanup_handle(r_ch.receipt_id, "ch-from-create")
+    s_ch = linked_store.claim_operation(b_ch, 1, 0, "s-ch", "stop", "fp-s-ch")
+    linked_store.mark_recovery_required(s_ch.receipt_id)
+    fake_runtime.next_lookup_response = {"runtime_stopped": True, "resources_destroyed": True}
+    await svc.reconcile(s_ch.receipt_id)
+    lookup_ch = [c for c in fake_runtime.commands if c.method == "lookup"][-1]
+    assert lookup_ch.params.get("cleanup_handle") == "ch-from-create"
+
+
+@pytest.mark.asyncio
+async def test_linked_history_status_background_init_and_unavailable_on_failed_dispatch(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_capacity_limits: LinkedCapacityLimits,
+    fake_runtime: Any,
+) -> None:
+    from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import SourceCut
+
+    now_box = [datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc)]
+    src_id, src_idx, src_fp = _make_source_session(linked_db, session_id="src-hstat")
+    cut = SourceCut(session_id=src_id, message_index=src_idx, fingerprint=src_fp)
+    svc = _make_service(linked_store, fake_runtime, linked_capacity_limits, now_ref=now_box, max_turn_bytes=512)
+
+    # Interactive child starts as 'saved'.
+    bi = BranchRef(user_id=7, run_id="r-hi", branch_id="b-hi")
+    ci = linked_store.claim_operation(bi, 0, 0, "c-hi", "create", "fp-hi")
+    rcpt_i = await svc.create_child(7, ci.receipt_id, cut, mode="interactive")
+    assert linked_store.get_linked_session(rcpt_i.session_id)["linked_history_status"] == "saved"
+    assert await svc.read_linked_history(7, rcpt_i.session_id)
+
+    # Unprompted background child starts as 'none' and blocks external history read / fork until verified turn.
+    bb = BranchRef(user_id=7, run_id="r-hb", branch_id="b-hb")
+    cb = linked_store.claim_operation(bb, 0, 0, "c-hb", "create", "fp-hb")
+    rcpt_b = await svc.create_child(7, cb.receipt_id, cut, mode="background")
+    sid_b = rcpt_b.session_id
+    assert linked_store.get_linked_session(sid_b)["linked_history_status"] == "none"
+    with pytest.raises(LinkedACPError, match="^history_not_restorable$"):
+        await svc.read_linked_history(7, sid_b)
+    with pytest.raises(LinkedACPError, match="^history_not_restorable$"):
+        linked_store.capture_source_cut(7, sid_b, now=now_box[0], retention_days=30)
+
+    # Prompt bootstrap read still succeeds on unprompted background child and upgrades status to 'saved'.
+    p_ok = await svc.prompt(7, sid_b, 1, "pb-ok", [{"role": "user", "content": "first turn"}])
+    assert p_ok.state == "completed"
+    assert linked_store.get_linked_session(sid_b)["linked_history_status"] == "saved"
+    assert await svc.read_linked_history(7, sid_b)
+
+    # Free runtime slots before launching the third child (owner_runtime_slots=2).
+    await svc.stop(7, rcpt_i.session_id, 1, "stop-hi", "done")
+    await svc.stop(7, sid_b, 1, "stop-hb", "done")
+
+    # Timed-out / cancelled prompt dispatch atomically flips linked_history_status -> 'unavailable' and blocks read/cut/fork.
+    bf = BranchRef(user_id=7, run_id="r-hf", branch_id="b-hf")
+    cf = linked_store.claim_operation(bf, 0, 0, "c-hf", "create", "fp-hf")
+    rcpt_f = await svc.create_child(7, cf.receipt_id, cut, mode="interactive")
+    sid_f = rcpt_f.session_id
+    orig_request = fake_runtime.request
+
+    async def _timeout_prompt_request(command: Any) -> dict[str, object]:
+        if command.method == "prompt":
+            raise TimeoutError("dispatch timed out")
+        return await orig_request(command)
+
+    fake_runtime.request = _timeout_prompt_request
+    failed_p = await svc.prompt(7, sid_f, 1, "pf-timeout", [{"role": "user", "content": "boom"}])
+    assert failed_p.state == "recovery_required"
+    assert linked_store.get_linked_session(sid_f)["linked_history_status"] == "unavailable"
+    with pytest.raises(LinkedACPError, match="^history_not_restorable$"):
+        await svc.read_linked_history(7, sid_f)
+    with pytest.raises(LinkedACPError, match="^history_not_restorable$"):
+        linked_store.capture_source_cut(7, sid_f, now=now_box[0], retention_days=30)
+    bf2 = BranchRef(user_id=7, run_id="r-hf2", branch_id="b-hf2")
+    cf2 = linked_store.claim_operation(bf2, 0, 0, "c-hf2", "create", "fp-hf2")
+    fake_runtime.request = orig_request
+    with pytest.raises(LinkedACPError, match="^history_not_restorable$"):
+        linked_store.copy_linked_prefix_session(
+            source_cut=SourceCut(session_id=sid_f, message_index=0, fingerprint=src_fp),
+            new_session_id="child-should-fail",
+            branch=bf2,
+            generation=1,
+            mode="background",
+            now=now_box[0],
+            retention_days=30,
+        )
+    assert linked_store.get_operation_by_id(cf2.receipt_id) is not None
+
+
+def test_normalize_linked_prompt_accepts_acp_v1_text_blocks_and_ensure_ascii_fingerprint() -> None:
+    import hashlib
+    import json
+
+    from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import (
+        canonical_prompt_fingerprint,
+        normalize_linked_prompt,
+    )
+
+    msg_form = [{"role": "user", "content": "hello café"}]
+    v1_default = [{"type": "text", "text": "hello café"}]
+    v1_role = [{"role": "user", "type": "text", "text": "hello café"}]
+
+    assert normalize_linked_prompt(v1_default) == msg_form
+    assert normalize_linked_prompt(v1_role) == msg_form
+    expected_fp = hashlib.sha256(
+        json.dumps(msg_form, sort_keys=True, ensure_ascii=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    ).hexdigest()
+    assert canonical_prompt_fingerprint(msg_form) == expected_fp
+    assert canonical_prompt_fingerprint(v1_default) == expected_fp
+    assert canonical_prompt_fingerprint(v1_role) == expected_fp
+
+    for bad in (
+        [{"type": "image", "text": "nope"}],
+        [{"type": "text", "text": "hi", "extra": "forbidden"}],
+        [{"role": "user", "content": [{"type": "text", "text": "nested"}]}],
+        [{"role": "tool", "type": "text", "text": "tool role"}],
+    ):
+        with pytest.raises(LinkedACPError, match="^invalid_operation_claim$"):
+            normalize_linked_prompt(bad)

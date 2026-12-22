@@ -101,7 +101,9 @@ def resolve_acp_branch_capability(
             reason="source_cut_unavailable",
             metadata=metadata,
         )
-    if (snapshot.source_cut is not None and runtime_eligible is True) or (forkable and resumable):
+    if (snapshot.source_cut is not None and runtime_eligible is True) or (
+        runtime_eligible is None and not require_source_cut and forkable and resumable
+    ):
         return AcpBranchCapability(
             available=True,
             resumable=True,

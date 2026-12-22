@@ -716,6 +716,149 @@ class ACPLinkedStore:
                     (validated_session_id, now, validated_receipt_id),
                 )
 
+    def bind_recovered_runtime(self, receipt_id: str, session_id: str, owner_id: str, epoch: int) -> None:
+        """Bind a discovered live runtime to an unbound recovery_required create/reopen receipt."""
+        validated_receipt_id = _validate_identifier(receipt_id)
+        validated_session_id = _validate_identifier(session_id)
+        validated_owner_id = _validate_identifier(owner_id)
+        validated_epoch = _validate_positive_int(epoch)
+        now = _utcnow_iso()
+
+        with self._write_tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM acp_linked_operation_receipts WHERE receipt_id = ?",
+                (validated_receipt_id,),
+            ).fetchone()
+            if row is None:
+                raise LinkedACPError("operation_not_found")
+            if (
+                row["kind"] not in {"create", "reopen"}
+                or row["state"] != "recovery_required"
+                or row["session_id"] is not None
+                or bool(row["not_created"])
+                or (bool(row["runtime_stopped"]) and bool(row["resources_destroyed"]))
+            ):
+                raise LinkedACPError("invalid_operation_claim")
+
+            sess = conn.execute(
+                """
+                SELECT 1
+                FROM sessions
+                WHERE session_id = ? AND linked_run_id IS NOT NULL
+                  AND user_id = ? AND linked_run_id = ? AND linked_branch_id = ? AND linked_generation = ?
+                LIMIT 1
+                """,
+                (
+                    validated_session_id,
+                    row["user_id"],
+                    row["run_id"],
+                    row["branch_id"],
+                    row["generation"],
+                ),
+            ).fetchone()
+            if sess is None:
+                raise LinkedACPError("operation_not_found")
+
+            fence = conn.execute(
+                """
+                SELECT current_generation
+                FROM acp_linked_branch_fences
+                WHERE user_id = ? AND run_id = ? AND branch_id = ?
+                """,
+                (row["user_id"], row["run_id"], row["branch_id"]),
+            ).fetchone()
+            if fence is not None and int(fence["current_generation"]) > int(row["generation"]):
+                raise LinkedACPError("stale_branch_generation")
+
+            gen_rows = conn.execute(
+                """
+                SELECT owner_id, epoch
+                FROM acp_linked_operation_receipts
+                WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                """,
+                (row["user_id"], row["run_id"], row["branch_id"], row["generation"]),
+            ).fetchall()
+            max_gen_epoch = max(
+                (int(gen_row["epoch"]) for gen_row in gen_rows if gen_row["epoch"] is not None), default=None
+            )
+            if max_gen_epoch is not None:
+                if validated_epoch < max_gen_epoch:
+                    raise LinkedACPError("stale_owner_epoch")
+                if validated_epoch == max_gen_epoch and any(
+                    gen_row["epoch"] == max_gen_epoch
+                    and gen_row["owner_id"] is not None
+                    and gen_row["owner_id"] != validated_owner_id
+                    for gen_row in gen_rows
+                ):
+                    raise LinkedACPError("stale_owner_epoch")
+
+            # Preserve state='recovery_required' until stop evidence is positively verified.
+            conn.execute(
+                """
+                UPDATE acp_linked_operation_receipts
+                SET session_id = ?,
+                    owner_id = ?,
+                    epoch = ?,
+                    runtime_state = CASE
+                        WHEN runtime_state IN ('not_created', 'creating', 'active') THEN 'unknown'
+                        ELSE runtime_state
+                    END,
+                    updated_at = ?
+                WHERE receipt_id = ?
+                """,
+                (validated_session_id, validated_owner_id, validated_epoch, now, validated_receipt_id),
+            )
+            conn.execute(
+                """
+                UPDATE acp_linked_operation_receipts
+                SET session_id = ?, updated_at = ?
+                WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                  AND kind = 'stop' AND session_id IS NULL
+                """,
+                (validated_session_id, now, row["user_id"], row["run_id"], row["branch_id"], row["generation"]),
+            )
+            conn.execute(
+                """
+                UPDATE acp_linked_capacity_reservations
+                SET session_id = ?, updated_at = ?
+                WHERE receipt_id = ?
+                   OR (
+                       session_id IS NULL
+                       AND receipt_id IN (
+                           SELECT receipt_id
+                           FROM acp_linked_operation_receipts
+                           WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                       )
+                   )
+                """,
+                (
+                    validated_session_id,
+                    now,
+                    validated_receipt_id,
+                    row["user_id"],
+                    row["run_id"],
+                    row["branch_id"],
+                    row["generation"],
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE acp_linked_branch_fences
+                SET latest_session_id = ?,
+                    root_session_id = COALESCE(root_session_id, ?),
+                    updated_at = ?
+                WHERE user_id = ? AND run_id = ? AND branch_id = ?
+                """,
+                (
+                    validated_session_id,
+                    validated_session_id,
+                    now,
+                    row["user_id"],
+                    row["run_id"],
+                    row["branch_id"],
+                ),
+            )
+
     @staticmethod
     def _validate_stop_evidence_for_row(row: sqlite3.Row, evidence: StopEvidence) -> None:
         if evidence.not_created and (
@@ -1001,11 +1144,12 @@ class ACPLinkedStore:
                       )
                   )
                     AND (
-                        o.state = 'recovery_required'
+                        o.state = 'pending'
                         OR (
                             o.kind IN ('create', 'reopen', 'stop')
                             AND (
-                                o.runtime_state != 'stopped'
+                                o.state != 'completed'
+                                OR o.runtime_state != 'stopped'
                                 OR NOT (o.not_created = 1 OR (o.runtime_stopped = 1 AND o.resources_destroyed = 1))
                             )
                         )
@@ -1121,6 +1265,15 @@ class ACPLinkedStore:
                 "UPDATE acp_linked_operation_receipts SET state = 'recovery_required', updated_at = ? WHERE receipt_id = ?",
                 (now, validated_receipt_id),
             )
+            if row["kind"] == "prompt" and row["session_id"] is not None:
+                conn.execute(
+                    """
+                    UPDATE sessions
+                    SET linked_history_status = 'unavailable'
+                    WHERE session_id = ? AND linked_run_id IS NOT NULL
+                    """,
+                    (row["session_id"],),
+                )
             updated = conn.execute(
                 "SELECT * FROM acp_linked_operation_receipts WHERE receipt_id = ?",
                 (validated_receipt_id,),
@@ -1142,17 +1295,40 @@ class ACPLinkedStore:
                 raise LinkedACPError("operation_not_found")
 
     def mark_generation_refs_reconciled(self, branch: BranchRef, generation: int) -> int:
-        """Mark all completed receipts for one branch generation as reconciled after commit."""
+        """Mark all non-pending receipts for a verified-stopped branch generation as reconciled."""
         validated_branch = _validate_branch(branch)
         validated_generation = _validate_positive_int(generation)
         now = _utcnow_iso()
         with self._write_tx() as conn:
+            gen_rows = conn.execute(
+                """
+                SELECT kind, state, runtime_state, runtime_stopped, resources_destroyed, not_created
+                FROM acp_linked_operation_receipts
+                WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                """,
+                (
+                    validated_branch.user_id,
+                    validated_branch.run_id,
+                    validated_branch.branch_id,
+                    validated_generation,
+                ),
+            ).fetchall()
+            if not gen_rows:
+                return 0
+            if any(row["state"] == "pending" for row in gen_rows):
+                return 0
+            lifecycle_rows = [row for row in gen_rows if row["kind"] in {"create", "reopen", "stop"}]
+            if not lifecycle_rows or any(
+                row["state"] != "completed" or row["runtime_state"] != "stopped" or not _is_receipt_stopped(row)
+                for row in lifecycle_rows
+            ):
+                return 0
             cursor = conn.execute(
                 """
                 UPDATE acp_linked_operation_receipts
                 SET refs_reconciled = 1, updated_at = ?
                 WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
-                  AND state = 'completed'
+                  AND state IN ('completed', 'recovery_required')
                   AND refs_reconciled = 0
                 """,
                 (
@@ -1865,14 +2041,17 @@ class ACPLinkedStore:
                     ),
                 ).fetchall()
                 if gen_receipts:
-                    if any(r["state"] in {"pending", "recovery_required"} for r in gen_receipts):
+                    if any(r["state"] == "pending" for r in gen_receipts):
                         continue
                     if any(int(r["refs_reconciled"]) != 1 for r in gen_receipts):
                         continue
                     lifecycle_receipts = [r for r in gen_receipts if r["kind"] in {"create", "reopen", "stop"}]
                     if not lifecycle_receipts:
                         continue
-                    if any(r["runtime_state"] != "stopped" or not _is_receipt_stopped(r) for r in lifecycle_receipts):
+                    if any(
+                        r["state"] != "completed" or r["runtime_state"] != "stopped" or not _is_receipt_stopped(r)
+                        for r in lifecycle_receipts
+                    ):
                         continue
                 if not bool(sess["linked_teardown_verified"]) or sess["status"] != "closed":
                     continue
@@ -2274,6 +2453,103 @@ class ACPLinkedStore:
             )
             return cursor.rowcount == 1
 
+    def get_seeded_linked_session_id(
+        self,
+        user_id: int,
+        run_id: str,
+        branch_id: str,
+        generation: int,
+    ) -> str | None:
+        """Look up a seeded linked session ID by branch coordinates and generation."""
+        validated_user_id = _validate_non_negative_int(user_id)
+        validated_run_id = _validate_identifier(run_id)
+        validated_branch_id = _validate_identifier(branch_id)
+        validated_generation = _validate_positive_int(generation)
+        conn = self._db._get_conn()
+        row = conn.execute(
+            """
+            SELECT session_id
+            FROM sessions
+            WHERE linked_run_id IS NOT NULL
+              AND user_id = ? AND linked_run_id = ? AND linked_branch_id = ? AND linked_generation = ?
+            ORDER BY created_at DESC, session_id DESC
+            LIMIT 1
+            """,
+            (validated_user_id, validated_run_id, validated_branch_id, validated_generation),
+        ).fetchone()
+        return str(row["session_id"]) if row is not None else None
+
+    def delete_uncreated_recovery_linked_copy(self, receipt_id: str, session_id: str) -> bool:
+        """Delete a seeded scratch copy when recovery proves an unbound create/reopen never launched."""
+        validated_receipt_id = _validate_identifier(receipt_id)
+        validated_session_id = _validate_identifier(session_id)
+        with self._write_tx() as conn:
+            rcpt = conn.execute(
+                """
+                SELECT user_id, run_id, branch_id, generation, kind, state, session_id
+                FROM acp_linked_operation_receipts
+                WHERE receipt_id = ?
+                """,
+                (validated_receipt_id,),
+            ).fetchone()
+            if (
+                rcpt is None
+                or rcpt["kind"] not in {"create", "reopen"}
+                or rcpt["state"] not in {"pending", "recovery_required"}
+                or rcpt["session_id"] is not None
+            ):
+                return False
+            has_prompt_or_bound = conn.execute(
+                """
+                SELECT 1
+                FROM acp_linked_operation_receipts
+                WHERE user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?
+                  AND (kind = 'prompt' OR session_id IS NOT NULL)
+                LIMIT 1
+                """,
+                (rcpt["user_id"], rcpt["run_id"], rcpt["branch_id"], rcpt["generation"]),
+            ).fetchone()
+            if has_prompt_or_bound is not None:
+                return False
+            sess = conn.execute(
+                """
+                SELECT 1
+                FROM sessions
+                WHERE session_id = ? AND user_id = ? AND linked_run_id = ?
+                  AND linked_branch_id = ? AND linked_generation = ?
+                LIMIT 1
+                """,
+                (
+                    validated_session_id,
+                    rcpt["user_id"],
+                    rcpt["run_id"],
+                    rcpt["branch_id"],
+                    rcpt["generation"],
+                ),
+            ).fetchone()
+            if sess is None:
+                return False
+            conn.execute(
+                "UPDATE acp_linked_capacity_reservations SET session_id = NULL WHERE session_id = ?",
+                (validated_session_id,),
+            )
+            conn.execute("DELETE FROM session_messages WHERE session_id = ?", (validated_session_id,))
+            cursor = conn.execute(
+                """
+                DELETE FROM sessions
+                WHERE session_id = ? AND user_id = ? AND linked_run_id = ?
+                  AND linked_branch_id = ? AND linked_generation = ?
+                """,
+                (
+                    validated_session_id,
+                    rcpt["user_id"],
+                    rcpt["run_id"],
+                    rcpt["branch_id"],
+                    rcpt["generation"],
+                ),
+            )
+            return cursor.rowcount == 1
+
     def delete_unlaunched_linked_copy(
         self,
         session_id: str,
@@ -2318,6 +2594,61 @@ class ACPLinkedStore:
             return cursor.rowcount == 1
 
     @classmethod
+    def _ensure_no_unsettled_prompt_receipts(
+        cls,
+        conn: sqlite3.Connection,
+        sess: sqlite3.Row,
+        *,
+        exclude_receipt_id: str | None = None,
+    ) -> None:
+        if exclude_receipt_id is None:
+            row = conn.execute(
+                """
+                SELECT 1
+                FROM acp_linked_operation_receipts
+                WHERE kind = 'prompt'
+                  AND state IN ('pending', 'recovery_required')
+                  AND (
+                      session_id = ?
+                      OR (user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?)
+                  )
+                LIMIT 1
+                """,
+                (
+                    sess["session_id"],
+                    sess["user_id"],
+                    sess["linked_run_id"],
+                    sess["linked_branch_id"],
+                    sess["linked_generation"],
+                ),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT 1
+                FROM acp_linked_operation_receipts
+                WHERE kind = 'prompt'
+                  AND state IN ('pending', 'recovery_required')
+                  AND receipt_id != ?
+                  AND (
+                      session_id = ?
+                      OR (user_id = ? AND run_id = ? AND branch_id = ? AND generation = ?)
+                  )
+                LIMIT 1
+                """,
+                (
+                    exclude_receipt_id,
+                    sess["session_id"],
+                    sess["user_id"],
+                    sess["linked_run_id"],
+                    sess["linked_branch_id"],
+                    sess["linked_generation"],
+                ),
+            ).fetchone()
+        if row is not None:
+            raise LinkedACPError("history_not_restorable")
+
+    @classmethod
     def _load_and_validate_source_prefix(
         cls,
         conn: sqlite3.Connection,
@@ -2336,7 +2667,11 @@ class ACPLinkedStore:
             raise LinkedACPError("operation_not_found")
         if source["linked_history_status"] == "expired":
             raise LinkedACPError("history_expired")
-        if source["linked_history_status"] == "unavailable":
+        if source["linked_run_id"] is not None:
+            if source["linked_history_status"] != "saved":
+                raise LinkedACPError("history_not_restorable")
+            cls._ensure_no_unsettled_prompt_receipts(conn, source)
+        elif source["linked_history_status"] == "unavailable":
             raise LinkedACPError("history_not_restorable")
         inherited_anchor = cls._check_history_not_expired(source, now=now, retention_days=retention_days)
         rows = conn.execute(
@@ -2428,6 +2763,7 @@ class ACPLinkedStore:
             root_session_id = str(source["linked_root_session_id"] or source["session_id"])
             policy_json = json.dumps(policy_summary) if policy_summary is not None else None
             refreshed_at = now_iso if policy_summary is not None else None
+            initial_history_status = "saved" if mode == "interactive" else "none"
             conn.execute(
                 """
                 INSERT INTO sessions (
@@ -2440,7 +2776,7 @@ class ACPLinkedStore:
                     linked_run_id, linked_branch_id, linked_generation,
                     linked_root_session_id, linked_conversation_activity_at,
                     linked_history_status, linked_history_bytes
-                ) VALUES (?, ?, ?, ?, 'active', '', ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 0, ?, ?, ?, ?, ?, 'saved', ?)
+                ) VALUES (?, ?, ?, ?, 'active', '', ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 0, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     validated_new_session_id,
@@ -2465,6 +2801,7 @@ class ACPLinkedStore:
                     validated_generation,
                     root_session_id,
                     inherited_anchor,
+                    initial_history_status,
                     payload_bytes,
                 ),
             )
@@ -2518,10 +2855,13 @@ class ACPLinkedStore:
         *,
         now: datetime,
         retention_days: int = 30,
+        allow_unprompted_bootstrap: bool = False,
+        exclude_receipt_id: str | None = None,
     ) -> list[dict[str, str]]:
         """Read restorable text messages while serializing against purge and enforcing expiry."""
         validated_user_id = _validate_non_negative_int(user_id)
         validated_session_id = _validate_identifier(session_id)
+        validated_exclude = _validate_identifier(exclude_receipt_id) if exclude_receipt_id is not None else None
         if not _is_exact_int(retention_days):
             raise ValueError("retention_days must be an exact integer")
         with self._write_tx() as conn:
@@ -2531,10 +2871,16 @@ class ACPLinkedStore:
             ).fetchone()
             if sess is None:
                 raise LinkedACPError("operation_not_found")
-            if sess["linked_history_status"] == "unavailable":
-                raise LinkedACPError("history_not_restorable")
             if sess["linked_history_status"] == "expired":
                 raise LinkedACPError("history_expired")
+            can_bootstrap_none = (
+                allow_unprompted_bootstrap
+                and sess["linked_history_status"] == "none"
+                and bool(sess["needs_bootstrap"])
+            )
+            if sess["linked_history_status"] != "saved" and not can_bootstrap_none:
+                raise LinkedACPError("history_not_restorable")
+            self._ensure_no_unsettled_prompt_receipts(conn, sess, exclude_receipt_id=validated_exclude)
             self._check_history_not_expired(sess, now=now, retention_days=retention_days)
             rows = conn.execute(
                 """
@@ -2780,7 +3126,11 @@ class ACPLinkedStore:
                 raise LinkedACPError("operation_not_found")
             if source["linked_history_status"] == "expired":
                 raise LinkedACPError("history_expired")
-            if source["linked_history_status"] == "unavailable":
+            if source["linked_run_id"] is not None:
+                if source["linked_history_status"] != "saved":
+                    raise LinkedACPError("history_not_restorable")
+                self._ensure_no_unsettled_prompt_receipts(conn, source)
+            elif source["linked_history_status"] == "unavailable":
                 raise LinkedACPError("history_not_restorable")
             self._check_history_not_expired(source, now=now, retention_days=retention_days)
             rows = conn.execute(
@@ -2898,14 +3248,17 @@ class ACPLinkedStore:
                 ),
             ).fetchall()
             if gen_receipts:
-                if any(r["state"] in {"pending", "recovery_required"} for r in gen_receipts):
+                if any(r["state"] == "pending" for r in gen_receipts):
                     return False
                 if any(int(r["refs_reconciled"]) != 1 for r in gen_receipts):
                     return False
                 lifecycle_receipts = [r for r in gen_receipts if r["kind"] in {"create", "reopen", "stop"}]
                 if not lifecycle_receipts:
                     return False
-                if any(r["runtime_state"] != "stopped" or not _is_receipt_stopped(r) for r in lifecycle_receipts):
+                if any(
+                    r["state"] != "completed" or r["runtime_state"] != "stopped" or not _is_receipt_stopped(r)
+                    for r in lifecycle_receipts
+                ):
                     return False
 
             conn.execute(
