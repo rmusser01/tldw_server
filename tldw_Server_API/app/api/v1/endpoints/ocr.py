@@ -4,6 +4,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
+import tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry as _registry
+import tldw_Server_API.app.core.Utils.Utils as _Utils
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     RequireRole,
@@ -12,8 +14,6 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
 )
 from tldw_Server_API.app.api.v1.schemas.ocr_schemas import OCRBackendsResponse
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
-import tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry as _registry
-import tldw_Server_API.app.core.Utils.Utils as _Utils
 
 # Applied at the router rather than per route: both routes need it, and a
 # route added here later inherits it instead of being public by omission.
@@ -79,7 +79,7 @@ def _use_data_url(description: dict[str, Any], *, prefix: str = "") -> bool | No
 @router.get("/backends", response_model=OCRBackendsResponse)
 def list_ocr_backends() -> dict[str, Any]:
     """List available OCR backends with lightweight health information."""
-    out = _registry.list_backends()
+    out: dict[str, dict[str, Any]] = _registry.list_backends()
     try:
         out["mineru"] = _describe_mineru_backend()
     except _OCR_NONCRITICAL_EXCEPTIONS as exc:

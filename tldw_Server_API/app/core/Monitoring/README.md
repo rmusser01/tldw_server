@@ -54,9 +54,15 @@
     - `MONITORING_NOTIFY_WEBHOOK_URL`: optional webhook URL.
     - `MONITORING_NOTIFY_DIGEST_MODE`: `immediate|hourly|daily` (default `immediate`).
     - Optional email (Phase 1 best‑effort): `MONITORING_NOTIFY_SMTP_HOST`, `MONITORING_NOTIFY_SMTP_PORT`, `MONITORING_NOTIFY_SMTP_STARTTLS`, `MONITORING_NOTIFY_SMTP_USER`, `MONITORING_NOTIFY_SMTP_PASSWORD`, `MONITORING_NOTIFY_EMAIL_TO`, `MONITORING_NOTIFY_EMAIL_FROM`.
+    - By default, topic alert email requires STARTTLS. The SMTP server certificate must match the configured host and chain to a trusted authority. If the upgrade fails, the worker makes up to three attempts and skips login and delivery on each failed attempt.
+    - Set `MONITORING_NOTIFY_SMTP_STARTTLS=false` only for an explicitly trusted plaintext relay. This allows both credentials and alert details to travel unencrypted. An unrecognized option keeps STARTTLS enabled.
 
 - Concurrency & Performance
-  - RLocks protect in‑memory watchlists and DB operations; scanning is bounded by `_max_scan_chars`.
+  - All synchronous and async producers in a process share one FIFO evaluation worker across users. It starts on the first eligible signal. A stream keeps admission order and its original chunk IDs and sequence numbers.
+  - At most 128 evaluations and 16,777,216 text characters can be outstanding in a process, including the running item. When either limit would be exceeded, the newest signal is dropped whole. Delivery is best effort, with no replay. Direct calls to `evaluate_and_alert` run inline.
+  - Drop warnings report cumulative counts at powers of two. The executor shutdown log reports accepted, pending, completed, failed, cancelled and dropped counts, plus pending text characters. Rejections during shutdown and failed worker starts count as drops. Empty, disabled or inapplicable signals never enter these counts.
+  - Application shutdown cancels queued evaluations and lets the running one finish. New background submissions are declined during shutdown. A subsequent lifespan starts a fresh worker on demand.
+  - Scanning uses overlapping windows. A streaming chunk computes one SimHash after the first match, and each watchlist and rule keeps independent deduplication history.
   - Webhook/email sends use daemon threads and tenacity retries; failures are non‑blocking.
   - JSONL writes use a file lock; tails are bounded in the API.
 

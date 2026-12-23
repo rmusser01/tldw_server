@@ -315,7 +315,7 @@ def share_media(
 
 def unshare_media(self: Any, media_id: int) -> bool:
     """Restore a media item to personal visibility."""
-    return self.share_media(media_id, visibility="personal")
+    return bool(self.share_media(media_id, visibility="personal"))
 
 
 def get_media_visibility(self: Any, media_id: int) -> dict[str, Any] | None:

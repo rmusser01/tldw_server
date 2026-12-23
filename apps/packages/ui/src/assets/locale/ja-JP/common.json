@@ -1006,5 +1006,12 @@
     "failed": "続行した返信を確認できませんでした。元のやり取りと下書きは保持されています。もう一度試す前に、このチャットを再読み込みして保存済みの返信を確認してください。"
   },
   "saveToNotesUnavailable": "このサーバーではノートを利用できません。",
-  "openNote": "ノートを開く"
+  "openNote": "ノートを開く",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }

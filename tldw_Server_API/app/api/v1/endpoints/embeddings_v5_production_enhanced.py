@@ -280,7 +280,7 @@ async def run_compactor_once(
     try:
         # Lazy import to avoid heavy imports on module import
         from tldw_Server_API.app.core.Embeddings.services.vector_compactor import (
-            compact_once as _compact_once,  # type: ignore
+            compact_once as _compact_once,
         )
     except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
         logger.exception("Compactor module import failed")
