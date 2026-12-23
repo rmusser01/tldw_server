@@ -1139,13 +1139,15 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "chacha-core-stores",
             "chacha-character-conversation",
             "chacha-content-persona",
+            "chacha-workspaces",
             "db-management-a-c",
             "db-management-d-l",
             "db-management-m",
             "db-management-n-assets-notes",
             "db-management-n-forks-retention",
             "db-management-o-r",
-            "db-management-s-z",
+            "db-management-s-v",
+            "db-management-w-z",
             "db-privileges",
         }
         assert auth_db_shards.issubset(shard_names)
@@ -2168,7 +2170,8 @@ def test_db_management_partitions_cover_each_file_once() -> None:
         "db-management-n-assets-notes": ("test_native_[a-c]*.py", "test_note*.py"),
         "db-management-n-forks-retention": ("test_native_[d-z]*.py",),
         "db-management-o-r": ("test_[o-r]*.py",),
-        "db-management-s-z": ("test_[s-z]*.py",),
+        "db-management-s-v": ("test_[s-v]*.py",),
+        "db-management-w-z": ("test_[w-z]*.py",),
     }
     jobs = (
         "full-suite-linux-312-shards",

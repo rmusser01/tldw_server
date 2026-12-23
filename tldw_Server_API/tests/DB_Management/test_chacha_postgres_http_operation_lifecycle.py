@@ -303,6 +303,12 @@ def _prefer_returned_checkout(f, raw, monkeypatch):
     monkeypatch.setattr(pool, "get_connection", prefer_returned_checkout)
 
 
+def _leave_read_open(db):
+    """Read without `read_only`, so the owner under test must finish the transaction."""
+    db.execute_query("SELECT COUNT(*) FROM source_review_occurrences").fetchone()
+    assert db._get_thread_connection().info.transaction_status.name == "INTRANS"
+
+
 def _assert_finished(f, path=None):
     states = _states(f, path)
     assert all(row["transaction"] == "IDLE" and not row["relations"] for row in states), states
@@ -420,8 +426,7 @@ def test_http_failure_handoff_and_child_work_release_their_owned_reads(pg_http, 
     @f.app.get("/probe/read")
     async def read(db: CharactersRAGDB = Depends(deps.get_chacha_db_for_user)):
         def perform_read():
-            rows, total = db.workspace_store.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
-            assert rows == [] and total == 0
+            _leave_read_open(db)
 
         if mode == "sync-handoff":
             await anyio.to_thread.run_sync(perform_read)
@@ -678,13 +683,13 @@ def test_detached_task_must_not_reuse_finished_http_owner(pg_http, independent_c
 
     @f.app.get("/probe/detached")
     async def detach(db: CharactersRAGDB = Depends(deps.get_chacha_db_for_user)):
-        db.workspace_store.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
+        _leave_read_open(db)
 
         async def child():
             await release.wait()
             if independent_child:
                 with chacha_operation(independent=True):
-                    db.workspace_store.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
+                    _leave_read_open(db)
             else:
                 with pytest.raises(ClosedChaChaOperationError):
                     db.get_note_by_id(f.note)
@@ -757,8 +762,7 @@ def test_http_owner_lives_through_stream_and_background_work(pg_http, failure):
         def read(phase):
             raw = db._get_thread_connection()
             raw_connections.append(raw)
-            db.workspace_store.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
-            assert raw.info.transaction_status.name == "INTRANS"
+            _leave_read_open(db)
             phases.append(phase)
 
         async def body():
@@ -850,7 +854,7 @@ def test_request_can_finalize_repeatedly_without_reusing_closed_owner(pg_http):
     @f.app.get("/probe/finish")
     async def finish(db: CharactersRAGDB = Depends(deps.get_chacha_db_for_user)):
         with chacha_operation() as owner:
-            db.workspace_store.list_due_source_review_occurrences(now_utc="2026-09-17T00:00:00Z")
+            _leave_read_open(db)
             owner.close()
             owner.close()
             _assert_finished(f, "/probe/finish")
