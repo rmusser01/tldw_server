@@ -1,6 +1,7 @@
 """Strict, bounded JSON snapshots and single-frame moderation IPC.
 
 Framing includes one four-byte big-endian payload length and requires EOF.
+The child writes READY once, before its response frame, when it can start work.
 Snapshotting only reads compiled pattern metadata; compilation is child-only.
 """
 
@@ -30,6 +31,7 @@ from tldw_Server_API.app.core.Moderation.models import ModerationEvaluationResul
 from tldw_Server_API.app.core.Moderation.policy_evaluator import EvaluationLimits
 
 VERSION = 1
+READY = b"\x01"  # A response frame starts with 0x00: its length stays far below 2**24.
 _CEILINGS = ExecutionBounds()
 _POLICY_FIELDS = {item.name for item in fields(ModerationPolicy)}
 _LIMIT_FIELDS = {item.name for item in fields(EvaluationLimits)}

@@ -12,8 +12,8 @@ from tldw_Server_API.app.core.Moderation.execution_models import ExecutionScope
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
-def scope():
-    return ExecutionScope(time.monotonic() + 2, threading.Event(), "async")
+def scope(seconds=2):
+    return ExecutionScope(time.monotonic() + seconds, threading.Event(), "async")
 
 
 async def test_callable_timeout_error_is_not_misreported_as_transport_deadline():
@@ -277,6 +277,60 @@ async def test_cancelled_offloads_retain_four_thread_slots_until_finished():
         await asyncio.sleep(0.05)
 
 
+async def test_offload_waits_for_a_free_slot(monkeypatch):
+    from tldw_Server_API.app.core.Moderation import async_execution as execution
+    from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata
+
+    monkeypatch.setattr(execution, "_active", 4)
+    task = asyncio.create_task(
+        execution.run_moderation_async(lambda: "checked", metadata=FailureMetadata("evaluate", "output", 7))
+    )
+    await asyncio.sleep(0.2)
+    assert not task.done()
+    with execution._lock:
+        execution._active -= 1
+    assert await task == "checked"
+
+
+async def test_waiting_offloads_run_in_the_order_they_arrived(monkeypatch):
+    from tldw_Server_API.app.core.Moderation import async_execution as execution
+
+    monkeypatch.setattr(execution, "_active", 4)
+    order, tasks = [], []
+    for name in ("first", "second", "third"):
+        tasks.append(asyncio.create_task(execution._run_moderation_offload(lambda n=name: order.append(n), scope=scope(12))))
+        await asyncio.sleep(0.05)
+    with execution._lock:
+        execution._active -= 1
+    await asyncio.gather(*tasks)
+    assert order == ["first", "second", "third"]
+
+
+async def test_cancelled_waiter_leaves_the_line(monkeypatch):
+    from tldw_Server_API.app.core.Moderation import async_execution as execution
+
+    monkeypatch.setattr(execution, "_active", 4)
+    task = asyncio.create_task(execution._run_moderation_offload(lambda: None, scope=scope(12)))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    monkeypatch.setattr(execution, "_active", 0)
+    assert await execution._run_moderation_offload(lambda: "next", scope=scope()) == "next"
+
+
+async def test_waiting_offload_stops_when_execution_closes(monkeypatch):
+    from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+    from tldw_Server_API.app.core.Moderation import async_execution as execution
+
+    monkeypatch.setattr(execution, "_active", 4)
+    task = asyncio.create_task(execution._run_moderation_offload(lambda: None, scope=scope(12)))
+    await asyncio.sleep(0.1)
+    monkeypatch.setattr(execution, "_closed", True)
+    with pytest.raises(ModerationExecutionError, match="worker_unavailable"):
+        await task
+
+
 async def test_quarantined_injected_runner_keeps_offload_admission_owned(incident_store):
     from tldw_Server_API.app.core.exception_types import ModerationExecutionError
     from tldw_Server_API.app.core.Moderation.async_execution import _run_moderation_offload
@@ -342,11 +396,11 @@ def incident_store(tmp_path, monkeypatch):
 async def test_async_admission_rejection_records_incident_without_invoking_callable(incident_store, monkeypatch):
     from tldw_Server_API.app.core.exception_types import ModerationExecutionError
     from tldw_Server_API.app.core.Moderation import async_execution as execution
-    from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata
+    from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
 
     monkeypatch.setattr(execution, "_active", 4)
     entered = []
-    with pytest.raises(ModerationExecutionError, match="capacity_exhausted"):
+    with execution_scope(timeout_s=2), pytest.raises(ModerationExecutionError, match="capacity_exhausted"):
         await execution.run_moderation_async(
             lambda: entered.append(True), metadata=FailureMetadata("evaluate", None, 10)
         )

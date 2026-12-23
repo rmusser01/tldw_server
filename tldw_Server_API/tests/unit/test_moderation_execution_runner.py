@@ -12,11 +12,13 @@ from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.Moderation.execution_models import (
     ExecutionBounds,
     ExecutionScope,
+    SlotLine,
     SubstitutionBatchResult,
     WorkerResponse,
     execution_scope,
 )
 from tldw_Server_API.app.core.Moderation.execution_protocol import (
+    READY,
     encode_response,
     snapshot_substitution_request,
 )
@@ -48,16 +50,19 @@ def scope(seconds=2):
 class Child:
     """Controlled Popen boundary, including a genuinely blocked pipe reader."""
 
-    def __init__(self, data=None, *, stalled=False, unreapable=False, code=0):
+    def __init__(self, data=None, *, stalled=False, started=True, unreapable=False, code=0):
         self.stdin = io.BytesIO()
         self.stdout = io.BytesIO(
-            data
-            if data is not None
-            else encode_response(
-                WorkerResponse(
-                    "custom_substitute",
-                    reason="worker_unavailable",
-                    resource_limits={"address_space": False, "cpu": False, "core": False},
+            READY
+            + (
+                data
+                if data is not None
+                else encode_response(
+                    WorkerResponse(
+                        "custom_substitute",
+                        reason="worker_unavailable",
+                        resource_limits={"address_space": False, "cpu": False, "core": False},
+                    )
                 )
             )
         )
@@ -68,7 +73,12 @@ class Child:
             owner = self
 
             class Reader(io.BytesIO):
+                ready = started
+
                 def read(self, count=-1):
+                    if self.ready:
+                        self.ready = False
+                        return READY
                     owner.killed.wait(3)
                     return b""
 
@@ -168,6 +178,147 @@ def test_decision_and_redaction_share_original_deadline(monkeypatch):
     owner.close()
 
 
+def allowed_response():
+    return encode_response(
+        WorkerResponse(
+            "custom_substitute",
+            SubstitutionBatchResult("hello", 0, ()),
+            resource_limits={"address_space": True, "cpu": True, "core": True},
+        )
+    )
+
+
+class TimedChild(Child):
+    """Advance a fake clock while the child starts, and again while it matches."""
+
+    def __init__(self, now, *, start_s, match_s):
+        super().__init__(allowed_response())
+        source = self.stdout
+
+        class Reader(io.BytesIO):
+            reads = 0
+
+            def read(self, count=-1):
+                self.reads += 1
+                if self.reads <= 2:
+                    now[0] += start_s if self.reads == 1 else match_s
+                return source.read(count)
+
+        self.stdout = Reader()
+
+
+def test_slow_worker_start_is_not_charged_to_matching():
+    now = [100.0]
+    owner = runner(lambda *a, **k: TimedChild(now, start_s=5, match_s=0.1), clock=lambda: now[0])
+    try:
+        response = owner.execute(request(), ExecutionScope(112.0, threading.Event(), "slow start"))
+        assert response.result == SubstitutionBatchResult("hello", 0, ())
+    finally:
+        owner.close()
+
+
+def test_matching_limit_is_shared_by_every_worker_of_one_operation():
+    now = [100.0]
+    shared = ExecutionScope(112.0, threading.Event(), "two workers")
+    owner = runner(lambda *a, **k: TimedChild(now, start_s=1, match_s=1.5), clock=lambda: now[0])
+    try:
+        owner.execute(request(), shared)
+        with pytest.raises(ModerationExecutionError, match="deadline_exceeded"):
+            owner.execute(request(), shared)
+        assert now[0] < shared.deadline
+    finally:
+        owner.close()
+
+
+def test_worker_that_never_starts_is_killed_at_the_operation_deadline():
+    child = Child(stalled=True, started=False)
+    owner = runner(lambda *a, **k: child)
+    start = time.monotonic()
+    try:
+        with pytest.raises(ModerationExecutionError, match="deadline_exceeded"):
+            owner.execute(request(), scope(0.3))
+        assert child.killed.is_set()
+        assert 0.3 <= time.monotonic() - start < 2
+        assert not owner._entries
+    finally:
+        owner.close()
+
+
+def test_real_worker_that_starts_slowly_still_returns_its_result():
+    import subprocess
+
+    def slow_start(argv, **kwargs):
+        code = f"import runpy, time; time.sleep(2.2); runpy.run_path({argv[3]!r}, run_name='__main__')"
+        return subprocess.Popen([*argv[:3], "-c", code], **kwargs)
+
+    owner = runner(slow_start)
+    try:
+        with execution_scope() as shared:
+            assert owner.execute(request(), shared).result == SubstitutionBatchResult("hello", 0, ())
+    finally:
+        owner.close()
+
+
+def test_full_slots_are_waited_for_while_a_whole_match_still_fits():
+    entered, release = threading.Event(), threading.Event()
+
+    def factory(*a, **k):
+        if not entered.is_set():
+            entered.set()
+            release.wait(5)
+        return Child(allowed_response())
+
+    owner = runner(factory, ExecutionBounds(max_workers=1))
+    first = threading.Thread(target=lambda: owner.execute(request(), scope(12)))
+    first.start()
+    try:
+        assert entered.wait(2)
+        start = time.monotonic()
+        with pytest.raises(ModerationExecutionError, match="capacity_exhausted"):
+            owner.execute(request(), scope(2.2))
+        assert 0.15 <= time.monotonic() - start < 2
+        threading.Timer(0.2, release.set).start()
+        assert owner.execute(request(), scope(12)).result == SubstitutionBatchResult("hello", 0, ())
+    finally:
+        release.set()
+        first.join(5)
+        owner.close()
+
+
+def test_slots_go_to_whoever_has_waited_longest():
+    line = SlotLine()
+    assert line.turn("first", 10, now=0)
+    assert not line.turn("second", 11, now=1)
+    line.leave("first")
+    assert not line.turn("newcomer", 12, now=2)
+    assert line.turn("second", 11, now=2)
+
+
+def test_waiter_that_vanished_cannot_block_others_past_its_own_deadline():
+    line = SlotLine()
+    assert line.turn("vanished", 10, now=0)
+    assert not line.turn("next", 20, now=9)
+    assert line.turn("next", 20, now=10)
+
+
+def test_refused_check_leaves_the_line():
+    entered, release = threading.Event(), threading.Event()
+    owner = runner(lambda *a, **k: (entered.set(), release.wait(5), Child(allowed_response()))[2], ExecutionBounds(max_workers=1))
+    first = threading.Thread(target=lambda: owner.execute(request(), scope(12)))
+    first.start()
+    try:
+        assert entered.wait(2)
+        with pytest.raises(ModerationExecutionError, match="capacity_exhausted"):
+            owner.execute(request(), scope())
+        release.set()
+        first.join(5)
+        assert owner.execute(request(), scope()).result == SubstitutionBatchResult("hello", 0, ())
+    finally:
+        release.set()
+        first.join(5)
+        owner.close()
+
+
 def test_cancel_during_spawn_kills_eventual_child():
     entered, release = threading.Event(), threading.Event()
     child = Child(stalled=True)
@@ -238,7 +389,7 @@ def test_oversize_header_is_rejected_before_payload_is_read(monkeypatch):
     try:
         with pytest.raises(ModerationExecutionError, match="size_exceeded"):
             owner.execute(request(), scope())
-        read.assert_called_once_with(4)
+        assert [call.args for call in read.call_args_list] == [(1,), (4,)]
         assert child.killed.is_set()
         assert not owner._entries
     finally:
@@ -253,6 +404,17 @@ def test_partial_oversize_and_trailing_frames_are_rejected(data):
         with pytest.raises(ModerationExecutionError, match="invalid_response|size_exceeded"):
             owner.execute(request(), scope())
         assert child.killed.is_set()
+    finally:
+        owner.close()
+
+
+def test_response_without_the_ready_byte_is_rejected():
+    child = Child()
+    child.stdout = io.BytesIO(allowed_response())
+    owner = runner(lambda *a, **k: child)
+    try:
+        with pytest.raises(ModerationExecutionError, match="invalid_response"):
+            owner.execute(request(), scope())
     finally:
         owner.close()
 

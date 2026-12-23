@@ -43,7 +43,12 @@ from tldw_Server_API.app.core.Moderation.execution_models import (
     WorkerResponse,
     WorkerResult,
 )
-from tldw_Server_API.app.core.Moderation.execution_protocol import decode_request, encode_request, encode_response
+from tldw_Server_API.app.core.Moderation.execution_protocol import (
+    READY,
+    decode_request,
+    encode_request,
+    encode_response,
+)
 from tldw_Server_API.app.core.Moderation.models import ModerationPolicy, PatternRule
 from tldw_Server_API.app.core.Moderation.policy_evaluator import EvaluationLimits, PolicyEvaluator
 from tldw_Server_API.app.core.Moderation.supervised_evaluator import evaluate_supervised
@@ -207,6 +212,9 @@ def _apply_resource_limits() -> dict[str, bool]:
 
 def main() -> int:
     """Read exactly one bounded frame and EOF; emit protocol only, never content logs."""
+    # Interpreter start and imports are done. The parent's matching limit starts here.
+    sys.stdout.buffer.write(READY)
+    sys.stdout.buffer.flush()
     operation = None
     posture = None
     response_cap = ExecutionBounds().max_response_bytes

@@ -219,6 +219,7 @@ The proposed setup provisioning contract covers operation-specific polling and i
 | [ADR-334](334-persona-shell-links.md) | Accepted | Require explicit authenticated, per-view links for Persona shell reactions to character chats. |
 | [ADR-335](335-chat-notes-tailwind-output.md) | Proposed | Verify that named Chat and Notes color utilities generate CSS for both clients. |
 | [ADR-342](342-watchlist-template-ownership.md) | Proposed | Keep editable Watchlist templates and their revisions per account and publish only read-only release defaults. |
+| [ADR-358](358-moderation-matching-and-waiting-limits.md) | Accepted | Limit moderation matching to two seconds from when the child is ready, and give waiting for a slot and starting the child ten seconds of their own. |
 
 The proposed [ADR-298](298-data-subject-intake-replay.md) covers authorized retries of data subject requests.
 

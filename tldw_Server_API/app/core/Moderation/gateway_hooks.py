@@ -293,7 +293,8 @@ async def _check_async(check: Callable[[], _T], phase: str) -> _T:
 async def _check_output_async(check: Callable[[], _T], refuse: Callable[[], _T]) -> _T:
     try:
         return await _check_async(check, "output")
-    except ModerationExecutionError:
+    except ModerationExecutionError as exc:
+        logger.warning("moderation output check could not run ({}); blocking", exc.reason)
         return refuse()
 
 
@@ -353,7 +354,8 @@ def _moderate_output(
     try:
         new, action = _moderate_text(text, policy, "output")
     except Exception as exc:  # noqa: BLE001 - evaluator errors must not release unchecked text.
-        logger.warning("moderation output evaluator failed ({}); blocking surface={}", type(exc).__name__, surface)
+        why = exc.reason if isinstance(exc, ModerationExecutionError) else type(exc).__name__
+        logger.warning("moderation output evaluator failed ({}); blocking surface={}", why, surface)
         new, action = text, "block"
     _log_action("output", action, surface, provider, user_id)
     return (OUTPUT_REFUSAL if action == "block" else new), action

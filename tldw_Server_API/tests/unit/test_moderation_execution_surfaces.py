@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
+from loguru import logger
 
 from tldw_Server_API.app.core.exception_types import MODERATION_EXECUTION_REASONS, ModerationExecutionError
 from tldw_Server_API.app.core.Moderation.moderation_service import ModerationPolicy
@@ -56,6 +57,8 @@ async def test_output_failure_never_returns_or_saves_affected_reply(reason):
 
     service = failing_service(reason)
     save = Mock()
+    messages = []
+    sink = logger.add(messages.append, level="WARNING", format="{message}")
     with pytest.raises(HTTPException) as caught:
         result = await apply_output_safety_to_choices(
             choices=[],
@@ -64,6 +67,8 @@ async def test_output_failure_never_returns_or_saves_affected_reply(reason):
             runtime=OutputModerationRuntime(None, "1", None, Mock(), moderation_getter=lambda: service),
         )
         save(result)
+    logger.remove(sink)
+    assert [text for text in messages if reason in text and "private text" not in text]
     assert caught.value.status_code == 503
     assert caught.value.detail["error_code"] == "moderation_unavailable"
     save.assert_not_called()

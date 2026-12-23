@@ -46,6 +46,7 @@ and this project adheres to Some kind of Versioning
 
 ### Fixed
 
+- **A busy server no longer throws away finished chat answers.** The moderation check gave each answer two seconds, which included waiting for a slot and starting its helper process, so load alone could end in 503 `moderation_unavailable`. The two seconds now cover matching only, and waiting has its own limit of ten seconds. Content is still blocked when either limit runs out (ADR-358, TASK-15505.61).
 - **Windows server startup with workspace terminals.** Registering workspace routes no longer requires Unix-only PTY modules. Host terminals remain POSIX-only and report an unsupported-platform error on Windows, even when enabled (TASK-16146).
 - **Admin configuration edits reject bare carriage returns.** Import and section update reject those values without changing the INI file or its rollback snapshot; normal multiline values still work (TASK-16182).
 - **On PostgreSQL two administrators who change each other's role, reset each other's password, require MFA of each other or deactivate each other at the same moment no longer deadlock (one request answered 500)** (TASK-16076).

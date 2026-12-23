@@ -122,6 +122,10 @@ Drain/write concurrently where needed so a full pipe cannot deadlock the parent.
 
 ## Deadlines, Capacity, and Cleanup
 
+> Changed on 2026-12-23 by ADR-358: the two seconds now cover matching only, from when the child is
+> ready. Waiting for a slot and starting the child have ten seconds of their own, so admission is no
+> longer immediate.
+
 The parent owns a monotonic deadline for a complete service operation. It starts
 before admission/serialization and is shared across decision and redaction
 batches, so two launches or many rules cannot each reset the budget. Store the

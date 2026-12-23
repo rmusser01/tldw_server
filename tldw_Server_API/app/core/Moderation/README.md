@@ -87,8 +87,9 @@ ceilings; nonfinite, nonpositive and boolean values are rejected:
 
 | Limit | Default / Ceiling |
 | --- | --- |
-| Execution scope, including admission, serialization, child startup and all batches | 2 seconds |
-| Active owned workers per API process | 4, immediate nonblocking admission |
+| Matching, from when a child is ready, shared by all children of one operation | 2 seconds |
+| Whole operation, including waiting for a slot, serialization and child startup | 12 seconds |
+| Active owned workers per API process | 4; a check waits for a slot only while its full matching limit still fits |
 | Input / output (aggregate across independent batch fields) | 1,000,000 characters each |
 | Independent redaction fields per batch | 4,096, including empty fields |
 | Rules | 256 |
@@ -100,7 +101,7 @@ ceilings; nonfinite, nonpositive and boolean values are rejected:
 Character admission and ASCII-escaped JSON byte admission are independent;
 non-ASCII content may hit a frame ceiling first. Existing evaluator scan/count
 limits are separate and may examine less than the admitted input. A facade that
-decides then redacts shares one deadline across both child batches.
+decides then redacts shares both limits across its two child batches.
 
 Audio transcript/segment redaction uses one fresh `redact_many` child with a
 single policy snapshot, not one interpreter per segment. Fields retain separate
@@ -112,12 +113,18 @@ overrides retain dispatch under the inherited scope; the default path never
 matches content in the parent. This bounded amendment is recorded in
 `Docs/superpowers/specs/2026-11-03-moderation-audio-batch-amendment.md`.
 
-The two-second deadline starts at execution-scope entry, before admission and
-serialization. It is not an end-to-end HTTP or public-call wall-time guarantee:
+The child writes one ready byte after its imports, and the two-second matching
+limit starts when the parent reads it. A busy machine can therefore delay a check
+without using up the time meant for the pattern (ADR-358). The operation limit
+starts at execution-scope entry, before admission and serialization. Running out
+of either one blocks the content with `deadline_exceeded`; finding no free slot
+in time blocks it with `capacity_exhausted`.
+
+The operation limit is not an end-to-end HTTP or public-call wall-time guarantee:
 first trusted module initialization before scope entry, failure reporting, and
 kernel cleanup can add wall time. API lifecycle preparation loads the incident
 reporter before traffic. This boundary follows the parent's recorded service
-operation interpretation; it does not widen the deadline or any safety ceiling.
+operation interpretation.
 Direct embeddings needing a stricter end-to-end latency contract require separate
 review. The release evidence retains the unpartitioned 2063.809 ms cold wall
 sample and the later, separate 78.787 ms scoped diagnostic; the latter does not

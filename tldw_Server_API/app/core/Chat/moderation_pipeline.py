@@ -374,7 +374,8 @@ async def _apply_output_moderation(
             return OutputSafetyResult(first_choice.content, first_choice.content_text)
         fallback_content = get_fallback()
         return OutputSafetyResult(fallback_content, extract_text_from_content(fallback_content))
-    except ModerationExecutionError:
+    except ModerationExecutionError as exc:
+        logger.warning("Chat output moderation unavailable: {}", exc.reason)
         raise HTTPException(
             status_code=503,
             detail={"error_code": "moderation_unavailable", "message": "Moderation is currently unavailable"},
@@ -630,6 +631,7 @@ def _emit_completion_metric(runtime: OutputModerationRuntime, outcome: str) -> N
 
 
 def _latch_stream_execution_failure(cst: StreamCall, error: ModerationExecutionError) -> None:
+    logger.warning("Chat output moderation unavailable (streaming): {}", error.reason)
     cst.stream_holdback = ""
     cst.stream_mod_state["pending_stop_error"] = error
 

@@ -28,11 +28,12 @@ from tldw_Server_API.app.core.Moderation.execution_models import (
     ExecutionBounds,
     ExecutionScope,
     FailureMetadata,
+    SlotLine,
     WorkerRequest,
     WorkerResponse,
     request_input_chars,
 )
-from tldw_Server_API.app.core.Moderation.execution_protocol import decode_response, encode_request
+from tldw_Server_API.app.core.Moderation.execution_protocol import READY, decode_response, encode_request
 
 _ownership_lock = threading.Lock()
 _owned_scopes: dict[int, int] = {}
@@ -59,13 +60,14 @@ class _Owned:
     frame: bytes | None = None
     reason: str | None = None
     io_done: threading.Event = field(default_factory=threading.Event)
+    ready_at: float | None = None
     owner_done: bool = False
     quarantined: bool = False
     spawning: bool = True
 
 
 class ModerationExecutionRunner:
-    """Immediately admit at most four owned children with one shared deadline."""
+    """Admit at most four owned children, each under its operation's shared limits."""
 
     def __init__(
         self,
@@ -92,6 +94,7 @@ class ModerationExecutionRunner:
         self._pid = os.getpid()
         self._lock = threading.Lock()
         self._entries: set[_Owned] = set()
+        self._line = SlotLine()
         self._closed = False
         self._wake = threading.Event()
         self._reaper: threading.Thread | None = None
@@ -122,26 +125,44 @@ class ModerationExecutionRunner:
                 _active_spawns -= 1
                 _fork_condition.notify_all()
 
-    def execute(self, request: WorkerRequest, scope: ExecutionScope) -> WorkerResponse:
-        """Run one framed batch, retaining ownership through every failure race."""
+    def _try_admit(self, scope: ExecutionScope, ticket: object) -> _Owned | None:
+        """Reserve a slot, or return None while others are ahead, all are taken or one is quarantined."""
         global _owned_total
-        self._check_pid()
-        deadline = min(scope.deadline, self._clock() + min(self.bounds.timeout_s, request.bounds.timeout_s))
-        self._check_scope(scope, deadline)
-        if threading.current_thread().daemon or multiprocessing.current_process().daemon:
-            raise ModerationExecutionError("worker_unavailable")
         with self._lock:
             if self._closed:
                 raise ModerationExecutionError("worker_unavailable")
+            if not self._line.turn(ticket, scope.slot_deadline, now=self._clock()):
+                return None
             if len(self._entries) >= self.bounds.max_workers or any(e.quarantined for e in self._entries):
-                raise ModerationExecutionError("capacity_exhausted")
+                return None
             entry = _Owned(scope)
             with _ownership_lock:
                 if _owned_total >= 4 or _quarantined_total:
-                    raise ModerationExecutionError("capacity_exhausted")
+                    return None
                 _owned_total += 1
                 _owned_scopes[id(scope)] = _owned_scopes.get(id(scope), 0) + 1
             self._entries.add(entry)
+            return entry
+
+    def execute(self, request: WorkerRequest, scope: ExecutionScope) -> WorkerResponse:
+        """Run one framed batch, retaining ownership through every failure race."""
+        self._check_pid()
+        # Until the child reports ready, only the operation deadline applies.
+        deadline = scope.deadline
+        match_limit = min(self.bounds.timeout_s, request.bounds.timeout_s, scope.match_left_s)
+        self._check_scope(scope, deadline)
+        if threading.current_thread().daemon or multiprocessing.current_process().daemon:
+            raise ModerationExecutionError("worker_unavailable")
+        ticket = object()
+        try:
+            while (entry := self._try_admit(scope, ticket)) is None:
+                if self._clock() >= scope.slot_deadline:
+                    raise ModerationExecutionError("capacity_exhausted")
+                scope.cancelled.wait(0.02)
+                self._check_scope(scope, deadline)
+        finally:
+            with self._lock:
+                self._line.leave(ticket)
         try:
             # Runner ceilings cannot be widened by a supplied request.
             for name, value in vars(self.bounds).items():
@@ -179,6 +200,8 @@ class ModerationExecutionRunner:
                     raise ModerationExecutionError("worker_unavailable")
             self._start_io(entry, frame, request.bounds.max_response_bytes)
             while True:
+                if entry.ready_at is not None:
+                    deadline = min(scope.deadline, entry.ready_at + match_limit)
                 self._check_scope(scope, deadline)
                 with self._lock:
                     if self._closed:
@@ -206,6 +229,8 @@ class ModerationExecutionRunner:
         finally:
             # Also covers BaseException/cancellation during process creation.
             entry.spawning = False
+            if entry.ready_at is not None:
+                scope.match_left_s -= self._clock() - entry.ready_at
             self._kill(entry)
             end = time.monotonic() + 0.5
             while not self._settled(entry) and time.monotonic() < end:
@@ -278,6 +303,9 @@ class ModerationExecutionRunner:
                         parts.extend(part)
                     return bytes(parts)
 
+                if exact(1) != READY:
+                    raise ModerationExecutionError("invalid_response")
+                entry.ready_at = self._clock()
                 header = exact(4)
                 length = struct.unpack(">I", header)[0]
                 if length + 4 > cap:
