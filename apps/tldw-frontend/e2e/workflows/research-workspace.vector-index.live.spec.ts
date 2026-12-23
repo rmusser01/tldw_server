@@ -309,6 +309,23 @@ function expectVectorMiss(result: SearchResult) {
   expect(result.chunk_citations.length, 'Citations without vectors').toBe(0);
 }
 
+// Receipts live in the browser that started the copy, so make this one here. The copy
+// made by the fixture carries the vector steps; this one must cost nothing.
+async function cloneAndOpen(page: Page, fixture: Fixture, web: string) {
+  await page.goto(web + '/shared', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: /^Clone / }).press('Enter');
+  const row = page.getByTestId(/^shared-workspace-row-/);
+  await expect(row).toContainText('Copy ready', { timeout: 120_000 });
+  await expect(row).toContainText('Vector search at copy time: not indexed.');
+  await expect(row).toContainText('Open the copy for current status.');
+  await row.getByRole('button', { name: /^Open copy of / }).press('Enter');
+  await page.waitForURL((url) => url.pathname === '/research-workspace');
+  const copy = new URL(page.url()).searchParams.get('workspace');
+  expect(copy).toBeTruthy();
+  expect(copy).not.toBe(fixture.workspace_id);
+  await expect(page.getByTestId(/^source-status-details-/)).toHaveCount(2, { timeout: 45_000 });
+}
+
 async function checkSelection(
   page: Page,
   step: 'ready' | 'negative',
@@ -402,6 +419,11 @@ test('live recipient vector indexing and recovery', async () => {
           submissions++;
       });
       await test.step('Log in through the WebUI', () => login(page, api, web, fixture.recipient));
+      if (step === 'cancel') {
+        await test.step('Copy and open from Shared With Me', () =>
+          cloneAndOpen(page, fixture, web));
+        expect(calls(dir)).toBe(0);
+      }
       const workspace = encodeURIComponent(fixture.workspace_id);
       await page.goto(web + '/research-workspace?workspace=' + workspace, {
         waitUntil: 'domcontentloaded',

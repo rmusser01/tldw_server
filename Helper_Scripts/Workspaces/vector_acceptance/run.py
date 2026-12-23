@@ -205,6 +205,11 @@ class Run:
             except subprocess.TimeoutExpired:
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
+        # Children can outlive their leader. Its group ID may be reused by then, so match our directory too.
+        for child in psutil.process_iter():
+            with suppress(ProcessLookupError, PermissionError, psutil.Error):
+                if os.getpgid(child.pid) == proc.pid and child.environ().get("TLDW_VECTOR_UAT_DIR") == str(self.root):
+                    child.kill()
         # Forget it only now, so an interrupted stop is retried during cleanup.
         del self.services[name]
 
@@ -340,9 +345,16 @@ class Run:
                 input("Failed. Inspect private diagnostics, then press Return to clean up.")
             raise
         finally:
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)  # Finish cleanup once it has begun.
+            for number in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(number, signal.SIG_IGN)  # Finish cleanup once it has begun.
+            stuck = []
             for name in reversed(list(self.services)):
-                self.stop(name)
+                try:
+                    self.stop(name)
+                except Exception:  # noqa: BLE001 - every other service must still be stopped
+                    stuck.append(name)
+            if stuck:
+                raise RuntimeError(f"could not stop {', '.join(stuck)}")
 
 
 def main() -> None:

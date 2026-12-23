@@ -23,6 +23,15 @@ from Helper_Scripts.Workspaces.vector_acceptance import run as runner
 from Helper_Scripts.Workspaces.vector_acceptance.run import scenario
 
 
+@pytest.fixture(autouse=True)
+def _restore_signals() -> Iterator[None]:
+    """The runner ignores interruptions during cleanup; the test process must not keep that."""
+    previous = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    yield
+    for number, handler in previous.items():
+        signal.signal(number, handler)
+
+
 def test_provider_ledger_is_mandatory_even_when_tests_pass(tmp_path: Path) -> None:
     """Never count a missing ledger or an unexpected provider call as success."""
     with pytest.raises(FileNotFoundError):
@@ -394,6 +403,66 @@ runner.main()
         for pid in pids:
             with suppress(ProcessLookupError):
                 os.killpg(pid, signal.SIGKILL)
+
+
+def test_stop_reaches_children_of_a_service_that_already_died(tmp_path: Path) -> None:
+    """A crashed leader must not leave workers writing into the directory about to be removed."""
+    run = object.__new__(runner.Run)
+    run.root = tmp_path
+    ours = {**os.environ, "TLDW_VECTOR_UAT_DIR": str(tmp_path)}
+    foreign = {**os.environ, "TLDW_VECTOR_UAT_DIR": "elsewhere"}
+    child = (
+        "import subprocess, sys; print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+        " stdout=subprocess.DEVNULL).pid)"
+    )
+    pids: list[int] = []
+    try:
+        for env in (ours, foreign):
+            leader = subprocess.Popen(
+                [sys.executable, "-c", child], env=env, stdout=subprocess.PIPE, start_new_session=True, text=True
+            )
+            assert leader.stdout is not None
+            pids.append(int(leader.stdout.readline()))
+            assert leader.wait(timeout=30) == 0
+            run.services = {"web": leader}
+            run.stop("web")
+            assert run.services == {}
+        deadline = time.monotonic() + 10
+        while psutil.pid_exists(pids[0]) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not psutil.pid_exists(pids[0])
+        # A reused group ID may belong to someone else.
+        assert psutil.pid_exists(pids[1])
+    finally:
+        for pid in pids:
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+
+def test_one_failed_stop_does_not_orphan_the_other_services(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cleanup reaches every service, ignores a second Ctrl-C, and still reports the failure."""
+    run = _harness(tmp_path, monkeypatch, lambda cmd: None)
+    run.commands, run.api, run.web, run.embed, run.cdp = {}, *["http://127.0.0.1:4001"] * 4
+    stopped: list[str] = []
+
+    def stop(name: str) -> None:
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+        if name == "chrome":
+            raise PermissionError
+        stopped.append(name)
+
+    def fail() -> None:
+        raise RuntimeError("build failed")
+
+    run.services = dict.fromkeys(["provider", "chrome", "web"])
+    monkeypatch.setattr(run, "stop", stop)
+    monkeypatch.setattr(run, "build", fail)
+    with pytest.raises(RuntimeError, match="could not stop chrome") as caught:
+        run.execute()
+    assert stopped == ["web", "provider"]
+    assert "build failed" in str(caught.value.__context__)
 
 
 def test_step_rejects_a_call_made_between_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
