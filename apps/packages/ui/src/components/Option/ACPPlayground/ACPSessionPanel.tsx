@@ -687,9 +687,9 @@ const SessionItem: React.FC<SessionItemProps> = ({
               {t("playground:acp.sessionMeta.saved", "Saved")}
             </span>
           )}
-          {session.linkedHistoryStatus === "active" && (
-            <span className="whitespace-nowrap rounded bg-success/10 px-1.5 py-0.5 text-success">
-              {t("playground:acp.sessionMeta.active", "Active")}
+          {session.linkedHistoryStatus === "unavailable" && (
+            <span className="whitespace-nowrap rounded bg-surface2 px-1.5 py-0.5 text-text-muted">
+              {t("playground:acp.sessionMeta.unavailable", "Unavailable")}
             </span>
           )}
         </div>

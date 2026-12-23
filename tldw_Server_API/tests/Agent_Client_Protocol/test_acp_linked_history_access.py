@@ -482,6 +482,7 @@ async def test_expired_linked_rest_reads_redact_detail_and_deny_content_routes(
             detail = await acp_endpoints.acp_session_detail(sid, redacted=False, user=user1)
             detail_json = detail.model_dump_json()
             assert detail.messages == []
+            assert detail.message_count == 0
             assert detail.linked_history_status == "expired"
             assert detail.session_id == sid
             assert detail.fork_lineage
@@ -489,6 +490,7 @@ async def test_expired_linked_rest_reads_redact_detail_and_deny_content_routes(
 
             detail_redacted = await acp_endpoints.acp_session_detail(sid, redacted=True, user=user1)
             assert detail_redacted.messages == []
+            assert detail_redacted.message_count == 0
             assert detail_redacted.linked_history_status == "expired"
             assert marker not in detail_redacted.model_dump_json()
 
@@ -1331,6 +1333,7 @@ async def test_event_loop_offloading_ws_close_codes_detail_closed_and_anchor_hel
         env["now_box"][0] = env["now_box"][0] + timedelta(days=8)
         detail = await acp_endpoints.acp_session_detail(sid, redacted=False, user=types.SimpleNamespace(id=1))
         assert detail.messages == []
+        assert detail.message_count == 0
         assert detail.linked_history_status == "expired"
         assert detail.status == "closed"
 

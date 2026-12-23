@@ -1,12 +1,15 @@
 # Chat Macros ACP Runtime Proof: TASK-13379
 
-Status: **Stage 1 Passed** at the real-runtime gate on one exact pinned Linux
-arm64 Landlock candidate (`launch_fingerprint`:
+Status: **Stages 1–5 Implemented & Verified** (fail-closed; **zero production
+`MacroRuntimeProfile`s are enabled**, and `get_acp_linked_session_service()`
+returns `None`). The historical Stage 1 live-runtime proof passed on one exact
+pinned Linux arm64 Landlock candidate (`launch_fingerprint`:
 `a9629447739eda0a2b0c08dd7a7e56b13f1d20b41e16fc06473262dbe7a5af27`, commit
-`70acc1830f`). All nine required checks and 42 direct observations passed in a
-single end-to-end Jobs/AuthNZ-API run against an isolated synthetic provider.
-**Stage 2 has not started**: no production `MacroRuntimeProfile` is registered
-or enabled, and no public linked ACP dispatch route is active.
+`70acc1830f`), where all nine required checks and 42 direct observations passed
+in a single end-to-end Jobs/AuthNZ-API run against an isolated synthetic
+provider. Enabling any production `MacroRuntimeProfile` on Linux still requires
+re-running the pinned live proof harness on that exact target version, digest,
+image, and configuration.
 
 ADR assessment: no new ADR required; [ADR-136](../ADR/136-chat-macros-acp-history-only-restore.md)
 continues to govern runtime ownership, prompt-only isolation, and history-only
@@ -240,17 +243,19 @@ above. All nine checks (`cross_process_control`, `prompt_only`,
 were measured in a single end-to-end Jobs/AuthNZ-API run with an isolated
 synthetic provider.
 
-**Hard stop at Stage 1:**
-- No production `MacroRuntimeProfile` is registered or enabled in application
+### Historical Stage 1 Gate Snapshot (commit `70acc1830f`)
+
+At the Stage 1 checkpoint (prior to Stages 2–5 implementation):
+- No production `MacroRuntimeProfile` was registered or enabled in application
   configuration.
 - Public linked ACP dispatch, Stage 2 durable lifecycle/capacity migrations,
-  and retained-session UI remain unstarted.
+  and retained-session UI had not yet started.
 - The offline `build_launch_fingerprint` and `is_macro_runtime_eligible` gate
-  remain fail-closed and require an exact 64-character lowercase SHA-256 match
-  against a reviewed configuration.
-- Proof-harness recovery (`acp_proof_helpers --recover`) validates exact Docker
+  remained fail-closed and required an exact 64-character lowercase SHA-256
+  match against a reviewed configuration.
+- Proof-harness recovery (`acp_proof_helpers --recover`) validated exact Docker
   container and private socket cleanup without replaying creation; production
-  adapter reconciliation remains Stage 2/3 work.
+  adapter reconciliation was deferred to Stages 2–3.
 
 Verification (on commit `70acc1830f`):
 - Python regressions: **558 tests passed** (`122 passed` across
@@ -280,20 +285,44 @@ completed Stage 1–5 codebase on branch `feat/chat-macros-acp-stage5`:
 - **Production enablement remains fail-closed:** Zero production
   `MacroRuntimeProfile` instances are registered or enabled in
   `tldw_Server_API/app/`, `get_acp_linked_session_service()` returns `None`,
-  and `Config_Files/config.txt` ships no positive default linked capacity caps.
+  and `tldw_Server_API/Config_Files/config.txt` ships no positive default linked
+  capacity caps.
 - **Host platform limitation:** The live Linux arm64 Landlock runtime proof
   cannot be re-run directly on the macOS Darwin development host. Enabling any
   production `MacroRuntimeProfile` on Linux requires re-running the pinned live
   proof harness on that exact target version, binary digest, image, and
   configuration per [ADR-136](../ADR/136-chat-macros-acp-history-only-restore.md).
-- **Automated release verification:** Stage 5 adds the stateful Hypothesis
-  `RuleBasedStateMachine` (`test_acp_lifecycle_properties.py`) and the
-  crash-window plus multi-cycle public-route integration suite
-  (`test_acp_retention_lifecycle.py`), alongside existing harness, AuthNZ,
-  isolation-policy, owner-transport, OpenAPI contract, and frontend checks.
-  See the Stage 5 verification report (`task-10-report.md` in the branch SDD
-  directory) for exact test commands, Bandit JSON breakdowns, and static-gate
-  outcomes.
+- **Automated release verification (measured on branch `feat/chat-macros-acp-stage5`):**
+  - **Property & stateful model checks (`test_acp_lifecycle_properties.py`):**
+    Hypothesis `ACPLinkedLifecycleStateMachine` (`25` examples × `18` steps)
+    plus `4` `@given` suites (`25`, `100`, `8`, `100` passing examples).
+  - **Crash-window & multi-cycle E2E suite (`test_acp_retention_lifecycle.py`):**
+    `10` deterministic integration tests covering failed stop capacity retention
+    across DB-only session closure, claim/enqueue/record-runtime/head-CAS/barrier
+    crash windows, multi-cycle public-route retention/expiry, and purged saved
+    sessions without `acp_history_expires_at` (`409 history_not_restorable`).
+  - **Restore, Jobs, RG & OpenAPI contract suites:** `161` passed across
+    `test_acp_restore_api.py`, `test_acp_restore_jobs.py`,
+    `test_chat_macros_jobs_worker_startup.py`, `test_openapi_contracts.py`,
+    `test_auth_route_map_coverage.py`, and `test_openapi_contract_artifacts.py`.
+  - **Frontend Vitest & Playwright QA:** `12` suites (`143` tests passing on
+    Task 9 fix round) plus Playwright QA at `1440×900` and `390×844` verifying
+    zero horizontal overflow, keyboard toggles, disabled linked fork, expired
+    transcript clearing, `202 pending` single-call polling, and `409` refresh.
+  - **Static, lint & type gates:** `check_python_static_ratchet.py --tool ruff`
+    (`54` files, `0` new), `--tool mypy` (`31` files, `0` new),
+    `static_lint_suite.py --run` (`117` passed),
+    `guard_python_suppressions_and_todos.py`, `check-shared-hooks.mjs` (`0`
+    failures), `tsc --project tsconfig.strict.json`,
+    `check-strict-ts-ratchet.mjs`, and `tsc --noEmit` all exit `0`.
+  - **Bandit security scans (without `-ll`):** `0` findings in changed lines
+    across Stages 1–5; pre-existing untouched-line baselines recorded in
+    `/tmp/bandit_TASK_13379_core.json` (`4` total: `events.py:23` LOW `B105`,
+    `runner_client.py:548,557,1552` LOW `B110`) and
+    `/tmp/bandit_TASK_13379_boundaries.json` (`8` total:
+    `ACP_Sessions_DB.py:337` LOW `B105`,
+    `ACP_Sessions_DB.py:1876,1881,1917,1935,3073,3351,3435` MEDIUM `B608`), and
+    `0` findings on changed test files (`-s B101`).
 
 ## Stage 1 Reproducibility & Re-Verification Rules
 

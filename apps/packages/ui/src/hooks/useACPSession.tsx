@@ -400,19 +400,41 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
           break
         }
 
-        case "prompt_complete":
+        case "prompt_complete": {
           // Clear pending permissions when prompt completes
           setPendingPermissions([])
+          const generationMatches =
+            message.generation === undefined || message.generation === linkedGenerationRef.current
+          const rawReceiptState =
+            message.receipt_state
+            ?? (typeof message.raw_result?.receipt_state === "string"
+              ? message.raw_result.receipt_state
+              : undefined)
+          if (isLinkedSessionRef.current && generationMatches && rawReceiptState === "recovery_required") {
+            clearPromptPollTimer()
+            setPendingPrompt(pendingPromptKeyRef.current, "recovery_required")
+            setError("Prompt outcome requires recovery before sending another turn (recovery_required).")
+            updateState("error")
+            break
+          }
+          if (isLinkedSessionRef.current && generationMatches && rawReceiptState === "pending") {
+            if (pendingPromptKeyRef.current) {
+              setPendingPrompt(pendingPromptKeyRef.current, "pending")
+              void pollPendingPromptRef.current?.()
+            }
+            break
+          }
           if (
             isLinkedSessionRef.current
             && pendingPromptKeyRef.current
-            && (message.generation === undefined || message.generation === linkedGenerationRef.current)
+            && generationMatches
           ) {
             clearPendingPrompt()
           }
           updateState("connected")
           callbacksRef.current.onPromptComplete?.(message)
           break
+        }
 
         case "prompt_settled":
           if (message.session_id === sessionIdRef.current) {
@@ -434,9 +456,7 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
           }
           if (message.code === "recovery_required" && isLinkedSessionRef.current) {
             clearPromptPollTimer()
-            if (pendingPromptKeyRef.current) {
-              setPendingPrompt(pendingPromptKeyRef.current, "recovery_required")
-            }
+            setPendingPrompt(pendingPromptKeyRef.current, "recovery_required")
           } else if (isLinkedSessionRef.current) {
             clearPendingPrompt()
           }

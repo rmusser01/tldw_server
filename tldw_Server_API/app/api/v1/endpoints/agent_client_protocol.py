@@ -4757,6 +4757,7 @@ async def acp_session_detail(
     detail["workspace_context"] = _build_acp_workspace_context(rec)
     if is_linked_expired:
         detail["messages"] = []
+        detail["message_count"] = 0
         detail["linked_history_status"] = "expired"
         detail["has_macro_origin"] = True
     else:

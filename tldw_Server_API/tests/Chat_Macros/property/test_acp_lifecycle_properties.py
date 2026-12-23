@@ -633,6 +633,8 @@ class ACPLinkedLifecycleStateMachine(RuleBasedStateMachine):
                 "prompt_in_progress",
             }
         else:
+            assert not self.revoked
+            assert mode != "stale_precondition"
             if (key, exp_gen, exp_rev) not in self.open_keys[branch_id]:
                 self.open_keys[branch_id].append((key, exp_gen, exp_rev))
             if rcpt.session_id is not None:
@@ -718,6 +720,8 @@ class ACPLinkedLifecycleStateMachine(RuleBasedStateMachine):
         self.known_sessions.add(sid)
 
         history_keys = self.prompt_keys.setdefault((sid, gen), [])
+        used_conflict = mode == "conflict" and bool(history_keys)
+        is_fresh_turn = not (mode in {"replay", "conflict"} and bool(history_keys))
         if mode in {"replay", "conflict"} and history_keys:
             caller_key, orig_prompt = history_keys[-1]
             prompt = orig_prompt if mode == "replay" else [{"role": "user", "content": "conflicting input text"}]
@@ -733,15 +737,30 @@ class ACPLinkedLifecycleStateMachine(RuleBasedStateMachine):
         except PermissionError:
             assert self.revoked
         except LinkedACPError as exc:
-            if mode == "conflict":
-                assert exc.code in {
-                    "idempotency_input_conflict",
-                    "recovery_required",
-                    "cleanup_pending",
-                    "stale_branch_generation",
-                    "history_expired",
-                }
+            expected_prompt_errors = {
+                "recovery_required",
+                "cleanup_pending",
+                "stale_branch_generation",
+                "history_expired",
+                "history_not_restorable",
+                "operation_in_progress",
+                "prompt_in_progress",
+                "runtime_capacity_exceeded",
+                "retention_capacity_exceeded",
+                "runtime_unavailable",
+                "operation_not_found",
+                "invalid_operation_claim",
+            }
+            if used_conflict:
+                expected_prompt_errors.add("idempotency_input_conflict")
+            assert exc.code in expected_prompt_errors, (
+                f"Unexpected prompt error {exc.code!r} for mode={mode!r}"
+            )
         else:
+            assert not self.revoked
+            assert not used_conflict
+            if is_fresh_turn and mode in {"bad_barrier", "error"}:
+                assert rcpt.state == "recovery_required"
             self.prompt_receipt_map.setdefault((sid, gen, caller_key), set()).add(rcpt.receipt_id)
             if not any(k == caller_key for k, _ in history_keys):
                 history_keys.append((caller_key, prompt))
@@ -774,12 +793,19 @@ class ACPLinkedLifecycleStateMachine(RuleBasedStateMachine):
                     "property_close",
                 )
             )
+            assert not self.revoked
             if fail_close and sid in self.runtime.sessions and not self.runtime.sessions[sid]["closed"]:
                 assert not can_release_runtime_slot(evidence)
         except PermissionError:
             assert self.revoked
-        except LinkedACPError:
-            pass
+        except LinkedACPError as exc:
+            assert exc.code in {
+                "operation_not_found",
+                "stale_branch_generation",
+                "cleanup_pending",
+                "recovery_required",
+                "invalid_operation_claim",
+            }
         finally:
             self.runtime.fail_close = False
 

@@ -409,6 +409,7 @@ export const MacroRunDetailDrawer = ({
             && branch.acp_latest_session_id
             && (branch.acp_generation ?? 0) >= expectedMinGeneration
             && branch.acp_history_status !== "expired"
+            && branch.acp_history_status !== "unavailable"
             && branch.active_operation?.state !== "pending"
           ) {
             clearPollTimer(branchId)
@@ -435,15 +436,16 @@ export const MacroRunDetailDrawer = ({
             || branch.acp_history_status === "expired"
             || branch.acp_history_status === "unavailable"
           ) {
+            const isExpired =
+              branch.lifecycle_state === "expired" || branch.acp_history_status === "expired"
             clearPollTimer(branchId)
             updateBranchAction(branchId, {
               pendingRequest: null,
               status: "conflict_error",
-              errorCode: branch.acp_history_status === "expired" ? "history_expired" : "history_not_restorable",
-              message:
-                branch.acp_history_status === "expired"
-                  ? CONFLICT_MESSAGES.history_expired
-                  : CONFLICT_MESSAGES.history_not_restorable
+              errorCode: isExpired ? "history_expired" : "history_not_restorable",
+              message: isExpired
+                ? CONFLICT_MESSAGES.history_expired
+                : CONFLICT_MESSAGES.history_not_restorable
             })
             return
           }

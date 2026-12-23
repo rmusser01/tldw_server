@@ -932,4 +932,72 @@ describe("MacroRunDetailDrawer", () => {
     )
     await waitFor(() => expect(screen.queryByText("Owner 1 Secret Branch")).toBeNull())
   })
+
+  it("surfaces history_not_restorable conflict instead of navigating when 202 poll returns active + unavailable", async () => {
+    vi.useFakeTimers()
+    const onOpenACPSession = vi.fn()
+    mocks.getChatMacroRun
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: {
+          run: { run_id: "run-1", macro_name: "wrapup", macro_command: "wrapup", status: "completed" },
+          branches: [makeBranch({ acp_generation: 1 })]
+        }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: {
+          run: { run_id: "run-1", macro_name: "wrapup", macro_command: "wrapup", status: "completed" },
+          branches: [
+            makeBranch({
+              acp_generation: 2,
+              acp_latest_session_id: "acp-unavail-gen-2",
+              acp_runtime_status: "active",
+              acp_history_status: "unavailable",
+              lifecycle_state: "unavailable",
+              active_operation: {
+                operation_id: "op-unavail",
+                kind: "reopen",
+                state: "completed",
+                runtime_state: "active",
+                generation: 2
+              }
+            })
+          ]
+        }
+      })
+    mocks.openChatMacroACPBranch.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      data: {
+        status: "pending",
+        operation_id: "op-unavail",
+        run_id: "run-1",
+        branch_id: "b1",
+        session_id: null,
+        generation: 2,
+        history_revision: 2,
+        poll_url: "/api/v1/chat/macros/runs/run-1",
+        restore_boundary: "history_only"
+      }
+    })
+
+    render(
+      <MacroRunDetailDrawer
+        runId="run-1"
+        open
+        onClose={vi.fn()}
+        onOpenACPSession={onOpenACPSession}
+      />
+    )
+    await act(async () => { await Promise.resolve() })
+    fireEvent.click(screen.getByRole("button", { name: "Open in ACP" }))
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+
+    expect(onOpenACPSession).not.toHaveBeenCalled()
+    expect(screen.getByRole("alert")).toHaveTextContent(/not restorable/i)
+  })
 })

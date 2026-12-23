@@ -511,6 +511,7 @@ async def test_unknown_stop_keeps_capacity(
     linked_service: ACPLinkedSessionService,
     active_linked_session: dict[str, Any],
     linked_store: ACPLinkedStore,
+    linked_capacity_limits: LinkedCapacityLimits,
     fake_runtime: Any,
 ) -> None:
     """Failed close keeps owner_runtime_slots == 1, preserves handle, blocks unsafe reopen, and frees on verify."""
@@ -518,6 +519,7 @@ async def test_unknown_stop_keeps_capacity(
     gen = active_linked_session["generation"]
     rid = active_linked_session["receipt_id"]
     bref = active_linked_session["branch"]
+    linked_store.reserve_capacity(rid, 256, 1, 2, 1, linked_capacity_limits)
     linked_store.set_cleanup_handle(rid, "cleanup-handle-stop-1")
     fake_runtime.sessions[sid] = {"owner_id": "owner-1", "generation": gen, "epoch": 1}
 
@@ -531,6 +533,8 @@ async def test_unknown_stop_keeps_capacity(
     )
     assert evidence.runtime_stopped is False
     assert evidence.resources_destroyed is False
+    # DB-only metadata closure must not release durable slot reservations.
+    active_linked_session["db"].close_session(sid)
     assert linked_store.capacity_usage(7)["owner_runtime_slots"] == 1
     assert linked_store.capacity_usage(7)["global_runtime_slots"] == 1
 

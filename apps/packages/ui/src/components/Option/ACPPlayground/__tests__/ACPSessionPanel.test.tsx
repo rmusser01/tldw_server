@@ -516,4 +516,33 @@ describe("ACPSessionPanel filters and sorting", () => {
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/fork"))).toBe(false)
     expect(useACPSessionsStore.getState().getSessions()).toHaveLength(1)
   })
+
+  it("renders Unavailable badge for linked sessions with unavailable history status", () => {
+    const store = useACPSessionsStore.getState()
+    store.upsertSessionsFromServerList([
+      {
+        session_id: "linked-unavail-1",
+        user_id: 1,
+        agent_type: "custom",
+        name: "Unavailable Linked Session",
+        status: "closed",
+        created_at: "2026-09-27T00:00:00.000Z",
+        last_activity_at: "2026-09-27T00:01:00.000Z",
+        message_count: 0,
+        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        tags: [],
+        has_websocket: false,
+        linked_run_id: "run-u",
+        linked_branch_id: "b-u",
+        linked_generation: 2,
+        linked_root_session_id: "linked-unavail-1",
+        linked_history_status: "unavailable",
+        has_macro_origin: true,
+      },
+    ])
+
+    render(<ACPSessionPanel />)
+
+    expect(screen.getByText("Unavailable")).toBeInTheDocument()
+  })
 })

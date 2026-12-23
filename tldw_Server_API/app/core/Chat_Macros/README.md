@@ -170,7 +170,7 @@ post-back.
   otherwise, returning `409 history_not_restorable` instead of `404`.
 - **Capacity and fail-closed certification boundary:** Enabling linked ACP
   requires positive finite owner/global `LinkedCapacityLimits` (no positive
-  defaults are shipped in `Config_Files/config.txt`) and a reviewed
+  defaults are shipped in `tldw_Server_API/Config_Files/config.txt`) and a reviewed
   `MacroRuntimeProfile` matching the measured `launch_fingerprint`. Currently
   `get_acp_linked_session_service()` defaults to `None` and zero production
   profiles are enabled in `tldw_Server_API/app/`.
