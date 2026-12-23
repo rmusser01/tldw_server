@@ -60,6 +60,7 @@ export interface ChatMacroOutputProfile {
 export interface ChatMacroSettings extends Record<string, unknown> {
   disabled_builtins: string[]
   user_macro_enabled: Record<string, boolean>
+  retain_scratch_branches?: boolean
   output_profiles: Record<string, ChatMacroOutputProfile>
 }
 
@@ -146,6 +147,31 @@ export interface ChatMacroRunRecord {
   updated_at?: string | null
 }
 
+export type ChatMacroHistoryStatus = "none" | "saved" | "expired" | "unavailable"
+export type ChatMacroRuntimeStatus =
+  | "not_created"
+  | "creating"
+  | "active"
+  | "stopping"
+  | "stopped"
+  | "unknown"
+export type ChatMacroLifecycleState =
+  | "saved"
+  | "active"
+  | "expired"
+  | "cleanup_pending"
+  | "recovery_required"
+  | "none"
+
+export interface ChatMacroBranchActiveOperationSummary {
+  operation_id: string
+  kind: "create" | "prompt" | "reopen" | "stop"
+  state: "pending" | "completed" | "recovery_required"
+  runtime_state: ChatMacroRuntimeStatus
+  generation: number
+  updated_at?: string | null
+}
+
 export interface ChatMacroBranchSummary {
   branch_id: string
   step_id?: string
@@ -160,6 +186,43 @@ export interface ChatMacroBranchSummary {
   created_at?: string | null
   started_at?: string | null
   finished_at?: string | null
+  execution_strategy?: string | null
+  fallback_reason?: string | null
+  retention_intent?: boolean | null
+  retention_source?: string | null
+  acp_child_session_id?: string | null
+  acp_root_session_id?: string | null
+  acp_latest_session_id?: string | null
+  acp_generation?: number
+  acp_history_revision?: number
+  acp_history_status?: ChatMacroHistoryStatus
+  acp_runtime_status?: ChatMacroRuntimeStatus
+  acp_history_expires_at?: string | null
+  acp_active_receipt_id?: string | null
+  acp_cleanup_receipt_id?: string | null
+  lifecycle_state?: ChatMacroLifecycleState
+  replay_eligible?: boolean
+  permitted_actions?: string[]
+  restore_boundary?: "history_only" | null
+  active_operation?: ChatMacroBranchActiveOperationSummary | null
+}
+
+export interface ChatMacroOpenACPBranchRequest {
+  idempotency_key: string
+  expected_generation: number
+  expected_history_revision: number
+}
+
+export interface ChatMacroOpenACPBranchResponse {
+  status: "ready" | "pending"
+  operation_id: string
+  run_id: string
+  branch_id: string
+  session_id?: string | null
+  generation: number
+  history_revision: number
+  poll_url: string
+  restore_boundary: "history_only"
 }
 
 export interface ChatMacroRunDetailResponse {
@@ -287,3 +350,40 @@ export const cancelChatMacroRun = (
     path: `${CHAT_MACROS_BASE}/runs/${encodePathPart(runId)}/cancel`,
     method: "POST"
   })
+
+export const openChatMacroACPBranch = (
+  runId: string,
+  branchId: string,
+  request: ChatMacroOpenACPBranchRequest
+): Promise<ApiSendResponse<ChatMacroOpenACPBranchResponse>> =>
+  apiSend<ChatMacroOpenACPBranchResponse>({
+    path: `${CHAT_MACROS_BASE}/runs/${encodePathPart(runId)}/branches/${encodePathPart(branchId)}/open-acp`,
+    method: "POST",
+    body: request
+  })
+
+export const extractChatMacroErrorCode = (
+  response: Pick<ApiSendResponse<unknown>, "code" | "data"> | null | undefined
+): string | null => {
+  if (!response) return null
+  if (typeof response.code === "string" && response.code.trim().length > 0) {
+    return response.code.trim()
+  }
+  const data = response.data
+  if (!data || typeof data !== "object") return null
+  const record = data as Record<string, unknown>
+  const detail = record.detail
+  if (detail && typeof detail === "object") {
+    const detailCode = (detail as Record<string, unknown>).code
+    if (typeof detailCode === "string" && detailCode.trim().length > 0) {
+      return detailCode.trim()
+    }
+  }
+  if (typeof record.error_code === "string" && record.error_code.trim().length > 0) {
+    return record.error_code.trim()
+  }
+  if (typeof record.code === "string" && record.code.trim().length > 0) {
+    return record.code.trim()
+  }
+  return null
+}

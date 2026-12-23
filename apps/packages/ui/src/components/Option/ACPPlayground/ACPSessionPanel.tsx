@@ -6,7 +6,7 @@ import { useACPSessionsStore, useACPSessionsStoreApi } from "@/store/acp-session
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
 import { ACPRestClient } from "@/services/acp/client"
 import { buildACPClientConfig } from "@/services/acp/connection"
-import type { ACPSession, ACPAgentType, ACPSessionState } from "@/services/acp/types"
+import { getLinkedForkDisabledReason, type ACPSession, type ACPAgentType, type ACPSessionState } from "@/services/acp/types"
 import { AGENT_TYPE_INFO } from "@/services/acp/constants"
 import { ACPSessionCreateModal } from "./ACPSessionCreateModal"
 import { getSessionMessageCount, getSessionTokenUsage } from "./sessionMetrics"
@@ -187,6 +187,11 @@ export const ACPSessionPanel: React.FC<ACPSessionPanelProps> = ({
     if (!sourceSession) {
       return
     }
+    const forkDisabledReason = getLinkedForkDisabledReason(sourceSession)
+    if (forkDisabledReason) {
+      setGlobalError(forkDisabledReason)
+      return
+    }
     const isServerBacked = sourceSession.backendStatus !== null
     setGlobalError(null)
 
@@ -207,6 +212,11 @@ export const ACPSessionPanel: React.FC<ACPSessionPanelProps> = ({
       try {
         const detail = await restClient.getSessionDetail(sessionId)
         applySessionDetail(detail)
+        const refreshedForkReason = getLinkedForkDisabledReason(detail)
+        if (refreshedForkReason) {
+          setGlobalError(refreshedForkReason)
+          return
+        }
         if (Array.isArray(detail.messages) && detail.messages.length > 0) {
           messageIndex = detail.messages.length - 1
         }
@@ -257,6 +267,15 @@ export const ACPSessionPanel: React.FC<ACPSessionPanelProps> = ({
 
       setActiveSession(serverSessionId)
     } catch (error) {
+      const typedError = error as { code?: string; errorCode?: string; message?: string }
+      const errCode = typedError?.errorCode || typedError?.code
+      if (
+        errCode === "linked_session_fork_unsupported"
+        || (typeof typedError?.message === "string" && typedError.message.includes("linked_session_fork_unsupported"))
+      ) {
+        setGlobalError(getLinkedForkDisabledReason({ hasMacroOrigin: true }))
+        return
+      }
       if (!isServerBacked) {
         createLocalFork(sourceSession)
         return
@@ -579,6 +598,8 @@ const SessionItem: React.FC<SessionItemProps> = ({
   const { t } = useTranslation(["playground", "common"])
   const policyBadges = getPolicySummaryBadges(session)
   const hasPolicyError = typeof session.policyRefreshError === "string" && session.policyRefreshError.length > 0
+  const forkDisabledReason = getLinkedForkDisabledReason(session)
+  const isLinkedSession = Boolean(forkDisabledReason)
 
   // Get the last part of the path for display
   const displayPath = session.cwd.split("/").filter(Boolean).slice(-2).join("/") || session.cwd || "/"
@@ -620,23 +641,23 @@ const SessionItem: React.FC<SessionItemProps> = ({
           <span className="shrink-0">{formatDate(session.updatedAt)}</span>
         </div>
 
-        <div className="mt-1 flex items-center gap-1.5 text-[11px]">
-          <span className="rounded bg-surface2 px-1.5 py-0.5 text-text-muted">
+        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="whitespace-nowrap rounded bg-surface2 px-1.5 py-0.5 text-text-muted">
             {t("playground:acp.sessionMeta.messages", `Msgs ${messageCount}`)}
           </span>
-          <span className="rounded bg-surface2 px-1.5 py-0.5 text-text-muted">
+          <span className="whitespace-nowrap rounded bg-surface2 px-1.5 py-0.5 text-text-muted">
             {t(
               "playground:acp.sessionMeta.tokens",
               `Tokens ${tokenUsage !== null ? tokenUsage.toLocaleString() : "--"}`
             )}
           </span>
-          <span className="rounded bg-surface2 px-1.5 py-0.5 text-text-muted">
+          <span className="whitespace-nowrap rounded bg-surface2 px-1.5 py-0.5 text-text-muted">
             {t("playground:acp.sessionMeta.permissions", `Perm ${pendingPermissionCount}`)}
           </span>
           {session.forkParentSessionId && (
             <Tooltip title={session.forkParentSessionId}>
               <span
-                className="rounded bg-surface2 px-1.5 py-0.5 text-text-muted"
+                className="whitespace-nowrap rounded bg-surface2 px-1.5 py-0.5 text-text-muted"
                 data-testid={`acp-session-fork-parent-${session.id}`}
               >
                 {t(
@@ -645,6 +666,31 @@ const SessionItem: React.FC<SessionItemProps> = ({
                 )}
               </span>
             </Tooltip>
+          )}
+          {isLinkedSession && (
+            <span className="whitespace-nowrap rounded bg-primary/10 px-1.5 py-0.5 text-primary">
+              {t("playground:acp.sessionMeta.macroBranch", "Macro branch")}
+            </span>
+          )}
+          {isLinkedSession && typeof session.linkedGeneration === "number" && session.linkedGeneration > 0 && (
+            <span className="whitespace-nowrap rounded bg-surface2 px-1.5 py-0.5 text-text-muted">
+              {`Gen ${session.linkedGeneration}`}
+            </span>
+          )}
+          {session.linkedHistoryStatus === "expired" && (
+            <span className="whitespace-nowrap rounded bg-danger/10 px-1.5 py-0.5 text-danger">
+              {t("playground:acp.sessionMeta.expired", "Expired")}
+            </span>
+          )}
+          {session.linkedHistoryStatus === "saved" && (
+            <span className="whitespace-nowrap rounded bg-primary/10 px-1.5 py-0.5 text-primary">
+              {t("playground:acp.sessionMeta.saved", "Saved")}
+            </span>
+          )}
+          {session.linkedHistoryStatus === "unavailable" && (
+            <span className="whitespace-nowrap rounded bg-surface2 px-1.5 py-0.5 text-text-muted">
+              {t("playground:acp.sessionMeta.unavailable", "Unavailable")}
+            </span>
           )}
         </div>
 
@@ -669,7 +715,7 @@ const SessionItem: React.FC<SessionItemProps> = ({
         )}
       </div>
 
-      <div className="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+      <div className="flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
         <Tooltip title={t("playground:acp.copySessionId", "Copy session ID")}>
           <Button
             type="text"
@@ -684,18 +730,26 @@ const SessionItem: React.FC<SessionItemProps> = ({
             className="text-text-muted hover:text-text"
           />
         </Tooltip>
-        <Tooltip title={t("playground:acp.forkSession", "Fork session")}>
+        <Tooltip title={forkDisabledReason ?? t("playground:acp.forkSession", "Fork session")}>
           <Button
             type="text"
             size="small"
             icon={<GitFork className="h-3 w-3" />}
+            disabled={Boolean(forkDisabledReason)}
+            title={forkDisabledReason ?? undefined}
             onClick={(e) => {
               e.stopPropagation()
-              onFork()
+              if (!forkDisabledReason) {
+                onFork()
+              }
             }}
-            aria-label={t("playground:acp.forkSession", "Fork session")}
+            aria-label={
+              forkDisabledReason
+                ? `${t("playground:acp.forkSession", "Fork session")} disabled: ${forkDisabledReason}`
+                : t("playground:acp.forkSession", "Fork session")
+            }
             data-testid={`acp-session-fork-${session.id}`}
-            className="text-text-muted hover:text-text"
+            className="text-text-muted hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
           />
         </Tooltip>
         <Popconfirm

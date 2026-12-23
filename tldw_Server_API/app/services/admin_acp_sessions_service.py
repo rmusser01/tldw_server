@@ -89,7 +89,7 @@ class SessionRecord:
     token_budget: int | None = None
     auto_terminate_at_budget: bool = False
     budget_exhausted: bool = False
-    # Linked macro execution metadata (omitted from to_info_dict for compatibility)
+    # Sanitized linked macro execution metadata (internal stop/activity fields stay private)
     linked_run_id: str | None = None
     linked_branch_id: str | None = None
     linked_generation: int | None = None
@@ -98,6 +98,7 @@ class SessionRecord:
     linked_history_status: str | None = None
     linked_stop_intent_at: str | None = None
     linked_stop_reason: str | None = None
+    has_macro_origin: bool = False
 
     def to_info_dict(self, *, has_websocket: bool = False) -> dict[str, Any]:
         return {
@@ -139,6 +140,14 @@ class SessionRecord:
                 max(0, self.token_budget - self.usage.total_tokens)
                 if self.token_budget is not None
                 else None
+            ),
+            "linked_run_id": self.linked_run_id,
+            "linked_branch_id": self.linked_branch_id,
+            "linked_generation": self.linked_generation,
+            "linked_root_session_id": self.linked_root_session_id,
+            "linked_history_status": self.linked_history_status,
+            "has_macro_origin": bool(
+                self.has_macro_origin or self.linked_run_id or self.linked_root_session_id
             ),
         }
 
@@ -508,7 +517,17 @@ class ACPSessionStore:
             linked_history_status=d.get("linked_history_status"),
             linked_stop_intent_at=d.get("linked_stop_intent_at"),
             linked_stop_reason=d.get("linked_stop_reason"),
+            has_macro_origin=self._resolve_has_macro_origin(d),
         )
+
+    def _resolve_has_macro_origin(self, d: dict[str, Any]) -> bool:
+        if d.get("has_macro_origin") or d.get("linked_run_id") or d.get("linked_root_session_id"):
+            return True
+        if "has_macro_origin" in d:
+            return False
+        if d.get("forked_from") or d.get("ancestry_chain_json"):
+            return self._db.has_macro_origin(str(d["session_id"]))
+        return False
 
     # ------------------------------------------------------------------
     # Quota configuration
@@ -874,6 +893,11 @@ class ACPSessionStore:
             workspace_id=workspace_id,
             limit=limit, offset=offset,
         )
+        self._db.apply_macro_expiry_projection(
+            rows,
+            now=self._clock(),
+            retention_seconds=self._retention_seconds(),
+        )
         records = [self._dict_to_record(d) for d in rows]
         return records, total
 
@@ -1074,6 +1098,11 @@ class ACPSessionStore:
             to_date=to_date,
             limit=limit,
             offset=offset,
+        )
+        self._db.apply_macro_expiry_projection(
+            rows,
+            now=self._clock(),
+            retention_seconds=self._retention_seconds(),
         )
         records = [self._dict_to_record(d) for d in rows]
         items = [rec.to_info_dict() for rec in records]

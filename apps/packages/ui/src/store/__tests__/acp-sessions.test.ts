@@ -101,4 +101,181 @@ describe("ACP sessions store", () => {
     expect(session?.policySummary?.approval_mode).toBe("require_approval")
     expect(session?.policyProvenanceSummary?.source_kinds).toEqual(["capability_mapping"])
   })
+
+  it("hydrates sanitized macro-origin metadata and invalidates expired linked caches", () => {
+    const state = useACPSessionsStore.getState()
+    state.applySessionDetail({
+      session_id: "linked-1",
+      user_id: 1,
+      agent_type: "codex",
+      name: "Macro Branch",
+      status: "active",
+      created_at: "2026-09-27T00:00:00.000Z",
+      last_activity_at: "2026-09-27T00:01:00.000Z",
+      message_count: 2,
+      usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
+      tags: [],
+      has_websocket: false,
+      linked_run_id: "run-9",
+      linked_branch_id: "branch-9",
+      linked_generation: 2,
+      linked_root_session_id: "linked-root-9",
+      linked_history_status: "saved",
+      has_macro_origin: true,
+      fork_lineage: ["linked-root-9"],
+      messages: [
+        { role: "user", content: "Private saved prompt" },
+        { role: "assistant", content: "Private saved reply" },
+      ],
+      cwd: "/workspace/repo",
+    })
+
+    const hydrated = useACPSessionsStore.getState().getSession("linked-1")
+    expect(hydrated?.linkedRunId).toBe("run-9")
+    expect(hydrated?.linkedBranchId).toBe("branch-9")
+    expect(hydrated?.linkedGeneration).toBe(2)
+    expect(hydrated?.linkedRootSessionId).toBe("linked-root-9")
+    expect(hydrated?.linkedHistoryStatus).toBe("saved")
+    expect(hydrated?.hasMacroOrigin).toBe(true)
+    expect(hydrated?.updates.length).toBeGreaterThan(0)
+
+    state.applySessionDetail({
+      session_id: "linked-1",
+      user_id: 1,
+      agent_type: "codex",
+      name: "Macro Branch",
+      status: "closed",
+      created_at: "2026-09-27T00:00:00.000Z",
+      last_activity_at: "2026-09-27T00:01:00.000Z",
+      message_count: 2,
+      usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
+      tags: [],
+      has_websocket: false,
+      linked_run_id: "run-9",
+      linked_branch_id: "branch-9",
+      linked_generation: 2,
+      linked_root_session_id: "linked-root-9",
+      linked_history_status: "expired",
+      has_macro_origin: true,
+      fork_lineage: ["linked-root-9"],
+      messages: [{ role: "user", content: "Must not hydrate" }],
+      cwd: "/workspace/repo",
+    })
+
+    const expired = useACPSessionsStore.getState().getSession("linked-1")
+    expect(expired?.linkedHistoryStatus).toBe("expired")
+    expect(expired?.updates).toEqual([])
+    expect(expired?.messageCount).toBe(0)
+    expect(expired?.backendStatus).toBe("closed")
+
+    const partialize = useACPSessionsStore.persist.getOptions().partialize!
+    const persisted = partialize(useACPSessionsStore.getState())
+    expect(persisted.sessions["linked-1"].updates).toEqual([])
+  })
+
+  it("exposes invalidateExpiredSessionCache and strips expired transcript from partialize", () => {
+    const state = useACPSessionsStore.getState()
+    state.applySessionDetail({
+      session_id: "linked-2",
+      user_id: 1,
+      agent_type: "codex",
+      name: "Linked 2",
+      status: "active",
+      created_at: "2026-09-27T00:00:00.000Z",
+      message_count: 1,
+      usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 },
+      tags: [],
+      has_websocket: true,
+      has_macro_origin: true,
+      linked_history_status: "saved",
+      fork_lineage: [],
+      messages: [{ role: "user", content: "Cached secret message" }],
+      cwd: "/workspace/repo",
+    })
+
+    state.invalidateExpiredSessionCache("linked-2")
+    const session = useACPSessionsStore.getState().getSession("linked-2")
+    expect(session?.linkedHistoryStatus).toBe("expired")
+    expect(session?.updates).toEqual([])
+    expect(session?.runtimeAvailable).toBe(false)
+    expect(session?.backendStatus).toBe("closed")
+
+    // Defense in depth: even if updates were somehow injected, partialize drops them.
+    useACPSessionsStore.setState((s) => ({
+      sessions: {
+        ...s.sessions,
+        "linked-2": {
+          ...s.sessions["linked-2"],
+          updates: [{ timestamp: new Date(), type: "user_text", data: { text: "stale" } }],
+        },
+      },
+    }))
+    const persisted = useACPSessionsStore.persist.getOptions().partialize!(
+      useACPSessionsStore.getState()
+    )
+    expect(persisted.sessions["linked-2"].updates).toEqual([])
+  })
+
+  it("keeps expired state monotonic across list, detail, usage, addUpdate, and absent-session invalidation", () => {
+    const state = useACPSessionsStore.getState()
+    // Deep link to an expired session not yet present in the store.
+    state.invalidateExpiredSessionCache("linked-absent")
+    expect(useACPSessionsStore.getState().getSession("linked-absent")?.linkedHistoryStatus).toBe("expired")
+
+    // Subsequent stale list/detail/usage/addUpdate must never resurrect transcript or saved status.
+    state.upsertSessionsFromServerList([
+      {
+        session_id: "linked-absent",
+        user_id: 1,
+        agent_type: "custom",
+        name: "Stale Server Row",
+        status: "active",
+        created_at: "2026-09-27T00:00:00.000Z",
+        last_activity_at: "2026-09-27T00:01:00.000Z",
+        message_count: 5,
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        tags: [],
+        has_websocket: true,
+        runtime_available: true,
+        has_macro_origin: true,
+        linked_history_status: "saved",
+      },
+    ])
+    state.applySessionDetail({
+      session_id: "linked-absent",
+      user_id: 1,
+      agent_type: "custom",
+      name: "Stale Detail",
+      status: "active",
+      created_at: "2026-09-27T00:00:00.000Z",
+      message_count: 5,
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      tags: [],
+      has_websocket: true,
+      has_macro_origin: true,
+      linked_history_status: "saved",
+      fork_lineage: [],
+      messages: [{ role: "assistant", content: "Must stay blocked" }],
+      cwd: "/tmp",
+    })
+    state.applySessionUsage({
+      session_id: "linked-absent",
+      user_id: 1,
+      agent_type: "custom",
+      usage: { prompt_tokens: 2, completion_tokens: 2, total_tokens: 4 },
+      message_count: 7,
+      created_at: "2026-09-27T00:00:00.000Z",
+    })
+    state.addUpdate("linked-absent", {
+      type: "assistant_text",
+      data: { text: "Late stream leak" },
+    })
+
+    const session = useACPSessionsStore.getState().getSession("linked-absent")
+    expect(session?.linkedHistoryStatus).toBe("expired")
+    expect(session?.messageCount).toBe(0)
+    expect(session?.updates).toEqual([])
+    expect(session?.runtimeAvailable).toBe(false)
+    expect(session?.backendStatus).toBe("closed")
+  })
 })

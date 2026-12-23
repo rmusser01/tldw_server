@@ -335,4 +335,307 @@ describe("useACPSession", () => {
     expect(MockWebSocket.instances[1].readyState).toBe(MockWebSocket.CLOSED)
   })
 
+  it("keeps one idempotency_key across reconnect and polls receipt without double-dispatch", async () => {
+    const getPromptOperationStatus = vi
+      .fn()
+      .mockResolvedValueOnce({
+        operation_id: "op-1",
+        session_id: "linked-1",
+        generation: 3,
+        state: "pending",
+        turn_id: "t-1",
+        runtime_state: "active",
+      })
+      .mockResolvedValueOnce({
+        operation_id: "op-1",
+        session_id: "linked-1",
+        generation: 3,
+        state: "completed",
+        turn_id: "t-1",
+        runtime_state: "active",
+      })
+    const onPromptRecovered = vi.fn()
+
+    const { result } = renderHook(() =>
+      useACPSession({
+        sessionId: "linked-1",
+        isLinkedSession: true,
+        linkedGeneration: 3,
+        restClient: { getPromptOperationStatus },
+        onPromptRecovered,
+      })
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const ws1 = MockWebSocket.instances[0]
+    act(() => {
+      ws1.open()
+      ws1.emitMessage({ type: "connected", session_id: "linked-1" })
+    })
+
+    act(() => {
+      result.current.sendPrompt([{ role: "user", content: "Turn one" }])
+    })
+    const firstPayload = JSON.parse(ws1.sent[0])
+    expect(firstPayload.idempotency_key).toEqual(expect.any(String))
+    expect(firstPayload.generation).toBe(3)
+    const firstKey = firstPayload.idempotency_key
+
+    // Attempting duplicate send while first key is unresolved does not dispatch a second prompt.
+    act(() => {
+      result.current.sendPrompt([{ role: "user", content: "Turn one duplicate" }])
+    })
+    expect(ws1.sent).toHaveLength(1)
+
+    // Unexpected close triggers reconnect and receipt polling (no re-dispatch).
+    await act(async () => {
+      ws1.closeWith(1006)
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(WS_CONFIG.RECONNECT_DELAY_MS)
+    })
+    const ws2 = MockWebSocket.instances[1]
+    await act(async () => {
+      ws2.open()
+      ws2.emitMessage({ type: "connected", session_id: "linked-1" })
+      await Promise.resolve()
+    })
+
+    expect(getPromptOperationStatus).toHaveBeenCalledWith("linked-1", firstKey, 3)
+    expect(result.current.pendingPromptKey).toBe(firstKey)
+    expect(result.current.pendingPromptState).toBe("pending")
+    expect(ws2.sent).toEqual([])
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100)
+    })
+    expect(getPromptOperationStatus).toHaveBeenCalledTimes(2)
+    expect(onPromptRecovered).toHaveBeenCalledTimes(1)
+    expect(result.current.pendingPromptKey).toBeNull()
+    expect(result.current.pendingPromptState).toBe("idle")
+
+    // New intentional turn after completion generates a brand-new key.
+    act(() => {
+      result.current.sendPrompt([{ role: "user", content: "Turn two" }])
+    })
+    const secondPayload = JSON.parse(ws2.sent[0])
+    expect(secondPayload.idempotency_key).not.toBe(firstKey)
+    expect(secondPayload.generation).toBe(3)
+  })
+
+  it("surfaces recovery_required without blindly re-dispatching and invalidates on history_expired", async () => {
+    const getPromptOperationStatus = vi.fn().mockResolvedValueOnce({
+      operation_id: "op-rec",
+      session_id: "linked-2",
+      generation: 2,
+      state: "recovery_required",
+      error_code: "recovery_required",
+      runtime_state: "unknown",
+    })
+    const onHistoryExpired = vi.fn()
+
+    const { result } = renderHook(() =>
+      useACPSession({
+        sessionId: "linked-2",
+        isLinkedSession: true,
+        linkedGeneration: 2,
+        restClient: { getPromptOperationStatus },
+        onHistoryExpired,
+      })
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const ws = MockWebSocket.instances[0]
+    act(() => {
+      ws.open()
+      ws.emitMessage({ type: "connected", session_id: "linked-2" })
+      result.current.sendPrompt([{ role: "user", content: "Check recovery" }])
+    })
+    await act(async () => {
+      await result.current.retryPendingPrompt()
+    })
+    expect(result.current.pendingPromptState).toBe("recovery_required")
+    expect(result.current.state).toBe("error")
+    expect(ws.sent).toHaveLength(1)
+
+    act(() => {
+      ws.emitMessage({
+        type: "error",
+        code: "history_expired",
+        message: "history_expired",
+        session_id: "linked-2",
+      })
+    })
+    expect(onHistoryExpired).toHaveBeenCalledWith("linked-2")
+    expect(result.current.pendingPromptKey).toBeNull()
+  })
+
+  it("refuses unkeyed fallback when linkedGeneration is missing, avoids pending deadlock on disconnected send, and clears key on definitive WS errors", async () => {
+    const { result, rerender } = renderHook(
+      ({ linkedGeneration }: { linkedGeneration: number | null }) =>
+        useACPSession({
+          sessionId: "linked-3",
+          isLinkedSession: true,
+          linkedGeneration,
+        }),
+      { initialProps: { linkedGeneration: null as number | null } }
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const ws = MockWebSocket.instances[0]
+
+    // Disconnected send returns false and does not lock pendingPromptKey.
+    act(() => {
+      const sent = result.current.sendPrompt([{ role: "user", content: "Offline" }])
+      expect(sent).toBe(false)
+    })
+    expect(result.current.pendingPromptKey).toBeNull()
+
+    // Connected linked session with missing generation refuses unkeyed dispatch.
+    act(() => {
+      ws.open()
+      ws.emitMessage({ type: "connected", session_id: "linked-3" })
+      const sent = result.current.sendPrompt([{ role: "user", content: "No gen" }])
+      expect(sent).toBe(false)
+    })
+    expect(ws.sent).toEqual([])
+    expect(result.current.pendingPromptKey).toBeNull()
+    expect(result.current.error).toMatch(/generation/i)
+
+    // With valid generation, definitive non-recovery WS error clears pendingPromptKey to unblock next turn.
+    rerender({ linkedGeneration: 2 })
+    act(() => {
+      const sent = result.current.sendPrompt([{ role: "user", content: "Rate limited" }])
+      expect(sent).toBe(true)
+    })
+    expect(result.current.pendingPromptKey).toBeTruthy()
+    act(() => {
+      ws.emitMessage({
+        type: "error",
+        code: "rate_limited",
+        message: "rate_limited",
+        session_id: "linked-3",
+      })
+    })
+    expect(result.current.pendingPromptKey).toBeNull()
+    expect(result.current.pendingPromptState).toBe("idle")
+  })
+
+  it("preserves recovery_required on prompt_complete with receipt_state=recovery_required without firing onPromptComplete", async () => {
+    const onPromptComplete = vi.fn()
+    const { result } = renderHook(() =>
+      useACPSession({
+        sessionId: "linked-rc-1",
+        isLinkedSession: true,
+        linkedGeneration: 2,
+        onPromptComplete,
+      })
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const ws = MockWebSocket.instances[0]
+    act(() => {
+      ws.open()
+      ws.emitMessage({ type: "connected", session_id: "linked-rc-1" })
+      result.current.sendPrompt([{ role: "user", content: "Uncertain turn" }])
+    })
+    const sentKey = result.current.pendingPromptKey
+    expect(sentKey).toBeTruthy()
+
+    act(() => {
+      ws.emitMessage({
+        type: "prompt_complete",
+        session_id: "linked-rc-1",
+        generation: 2,
+        receipt_state: "recovery_required",
+        raw_result: {},
+      })
+    })
+    expect(result.current.pendingPromptKey).toBe(sentKey)
+    expect(result.current.pendingPromptState).toBe("recovery_required")
+    expect(result.current.state).toBe("error")
+    expect(result.current.error).toMatch(/recovery_required/i)
+    expect(onPromptComplete).not.toHaveBeenCalled()
+  })
+
+  it("retains pending key and polls receipt on prompt_complete with receipt_state=pending", async () => {
+    const onPromptComplete = vi.fn()
+    const getPromptOperationStatus = vi
+      .fn()
+      .mockResolvedValueOnce({
+        operation_id: "op-pend",
+        session_id: "linked-pend-1",
+        generation: 4,
+        state: "completed",
+        turn_id: "t-pend",
+        runtime_state: "active",
+      })
+    const { result } = renderHook(() =>
+      useACPSession({
+        sessionId: "linked-pend-1",
+        isLinkedSession: true,
+        linkedGeneration: 4,
+        restClient: { getPromptOperationStatus },
+        onPromptComplete,
+      })
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const ws = MockWebSocket.instances[0]
+    act(() => {
+      ws.open()
+      ws.emitMessage({ type: "connected", session_id: "linked-pend-1" })
+      result.current.sendPrompt([{ role: "user", content: "Pending turn" }])
+    })
+    const sentKey = result.current.pendingPromptKey
+    expect(sentKey).toBeTruthy()
+
+    await act(async () => {
+      ws.emitMessage({
+        type: "prompt_complete",
+        session_id: "linked-pend-1",
+        generation: 4,
+        raw_result: { receipt_state: "pending" },
+      })
+      await Promise.resolve()
+    })
+    expect(onPromptComplete).not.toHaveBeenCalled()
+    expect(getPromptOperationStatus).toHaveBeenCalledWith("linked-pend-1", sentKey, 4)
+    expect(result.current.pendingPromptKey).toBeNull()
+    expect(result.current.pendingPromptState).toBe("idle")
+  })
+
+  it("sets pendingPromptState to recovery_required on WS recovery_required error even when pendingPromptKey is null", async () => {
+    const { result } = renderHook(() =>
+      useACPSession({
+        sessionId: "linked-err-1",
+        isLinkedSession: true,
+        linkedGeneration: 2,
+      })
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const ws = MockWebSocket.instances[0]
+    act(() => {
+      ws.open()
+      ws.emitMessage({ type: "connected", session_id: "linked-err-1" })
+      ws.emitMessage({
+        type: "error",
+        code: "recovery_required",
+        message: "recovery_required",
+        session_id: "linked-err-1",
+      })
+    })
+    expect(result.current.pendingPromptKey).toBeNull()
+    expect(result.current.pendingPromptState).toBe("recovery_required")
+    expect(result.current.state).toBe("error")
+  })
+
 })

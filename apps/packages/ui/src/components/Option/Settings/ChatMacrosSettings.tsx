@@ -8,6 +8,7 @@ import {
   getChatMacroSettings,
   listChatMacros,
   setChatMacroEnabled,
+  updateChatMacroSettings,
   type ChatMacroSettings,
   type ChatMacroSummary
 } from "@/services/chat-macros"
@@ -71,6 +72,7 @@ export const ChatMacrosSettings = () => {
   const [cloneBusy, setCloneBusy] = React.useState(false)
   const [importSource, setImportSource] = React.useState<ChatMacroEditorImportSource | null>(null)
   const [importError, setImportError] = React.useState<string | null>(null)
+  const [retentionBusy, setRetentionBusy] = React.useState(false)
   const importInputRef = React.useRef<HTMLInputElement>(null)
   const importRequestRef = React.useRef(0)
   const mountedRef = React.useRef(false)
@@ -299,6 +301,33 @@ export const ChatMacrosSettings = () => {
     if (mountedRef.current) setSettings(nextSettings)
   }, [])
 
+  const toggleRetainScratchBranches = React.useCallback(async () => {
+    if (!settings || retentionBusy) return
+    const nextValue = !settings.retain_scratch_branches
+    setRetentionBusy(true)
+    setSettingsError(null)
+    try {
+      const response = await updateChatMacroSettings({
+        ...settings,
+        retain_scratch_branches: nextValue
+      })
+      if (!mountedRef.current) return
+      if (!response.ok || !response.data?.settings) {
+        setSettingsError(responseError(response.status, response.error))
+        return
+      }
+      setSettings(response.data.settings)
+    } catch (error) {
+      if (mountedRef.current) {
+        setSettingsError(
+          error instanceof Error ? error.message : "Unable to update macro retention setting."
+        )
+      }
+    } finally {
+      if (mountedRef.current) setRetentionBusy(false)
+    }
+  }, [retentionBusy, settings])
+
   const handleImportConsumed = React.useCallback((requestId: number) => {
     setImportSource((current) => current?.requestId === requestId ? null : current)
   }, [])
@@ -377,12 +406,51 @@ export const ChatMacrosSettings = () => {
         </button>
       </div>
 
+      {!settingsLoading && settingsError ? (
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2" role="alert">
+          <span className="min-w-0 flex-1 text-sm font-medium text-danger">{settingsError}</span>
+          <button
+            type="button"
+            className="text-sm font-medium text-danger underline decoration-danger/50 underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            onClick={() => void refreshSettings()}
+          >
+            {label("retrySettings", "Retry settings")}
+          </button>
+        </div>
+      ) : null}
+
       <div
         id="chat-macros-panel"
         role="tabpanel"
         aria-labelledby="chat-macros-tab"
         hidden={activeTab !== "macros"}
       >
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-md border border-border bg-surface px-3 py-2">
+          <div className="min-w-0">
+            <span className="block text-sm font-medium text-text">
+              {label("retainScratchBranches", "Retain ACP scratch branches by default (temporary when off)")}
+            </span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(settings?.retain_scratch_branches)}
+            aria-label={label("retainScratchBranches", "Retain ACP scratch branches by default (temporary when off)")}
+            disabled={settingsLoading || !settings || retentionBusy}
+            onClick={() => void toggleRetainScratchBranches()}
+            className={[
+              "inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50",
+              settings?.retain_scratch_branches ? "border-primary bg-primary" : "border-border bg-surface"
+            ].join(" ")}
+          >
+            <span
+              className={[
+                "block h-4 w-4 rounded-full bg-white transition-transform",
+                settings?.retain_scratch_branches ? "translate-x-5" : "translate-x-1"
+              ].join(" ")}
+            />
+          </button>
+        </div>
         <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(220px,300px)_minmax(0,1fr)]">
           <aside className="min-w-0 border-b border-border pb-4 xl:border-b-0 xl:border-r xl:pb-0 xl:pr-4" aria-label={label("catalog", "Macro catalog")}>
             <div className="mb-2 flex items-center justify-between gap-3">
@@ -513,18 +581,6 @@ export const ChatMacrosSettings = () => {
         hidden={activeTab !== "profiles"}
       >
           {settingsLoading ? <p className="text-sm text-text-muted">{label("loadingProfiles", "Loading output profiles")}</p> : null}
-          {!settingsLoading && settingsError ? (
-            <div className="flex flex-wrap items-center gap-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2" role="alert">
-              <span className="min-w-0 flex-1 text-sm font-medium text-danger">{settingsError}</span>
-              <button
-                type="button"
-                className="text-sm font-medium text-danger underline decoration-danger/50 underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                onClick={() => void refreshSettings()}
-              >
-                {label("retrySettings", "Retry settings")}
-              </button>
-            </div>
-          ) : null}
           {settings ? (
             <OutputProfileEditor settings={settings} onSaved={handleSettingsSaved} />
           ) : null}

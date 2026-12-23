@@ -322,6 +322,7 @@ def _derive_history_status(
     latest_meta: dict[str, Any] | None,
     retention_days: int,
     now: datetime,
+    latest_session_missing: bool = False,
 ) -> Literal["none", "saved", "expired", "unavailable"]:
     raw_status: str = branch.acp_history_status
     if latest_meta is not None:
@@ -335,6 +336,8 @@ def _derive_history_status(
         now=now,
     ):
         return "expired"
+    if raw_status == "saved" and latest_session_missing:
+        return "unavailable"
     if raw_status == "none":
         return "none"
     if raw_status == "saved":
@@ -408,6 +411,7 @@ def sync_branch_projection_from_acp(
         latest_meta=latest_meta,
         retention_days=retention_days,
         now=now_dt,
+        latest_session_missing=bool(latest_sid and latest_meta is None),
     )
     expires_at = (
         _compute_expires_at(latest_meta, retention_days=retention_days)
@@ -499,6 +503,7 @@ def project_branch_lifecycle(
         latest_meta=latest_meta,
         retention_days=retention_days,
         now=now_dt,
+        latest_session_missing=bool(linked_store is not None and latest_sid and latest_meta is None),
     )
     expires_at = (
         _compute_expires_at(latest_meta, retention_days=retention_days)

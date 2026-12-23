@@ -103,7 +103,7 @@ Keep route changes as thin delegates to the focused service.
 | 2: Durable Lifecycle And Capacity | 3-4 | Migrations, fences, receipts, finite storage/runtime reservations and safe GC survive races/restarts | Complete (Tasks 3 and 4 passed; Stage 3 not started) |
 | 3: Prompt Capture And Macro Execution | 5-6 | Linked ingress is idempotent; ACP attempts genuinely execute and finalize without unsafe retries | Complete (Tasks 5 and 6 passed; Stage 4 not started) |
 | 4: Governed Restore And Reads | 7-8 | Reopen converges; auth/expiry guards all linked content; generic forks deny | Complete (Tasks 7 and 8 passed; Stage 5 not started) |
-| 5: UI And Release Verification | 9-10 | Server-backed multi-cycle continuation, fault/security/contract/browser checks pass | Not Started |
+| 5: UI And Release Verification | 9-10 | Server-backed multi-cycle continuation, fault/security/contract/browser checks pass | Complete (Tasks 9 and 10 passed; awaiting PR merge & Linux re-certification before production enablement) |
 
 Update stage status incrementally. Stage 1 is a stop/review gate: zero eligible
 profiles is not completion, and later work cannot silently build around failed
@@ -1034,7 +1034,7 @@ and `apps/packages/api-types/paths.d.ts` (replacing the retired `apps/tldw-front
 **Goal:** Ergonomic server-backed continuation and verified complete lifecycle.
 **Tests:** Vitest interactions, fresh schema/typecheck, fault/property suites,
 actual profile proof and Playwright desktop/mobile screenshots/interactions.
-**Status:** Not Started
+**Status:** Complete (Task 9 and Task 10 passed; zero production `MacroRuntimeProfile`s enabled pending Linux re-certification and PR stack merge).
 
 ### Task 9: Server Navigation, Retry Keys And Lifecycle Controls
 
@@ -1059,7 +1059,7 @@ actual profile proof and Playwright desktop/mobile screenshots/interactions.
 - `getLinkedForkDisabledReason(metadata): string | null` returns the linked typed
   denial or null for normal sessions, without replacing server enforcement.
 
-- [ ] **Step 1: Add red drawer/service/hook/store tests.**
+- [x] **Step 1: Add red drawer/service/hook/store tests.**
 
 ```tsx
 it("does not offer retained actions for native branches", async () => {
@@ -1077,13 +1077,13 @@ retention but with no child and `history_status: "none"`. Test saved/active/expi
 cleanup/recovery states, pending/ready polling, same-key retry, no local fork,
 account/workspace change during pending navigation, expired cache and fork denial.
 
-- [ ] **Step 2: Run red Vitest slice from `apps/packages/ui`.**
+- [x] **Step 2: Run red Vitest slice from `apps/packages/ui`.**
 
 ```bash
 bun run test src/services/__tests__/chat-macros.test.ts src/components/Option/ChatWorkspace/__tests__/MacroRunDetailDrawer.test.tsx src/hooks/__tests__/useACPSession.test.tsx src/store/__tests__/acp-sessions.test.ts
 ```
 
-- [ ] **Step 3: Implement lifecycle state, stable keys and existing navigation.**
+- [x] **Step 3: Implement lifecycle state, stable keys and existing navigation.**
 
 ```ts
 const request = {
@@ -1103,7 +1103,7 @@ generic fork with typed reason. Close stops agent; next Open uses latest history
 Restore action communicates history/lineage only. Use current dense design system,
 icons/spacing/focus behavior; no new landing page or decorative layout.
 
-- [ ] **Step 4: Regenerate and verify with CI-matched dependencies.**
+- [x] **Step 4: Regenerate and verify with CI-matched dependencies.**
 
 ```bash
 source .venv/bin/activate
@@ -1118,7 +1118,7 @@ in `apps/tldw-frontend` run `bun run generate:api-types` and `bun run typecheck`
 Only tracked fingerprint is committed; ignored generated schema is rebuilt for
 typecheck. Review generated contract diff. Rerun UI slice plus ACP/settings tests.
 
-- [ ] **Step 5: Browser QA and commit.**
+- [x] **Step 5: Browser QA and commit.**
 
 During execution start frontend dev server on a free port and provide URL. Real
 Playwright interactions/screenshots at 1440x900 and 390x844 cover focus/keyboard,
@@ -1142,7 +1142,7 @@ contains no private transcript/credentials. Commit:
 - Final evidence binds exact measured profile/config fingerprint to final SHA,
   commands/results/limitations/security reports, not earlier speculative claims.
 
-- [ ] **Step 1: Add failing crash-window and multi-cycle tests.**
+- [x] **Step 1: Add failing crash-window and multi-cycle tests.**
 
 ```python
 @pytest.mark.asyncio
@@ -1164,7 +1164,7 @@ without duplicate dispatch. Hypothesis RuleBasedStateMachine sequences open/prom
 cancel/close/expire/revoke/restart/reconcile/GC against real DAO transitions and a
 reference model. Fixed sleeps and happy-path call counts alone are insufficient.
 
-- [ ] **Step 2: Run red integration/property tests and fix only evidenced gaps.**
+- [x] **Step 2: Run red integration/property tests and fix only evidenced gaps.**
 
 ```bash
 source .venv/bin/activate
@@ -1174,7 +1174,7 @@ python -m pytest tldw_Server_API/tests/Chat_Macros/integration/test_acp_retentio
 Each fix needs deterministic regression and scoped review. Design change/broader
 infrastructure requires requester review, never relaxed invariant or disabled test.
 
-- [ ] **Step 3: Verify complete touched domains and actual profile again.**
+- [x] **Step 3: Verify complete touched domains and actual profile again.**
 
 ```bash
 source .venv/bin/activate
@@ -1188,7 +1188,7 @@ standard repo fixtures. Skip Postgres only on their explicit unavailable result;
 record limitation. Rerun Task 2 actual proof against final code for every enabled
 profile, separate Jobs/API processes. Version/config changes invalidate old proof.
 
-- [ ] **Step 4: Final scoped format/security/UI evidence.**
+- [x] **Step 4: Final scoped format/security/UI evidence.**
 
 ```bash
 source .venv/bin/activate
@@ -1203,7 +1203,7 @@ pre-existing findings with baseline, fix new changed-code findings without broad
 exclusions. Format touched Python/TS/Go without unrelated churn; repeat Vitest/
 typecheck/browser matrix. Record actual outcomes, not commands alone or forecasts.
 
-- [ ] **Step 5: Review, commit and honor PR/merge/finalization gates.**
+- [x] **Step 5: Review, commit and honor PR/merge/finalization gates.**
 
 Self-review/request code review; fix findings with tests, then commit:
 `test(chat-macros): verify ACP retention lifecycle and recovery (TASK-13379)`.
@@ -1212,6 +1212,48 @@ implementation PR only through the requested workflow, not implicitly from plan
 approval. Never bypass required checks/review/merge policy. Finalize TASK-13379
 only with acceptance criteria/Definition of Done met. Remove only this task's plan
 after all stages are done if repo policy requires it; preserve accepted spec/ADR.
+
+Stage 5 completion verification (2026-12-22): Landed on branch
+`feat/chat-macros-acp-stage5` stacked on Stage 4 draft PR #5974 (`5b8f2ba13f8`,
+commits `0422345ed2c`, `d88b4cf019d`, `869149e908e`, `7976c108807`). Task 9
+exposed strictly sanitized nullable macro-linkage metadata on `ACPSessionInfo`/
+`ACPSessionDetailResponse` and `SessionRecord`, regenerated `apps/packages/api-types/openapi.fingerprint.json`
+& `paths.d.ts` (and gitignored `schema.d.ts` with Python 3.12 / `pydantic 2.13.5`),
+implemented server-backed `openChatMacroACPBranch` & `getACPPromptOperation`,
+structured FastAPI `detail.code` parsing in `ACPRestClient`, owner-switch-safe
+`MacroRunDetailDrawer` 202 polling / `409` refresh / disabled states, stable-key
+linked prompt handling & WS `receipt_state` recovery in `useACPSession`,
+monotonic expiry & tombstones in `acp-sessions.ts`, `getLinkedForkDisabledReason`
+in `ACPSessionPanel`, and guided round-trip + user default `retain_scratch_branches`
+in `ChatMacrosSettings` / `chat-macro-editor-utils.ts`. Task 10 added
+`ACPLinkedLifecycleStateMachine` (Hypothesis `RuleBasedStateMachine`, 25 examples
+x 18 steps over real SQLite stores, which caught and fixed a purged-session
+projection bug in `acp_restore.py`), 10 deterministic crash-window & multi-cycle
+E2E integration tests in `test_acp_retention_lifecycle.py`, and operator/proof
+documentation updates in `Chat_Macros/README.md`, `Agent_Client_Protocol/README.md`,
+and `Docs/Development/CHAT_MACROS_ACP_RUNTIME_PROOF_TASK_13379.md`. Independent
+Task 9 and whole-branch Stage 5 Gemini Carbon High reviews + scoped re-reviews
+signed off clean (`0` Critical, `0` Important, `0` Minor). Fresh verification on
+`7976c108807`: Frontend Vitest `12/12` files (`148 passed`), `check-shared-hooks.mjs`
+(`6,998` files, `0` failures), `tsc --project tsconfig.strict.json` /
+`check-strict-ts-ratchet.mjs` / `tsc --noEmit` exit `0`, Playwright real browser
+QA at `1440x900` & `390x844` clean; Backend `778 passed` (18-target Chat Macros,
+ACP linked/sessions/WS, worker startup, OpenAPI contracts/artifacts, RG route-map
+& policy consistency) + `29 passed` (ACP fork lineage, health routes, stdio adapter)
++ `263 passed` (unsandboxed socket ACP owner-transport `57/57` solo & live proof
+suites) + `3 passed, 0 skipped` (live PostgreSQL v110->v111 & SQLite v104->v105
+macro parity) + `117 passed` (`static_lint_suite.py`), `rg_route_map_lint.py`
+(`policies=45`), `guard_python_suppressions_and_todos.py`, `ruff` (`54` files, `0`
+new), `mypy` (`31` files, `0` new), project-venv Bandit without `-ll` (`0` findings
+in changed prod/test lines; pre-existing baselines unchanged in
+`/tmp/bandit_TASK_13379_core.json` and `/tmp/bandit_TASK_13379_boundaries.json`),
+`git diff --check` clean. Fail-closed boundary preserved: zero production
+`MacroRuntimeProfile`s enabled in `tldw_Server_API/app/`, `get_acp_linked_session_service()`
+returns `None`, and `config.txt` ships no positive default linked capacity caps.
+Host limitation: the pinned Linux arm64 Landlock live proof cannot re-execute on
+macOS Darwin; production profile enablement requires re-running the live proof
+harness on the target Linux image/version/config.
+ADR check: no new ADR required; governed by [ADR-136](../../ADR/136-chat-macros-acp-history-only-restore.md).
 
 ## Spec Coverage And Handoff
 

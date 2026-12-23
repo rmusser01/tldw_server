@@ -424,4 +424,125 @@ describe("ACPSessionPanel filters and sorting", () => {
     expect(useACPSessionsStore.getState().getSessions()).toHaveLength(1)
     expect(screen.queryByText("Alpha Session (fork)")).toBeNull()
   })
+
+  it("disables generic fork for macro-linked sessions with typed reason and leaves ordinary fork enabled", async () => {
+    const store = useACPSessionsStore.getState()
+    store.upsertSessionsFromServerList([
+      {
+        session_id: "linked-s1",
+        user_id: 1,
+        agent_type: "custom",
+        name: "Linked Branch Session",
+        status: "active",
+        created_at: "2026-09-27T00:00:00.000Z",
+        last_activity_at: "2026-09-27T00:01:00.000Z",
+        message_count: 2,
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        tags: [],
+        has_websocket: false,
+        linked_run_id: "run-1",
+        linked_branch_id: "b1",
+        linked_generation: 2,
+        linked_root_session_id: "linked-s1",
+        linked_history_status: "saved",
+        has_macro_origin: true,
+      },
+      {
+        session_id: "ordinary-s1",
+        user_id: 1,
+        agent_type: "custom",
+        name: "Ordinary Session",
+        status: "active",
+        created_at: "2026-09-27T00:00:00.000Z",
+        last_activity_at: "2026-09-27T00:02:00.000Z",
+        message_count: 1,
+        usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 },
+        tags: [],
+        has_websocket: false,
+        has_macro_origin: false,
+      },
+    ])
+
+    render(<ACPSessionPanel />)
+
+    const linkedFork = screen.getByTestId("acp-session-fork-linked-s1")
+    const ordinaryFork = screen.getByTestId("acp-session-fork-ordinary-s1")
+    expect(linkedFork).toBeDisabled()
+    expect(linkedFork.getAttribute("title") || linkedFork.getAttribute("aria-label") || "").toContain(
+      "linked_session_fork_unsupported"
+    )
+    expect(ordinaryFork).not.toBeDisabled()
+    expect(screen.getByText("Macro branch")).toBeInTheDocument()
+    expect(screen.getByText("Gen 2")).toBeInTheDocument()
+    expect(screen.getByText("Saved")).toBeInTheDocument()
+  })
+
+  it("re-checks refreshed detail before forking and never falls back to local fork on linked_session_fork_unsupported", async () => {
+    const store = useACPSessionsStore.getState()
+    const staleId = store.createSession({ cwd: "/workspace/stale", name: "Stale Local" })
+    const fetchMock = vi.fn().mockImplementation((url: RequestInfo | URL) => {
+      const urlString = String(url)
+      if (urlString.includes(`/api/v1/acp/sessions/${staleId}/detail`)) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            session_id: staleId,
+            user_id: 1,
+            agent_type: "custom",
+            name: "Stale Local",
+            status: "active",
+            created_at: "2026-09-27T00:00:00.000Z",
+            message_count: 1,
+            usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 },
+            tags: [],
+            has_websocket: false,
+            has_macro_origin: true,
+            messages: [{ role: "user", content: "hi" }],
+            cwd: "/workspace/stale",
+          }),
+        })
+      }
+      throw new Error(`Unexpected fork call: ${urlString}`)
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    render(<ACPSessionPanel />)
+    await waitFor(() => expect(getConfigMock).toHaveBeenCalled())
+    fireEvent.click(screen.getByTestId(`acp-session-fork-${staleId}`))
+    await waitFor(() =>
+      expect(useACPSessionsStore.getState().globalError).toContain("linked_session_fork_unsupported")
+    )
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/fork"))).toBe(false)
+    expect(useACPSessionsStore.getState().getSessions()).toHaveLength(1)
+  })
+
+  it("renders Unavailable badge for linked sessions with unavailable history status", () => {
+    const store = useACPSessionsStore.getState()
+    store.upsertSessionsFromServerList([
+      {
+        session_id: "linked-unavail-1",
+        user_id: 1,
+        agent_type: "custom",
+        name: "Unavailable Linked Session",
+        status: "closed",
+        created_at: "2026-09-27T00:00:00.000Z",
+        last_activity_at: "2026-09-27T00:01:00.000Z",
+        message_count: 0,
+        usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        tags: [],
+        has_websocket: false,
+        linked_run_id: "run-u",
+        linked_branch_id: "b-u",
+        linked_generation: 2,
+        linked_root_session_id: "linked-unavail-1",
+        linked_history_status: "unavailable",
+        has_macro_origin: true,
+      },
+    ])
+
+    render(<ACPSessionPanel />)
+
+    expect(screen.getByText("Unavailable")).toBeInTheDocument()
+  })
 })

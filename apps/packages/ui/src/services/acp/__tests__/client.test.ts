@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ACPRestClient, ACPWebSocketClient } from "@/services/acp/client"
-import type { ACPWSPermissionRequestMessage } from "@/services/acp/types"
+import { getLinkedForkDisabledReason, type ACPWSPermissionRequestMessage } from "@/services/acp/types"
 
 describe("ACPRestClient", () => {
   const originalDeploymentMode = process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE
@@ -255,6 +255,68 @@ describe("ACPRestClient", () => {
         error_code: "duplicate_session"
       }
     })
+  })
+
+  it("extracts code and message from structured FastAPI detail objects", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      statusText: "Conflict",
+      json: async () => ({
+        detail: {
+          code: "history_expired",
+          message: "Linked history expired"
+        }
+      }),
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const client = createClient()
+
+    await expect(client.getSessionDetail("linked-1")).rejects.toMatchObject({
+      message: "Linked history expired",
+      status: 409,
+      code: "history_expired",
+      errorCode: "history_expired"
+    })
+  })
+
+  it("polls prompt operation receipt endpoint with encoded session, key, and generation", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        operation_id: "op-1",
+        session_id: "linked/1",
+        generation: 2,
+        state: "completed",
+        turn_id: "t-1",
+        runtime_state: "active"
+      }),
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const client = createClient()
+    const receipt = await client.getPromptOperationStatus("linked/1", "key with space", 2)
+
+    expect(receipt.state).toBe("completed")
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost:8000/api/v1/acp/sessions/linked%2F1/prompt-operations/key%20with%20space?generation=2",
+      expect.any(Object)
+    )
+  })
+
+  it("returns typed fork denial reason only for macro-linked sessions", () => {
+    expect(getLinkedForkDisabledReason({ hasMacroOrigin: true })).toContain(
+      "linked_session_fork_unsupported"
+    )
+    expect(getLinkedForkDisabledReason({ linked_run_id: "run-1" })).toContain(
+      "linked_session_fork_unsupported"
+    )
+    expect(getLinkedForkDisabledReason({ linkedRootSessionId: "root-1" })).toContain(
+      "linked_session_fork_unsupported"
+    )
+    expect(getLinkedForkDisabledReason({ hasMacroOrigin: false })).toBeNull()
+    expect(getLinkedForkDisabledReason(null)).toBeNull()
   })
 })
 

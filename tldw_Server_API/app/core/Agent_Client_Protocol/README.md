@@ -125,6 +125,42 @@ After 60 seconds an abandoned claim can be retried with the same Scheduler key.
 The next admission prunes expired receipts across triggers. Deleting a trigger
 removes its receipts.
 
+## Linked Macro Sessions (`TASK-13379` / `ADR-136`)
+
+Macro-linked ACP sessions share `ACP_Sessions_DB` (current schema **v22**) via
+`DB_Management/acp_linked_store.py` (`ACPLinkedStore`) and are orchestrated by
+`app/services/acp_linked_session_service.py` (`ACPLinkedSessionService`):
+
+- **Durable lifecycle & capacity:** Operation receipts, branch generation/revision
+  fences, and capacity reservations track `create`, `reopen`, `prompt`, and
+  `stop` transitions independently of session metadata closure or age purge.
+  Slots are released only on proven non-creation (`not_created=True`) or
+  verified teardown (`runtime_stopped=True` and `resources_destroyed=True`).
+  `get_acp_linked_session_service()` defaults to `None` (fail-closed) and zero
+  production `MacroRuntimeProfile`s are enabled in `tldw_Server_API/app/`.
+- **Idempotent linked prompts & polling:** Linked calls to
+  `POST /api/v1/acp/sessions/prompt` require caller-stable `idempotency_key`
+  bound to `(session_id, generation, input_fingerprint)`. Completed keys replay
+  without re-dispatch; conflicting input fails closed; unknown/interrupted
+  captures enter `recovery_required` and mark `linked_history_status="unavailable"`.
+  Callers poll outcomes without dispatching via
+  `GET /api/v1/acp/sessions/{session_id}/prompt-operations/{key}?generation=N`.
+- **Immutable conversation anchor & expiry guards:**
+  `linked_conversation_activity_at` advances only on genuine captured turns and
+  never on metadata, policy, budget, close, or restore-copy touches. Pre-purge
+  expiry and current authorization guards protect linked reads, detail, events,
+  streams, multiplex channels, admin loaders, and orchestration lookups (expired
+  `GET /sessions/{session_id}/detail` returns `messages: []` with
+  `linked_history_status: "expired"` and triggers best-effort teardown;
+  `GET /sessions/{session_id}/events` returns `409 history_expired`).
+- **Sanitized metadata & fork denial:** `ACPSessionInfo` and
+  `ACPSessionDetailResponse` expose nullable macro-origin fields
+  (`linked_run_id`, `linked_branch_id`, `linked_generation`,
+  `linked_root_session_id`, `linked_history_status`, `has_macro_origin`) with no
+  `cleanup_handle`, permission snapshot, or raw transcript leakage. Generic
+  `POST /api/v1/acp/sessions/{session_id}/fork` rejects macro-linked sessions
+  before copy or allocation with `409 linked_session_fork_unsupported`.
+
 ## Extension Points
 
 - Add a new runner transport by starting with `adapters/base.py`, `stdio_adapter.py`, and `mcp_transport.py`.

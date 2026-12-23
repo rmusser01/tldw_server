@@ -482,6 +482,7 @@ async def test_expired_linked_rest_reads_redact_detail_and_deny_content_routes(
             detail = await acp_endpoints.acp_session_detail(sid, redacted=False, user=user1)
             detail_json = detail.model_dump_json()
             assert detail.messages == []
+            assert detail.message_count == 0
             assert detail.linked_history_status == "expired"
             assert detail.session_id == sid
             assert detail.fork_lineage
@@ -489,6 +490,7 @@ async def test_expired_linked_rest_reads_redact_detail_and_deny_content_routes(
 
             detail_redacted = await acp_endpoints.acp_session_detail(sid, redacted=True, user=user1)
             assert detail_redacted.messages == []
+            assert detail_redacted.message_count == 0
             assert detail_redacted.linked_history_status == "expired"
             assert marker not in detail_redacted.model_dump_json()
 
@@ -1331,6 +1333,7 @@ async def test_event_loop_offloading_ws_close_codes_detail_closed_and_anchor_hel
         env["now_box"][0] = env["now_box"][0] + timedelta(days=8)
         detail = await acp_endpoints.acp_session_detail(sid, redacted=False, user=types.SimpleNamespace(id=1))
         assert detail.messages == []
+        assert detail.message_count == 0
         assert detail.linked_history_status == "expired"
         assert detail.status == "closed"
 
@@ -1478,5 +1481,120 @@ async def test_enrich_task_runs_enforces_linked_service_authz_and_expiry(
         assert expired_enriched[0]["history"]["result"] is None
         assert expired_enriched[0]["history"]["artifacts"] == []
         assert expired_enriched[0]["history"]["diagnostics"] == []
+    finally:
+        env["db"].close()
+
+
+@pytest.mark.asyncio
+async def test_session_list_and_detail_expose_sanitized_macro_origin_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _make_linked_env(tmp_path, user_id=1, retention_days=7)
+    try:
+        created = await _open_active_linked(env, run_id="run-meta-1", branch_id="branch-meta-1", source_id="src-meta-1")
+        linked_sid = created.session_id
+        # Register an ordinary unlinked session and a descendant referencing the linked session.
+        await env["session_store"].register_session("ordinary-meta-1", user_id=1, agent_type="custom", name="Ordinary")
+        env["db"].register_session("desc-meta-1", user_id=1, forked_from=linked_sid, name="Descendant")
+        seeded_iso = env["now_box"][0].isoformat()
+        conn = env["db"]._get_conn()
+        conn.execute(
+            "UPDATE sessions SET created_at = ?, last_activity_at = ?, message_count = 3 WHERE session_id = ?",
+            (seeded_iso, seeded_iso, "desc-meta-1"),
+        )
+        conn.commit()
+
+        fake_client = _FakeRunnerClient(allowed_user_id=1)
+
+        async def _get_store() -> ACPSessionStore:
+            return env["session_store"]
+
+        async def _get_client() -> _FakeRunnerClient:
+            return fake_client
+
+        monkeypatch.setattr(acp_endpoints, "get_acp_session_store", _get_store)
+        monkeypatch.setattr(acp_endpoints, "get_runner_client", _get_client)
+        monkeypatch.setattr(acp_endpoints, "get_acp_linked_session_service", lambda: env["linked_service"])
+
+        user1 = types.SimpleNamespace(id=1)
+
+        detail = await acp_endpoints.acp_session_detail(linked_sid, redacted=False, user=user1)
+        detail_dict = detail.model_dump()
+        assert detail.linked_run_id == "run-meta-1"
+        assert detail.linked_branch_id == "branch-meta-1"
+        assert detail.linked_generation == created.generation
+        assert detail.linked_root_session_id == "src-meta-1"
+        assert detail.linked_history_status == "saved"
+        assert detail.has_macro_origin is True
+        assert "cleanup_handle" not in json.dumps(detail_dict)
+        assert f"handle-{linked_sid}" not in json.dumps(detail_dict)
+
+        ord_detail = await acp_endpoints.acp_session_detail("ordinary-meta-1", redacted=False, user=user1)
+        assert ord_detail.linked_run_id is None
+        assert ord_detail.linked_branch_id is None
+        assert ord_detail.linked_generation is None
+        assert ord_detail.linked_root_session_id is None
+        assert ord_detail.linked_history_status is None
+        assert ord_detail.has_macro_origin is False
+
+        desc_detail = await acp_endpoints.acp_session_detail("desc-meta-1", redacted=False, user=user1)
+        assert desc_detail.has_macro_origin is True
+        assert "cleanup_handle" not in json.dumps(desc_detail.model_dump())
+
+        listing = await acp_endpoints.acp_list_sessions(
+            status_filter=None, agent_type=None, workspace_id=None, limit=50, offset=0, user=user1
+        )
+        by_id = {item.session_id: item for item in listing.sessions}
+        assert by_id[linked_sid].linked_run_id == "run-meta-1"
+        assert by_id[linked_sid].linked_branch_id == "branch-meta-1"
+        assert by_id[linked_sid].linked_generation == created.generation
+        assert by_id[linked_sid].linked_root_session_id == "src-meta-1"
+        assert by_id[linked_sid].linked_history_status == "saved"
+        assert by_id[linked_sid].has_macro_origin is True
+        assert by_id["ordinary-meta-1"].has_macro_origin is False
+        assert by_id["ordinary-meta-1"].linked_run_id is None
+        assert by_id["desc-meta-1"].has_macro_origin is True
+        assert "cleanup_handle" not in listing.model_dump_json()
+
+        # Ordinary unlinked rows must not trigger N+1 has_macro_origin lookups.
+        origin_calls: list[str] = []
+        orig_has_origin = env["db"].has_macro_origin
+
+        def _spy_has_origin(sid: str) -> bool:
+            origin_calls.append(sid)
+            return orig_has_origin(sid)
+
+        monkeypatch.setattr(env["db"], "has_macro_origin", _spy_has_origin)
+        runs_page = await env["session_store"].list_runs(user_id=1, limit=50, offset=0)
+        runs_by_id = {item["session_id"]: item for item in runs_page["items"]}
+        assert runs_by_id["ordinary-meta-1"]["has_macro_origin"] is False
+        assert runs_by_id["desc-meta-1"]["has_macro_origin"] is True
+        assert "ordinary-meta-1" not in origin_calls
+
+        origin_calls.clear()
+        listing_spied = await acp_endpoints.acp_list_sessions(
+            status_filter=None, agent_type=None, workspace_id=None, limit=50, offset=0, user=user1
+        )
+        by_id_spied = {item.session_id: item for item in listing_spied.sessions}
+        assert by_id_spied["ordinary-meta-1"].has_macro_origin is False
+        assert by_id_spied["desc-meta-1"].has_macro_origin is True
+        assert "ordinary-meta-1" not in origin_calls
+
+        # Pre-purge expiry must surface linked_history_status='expired' and message_count=0 in list_sessions and list_runs.
+        env["now_box"][0] = env["now_box"][0] + timedelta(days=8)
+        expired_listing = await acp_endpoints.acp_list_sessions(
+            status_filter=None, agent_type=None, workspace_id=None, limit=50, offset=0, user=user1
+        )
+        expired_by_id = {item.session_id: item for item in expired_listing.sessions}
+        assert expired_by_id[linked_sid].linked_history_status == "expired"
+        assert expired_by_id[linked_sid].message_count == 0
+        assert expired_by_id["desc-meta-1"].linked_history_status == "expired"
+        assert expired_by_id["desc-meta-1"].message_count == 0
+
+        expired_runs = await env["session_store"].list_runs(user_id=1, limit=50, offset=0)
+        expired_runs_by_id = {item["session_id"]: item for item in expired_runs["items"]}
+        assert expired_runs_by_id[linked_sid]["linked_history_status"] == "expired"
+        assert expired_runs_by_id[linked_sid]["message_count"] == 0
     finally:
         env["db"].close()

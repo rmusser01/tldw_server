@@ -116,6 +116,7 @@ export const ACPPlaygroundContent: React.FC = () => {
   const upsertSessionsFromServerList = useACPSessionsStore((s) => s.upsertSessionsFromServerList)
   const applySessionDetail = useACPSessionsStore((s) => s.applySessionDetail)
   const applySessionUsage = useACPSessionsStore((s) => s.applySessionUsage)
+  const invalidateExpiredSessionCache = useACPSessionsStore((s) => s.invalidateExpiredSessionCache)
   const setActiveSession = useACPSessionsStore((s) => s.setActiveSession)
   const globalError = useACPSessionsStore((s) => s.globalError)
   const setGlobalError = useACPSessionsStore((s) => s.setGlobalError)
@@ -192,20 +193,53 @@ export const ACPPlaygroundContent: React.FC = () => {
     }
   }, [restClient, upsertSessionsFromServerList])
 
+  const isActiveLinkedSession = Boolean(
+    activeSession?.hasMacroOrigin
+    || activeSession?.linkedRunId
+    || activeSession?.linkedRootSessionId
+  )
+  const isActiveHistoryExpired = activeSession?.linkedHistoryStatus === "expired"
+  const activeLinkedRef = React.useRef(isActiveLinkedSession)
+  React.useEffect(() => {
+    activeLinkedRef.current = isActiveLinkedSession
+  }, [isActiveLinkedSession])
+
   // Single ACP connection shared across chat + modal actions.
   const {
     state,
     isConnected,
     error: websocketError,
     reconnectInfo,
+    pendingPromptState,
     connect,
     sendPrompt,
+    retryPendingPrompt,
     cancel,
     approvePermission,
     denyPermission,
   } = useACPSession({
-    sessionId: activeSession?.runtimeAvailable === false ? undefined : activeSessionId ?? undefined,
-    autoConnect: Boolean(activeSession && activeSession.runtimeAvailable !== false && connectionConfig),
+    sessionId:
+      activeSession?.runtimeAvailable === false || isActiveHistoryExpired
+        ? undefined
+        : activeSessionId ?? undefined,
+    autoConnect: Boolean(
+      activeSession
+      && activeSession.runtimeAvailable !== false
+      && !isActiveHistoryExpired
+      && connectionConfig
+    ),
+    isLinkedSession: isActiveLinkedSession,
+    linkedGeneration: activeSession?.linkedGeneration ?? null,
+    restClient,
+    onHistoryExpired: (expiredSessionId) => {
+      if (expiredSessionId) {
+        invalidateExpiredSessionCache(expiredSessionId)
+      }
+      setGlobalError("Macro branch history has expired.")
+    },
+    onPromptRecovered: () => {
+      setCompletedTurnRevision((revision) => revision + 1)
+    },
     onConnected: (message) => {
       updateSessionState(message.session_id, "connected")
       setGlobalError(null)
@@ -253,8 +287,9 @@ export const ACPPlaygroundContent: React.FC = () => {
   })
 
   const submitPrompt: typeof sendPrompt = (messages) => {
-    sendPrompt(messages)
-    if (activeSessionId) addUpdate(activeSessionId, { type: "prompt_start", data: {} })
+    const sent = sendPrompt(messages)
+    if (sent && activeSessionId) addUpdate(activeSessionId, { type: "prompt_start", data: {} })
+    return sent
   }
 
   // Cleanup expired sessions on mount
@@ -350,6 +385,28 @@ export const ACPPlaygroundContent: React.FC = () => {
 
         if (detailResult.status === "fulfilled") {
           applySessionDetail(detailResult.value)
+        } else {
+          const reason = detailResult.reason as {
+            status?: number
+            code?: string
+            errorCode?: string
+            message?: string
+          } | null
+          const errCode = reason?.errorCode || reason?.code
+          if (errCode === "history_expired") {
+            invalidateExpiredSessionCache(activeSessionId)
+            setGlobalError("Macro branch history has expired.")
+          } else if (
+            activeLinkedRef.current
+            && (reason?.status === 403 || reason?.status === 404)
+          ) {
+            invalidateExpiredSessionCache(activeSessionId)
+            setGlobalError(
+              reason?.status === 403
+                ? "You no longer have permission to view this macro branch history."
+                : "Macro branch session could not be found."
+            )
+          }
         }
         if (usageResult.status === "fulfilled") {
           applySessionUsage(usageResult.value)
@@ -364,7 +421,7 @@ export const ACPPlaygroundContent: React.FC = () => {
     return () => {
       cancelled = true
     }
-  }, [activeSessionId, restClient, applySessionDetail, applySessionUsage, completedTurnRevision])
+  }, [activeSessionId, restClient, applySessionDetail, applySessionUsage, invalidateExpiredSessionCache, setGlobalError, completedTurnRevision])
 
   const handleToggleLeftPane = () => {
     if (!isDesktop) {
@@ -498,6 +555,8 @@ export const ACPPlaygroundContent: React.FC = () => {
           sendPrompt={submitPrompt}
           cancel={cancel}
           reconnectInfo={reconnectInfo}
+          pendingPromptState={pendingPromptState}
+          onRetryPendingPrompt={retryPendingPrompt}
         />
       ),
     },
@@ -636,6 +695,8 @@ export const ACPPlaygroundContent: React.FC = () => {
             sendPrompt={submitPrompt}
             cancel={cancel}
             reconnectInfo={reconnectInfo}
+            pendingPromptState={pendingPromptState}
+            onRetryPendingPrompt={retryPendingPrompt}
           />
         </main>
 

@@ -342,6 +342,9 @@ export interface ACPWSPromptCompleteMessage {
   stop_reason?: string
   raw_result: Record<string, unknown>
   usage?: ACPTokenUsage | null
+  receipt_id?: string | null
+  turn_id?: string | null
+  receipt_state?: string | null
 }
 
 export interface ACPWSPromptSettledMessage {
@@ -430,6 +433,9 @@ export interface ACPWSPromptMessage {
   type: "prompt"
   session_id: string
   command_id?: string
+  idempotency_key?: string
+  generation?: number
+  operation_id?: string
   prompt: Array<{
     role: "system" | "user" | "assistant"
     content: string
@@ -484,6 +490,9 @@ export interface ACPSessionNewResponse {
 
 export interface ACPSessionPromptRequest {
   session_id: string
+  idempotency_key?: string
+  generation?: number
+  operation_id?: string
   prompt: Array<{
     role: "system" | "user" | "assistant"
     content: string
@@ -494,6 +503,21 @@ export interface ACPSessionPromptResponse {
   stop_reason?: string
   raw_result: Record<string, unknown>
   usage?: ACPTokenUsage | null
+  receipt_id?: string | null
+  turn_id?: string | null
+  receipt_state?: string | null
+  generation?: number
+}
+
+export interface ACPPromptOperationStatusResponse {
+  operation_id: string
+  session_id: string
+  generation: number
+  state: "pending" | "completed" | "recovery_required"
+  turn_id?: string | null
+  error_code?: string | null
+  runtime_state: "not_created" | "creating" | "active" | "stopping" | "stopped" | "unknown"
+  updated_at?: string | null
 }
 
 export interface ACPSessionCancelRequest {
@@ -502,6 +526,7 @@ export interface ACPSessionCancelRequest {
 
 export interface ACPSessionCloseRequest {
   session_id: string
+  reason?: string
 }
 
 export interface ACPSessionUpdatesResponse {
@@ -568,6 +593,12 @@ export interface ACPSessionListItem {
   policy_provenance_summary?: Record<string, unknown> | null
   policy_refresh_error?: string | null
   forked_from?: string | null
+  linked_run_id?: string | null
+  linked_branch_id?: string | null
+  linked_generation?: number | null
+  linked_root_session_id?: string | null
+  linked_history_status?: string | null
+  has_macro_origin?: boolean
 }
 
 export interface ACPSessionListResponse {
@@ -632,11 +663,49 @@ export interface ACPSession {
   messageCount?: number
   usage?: ACPTokenUsage | null
   lastActivityAt?: Date | null
+  linkedRunId?: string | null
+  linkedBranchId?: string | null
+  linkedGeneration?: number | null
+  linkedRootSessionId?: string | null
+  linkedHistoryStatus?: string | null
+  hasMacroOrigin?: boolean
   updates: ACPUpdate[]
   pendingPermissions: ACPPendingPermission[]
   createdAt: Date
   updatedAt: Date
 }
+
+export const LINKED_FORK_UNSUPPORTED_CODE = "linked_session_fork_unsupported"
+
+export interface LinkedSessionOriginMetadata {
+  hasMacroOrigin?: boolean | null
+  has_macro_origin?: boolean | null
+  linkedRunId?: string | null
+  linked_run_id?: string | null
+  linkedRootSessionId?: string | null
+  linked_root_session_id?: string | null
+}
+
+export const isLinkedMacroSession = (
+  metadata?: LinkedSessionOriginMetadata | null
+): boolean => {
+  if (!metadata) return false
+  return Boolean(
+    metadata.hasMacroOrigin
+    || metadata.has_macro_origin
+    || metadata.linkedRunId
+    || metadata.linked_run_id
+    || metadata.linkedRootSessionId
+    || metadata.linked_root_session_id
+  )
+}
+
+export const getLinkedForkDisabledReason = (
+  metadata?: LinkedSessionOriginMetadata | null
+): string | null =>
+  isLinkedMacroSession(metadata)
+    ? `Generic ACP forks are not supported for macro-linked sessions (${LINKED_FORK_UNSUPPORTED_CODE}).`
+    : null
 
 export interface ACPUpdate {
   timestamp: Date

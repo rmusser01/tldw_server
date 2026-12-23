@@ -570,4 +570,43 @@ describe("ChatMacrosSettings", () => {
     expect(errorSpy).not.toHaveBeenCalled()
     errorSpy.mockRestore()
   })
+
+  it("toggles default retain_scratch_branches setting while preserving unrelated settings", async () => {
+    const user = userEvent.setup()
+    render(<ChatMacrosSettings />)
+
+    const toggle = await screen.findByRole("switch", {
+      name: /Retain ACP scratch branches by default/i
+    })
+    expect(toggle).toHaveAttribute("aria-checked", "false")
+
+    await user.click(toggle)
+
+    await waitFor(() =>
+      expect(mocks.updateChatMacroSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          retain_scratch_branches: true,
+          unrelated_setting: { preserve: true }
+        })
+      )
+    )
+    expect(toggle).toHaveAttribute("aria-checked", "true")
+  })
+
+  it("shows retention settings save error on the Macros tab", async () => {
+    const user = userEvent.setup()
+    mocks.updateChatMacroSettings.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      error: "Retention save failed"
+    })
+    render(<ChatMacrosSettings />)
+
+    const toggle = await screen.findByRole("switch", {
+      name: /Retain ACP scratch branches by default/i
+    })
+    await user.click(toggle)
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Retention save failed")
+  })
 })

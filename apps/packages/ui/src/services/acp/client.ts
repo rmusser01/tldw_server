@@ -4,6 +4,7 @@
 
 import type {
   ACPAgentListResponse,
+  ACPPromptOperationStatusResponse,
   ACPSessionDetailResponse,
   ACPSessionForkRequest,
   ACPSessionForkResponse,
@@ -127,18 +128,19 @@ export class ACPRestClient {
         errorBody && typeof errorBody === "object" && "detail" in errorBody
           ? errorBody.detail
           : response.statusText
-      const requestError = new Error(
-        typeof detail === "string" && detail.trim().length > 0
-          ? detail
-          : `HTTP ${response.status}`
-      ) as Error & {
-        status?: number
-        code?: string
-        detail?: unknown
-        details?: unknown
-      }
-      requestError.status = response.status
-      requestError.code =
+      const detailRecord =
+        detail && typeof detail === "object" && !Array.isArray(detail)
+          ? (detail as Record<string, unknown>)
+          : null
+      const detailCode =
+        detailRecord && typeof detailRecord.code === "string" && detailRecord.code.trim().length > 0
+          ? detailRecord.code.trim()
+          : undefined
+      const detailMessage =
+        detailRecord && typeof detailRecord.message === "string" && detailRecord.message.trim().length > 0
+          ? detailRecord.message.trim()
+          : undefined
+      const topLevelCode =
         errorBody && typeof errorBody === "object"
           ? typeof (errorBody as Record<string, unknown>).error_code === "string"
             ? (errorBody as Record<string, unknown>).error_code as string
@@ -146,6 +148,21 @@ export class ACPRestClient {
               ? (errorBody as Record<string, unknown>).code as string
               : undefined
           : undefined
+      const resolvedCode = detailCode ?? topLevelCode
+      const requestError = new Error(
+        typeof detail === "string" && detail.trim().length > 0
+          ? detail
+          : detailMessage ?? resolvedCode ?? `HTTP ${response.status}`
+      ) as Error & {
+        status?: number
+        code?: string
+        errorCode?: string
+        detail?: unknown
+        details?: unknown
+      }
+      requestError.status = response.status
+      requestError.code = resolvedCode
+      requestError.errorCode = resolvedCode
       requestError.detail = detail
       requestError.details = errorBody
       throw requestError
@@ -257,6 +274,19 @@ export class ACPRestClient {
       `/api/v1/acp/sessions/${encodeURIComponent(sessionId)}/updates?limit=${limit}`
     )
     return response.updates
+  }
+
+  /**
+   * Fetch sanitized status receipt for a linked idempotent prompt operation without dispatching
+   */
+  async getPromptOperationStatus(
+    sessionId: string,
+    key: string,
+    generation: number
+  ): Promise<ACPPromptOperationStatusResponse> {
+    return this.request<ACPPromptOperationStatusResponse>(
+      `/api/v1/acp/sessions/${encodeURIComponent(sessionId)}/prompt-operations/${encodeURIComponent(key)}?generation=${encodeURIComponent(String(generation))}`
+    )
   }
 
   /**

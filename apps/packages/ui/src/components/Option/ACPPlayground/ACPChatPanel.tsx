@@ -8,7 +8,7 @@ import remarkGfm from "remark-gfm"
 import rehypeHighlight from "rehype-highlight"
 import { useACPSessionsStore } from "@/store/acp-sessions"
 import type { ACPUpdate, ACPSessionState, ParsedUpdateMessage } from "@/services/acp/types"
-import type { ReconnectInfo } from "@/hooks/useACPSession"
+import type { PendingPromptState, ReconnectInfo } from "@/hooks/useACPSession"
 import { projectACPUpdates } from "@/services/acp/update-projection"
 
 const { TextArea } = Input
@@ -204,11 +204,13 @@ interface ACPChatPanelProps {
   state: ACPSessionState
   isConnected: boolean
   updates: ACPUpdate[]
-  sendPrompt: (messages: Array<{ role: "system" | "user" | "assistant"; content: string }>) => void
+  sendPrompt: (messages: Array<{ role: "system" | "user" | "assistant"; content: string }>) => boolean | void
   cancel: () => void
   connect: () => Promise<void>
   error?: string | null
   reconnectInfo?: ReconnectInfo | null
+  pendingPromptState?: PendingPromptState
+  onRetryPendingPrompt?: () => Promise<unknown> | void
 }
 
 export const ACPChatPanel: React.FC<ACPChatPanelProps> = ({
@@ -220,6 +222,8 @@ export const ACPChatPanel: React.FC<ACPChatPanelProps> = ({
   connect,
   error,
   reconnectInfo,
+  pendingPromptState = "idle",
+  onRetryPendingPrompt,
 }) => {
   const { t } = useTranslation(["playground", "option", "common"])
   const [inputValue, setInputValue] = useState("")
@@ -228,20 +232,35 @@ export const ACPChatPanel: React.FC<ACPChatPanelProps> = ({
 
   // Store
   const activeSessionId = useACPSessionsStore((s) => s.activeSessionId)
-  const runtimeUnavailable = useACPSessionsStore((s) =>
-    s.activeSessionId ? s.sessions[s.activeSessionId]?.runtimeAvailable === false : false
+  const activeSession = useACPSessionsStore((s) =>
+    s.activeSessionId ? s.sessions[s.activeSessionId] : undefined
   )
+  const runtimeUnavailable = activeSession?.runtimeAvailable === false
+  const isLinkedSession = Boolean(
+    activeSession?.hasMacroOrigin
+    || activeSession?.linkedRunId
+    || activeSession?.linkedRootSessionId
+  )
+  const isHistoryExpired = activeSession?.linkedHistoryStatus === "expired"
+  const inputBlocked =
+    !isConnected
+    || runtimeUnavailable
+    || isHistoryExpired
+    || pendingPromptState !== "idle"
+  const visibleUpdates = isHistoryExpired ? [] : updates
 
   // Auto-scroll to bottom
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: smoothScrollBehavior() })
-  }, [updates])
+  }, [visibleUpdates])
 
   const handleSend = () => {
-    if (!inputValue.trim() || !isConnected || runtimeUnavailable) return
+    if (!inputValue.trim() || inputBlocked) return
 
-    sendPrompt([{ role: "user", content: inputValue.trim() }])
-    setInputValue("")
+    const sent = sendPrompt([{ role: "user", content: inputValue.trim() }])
+    if (sent !== false) {
+      setInputValue("")
+    }
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -252,12 +271,12 @@ export const ACPChatPanel: React.FC<ACPChatPanelProps> = ({
   }
 
   const handleCancel = () => {
-    if (runtimeUnavailable) return
+    if (runtimeUnavailable || isHistoryExpired) return
     cancel()
   }
 
   const handleReconnect = async () => {
-    if (runtimeUnavailable) return
+    if (runtimeUnavailable || isHistoryExpired) return
     setIsReconnecting(true)
     try {
       await connect()
@@ -266,7 +285,7 @@ export const ACPChatPanel: React.FC<ACPChatPanelProps> = ({
     }
   }
 
-  const isRunning = !runtimeUnavailable && (state === "running" || state === "waiting_permission")
+  const isRunning = !runtimeUnavailable && !isHistoryExpired && (state === "running" || state === "waiting_permission")
 
   // No active session
   if (!activeSessionId) {
@@ -291,7 +310,7 @@ export const ACPChatPanel: React.FC<ACPChatPanelProps> = ({
   }
 
   // Connecting
-  if (state === "connecting" && !runtimeUnavailable) {
+  if (state === "connecting" && !runtimeUnavailable && !isHistoryExpired) {
     return (
       <div className="flex h-full items-center justify-center">
         <div className="text-center">
@@ -306,22 +325,68 @@ export const ACPChatPanel: React.FC<ACPChatPanelProps> = ({
 
   return (
     <div className="flex h-full flex-col">
+      {isHistoryExpired ? (
+        <div
+          className="border-b border-danger/30 bg-danger/10 px-4 py-2 text-xs text-danger"
+          role="alert"
+        >
+          {t(
+            "playground:acp.linkedHistoryExpired",
+            "Macro branch history has expired and cached messages were cleared."
+          )}
+        </div>
+      ) : isLinkedSession ? (
+        <div
+          className="border-b border-border bg-surface2 px-4 py-2 text-xs text-text-muted"
+          role="status"
+        >
+          {typeof activeSession?.linkedGeneration === "number" && activeSession.linkedGeneration > 0
+            ? `Macro branch continuation (Gen ${activeSession.linkedGeneration}) — history and lineage only (fresh runtime; no tool/workspace checkpoints).`
+            : "Macro branch continuation — history and lineage only (fresh runtime; no tool/workspace checkpoints)."}
+        </div>
+      ) : null}
+
+      {!isHistoryExpired && pendingPromptState === "recovery_required" ? (
+        <div
+          className="border-b border-danger/30 bg-danger/10 px-4 py-2 text-xs text-danger"
+          role="alert"
+        >
+          Recovery required: the previous prompt turn did not confirm completion and was not automatically re-sent.
+        </div>
+      ) : null}
+
+      {!isHistoryExpired && (pendingPromptState === "pending" || (pendingPromptState === "sent" && !isConnected)) ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-warning/30 bg-warning/10 px-4 py-2 text-xs text-warning"
+          role="status"
+        >
+          <span>Pending prompt acknowledgement — checking existing turn status without re-sending.</span>
+          {onRetryPendingPrompt ? (
+            <Button size="small" onClick={() => void onRetryPendingPrompt()}>
+              Check prompt status
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Messages area */}
       <div className="custom-scrollbar flex-1 overflow-y-auto p-4">
-        {updates.length === 0 ? (
+        {visibleUpdates.length === 0 ? (
           <div className="flex h-full items-center justify-center">
             <div className="text-center text-text-muted">
               <Bot className="mx-auto h-12 w-12 opacity-50" />
               <p className="mt-4">
-                {runtimeUnavailable
-                  ? t("playground:acp.runtimeUnavailableTitle", "Session runtime unavailable")
-                  : t("playground:acp.startPrompt", "Send a message to start the conversation")}
+                {isHistoryExpired
+                  ? t("playground:acp.linkedHistoryExpiredShort", "Macro branch history has expired.")
+                  : runtimeUnavailable
+                    ? t("playground:acp.runtimeUnavailableTitle", "Session runtime unavailable")
+                    : t("playground:acp.startPrompt", "Send a message to start the conversation")}
               </p>
             </div>
           </div>
         ) : (
           <div className="mx-auto max-w-3xl space-y-4">
-            {projectACPUpdates(updates).map((update, index) => (
+            {projectACPUpdates(visibleUpdates).map((update, index) => (
               <UpdateMessage key={index} update={update} />
             ))}
             <div ref={messagesEndRef} />
@@ -339,7 +404,7 @@ export const ACPChatPanel: React.FC<ACPChatPanelProps> = ({
               onKeyDown={handleKeyDown}
               placeholder={t("playground:acp.inputPlaceholder", "Type your message...")}
               autoSize={{ minRows: 1, maxRows: 6 }}
-              disabled={!isConnected || isRunning || runtimeUnavailable}
+              disabled={inputBlocked || isRunning}
               className="flex-1"
             />
             {isRunning ? (
@@ -356,14 +421,18 @@ export const ACPChatPanel: React.FC<ACPChatPanelProps> = ({
                 type="primary"
                 icon={<Send className="h-4 w-4" />}
                 onClick={handleSend}
-                disabled={!inputValue.trim() || !isConnected || runtimeUnavailable}
+                disabled={!inputValue.trim() || inputBlocked}
               >
                 {t("playground:acp.send", "Send")}
               </Button>
             )}
           </div>
 
-          {runtimeUnavailable ? (
+          {isHistoryExpired ? (
+            <div className="mt-2 text-xs text-danger" role="status">
+              {t("playground:acp.linkedHistoryExpiredFooter", "Expired macro branch history cannot be continued.")}
+            </div>
+          ) : runtimeUnavailable ? (
             <div className="mt-2 text-xs text-warning" role="status">
               {t("playground:acp.runtimeUnavailableHistory", "Session runtime unavailable. Stored history remains available; create a new session to continue.")}
             </div>
