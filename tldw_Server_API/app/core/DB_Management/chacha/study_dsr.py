@@ -1,10 +1,11 @@
 """Authoritative Data Subject Request (DSR) count, export, and erasure for ChaCha study tables.
 
-Covers every ChaCha study table placed under PostgreSQL RLS (decks, flashcards,
-templates, review history/sessions, assets, deck shares, study packs/cards/job
-receipts, citations, flashcard keywords, source-review plans/occurrences, and
-study suggestion snapshots/generation links) on both per-user SQLite and shared
-PostgreSQL backends.
+Covers every ChaCha study table (study assistant threads/messages, quizzes,
+questions, attempts, remediation conversions, research study outputs, decks,
+flashcards, templates, review history/sessions, assets, deck shares, study
+packs/cards/job receipts, citations, flashcard keywords, source-review
+plans/occurrences, and study suggestion snapshots/generation links) on both
+per-user SQLite and shared PostgreSQL backends.
 """
 
 from __future__ import annotations
@@ -18,10 +19,19 @@ from pathlib import Path
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.sqlite_policy import configure_sqlite_connection
 
 # Ordered child-before-parent so hard deletion satisfies foreign keys on both
-# SQLite (PRAGMA foreign_keys = ON) and PostgreSQL.
+# SQLite (PRAGMA foreign_keys = ON) and PostgreSQL without relying on implicit
+# cascades that would undercount erased rows.
 STUDY_DSR_TABLES_DELETE_ORDER: tuple[str, ...] = (
+    "study_assistant_messages",
+    "study_assistant_threads",
+    "quiz_remediation_conversions",
+    "quiz_attempts",
+    "quiz_questions",
+    "quizzes",
+    "research_study_outputs",
     "flashcard_keywords",
     "flashcard_citations",
     "study_pack_cards",
@@ -41,20 +51,30 @@ STUDY_DSR_TABLES_DELETE_ORDER: tuple[str, ...] = (
 )
 
 # Tables that carry a direct client_id owner column (every study table except
-# the parent-scoped join table flashcard_keywords).
+# parent-scoped flashcard_keywords and owner_user_id-scoped research_study_outputs).
 _CLIENT_ID_STUDY_TABLES: frozenset[str] = frozenset(
-    table for table in STUDY_DSR_TABLES_DELETE_ORDER if table != "flashcard_keywords"
+    table
+    for table in STUDY_DSR_TABLES_DELETE_ORDER
+    if table not in {"flashcard_keywords", "research_study_outputs"}
 )
 
 # Sync log entity names emitted by study-table triggers.
 _STUDY_SYNC_LOG_ENTITIES: tuple[str, ...] = tuple(
     table
     for table in STUDY_DSR_TABLES_DELETE_ORDER
-    if table not in {"flashcard_keywords", "study_pack_job_receipts"}
+    if table
+    not in {
+        "flashcard_keywords",
+        "study_pack_job_receipts",
+        "research_study_outputs",
+        "study_assistant_messages",
+        "quiz_attempts",
+        "quiz_remediation_conversions",
+    }
 )
 
 
-def _json_safe_value(value: Any) -> Any:
+def json_safe_value(value: Any) -> Any:
     """Convert SQLite/PostgreSQL cell values into JSON-serializable primitives."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
@@ -68,6 +88,9 @@ def _json_safe_value(value: Any) -> Any:
     if isinstance(value, decimal.Decimal):
         return float(value)
     return str(value)
+
+
+_json_safe_value = json_safe_value
 
 
 def _existing_tables_on_conn(conn: Any, *, is_postgres: bool) -> set[str]:
@@ -92,6 +115,8 @@ def _owner_filter_sql(
     """Return ``(where_clause, params)`` scoping ``table`` to ``owner`` on PostgreSQL."""
     if not is_postgres:
         return "", ()
+    if table == "research_study_outputs":
+        return " WHERE owner_user_id = ?", (owner,)
     if table == "flashcard_keywords":
         return (
             " WHERE EXISTS ("
@@ -241,6 +266,6 @@ def erase_study_data_sqlite(path: Path) -> dict[str, int]:
     if not path.exists():
         return {}
     with closing(sqlite3.connect(path)) as conn:
-        conn.execute("PRAGMA foreign_keys = ON")
+        configure_sqlite_connection(conn, use_wal=False, synchronous=None)
         with conn:
             return _erase_study_data_on_conn(conn, is_postgres=False, owner="")

@@ -769,7 +769,7 @@ async def execute_data_subject_request(
     request: Request,
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> dict[str, Any]:
-    """Execute a recorded DSR erasure request."""
+    """Execute a recorded DSR erasure or export request."""
     try:
         _, requests_repo = await _build_dsr_repos()
         await requests_repo.ensure_schema()
@@ -824,6 +824,7 @@ async def execute_data_subject_request(
             resource_id=str(request_id),
             action="data_subject_request.execute",
             metadata={
+                "request_type": request_type,
                 "resolved_user_id": resolved_user_id,
                 "selected_categories": selected_categories,
                 "status": result.get("status"),

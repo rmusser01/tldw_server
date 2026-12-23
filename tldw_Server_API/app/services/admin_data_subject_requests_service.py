@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -23,10 +24,12 @@ from tldw_Server_API.app.core.DB_Management.chacha.study_dsr import (
     erase_study_data_sqlite,
     export_study_data,
     export_study_data_sqlite,
+    json_safe_value,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_chat_startup_privacy import (
     count_workspace_chat_startup_messages,
     erase_workspace_chat_startup_chats,
+    export_workspace_chat_startup_chats,
     has_workspace_chat_startup_receipts,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
@@ -190,6 +193,18 @@ async def _count_notes(user_id: int) -> int:
     )
 
 
+def _get_study_postgres_backend():
+    """Return the configured PostgreSQL content backend, failing closed if unavailable."""
+    from tldw_Server_API.app.core.config import load_comprehensive_config
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.content_backend import get_content_backend
+
+    pg_backend = get_content_backend(load_comprehensive_config())
+    if pg_backend is None or pg_backend.backend_type != BackendType.POSTGRESQL:
+        raise DataSubjectRequestCoverageUnavailableError("PostgreSQL content backend is unavailable for study DSR")
+    return pg_backend
+
+
 def _open_study_chacha_db(user_id: int, *, backend: Any | None = None):
     """Open an owner-bound ChaCha DB for study DSR operations without creating missing SQLite files."""
     from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -197,14 +212,17 @@ def _open_study_chacha_db(user_id: int, *, backend: Any | None = None):
     if backend is not None:
         return CharactersRAGDB(db_path=":memory:", client_id=str(user_id), backend=backend)
 
-    is_postgres = _notes_content_backend_is_postgres()
+    if _notes_content_backend_is_postgres():
+        pg_backend = _get_study_postgres_backend()
+        return CharactersRAGDB(db_path=":memory:", client_id=str(user_id), backend=pg_backend)
+
     path = DatabasePaths.get_chacha_db_path(user_id)
-    if not is_postgres and not path.exists():
+    if not path.exists():
         return None
     return CharactersRAGDB(
         db_path=str(path),
         client_id=str(user_id),
-        require_existing_sqlite=not is_postgres,
+        require_existing_sqlite=True,
     )
 
 
@@ -218,13 +236,25 @@ def _close_study_chacha_db(db: Any, *, shared_backend: bool = False) -> None:
 
 
 def _count_study_data_sync(user_id: int, *, backend: Any | None = None) -> int:
-    if backend is None and not _notes_content_backend_is_postgres():
-        path = DatabasePaths.get_chacha_db_path(user_id)
+    try:
+        is_postgres = backend is not None or _notes_content_backend_is_postgres()
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise DataSubjectRequestCoverageUnavailableError(
+            f"DSR study backend configuration unavailable for user {user_id}: {exc}"
+        ) from exc
+    if not is_postgres:
         try:
+            path = DatabasePaths.get_chacha_db_path(user_id)
+            if not path.exists():
+                raise DataSubjectRequestCoverageUnavailableError(
+                    f"DSR subject store missing for {path}"
+                )
             return count_study_data_sqlite(path)
-        except sqlite3.Error as exc:
+        except DataSubjectRequestCoverageUnavailableError:
+            raise
+        except (OSError, ValueError, sqlite3.Error) as exc:
             raise DataSubjectRequestCoverageUnavailableError(
-                f"DSR study count failed for {path}: {exc}"
+                f"DSR study count failed for user {user_id}: {exc}"
             ) from exc
     try:
         db = _open_study_chacha_db(user_id, backend=backend)
@@ -781,14 +811,20 @@ async def _export_study_data(user_id: int, *, backend: Any | None = None) -> dic
 
 def _sqlite_select_all_sync(path: Path, query: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     if not path.exists():
-        return []
-    with sqlite3.connect(path) as conn:
+        raise DataSubjectRequestCoverageUnavailableError(
+            f"DSR subject store missing for {path}"
+        )
+    with closing(sqlite3.connect(path)) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(query, params).fetchall()
-        return [dict(row) for row in rows]
+        return [{k: json_safe_value(v) for k, v in dict(row).items()} for row in rows]
 
 
 async def _export_media_records(user_id: int) -> list[dict[str, Any]]:
+    if _notes_content_backend_is_postgres():
+        raise DataSubjectRequestCoverageUnavailableError(
+            "PostgreSQL DSR export is not implemented for media_records"
+        )
     return await asyncio.to_thread(
         _sqlite_select_all_sync,
         DatabasePaths.get_media_db_path(user_id),
@@ -797,7 +833,13 @@ async def _export_media_records(user_id: int) -> list[dict[str, Any]]:
 
 
 async def _export_chat_messages(user_id: int) -> dict[str, list[dict[str, Any]]]:
+    if _notes_content_backend_is_postgres():
+        raise DataSubjectRequestCoverageUnavailableError(
+            "PostgreSQL DSR export is not implemented for chat_messages"
+        )
     path = DatabasePaths.get_chacha_db_path(user_id)
+    if await asyncio.to_thread(_has_workspace_chat_startup_receipts, path):
+        return await asyncio.to_thread(export_workspace_chat_startup_chats, path, str(user_id))
     conversations = await asyncio.to_thread(
         _sqlite_select_all_sync,
         path,
@@ -815,6 +857,10 @@ async def _export_chat_messages(user_id: int) -> dict[str, list[dict[str, Any]]]
 
 
 async def _export_notes(user_id: int) -> list[dict[str, Any]]:
+    if _notes_content_backend_is_postgres():
+        raise DataSubjectRequestCoverageUnavailableError(
+            "PostgreSQL DSR export is not implemented for notes"
+        )
     return await asyncio.to_thread(
         _sqlite_select_all_sync,
         DatabasePaths.get_chacha_db_path(user_id),
@@ -823,9 +869,10 @@ async def _export_notes(user_id: int) -> list[dict[str, Any]]:
 
 
 async def _export_audit_events(user_id: int) -> list[dict[str, Any]]:
-    from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import _resolve_audit_storage_mode
+    from tldw_Server_API.app.core.Audit.storage_mode import resolve_audit_storage_mode
+    from tldw_Server_API.app.core.config import settings
 
-    shared_mode = _resolve_audit_storage_mode() == "shared"
+    shared_mode = resolve_audit_storage_mode(settings) == "shared"
     path = (
         DatabasePaths.get_shared_audit_db_path()
         if shared_mode

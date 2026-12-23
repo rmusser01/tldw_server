@@ -609,3 +609,91 @@ async def test_media_only_preview_and_intake_reject_non_equivalent_replay(monkey
         assert collision.status_code == 409
         assert collision.json() == {"detail": "client_request_id_conflict"}
         assert calls == [subject, subject, subject, other]
+
+
+@pytest.mark.asyncio
+async def test_execute_endpoint_runs_export_and_erasure_and_rejects_access(monkeypatch, tmp_path, fresh_services):
+    from tldw_Server_API.app.api.v1.endpoints.admin import admin_data_ops
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+
+    _setup_env(tmp_path)
+    await _reset_auth_state()
+    user_id = await _seed_user(username="exec_subject", email="exec@example.com")
+    _seed_subject_store_data(
+        tmp_path=tmp_path,
+        user_id=user_id,
+        media_count=1,
+        note_count=1,
+        message_count=1,
+        audit_count=1,
+    )
+    # Replace minimal ChaCha DB with a full schema DB containing a deck so study_data has rows.
+    chacha_path = DatabasePaths.get_chacha_db_path(user_id)
+    chacha_path.unlink(missing_ok=True)
+    study_db = CharactersRAGDB(chacha_path, client_id=str(user_id))
+    try:
+        study_db.flashcard_store.add_deck("HTTP Export Deck")
+    finally:
+        study_db.close_all_connections()
+
+    emitted: list[dict[str, object]] = []
+
+    async def _fake_emit(*args, **kwargs):
+        emitted.append(kwargs)
+
+    monkeypatch.setattr(admin_data_ops, "_emit_admin_audit_event", _fake_emit)
+    headers = {"X-API-KEY": os.environ["SINGLE_USER_API_KEY"]}
+
+    with TestClient(app, headers=headers) as client:
+        access_rec = client.post(
+            "/api/v1/admin/data-subject-requests",
+            json={
+                "client_request_id": "exec-access-1",
+                "requester_identifier": "exec@example.com",
+                "request_type": "access",
+                "categories": ["study_data"],
+            },
+        )
+        assert access_rec.status_code == 200, access_rec.text
+        access_id = access_rec.json()["item"]["id"]
+        access_exec = client.post(f"/api/v1/admin/data-subject-requests/{access_id}/execute")
+        assert access_exec.status_code == 400
+        assert access_exec.json()["detail"] == "only_erasure_or_export_requests_can_be_executed"
+
+        export_rec = client.post(
+            "/api/v1/admin/data-subject-requests",
+            json={
+                "client_request_id": "exec-export-1",
+                "requester_identifier": "exec@example.com",
+                "request_type": "export",
+                "categories": ["study_data"],
+            },
+        )
+        assert export_rec.status_code == 200, export_rec.text
+        export_id = export_rec.json()["item"]["id"]
+        export_exec = client.post(f"/api/v1/admin/data-subject-requests/{export_id}/execute")
+        assert export_exec.status_code == 200, export_exec.text
+        export_payload = export_exec.json()
+        assert export_payload["status"] == "completed"
+        assert export_payload["categories"]["study_data"]["decks"][0]["name"] == "HTTP Export Deck"
+        assert client.post(f"/api/v1/admin/data-subject-requests/{export_id}/execute").status_code == 409
+
+        erasure_rec = client.post(
+            "/api/v1/admin/data-subject-requests",
+            json={
+                "client_request_id": "exec-erasure-1",
+                "requester_identifier": "exec@example.com",
+                "request_type": "erasure",
+                "categories": ["study_data"],
+            },
+        )
+        assert erasure_rec.status_code == 200, erasure_rec.text
+        erasure_id = erasure_rec.json()["item"]["id"]
+        erasure_exec = client.post(f"/api/v1/admin/data-subject-requests/{erasure_id}/execute")
+        assert erasure_exec.status_code == 200, erasure_exec.text
+        assert erasure_exec.json()["status"] == "completed"
+        assert erasure_exec.json()["categories"]["study_data"]["deleted_count"] >= 1
+
+    exec_events = [evt for evt in emitted if evt.get("action") == "data_subject_request.execute"]
+    assert [evt["metadata"]["request_type"] for evt in exec_events] == ["export", "erasure"]

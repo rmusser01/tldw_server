@@ -8,9 +8,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseBackend
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend
 from tldw_Server_API.app.core.DB_Management.chacha.study_dsr import (
     STUDY_DSR_TABLES_DELETE_ORDER,
+    _STUDY_SYNC_LOG_ENTITIES,
     count_study_data,
     erase_study_data,
     export_study_data,
@@ -19,6 +20,24 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.services import admin_data_subject_requests_service as service
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+
+def _count_study_sync_log(db: CharactersRAGDB) -> int:
+    placeholders = ", ".join("?" for _ in _STUDY_SYNC_LOG_ENTITIES)
+    with db.transaction() as conn:
+        if db.backend_type == BackendType.POSTGRESQL:
+            row = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM sync_log WHERE entity IN ({placeholders}) AND client_id = ?",  # nosec B608 -- fixed placeholders
+                (*_STUDY_SYNC_LOG_ENTITIES, str(db.client_id)),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM sync_log WHERE entity IN ({placeholders})",  # nosec B608 -- fixed placeholders
+                _STUDY_SYNC_LOG_ENTITIES,
+            ).fetchone()
+    if row is None:
+        return 0
+    return int(row["cnt"] if isinstance(row, dict) else row[0])
 
 
 def _seed_all_study_tables(db: CharactersRAGDB, label: str) -> None:
@@ -91,12 +110,117 @@ def _seed_all_study_tables(db: CharactersRAGDB, label: str) -> None:
         selection_fingerprint=f"{label.lower()}-fp",
     )
 
+    # Seed quizzes, quiz_questions, quiz_attempts, quiz_remediation_conversions,
+    # study_assistant_threads/messages (both flashcard + quiz contexts), and research_study_outputs.
+    quiz, questions = db.quiz_store.create_quiz_with_questions(
+        {"name": f"{label} private quiz", "description": f"{label} quiz desc", "client_id": db.client_id},
+        [
+            {
+                "question_type": "true_false",
+                "question_text": f"{label} quiz question?",
+                "correct_answer": "true",
+                "client_id": db.client_id,
+            }
+        ],
+    )
+    quiz_id = int(quiz["id"])
+    question_id = int(questions[0]["id"])
+    is_pg = db.backend_type == BackendType.POSTGRESQL
+    now_iso = "2026-12-22T00:00:00Z"
+    workspace_id = f"ws-{label.lower()}-{db.client_id}"
+    with db.transaction() as conn:
+        if is_pg:
+            attempt_row = conn.execute(
+                "INSERT INTO quiz_attempts(quiz_id, total_possible, client_id) VALUES (?, ?, ?) RETURNING id",
+                (quiz_id, 1, db.client_id),
+            ).fetchone()
+            attempt_id = int(attempt_row["id"])
+        else:
+            attempt_id = int(
+                conn.execute(
+                    "INSERT INTO quiz_attempts(quiz_id, total_possible, client_id) VALUES (?, ?, ?)",
+                    (quiz_id, 1, db.client_id),
+                ).lastrowid
+            )
+        conn.execute(
+            """
+            INSERT INTO quiz_remediation_conversions(
+                attempt_id, quiz_id, question_id, status, target_deck_id,
+                target_deck_name_snapshot, flashcard_count, flashcard_uuids_json, client_id
+            ) VALUES (?, ?, ?, 'active', ?, ?, 1, ?, ?)
+            """,
+            (attempt_id, quiz_id, question_id, deck, f"{label} private deck", json.dumps([card_uuid]), db.client_id),
+        )
+        if is_pg:
+            fc_thread_id = int(
+                conn.execute(
+                    "INSERT INTO study_assistant_threads(context_type, flashcard_uuid, client_id) "
+                    "VALUES ('flashcard', ?, ?) RETURNING id",
+                    (card_uuid, db.client_id),
+                ).fetchone()["id"]
+            )
+            qz_thread_id = int(
+                conn.execute(
+                    "INSERT INTO study_assistant_threads(context_type, quiz_attempt_id, question_id, client_id) "
+                    "VALUES ('quiz_attempt_question', ?, ?, ?) RETURNING id",
+                    (attempt_id, question_id, db.client_id),
+                ).fetchone()["id"]
+            )
+        else:
+            fc_thread_id = int(
+                conn.execute(
+                    "INSERT INTO study_assistant_threads(context_type, flashcard_uuid, client_id) "
+                    "VALUES ('flashcard', ?, ?)",
+                    (card_uuid, db.client_id),
+                ).lastrowid
+            )
+            qz_thread_id = int(
+                conn.execute(
+                    "INSERT INTO study_assistant_threads(context_type, quiz_attempt_id, question_id, client_id) "
+                    "VALUES ('quiz_attempt_question', ?, ?, ?)",
+                    (attempt_id, question_id, db.client_id),
+                ).lastrowid
+            )
+        for thread_id, prompt_text in (
+            (fc_thread_id, f"{label} flashcard mnemonic"),
+            (qz_thread_id, f"{label} quiz explanation"),
+        ):
+            conn.execute(
+                """
+                INSERT INTO study_assistant_messages(
+                    thread_id, role, action_type, input_modality, content, client_id
+                ) VALUES (?, 'user', 'explain', 'text', ?, ?)
+                """,
+                (thread_id, prompt_text, db.client_id),
+            )
+        conn.execute(
+            "INSERT INTO workspaces(id, name, client_id) VALUES (?, ?, ?)",
+            (workspace_id, f"{label} Workspace", db.client_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO research_study_outputs(
+                owner_user_id, workspace_id, operation_id, request_fingerprint,
+                output_kind, owner_id, generation_json, created_at
+            ) VALUES (?, ?, ?, ?, 'flashcards', ?, ?, ?)
+            """,
+            (
+                str(db.client_id),
+                workspace_id,
+                f"op-{label.lower()}",
+                "a" * 64,
+                deck,
+                json.dumps({"deck": f"{label} private deck"}),
+                now_iso,
+            ),
+        )
+
 
 async def test_sqlite_dsr_export_and_erasure_cover_every_study_table(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """SQLite DSR preview, export, and erasure cover all 16 study tables and preserve other users."""
+    """SQLite DSR preview, export, and erasure cover all 23 study tables, purge sync_log, and preserve other users."""
     monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setattr(service, "_notes_content_backend_is_postgres", lambda: False)
@@ -104,16 +228,22 @@ async def test_sqlite_dsr_export_and_erasure_cover_every_study_table(
     alice_db = CharactersRAGDB(tmp_path / "study-701.db", client_id="701")
     bob_db = CharactersRAGDB(tmp_path / "study-702.db", client_id="702")
     dbs = {701: alice_db, 702: bob_db}
-    monkeypatch.setattr(service.DatabasePaths, "get_chacha_db_path", lambda uid: dbs[uid].db_path)
+    monkeypatch.setattr(service.DatabasePaths, "get_chacha_db_path", lambda uid: dbs[uid].db_path if uid in dbs else tmp_path / f"missing-{uid}.db")
 
     try:
         _seed_all_study_tables(alice_db, "Alice")
         _seed_all_study_tables(bob_db, "Bob")
 
+        # Preview fails closed when a user's SQLite ChaChaNotes.db is missing.
+        with pytest.raises(service.DataSubjectRequestCoverageUnavailableError):
+            await service._count_study_data(999999)
+
         alice_count = await service._count_study_data(701)
         bob_count_before = await service._count_study_data(702)
         assert alice_count >= len(STUDY_DSR_TABLES_DELETE_ORDER)
         assert bob_count_before >= len(STUDY_DSR_TABLES_DELETE_ORDER)
+        assert _count_study_sync_log(alice_db) > 0
+        assert _count_study_sync_log(bob_db) > 0
 
         # Export via execute_dsr_export covers every study table as JSON-serializable data.
         export_repo = AsyncMock()
@@ -134,9 +264,11 @@ async def test_sqlite_dsr_export_and_erasure_cover_every_study_table(
         serialized = json.dumps(exported_study)
         assert "Alice private deck" in serialized
         assert "Alice secret question" in serialized
+        assert "Alice private quiz" in serialized
+        assert "Alice quiz explanation" in serialized
         assert "Bob private deck" not in serialized
 
-        # Erasure via execute_dsr_erasure removes every study table row for Alice only.
+        # Erasure via execute_dsr_erasure removes every study table row and sync_log entry for Alice only.
         erasure_repo = AsyncMock()
         erasure_result = await service.execute_dsr_erasure(
             request_id=11,
@@ -149,11 +281,13 @@ async def test_sqlite_dsr_export_and_erasure_cover_every_study_table(
         assert erasure_result["categories"]["study_data"]["deleted_count"] == alice_count
 
         assert await service._count_study_data(701) == 0
+        assert _count_study_sync_log(alice_db) == 0
         post_export = await service._export_study_data(701)
         assert all(rows == [] for rows in post_export.values())
 
-        # Bob's study data is completely untouched.
+        # Bob's study data and sync_log are completely untouched.
         assert await service._count_study_data(702) == bob_count_before
+        assert _count_study_sync_log(bob_db) > 0
         bob_export = await service._export_study_data(702)
         assert all(len(bob_export[table]) >= 1 for table in STUDY_DSR_TABLES_DELETE_ORDER)
     finally:
@@ -167,26 +301,33 @@ async def test_postgres_dsr_export_and_erasure_cover_every_study_table_and_prese
     pg_restricted_backend: DatabaseBackend,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """PostgreSQL DSR export and erasure cover all 16 study tables under a restricted role without touching other tenants."""
+    """PostgreSQL DSR export and erasure cover all 23 study tables under a restricted role without touching other tenants."""
     alice_db = CharactersRAGDB(db_path=":memory:", client_id="940001", backend=pg_restricted_backend)
     bob_db = CharactersRAGDB(db_path=":memory:", client_id="940002", backend=pg_restricted_backend)
     try:
         _seed_all_study_tables(alice_db, "AlicePG")
         _seed_all_study_tables(bob_db, "BobPG")
 
+        # Exercise production _open_study_chacha_db / _close_study_chacha_db Postgres path directly.
         monkeypatch.setattr(service, "_notes_content_backend_is_postgres", lambda: True)
-        monkeypatch.setattr(
-            service,
-            "_open_study_chacha_db",
-            lambda uid, *, backend=None: CharactersRAGDB(
-                db_path=":memory:", client_id=str(uid), backend=pg_restricted_backend
-            ),
-        )
+        monkeypatch.setattr(service, "_get_study_postgres_backend", lambda: pg_restricted_backend)
 
         alice_count = await service._count_study_data(940001)
         bob_count_before = await service._count_study_data(940002)
         assert alice_count >= len(STUDY_DSR_TABLES_DELETE_ORDER)
         assert bob_count_before >= len(STUDY_DSR_TABLES_DELETE_ORDER)
+        assert _count_study_sync_log(alice_db) > 0
+        assert _count_study_sync_log(bob_db) > 0
+
+        # Non-Postgres export categories fail closed on PostgreSQL rather than silently returning [].
+        pg_unsupported = await service.execute_dsr_export(
+            request_id=19,
+            user_id=940001,
+            selected_categories=["notes", "chat_messages", "media_records"],
+            dsr_repo=AsyncMock(),
+        )
+        assert pg_unsupported["status"] == "failed"
+        assert set(pg_unsupported["errors"].keys()) == {"notes", "chat_messages", "media_records"}
 
         # Export Alice on shared PostgreSQL: every study table present, zero Bob rows.
         export_result = await service.execute_dsr_export(
@@ -203,9 +344,11 @@ async def test_postgres_dsr_export_and_erasure_cover_every_study_table_and_prese
 
         serialized = json.dumps(exported_study)
         assert "AlicePG private deck" in serialized
+        assert "AlicePG private quiz" in serialized
+        assert "AlicePG quiz explanation" in serialized
         assert "BobPG private deck" not in serialized
 
-        # Erase Alice on shared PostgreSQL: zero Alice study rows left, Bob intact.
+        # Erase Alice on shared PostgreSQL: zero Alice study rows or sync_log left, Bob intact.
         erasure_result = await service.execute_dsr_erasure(
             request_id=21,
             user_id=940001,
@@ -216,8 +359,10 @@ async def test_postgres_dsr_export_and_erasure_cover_every_study_table_and_prese
         assert erasure_result["categories"]["study_data"]["deleted_count"] == alice_count
 
         assert count_study_data(alice_db) == 0
+        assert _count_study_sync_log(alice_db) == 0
         assert all(rows == [] for rows in export_study_data(alice_db).values())
         assert count_study_data(bob_db) == bob_count_before
+        assert _count_study_sync_log(bob_db) > 0
         bob_exported = export_study_data(bob_db)
         assert all(len(bob_exported[table]) >= 1 for table in STUDY_DSR_TABLES_DELETE_ORDER)
         assert erase_study_data(alice_db) == dict.fromkeys(STUDY_DSR_TABLES_DELETE_ORDER, 0)
