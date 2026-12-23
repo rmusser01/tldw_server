@@ -289,7 +289,7 @@ python Helper_Scripts/ci/rg_route_map_lint.py
 - A deleted comparison leaves its used IDs for 24 hours, so an exact retry gets the same answer. The question, findings and history are erased at once.
 - The recovery scan covers 48 hours. The second day removes results left behind by requests that expired.
 - **ADR-080.** A worker that gives its PostgreSQL connection back before the model runs has ended its own database operation. Saving the result needs a new one. Without it, every Claim Ledger recheck also failed on PostgreSQL. Both are fixed, and both have a test through the real worker function.
-- **Lost writes.** `savepoint_transaction()` joins a transaction that an earlier plain read left open on PostgreSQL, and nothing commits it. Decisions, rechecks and comparisons could report success and save nothing. The private stores now use `transaction()`. Other modules use the same helper, see TASK-17739.
+- **Lost writes.** `savepoint_transaction()` joins a transaction that an earlier plain read left open on PostgreSQL, and nothing commits it. Decisions, rechecks and comparisons could report success and save nothing. The private stores now use `transaction()`. The helper itself was fixed afterwards in TASK-17739.
 - **Logs.** The Claims engine and the shared Claims model call logged a provider's message, and that message can quote the private prompt. They now log only the error type. This also protects rechecks.
 - If the switch goes off between saving a result and installing it, the saved result stays private in the owner's database until the next run or until the workspace is deleted.
 - An independent review found nothing critical and six important problems. All six are fixed, each with a test that failed first. What is left is in TASK-17740.

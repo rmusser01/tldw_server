@@ -37,11 +37,7 @@ if TYPE_CHECKING:
 
 
 class OwnerStore:
-    """Private workspace records in the authenticated owner's database.
-
-    Write inside `db.transaction()`, never `savepoint_transaction()`. On PostgreSQL the latter joins a transaction
-    that an earlier plain read in the same request left open, and nothing commits it.
-    """
+    """Private workspace records in the authenticated owner's database."""
 
     def __init__(self, db: CharactersRAGDB) -> None:
         self.db = db

@@ -332,6 +332,7 @@ class PostgreSQLBackend(DatabaseBackend):
         super().__init__(config)
         self._pool_lock = Lock()
         self._managed_tx_depths: dict[int, int] = {}
+        self._begun: set[int] = set()  # Connections whose open transaction a caller started with BEGIN.
         # Track FTS table names to source tables/columns for Postgres.
         self._fts_table_map: dict[str, dict[str, str]] = {}
 
@@ -604,6 +605,14 @@ class PostgreSQLBackend(DatabaseBackend):
         else:
             self._managed_tx_depths[key] = current - 1
 
+    def _note_begin(self, connection: Any, query: str) -> None:
+        """Remember a caller's own BEGIN until a statement starts the connection's next transaction."""
+        key = id(connection)
+        if self._strip_leading_comments(query)[:5].upper() in {"BEGIN", "START"}:
+            self._begun.add(key)
+        elif key in self._begun and connection.info.transaction_status.name == "IDLE":
+            self._begun.discard(key)
+
     @staticmethod
     def _strip_leading_comments(sql: str) -> str:
         """Remove leading SQL comments so keyword detection is reliable."""
@@ -816,6 +825,7 @@ class PostgreSQLBackend(DatabaseBackend):
     def disconnect(self, connection: Any) -> None:
         """Close a PostgreSQL connection."""
         self._managed_tx_depths.pop(id(connection), None)
+        self._begun.discard(id(connection))
         if connection and not connection.closed:
             connection.close()
 
@@ -938,6 +948,7 @@ class PostgreSQLBackend(DatabaseBackend):
         conn, pool = self._borrow_connection(connection)
 
         try:
+            self._note_begin(conn, query)
             cursor = conn.cursor()
             if params:
                 cursor.execute(query, params)
