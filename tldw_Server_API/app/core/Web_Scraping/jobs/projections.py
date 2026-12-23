@@ -95,14 +95,16 @@ def public_job(job: ScrapingJob, *, crawl_outcome: CrawlOutcome | None = None) -
     }
     if crawl_outcome is not None:
         snapshot["crawl_outcome"] = public_crawl_outcome(crawl_outcome)
-    return bounded_snapshot(snapshot, sys.maxsize, redact=True, article_path=("result",))[0]
+    projected: dict[str, Any] = bounded_snapshot(snapshot, sys.maxsize, redact=True, article_path=("result",))[0]
+    return projected
 
 
 def public_progress(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     """Return an allowlisted detached progress snapshot, never resume state."""
-    return bounded_snapshot(
+    projected: dict[str, Any] = bounded_snapshot(
         {key: value for key, value in snapshot.items() if key in _PROGRESS_FIELDS}, sys.maxsize, redact=True
     )[0]
+    return projected
 
 
 class History:

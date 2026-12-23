@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { buildCharacterChatReadiness } from "@/utils/chat-model-availability";
 
@@ -47,14 +47,19 @@ describe("CharacterChatReadinessPanel", () => {
       name: "Character Chat setup status",
     });
     expect(panel).toHaveAttribute("aria-live", "polite");
-    expect(panel).toHaveTextContent(
-      "Choose a chat model before chatting as Ariadne",
-    );
-    expect(panel).toHaveTextContent(
-      "return here to continue with Ariadne",
-    );
+    expect(panel).toHaveClass("border-warn/40", "bg-warn/10");
+    expect(
+      within(panel).getByText("Choose a chat model before chatting as Ariadne"),
+    ).toHaveClass("text-body");
+    expect(
+      within(panel).getByText(/return here to continue with Ariadne/),
+    ).toHaveClass("text-caption");
 
-    fireEvent.click(screen.getByRole("button", { name: "Open model settings" }));
+    const settings = within(panel).getByRole("button", {
+      name: "Open model settings",
+    });
+    expect(settings).toHaveClass("text-caption");
+    fireEvent.click(settings);
     expect(action).toHaveBeenCalledWith("open-model-settings");
   });
 
@@ -96,7 +101,7 @@ describe("CharacterChatReadinessPanel", () => {
               model: "tldw:gpt-4o",
               provider: "openai",
               is_configured: false,
-            } as any,
+            },
           ],
         })}
         characterName="Ariadne"
@@ -136,10 +141,12 @@ describe("CharacterChatReadinessPanel", () => {
     const panel = screen.getByRole("status", {
       name: "Character Chat setup status",
     });
-    expect(panel).toHaveTextContent(
-      "Translated restored character missing-character",
-    );
-    expect(panel).toHaveTextContent("Choose another character or retry loading it.");
+    expect(
+      within(panel).getByText("Translated restored character missing-character"),
+    ).toHaveClass("text-body");
+    expect(
+      within(panel).getByText("Choose another character or retry loading it."),
+    ).toHaveClass("text-caption");
 
     fireEvent.click(screen.getByRole("button", { name: "Choose character" }));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));

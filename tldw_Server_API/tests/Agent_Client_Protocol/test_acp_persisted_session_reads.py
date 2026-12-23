@@ -32,6 +32,9 @@ FOREIGN = "persisted-foreign-session"
 @pytest.fixture(autouse=True)
 def private_storage(tmp_path, monkeypatch):
     """Use supported private database and system-log locations."""
+    # Reused session IDs must not see teardown state from an earlier runtime test.
+    with endpoints._ACP_RECONCILIATION_LOCK:
+        monkeypatch.delitem(endpoints._ACP_RECONCILIATION, OWNED, raising=False)
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     monkeypatch.setenv("MONITORING_ALERTS_DB", str(tmp_path / "monitoring.db"))
     monkeypatch.setenv("SYSTEM_LOG_FILE_PATH", str(tmp_path / "system.log"))

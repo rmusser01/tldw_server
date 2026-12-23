@@ -78,14 +78,10 @@ def _truncate_title(title: str, max_len: int) -> str:
     title = title.strip()
     if len(title) <= max_len:
         return title
-    # Prefer cutting at a word boundary
-    truncated = title[: max_len + 1]
-    # Backtrack to last whitespace to avoid mid-word cuts
-    ws_idx = truncated.rfind(" ")
-    if ws_idx > 0:
-        truncated = truncated[:ws_idx]
-    truncated = truncated.rstrip(" -—:;,.…")
-    return truncated
+    # A space exactly at the limit marks a complete word.
+    boundary = title.rfind(" ", 0, max_len + 1)
+    end = boundary if boundary > 0 else max_len
+    return title[:end].rstrip(" -—:;,.…")
 
 
 def _fallback_timestamp_title(language: str | None) -> str:

@@ -106,13 +106,24 @@ for (const width of [1440, 390]) {
   }
 }
 
-test('Markdown table reflow switches at 400 pixels', async ({ page }) => {
-  await page.setViewportSize({ width: 399, height: 844 });
+test('Markdown table reflow switches at 400 pixels of reading space', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await prepare(page, 'light');
-  const table = page.getByRole('table');
-  await expect(table).toHaveCSS('display', 'block');
+  const region = page.getByRole('region', { name: 'Table: Check, What to look for' });
+  const table = region.getByRole('table');
+  await expect(table).toHaveCSS('display', 'table');
 
-  await page.setViewportSize({ width: 400, height: 844 });
+  await region.evaluate(element => { element.style.width = '399px'; });
+  expect(await region.evaluate(element => element.clientWidth)).toBe(399);
+  await expect(table).toHaveCSS('display', 'block');
+  await expect(table.getByRole('columnheader', { name: 'What to look for' })).toBeAttached();
+  const cell = table.getByRole('cell', { name: 'An independent account of the same claim' });
+  await expect(cell).toBeVisible();
+  expect(await cell.evaluate(element => getComputedStyle(element, '::before').content))
+    .toContain('What to look for');
+
+  await region.evaluate(element => { element.style.width = '400px'; });
+  expect(await region.evaluate(element => element.clientWidth)).toBe(400);
   await expect(table).toHaveCSS('display', 'table');
 });
 
