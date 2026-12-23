@@ -32,28 +32,17 @@ _POINTER = (
 )
 
 
-def postgres_expiry_filter(
-    cursor: Any, *, domain: str | None, queue: str | None, job_type: str | None, job_types: tuple[str, ...] | None,
-) -> tuple[str, tuple[str, ...]]:
+def postgres_expiry_filter(cursor: Any) -> tuple[str, tuple[str, ...]]:
     """Keep restricted sweeps independent of the ledger, never assume a reservation."""
-    # PostgreSQL checks referenced tables before evaluating OR or scope predicates.
-    non_vector = ("job_type<>%s", (vector.JOB_TYPE,))
-    if (
-        domain not in (None, vector.DOMAIN)
-        or (queue is not None and not vector.is_vector_queue(queue))
-        or job_type not in (None, vector.JOB_TYPE)
-        or (job_types is not None and vector.JOB_TYPE not in job_types)
-    ):
-        return non_vector
-
-    # Use the executing role after Jobs has applied its RLS context. Recovery
+    # PostgreSQL checks referenced tables before evaluating OR predicates, so ask
+    # first, as the executing role after Jobs has applied its RLS context. Recovery
     # needs both pointer reads and writes; a missing table also fails closed.
     cursor.execute(
         "SELECT has_table_privilege(ledger, 'SELECT') AND has_table_privilege(ledger, 'UPDATE') AS allowed "
         "FROM (SELECT to_regclass('workspace_vector_attempts') AS ledger) AS permissions"
     )
     if not cursor.fetchone()["allowed"]:
-        return non_vector
+        return "job_type<>%s", (vector.JOB_TYPE,)
     return ordinary_expiry_filter(postgres=True)
 
 

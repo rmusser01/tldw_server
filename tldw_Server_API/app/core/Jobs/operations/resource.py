@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from ...workspace_vector_contract import JOB_TYPE as VECTOR_JOB_TYPE
 from ...workspace_vector_contract import RESOURCE as VECTOR_RESOURCE
 from .. import resource_contracts as contracts
 from ..migrations import SLIDES_ARCHIVE_EXACT_FIELDS, normalize_slides_archive_projection
@@ -249,6 +250,7 @@ class ResourceMutation:
         clock: Callable[[], datetime] | None = None,
         limit: int | None = None,
         expired_recovery_limit: int | None = None,
+        vector_expiry_filter: Callable[[Any], tuple[str, tuple[str, ...]]] | None = None,
         vector_settlement: bool = False,
         action: str | None = None,
     ) -> None:
@@ -266,6 +268,7 @@ class ResourceMutation:
         self.limit = limit
         self.next_after_id: int | None = None
         self.expired_recovery_limit = expired_recovery_limit
+        self.vector_expiry_filter = vector_expiry_filter
         self.vector_settlement = vector_settlement
         self.action = action
         self._vector_phases: dict[int, str] = {}
@@ -380,6 +383,13 @@ class ResourceMutation:
     def __enter__(self) -> ResourceMutation:
         """Discover, lock heads, then lock/revalidate the exact candidate population."""
         preliminary = self._select(self.original_where, self.original_params, limit=self.limit)
+        if self.vector_expiry_filter and any(row["job_type"] == VECTOR_JOB_TYPE for row in preliminary):
+            # Only a sweep that met a vector Job pays for its ledger. Read the page
+            # again, so that Jobs it must leave alone cannot use up the limit.
+            vector_where, vector_params = self.vector_expiry_filter(self.store.executor)
+            self.original_where = f"{self.original_where} AND {vector_where}"
+            self.original_params = (*self.original_params, *vector_params)
+            preliminary = self._select(self.original_where, self.original_params, limit=self.limit)
         # Advance past the discovered page even if a candidate disappears before its row lock.
         if self.limit and self.expired_recovery_limit is None and len(preliminary) == self.limit:
             self.next_after_id = preliminary[-1]["id"]

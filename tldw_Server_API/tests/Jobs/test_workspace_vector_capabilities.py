@@ -188,3 +188,29 @@ def test_restricted_jobs_capabilities_and_pointers(jobs_pg_dsn: str, monkeypatch
     with transaction(jobs) as store:
         assert vector_worker_available(store, queue=QUEUE, deployment_id=DEPLOYMENT, worker_id="indexer")
         assert store.execute("DELETE FROM workspace_vector_epochs").rowcount == 2
+
+
+@pytest.mark.pg_jobs
+@pytest.mark.parametrize("rls", ["false", "true"])
+def test_ordinary_database_owner_installs_schema_and_reads_readiness(
+    pg_restricted_backend, monkeypatch: pytest.MonkeyPatch, rls: str
+) -> None:
+    """Jobs startup creates this schema with the feature off, so it cannot need a superuser."""
+    from tldw_Server_API.app.core.Jobs.pg_migrations import ensure_jobs_tables_pg
+
+    config = pg_restricted_backend.config
+    dsn = (
+        f"postgresql://{config.pg_user}:{config.pg_password}@{config.pg_host}:{config.pg_port}/{config.pg_database}"
+    )
+    monkeypatch.delenv("WORKSPACE_VECTOR_INDEX_ENABLED", raising=False)
+    monkeypatch.setenv("JOBS_PG_RLS_ENABLE", rls)
+    ensure_jobs_tables_pg(dsn)
+    jobs = JobManager(backend="postgres", db_url=dsn)
+    with transaction(jobs) as store:
+        register_vector_worker(store, worker_id="indexer", queue=QUEUE, deployment_id=DEPLOYMENT)
+    with transaction(jobs, admin=False, owner="1") as store:
+        assert vector_worker_available(store, queue=QUEUE, deployment_id=DEPLOYMENT)
+        # The lookup marker must not outlive the call and expose worker records.
+        assert not store.execute("SELECT current_setting('app.vector_lookup', true) AS marker").fetchone()["marker"]
+        rows = store.execute("SELECT * FROM workspace_vector_capabilities").fetchall()
+        assert len(rows) == (0 if rls == "true" else 1)

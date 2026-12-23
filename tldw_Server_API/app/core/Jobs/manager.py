@@ -7008,21 +7008,16 @@ class JobManager:
                     workflow_enrollment_projection,
                 )
 
-                with self._pg_transaction(conn), self._pg_cursor(conn) as cur:
+                with self._pg_transaction(conn):
                     enrollment = workflow_enrollment_projection(conn, backend=self.backend)
                     if enrollment == "workflow_capability_version":
                         where[1] = (
                             "(leased_until IS NULL OR leased_until <= CASE WHEN workflow_capability_version=1 THEN clock_timestamp() ELSE NOW() END)"
                         )
-                    vector_filter, vector_params = postgres_expiry_filter(
-                        cur, domain=domain, queue=queue, job_type=job_type, job_types=job_types,
-                    )
-                    where.append(vector_filter)
-                    params.extend(vector_params)
-                    with self._resource_mutation(
-                        cur, postgres=True, where=" AND ".join(where), params=tuple(params),
-                        expired_recovery_limit=batch_size,
-                    ) as mutation:
+                    with self._resource_pg_cursor(
+                        conn, where=" AND ".join(where), params=tuple(params), expired_recovery_limit=batch_size,
+                        vector_expiry_filter=postgres_expiry_filter,
+                    ) as (cur, mutation):
                         where, params = [mutation.where], list(mutation.params)
                         counter_deltas: dict[tuple[str, str, str], tuple[int, int]] = {}
                         cur.execute(

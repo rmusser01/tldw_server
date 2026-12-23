@@ -1693,16 +1693,21 @@ def _ensure_workspace_vector_schema(cur: Any) -> None:
 
     # Only expose a boolean to tenant callers. Pin the schema for the definer
     # and check Jobs context here too: the migration role can bypass RLS.
-    from psycopg import sql
-
-    cur.execute("SELECT current_schema()")
-    schema = sql.Identifier(cur.fetchone()[0])
-    cur.execute(sql.SQL("""
+    # Mark the lookup in the body: only a superuser may put a custom setting in a
+    # function's SET clause, and this runs at startup even with the feature off.
+    cur.execute("""
+        DO $install$
+        BEGIN
+          EXECUTE format($create$
         CREATE OR REPLACE FUNCTION jobs_vector_ready(route text, deployment text, worker text)
-        RETURNS boolean LANGUAGE sql SECURITY DEFINER
-        SET search_path = pg_catalog, {}, pg_temp
-        SET app.vector_lookup = 'true'
+        RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+        SET search_path = pg_catalog, %I, pg_temp
         AS $ready$
+        DECLARE
+          prior_lookup text := current_setting('app.vector_lookup', true);
+          ready boolean;
+        BEGIN
+          PERFORM set_config('app.vector_lookup', 'true', true);
           SELECT COALESCE(
             (current_setting('app.is_admin', true) = 'true'
              OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid='workspace_vector_capabilities'::regclass)
@@ -1711,10 +1716,17 @@ def _ensure_workspace_vector_schema(cur: Any) -> None:
                       OR 'media_ingest'=ANY(string_to_array(current_setting('app.domain_allowlist', true), ',')))))
             AND bool_and(version=1 AND deployment_id=deployment AND heartbeat_at<=statement_timestamp())
             AND bool_or(worker IS NULL OR worker_id=worker), false)
+          INTO ready
           FROM workspace_vector_capabilities
-          WHERE queue=route AND heartbeat_at>statement_timestamp()-interval '60 seconds'
+          WHERE queue=route AND heartbeat_at>statement_timestamp()-interval '60 seconds';
+          PERFORM set_config('app.vector_lookup', COALESCE(prior_lookup, ''), true);
+          RETURN ready;
+        END;
         $ready$
-        """).format(schema))
+          $create$, current_schema());
+        END;
+        $install$
+        """)
     cur.execute("REVOKE ALL ON FUNCTION jobs_vector_ready(text,text,text) FROM PUBLIC")
     if _is_truthy(os.getenv("JOBS_PG_RLS_ENABLE", "")):
         _ensure_workspace_vector_rls(cur)

@@ -71,7 +71,7 @@ def test_restricted_expiry_skips_vectors_but_recovers_ordinary_jobs(vector_manag
     assert manager.get_job(reserved.job_id)["retry_count"] == 1
 
 
-def test_reserved_expiry_redelivers_only_once(vector_manager):
+def test_reserved_expiry_redelivers_only_once(vector_manager, monkeypatch):
     manager = vector_manager
     admit(manager)
     first = acquire(manager)
@@ -82,7 +82,9 @@ def test_reserved_expiry_redelivers_only_once(vector_manager):
     assert second.binding == first.binding and second.job_uuid == first.job_uuid
     assert second.lease_id != first.lease_id
     _expire(manager, second)
-    assert manager.recover_expired_lease(second.job_id, second.lease_id)
+    # Turning the feature off must not strand what it left behind.
+    monkeypatch.delenv("WORKSPACE_VECTOR_INDEX_ENABLED")
+    assert manager._recover_expired_processing_jobs() == 1
     failed = manager.get_job(first.job_id)
     assert (failed["status"], failed["retry_count"]) == ("failed", 1)
 
