@@ -163,9 +163,9 @@ def test_title_prompt_resolution_runs_off_loop_and_closes_worker_connection(
     prompts_db = _save_title_override(client_user_only)
     _enable_llm(monkeypatch, titles=["Nonblocking title"])
 
-    from tldw_Server_API.app.api.v1.endpoints import notes as notes_module
+    from tldw_Server_API.app.core.Prompt_Management import service_prompts
 
-    real_resolve = notes_module.resolve_service_prompt
+    real_resolve = service_prompts.resolve_service_prompt
     real_close = prompts_db.close_connection
     resolution_threads: list[int] = []
     closed_threads: list[int] = []
@@ -180,7 +180,7 @@ def test_title_prompt_resolution_runs_off_loop_and_closes_worker_connection(
         closed_threads.append(threading.get_ident())
         real_close()
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Prompt_Management.service_prompts.resolve_service_prompt", resolve_off_event_loop)
+    monkeypatch.setattr(service_prompts, "resolve_service_prompt", resolve_off_event_loop)
     monkeypatch.setattr(prompts_db, "close_connection", record_close)
 
     response = client_user_only.post(
@@ -508,3 +508,21 @@ def test_suggest_title_endpoint(
     assert data["title"]
     assert len(data["title"]) <= 50
     assert client_user_only.app.state.notes_title_prompts_db.read_definition_ids == []
+
+
+def test_unbroken_titles_respect_suggestion_and_creation_limits(
+    client_user_only: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_llm(monkeypatch, titles=["X" * 60])
+    suggestion = client_user_only.post(
+        "/api/v1/notes/title/suggest",
+        json={"content": "界" * 60, "title_max_len": 20, "title_strategy": "heuristic"},
+    )
+    created = client_user_only.post(
+        "/api/v1/notes/",
+        json={"content": "body", "auto_title": True, "title_max_len": 20, "title_strategy": "llm"},
+    )
+    assert suggestion.status_code == 200, suggestion.text
+    assert created.status_code == 201, created.text
+    assert suggestion.json()["title"] == "界" * 20
+    assert created.json()["title"] == "X" * 20

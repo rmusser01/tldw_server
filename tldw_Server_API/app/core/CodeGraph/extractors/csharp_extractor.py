@@ -69,6 +69,7 @@ class _CSharpGraphBuilder:
         self.source = source
         self.source_text = source_text
         self.nodes: list[CodeGraphNode] = []
+        self._seen_identities: set[str] = set()
         self.unresolved_refs: list[CodeGraphUnresolvedRef] = []
         self._namespace_name = ""
         self._scope_stack: list[CodeGraphNode] = []
@@ -311,6 +312,7 @@ class _CSharpGraphBuilder:
         metadata: dict[str, Any] | None = None,
     ) -> CodeGraphNode:
         return make_jvm_node(
+            seen_identities=self._seen_identities,
             workspace_key=self.workspace_key,
             language_id=CSharpTreeSitterExtractor.language_id,
             file_path=self.file_path,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any
@@ -12,10 +12,15 @@ from loguru import logger
 from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
-from tldw_Server_API.app.core.PrivilegeMaps.db_utils import execute_transaction_sql
+from tldw_Server_API.app.core.PrivilegeMaps.db_utils import (
+    _uses_postgres,
+    execute_transaction_many,
+    execute_transaction_sql,
+)
 
 MAX_SNAPSHOT_DETAIL_ROWS = 50_000
 DETAIL_INSERT_BATCH_SIZE = 500
+EXPORT_PAGE_SIZE = 250
 _SNAPSHOT_JSON_EXCEPTIONS: tuple[type[BaseException], ...] = (
     TypeError,
     ValueError,
@@ -45,6 +50,7 @@ class PrivilegeSnapshotStore:
     def __init__(self, pool: DatabasePool | None = None) -> None:
         self._pool = pool
         self._initialized = False
+        self._timestamp_header = False
 
     async def list_snapshots(
         self,
@@ -178,7 +184,10 @@ class PrivilegeSnapshotStore:
         self,
         snapshot: dict[str, Any],
         detail_items: Sequence[dict[str, Any]] | None = None,
+        *,
+        replace_existing: bool = True,
     ) -> None:
+        """Write a snapshot atomically, optionally preserving an earlier worker delivery."""
         snapshot_id = snapshot.get("snapshot_id")
         if not snapshot_id:
             raise ValueError("snapshot must include snapshot_id")
@@ -196,7 +205,9 @@ class PrivilegeSnapshotStore:
         summary = snapshot.get("summary")
         summary_json = json.dumps(summary) if summary is not None else None
         scope_index = self._build_scope_index(summary)
-        now_iso = self._to_iso(datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        header_time = now if self._timestamp_header else now_iso
 
         detail_payload: list[dict[str, Any]] = []
         if detail_items is not None:
@@ -209,24 +220,23 @@ class PrivilegeSnapshotStore:
                     MAX_SNAPSHOT_DETAIL_ROWS,
                 )
 
-        async with pool.transaction() as conn:
-            await execute_transaction_sql(
-                pool,
-                conn,
-                """
-                INSERT INTO privilege_snapshots (
-                    snapshot_id,
-                    generated_at,
-                    generated_by,
-                    target_scope,
-                    org_id,
-                    team_id,
-                    catalog_version,
-                    summary_json,
-                    scope_index,
-                    created_at,
-                    updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        insert_header = """
+            INSERT INTO privilege_snapshots (
+                snapshot_id,
+                generated_at,
+                generated_by,
+                target_scope,
+                org_id,
+                team_id,
+                catalog_version,
+                summary_json,
+                scope_index,
+                created_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        if replace_existing:
+            insert_header += """
                 ON CONFLICT(snapshot_id) DO UPDATE SET
                     generated_at = excluded.generated_at,
                     generated_by = excluded.generated_by,
@@ -237,10 +247,18 @@ class PrivilegeSnapshotStore:
                     summary_json = excluded.summary_json,
                     scope_index = excluded.scope_index,
                     updated_at = excluded.updated_at
-                """,
+            """
+        else:
+            insert_header += " ON CONFLICT(snapshot_id) DO NOTHING"
+
+        async with pool.transaction() as conn:
+            result = await execute_transaction_sql(
+                pool,
+                conn,
+                insert_header,
                 (
                     snapshot_id,
-                    generated_at_iso,
+                    self._parse_datetime(generated_at_iso) if self._timestamp_header else generated_at_iso,
                     generated_by,
                     target_scope,
                     org_id,
@@ -248,10 +266,14 @@ class PrivilegeSnapshotStore:
                     catalog_version,
                     summary_json,
                     scope_index,
-                    now_iso,
-                    now_iso,
+                    header_time,
+                    header_time,
                 ),
             )
+            # asyncpg returns a command tag, SQLite a cursor. A competing delivery
+            # that already committed this ID owns both the header and the details.
+            if not replace_existing and (result == "INSERT 0 0" or getattr(result, "rowcount", None) == 0):
+                return
             await execute_transaction_sql(
                 pool,
                 conn,
@@ -283,30 +305,26 @@ class PrivilegeSnapshotStore:
         detail_rows: Sequence[dict[str, Any]],
         created_at_iso: str,
     ) -> None:
-        row_index = 0
+        """Keep each driver call bounded without committing partial replacements."""
         for chunk_start in range(0, len(detail_rows), DETAIL_INSERT_BATCH_SIZE):
             chunk = detail_rows[chunk_start : chunk_start + DETAIL_INSERT_BATCH_SIZE]
-            for item in chunk:
-                row_json = self._encode_detail_item(item)
-                await execute_transaction_sql(
-                    pool,
-                    conn,
-                    """
-                    INSERT INTO privilege_snapshot_details (
-                        snapshot_id,
-                        row_index,
-                        row_json,
-                        created_at
-                    ) VALUES (?, ?, ?, ?)
-                    """,
-                    (
-                        snapshot_id,
-                        row_index,
-                        row_json,
-                        created_at_iso,
-                    ),
-                )
-                row_index += 1
+            rows = [
+                (snapshot_id, index, self._encode_detail_item(item), created_at_iso)
+                for index, item in enumerate(chunk, start=chunk_start)
+            ]
+            await execute_transaction_many(
+                pool,
+                conn,
+                """
+                INSERT INTO privilege_snapshot_details (
+                    snapshot_id,
+                    row_index,
+                    row_json,
+                    created_at
+                ) VALUES (?, ?, ?, ?)
+                """,
+                rows,
+            )
 
     async def get_snapshot(
         self,
@@ -400,11 +418,12 @@ class PrivilegeSnapshotStore:
             "etag": f'W/"{record.get("snapshot_id")}-v{total_items or 0}"',
         }
 
-    async def export_snapshot(
+    async def get_snapshot_header(
         self,
         *,
         snapshot_id: str,
     ) -> dict[str, Any] | None:
+        """Read a committed snapshot without fetching detail rows."""
         pool = await self._get_pool()
         await self._ensure_schema(pool)
 
@@ -435,23 +454,6 @@ class PrivilegeSnapshotStore:
                 logger.warning("Failed to parse snapshot summary JSON during export: {}", exc)
                 summary_obj = None
 
-        rows = await pool.fetchall(
-            """
-            SELECT row_index, row_json
-            FROM privilege_snapshot_details
-            WHERE snapshot_id = ?
-            ORDER BY row_index
-            """,
-            (snapshot_id,),
-        )
-
-        detail_items: list[dict[str, Any]] = []
-        for row in rows:
-            payload = self._decode_detail_json(self._row_to_dict(row).get("row_json"))
-            if payload is not None:
-                detail_items.append(payload)
-
-        total_items = len(detail_items)
         return {
             "snapshot_id": record.get("snapshot_id"),
             "catalog_version": record.get("catalog_version"),
@@ -461,10 +463,67 @@ class PrivilegeSnapshotStore:
             "org_id": record.get("org_id"),
             "team_id": record.get("team_id"),
             "summary": summary_obj,
-            "detail_items": detail_items,
-            "total_items": total_items,
-            "etag": f'W/"{record.get("snapshot_id")}-v{total_items}"',
         }
+
+    async def iter_export_details(self, *, snapshot_id: str) -> AsyncIterator[dict[str, Any]]:
+        """Release each page's database lease before yielding to a slow client."""
+        pool = await self._get_pool()
+        after = -1
+        while True:
+            rows = await pool.fetchall(
+                """
+                SELECT row_index, row_json FROM privilege_snapshot_details
+                WHERE snapshot_id = ? AND row_index > ?
+                ORDER BY row_index LIMIT ?
+                """,
+                (snapshot_id, after, EXPORT_PAGE_SIZE),
+            )
+            for row in rows:
+                # Advance over physical records, including malformed and non-object JSON.
+                after = row["row_index"]
+                detail = self._decode_detail_json(row["row_json"])
+                if detail is not None:
+                    yield detail
+            if len(rows) < EXPORT_PAGE_SIZE:
+                return
+            del rows
+
+    async def _export_count(self, snapshot_id: str) -> int:
+        """The legacy ETag counts only JSON objects, even on damaged snapshots."""
+        pool = await self._get_pool()
+        if pool.pool is None:
+            query = """
+                SELECT COUNT(*) FROM privilege_snapshot_details WHERE snapshot_id = ?
+                AND CASE WHEN json_valid(row_json) THEN json_type(row_json) = 'object' ELSE 0 END
+            """
+        elif int(await pool.fetchval("SELECT current_setting('server_version_num')")) >= 160000:
+            query = """
+                SELECT COUNT(*) FROM privilege_snapshot_details
+                WHERE snapshot_id = ? AND row_json IS JSON OBJECT
+            """
+        else:
+            # Older PostgreSQL cannot safely cast malformed text to JSON.
+            count = 0
+            async for _ in self.iter_export_details(snapshot_id=snapshot_id):
+                count += 1
+            return count
+        return int(await pool.fetchval(query, (snapshot_id,)))
+
+    async def prepare_export(self, *, snapshot_id: str) -> dict[str, Any] | None:
+        """Resolve a missing snapshot and its response headers before sending any bytes."""
+        header = await self.get_snapshot_header(snapshot_id=snapshot_id)
+        if header is None:
+            return None
+        total = await self._export_count(snapshot_id)
+        return {**header, "total_items": total, "etag": f'W/"{snapshot_id}-v{total}"'}
+
+    async def export_snapshot(self, *, snapshot_id: str) -> dict[str, Any] | None:
+        """Keep the materialized result for direct callers outside the streaming routes."""
+        header = await self.get_snapshot_header(snapshot_id=snapshot_id)
+        if header is None:
+            return None
+        items = [item async for item in self.iter_export_details(snapshot_id=snapshot_id)]
+        return {**header, "detail_items": items, "total_items": len(items), "etag": f'W/"{snapshot_id}-v{len(items)}"'}
 
     # ------------------------------------------------------------------ #
     # Internal helpers
@@ -547,6 +606,12 @@ class PrivilegeSnapshotStore:
         except _SNAPSHOT_DB_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("Privilege snapshot index creation skipped: {}", exc)
 
+        # AuthNZ startup creates TIMESTAMPTZ header fields, while store-created
+        # tables use TEXT. asyncpg requires datetime values for the former.
+        if _uses_postgres(pool):
+            self._timestamp_header = await pool.fetchval(
+                "SELECT pg_typeof((NULL::privilege_snapshots).generated_at) = 'timestamptz'::regtype"
+            )
         self._initialized = True
 
     @staticmethod
@@ -584,7 +649,7 @@ class PrivilegeSnapshotStore:
         if hasattr(row, "_mapping"):
             return dict(row._mapping)  # type: ignore[attr-defined]
         if hasattr(row, "keys"):
-            return {key: row[key] for key in row.keys()}
+            return dict(row)  # sqlite3.Row exposes its column names through the mapping protocol.
         return None
 
     @staticmethod

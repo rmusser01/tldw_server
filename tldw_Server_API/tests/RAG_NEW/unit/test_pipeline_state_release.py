@@ -56,7 +56,7 @@ def test_release_is_tolerant_of_unset_slots_and_repeatable() -> None:
     state.release()
     state.release()
     with pytest.raises(UnboundLocalError):
-        state.rcfg  # noqa: B018
+        state.rcfg  # noqa: B018 -- Reading the released slot must raise UnboundLocalError.
 
 
 @pytest.mark.asyncio

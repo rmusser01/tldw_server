@@ -408,17 +408,27 @@ describe("public article capture through actual scoped direct transport", () => 
     await expect(pending).rejects.toMatchObject({ name: "AbortError" })
   })
 
-  it("dispatches a canonical media version write with the captured principal", async () => {
-    const body = { content: "Edited capture", prompt: "", analysis_content: "" }
+  it.each([
+    ["/api/v1/media/71/versions", { content: "Edited capture", prompt: "", analysis_content: "" }],
+    [
+      "/api/v1/workspaces/ws/sources",
+      {
+        id: "web-clipper:925871f6-30fa-470b-a2c4-2272051f2373",
+        media_id: 71,
+        title: "Story",
+        source_type: "web_clip"
+      }
+    ]
+  ] as const)("dispatches a canonical write to %s with the captured principal", async (path, body) => {
     await bgRequest({
       ...requestScopeFields(options().requestScope),
-      path: "/api/v1/media/71/versions",
+      path,
       method: "POST",
       body
     })
     expect(boundary.fetch).toHaveBeenCalledTimes(1)
     const [url, init] = boundary.fetch.mock.calls[0]
-    expect(String(url)).toBe("https://clips.example/api/v1/media/71/versions")
+    expect(String(url)).toBe(`https://clips.example${path}`)
     expect(init.method).toBe("POST")
     expect(new Headers(init.headers).get("X-TLDW-Expected-User-ID")).toBe("7")
     expect(new Headers(init.headers).get("Authorization")).toBe(`Bearer ${config().accessToken}`)
@@ -434,7 +444,8 @@ describe("public article capture through actual scoped direct transport", () => 
     ["/api/v1/media/71/versions/-1", "GET"],
     ["/api/v1/media/71/versions/advanced", "GET"],
     ["/api/v1/media/71/versions/7/metadata", "GET"],
-    ["/api/v1/workspaces/ws/sources", "POST"],
+    ["/api/v1/workspaces/ws/sources", "DELETE"],
+    ["/api/v1/workspaces/ws/sources", "PUT"],
     ["/api/v1/workspaces/ws/sources/src/preview", "PUT"],
     ["/api/v1/workspaces/ws/sources/src", "GET"],
     ["/api/v1/workspaces/ws/sources/status", "GET"],
