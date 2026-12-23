@@ -177,10 +177,17 @@ def test_simultaneous_sqlite_threads_keep_distinct_native_handles(sqlite_pool):
             future.result(timeout=5)
 
 
+def _partial_output(exc: subprocess.TimeoutExpired) -> str:
+    """Join what a timed-out child printed; it is bytes on POSIX and text on Windows, even with text=True."""
+    parts = (exc.stdout or "", exc.stderr or "")
+    return "".join(part.decode(errors="replace") if isinstance(part, bytes) else part for part in parts)
+
+
 @pytest.mark.parametrize("managed", [False, True])
 def test_sqlite_inactive_database_close_all_finishes(tmp_path, managed):
     """Ordinary managed and unmanaged database teardown must complete."""
     code = """
+import faulthandler
 import sqlite3
 import sys
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -194,6 +201,8 @@ if managed:
 db = CharactersRAGDB(sys.argv[1], client_id='ordinary-owner', backend=backend)
 raw = db.get_connection()
 pool = db.backend.get_pool()
+# Bound teardown independently of importing the application and opening the DB.
+faulthandler.dump_traceback_later(15, exit=True)
 try:
     with db.transaction():
         db.add_keyword('Must roll back')
@@ -225,7 +234,7 @@ if managed:
         check=True,
         capture_output=True,
         text=True,
-        timeout=20,
+        timeout=45,  # Also cap startup; the child enforces the 15s teardown budget.
     )
 
 
@@ -307,6 +316,8 @@ def register():
     assert conn.execute('SELECT retained_finalizer()').fetchone()[0] == 1
     return conn
 
+# Bound native work independently of importing the application and opening the DB.
+faulthandler.dump_traceback_later(15, exit=True)
 # Deferred reset can close a foreign checkout only after its owner exits.
 if operation == 'prune' or operation.endswith('-graceful'):
     worker = threading.Thread(target=register)
@@ -319,7 +330,6 @@ assert not finished.is_set()
 if competing_release:
     contender = threading.Thread(target=contend)
     contender.start()
-faulthandler.dump_traceback_later(6)
 if operation.startswith('reset-'):
     reset_backend_registry(mode=operation.split('-')[1])
 elif operation.startswith('target-'):
@@ -351,12 +361,10 @@ print('CLEANUP_FINISHED', flush=True)
             check=True,
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=45,  # Also cap startup; the child enforces the 15s native budget.
         )
     except subprocess.TimeoutExpired as exc:
-        output = (exc.stdout or b"").decode() + (exc.stderr or b"").decode()
-        assert "FINALIZER_ENTERED" in output, f"Timeout before native finalizer execution: {output}"
-        pytest.fail(f"Native finalizer entered; managed release deadlocked:\n{output}")
+        pytest.fail(f"Native cleanup timed out:\n{_partial_output(exc)}")
     except subprocess.CalledProcessError as exc:
         pytest.fail(f"Native cleanup failed:\n{exc.stdout}\n{exc.stderr}")
     assert "FINALIZER_ENTERED\nRELEASE_RETURNED\nCLEANUP_FINISHED" in result.stdout
@@ -532,8 +540,7 @@ print('ACQUISITION_CLEANUP_FINISHED', flush=True)
             timeout=45,  # Also cap startup; the child enforces the 15s native budget.
         )
     except subprocess.TimeoutExpired as exc:
-        output = (exc.stdout or b"").decode() + (exc.stderr or b"").decode()
-        pytest.fail(f"Native finalizer acquisition timed out:\n{output}")
+        pytest.fail(f"Native finalizer acquisition timed out:\n{_partial_output(exc)}")
     except subprocess.CalledProcessError as exc:
         pytest.fail(f"Native finalizer acquisition failed:\n{exc.stdout}\n{exc.stderr}")
     assert "ACQUISITION_FINALIZER_ENTERED" in result.stdout
