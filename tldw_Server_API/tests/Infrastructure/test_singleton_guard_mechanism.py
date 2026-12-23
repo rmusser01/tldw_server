@@ -12,6 +12,7 @@ import types
 import pytest
 
 from tldw_Server_API.app.core.DB_Management import media_db  # noqa: F401 - import sanity only
+from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.tests._plugins import singleton_guard as sg
 
 pytestmark = pytest.mark.unit
@@ -132,6 +133,17 @@ def test_guard_is_quiet_when_module_cleans_up_after_itself(
     guard.finish()
 
     assert not guard.leaks, f"guard reported a false positive: {guard.leaks}"
+
+
+def test_guard_reports_a_content_scope_left_set() -> None:
+    """The production watchlist flags a scope that outlives its module (TASK-17771)."""
+    guard = sg.SingletonGuard(mode="warn")
+    guard.enter_module("mod_a")
+    with scoped_context(user_id=101):
+        guard.enter_module("mod_b")
+    guard.finish()
+
+    assert any("mod_a" in leak and "'content scope'" in leak for leak in guard.leaks)
 
 
 def test_guard_ignores_modules_not_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
