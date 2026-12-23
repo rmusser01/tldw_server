@@ -601,11 +601,13 @@ def _send_workspace_message(
                     raise HTTPException(status_code=404, detail=f"Chat session {chat_id} not found")
                 if message_data.parent_message_id:
                     db.message_store.lock_message_for_edit(message_data.parent_message_id, conn=conn)
-                    parent = db.get_message_by_id(message_data.parent_message_id, include_deleted=True, strict_images=True)
+                    parent = db.message_store.get_message_by_id(
+                        message_data.parent_message_id, include_deleted=True, strict_images=True
+                    )
                     if not parent or parent.get("deleted") or parent.get("conversation_id") != chat_id:
                         raise HTTPException(status_code=404, detail="Parent message no longer belongs to this conversation")
                 rate_limiter.validate_message_limit(chat_id, resume["message_count"] + 1)
-                locked_conversation = db.get_conversation_by_id(chat_id)
+                locked_conversation = db.conversation_store.get_conversation_by_id(chat_id)
                 if not locked_conversation:
                     raise NotFoundError("Conversation not found.")
                 character_id = locked_conversation.get("character_id")
@@ -629,8 +631,10 @@ def _send_workspace_message(
                 if extra_decoded_images:
                     images = extra_decoded_images if db.get_message_images(created_id, strict=True) else decoded_images
                     for extra_bytes, extra_mime in images:
-                        db.append_message_image(created_id, extra_bytes, extra_mime, conn=conn, commit=False)
-                published_msg = db.get_message_by_id(created_id, strict_images=True)
+                        db.message_store.append_message_image(
+                            created_id, extra_bytes, extra_mime, conn=conn, commit=False
+                        )
+                published_msg = db.message_store.get_message_by_id(created_id, strict_images=True)
                 if not published_msg:
                     raise CharactersRAGDBError("Message publication could not read the created message")
                 published_msg["content"] = replace_placeholders(
@@ -1571,7 +1575,7 @@ async def edit_message(
             ):
                 raise HTTPException(status_code=404, detail=f"Chat session {message['conversation_id']} not found")
             db.message_store.lock_message_for_edit(message_id, conn=conn)
-            locked_message = db.get_message_by_id(message_id, include_deleted=True, strict_images=True)
+            locked_message = db.message_store.get_message_by_id(message_id, include_deleted=True, strict_images=True)
             if not locked_message or locked_message["conversation_id"] != message["conversation_id"]:
                 raise HTTPException(status_code=404, detail=f"Message {message_id} not found")
             if locked_message.get("deleted"):
@@ -1672,7 +1676,7 @@ async def edit_message(
             character_name = character.get('name', 'Assistant') if character else 'Assistant'
             user_name = conversation.get('user_name', 'User') if conversation else 'User'
 
-            updated_msg = db.get_message_by_id(message_id, strict_images=True)
+            updated_msg = db.message_store.get_message_by_id(message_id, strict_images=True)
             if not updated_msg:
                 raise NotFoundError("Message not found.")
             if isinstance(updated_msg.get("content"), str):
@@ -1680,7 +1684,7 @@ async def edit_message(
             response_payload = _convert_db_message_to_response(updated_msg)
 
             if metadata_updated:
-                metadata = db.get_message_metadata(message_id, conn=conn) or {}
+                metadata = db.message_store.get_message_metadata(message_id, conn=conn) or {}
                 extra = metadata.get("extra")
                 if isinstance(extra, dict):
                     response_payload = response_payload.model_copy(

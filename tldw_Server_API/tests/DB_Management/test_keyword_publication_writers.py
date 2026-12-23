@@ -144,11 +144,11 @@ async def test_local_relationship_endpoints_resolve_aliases_only_without_sync(ke
         (notes.link_conversation_to_keyword_endpoint, cid, db.get_keywords_for_conversation),
         (notes.link_note_to_keyword_endpoint, note, db.get_keywords_for_note),
     ):
-        monkeypatch.setattr(notes, "_active_notes_organization_coordinator", lambda *_: object())
+        monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda _: object())
         with pytest.raises(notes.HTTPException) as missing:
             await link(subject, alias["id"], None, db, limiter, user)
         assert missing.value.status_code == 404
-        monkeypatch.setattr(notes, "_active_notes_organization_coordinator", lambda *_: None)
+        monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda _: None)
         with pytest.raises(notes.HTTPException) as missing:
             await link(subject, 999999, None, db, limiter, user)
         assert missing.value.status_code == 404

@@ -1392,7 +1392,7 @@ def post_message_to_conversation(
             created_id, metadata_extra, conn=conn, _advance_history=False,
         ):
             raise InputError("Failed to retain message references")
-        conversation = db.get_conversation_by_id(conversation_id)
+        conversation = db.conversation_store.get_conversation_by_id(conversation_id)
         if not conversation or not isinstance(conversation.get("version"), int):
             raise CharactersRAGDBError("Message publication lost its conversation version")
         if not db.update_conversation(conversation_id, {}, conversation["version"]):

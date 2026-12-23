@@ -375,10 +375,10 @@ def test_recipient_models_reject_invalid_timestamps_and_non_finite_scores() -> N
 def test_shared_list_denies_missing_read_permission_before_loading_shares(
     api_factory, principal, monkeypatch
 ) -> None:
-    def unexpected_repo():
+    def unexpected_repo(*_args, **_kwargs):
         pytest.fail("Denied recipient must not load shared metadata")
 
-    monkeypatch.setattr(sharing, "_get_repo", unexpected_repo)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo.SharedWorkspaceRepo", unexpected_repo)
     client, _ = api_factory(auth_principal=principal.model_copy(update={"permissions": []}))
 
     response = client.get("/api/v1/sharing/shared-with-me")
@@ -388,11 +388,14 @@ def test_shared_list_denies_missing_read_permission_before_loading_shares(
 
 
 def test_shared_list_accepts_explicit_read_permission(api_factory, monkeypatch) -> None:
-    class Repo:
-        async def list_active_shares_for_user(self, user_id):
-            return []
+    async def no_pool():
+        return None
 
-    monkeypatch.setattr(sharing, "_get_repo", lambda: Repo())
+    async def no_shares(self, user_id):
+        return []
+
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.database.get_db_pool", no_pool)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.repos.shared_workspace_repo.SharedWorkspaceRepo.list_active_shares_for_user", no_shares)
     client, _ = api_factory()
 
     response = client.get("/api/v1/sharing/shared-with-me")

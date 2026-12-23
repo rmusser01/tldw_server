@@ -38,6 +38,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDa
 from tldw_Server_API.app.core.Notes.organization_capture import stable_note_id
 from tldw_Server_API.app.core.Notes_Graph.semantic_content import semantic_content_fingerprint
 from tldw_Server_API.app.core.Sync.v2 import server_origin
+from tldw_Server_API.app.core.WebClipper.service import WebClipperService
 from tldw_Server_API.tests.Notes_Graph.integration.test_semantic_note_lifecycle_postgres import (
     DATASET_ID,
     _activate_semantic_generation,
@@ -701,7 +702,7 @@ def test_local_clip_save_does_not_overwrite_a_newer_clip_after_commit(
     next_body["capture_metadata"] = {"fallback_path": ["newer"]}
     paused = Event()
     release = Event()
-    persist_attachments = web_clipper_endpoint.WebClipperService._persist_attachments
+    persist_attachments = WebClipperService._persist_attachments
 
     def pause_first_save(service, **kwargs):
         if not paused.is_set():
@@ -709,7 +710,7 @@ def test_local_clip_save_does_not_overwrite_a_newer_clip_after_commit(
             assert release.wait(15), "Timed out waiting for the newer clip to finish"
         return persist_attachments(service, **kwargs)
 
-    monkeypatch.setattr(web_clipper_endpoint.WebClipperService, "_persist_attachments", pause_first_save)
+    monkeypatch.setattr(WebClipperService, "_persist_attachments", pause_first_save)
     with ThreadPoolExecutor(max_workers=1) as executor:
         first = executor.submit(client.post, path, json=first_body)
         try:
@@ -758,8 +759,7 @@ def test_local_enrichment_and_save_outcome_do_not_overwrite_each_other(
         assert release_save.wait(15), "Timed out waiting to record the save outcome"
         return []
 
-    service = web_clipper_endpoint.WebClipperService
-    persist = service.persist_enrichment
+    persist = WebClipperService.persist_enrichment
 
     def pause_enrichment(self, *args, **kwargs):
         # Pause before the note lock: the current writer holds it through the analysis update.
@@ -767,9 +767,9 @@ def test_local_enrichment_and_save_outcome_do_not_overwrite_each_other(
         assert release_enrichment.wait(15), "Timed out waiting to finish enrichment"
         return persist(self, *args, **kwargs)
 
-    monkeypatch.setattr(web_clipper_endpoint.WebClipperService, "_persist_attachments", pause_save)
+    monkeypatch.setattr(WebClipperService, "_persist_attachments", pause_save)
     if outcome_first:
-        monkeypatch.setattr(service, "persist_enrichment", pause_enrichment)
+        monkeypatch.setattr(WebClipperService, "persist_enrichment", pause_enrichment)
     with ThreadPoolExecutor(max_workers=2) as executor:
         save = executor.submit(client.post, "/api/v1/web-clipper/save", json=body)
         try:

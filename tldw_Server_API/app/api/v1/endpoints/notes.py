@@ -2567,7 +2567,7 @@ def _save_local_collection(
                     ):
                         raise CharactersRAGDBError("Collection version update failed")
 
-            saved = db.get_keyword_collection_by_id(collection_id=collection_id)
+            saved = db.keyword_store.get_keyword_collection_by_id(collection_id=collection_id)
             if not saved:
                 raise CharactersRAGDBError("Failed to retrieve saved collection")
             members = db.get_keywords_for_collection(collection_id=collection_id)

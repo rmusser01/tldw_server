@@ -19,7 +19,7 @@ def sync_saved_note_keywords(db: CharactersRAGDB, note_id: str, texts: list[str]
     try:
         with db._keyword_publication() as conn:
             sets = db.keyword_store.resolve_desired_keyword_sets(conn, ([text] for text in texts))
-            current = {row["id"] for row in db.get_keywords_for_note(note_id)}
+            current = {row["id"] for row in db.note_store.get_keywords_for_note(note_id)}
             desired = set()
             for text, rows in zip(texts, sets, strict=True):
                 (row,) = rows
@@ -27,7 +27,7 @@ def sync_saved_note_keywords(db: CharactersRAGDB, note_id: str, texts: list[str]
                 desired.add(key)
                 if key not in current:
                     try:
-                        if not db.link_note_to_keyword(note_id=note_id, keyword_id=key):
+                        if not db.note_store.link_note_to_keyword(note_id=note_id, keyword_id=key):
                             failed.append(text)
                             continue
                     except InputError:
@@ -36,7 +36,7 @@ def sync_saved_note_keywords(db: CharactersRAGDB, note_id: str, texts: list[str]
                     current.add(key)
             if not failed:
                 for key in sorted(current - desired):
-                    if not db.unlink_note_from_keyword(note_id=note_id, keyword_id=key):
+                    if not db.note_store.unlink_note_from_keyword(note_id=note_id, keyword_id=key):
                         raise CharactersRAGDBError("Note keyword removal failed")
     except KeywordPublicationCommittedCleanupError:
         logger.warning("Note keywords committed but checkout cleanup failed")

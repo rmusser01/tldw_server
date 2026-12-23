@@ -47,7 +47,10 @@ async def test_local_collection_publication(request, tmp_path, engine, monkeypat
     backend = request.getfixturevalue("pg_restricted_backend") if engine == "postgres" else None
     database = CharactersRAGDB(tmp_path / "collections.db", client_id="1", backend=backend)
     request.addfinalizer(database.close_all_connections)
-    monkeypatch.setattr(notes_endpoint, "_active_notes_organization_coordinator", lambda *_: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda _: None,
+    )
     deps = {
         "db": database,
         "current_user": SimpleNamespace(id=1),

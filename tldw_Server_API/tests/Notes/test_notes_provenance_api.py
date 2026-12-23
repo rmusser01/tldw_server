@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -25,6 +26,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     TransactionContextManager,
 )
+from tldw_Server_API.app.core.Personalization import companion_activity
 from tldw_Server_API.app.core.Sync.v2.factory import default_sync_v2_registry
 from tldw_Server_API.app.core.Sync.v2.notes_provenance_contract import (
     notes_provenance_object_hash,
@@ -665,6 +667,22 @@ def test_inactive_rest_receipt_rolls_back_organization_then_replays_after_reopen
 
 
 @pytest.fixture()
+def companion_events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Opt the user in to companion activity and collect the events that would be stored."""
+    events: list[dict[str, Any]] = []
+
+    def insert(*, user_id: str, events: list[dict[str, Any]], _stored: list[dict[str, Any]] = events) -> list[str]:
+        _stored.extend(events)
+        return []
+
+    store = SimpleNamespace(insert_companion_activity_events_bulk=insert)
+    monkeypatch.setattr(companion_activity, "is_personalization_enabled", lambda: True)
+    monkeypatch.setattr(companion_activity, "_open_db_for_user", lambda user_id: (store, str(user_id)))
+    monkeypatch.setattr(companion_activity, "_profile_opted_in", lambda *_: True)
+    return events
+
+
+@pytest.fixture()
 def local_provenance_client(
     tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[tuple[TestClient, CharactersRAGDB]]:
@@ -681,7 +699,10 @@ def local_provenance_client(
     app.dependency_overrides[endpoint.get_request_user] = user
     app.dependency_overrides[endpoint.get_chacha_db_for_user] = lambda: db
     app.dependency_overrides[endpoint.get_rate_limiter_dep] = organization_fixtures._NoopRateLimiter
-    monkeypatch.setattr(endpoint._server_origin, "get_active_server_origin_sync_service_for_user", lambda _: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda _: None,
+    )
     try:
         with TestClient(app) as local_client:
             yield local_client, db
@@ -699,6 +720,7 @@ _LOCAL_PROVENANCE_BACKENDS = pytest.mark.parametrize(
 def test_local_import_settles_note_and_tags_per_row(
     local_provenance_client: tuple[TestClient, CharactersRAGDB],
     monkeypatch: pytest.MonkeyPatch,
+    companion_events: list[dict[str, Any]],
     strategy: str,
 ) -> None:
     client, db = local_provenance_client
@@ -708,8 +730,7 @@ def test_local_import_settles_note_and_tags_per_row(
         assert db.link_note_to_keyword(target, db.add_keyword("Original tag"))
     original = db.get_note_by_id(target)
     row = {"id": target, "title": "Changed", "content": "After", "keywords": ["Alpha", "Beta"]}
-    events = []
-    monkeypatch.setattr(endpoint, "record_companion_activity_events_bulk", lambda **kw: events.extend(kw["events"]))
+    events = companion_events
 
     def submit(rows):
         response = client.post(f"{BASE}/import", json={
@@ -774,6 +795,7 @@ def test_local_import_settles_note_and_tags_per_row(
 def test_local_bulk_note_and_keyword_writes_settle_per_item(
     local_provenance_client: tuple[TestClient, CharactersRAGDB],
     monkeypatch: pytest.MonkeyPatch,
+    companion_events: list[dict[str, Any]],
     fault: str,
 ) -> None:
     local_client, db = local_provenance_client
@@ -803,7 +825,6 @@ def test_local_bulk_note_and_keyword_writes_settle_per_item(
     ]
     attempted = []
     pending = []
-    activity_note_ids = []
     original_link = db.link_note_to_keyword
 
     def snapshot(note_id):
@@ -824,10 +845,6 @@ def test_local_bulk_note_and_keyword_writes_settle_per_item(
         diagnostic = "Injected internal keyword write diagnostic"
         raise CharactersRAGDBError(diagnostic) from driver_error(diagnostic)
 
-    def record_activity(*, user_id, events):
-        activity_note_ids.extend(event["source_id"] for event in events)
-
-    monkeypatch.setattr(endpoint, "record_companion_activity_events_bulk", record_activity)
     with monkeypatch.context() as patch:
         patch.setattr(db, "link_note_to_keyword", fault_second_link)
         response = local_client.post(f"{BASE}/bulk", json={"notes": items})
@@ -842,7 +859,7 @@ def test_local_bulk_note_and_keyword_writes_settle_per_item(
         "Failed to save local note." if fault == "late_exception" else "Note keyword link did not change the relationship"
     )
     assert [result["note"]["id"] for result in (first, last)] == [first_id, last_id]
-    assert activity_note_ids == [first_id, last_id]
+    assert [event["source_id"] for event in companion_events] == [first_id, last_id]
 
     assert len(attempted) == 2 and len(pending) == 1
     pending_note, pending_tags = pending[0]
@@ -874,18 +891,19 @@ def test_local_bulk_tagged_note_acknowledges_committed_snapshot(
 ) -> None:
     local_client, db = local_provenance_client
     note_id = str(uuid4())
-    original_attach = endpoint._attach_note_provenance
+    read_provenance = db.note_provenance_store.get
 
-    def fail_after_commit(db, note, *, portable=False):
-        if note["id"] == note_id and getattr(db._connection_state(), "publication_admission", None) is None:
+    def fail_after_commit(requested_id, **kwargs):
+        if requested_id == note_id and getattr(db._connection_state(), "publication_admission", None) is None:
             raise CharactersRAGDBError("Injected post-commit provenance read failure")
-        return original_attach(db, note, portable=portable)
+        return read_provenance(requested_id, **kwargs)
 
-    monkeypatch.setattr(endpoint, "_attach_note_provenance", fail_after_commit)
-    response = local_client.post(
-        f"{BASE}/bulk",
-        json={"notes": [{"id": note_id, "title": "Keep acknowledgment", "content": "Body", "keywords": ["Ready"]}]},
-    )
+    with monkeypatch.context() as patch:
+        patch.setattr(db.note_provenance_store, "get", fail_after_commit)
+        response = local_client.post(
+            f"{BASE}/bulk",
+            json={"notes": [{"id": note_id, "title": "Keep acknowledgment", "content": "Body", "keywords": ["Ready"]}]},
+        )
 
     saved = db.get_note_by_id(note_id)
     assert saved is not None and saved["version"] == 1
@@ -1114,7 +1132,10 @@ def test_local_provenance_rechecks_receipt_before_parent_version(
 
 @pytest.mark.parametrize("method", ["PUT", "PATCH"])
 def test_local_provenance_replacement_never_creates_at_version_zero(client, chacha_db, monkeypatch, method):
-    monkeypatch.setattr(endpoint._server_origin, "get_active_server_origin_sync_service_for_user", lambda _: None)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user",
+        lambda _: None,
+    )
     body = {"knowledge_provenance": PAYLOAD, "expected_provenance_version": 0, "keywords": ["Evidence"]}
     note_id = chacha_db.add_note("Existing", "Original body")
     response = client.request(
