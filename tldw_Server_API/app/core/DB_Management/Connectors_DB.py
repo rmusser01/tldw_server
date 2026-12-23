@@ -805,3 +805,55 @@ async def clear_file_page_items(db, source_id: int, page_key: str, *, postgres: 
             "DELETE FROM external_file_sync_page_items WHERE source_id=? AND page_key=?",
             (source_id, page_key),
         )
+
+
+_SYNC_STATE_FIELDS = (
+    "sync_mode",
+    "cursor",
+    "cursor_kind",
+    "bootstrap_cursor",
+    "last_bootstrap_at",
+    "last_sync_started_at",
+    "last_sync_succeeded_at",
+    "last_sync_failed_at",
+    "last_error",
+    "retry_backoff_count",
+    "webhook_status",
+    "webhook_subscription_id",
+    "webhook_expires_at",
+    "webhook_metadata",
+    "needs_full_rescan",
+    "active_job_id",
+    "active_job_started_at",
+)
+
+
+async def patch_source_sync_state(
+    db: Any, source_id: int, updates: dict[str, Any], *, is_postgres: bool
+) -> Any:
+    """Apply a partial state write without reading or replacing concurrent changes."""
+    # The only identifiers interpolated into either SQL fragment are drawn from
+    # _SYNC_STATE_FIELDS. All caller values use positional parameters. Missing
+    # fields use schema defaults on creation and keep their values on conflict.
+    fields = [name for name in _SYNC_STATE_FIELDS if name in updates]
+    values = [source_id, *(updates[name] for name in fields)]
+    columns = ", ".join(["source_id", *fields])
+    markers = ", ".join(f"${i}" if is_postgres else "?" for i in range(1, len(values) + 1))
+    assignments = ", ".join(f"{name} = excluded.{name}" for name in fields)
+    action = f"UPDATE SET {assignments}" if assignments else "NOTHING"  # nosec B608
+    sql = (
+        f"INSERT INTO external_source_sync_state ({columns}) VALUES ({markers}) "  # nosec B608
+        f"ON CONFLICT (source_id) DO {action} RETURNING *"
+    )
+    if is_postgres:
+        row = await db.fetchrow(sql, *values)
+        if row is None:
+            return await db.fetchrow("SELECT * FROM external_source_sync_state WHERE source_id = $1", source_id)
+        return row
+
+    cursor = await db.execute(sql, values)
+    row = await cursor.fetchone()
+    if row is None:
+        cursor = await db.execute("SELECT * FROM external_source_sync_state WHERE source_id = ?", (source_id,))
+        return await cursor.fetchone()
+    return row

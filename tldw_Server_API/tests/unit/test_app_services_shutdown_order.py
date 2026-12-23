@@ -20,7 +20,7 @@ pytestmark = pytest.mark.unit
 ORDER = [
     "db_pool", "session_manager", "mcp_server", "mcp_server.wait",
     "mcp_rate_limiter", "tts_service", "tts_resource_manager", "http_client",
-    "chacha", "prompts", "chat_workflows", "provider_manager", "request_queue", "local_llm_manager",
+    "chacha", "prompts", "prompt_studio", "chat_workflows", "provider_manager", "request_queue", "local_llm_manager",
     "evaluations", "unified_audit", "executors", "cpu_pools", "telemetry",
 ]
 
@@ -64,6 +64,7 @@ async def test_final_cleanup_closes_the_container_services_in_adr_021_order(monk
         ("_shutdown_tts_resource_manager", "tts_resource_manager"),
         ("_shutdown_http_client", "http_client"),
         ("_shutdown_prompts_resources", "prompts"),
+        ("_shutdown_prompt_studio_resources", "prompt_studio"),
         ("_shutdown_chat_workflows_resources", "chat_workflows"),
         ("_shutdown_provider_manager", "provider_manager"),
         ("_shutdown_request_queue", "request_queue"),

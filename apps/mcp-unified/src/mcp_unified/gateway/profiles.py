@@ -24,6 +24,7 @@ from mcp_unified.interfaces.file_policy_actions import (
 )
 from mcp_unified.interfaces.storage import (
     AuditStore,
+    GatewayPatchConflictError,
     ProfileAssignmentStore,
     ProfileStore,
 )
@@ -421,7 +422,20 @@ class GatewayProfileManager:
             deep=True,
         )
         try:
-            stored = await self.profile_store.upsert_profile(updated)
+            stored = await self.profile_store.upsert_profile(updated, expected=profile)
+        except GatewayPatchConflictError as exc:
+            await self._audit_expected_failure(
+                "profile.patch_failed",
+                reason_code="profile_patch_conflict",
+                profile_id=normalized_profile_id,
+                target_type="profile",
+                target_id=normalized_profile_id,
+            )
+            raise self._error(
+                "Profile changed during patch. Reload and retry.",
+                reason_code="profile_patch_conflict",
+                profile_id=normalized_profile_id,
+            ) from exc
         except ProfileStoreUnavailableError as exc:
             raise self._error(
                 "Profile store unavailable",
