@@ -162,6 +162,21 @@ async def email_recently_released_by_another_user(
     return await cursor.fetchone() is not None
 
 
+async def fetch_user_metadata(connection: Any, user_id: int, *, is_postgres: bool) -> Any:
+    """Read raw user metadata on the caller's locked connection."""
+    if is_postgres:
+        if hasattr(connection, "fetchval"):
+            return await connection.fetchval("SELECT metadata FROM users WHERE id = $1", user_id)
+        return None
+    if not hasattr(connection, "execute"):
+        return None
+    cursor = await connection.execute("SELECT metadata FROM users WHERE id = ?", (user_id,))
+    row = await cursor.fetchone()
+    if not row:
+        return None
+    return row["metadata"] if isinstance(row, dict) else row[0]
+
+
 async def clear_required_password_change(connection: Any, user_id: int, *, is_postgres: bool) -> None:
     """Remove only the requirement on the same locked row as the password replacement."""
     if is_postgres:

@@ -192,3 +192,50 @@ async def test_requirement_accepts_native_and_serialized_user_metadata(stored, e
     from tldw_Server_API.app.core.AuthNZ.password_change import required_change_id
 
     assert required_change_id(stored) == expected
+
+
+async def test_magic_link_refused_without_consuming_while_password_change_required(admin_client):
+    from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
+
+    ctx = admin_client
+    assert _reset(ctx, bearer(login(ctx.client, "bob", ctx.password))).status_code == 200
+    link = get_jwt_service().create_magic_link_token(
+        email="alice@example.com", user_id=ctx.alice_id, expires_in_minutes=5
+    )
+    blocked = ctx.client.post("/api/v1/auth/magic-link/verify", json={"token": link})
+    assert blocked.status_code == 401
+    reset_token = _change_only(ctx)
+    assert ctx.client.post(RESET, json={"token": reset_token, "new_password": NEW}).status_code == 200
+    allowed = ctx.client.post("/api/v1/auth/magic-link/verify", json={"token": link})
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["access_token"]
+
+
+async def test_change_password_via_api_key_clears_forced_reset_and_invalidates_challenges(admin_client):
+    from tldw_Server_API.app.core.AuthNZ.api_key_manager import get_api_key_manager
+
+    ctx = admin_client
+    mgr = await get_api_key_manager()
+    created = await mgr.create_api_key(user_id=ctx.alice_id, name="surviving-key")
+    api_headers = {"X-API-KEY": created["key"]}
+
+    assert _reset(ctx, bearer(login(ctx.client, "bob", ctx.password))).status_code == 200
+    prior = _change_only(ctx)
+
+    same = ctx.client.post(
+        "/api/v1/users/change-password",
+        headers=api_headers,
+        json={"current_password": TEMP, "new_password": TEMP},
+    )
+    assert same.status_code in (400, 422)
+    assert (await _metadata(ctx))["force_password_change"] is True
+
+    changed = ctx.client.post(
+        "/api/v1/users/change-password",
+        headers=api_headers,
+        json={"current_password": TEMP, "new_password": NEW},
+    )
+    assert changed.status_code == 200, changed.text
+    assert not (await _metadata(ctx)).get("force_password_change")
+    assert ctx.client.post(RESET, json={"token": prior, "new_password": NEW}).status_code == 400
+    assert login(ctx.client, "alice", NEW)["access_token"]

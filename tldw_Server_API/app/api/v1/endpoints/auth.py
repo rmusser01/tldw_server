@@ -151,7 +151,6 @@ from tldw_Server_API.app.core.AuthNZ.lockout_tracker import (
 )
 from tldw_Server_API.app.core.AuthNZ.password_change import required_change_id
 from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
-from tldw_Server_API.app.core.DB_Management.user_profile_writes import clear_required_password_change
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.identity_provider_repo import IdentityProviderRepo
@@ -170,6 +169,7 @@ from tldw_Server_API.app.core.AuthNZ.single_user_session import (
 from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import get_authnz_transaction_policy
 from tldw_Server_API.app.core.config_sections.auth import api_key_env, single_user_api_key_env
+from tldw_Server_API.app.core.DB_Management.user_profile_writes import clear_required_password_change
 from tldw_Server_API.app.core.exceptions import FederatedIdentityConflict
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor, RGRequest
@@ -3424,6 +3424,11 @@ async def verify_magic_link(
     # and the take-back turns MFA off (owner decision, 2026-11-29).
     is_take_back = payload.get("purpose") == UNLOCK_PURPOSE and take_back_address(user or {}, payload) is not None
     if user and not is_take_back:
+        if required_change_id(user.get("metadata")) is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Password change required before sign-in",
+            )
         await _magic_link_mfa_step(request, db, db_pool=db_pool, user=user, jti=jti, mfa_token=data.mfa_token)
 
     try:
@@ -3508,15 +3513,21 @@ async def verify_magic_link(
     user_agent = request.headers.get("User-Agent", "Unknown")
     temp_access = f"temp_access_{secrets.token_urlsafe(16)}"
     temp_refresh = f"temp_refresh_{secrets.token_urlsafe(16)}"
-    temp_session_info = await session_manager.create_session(
-        user_id=user["id"],
-        access_token=temp_access,
-        refresh_token=temp_refresh,
-        ip_address=_auth_request_client_ip(request),
-        user_agent=user_agent,
-        device_id=request_device_id(request),
-        alert_new_sign_in=True,
-    )
+    try:
+        temp_session_info = await session_manager.create_session(
+            user_id=user["id"],
+            access_token=temp_access,
+            refresh_token=temp_refresh,
+            ip_address=_auth_request_client_ip(request),
+            user_agent=user_agent,
+            device_id=request_device_id(request),
+            alert_new_sign_in=True,
+        )
+    except StaleCredentialError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign-in expired. Please sign in again.",
+        ) from None
     session_id = temp_session_info["session_id"]
 
     async with session_manager.revoke_on_failure(session_id, int(user["id"])):
