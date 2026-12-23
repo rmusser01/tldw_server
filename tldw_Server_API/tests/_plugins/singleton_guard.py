@@ -181,6 +181,14 @@ WATCHLIST: list[WatchedGlobal] = [
         reader=_is_set_attr("_batcher_fallback"),
         why="request batcher singleton left live/drained across suites",
     ),
+    # 8. Content scope -- TASK-17771. A fixture that enters scoped_context() before
+    #    requesting another scoped fixture restores the wrong scope at teardown.
+    WatchedGlobal(
+        label="content scope",
+        module="tldw_Server_API.app.core.DB_Management.scope_context",
+        reader=lambda module: module.get_scope(),
+        why="content scope left set, so later suites read as another user",
+    ),
 ]
 
 
