@@ -6,6 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints import notes
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
@@ -29,6 +30,7 @@ def notes_client(tmp_path, monkeypatch):
     app.dependency_overrides[get_auth_principal] = lambda: SimpleNamespace(user_id=84)
     app.dependency_overrides[notes.get_rate_limiter_dep] = lambda: _RateLimiter()
     monkeypatch.setattr("tldw_Server_API.app.core.Sync.v2.server_origin.get_active_server_origin_sync_service_for_user", lambda _user_id: None)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path / "users"))
     try:
         with TestClient(app) as client:
             yield client, db, note_id
@@ -56,6 +58,53 @@ def test_notes_allow_current_owner_and_legacy_unscoped_callers(notes_client, exp
     response = client.get(f"/api/v1/notes/{note_id}", headers=headers)
     assert response.status_code == 200, response.text
     assert response.json()["content"] == "Original private content"
+
+
+@pytest.fixture
+def attachment_client(notes_client, monkeypatch):
+    async def current_principal(_request):
+        return SimpleNamespace(user_id=84)
+
+    monkeypatch.setattr(auth_deps, "get_auth_principal", current_principal)
+    return notes_client
+
+
+@pytest.mark.parametrize(
+    ("method", "suffix"),
+    [("GET", "attachments"), ("POST", "attachments"), ("GET", "attachments/canonical")],
+)
+def test_attachment_routes_reject_a_replaced_account_before_db(attachment_client, method, suffix):
+    client, db, note_id = attachment_client
+    db_reads = []
+
+    def current_account_db():
+        db_reads.append("loaded")
+        return db
+
+    client.app.dependency_overrides[notes.get_chacha_db_for_user] = current_account_db
+    options = {"files": {"file": ("report.txt", b"sample", "text/plain")}} if method == "POST" else {}
+    response = client.request(
+        method,
+        f"/api/v1/notes/{note_id}/{suffix}",
+        headers={"X-TLDW-Expected-User-ID": "42"},
+        **options,
+    )
+
+    assert response.status_code == 412, response.text
+    assert response.json()["detail"]["code"] == "request_config_scope_changed"
+    assert db_reads == []
+
+
+@pytest.mark.parametrize("expected_owner", [None, "84"])
+def test_current_and_legacy_callers_can_upload_and_list_attachments(attachment_client, expected_owner):
+    client, _, note_id = attachment_client
+    headers = {} if expected_owner is None else {"X-TLDW-Expected-User-ID": expected_owner}
+    path = f"/api/v1/notes/{note_id}/attachments"
+    upload = client.post(path, files={"file": ("report.txt", b"sample", "text/plain")}, headers=headers)
+    assert upload.status_code == 201, upload.text
+    listing = client.get(path, headers=headers)
+    assert listing.status_code == 200, listing.text
+    assert listing.json()["attachments"] == [upload.json()]
 
 
 @pytest.mark.parametrize(

@@ -223,6 +223,26 @@ describe("buildWatchlistChatHint", () => {
       "Help me expand my robotics watchlist."
     )
   })
+
+  it("uses concise grounded reference instead of pasting massive body when RAG mediaId is attached", () => {
+    const payload: WatchlistChatHandoffPayload = {
+      articles: [
+        {
+          title: "Huge Report",
+          url: "https://example.com/huge",
+          content: "A".repeat(85_000),
+          sourceType: "output",
+          mediaId: 99
+        }
+      ],
+      mediaId: 99
+    }
+    const hint = buildWatchlistChatHint(payload, { ragAttachedMediaIds: [99] })
+    expect(hint).toContain("Huge Report")
+    expect(hint).toContain("media #99")
+    expect(hint).not.toContain("AAAA")
+    expect(hint.length).toBeLessThan(400)
+  })
 })
 
 describe("getWatchlistChatTotalChars", () => {
@@ -374,7 +394,7 @@ describe("dispatchWatchlistChatHandoff", () => {
       expect(result?.handoffId).toBeTruthy()
       expect(result?.createdAt).toBeTypeOf("number")
       expect(result?.returnPath).toBe("/watchlists")
-      expect(result?.articles[0].content).toBe("Top story")
+      expect(result && "articles" in result ? result.articles[0].content : undefined).toBe("Top story")
       expect(settingsMocks.setSetting).toHaveBeenCalledTimes(1)
       expect(navigate).toHaveBeenCalledWith("/chat")
       expect(dispatched).toHaveLength(1)

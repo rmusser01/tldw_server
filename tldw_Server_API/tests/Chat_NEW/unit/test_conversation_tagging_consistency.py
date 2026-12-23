@@ -188,7 +188,7 @@ def test_busy_owners_share_a_bounded_worker_count(monkeypatch):
     monkeypatch.setattr(enrichment, "cluster_conversations_for_user", observe)
     try:
         for n in range(8):
-            db = SimpleNamespace(client_id=str(n), db_path_str=str(n), is_memory_db=False)
+            db = SimpleNamespace(owner_user_id=str(n), client_id=str(n), db_path_str=str(n), is_memory_db=False)
             enrichment.schedule_conversation_clustering(db)
         assert entered.wait(10)
         assert len(seen) == 2
@@ -202,7 +202,7 @@ def test_intervening_manual_topic_edit_wins_over_automatic_derivation(chat, monk
     db, cid = chat
     for _ in range(3):
         db.add_message({"conversation_id": cid, "sender": "user", "content": "billing"})
-    original = db.get_recent_tagging_messages
+    original = db.message_store.get_recent_tagging_messages
 
     def edit_after_snapshot(conversation_id, limit):
         rows = original(conversation_id, limit)
@@ -210,7 +210,7 @@ def test_intervening_manual_topic_edit_wins_over_automatic_derivation(chat, monk
         db.update_conversation(cid, {"topic_label": "Manual", "topic_label_source": "manual"}, version)
         return rows
 
-    monkeypatch.setattr(db, "get_recent_tagging_messages", edit_after_snapshot)
+    monkeypatch.setattr(db.message_store, "get_recent_tagging_messages", edit_after_snapshot)
     assert not enrichment.auto_tag_conversation(db, cid, owner_user_id="user-1", trigger_clustering=False).updated
     assert db.get_conversation_by_id(cid)["topic_label"] == "Manual"
     assert keywords(db, cid) == []
@@ -251,16 +251,16 @@ def test_last_scheduled_tag_recomputes_after_an_unrelated_conversation_edit(chat
     db, cid = chat
     for _ in range(3):
         last = db.add_message({"conversation_id": cid, "sender": "user", "content": "billing"})
-    original = db.get_recent_tagging_messages
+    original = db.message_store.get_recent_tagging_messages
 
     def edit_after_first_snapshot(conversation_id, limit):
         rows = original(conversation_id, limit)
-        monkeypatch.setattr(db, "get_recent_tagging_messages", original)
+        monkeypatch.setattr(db.message_store, "get_recent_tagging_messages", original)
         version = db.get_conversation_by_id(cid)["version"]
         db.update_conversation(cid, {"title": "Revised title"}, version)
         return rows
 
-    monkeypatch.setattr(db, "get_recent_tagging_messages", edit_after_first_snapshot)
+    monkeypatch.setattr(db.message_store, "get_recent_tagging_messages", edit_after_first_snapshot)
     enrichment.schedule_auto_tagging(db, cid, owner_user_id="user-1")
     stored = db.get_conversation_by_id(cid)
     assert stored["topic_last_tagged_message_id"] == last

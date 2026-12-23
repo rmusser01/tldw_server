@@ -106,7 +106,7 @@ class SQLitePolicyGrantStore:
             with self._engine.begin() as connection:
                 connection.execute(CreateIndex(candidates, if_not_exists=True))
         except BaseException:
-            # The caller cannot dispose a store that never finished opening.
+            # Construction failed before a caller could take ownership of this engine.
             self.close()
             raise
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from itertools import count
@@ -61,7 +62,8 @@ class ChunkingTemplateStore:
             self.used_fallback = True
             return None if local.get("deleted") else local
         if GET not in self.missing:
-            return self.db.get_chunking_template(name=name, owner_user_id=self.owner)
+            template: dict | None = self.db.get_chunking_template(name=name, owner_user_id=self.owner)
+            return template
         if LIST not in self.missing:
             # Older adapters expose a scoped list as their only read operation.
             rows = self.db.list_chunking_templates(
@@ -111,8 +113,8 @@ class ChunkingTemplateStore:
                         by_name[name] = row
         return sorted(by_name.values(), key=lambda row: (not row.get("is_builtin"), row["name"]))
 
-    def create(self, name: str, template_json: str, description: str | None, tags: list[str] | None) -> dict:
-        fields = {
+    def create(self, name: str, template_json: str, description: str | None, tags: builtins.list[str] | None) -> dict:
+        fields: dict[str, object] = {
             "name": name,
             "template_json": template_json,
             "description": description,
@@ -134,7 +136,8 @@ class ChunkingTemplateStore:
                     if not isinstance(exc, TemplateNameConflict) and "already exists" in str(exc):
                         raise TemplateNameConflict(name) from exc
                     raise
-                return self.db.get_chunking_template(name=name, owner_user_id=self.owner)
+                created: dict = self.db.get_chunking_template(name=name, owner_user_id=self.owner)
+                return created
         if self.fallback is None:
             raise RuntimeError("Template creation requires a readable catalog")
         with self.lock:
@@ -215,4 +218,4 @@ class ChunkingTemplateStore:
                 hard_delete=hard,
                 owner_user_id=self.owner,
             )
-        return self.db.delete_chunking_template(name=name, hard_delete=hard, owner_user_id=self.owner)
+        return bool(self.db.delete_chunking_template(name=name, hard_delete=hard, owner_user_id=self.owner))

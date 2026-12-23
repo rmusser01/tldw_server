@@ -6,7 +6,7 @@ CodeGraph indexes trusted workspace source trees into a local code graph for MCP
 
 - `workspace.py` resolves trusted workspace roots and per-workspace index database paths.
 - `config.py` defines index limits, file size bounds, search limits, context limits, and excluded paths.
-- `indexer.py` performs foreground index and sync operations.
+- `indexer.py` performs foreground and background index and sync operations.
 - `language_registry.py` declares supported languages, extensions, and optional parser availability.
 - `context.py` builds bounded source context from indexed workspaces.
 - `jobs.py` and `jobs_worker.py` integrate CodeGraph indexing with the Jobs module.
@@ -26,13 +26,17 @@ CodeGraph indexes trusted workspace source trees into a local code graph for MCP
 
 An index or sync reuses the stored graph for files whose content, parser version, and import bindings still match. The run reports these files in `files_unchanged`. An index with `force=true` rebuilds every eligible file in the requested scope. Existing databases populate their per-file records on the first sync after upgrade.
 
+Each file replacement invalidates references to its old nodes and edges in the same transaction as the replacement. SQLite cascades the endpoint deletions even if indexing stops before the next resolution pass. Existing stores gain lookup indexes for resolved targets and edges during initialization.
+
+Impact traversal counts each relationship once across all roots and hops. A full result reports `truncated` only when another distinct relationship exists within the requested depth and direction.
+
 ## Module Map
 
 - `config.py`: `CodeGraphSettings` and operational bounds.
 - `workspace.py`: workspace root resolution and index path calculation.
 - `models.py`: language, workspace, file, node, edge, and unresolved reference models.
 - `language_registry.py`: language metadata and parser availability reporting.
-- `indexer.py`: foreground index and sync orchestration.
+- `indexer.py`: bounded index and sync orchestration.
 - `repository.py`: core-facing repository helpers around the DB management repository.
 - `resolver.py`: call graph and reference resolution.
 - `context.py`: bounded context snippet assembly.
@@ -96,5 +100,6 @@ When a language extractor changes the nodes, edges, or references it emits, incr
 
 - CodeGraph requires a trusted workspace root; it intentionally avoids arbitrary root path arguments.
 - Foreground indexing is bounded by file count, total bytes, file size, and time limits, so partial status can be expected.
+- Background jobs apply worker-local file, byte and time ceilings. They checkpoint extraction in groups of up to 128 files and validate committed receipts on retry. See [Jobs-backed indexing](../../../../Docs/MCP/Unified/CodeGraph.md#jobs-backed-indexing).
 - Optional parser dependencies change language extraction coverage.
 - Jobs worker payloads validate `index_base_dir` and `index_db_path` against the local worker configuration before writing.
