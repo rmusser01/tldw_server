@@ -285,6 +285,6 @@ export const useAudiobookStudioStore = createWithEqualityFn<AudiobookStudioStore
 
 // Expose for debugging in non-production builds
 if (typeof window !== "undefined" && process.env.NODE_ENV !== "production") {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_useAudiobookStudioStore = useAudiobookStudioStore
 }
