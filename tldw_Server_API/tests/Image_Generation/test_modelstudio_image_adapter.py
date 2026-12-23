@@ -414,6 +414,7 @@ async def test_modelstudio_job_is_terminal_after_lost_generation_response(monkey
 
     monkeypatch.setattr(http_client, "_validate_egress_or_raise", lambda *args, **kwargs: None)
     monkeypatch.setattr(http_client, "_httpx_request_io", lose_response)
+    monkeypatch.setattr(http_client, "_httpx_request_with_deadline", lose_response)
     cfg = _make_config(modelstudio_image_mode="auto")
     monkeypatch.setattr(modelstudio_module, "get_image_generation_config", lambda: cfg)
     jobs = JobManager(tmp_path / "jobs.db", backend="sqlite")
@@ -421,8 +422,9 @@ async def test_modelstudio_job_is_terminal_after_lost_generation_response(monkey
         jobs, user_id="1", persona_id="person", pack_id="pack", prompt="A cat", backend="modelstudio",
     )
     registry = ImageAdapterRegistry({"enabled_backends": ["modelstudio"]})
-    db = Mock(spec=["get_persona_visual_pack"])
+    db = Mock(spec=["get_persona_visual_pack", "persona_state_store"])
     db.get_persona_visual_pack.return_value = {"id": "pack"}
+    db.persona_state_store.get_generated_candidate_for_job.return_value = None
     worker = PersonaVisualGenerationWorker(db=db, image_registry=registry)
     sdk = WorkerSDK(jobs, WorkerConfig(domain=job["domain"], queue=job["queue"], worker_id="visual"))
 

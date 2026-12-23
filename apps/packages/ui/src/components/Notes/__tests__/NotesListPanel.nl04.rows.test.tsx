@@ -67,12 +67,21 @@ const renderList = (
 describe("NotesListPanel NL-04 rows", () => {
   it("previews one line of plain text instead of raw Markdown", () => {
     renderList([
-      baseNote({ content: "# Daily log\n\n```sql\n**Mood:** calm, see [[Project Alpha]]\n```" })
+      baseNote({ content: "# Daily log\n\n**Mood:** calm, see [[Project Alpha]]" })
     ])
     const preview = screen.getByText("Mood: calm, see Project Alpha")
     expect(preview).toBeInTheDocument()
     expect(document.body.textContent).not.toContain("**")
     expect(document.body.textContent).not.toContain("[[")
+  })
+
+  it("preserves punctuation and spaces in a fenced code preview", () => {
+    const source = "SELECT '**Mood:**  [[Project Alpha]]';"
+    renderList([
+      baseNote({ content: ["# Daily log", "", "```sql", source, "```"].join("\n") })
+    ])
+    const preview = screen.getByText(source, { normalizer: (text) => text })
+    expect(preview).toBeInTheDocument()
     expect(document.body.textContent).not.toContain("```")
   })
 

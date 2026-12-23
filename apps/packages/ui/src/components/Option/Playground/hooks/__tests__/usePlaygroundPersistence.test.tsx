@@ -735,6 +735,55 @@ describe("usePlaygroundPersistence", () => {
       )
   })
 
+  it("explains a failed save preflight before any server chat is created", async () => {
+    mocks.initialize.mockRejectedValueOnce(Object.assign(new Error("Private authorization response"), { status: 401 }))
+    const deps = buildDeps()
+    renderHook(() => usePlaygroundPersistence(deps))
+
+    await waitFor(() => expect(deps.notificationApi.error).toHaveBeenCalledExactlyOnceWith({
+      message: "Error",
+      description: "Could not start saving this chat. Sign in again or check your API key in Settings."
+    }))
+    expect(mocks.createChat).not.toHaveBeenCalled()
+    expect(useStoreMessageOption.getState().history).toEqual([
+      expect.objectContaining({ role: "user", content: "Hello" })
+    ])
+  })
+
+  it.each(["retired", "cancelled"])("keeps a %s save preflight quiet", async outcome => {
+    let current = true
+    selectedHistory.value = { getCurrent: () => ({ status: current ? "idle" : "ready" }), fence: () => () => current }
+    let rejectPreflight!: (error: unknown) => void
+    mocks.initialize.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectPreflight = reject }))
+    const deps = buildDeps()
+    renderHook(() => usePlaygroundPersistence(deps))
+    await waitFor(() => expect(rejectPreflight).toBeTypeOf("function"))
+
+    await act(async () => {
+      if (outcome === "retired") current = false
+      rejectPreflight(outcome === "cancelled"
+        ? new DOMException("Request aborted", "AbortError")
+        : new Error("Private failure from previous chat"))
+    })
+    expect(deps.notificationApi.error).not.toHaveBeenCalled()
+    expect(mocks.createChat).not.toHaveBeenCalled()
+  })
+
+  it("points to chat history when a create request fails without confirming a chat", async () => {
+    mocks.createChat.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    const deps = buildDeps()
+    renderHook(() => usePlaygroundPersistence(deps))
+
+    await waitFor(() => expect(deps.notificationApi.error).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        description: "Could not confirm the chat save. Check your chat history before trying again.",
+        actions: expect.objectContaining({ props: expect.objectContaining({ children: "Retry saving chat" }) })
+      })
+    ))
+    expect(deps.setServerChatId).not.toHaveBeenCalled()
+    expect(mocks.addChatMessage).not.toHaveBeenCalled()
+  })
+
   // CS-03 (#3104): promotion records whether the server acknowledged the chat,
   // so persistence labels never claim the server for an incomplete copy.
   it("marks a promoted chat as saving until every message is acknowledged, then saved", async () => {
@@ -763,7 +812,7 @@ describe("usePlaygroundPersistence", () => {
   })
 
   it("marks a promoted chat as failed when the server rejects a message write", async () => {
-    mocks.addChatMessage.mockRejectedValueOnce(new Error("server unavailable"))
+    mocks.addChatMessage.mockRejectedValueOnce(Object.assign(new Error("Private message write details"), { status: 403 }))
     const notificationApi = {
       error: vi.fn(),
       warning: vi.fn(),
@@ -777,7 +826,12 @@ describe("usePlaygroundPersistence", () => {
 
     const { result } = renderHook(() => usePlaygroundPersistence(deps))
 
-    await waitFor(() => expect(notificationApi.error).toHaveBeenCalled())
+    await waitFor(() => expect(notificationApi.error).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        title: "Chat saving is incomplete",
+        description: "Earlier messages still need to be saved. Your account does not have permission for this action."
+      })
+    ))
     expect(deps.setServerChatId).toHaveBeenCalledWith("chat-1")
     expect(getServerChatSaveStatus("chat-1")).toBe("failed")
     expect(result.current.showServerPersistenceHint).toBe(false)

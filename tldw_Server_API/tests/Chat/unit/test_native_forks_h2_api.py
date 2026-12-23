@@ -6,10 +6,12 @@ import base64
 import json
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from httpx import Response
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import (
     get_chacha_db_for_user,
@@ -77,9 +79,10 @@ def _seed_settled_conversation(db: CharactersRAGDB, *, with_image: bool = False)
     return conv_id, [m1, m2]
 
 
-def _capture_and_fork(client: TestClient, source_id: str, cursor_msg_id: str, title: str) -> tuple[str, dict]:
+def _capture_strict(client: TestClient, source_id: str, cursor_msg_id: str) -> Response:
+    """Capture the selected ancestry without creating a child."""
     owner_key = client.get("/api/v1/chat/native-forks/capabilities").json()["owner_key"]
-    cap_resp = client.post(
+    return client.post(
         "/api/v1/chat/native-forks/capture",
         json={
             "view": {
@@ -93,6 +96,10 @@ def _capture_and_fork(client: TestClient, source_id: str, cursor_msg_id: str, ti
             "fidelity": "strict",
         },
     )
+
+
+def _capture_and_fork(client: TestClient, source_id: str, cursor_msg_id: str, title: str) -> tuple[str, dict]:
+    cap_resp = _capture_strict(client, source_id, cursor_msg_id)
     assert cap_resp.status_code == 200, cap_resp.text
     cap = cap_resp.json()
     op_id = str(uuid.uuid4())
@@ -140,6 +147,40 @@ def test_strict_fork_after_shortening_assistant_reply(tmp_path, prefix) -> None:
     assert (db.get_message_metadata(copied) or {}).get("extra", {}) == preserved
     _, next_mapping = _capture_and_fork(client, child, copied, "Another copy")
     assert (db.get_message_metadata(next_mapping[copied]) or {}).get("extra", {}) == preserved
+
+
+def test_legacy_emote_offset_requires_exclusion_or_explicit_owner_edits(tmp_path: Path) -> None:
+    """Strict capture leaves stale cues intact until the owner restores and shortens the reply."""
+    client, db = _make_client(tmp_path)
+    cid, (user_id, mid) = _seed_settled_conversation(db)
+    original = db.get_message_by_id(mid)["content"]
+    boundary = {"state": "joy", "at_char": 2}
+    sender = {"sender_role": "assistant", "sender_name": "Ada"}
+    stale = {
+        **sender,
+        "mood_label": "calm",
+        "emote_events": [boundary, {"state": "calm", "at_char": 6}],
+    }
+    # Reconstruct an older server's text-only edit without bypassing today's edit checks.
+    assert db.update_message(mid, {"content": "😀"}, expected_version=1)
+    assert db.add_message_metadata(mid, extra=stale)
+
+    rejected = _capture_strict(client, cid, mid)
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "unsupported_native_fork_metadata"
+    _, earlier = _capture_and_fork(client, cid, user_id, "Before the reply")
+    assert set(earlier) == {user_id}
+    assert db.get_message_by_id(mid)["content"] == "😀"
+    assert db.get_message_metadata(mid)["extra"] == stale
+
+    assert db.update_message(mid, {"content": original}, expected_version=2)
+    assert db.get_message_metadata(mid)["extra"] == stale
+    assert db.update_message(mid, {"content": "😀"}, expected_version=3)
+    expected = {**sender, "mood_label": "joy", "emote_events": [boundary]}
+    assert db.get_message_metadata(mid)["extra"] == expected
+    _, recovered = _capture_and_fork(client, cid, mid, "Recovered reply")
+    assert db.get_message_by_id(recovered[mid])["content"] == "😀"
+    assert db.get_message_metadata(recovered[mid])["extra"] == expected
 
 
 def test_capabilities_capture_commit_idempotent_resolve_and_burned_receipt(tmp_path) -> None:
