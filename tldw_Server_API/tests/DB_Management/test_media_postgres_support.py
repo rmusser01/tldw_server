@@ -641,6 +641,9 @@ def test_media_repository_uses_execution_helper_for_postgres_chunk_persistence(m
                 return _Cursor(fetchone_result={"id": 41})
             return _Cursor()
 
+        def execute_query(self, query: str, params: Any = None, *, connection: Any = None):
+            return self._execute_with_connection(connection, query, params)
+
         def _fetchone_with_connection(self, conn_arg: Any, query: str, params: Any = None):
             assert conn_arg is conn
             return None

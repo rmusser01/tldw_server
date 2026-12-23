@@ -26,6 +26,7 @@ FIRST_PARTY_WEBSOCKET_AUTH_FILES = (
     "tldw_Server_API/app/api/v1/endpoints/mcp_unified_endpoint.py",
     "tldw_Server_API/app/api/v1/endpoints/voice_assistant.py",
     "tldw_Server_API/app/api/v1/endpoints/audio/audio_streaming.py",
+    "tldw_Server_API/app/api/v1/endpoints/workspaces.py",
     "tldw_Server_API/app/core/Audio/streaming_service.py",
     # Realtime speech routes (9d6104995e) authenticate via the shared audio
     # adapter in streaming_service, which sits on the core resolver.
@@ -59,6 +60,7 @@ EXPECTED_WEBSOCKET_HANDLERS = {
     },
     "tldw_Server_API/app/api/v1/endpoints/audio/audio_realtime.py": {"websocket_realtime"},
     "tldw_Server_API/app/api/v1/endpoints/realtime_compat.py": {"websocket_realtime_compat"},
+    "tldw_Server_API/app/api/v1/endpoints/workspaces.py": {"stream_workspace_terminal"},
 }
 
 
@@ -110,7 +112,7 @@ def test_first_party_websocket_auth_files_use_shared_cookie_resolver():
             # First-message-frame routes: the core resolver reads the cookie before accept, then the frame.
             assert re.search(r"\bresolve_ws_principal_first_frame\b", source), relative_path
             assert "resolve_single_user_cookie_websocket" not in source, relative_path
-        elif relative_path.endswith(("endpoints/workflows.py", "endpoints/sandbox.py")):
+        elif relative_path.endswith(("endpoints/workflows.py", "endpoints/sandbox.py", "endpoints/workspaces.py")):
             # A whole word, so the deprecated query shim's longer name cannot satisfy it.
             assert re.search(r"\bresolve_ws_principal\b", source), relative_path
             assert "resolve_single_user_cookie_websocket" not in source, relative_path  # the resolver owns it

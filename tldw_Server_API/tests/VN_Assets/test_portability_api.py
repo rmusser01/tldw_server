@@ -1307,13 +1307,10 @@ def test_cleanup_import_commit_tolerates_expired_preview_oserror_and_preserves_t
         async def discard_vn_import_file(self, **_kwargs: Any) -> None:
             return None
 
-    async def get_storage() -> Storage:
-        return Storage()
-
     async def failing_expire(*_args: Any, **_kwargs: Any) -> None:
         raise OSError("transient unlink failure")
 
-    monkeypatch.setattr(vn_assets, "get_storage_service", get_storage)
+    monkeypatch.setattr("tldw_Server_API.app.services.storage_quota_service._storage_service", Storage())
     monkeypatch.setattr(vn_assets, "_expire_import_preview", failing_expire)
 
     cleanup_resp = client.post(f"/api/v1/vn/vn-assets/portability/imports/{import_id}/cleanup")

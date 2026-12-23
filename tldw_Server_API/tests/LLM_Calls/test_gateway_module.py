@@ -12,9 +12,9 @@ REEXPORTED = (
     "normalize_request_provider_and_model", "infer_provider_from_model_catalog",
     "invalidate_model_alias_caches", "resolve_provider_api_key",
 )
-# chat_service's staying code still calls these: the known-models functions use the two inventory helpers, and
-# the streaming and response stages read official_moonshot_chat_base_url through it (TASK-15206.1.1). Imported, not re-exported.
-STAYING_CODE_IMPORTS = ("_provider_inventory_endpoint", "_raise_inventory_failure", "official_moonshot_chat_base_url")
+# chat_service's staying code still calls these: the known-models functions use the two inventory helpers. Imported,
+# not re-exported. The streaming and response stages read the gateway itself since TASK-13950.184.
+STAYING_CODE_IMPORTS = ("_provider_inventory_endpoint", "_raise_inventory_failure")
 
 
 @pytest.mark.parametrize("name", REEXPORTED)

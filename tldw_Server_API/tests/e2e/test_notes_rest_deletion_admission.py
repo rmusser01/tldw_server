@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.api.v1.endpoints import notes
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.notes_deletion_ledger import NotePurgeSelection
 from tldw_Server_API.tests.e2e import test_chatbook_sync_v2_restore as restore
 from tldw_Server_API.tests.e2e import test_notes_deletion_sync_admission as sync_cases
@@ -24,6 +25,7 @@ def test_auth(monkeypatch):
 
 def client_for(user, product_db, touched):
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(notes.router, prefix="/notes")
     app.dependency_overrides[notes.get_request_user] = lambda: user
 
@@ -215,6 +217,7 @@ def test_graph_tasks_suggestions_and_semantic_routes_share_the_owner_gate(enroll
         (notes_semantic_index, "/graph/semantic-index/capabilities"),
     ]:
         app = FastAPI()
+        app.add_middleware(ChaChaOperationMiddleware)
         app.include_router(module.router, prefix="/notes")
         app.dependency_overrides[notes.get_request_user] = restore._test_user
         response = TestClient(app).get("/notes" + path)
@@ -249,6 +252,7 @@ async def test_in_flight_protected_stream_aborts_before_sending_unverified_bytes
     monkeypatch.setenv("AUTH_MODE", "single_user")
     monkeypatch.setenv("SYNC_V2_SQLITE_PATH", str(harness.service.store.db.backend.config.sqlite_path))
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     guarded = APIRouter(route_class=NotesRecoveryRoute, dependencies=[Depends(require_product_notes_admission)])
 
     @guarded.get("/protected-file")

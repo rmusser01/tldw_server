@@ -14,6 +14,7 @@ from tldw_Server_API.app.api.v1.utils.workspaces_rate_limit_policy import (
 )
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError, InputError
 
@@ -32,6 +33,7 @@ def db(tmp_path):
 @pytest.fixture
 def workspace_fastapi_app():
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(workspace_migrations.router, prefix="/api/v1/workspaces")
     return app
 

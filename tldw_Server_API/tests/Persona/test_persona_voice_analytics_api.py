@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import (
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha import persona_state_store
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 from tldw_Server_API.app.core.VoiceAssistant import (
@@ -32,6 +33,7 @@ from tldw_Server_API.app.core.VoiceAssistant.schemas import ActionResult, Action
 pytestmark = pytest.mark.unit
 
 fastapi_app = FastAPI()
+fastapi_app.add_middleware(ChaChaOperationMiddleware)
 fastapi_app.include_router(persona_ep.router, prefix="/api/v1/persona")
 
 
