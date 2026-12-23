@@ -1792,6 +1792,7 @@ describe("WritingPlayground phase1 baseline", () => {
     })
 
     render(<WritingPlayground />)
+    fireEvent.click(screen.getByLabelText("Toggle sessions"))
 
     await waitFor(() => {
       expect(getEditor()).toHaveValue("Scene A text")
@@ -1856,6 +1857,7 @@ describe("WritingPlayground phase1 baseline", () => {
     })
 
     render(<WritingPlayground />)
+    fireEvent.click(screen.getByLabelText("Toggle sessions"))
 
     await waitFor(() => {
       expect(getEditor()).toHaveValue("Scene A sentence.")
@@ -2167,6 +2169,7 @@ describe("WritingPlayground phase1 baseline", () => {
     )
 
     render(<WritingPlayground />)
+    fireEvent.click(screen.getByLabelText("Toggle sessions"))
     selectEditorText(getEditor(), "Rewrite this line.")
     fireEvent.click(within(screen.getByTestId("writing-revision-action-bar")).getByRole("button", { name: /^rewrite$/i }))
 

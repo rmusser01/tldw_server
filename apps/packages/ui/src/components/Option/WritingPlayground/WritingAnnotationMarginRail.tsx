@@ -183,7 +183,7 @@ export function WritingAnnotationMarginRail({
   return (
     <aside
       aria-label="Manuscript annotations"
-      className={cn("relative hidden w-56 shrink-0 xl:block", className)}
+      className={cn("relative hidden w-56 shrink-0 xl:[@container(min-width:540px)]:block", className)}
       style={{ minHeight: railHeight }}
     >
       {measuredAnnotations.map(({ annotation, selection, top }) => {

@@ -70,6 +70,15 @@ const renderRail = (
 }
 
 describe("WritingAnnotationMarginRail", () => {
+  it("shows the rail only when its editor column has room for it", () => {
+    renderRail()
+
+    expect(screen.getByRole("complementary", { hidden: true })).toHaveClass(
+      "hidden",
+      "xl:[@container(min-width:540px)]:block"
+    )
+  })
+
   it("sorts cards by anchor top, then created_at, then id", () => {
     const annotations = [
       makeAnnotation({
