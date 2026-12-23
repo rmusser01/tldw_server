@@ -32,12 +32,16 @@ Stage 4 of the Disagreement Explorer. The owner opens a private comparison from 
 The implementation notes are in the plan, under Stage 4. The owner guide is Docs/Guides/Research_Workspace_Compare_Evidence.md.
 
 Tests:
-- Screen, client and entry tests: all pass, 27 of them for the screen itself. Each behavior was tested first, except the reset on a workspace switch: it already worked, and its test was checked by breaking the code.
-- Server: 106 capability, output worker and export tests pass.
-- Browser, against a production build: 11 of 11 pass. The main workflows run at 1440 by 900 and 360 by 800.
-- Real server with its own worker, SQLite and a stub model: the whole job passes at both sizes. The scripts are not in the repository.
+- Screen, client and entry tests: all pass, 35 of them for the screen itself. Each behavior was tested first, except the reset on a workspace switch: it already worked, and its test was checked by breaking the code.
+- Server: 106 capability, output worker and export tests passed before the review fixes. The 15 changed test files of the branch passed again after them, on Python 3.12.
+- Browser, against a production build: 12 of 12 pass. The main workflows run at 1440 by 900 and 360 by 800.
+- Real server with its own worker, SQLite and a stub model: the whole job passes at both sizes, also with a stopped run started again and two lost status checks. The scripts are not in the repository.
 - Strict types, ESLint, import cycles, Ruff and Bandit report nothing new.
 - 19 neighboring Studio test files: 17 pass. StudioPane.stage2 and StudioPane.stage3 had 21 and 23 failures in two runs on a very busy machine, mostly time limits. The code from before this task fails the same way (27 in one run). All 32 tests that failed in any run pass on this code when the time limits are raised.
+
+Independent review: nothing critical, five important problems, all fixed with a test that failed first. They were a stopped run that could not be started again, one lost check that hid a paid run, typed text lost when a note was saved or an unrelated source changed, and no focus on an opened comparison. Five smaller ones are fixed too: a newer note was overwritten unseen, Compare again stayed on an old version, a slow health check hid saved comparisons, the worker warning could be masked, and lost access after a run left findings on screen. The rest is in TASK-17740 and TASK-17742.
+
+run_local_ci.py --fast stops on this machine for two reasons that are not in the branch. It uses Python 3.11, where itertools.batched is missing, and its parallel tests use up the lock space of the shared PostgreSQL. Its Bandit step also reports the old subprocess import in DB_Backups.py. Its other steps pass.
 
 Not done here:
 - No real model has been measured, and the five-person check has not taken place (step 4.6 of the plan). The switch stays off.

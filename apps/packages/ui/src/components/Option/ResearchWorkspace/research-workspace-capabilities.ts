@@ -113,12 +113,15 @@ export function getCapability(
   return payload?.capabilities[id] ?? buildUnknownCapability()
 }
 
-/** Comparisons stay hidden until the server says they are switched on. Without a model, saved ones still open. */
+/**
+ * Only the server's switch hides comparisons. Without a model, or while a health check is slow, saved ones still open.
+ * A server that does not report them leaves the fallback, which names no dependency.
+ */
 export function comparisonsOffered(
   payload: ResearchWorkspaceCapabilitiesResponse | null | undefined
 ): boolean {
-  const { status, reason_code } = getCapability(payload, "evidence_comparison")
-  return status !== "unknown" && reason_code !== "comparisons_disabled"
+  const { dependencies, reason_code } = getCapability(payload, "evidence_comparison")
+  return dependencies.length > 0 && reason_code !== "comparisons_disabled"
 }
 
 export function getArtifactCapabilityId(

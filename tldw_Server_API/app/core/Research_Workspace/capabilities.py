@@ -127,11 +127,17 @@ def build_research_workspace_capabilities(
         # A server that does not offer comparisons is not degraded, so neither state counts towards the overall one.
         "evidence_comparison": _compose_capability(
             dependencies=["source_browse", "llm", "jobs_worker"],
-            required=[source, llm],
-            # Only a warning, because another server on the same database may run the worker.
-            warning=[]
-            if env_flag_enabled("RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED")
-            else [_cap("degraded", "warn", ["jobs_worker"], "comparison_worker_off")],
+            # The first warning is the one reported, and only this one tells the owner that a run may stay queued.
+            # It is not a block, because another server on the same database may run the worker.
+            required=[
+                *(
+                    []
+                    if env_flag_enabled("RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED")
+                    else [_cap("degraded", "warn", ["jobs_worker"], "comparison_worker_off")]
+                ),
+                source,
+                llm,
+            ],
         )
         if env_flag_enabled(COMPARISONS_SWITCH)
         else _cap("unavailable", "block", ["comparisons"], "comparisons_disabled"),

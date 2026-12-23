@@ -28,7 +28,15 @@ const LAYOUTS = [
 
 type Reply = { json?: unknown; status?: number; wait?: Promise<void> }
 type Handler = (request: Request) => Reply | undefined
-type Change = { kind: string; position_ids: string[]; parts: string[][]; label: string; text: string }
+type Change = {
+  kind: string
+  position_ids: string[]
+  parts: string[][]
+  group_id: string
+  group_ids: string[]
+  label: string
+  text: string
+}
 type Api = {
   view: unknown
   capability: Record<string, unknown> | undefined
@@ -51,7 +59,8 @@ const sources = Object.entries(titles).map(([id, title], i) => ({
   added_at: TIME,
   version: i + 1
 }))
-const READY = { status: "ready", mode: "allow", dependencies: [], reason_code: null }
+const DEPENDENCIES = ["source_browse", "llm", "jobs_worker"]
+const READY = { status: "ready", mode: "allow", dependencies: DEPENDENCIES, reason_code: null }
 
 async function serve(page: Page, changes: Partial<Api> = {}): Promise<Api> {
   const api: Api = {
@@ -201,6 +210,23 @@ function applied(edit: Change, view: typeof current): Partial<typeof current> {
         dismissed: false
       }))
     }
+  if (edit.kind === "merge")
+    return {
+      undo_event_id: uuid(40),
+      groups: [
+        ...view.groups.filter((group) => !edit.group_ids.includes(group.id)),
+        {
+          id: uuid(60),
+          position_ids: view.groups.flatMap((group) => (edit.group_ids.includes(group.id) ? group.position_ids : [])),
+          dismissed: false
+        }
+      ]
+    }
+  if (edit.kind === "dismiss")
+    return {
+      undo_event_id: uuid(40),
+      groups: view.groups.map((group) => (group.id === edit.group_id ? { ...group, dismissed: true } : group))
+    }
   if (edit.kind === "settlement_note")
     return { note: edit.text.trim() ? { text: edit.text, actor: "1" } : null }
   if (edit.kind === "undo") return { groups: current.groups, undo_event_id: null }
@@ -221,7 +247,7 @@ async function openSaved(page: Page) {
   await openStudio(page)
   await page.getByRole("button", { name: "Compare evidence" }).press("Enter")
   await region(page).getByRole("button", { name: question }).press("Enter")
-  await expect(region(page).getByRole("heading", { name: question })).toBeVisible()
+  await expect(region(page).getByRole("heading", { name: question })).toBeFocused()
   return region(page)
 }
 async function expectNoOverflow(page: Page) {
@@ -402,6 +428,38 @@ test.describe("on desktop", () => {
     expect(Object.keys(api.launches[0]).sort()).toEqual(["created_at", "launch_id", "query", "source_snapshot"])
     expect(api.launches[0].source_snapshot).toHaveLength(4)
     await expect(explorer.getByRole("article", { name: "Report A" })).toBeVisible()
+  })
+
+  test("keeps a merge and a dismissal after a reload, and goes back to the list", async ({ page }) => {
+    const api = await serve(page)
+    let explorer = await openSaved(page)
+    const save = async (reason: string) => {
+      await explorer.getByLabel("Reason").fill(reason)
+      await explorer.getByLabel("Reason").press("Enter")
+    }
+    await explorer.getByRole("button", { name: "Split group" }).press("Enter")
+    await explorer.getByRole("checkbox", { name: /^Move Report B/ }).press("Space")
+    await save("Trainees differ.")
+    await expect(explorer.getByRole("group", { name: "Group 2" })).toBeVisible()
+    await explorer.getByRole("button", { name: "Merge groups" }).press("Enter")
+    for (const name of [/^Merge Group 1/, /^Merge Group 2/]) await explorer.getByRole("checkbox", { name }).press("Space")
+    await save("Same question.")
+    await expect(explorer.getByRole("group", { name: "Group 2" })).toHaveCount(0)
+    await page.reload()
+    explorer = await openSaved(page)
+    await expect(explorer.getByRole("group", { name: "Group 1" })).toBeVisible()
+    await expect(explorer.getByRole("group", { name: "Group 2" })).toHaveCount(0)
+
+    await explorer.getByRole("button", { name: "Dismiss group" }).press("Enter")
+    await save("Off topic.")
+    await expect(explorer.getByText("1 dismissed group")).toBeVisible()
+    await page.reload()
+    explorer = await openSaved(page)
+    await expect(explorer.getByText("1 dismissed group")).toBeVisible()
+    await expect(explorer.getByRole("article")).toHaveCount(0)
+    expect(api.edits.map(({ edit }) => edit.kind)).toEqual(["split", "merge", "dismiss"])
+    await explorer.getByRole("button", { name: "All comparisons" }).press("Enter")
+    await expect(explorer.getByRole("heading", { name: "Saved comparisons" })).toBeFocused()
   })
 
   test("refuses to start with one usable source or without a model", async ({ page }) => {

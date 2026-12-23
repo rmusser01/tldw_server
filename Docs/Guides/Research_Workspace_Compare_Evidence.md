@@ -30,7 +30,7 @@ Whether two sources are independent of each other is unknown. Two reports can re
 
 ## Correct it
 
-- **Change label**, **Split group**, **Merge groups** and **Dismiss group** each need a reason. The original suggestion stays visible beside your label. **Undo last change** takes back the latest one, and **Show history** lists them all.
+- **Change label**, **Split group**, **Merge groups** and **Dismiss group** each need a reason. The original suggestion stays visible beside your label. **Undo last change** takes back the latest one, and **Show history** lists the changes since the last run.
 - **What would settle this?** holds your own note.
 - **Compare again** runs a new comparison. It replaces the groups and labels. Your note stays if the question is the same.
 - If a source changes or you lose access to it, its findings are hidden until you compare again. If something changed in another tab, check the latest version and decide again.

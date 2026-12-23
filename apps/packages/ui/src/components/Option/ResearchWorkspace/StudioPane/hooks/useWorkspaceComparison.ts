@@ -12,7 +12,6 @@ import {
   type Edit
 } from "@/services/workspace-comparisons"
 import { useWorkspaceStore } from "@/store/workspace"
-import { buildResearchWorkspaceServerSourceSignature } from "@/store/workspace-api"
 import { newUuid } from "@/utils/uuid"
 import { pause } from "./useClaimReview"
 
@@ -24,6 +23,8 @@ export type ComparisonNotice =
   | "occupied"
   | "cannotStart"
   | "unconfirmed"
+  | "offline"
+  | "ready"
   | "failed"
   | "canceled"
   | "expired"
@@ -43,14 +44,24 @@ const REFUSED: Record<number, ComparisonNotice> = {
 const ENDED: Record<string, ComparisonNotice> = {
   canceled: "canceled",
   expired: "expired",
-  superseded: "superseded"
+  superseded: "superseded",
+  gone: "changed"
+}
+const statusOf = (error: unknown) => (error as { status?: number })?.status ?? 0
+
+type Workspace = Pick<ReturnType<typeof useWorkspaceStore.getState>, "sources" | "selectedSourceIds">
+
+/** The document behind each source of a comparison, or null once the source has left the selection. */
+function documents(view: ComparisonSnapshot, { sources, selectedSourceIds }: Workspace) {
+  const media = new Map(sources.map((source) => [source.id, source.mediaId]))
+  return view.source_ids.map((id) => (selectedSourceIds.includes(id) ? (media.get(id) ?? null) : null))
 }
 
-/** The server can lag behind a local source change. Never show findings from a source that is gone here. */
-function current(view: ComparisonSnapshot): ComparisonSnapshot {
-  const { sources, selectedSourceIds } = useWorkspaceStore.getState()
-  const here = new Set(sources.map((source) => source.id).filter((id) => selectedSourceIds.includes(id)))
-  if (!isResult(view) || view.source_ids.every((id) => here.has(id))) return view
+/** The server can lag behind a local source change. Never show findings from a source that is gone or replaced here. */
+function current(view: ComparisonSnapshot, read: Workspace, now: Workspace): ComparisonSnapshot {
+  const before = documents(view, read)
+  const same = documents(view, now).every((media, i) => media !== null && media === before[i])
+  if (!isResult(view) || same) return view
   const { comparison_id, revision, question, scope, source_ids } = view
   return { comparison_id, revision, question, scope, source_ids, state: "stale" }
 }
@@ -60,12 +71,9 @@ export function useWorkspaceComparison(workspace: string, scope: string) {
   const client = useMemo(() => comparisonClient(workspace, scope), [workspace, scope])
   const sources = useWorkspaceStore((state) => state.sources)
   const selected = useWorkspaceStore((state) => state.selectedSourceIds)
-  const membership = useMemo(
-    () => JSON.stringify([buildResearchWorkspaceServerSourceSignature(sources), selected]),
-    [sources, selected]
-  )
   const [list, setList] = useState<{ items: ComparisonSummary[]; more: boolean }>()
-  const [view, setView] = useState<ComparisonSnapshot>()
+  /** The open comparison, with the workspace as it was when the server was asked. */
+  const [held, setHeld] = useState<{ view: ComparisonSnapshot; read: Workspace }>()
   const [preview, setPreview] = useState<ComparisonPreflight>()
   const [run, setRun] = useState<{ operation: string; state: string }>()
   const [history, setHistory] = useState<History>()
@@ -75,6 +83,7 @@ export function useWorkspaceComparison(workspace: string, scope: string) {
   const session = useRef<AbortController | null>(null)
   const running = useRef(false)
   const refresh = useRef<Promise<unknown> | undefined>(undefined)
+  const reload = useRef<() => void>(undefined)
   const opened = useRef<string | undefined>(undefined)
   const followed = useRef<{ operation: string } | undefined>(undefined)
   const attempt = useRef<{ key: string; id: string; at: string } | undefined>(undefined)
@@ -88,7 +97,7 @@ export function useWorkspaceComparison(workspace: string, scope: string) {
   }
 
   const hide = useCallback(() => {
-    setView(undefined)
+    setHeld(undefined)
     setPreview(undefined)
     setHistory(undefined)
     setLaunched(undefined)
@@ -98,8 +107,9 @@ export function useWorkspaceComparison(workspace: string, scope: string) {
     async (signal) => {
       const id = opened.current
       if (!id) return
+      const asked = useWorkspaceStore.getState()
       const next = await client.open(id, signal)
-      if (!signal.aborted && opened.current === id) setView(current(next))
+      if (!signal.aborted && opened.current === id) setHeld({ view: next, read: asked })
     },
     [client]
   )
@@ -111,15 +121,18 @@ export function useWorkspaceComparison(workspace: string, scope: string) {
     [client]
   )
 
+  /** `quiet` is for reads the owner did not ask for, so there is no button to press again. */
   const attemptJob = useCallback(
-    async (job: Job, signal: AbortSignal) => {
+    async (job: Job, signal: AbortSignal, quiet = false) => {
       try {
         await job(signal)
+        if (!signal.aborted) setNotice((notice) => (notice === "offline" ? undefined : notice))
         return !signal.aborted
       } catch (error) {
         if (signal.aborted) return false
-        const status = (error as { status?: number })?.status ?? 0
-        setNotice(LOST.includes(status) ? "unavailable" : (REFUSED[status] ?? "unconfirmed"))
+        const status = statusOf(error)
+        const failed = quiet ? "offline" : (REFUSED[status] ?? "unconfirmed")
+        setNotice(LOST.includes(status) ? "unavailable" : failed)
         if (LOST.includes(status)) {
           opened.current = undefined
           setList(undefined)
@@ -165,33 +178,34 @@ export function useWorkspaceComparison(workspace: string, scope: string) {
       followed.current = mine
       const active = () => !signal.aborted && followed.current === mine
       let state = first ?? "queued"
-      try {
-        for (let turn = 0; active(); turn++) {
-          if (!RUNNING.includes(state)) {
-            followed.current = undefined
-            setRun(undefined)
-            if (state !== "installed") setNotice(ENDED[state] ?? "failed")
-            await Promise.all([read(signal), readList(signal)])
-            return
-          }
-          setRun({ operation, state })
+      for (let turn = 0; active(); turn++) {
+        if (!RUNNING.includes(state)) {
+          followed.current = undefined
+          setRun(undefined)
+          if (state !== "installed") setNotice(ENDED[state] ?? "failed")
+          await attemptJob(async (signal) => void (await Promise.all([read(signal), readList(signal)])), signal, true)
+          return
+        }
+        setRun({ operation, state })
+        try {
           if (turn || first) await pause(signal, turn < 5 ? 1000 : turn < 30 ? 3000 : 10_000)
           const seen = await client.status(operation, signal)
           if (!active()) return
+          setNotice((notice) => (notice === "offline" ? undefined : notice))
           state = seen.state
           if (state === "installed") {
             opened.current ??= seen.comparison_id
-            if (opened.current !== seen.comparison_id) setNotice("finished")
+            setNotice(opened.current === seen.comparison_id ? "ready" : "finished")
           }
+        } catch (error) {
+          if (!active()) return
+          // A missed answer says nothing about the run, which may cost money. Keep it on screen and ask again.
+          if (LOST.includes(statusOf(error))) state = "gone"
+          else setNotice("offline")
         }
-      } catch {
-        if (!active()) return
-        followed.current = undefined
-        setRun(undefined)
-        setNotice("unconfirmed")
       }
     },
-    [client, read, readList]
+    [attemptJob, client, read, readList]
   )
 
   useEffect(() => {
@@ -219,12 +233,13 @@ export function useWorkspaceComparison(workspace: string, scope: string) {
     // In the background: nothing is disabled, so the owner keeps their place on the screen.
     const load = () => {
       if (running.current || refresh.current || controller.signal.aborted) return
-      const mine = attemptJob((signal) => (opened.current ? read(signal) : readList(signal)), controller.signal)
+      const mine = attemptJob((signal) => (opened.current ? read(signal) : readList(signal)), controller.signal, true)
       refresh.current = mine
       void mine.then(() => {
         if (refresh.current === mine) refresh.current = undefined
       })
     }
+    reload.current = load
     window.addEventListener("focus", load)
     load()
     if (followed.current) void follow(followed.current.operation)
@@ -234,13 +249,22 @@ export function useWorkspaceComparison(workspace: string, scope: string) {
       stopWorkspace()
       window.removeEventListener("focus", load)
     }
-  }, [workspace, scope, membership, hide, read, readList, attemptJob, follow])
+  }, [workspace, scope, hide, read, readList, attemptJob, follow])
 
-  // Checked while drawing too, so a removed source takes its findings away in the same frame.
-  const shown = view && current(view)
+  // Checked while drawing, so a removed or replaced source takes its findings away in the same frame.
+  const view = useMemo(
+    () => held && current(held.view, held.read, { sources, selectedSourceIds: selected }),
+    [held, sources, selected]
+  )
+  const changed = held && String(documents(held.view, { sources, selectedSourceIds: selected }))
+  const known = held && String(documents(held.view, held.read))
+  // Other sources do not matter here. Reading again for them would only disturb the owner.
+  useEffect(() => {
+    if (changed !== known) reload.current?.()
+  }, [changed, known])
   return {
     list,
-    view: shown,
+    view,
     preview,
     run,
     history: history && history.revision === view?.revision ? history : undefined,
@@ -279,6 +303,8 @@ export function useWorkspaceComparison(workspace: string, scope: string) {
         const fingerprint = preview.selection_fingerprint
         const seen = await client.submit(draft, fingerprint, attemptFor("run", draft, fingerprint).id, signal)
         if (signal.aborted) return
+        // Answered. The next press is a new run, even for the same question.
+        attempt.current = undefined
         opened.current = undefined
         hide()
         void follow(seen.operation_id, seen.state)
@@ -319,7 +345,9 @@ export function useWorkspaceComparison(workspace: string, scope: string) {
     research: (query: string) =>
       perform(async (signal) => {
         if (!isResult(view)) return
-        const latest = current(await client.open(view.comparison_id, signal))
+        const asked = useWorkspaceStore.getState()
+        const answer = await client.open(view.comparison_id, signal)
+        const latest = current(answer, asked, useWorkspaceStore.getState())
         if (latest.revision !== view.revision || latest.state !== view.state)
           throw Object.assign(new Error("The comparison changed."), { status: 409 })
         const { id, at } = attemptFor("research", view.comparison_id, view.revision, query)

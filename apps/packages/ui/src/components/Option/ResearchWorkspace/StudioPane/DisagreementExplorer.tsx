@@ -9,6 +9,7 @@ import {
   isResult,
   type ComparisonPosition,
   type ComparisonResult,
+  type ComparisonSnapshot,
   type Dimension,
   type Draft,
   type Edit,
@@ -116,6 +117,8 @@ const text = {
     canceled: "The comparison was stopped. No result was saved.",
     expired: "The comparison took too long. Start it again to retry.",
     superseded: "The comparison or its sources changed during the run. No result was saved.",
+    offline: "The server did not answer. What you see may be out of date.",
+    ready: "The comparison is ready.",
     finished: "Another comparison finished. Go back to the list to open it."
   }
 } as const
@@ -194,6 +197,15 @@ export default function DisagreementExplorer({
   const reader = useRef<HTMLElement | null>(null)
   const { view, list, run, busy, notice } = comparison
   const retired = notice === "retired"
+  // What the owner was on is gone when the screen changes, so move the focus along. The setup form does that itself.
+  const place = setup ? "" : (view?.comparison_id ?? "list")
+  const shownPlace = useRef(place)
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (shownPlace.current === place) return
+    shownPlace.current = place
+    heading.current?.focus()
+  }, [place])
   const readable = reading && sources.find((source) => source.id === reading.sourceId)
   const target = useMemo(
     () =>
@@ -226,7 +238,7 @@ export default function DisagreementExplorer({
         <div role="status" className="space-y-1">
           {run && <p>{say("running", "Comparing sources…")}</p>}
           {notice ? (
-            <p className={notice === "finished" ? "" : "text-warn"}>{of("notice", notice)}</p>
+            <p className={notice === "finished" || notice === "ready" ? "" : "text-warn"}>{of("notice", notice)}</p>
           ) : (
             (busy || !(list || view)) && !run && <p className="text-text-muted">{say("loading", "Loading…")}</p>
           )}
@@ -257,6 +269,7 @@ export default function DisagreementExplorer({
             </button>
             <Opened
               key={view.comparison_id}
+              heading={heading}
               comparison={comparison}
               view={view}
               sources={sources}
@@ -277,10 +290,13 @@ export default function DisagreementExplorer({
           </>
         ) : (
           <>
+            <h3 ref={heading} tabIndex={-1} className="text-base font-semibold">
+              {say("saved", "Saved comparisons")}
+            </h3>
             <button type="button" className={primary} disabled={busy} onClick={() => setSetup(blank())}>
               {say("new", "New comparison")}
             </button>
-            {list && !list.items.length && <p>{say("none", "No saved comparisons yet.")}</p>}
+            {list && !list.items.length && !run && <p>{say("none", "No saved comparisons yet.")}</p>}
             <ul className="space-y-2">
               {list?.items.map((item) => (
                 <li key={item.comparison_id}>
@@ -350,7 +366,13 @@ function SetupForm({
   const ids = useMemo(() => sources.map((source) => source.id), [sources])
   const name = useNames(ids, sources)
   const picked = ids.filter((id) => chosen.includes(id))
-  const { preview, busy, run } = comparison
+  const { preview, busy, run, view } = comparison
+  const [refused, setRefused] = useState(false)
+  // After a refusal the owner has been told that something changed, so the next start is a decision on the new version.
+  const target =
+    initial.target && refused && view?.comparison_id === initial.target.comparison_id
+      ? { ...initial.target, expected_revision: view.revision }
+      : initial.target
   // A preview counts only for the exact sources it was made for.
   const seen = preview?.coverage.map((item) => item.source_id).join() === picked.join() ? preview : undefined
   const usable = seen?.coverage.filter((item) => item.state === "usable").length ?? 0
@@ -487,7 +509,8 @@ function SetupForm({
             className={primary}
             disabled={busy || !!run || !seen.can_run || !modelAvailable || !question.trim()}
             onClick={async () => {
-              if (await comparison.start({ question, scope, sourceIds: picked, target: initial.target })) onClose()
+              if (await comparison.start({ question, scope, sourceIds: picked, target })) onClose()
+              else setRefused(true)
             }}
           >
             {say("start", "Start comparison")}
@@ -512,9 +535,15 @@ function SetupForm({
 type Action =
   | { kind: "split" | "dismiss"; at: string; revision: number }
   | { kind: "relabel"; at: string; pair: [string, string]; revision: number }
-  | { kind: "merge" | "undo" | "delete" | "research"; at: "all" | "research"; revision: number }
+  | { kind: "merge" | "undo" | "delete"; at: "all"; revision: number }
+  | { kind: "research"; at: "research"; content: string }
+
+/** What a research draft is about. The owner's note is not part of it, so saving one does not end the draft. */
+const contentOf = (view: ComparisonSnapshot) =>
+  isResult(view) ? JSON.stringify([view.run_id, view.groups, view.relations]) : ""
 
 function Opened({
+  heading,
   comparison,
   view,
   sources,
@@ -522,8 +551,9 @@ function Opened({
   openSource,
   again
 }: {
+  heading: React.RefObject<HTMLHeadingElement>
   comparison: WorkspaceComparison
-  view: NonNullable<WorkspaceComparison["view"]>
+  view: ComparisonSnapshot
   sources: WorkspaceSource[]
   workspaceId: string
   openSource: OpenSource
@@ -534,11 +564,19 @@ function Opened({
   const [requested, setAction] = useState<Action>()
   const [reason, setReason] = useState("")
   const [marked, setMarked] = useState<string[]>([])
-  const heading = useRef<HTMLHeadingElement>(null)
+  const [note, setNote] = useState<{ text: string; over: string }>()
+  const [query, setQuery] = useState<string>()
   const trigger = useRef<HTMLElement | null>(null)
   const returning = useRef(false)
   // A newer version ends an unfinished change. The typed reason stays for the next decision.
-  const action = requested?.revision === view.revision ? requested : undefined
+  const action =
+    requested?.kind === "research"
+      ? requested.content === contentOf(view)
+        ? requested
+        : undefined
+      : requested?.revision === view.revision
+        ? requested
+        : undefined
   const begin = useCallback((next: Action, event: Click) => {
     trigger.current = event.currentTarget
     setMarked([])
@@ -553,13 +591,14 @@ function Opened({
     const back = trigger.current
     // A filter can hide the changed pair, and its button with it.
     ;(back?.isConnected && !back.closest("[hidden]") ? back : heading.current)?.focus()
-  }, [action, busy])
+  }, [action, busy, heading])
   const save = async (edit: Edit) => {
     if (!(await comparison.edit(edit))) return
     setReason("")
     end()
   }
   const change = { action, begin, end, save, reason, setReason, marked, setMarked, busy }
+  const typed = { note, setNote, query, setQuery }
 
   return (
     <div className="space-y-4">
@@ -657,12 +696,20 @@ function Opened({
           workspaceId={workspaceId}
           openSource={openSource}
           change={change}
+          typed={typed}
         />
       )}
     </div>
   )
 }
 
+/** Kept while the comparison is open, also when a source change hides the findings for a moment. */
+type Typed = {
+  note?: { text: string; over: string }
+  setNote: (value?: { text: string; over: string }) => void
+  query?: string
+  setQuery: (value?: string) => void
+}
 type Change = {
   action?: Action
   begin: (next: Action, event: Click) => void
@@ -755,7 +802,8 @@ function Result({
   sources,
   workspaceId,
   openSource,
-  change
+  change,
+  typed
 }: {
   comparison: WorkspaceComparison
   view: ComparisonResult
@@ -763,6 +811,7 @@ function Result({
   workspaceId: string
   openSource: OpenSource
   change: Change
+  typed: Typed
 }) {
   const { say, of, number } = useText()
   const name = useNames(view.source_ids, sources)
@@ -1080,7 +1129,14 @@ function Result({
           </ul>
         </>
       )}
-      <Next comparison={comparison} view={view} name={name} workspaceId={workspaceId} change={change} />
+      <Next
+        comparison={comparison}
+        view={view}
+        name={name}
+        workspaceId={workspaceId}
+        change={change}
+        typed={typed}
+      />
     </>
   )
 }
@@ -1234,27 +1290,39 @@ function Next({
   view,
   name,
   workspaceId,
-  change
+  change,
+  typed
 }: {
   comparison: WorkspaceComparison
   view: ComparisonResult
   name: (sourceId: string) => string
   workspaceId: string
   change: Change
+  typed: Typed
 }) {
   const { say, of } = useText()
   const { busy, launched } = comparison
   const saved = view.note?.text ?? ""
-  const [note, setNote] = useState<string>()
-  const [query, setQuery] = useState("")
-  const typed = note ?? saved
+  const { note, setNote, setQuery } = typed
+  const text = note?.text ?? saved
+  const drafting = change.action?.kind === "research"
+  // Untouched, the draft follows the comparison. Once edited, it is the owner's own text.
+  const draft = useMemo(() => {
+    const labels = Object.fromEntries(LABELS.map((value) => [value, of("label", value)]))
+    return drafting ? buildComparisonResearchQuery(view, name, labels as Record<Label, string>) : ""
+  }, [drafting, view, name, of])
+  const query = typed.query ?? draft
+  const endDraft = () => {
+    setQuery(undefined)
+    change.end()
+  }
   return (
     <div className={box + " space-y-3"}>
       <form
         className="space-y-2"
         onSubmit={async (event) => {
           event.preventDefault()
-          if (await comparison.edit({ kind: "settlement_note", text: typed })) setNote(undefined)
+          if (await comparison.edit({ kind: "settlement_note", text })) setNote(undefined)
         }}
       >
         <label className="block space-y-1">
@@ -1263,12 +1331,17 @@ function Next({
             rows={2}
             maxLength={2000}
             className={field}
-            value={typed}
-            onChange={(event) => setNote(event.target.value)}
+            value={text}
+            onChange={(event) => setNote({ text: event.target.value, over: note?.over ?? saved })}
           />
         </label>
         {view.note && <p className="text-xs text-text-muted">{say("yours", "Written by you")}</p>}
-        <button type="submit" className={button} disabled={busy || typed.trim() === saved.trim()}>
+        {note && saved && saved !== note.over && saved !== note.text && (
+          <p role="status" className="whitespace-pre-wrap text-warn">
+            {say("newerNote", "This note was changed elsewhere. Saving yours replaces it: {{note}}", { note: saved })}
+          </p>
+        )}
+        <button type="submit" className={button} disabled={busy || text.trim() === saved.trim()}>
           {say("saveNote", "Save note")}
         </button>
       </form>
@@ -1276,20 +1349,16 @@ function Next({
         type="button"
         className={button}
         disabled={busy}
-        onClick={(event) => {
-          const labels = Object.fromEntries(LABELS.map((value) => [value, of("label", value)]))
-          setQuery(buildComparisonResearchQuery(view, name, labels as Record<Label, string>))
-          change.begin({ kind: "research", at: "research", revision: view.revision }, event)
-        }}
+        onClick={(event) => change.begin({ kind: "research", at: "research", content: contentOf(view) }, event)}
       >
         {say("research", "Preview research")}
       </button>
-      {change.action?.kind === "research" && (
+      {drafting && (
         <form
           className="space-y-2"
           onSubmit={async (event) => {
             event.preventDefault()
-            if (await comparison.research(query)) change.end()
+            if (await comparison.research(query)) endDraft()
           }}
         >
           <label className="block space-y-1">
@@ -1314,7 +1383,7 @@ function Next({
             <button type="submit" className={primary} disabled={busy || !query.trim()}>
               {say("startResearch", "Start research")}
             </button>
-            <button type="button" className={button} onClick={change.end}>
+            <button type="button" className={button} onClick={endDraft}>
               {say("cancel", "Cancel")}
             </button>
           </div>

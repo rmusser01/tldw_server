@@ -23,6 +23,11 @@ Left over from the independent review of TASK-17738. None of these can install a
 - [ ] #3 Request, cancel, crash and recovery are tested with Jobs on PostgreSQL.
 - [ ] #4 Two simultaneous requests from one account start one run.
 - [ ] #5 Saved comparisons with the same question can be told apart in the list, for example by date.
+- [ ] #6 The screen names the real reason when a start is blocked. Today it says that no model is available even if the source library is down.
+- [ ] #7 When the window gets the focus back, a list that was extended with Show more keeps its length.
+- [ ] #8 After a workspace switch the comparison screen stays closed until the owner opens it.
+- [ ] #9 Choosing the suggested label again counts as the owner's decision and is not shown as not reviewed.
+- [ ] #10 Opening and canceling Compare again keeps an unsaved note and an edited research question.
 <!-- AC:END -->
 
 ## Implementation Notes

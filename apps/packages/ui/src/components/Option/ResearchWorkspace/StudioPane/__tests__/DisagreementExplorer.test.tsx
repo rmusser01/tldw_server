@@ -361,6 +361,62 @@ it("resumes a pending run from the list and cancels it", async () => {
   expect(screen.queryByText("Comparing sources…")).toBeNull()
 })
 
+/** Start a comparison from an empty list. `check` answers every look at the run. */
+async function startRun(check: Answer) {
+  answers[`GET ${root}?offset=0`] = { comparisons: [], has_more: false }
+  answers[`POST ${root}`] = ({ body }: Sent) => {
+    const run = { comparison_id: comparisonId, operation_id: String(body?.operation_id), job_uuid: uuid(8) }
+    answers[`GET ${root}/operations/${run.operation_id}`] = check
+    answers[`DELETE ${root}/operations/${run.operation_id}`] = { ...run, state: "canceled" }
+    return { ...run, state: "queued" }
+  }
+  show()
+  await submitRun()
+}
+async function submitRun() {
+  fireEvent.click(await screen.findByText("New comparison", asButton))
+  type("Question", question)
+  click("Check sources")
+  fireEvent.click(await screen.findByText("Start comparison", asButton))
+  await screen.findByText("Comparing sources…")
+}
+
+it("runs again after a stop instead of repeating the old answer", async () => {
+  await startRun(() => new Promise(() => {}))
+  click("Stop comparison")
+  expect(await screen.findByText(/was stopped/)).toBeVisible()
+  await submitRun()
+  const [first, second] = sent("POST", root).map((r) => r.body?.operation_id)
+  expect(second).toEqual(expect.any(String))
+  expect(second).not.toBe(first)
+})
+
+it("keeps following a run when the server misses one check", async () => {
+  let checks = 0
+  await startRun((request: Sent) => {
+    if (!checks++) return refuse(502)()
+    return {
+      comparison_id: comparisonId,
+      operation_id: request.path.split("/").at(-1),
+      job_uuid: uuid(8),
+      state: "installed"
+    }
+  })
+  expect(await screen.findByText(/did not answer/, undefined, { timeout: 4000 })).toBeVisible()
+  expect(button("Stop comparison")).toBeEnabled()
+  expect(screen.queryByText("No saved comparisons yet.")).toBeNull()
+  expect(await screen.findByText(question, { selector: "h3" }, { timeout: 4000 })).toHaveFocus()
+  expect(screen.queryByText(/did not answer/)).toBeNull()
+  expect(screen.getByText("The comparison is ready.")).toBeVisible()
+})
+
+it("moves the focus to what it opens, and back to the list", async () => {
+  await openSaved()
+  expect(screen.getByText(question, { selector: "h3" })).toHaveFocus()
+  click("All comparisons")
+  await waitFor(() => expect(screen.getByText("Saved comparisons")).toHaveFocus())
+})
+
 it("records each correction with a reason, reloads and returns the focus", async () => {
   await openSaved()
   const relabel = click("Change label", pair("A", "B"))
@@ -484,6 +540,35 @@ it("saves the owner's own note, shows who wrote it and lets a blank one remove i
   expect(edits()[1]).toMatchObject({ expected_revision: 4, edit: { text: "" } })
 })
 
+it("shows a newer note before the owner's text replaces it", async () => {
+  await openSaved()
+  type("What would settle this?", "Mine")
+  answers[`GET ${one}`] = { ...current, revision: 4, note: { text: "From another tab", actor: "101" } }
+  fireEvent.focus(window)
+  expect(await screen.findByText(/From another tab/)).toBeVisible()
+  expect(screen.getByLabelText("What would settle this?")).toHaveValue("Mine")
+})
+
+it("keeps an edited research question when the note or the comparison changes", async () => {
+  await openSaved()
+  click("Preview research")
+  type("Research question", "My own wording")
+  type("What would settle this?", "A trial")
+  answers[`GET ${one}`] = { ...current, revision: 4, note: { text: "A trial", actor: "101" } }
+  click("Save note")
+  expect(await screen.findByText("Written by you")).toBeVisible()
+  expect(screen.getByLabelText("Research question")).toHaveValue("My own wording")
+  const groups = [{ id: uuid(22), position_ids: Object.values(positionIds), dismissed: false }]
+  answers[`GET ${one}`] = { ...current, revision: 5, groups }
+  fireEvent.focus(window)
+  await waitFor(() => expect(screen.queryByLabelText("Research question")).toBeNull())
+  click("Preview research")
+  expect(screen.getByLabelText("Research question")).toHaveValue("My own wording")
+  click("Cancel")
+  click("Preview research")
+  expect(screen.getByLabelText<HTMLTextAreaElement>("Research question").value).toContain(question)
+})
+
 it("starts research once, from fresh sources, and only after the owner confirms the text", async () => {
   await openSaved()
   const preview = click("Preview research")
@@ -547,6 +632,33 @@ it("hides the findings at once when a source leaves the workspace", async () => 
   expect(await screen.findByText(/its findings are hidden/)).toBeVisible()
   expect(screen.queryByText(/13% more/)).toBeNull()
   expect(button("Compare again")).toBeEnabled()
+})
+
+it("keeps what the owner typed when an unrelated source changes", async () => {
+  const other = { ...sources[0], id: "other", title: "Unrelated", mediaId: 99 }
+  useWorkspaceStore.setState({ sources: [...sources, other] })
+  await openSaved()
+  type("What would settle this?", "My note")
+  click("Change label", pair("A", "B"))
+  type("Reason", "My reason")
+  act(() => {
+    void useWorkspaceStore.setState({ sources: [{ ...other, title: "Renamed" }, ...sources] })
+  })
+  await act(async () => {})
+  expect(screen.getByLabelText("What would settle this?")).toHaveValue("My note")
+  expect(screen.getByLabelText("Reason")).toHaveValue("My reason")
+  expect(screen.getByRole("article", { name: "Report A" })).toBeVisible()
+})
+
+it("hides the findings at once when another document takes a source's place", async () => {
+  await openSaved()
+  answers[`GET ${one}`] = outline("stale")
+  act(() => {
+    void useWorkspaceStore.setState({ sources: [{ ...sources[0], mediaId: 77 }, ...sources.slice(1)] })
+  })
+  expect(screen.queryByRole("article")).toBeNull()
+  await waitFor(() => expect(sent("GET", one)).toHaveLength(2))
+  expect(await screen.findByText(/its findings are hidden/)).toBeVisible()
 })
 
 it("clears everything on an account switch and drops the late reply", async () => {
@@ -633,6 +745,22 @@ it("runs again on the version on screen and erases only after a second confirmat
   expect(requests().find((r) => r.method === "DELETE")!.path).toMatch(
     new RegExp(`^${one}\\?expected_revision=3&operation_id=[0-9a-f-]{36}$`)
   )
+})
+
+it("can compare again after someone else's change", async () => {
+  await openSaved()
+  click("Compare again")
+  type("Question", "A better question")
+  click("Check sources")
+  answers[`POST ${root}`] = refuse(409)
+  answers[`GET ${one}`] = { ...current, revision: 9 }
+  fireEvent.click(await screen.findByText("Start comparison", asButton))
+  expect(await screen.findByText(/Something changed/)).toBeVisible()
+  expect(screen.getByLabelText("Question")).toHaveValue("A better question")
+  click("Check sources")
+  fireEvent.click(await screen.findByText("Start comparison", asButton))
+  await waitFor(() => expect(sent("POST", root)).toHaveLength(2))
+  expect(sent("POST", root).map((r) => (r.body?.target as { expected_revision: number }).expected_revision)).toEqual([3, 9])
 })
 
 it("lists earlier changes with their reasons", async () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
   RESEARCH_WORKSPACE_CAPABILITY_IDS,
   buildUnknownResearchWorkspaceCapabilities,
+  comparisonsOffered,
   getArtifactCapabilityId,
   getCapability,
   isResearchWorkspaceCapabilitiesStale,
@@ -123,5 +124,17 @@ describe("Research Workspace capabilities", () => {
 
     expect(getCapability(normalized, "artifact_text_generation").mode).toBe("allow")
     expect(getCapability(normalized, "slides_generation").mode).toBe("block")
+  })
+
+  it.each([
+    ["the switch is off", { status: "unavailable", mode: "block", reason_code: "comparisons_disabled" }, false],
+    ["the server does not report it", undefined, false],
+    ["everything is ready", { status: "ready", mode: "allow", reason_code: null }, true],
+    ["no model is available", { status: "unavailable", mode: "block", reason_code: "llm_unavailable" }, true],
+    ["a health check was too slow", { status: "unknown", mode: "warn", reason_code: "llm_health_unknown" }, true]
+  ])("offers comparisons by the switch alone: %s", (_when, capability, offered) => {
+    const evidence_comparison = capability && { ...capability, dependencies: ["source_browse", "llm", "jobs_worker"] }
+    const payload = normalizeResearchWorkspaceCapabilities({ status: "ready", capabilities: { evidence_comparison } })
+    expect(comparisonsOffered(payload)).toBe(offered)
   })
 })

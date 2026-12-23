@@ -368,6 +368,7 @@ def test_llm_unavailable_blocks_generation_but_not_read_only_browsing():
         ("true", "true", {}, ("ready", "allow", None)),
         ("true", None, {}, ("degraded", "warn", "comparison_worker_off")),
         ("true", None, {"llm_health": {"status": "unavailable"}}, ("unavailable", "block", "llm_unavailable")),
+        ("true", None, {"llm_health": {"status": "degraded"}}, ("degraded", "warn", "comparison_worker_off")),
     ],
 )
 def test_comparisons_report_their_switch_worker_and_model_apart(monkeypatch, switch, worker, llm, expected):
@@ -382,6 +383,7 @@ def test_comparisons_report_their_switch_worker_and_model_apart(monkeypatch, swi
 
     seen = response.capabilities["evidence_comparison"]
     assert (seen.status, seen.mode, seen.reason_code) == expected
+    assert seen.dependencies  # Studio reads an empty list as a server that does not know comparisons.
     if not llm:
         assert response.status == "ready"  # A switch that is off is not a fault.
 
