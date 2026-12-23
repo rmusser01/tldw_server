@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import ipaddress
 import os
 import platform
@@ -21,6 +22,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Local_LLM import handler_utils, http_utils
 from tldw_Server_API.app.core.Local_LLM.llamacpp_metrics import new_llamacpp_metrics
+from tldw_Server_API.app.core.Local_LLM.llamacpp_profile_store import DEFAULT_PROFILE_ID
 from tldw_Server_API.app.core.Local_LLM.llamacpp_provider_service import _redact_log_line
 from tldw_Server_API.app.core.Local_LLM.llamacpp_runtime_models import (
     LlamaCppPortPolicy,
@@ -29,12 +31,10 @@ from tldw_Server_API.app.core.Local_LLM.llamacpp_runtime_models import (
     LlamaCppRuntimeState,
 )
 from tldw_Server_API.app.core.Local_LLM.llamacpp_server_args import (
-    CORE_SERVER_ARG_KEYS,
-    PATH_ARG_KEYS,
     RESERVED_STRUCTURED_ARG_KEYS,
     SNAPSHOT_OWNED_ARG_KEYS,
     clean_server_args,
-    server_arg_formatters,
+    format_server_args,
 )
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Exceptions import ModelNotFoundError, ServerError
 from tldw_Server_API.app.core.Local_LLM.LLM_Inference_Schemas import LlamaCppConfig
@@ -44,8 +44,6 @@ from .llamacpp_snapshot_operations import disk_call
 
 _MAX_LOG_LINES = 1000
 _MAX_LOG_BYTES = 256 * 1024
-_PATH_ARG_KEYS = PATH_ARG_KEYS
-_CORE_SERVER_ARG_KEYS = CORE_SERVER_ARG_KEYS
 _RESERVED_STRUCTURED_ARG_KEYS = RESERVED_STRUCTURED_ARG_KEYS
 
 
@@ -58,7 +56,6 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-_server_arg_formatters = server_arg_formatters
 _clean_server_args = clean_server_args
 
 
@@ -89,25 +86,12 @@ def validate_profile_server_args(
             f"Reserved llama.cpp server args must be set through profile fields, not server_args: {reserved}"
         )
 
-    formatters = _server_arg_formatters()
-    core_keys = _CORE_SERVER_ARG_KEYS | allowed_structured_args
-    invalid = [key for key in args if key not in formatters and key not in core_keys]
-    if invalid and not getattr(config, "allow_unvalidated_args", False):
-        raise ServerError(f"Unsupported llama.cpp server args: {sorted(invalid)}")
-
-    for key, value in args.items():
-        if key in allowed_structured_args:
-            continue
-        formatter = formatters.get(key)
-        if formatter is not None:
-            _validate_config_arg_path(config, key, value)
-            try:
-                formatter(value)
-            except (IndexError, TypeError, ValueError) as exc:
-                raise ServerError(f"Invalid value for llama.cpp server arg '{key}'.") from exc
-            continue
-        if key in core_keys:
-            continue
+    format_server_args(
+        args,
+        is_path_allowed=lambda path: _is_config_path_allowed(config, path),
+        allow_unvalidated_args=getattr(config, "allow_unvalidated_args", False),
+        structured_keys=allowed_structured_args,
+    )
 
 
 def _is_config_path_allowed(config: LlamaCppConfig, path: Path) -> bool:
@@ -116,38 +100,6 @@ def _is_config_path_allowed(config: LlamaCppConfig, path: Path) -> bool:
         getattr(config, "allowed_paths", None),
     )
     return handler_utils.is_path_allowed(path, allowed_paths)
-
-
-def _validate_config_arg_path(config: LlamaCppConfig, key: str, value: Any) -> None:
-    if key in _PATH_ARG_KEYS and not _is_config_path_allowed(config, _coerce_path_arg(key, value)):
-        raise ServerError(f"File path for '{key}' must be under allowed directories.")
-    if key == "lora":
-        values = value if isinstance(value, (list, tuple)) else [value]
-        for item in values:
-            if not _is_config_path_allowed(config, _coerce_path_arg(key, item)):
-                raise ServerError("LoRA path must be under allowed directories.")
-    if key == "lora_scaled":
-        paths = _lora_scaled_path_values(value)
-        for item in paths:
-            if item is not None and not _is_config_path_allowed(config, _coerce_path_arg(key, item)):
-                raise ServerError("LoRA path must be under allowed directories.")
-
-
-def _lora_scaled_path_values(value: Any) -> list[Any]:
-    if isinstance(value, (list, tuple)):
-        if len(value) != 2:
-            raise ServerError("lora_scaled must be a path/scale pair.")
-        return [value[0]]
-    return [value]
-
-
-def _coerce_path_arg(key: str, value: Any) -> Path:
-    if not isinstance(value, (str, os.PathLike)):
-        raise ServerError(f"File path for '{key}' must be a string or path-like value.")
-    try:
-        return Path(value)
-    except (TypeError, ValueError) as exc:
-        raise ServerError(f"File path for '{key}' could not be resolved.") from exc
 
 
 class LlamaCppProcessRunner:
@@ -535,6 +487,12 @@ class LlamaCppProcessRunner:
         port: int,
         args: dict[str, Any],
     ) -> list[str]:
+        extras = format_server_args(
+            args,
+            is_path_allowed=self._is_path_allowed,
+            allow_unvalidated_args=getattr(self.config, "allow_unvalidated_args", False),
+            structured_keys={"host", "port"},
+        )
         ctx_size = self._resolve_int_arg(
             args,
             ("ctx_size", "c", "n_ctx"),
@@ -564,28 +522,7 @@ class LlamaCppProcessRunner:
         if threads is not None:
             command.extend(["-t", str(int(threads))])
 
-        core_keys = {"port", "host", *_CORE_SERVER_ARG_KEYS}
-        formatters = _server_arg_formatters()
-        invalid = [key for key in args if key not in formatters and key not in core_keys]
-        if invalid and not getattr(self.config, "allow_unvalidated_args", False):
-            raise ServerError(f"Unsupported llama.cpp server args: {sorted(invalid)}")
-
-        for key, value in args.items():
-            if key in core_keys:
-                continue
-            formatter = formatters.get(key)
-            if formatter is not None:
-                self._validate_arg_path(key, value)
-                command.extend(formatter(value))
-                continue
-            if getattr(self.config, "allow_unvalidated_args", False):
-                flag = f"--{key.replace('_', '-')}"
-                if value is True:
-                    command.append(flag)
-                elif value is False or value is None:
-                    continue
-                else:
-                    command.extend([flag, str(value)])
+        command.extend(extras)
         return command
 
     @staticmethod
@@ -610,18 +547,15 @@ class LlamaCppProcessRunner:
         except (TypeError, ValueError) as exc:
             raise ServerError(f"{label} must be an integer.") from exc
 
-    def _validate_arg_path(self, key: str, value: Any) -> None:
-        _validate_config_arg_path(self.config, key, value)
-
-    @staticmethod
-    def _coerce_path_arg(key: str, value: Any) -> Path:
-        return _coerce_path_arg(key, value)
-
     def _open_log_targets(self) -> tuple[Any, Any, Any | None, Path | None]:
         log_file = getattr(self.config, "log_output_file", None)
         if not log_file:
             return asyncio.subprocess.PIPE, asyncio.subprocess.PIPE, None, None
         log_path = Path(log_file).expanduser()
+        if self.profile_id != DEFAULT_PROFILE_ID:
+            # Keep arbitrary profile IDs out of filenames, including on case-insensitive filesystems.
+            digest = hashlib.sha256(self.profile_id.encode("utf-8")).hexdigest()
+            log_path = log_path.with_name(f"{log_path.name}.profile-{digest}")
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_handle = log_path.open("ab")
         return log_handle, log_handle, log_handle, log_path

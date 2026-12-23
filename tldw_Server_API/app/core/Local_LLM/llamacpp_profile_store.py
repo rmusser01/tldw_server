@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
 from pydantic import ValidationError
 
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock, LockAcquisitionError
 from tldw_Server_API.app.core.Local_LLM import handler_utils
 from tldw_Server_API.app.core.Local_LLM.llamacpp_runtime_models import (
     LlamaCppPortPolicy,
@@ -41,29 +44,51 @@ class JsonLlamaCppProfileStore:
                 return profile
         return None
 
-    def upsert(self, profile: LlamaCppProfile) -> LlamaCppProfile:
-        profiles = self._read_profiles()
-        replaced = False
-        next_profiles: list[LlamaCppProfile] = []
-        for existing in profiles:
+    @contextmanager
+    def _writer(self) -> Iterator[list[LlamaCppProfile]]:
+        """Lock a stable sibling because publishing replaces the JSON inode."""
+        lock_path = self.path.with_name(f".{self.path.name}.lock")
+        try:
+            with FileLock(lock_path, timeout=10):
+                yield self._read_profiles()
+        except (LockAcquisitionError, OSError) as exc:
+            raise LlamaCppProfileStoreError("Unable to lock llama.cpp profile store.") from exc
+
+    def upsert(self, profile: LlamaCppProfile, *, create_only: bool = False) -> LlamaCppProfile:
+        """Persist a definition, rejecting an occupied ID for a create request."""
+        with self._writer() as profiles:
+            if create_only and any(item.profile_id == profile.profile_id for item in profiles):
+                raise LlamaCppProfileConflictError(f"Llama.cpp profile '{profile.profile_id}' already exists.")
+            self._save_profile(profiles, profile)
+            return profile
+
+    def replace_if_unchanged(self, profile: LlamaCppProfile, expected: LlamaCppProfile | None) -> bool:
+        """Publish only if the definition validated by the supervisor is still current."""
+        with self._writer() as profiles:
+            current = next((item for item in profiles if item.profile_id == profile.profile_id), None)
+            if current != expected:
+                return False
+            self._save_profile(profiles, profile)
+            return True
+
+    def _save_profile(self, profiles: list[LlamaCppProfile], profile: LlamaCppProfile) -> None:
+        """Validate and publish the new document while holding the writer lock."""
+        for index, existing in enumerate(profiles):
             if existing.profile_id == profile.profile_id:
-                next_profiles.append(profile)
-                replaced = True
-            else:
-                next_profiles.append(existing)
-        if not replaced:
-            next_profiles.append(profile)
-        self._validate_unique_explicit_ports(next_profiles)
-        self._write_profiles(next_profiles)
-        return profile
+                profiles[index] = profile
+                break
+        else:
+            profiles.append(profile)
+        self._validate_unique_explicit_ports(profiles)
+        self._write_profiles(profiles)
 
     def delete(self, profile_id: str) -> bool:
-        profiles = self._read_profiles()
-        next_profiles = [profile for profile in profiles if profile.profile_id != profile_id]
-        if len(next_profiles) == len(profiles):
-            return False
-        self._write_profiles(next_profiles)
-        return True
+        with self._writer() as profiles:
+            next_profiles = [profile for profile in profiles if profile.profile_id != profile_id]
+            if len(next_profiles) == len(profiles):
+                return False
+            self._write_profiles(next_profiles)
+            return True
 
     def ensure_default_profile(
         self,
@@ -74,21 +99,23 @@ class JsonLlamaCppProfileStore:
         port: int = 8080,
         server_args: dict[str, object] | None = None,
     ) -> LlamaCppProfile:
-        existing = self.get(DEFAULT_PROFILE_ID)
-        if existing is not None:
-            return existing
-        profile = LlamaCppProfile(
-            profile_id=DEFAULT_PROFILE_ID,
-            name=DEFAULT_PROFILE_NAME,
-            enabled=True,
-            model_id=model_id,
-            model_path=model_path,
-            host=host,
-            port=port,
-            port_policy=LlamaCppPortPolicy.EXPLICIT,
-            server_args=dict(server_args or {}),
-        )
-        return self.upsert(profile)
+        with self._writer() as profiles:
+            existing = next((item for item in profiles if item.profile_id == DEFAULT_PROFILE_ID), None)
+            if existing is not None:
+                return existing
+            profile = LlamaCppProfile(
+                profile_id=DEFAULT_PROFILE_ID,
+                name=DEFAULT_PROFILE_NAME,
+                enabled=True,
+                model_id=model_id,
+                model_path=model_path,
+                host=host,
+                port=port,
+                port_policy=LlamaCppPortPolicy.EXPLICIT,
+                server_args=dict(server_args or {}),
+            )
+            self._save_profile(profiles, profile)
+            return profile
 
     def _read_profiles(self) -> list[LlamaCppProfile]:
         if not self.path.exists():

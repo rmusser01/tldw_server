@@ -169,8 +169,7 @@ async def test_warm_chacha_db_for_user_records_corrupt_db_and_fails_open(
     runtime = get_chacha_runtime()
     with runtime._cache_lock:
         runtime._instances.clear()
-        runtime._init_events.clear()
-        runtime._init_errors.clear()
+        runtime._initializations.clear()
     with runtime._health_lock:
         runtime._health.update(
             {

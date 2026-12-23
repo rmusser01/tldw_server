@@ -22,7 +22,7 @@ from tldw_Server_API.app.core.LLM_Calls.sse import (
 )
 from tldw_Server_API.app.core.Local_LLM import handler_utils, http_utils
 from tldw_Server_API.app.core.Local_LLM.llamacpp_metrics import new_llamacpp_metrics
-from tldw_Server_API.app.core.Local_LLM.llamacpp_server_args import clean_server_args, server_arg_formatters
+from tldw_Server_API.app.core.Local_LLM.llamacpp_server_args import clean_server_args, format_server_args
 
 # Local imports
 from .LLM_Base_Handler import BaseLLMHandler
@@ -343,7 +343,12 @@ class LlamaCppHandler(BaseLLMHandler):
         args = clean_server_args(server_args)
         self._denylist_check(args)
 
-        allowed_formatters = server_arg_formatters()
+        extras = format_server_args(
+            args,
+            is_path_allowed=self._is_path_allowed,
+            allow_unvalidated_args=getattr(self.config, "allow_unvalidated_args", False),
+            structured_keys={"host", "port"},
+        )
 
         def _coerce_port(value: Any, fallback: Any) -> int:
             if value is None or value == "":
@@ -373,53 +378,7 @@ class LlamaCppHandler(BaseLLMHandler):
         if threads is not None:
             command += ["-t", str(int(threads))]
 
-        core_keys = {
-            "port",
-            "host",
-            "threads",
-            "t",
-            "ctx_size",
-            "c",
-            "n_ctx",
-            "n_gpu_layers",
-            "ngl",
-            "gpu_layers",
-        }
-        # Validate all provided keys are allowed
-        invalid = [k for k in args if k not in allowed_formatters and k not in core_keys]
-        if invalid and not getattr(self.config, "allow_unvalidated_args", False):
-            raise ServerError(f"Unsupported llama.cpp server args: {sorted(invalid)}")
-
-        # Apply boolean/kv flags from allowlist (exclude ones already encoded above)
-        for k, v in args.items():
-            if k in core_keys:
-                continue
-            fmt = allowed_formatters.get(k)
-            if fmt:
-                # Path safety for file arguments
-                if k in {"grammar_file", "json_schema_file", "chat_template_file", "prompt_cache", "log_file", "lora_base", "control_vector", "mmproj", "model_draft"}:
-                    p = Path(v)
-                    if not self._is_path_allowed(p):
-                        raise ServerError(f"File path for '{k}' must be under allowed directories.")
-                if k == "lora":
-                    vals = v if isinstance(v, (list, tuple)) else [v]
-                    for item in vals:
-                        if not self._is_path_allowed(Path(item)):
-                            raise ServerError("LoRA path must be under allowed directories.")
-                if k == "lora_scaled":
-                    vals = v if isinstance(v, (list, tuple)) else [v]
-                    if vals and not self._is_path_allowed(Path(vals[0])):
-                        raise ServerError("LoRA path must be under allowed directories.")
-                command += fmt(v)
-            elif getattr(self.config, "allow_unvalidated_args", False):
-                # Pass-through unknown args as --key value (bool True -> flag only)
-                flag = f"--{k.replace('_', '-')}"
-                if v is True:
-                    command.append(flag)
-                elif v is False or v is None:
-                    pass
-                else:
-                    command += [flag, str(v)]
+        command.extend(extras)
 
         from .http_utils import redact_cmd_args
         redacted_cmd = redact_cmd_args(command)
