@@ -16,9 +16,9 @@ from uuid import uuid4
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import redact_url_for_log
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_gauge, log_histogram
 from tldw_Server_API.app.core.Utils.coercion import parse_bool
+from tldw_Server_API.app.core.Web_Scraping.observability import scrape_url_for_log
 
 from ..browser_transport import (
     browser_transport_failure_result,
@@ -87,7 +87,7 @@ def _observe(function: Callable, *args: Any, **kwargs: Any) -> None:
 def _skip(reason: str, strategy: str, entry: FrontierEntry) -> TraversalDecision:
     """Emit stable bounded reasons without placing targets in metric labels."""
     _observe(log_counter, "webscraping.crawl.urls_skipped", labels={"reason": reason})
-    logger.debug("Skip URL [{}:{} depth={}]: {}", strategy, reason, entry.depth, redact_url_for_log(entry.url))
+    logger.debug("Skip URL [{}:{} depth={}]: {}", strategy, reason, entry.depth, scrape_url_for_log(entry.url))
     return TraversalDecision(False, reason="filtered")
 
 
@@ -381,7 +381,7 @@ def _observe_progress(
             "Accept URL [{} depth={}]: {}",
             plan.options["crawl_strategy"],
             entry.depth,
-            redact_url_for_log(entry.url),
+            scrape_url_for_log(entry.url),
         )
         _observe(log_counter, "webscraping.crawl.pages_crawled")
 

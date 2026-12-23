@@ -39,7 +39,6 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
     exception_type_for_log,
-    redact_url_for_log,
     url_hint_for_display,
 )
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
@@ -59,6 +58,7 @@ from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import (
 )
 from tldw_Server_API.app.core.Web_Scraping.filters import is_content_page
 from tldw_Server_API.app.core.Web_Scraping.jobs.projections import public_crawl_outcome, public_job
+from tldw_Server_API.app.core.Web_Scraping.observability import scrape_url_for_log
 from tldw_Server_API.app.core.Web_Scraping.runtime.controls import PhysicalWork, owned_to_thread, physical_work
 from tldw_Server_API.app.core.Web_Scraping.summary_execution import record_web_summary, run_web_summary
 
@@ -736,7 +736,7 @@ class WebScrapingService:
             raise RuntimeError("Enhanced scraper not initialized - Playwright may not be available")
 
         logger.info(f"Starting to scrape {len(urls)} URLs with enhanced scraper")
-        logger.debug("URLs to scrape: {}", [redact_url_for_log(url) for url in urls])
+        logger.debug("Scrape target sample: {}", [scrape_url_for_log(url) for url in urls[:5]])
 
         # Scrape with enhanced scraper
         report = await self.scraper._batch_report(
@@ -1156,7 +1156,7 @@ class WebScrapingService:
             for article in result.get("articles", []):
                 _check_service_active()
                 logger.debug(
-                    f"Processing article: url={redact_url_for_log(article.get('url'))}, "
+                    f"Processing article: url={scrape_url_for_log(article.get('url'))}, "
                     f"extraction_successful={article.get('extraction_successful')}"
                 )
                 if not article.get("extraction_successful") or article.get("error"):
@@ -1164,11 +1164,11 @@ class WebScrapingService:
                         skipped_articles += 1
                         duplicate_articles += 1
                         logger.info(
-                            f"Skipping duplicate article: {redact_url_for_log(article.get('url', 'Unknown URL'))}"
+                            f"Skipping duplicate article: {scrape_url_for_log(article.get('url', 'Unknown URL'))}"
                         )
                         continue
                     failure_code = _classify_extraction_failure(article)
-                    logger.warning(f"Failed to extract: {redact_url_for_log(article.get('url', 'Unknown URL'))}")
+                    logger.warning(f"Failed to extract: {scrape_url_for_log(article.get('url', 'Unknown URL'))}")
                     _record_extraction_failure(errors, extraction_failures, failure_code, article.get("url"))
                     continue
 
@@ -1179,7 +1179,7 @@ class WebScrapingService:
                     else content_text
                 )
                 if not isinstance(body_text, str) or not body_text.strip():
-                    logger.warning(f"No extracted content: {redact_url_for_log(article.get('url', 'Unknown URL'))}")
+                    logger.warning(f"No extracted content: {scrape_url_for_log(article.get('url', 'Unknown URL'))}")
                     _record_extraction_failure(errors, extraction_failures, "empty_extraction", article.get("url"))
                     continue
 
@@ -1328,7 +1328,7 @@ class WebScrapingService:
                         duplicate_articles += 1
                         duplicate_media_id = media_id
                         logger.info(
-                            f"Skipping duplicate article: {redact_url_for_log(article.get('url', 'Unknown URL'))}"
+                            f"Skipping duplicate article: {scrape_url_for_log(article.get('url', 'Unknown URL'))}"
                         )
                         continue
 
@@ -1355,7 +1355,7 @@ class WebScrapingService:
                                 "webscraping.persist: metric increment failed ({})", exception_type_for_log(me)
                             )
                     else:
-                        logger.warning(f"Failed to get media_id for article: {redact_url_for_log(article.get('url'))}")
+                        logger.warning(f"Failed to get media_id for article: {scrape_url_for_log(article.get('url'))}")
                         errors.append("Storage failed for article")
                         try:
                             if reg:
