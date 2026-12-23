@@ -12,6 +12,7 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.keywords_repository import KeywordsRepository
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.email_search_cursor import (
     decode_email_cursor,
     email_cursor_scope,
@@ -198,6 +199,173 @@ def _email_like_clause(self, column_sql: str) -> str:
     )
 
 
+def _media_search_predicates(
+    db: Any,
+    tenant: str,
+    include_deleted: bool,
+    date_range: dict[str, datetime] | None,
+    required: list[str] | None,
+    excluded: list[str] | None,
+) -> tuple[list[str], list[Any]]:
+    """Apply media filters independently of the email query's OR groups."""
+    clauses = ["em.tenant_id = ?"]
+    params: list[Any] = [tenant]
+    if not include_deleted:
+        if db.backend_type == BackendType.POSTGRESQL:
+            clauses.extend(("COALESCE(m.deleted, FALSE) = FALSE", "COALESCE(m.is_trash, FALSE) = FALSE"))
+        else:
+            clauses.extend(("COALESCE(m.deleted, 0) = 0", "COALESCE(m.is_trash, 0) = 0"))
+    if date_range:
+        for key, predicate in (("start_date", "m.ingestion_date >= ?"), ("end_date", "m.ingestion_date <= ?")):
+            if key in date_range:
+                clauses.append(predicate)
+                params.append(date_range[key].isoformat())
+    if required or excluded:
+        filters, values = KeywordsRepository(db).filter_clauses(required, excluded)
+        clauses.extend(filters)
+        params.extend(values)
+    return clauses, params
+
+
+def _media_search_order(sort_by: str | None, cursor: str | None, backend: BackendType) -> str:
+    """Keep native email ordering unless the media caller selects a supported sort."""
+    if cursor is not None:
+        return " ORDER BY em.internal_date DESC NULLS LAST, em.id DESC "
+    if sort_by in ("title_asc", "title_desc"):
+        title = "LOWER(m.title)" if backend == BackendType.POSTGRESQL else "m.title COLLATE NOCASE"
+        direction = "ASC" if sort_by == "title_asc" else "DESC"
+        return f" ORDER BY {title} {direction}, m.id {direction}, em.id {direction} "
+    return {
+        "date_desc": " ORDER BY m.ingestion_date DESC, m.last_modified DESC, m.id DESC, em.id DESC ",
+        "date_asc": " ORDER BY m.ingestion_date ASC, m.last_modified ASC, m.id ASC, em.id ASC ",
+        "last_modified_asc": " ORDER BY m.last_modified ASC, m.id ASC, em.id ASC ",
+        "last_modified_desc": " ORDER BY m.last_modified DESC, m.id DESC, em.id DESC ",
+    }.get(sort_by or "", " ORDER BY em.internal_date DESC, em.id DESC ")
+
+
+def _email_term_predicates(
+    self: Any,
+    term: dict[str, Any],
+    resolved_tenant: str,
+    parameter_index: int,
+    postgres_label_patterns: dict[int, str],
+    label_text_clause: str,
+    direct_label_count: bool,
+) -> tuple[str, str, list[Any]]:
+    """Build matching page and count conditions, reserving PostgreSQL label array slots."""
+    kind = str(term.get("kind") or "").strip().lower()
+    value = term.get("value")
+    negated = bool(term.get("negated"))
+    part_sql = ""
+    part_params: list[Any] = []
+
+    if kind == "participant":
+        role = str(term.get("role") or "").strip().lower()
+        like_value = f"%{str(value or '').strip()}%"
+        participant_display_expr = "COALESCE(ep.display_name, '')"
+        participant_text_clause = (
+            f"{_email_like_clause(self, 'ep.email_normalized')} "
+            f"OR {_email_like_clause(self, participant_display_expr)}"
+        )
+        part_sql = (
+            "em.id IN ("  # nosec B608
+            "SELECT emp.email_message_id FROM email_participants ep "
+            "JOIN email_message_participants emp ON emp.participant_id = ep.id "
+            "WHERE ep.tenant_id = ? "
+            "AND emp.role = ? "
+            f"AND ({participant_text_clause})"
+            ")"
+        )
+        part_params.extend([resolved_tenant, role, like_value, like_value])
+    elif kind == "subject":
+        like_value = f"%{str(value or '').strip()}%"
+        part_sql = _email_like_clause(self, "COALESCE(em.subject, '')")
+        part_params.append(like_value)
+    elif kind == "label":
+        like_value = f"%{str(value or '').strip()}%"
+        if self.backend_type == BackendType.POSTGRESQL:
+            # Resolve the small matching label set in the same
+            # transaction below. A bound array lets PostgreSQL use
+            # label-ID frequency statistics for broad labels.
+            postgres_label_patterns[parameter_index] = like_value
+            part_sql = (
+                "EXISTS (SELECT 1 FROM email_message_labels eml "
+                "WHERE eml.email_message_id = em.id "
+                "AND eml.label_id = ANY(?))"
+            )
+            part_params.append([])
+        else:
+            part_sql = (
+                "EXISTS ("  # nosec B608
+                "SELECT 1 FROM email_message_labels eml "
+                "WHERE eml.email_message_id = em.id "
+                "AND eml.label_id IN (SELECT el.id FROM email_labels el "
+                "WHERE el.tenant_id = ? "
+                f"AND ({label_text_clause}))"
+                ")"
+            )
+            part_params.extend([resolved_tenant, like_value, like_value])
+    elif kind == "has_attachment":
+        bool_true = True if self.backend_type == BackendType.POSTGRESQL else 1
+        part_sql = (
+            "(em.has_attachments = ? OR em.id IN ("
+            "SELECT ea.email_message_id FROM email_attachments ea"
+            "))"
+        )
+        part_params.append(bool_true)
+    elif kind == "before":
+        part_sql = "em.internal_date < ?"
+        part_params.append(str(value))
+    elif kind == "after":
+        part_sql = "em.internal_date >= ?"
+        part_params.append(str(value))
+    elif kind == "older_than":
+        part_sql = "em.internal_date < ?"
+        part_params.append(str(value))
+    elif kind == "newer_than":
+        part_sql = "em.internal_date >= ?"
+        part_params.append(str(value))
+    else:
+        text_value = str(value or "").strip()
+        like_value = f"%{text_value}%"
+        like_clauses = [
+            _email_like_clause(self, "COALESCE(em.subject, '')"),
+            _email_like_clause(self, "COALESCE(em.body_text, '')"),
+            _email_like_clause(self, "COALESCE(em.from_text, '')"),
+            _email_like_clause(self, "COALESCE(em.to_text, '')"),
+            _email_like_clause(self, "COALESCE(em.cc_text, '')"),
+            _email_like_clause(self, "COALESCE(em.bcc_text, '')"),
+            _email_like_clause(self, "COALESCE(em.label_text, '')"),
+        ]
+        part_sql = "(" + " OR ".join(like_clauses) + ")"
+        part_params.extend([like_value] * len(like_clauses))
+        if self.backend_type == BackendType.SQLITE and text_value:
+            fts_term = _sqlite_fts_literal_term(text_value)
+            if fts_term:
+                part_sql = (
+                    "("  # nosec B608
+                    "em.id IN (SELECT rowid FROM email_fts WHERE email_fts MATCH ?) "
+                    f"OR {part_sql}"
+                    ")"
+                )
+                part_params = [fts_term, *part_params]
+
+    count_part_sql = part_sql
+    if kind == "label" and direct_label_count:
+        count_part_sql = f"el.tenant_id = ? AND ({label_text_clause})"
+    elif kind == "label" and self.backend_type == BackendType.POSTGRESQL:
+        # Count all matching IDs through the reverse label index;
+        # the page keeps its lazy per-message membership check.
+        count_part_sql = (
+            "em.id IN (SELECT eml.email_message_id FROM email_message_labels eml "
+            "WHERE eml.label_id = ANY(?))"
+        )
+    if negated:
+        part_sql = f"NOT ({part_sql})"
+        count_part_sql = f"NOT ({count_part_sql})"
+    return part_sql, count_part_sql, part_params
+
+
 def search_email_messages(
     self,
     *,
@@ -207,6 +375,10 @@ def search_email_messages(
     limit: int = 50,
     offset: int = 0,
     cursor: str | None = None,
+    date_range: dict[str, datetime] | None = None,
+    must_have_keywords: list[str] | None = None,
+    must_not_have_keywords: list[str] | None = None,
+    sort_by: str | None = None,
 ) -> tuple[list[dict[str, Any]], int] | tuple[list[dict[str, Any]], int, str | None]:
     """Search emails; omitted cursor returns (rows, total), otherwise adds next_cursor.
 
@@ -247,24 +419,17 @@ def search_email_messages(
             position = (date, message_id)
         parsed_groups = _parse_email_operator_query(self, query, as_of=as_of)
 
-        where_clauses = ["em.tenant_id = ?"]
-        if not include_deleted:
-            if self.backend_type == BackendType.POSTGRESQL:
-                where_clauses.extend(
-                    [
-                        "COALESCE(m.deleted, FALSE) = FALSE",
-                        "COALESCE(m.is_trash, FALSE) = FALSE",
-                    ]
-                )
-            else:
-                where_clauses.extend(
-                    [
-                        "COALESCE(m.deleted, 0) = 0",
-                        "COALESCE(m.is_trash, 0) = 0",
-                    ]
-                )
-        where_params: list[Any] = [resolved_tenant]
+        if cursor is not None and (date_range or must_have_keywords or must_not_have_keywords or sort_by):
+            raise InputError("Email cursor pagination does not support media search filters.")
+        where_clauses, where_params = _media_search_predicates(
+            self, resolved_tenant, include_deleted, date_range, must_have_keywords, must_not_have_keywords,
+        )
+        predicate_params = len(where_params)
 
+        label_text_clause = (
+            f"{_email_like_clause(self, 'el.label_name')} "
+            f"OR {_email_like_clause(self, 'el.label_key')}"
+        )
         group_sql_clauses: list[str] = []
         count_group_sql_clauses: list[str] = []
         postgres_label_patterns: dict[int, str] = {}
@@ -277,122 +442,10 @@ def search_email_messages(
             group_parts: list[str] = []
             count_group_parts: list[str] = []
             for term in group:
-                kind = str(term.get("kind") or "").strip().lower()
-                value = term.get("value")
-                negated = bool(term.get("negated"))
-                part_sql = ""
-                part_params: list[Any] = []
-
-                if kind == "participant":
-                    role = str(term.get("role") or "").strip().lower()
-                    like_value = f"%{str(value or '').strip()}%"
-                    participant_display_expr = "COALESCE(ep.display_name, '')"
-                    participant_text_clause = (
-                        f"{_email_like_clause(self, 'ep.email_normalized')} "
-                        f"OR {_email_like_clause(self, participant_display_expr)}"
-                    )
-                    part_sql = (
-                        "em.id IN ("  # nosec B608
-                        "SELECT emp.email_message_id FROM email_participants ep "
-                        "JOIN email_message_participants emp ON emp.participant_id = ep.id "
-                        "WHERE ep.tenant_id = ? "
-                        "AND emp.role = ? "
-                        f"AND ({participant_text_clause})"
-                        ")"
-                    )
-                    part_params.extend([resolved_tenant, role, like_value, like_value])
-                elif kind == "subject":
-                    like_value = f"%{str(value or '').strip()}%"
-                    part_sql = _email_like_clause(self, "COALESCE(em.subject, '')")
-                    part_params.append(like_value)
-                elif kind == "label":
-                    like_value = f"%{str(value or '').strip()}%"
-                    label_text_clause = (
-                        f"{_email_like_clause(self, 'el.label_name')} "
-                        f"OR {_email_like_clause(self, 'el.label_key')}"
-                    )
-                    if self.backend_type == BackendType.POSTGRESQL:
-                        # Resolve the small matching label set in the same
-                        # transaction below. A bound array lets PostgreSQL use
-                        # label-ID frequency statistics for broad labels.
-                        postgres_label_patterns[len(where_params)] = like_value
-                        part_sql = (
-                            "EXISTS (SELECT 1 FROM email_message_labels eml "
-                            "WHERE eml.email_message_id = em.id "
-                            "AND eml.label_id = ANY(?))"
-                        )
-                        part_params.append([])
-                    else:
-                        part_sql = (
-                            "EXISTS ("  # nosec B608
-                            "SELECT 1 FROM email_message_labels eml "
-                            "WHERE eml.email_message_id = em.id "
-                            "AND eml.label_id IN (SELECT el.id FROM email_labels el "
-                            "WHERE el.tenant_id = ? "
-                            f"AND ({label_text_clause}))"
-                            ")"
-                        )
-                        part_params.extend([resolved_tenant, like_value, like_value])
-                elif kind == "has_attachment":
-                    bool_true = True if self.backend_type == BackendType.POSTGRESQL else 1
-                    part_sql = (
-                        "(em.has_attachments = ? OR em.id IN ("
-                        "SELECT ea.email_message_id FROM email_attachments ea"
-                        "))"
-                    )
-                    part_params.append(bool_true)
-                elif kind == "before":
-                    part_sql = "em.internal_date < ?"
-                    part_params.append(str(value))
-                elif kind == "after":
-                    part_sql = "em.internal_date >= ?"
-                    part_params.append(str(value))
-                elif kind == "older_than":
-                    part_sql = "em.internal_date < ?"
-                    part_params.append(str(value))
-                elif kind == "newer_than":
-                    part_sql = "em.internal_date >= ?"
-                    part_params.append(str(value))
-                else:
-                    text_value = str(value or "").strip()
-                    like_value = f"%{text_value}%"
-                    like_clauses = [
-                        _email_like_clause(self, "COALESCE(em.subject, '')"),
-                        _email_like_clause(self, "COALESCE(em.body_text, '')"),
-                        _email_like_clause(self, "COALESCE(em.from_text, '')"),
-                        _email_like_clause(self, "COALESCE(em.to_text, '')"),
-                        _email_like_clause(self, "COALESCE(em.cc_text, '')"),
-                        _email_like_clause(self, "COALESCE(em.bcc_text, '')"),
-                        _email_like_clause(self, "COALESCE(em.label_text, '')"),
-                    ]
-                    part_sql = "(" + " OR ".join(like_clauses) + ")"
-                    part_params.extend([like_value] * len(like_clauses))
-                    if self.backend_type == BackendType.SQLITE and text_value:
-                        fts_term = _sqlite_fts_literal_term(text_value)
-                        if fts_term:
-                            part_sql = (
-                                "("  # nosec B608
-                                "em.id IN (SELECT rowid FROM email_fts WHERE email_fts MATCH ?) "
-                                f"OR {part_sql}"
-                                ")"
-                            )
-                            part_params = [fts_term, *part_params]
-
-                if not part_sql:
-                    continue
-                count_part_sql = part_sql
-                if kind == "label" and direct_label_count:
-                    count_part_sql = f"el.tenant_id = ? AND ({label_text_clause})"
-                elif kind == "label" and self.backend_type == BackendType.POSTGRESQL:
-                    # Count all matching IDs through the reverse label index;
-                    # the page keeps its lazy per-message membership check.
-                    count_part_sql = (
-                        "em.id IN (SELECT eml.email_message_id FROM email_message_labels eml "
-                        "WHERE eml.label_id = ANY(?))"
-                    )
-                if negated:
-                    part_sql = f"NOT ({part_sql})"
-                    count_part_sql = f"NOT ({count_part_sql})"
+                part_sql, count_part_sql, part_params = _email_term_predicates(
+                    self, term, resolved_tenant, len(where_params), postgres_label_patterns,
+                    label_text_clause, direct_label_count,
+                )
                 group_parts.append(part_sql)
                 count_group_parts.append(count_part_sql)
                 where_params.extend(part_params)
@@ -447,9 +500,7 @@ def search_email_messages(
                     " AND (em.internal_date < ? OR (em.internal_date = ? AND em.id < ?) OR em.internal_date IS NULL)"
                 )
                 page_params.extend([date, date, message_id])
-        ordering = " ORDER BY em.internal_date DESC, em.id DESC "
-        if cursor is not None:
-            ordering = " ORDER BY em.internal_date DESC NULLS LAST, em.id DESC "
+        ordering = _media_search_order(sort_by, cursor, self.backend_type)
 
         with self.read_transaction() as conn:
             if self.backend_type == BackendType.POSTGRESQL:
@@ -473,7 +524,7 @@ def search_email_messages(
                 # composite primary key proves this within the same snapshot.
                 matched_labels = self._fetchone_with_connection(
                     conn, "SELECT COUNT(*) AS n FROM email_labels el WHERE el.tenant_id = ? "  # nosec B608 - fixed columns; values bound
-                    f"AND ({label_text_clause})", tuple(where_params[1:]),
+                    f"AND ({label_text_clause})", tuple(where_params[predicate_params:]),
                 )
                 if int((matched_labels or {}).get("n", 0)) > 1:
                     count_select = "SELECT COUNT(DISTINCT em.id) AS total"

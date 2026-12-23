@@ -33,7 +33,7 @@ Chat history, existing order values, Document Workspace links, and Study and Per
 receipts. It does not infer insertion order for older messages. Keep a verified pre-upgrade backup.
 To roll back, restore it into a separate target rather than reopening the upgraded database
 with an older binary. See
-[Database Migrations](../Database_Migrations.md#chat-and-document-workspace-catalog-upgrade).
+[Database Migrations](https://github.com/rmusser01/tldw_server/blob/dev/Docs/Database_Migrations.md#chat-and-document-workspace-catalog-upgrade).
 
 With the API offline, run the repository's PostgreSQL policy installer
 (`python -m Helper_Scripts.DB-Related.pg_apply_rls_policies --apply`) using the
