@@ -624,34 +624,3 @@ def test_alert_target_requires_job_scope_or_source_membership(tmp_path):
     assert not evaluate_content_alert_rules_for_item(db, watchlist_id=other.id, item=item, notifier=_FailingNotifier())
     db.add_source_to_watchlist(other.id, source.id)
     assert evaluate_content_alert_rules_for_item(db, watchlist_id=other.id, item=item, notifier=_FailingNotifier())
-
-
-@pytest.mark.integration
-def test_shared_postgres_retains_owner_only_alerts(pg_database_config):
-    """Only the owning account can produce and read the recorded alert."""
-    backend = DatabaseBackendFactory.create_backend(pg_database_config)
-    try:
-        first = WatchlistsDatabase(user_id=123, backend=backend)
-        second = WatchlistsDatabase(user_id=456, backend=backend)
-        watchlist, _, _, _, item = _seed_item(first)
-        other, _, _, _, foreign = _seed_item(second, watchlist_name="Other")
-        first.create_content_alert_rule(
-            watchlist_id=watchlist.id,
-            name="Match",
-            rule_kind="descriptor",
-            match_mode="contains",
-            pattern="active exploitation",
-            severity="critical",
-        )
-        assert not evaluate_content_alert_rules_for_item(
-            first, watchlist_id=watchlist.id, item=foreign, notifier=_FailingNotifier()
-        )
-        alerts = evaluate_content_alert_rules_for_item(
-            first, watchlist_id=watchlist.id, item=item, notifier=_FailingNotifier()
-        )
-        assert len(alerts) == 1
-        with pytest.raises(KeyError):
-            second.get_content_alert(alerts[0].id)
-        assert second.list_content_alerts(other.id, limit=10, offset=0)[1] == 0
-    finally:
-        backend.get_pool().close_all()

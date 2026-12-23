@@ -94,6 +94,7 @@ def test_stale_queue_and_retries_never_redirect_to_replacement(service, monkeypa
     service._start_delivery_worker()
     service._delivery_queue.join()
     assert calls == [(second, 9, True)]
+    assert service._delivery_queue.empty()
 
 
 def test_recent_requires_log_permission(monkeypatch):

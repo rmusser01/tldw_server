@@ -967,6 +967,7 @@ class TestBulkDeleteEndpoint:
                 json={"file_ids": [1, 2], "folder_tag": "archive"},
             )
         assert response.status_code == 200
+        assert response.json()["moved_count"] == 1
         mock_files_repo.bulk_move_to_folder.assert_awaited_once_with([1], "archive", user_id=mock_user.id)
 
     @pytest.mark.unit

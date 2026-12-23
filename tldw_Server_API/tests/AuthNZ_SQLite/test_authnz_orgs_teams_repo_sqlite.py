@@ -7,7 +7,14 @@ import pytest
 from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 
 
+@pytest.fixture
+def enterprise_admin_mode(monkeypatch):
+    """Exercise delegated scope even for the fixture's fixed single-user ID."""
+    monkeypatch.setenv("ADMIN_UI_ENTERPRISE_MODE", "true")
+
+
 @pytest.mark.integration
+@pytest.mark.usefixtures("enterprise_admin_mode")
 @pytest.mark.asyncio
 async def test_authnz_orgs_teams_repo_membership_sqlite(tmp_path, monkeypatch, fresh_services):
     """AuthnzOrgsTeamsRepo membership helpers should work on SQLite."""
@@ -384,8 +391,6 @@ async def test_authnz_orgs_teams_repo_membership_sqlite(tmp_path, monkeypatch, f
     assert remove_owner.get("error") == "owner_required"
     assert touch_calls == []
 
-    # Exercise delegated scope even for the fixture's fixed single-user ID.
-    monkeypatch.setenv("ADMIN_UI_ENTERPRISE_MODE", "true")
     for owner_status in ("inactive", None):
         status_label = owner_status or "null"
         inactive_owner_org = await repo.create_organization_with_owner_membership(

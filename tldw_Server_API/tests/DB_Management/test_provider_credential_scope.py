@@ -90,7 +90,7 @@ async def test_refresh_uses_scoped_lock_connection():
     from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import _PostgresConnectionBoundPool
 
     connection = Mock(
-        transaction=Mock(return_value=nullcontext()), execute=AsyncMock(), fetchrow=AsyncMock(return_value=None)
+        transaction=nullcontext, execute=AsyncMock(), fetchrow=AsyncMock(return_value=None)
     )
     pool = scoped(_PostgresConnectionBoundPool(connection), "user:12")
     await pool.fetchone("SELECT 1")

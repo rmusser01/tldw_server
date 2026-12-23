@@ -532,9 +532,9 @@ def test_anthropic_functions_return_the_same_objects_when_off(make_service):
     assert list(hooks_mod.wrap_anthropic_stream(iter(frames), surface="messages", user_id=1)) == frames
 
 
-@pytest.mark.parametrize("stream", [True, False])
-def test_daily_call_refusal_before_native_transport(client_user_only, moderation_hooks, native, monkeypatch, stream):
-    """A slot lost after preflight stops both native Messages transports."""
+@pytest.fixture
+def refused_daily_call(monkeypatch):
+    """Lose the daily slot after preflight and return the reservation double."""
     from unittest.mock import AsyncMock
 
     from tldw_Server_API.app.core.Usage import llm_quota_gate, quota_checks, quota_resolver
@@ -544,7 +544,15 @@ def test_daily_call_refusal_before_native_transport(client_user_only, moderation
     monkeypatch.setattr(quota_checks, "user_quota", AsyncMock(return_value=None))
     deny = AsyncMock(return_value=quota_checks.LLMQuotaRefusal("llm_calls_day", 1, 1, "Denied", 30))
     monkeypatch.setattr(llm_quota_gate, "consume_daily_llm_call", deny)
+    return deny
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_daily_call_refusal_before_native_transport(
+    client_user_only, moderation_hooks, native, refused_daily_call, stream,
+):
+    """A slot lost after preflight stops both native Messages transports."""
     response = client_user_only.post("/api/v1/messages", json={**native["body"], "stream": stream})
     assert response.status_code == 402
-    deny.assert_awaited_once_with(1)
+    refused_daily_call.assert_awaited_once_with(1)
     assert native["posts"] == []

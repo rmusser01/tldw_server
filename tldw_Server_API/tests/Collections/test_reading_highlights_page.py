@@ -222,3 +222,4 @@ def test_highlight_creation_rejects_foreign_and_missing_items(client, db):
             highlight(db, target, "denied")
         response = client.post(f"/api/v1/reading/items/{target}/highlight", json={"item_id": target, "quote": "denied"})
         assert response.status_code == 404
+        assert response.json() == {"detail": "content_item_not_found"}
