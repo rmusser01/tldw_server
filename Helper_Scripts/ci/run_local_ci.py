@@ -70,6 +70,8 @@ STATIC_LINT_SUITE_SCRIPT = "Helper_Scripts/ci/static_lint_suite.py"
 GUARD_SCRIPTS = (
     "Helper_Scripts/checks/guard_http_client_patching.py",
     "Helper_Scripts/checks/guard_no_nonempty_legacy_complete.py",
+    # Every test file must be in a full-suite shard; dev-PR CI does not run this check.
+    "Helper_Scripts/ci/check_shard_coverage.py",
 )
 SYNTAX_GUARD = "Helper_Scripts/checks/check_python_syntax.py"
 SUPPRESSION_TODO_GUARD = "Helper_Scripts/checks/guard_python_suppressions_and_todos.py"

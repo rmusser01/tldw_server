@@ -234,6 +234,12 @@ async def get_team(team_id: int) -> dict[str, Any] | None:
     return await repo.get_team(team_id)
 
 
+async def list_active_scope_memberships_for_user(user_id: int) -> list[dict[str, Any]]:
+    """List active organization and optional team IDs for credentials and JWT scopes."""
+    repo = await _get_orgs_teams_repo()
+    return await repo.list_active_scope_memberships_for_user(user_id)
+
+
 async def list_memberships_for_user(user_id: int, *, conn: Any | None = None) -> list[dict[str, Any]]:
     """List team memberships (and org_id) for a given user.
 

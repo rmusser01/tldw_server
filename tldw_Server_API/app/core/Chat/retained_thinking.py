@@ -458,10 +458,7 @@ def is_retained_thinking_replay_eligible(
     if not source_family:
         return False
     target_family = _normalize_model_family(target_model)
-    if target_family and source_family != target_family:
-        return False
-
-    return True
+    return not target_family or source_family == target_family
 
 
 def build_thinking_replay_fields(

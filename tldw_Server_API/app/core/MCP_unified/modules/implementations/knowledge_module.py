@@ -1,32 +1,59 @@
 """
 Knowledge Aggregator Module for Unified MCP
 
-Provides knowledge.search and knowledge.get by fanning out to source modules
-(notes, media, chats, characters, prompts). Stage 4 initial implementation:
-- FTS-only sources
-- Normalized inputs/outputs using common schema
-- Per-request dedupe by URI; persists across WS sessions via context.metadata
-- Retrieval modes supported minimally (snippet|full). chunk_with_siblings deferred.
+Searches replay bounded source pages for each query and offset. Session URI
+history records delivered results only and does not filter other searches.
 """
 
 import asyncio
-from datetime import datetime
+from collections import deque
+from datetime import UTC, datetime
 from typing import Any, Optional
 
 from loguru import logger
 
-from ...persona_scope import get_explicit_scope_ids
+from ...persona_scope import get_persona_scope_payload
 from ..base import BaseModule, create_tool_definition
 from ..registry import get_module_registry
 
+_SOURCE_RULES = {
+    "notes": "note_id",
+    "media": "media_id",
+    "chats": "conversation_id",
+    "characters": "character_id",
+    "prompts": "prompt_id",
+}
+_SOURCE_PAGE_SIZE = 100
+
+
+def _scope_ids(context: Any | None) -> dict[str, frozenset[str]]:
+    """Snapshot explicit rules once. Missing rules allow all, empty rules deny all."""
+    scope = get_persona_scope_payload(context) or {}
+    return {rule: frozenset(ids) for rule, ids in scope.get("explicit_ids", {}).items()}
+
 
 def _iso_to_dt(s: Optional[str]) -> Optional[datetime]:
-    if not s:
+    """Treat historical timestamps without a zone as UTC."""
+    if not isinstance(s, str) or not s:
         return None
     try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except (TypeError, ValueError):
+        parsed = datetime.fromisoformat(s)
+        return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    except (OverflowError, ValueError):
         return None
+
+
+def _rank(item: dict[str, Any], order_by: str) -> float | tuple[bool, datetime]:
+    if order_by == "recent":
+        date = _iso_to_dt(item.get("last_modified"))
+        return date is not None, date or datetime.min.replace(tzinfo=UTC)
+    return float(item.get("score") or 0.0)
+
+
+def _has_message_anchor(retrieval: dict[str, Any]) -> bool:
+    loc = retrieval.get("loc")
+    message_id = loc.get("message_id") if isinstance(loc, dict) else None
+    return isinstance(message_id, str) and bool(message_id.strip())
 
 
 class KnowledgeModule(BaseModule):
@@ -45,7 +72,12 @@ class KnowledgeModule(BaseModule):
         return [
             create_tool_definition(
                 name="knowledge.search",
-                description="Unified search across notes, media, chats, characters, prompts (FTS-only).",
+                description=(
+                    "Unified FTS search across notes, media, chats, characters and prompts. "
+                    "Use next_offset with the same search parameters. Results merge ranked source pages. "
+                    "Undated rows sort last within recent pages and unzoned dates use UTC. "
+                    "total_estimated counts distinct eligible results observed through lookahead."
+                ),
                 parameters={
                     "properties": {
                         "query": {"type": "string", "minLength": 1, "maxLength": 1000},
@@ -57,7 +89,7 @@ class KnowledgeModule(BaseModule):
                             "type": "array",
                             "items": {"type": "string", "enum": ["notes", "media", "chats", "characters", "prompts"]},
                         },
-                        "filters": {"type": "object"}
+                        "filters": {"type": "object"},
                     },
                     "required": ["query"],
                 },
@@ -65,7 +97,13 @@ class KnowledgeModule(BaseModule):
             ),
             create_tool_definition(
                 name="knowledge.get",
-                description="Retrieve an item by source + id with basic retrieval modes (snippet/full).",
+                description=(
+                    "Auto uses chunk_with_siblings on media with a token budget, or on chats "
+                    "with both a budget and retrieval.loc.message_id. Otherwise auto uses snippet. "
+                    "Chat chunk and chunk_with_siblings both retrieve a window around a required "
+                    "message_id. Notes use snippet except for full. "
+                    "Characters and prompts always return their native item."
+                ),
                 parameters={
                     "properties": {
                         "source": {"type": "string", "enum": ["notes", "media", "chats", "characters", "prompts"]},
@@ -73,12 +111,20 @@ class KnowledgeModule(BaseModule):
                         "retrieval": {
                             "type": "object",
                             "properties": {
-                                "mode": {"type": "string", "enum": ["snippet", "full", "chunk", "chunk_with_siblings", "auto"], "default": "snippet"},
+                                "mode": {
+                                    "type": "string",
+                                    "enum": ["snippet", "full", "chunk", "chunk_with_siblings", "auto"],
+                                    "default": "snippet",
+                                },
                                 "snippet_length": {"type": "integer", "minimum": 50, "maximum": 2000, "default": 300},
                                 "max_tokens": {"type": "integer"},
+                                "loc": {
+                                    "type": "object",
+                                    "description": "Source location, including message_id for chat windows.",
+                                },
                                 "chars_per_token": {"type": "integer"},
-                            }
-                        }
+                            },
+                        },
                     },
                     "required": ["source", "id"],
                 },
@@ -139,10 +185,12 @@ class KnowledgeModule(BaseModule):
         try:
             # Use MCPProtocol's permission logic for consistency.
             from tldw_Server_API.app.core.MCP_unified.server import get_mcp_server
+
             server = get_mcp_server()
             protocol = getattr(server, "protocol", None)
             if protocol is None:
                 from tldw_Server_API.app.core.MCP_unified.protocol import MCPProtocol
+
                 protocol = MCPProtocol()
             registry = get_module_registry()
             module = await registry.find_module_for_tool(tool)
@@ -162,86 +210,111 @@ class KnowledgeModule(BaseModule):
         }
         return mapping.get(source)
 
-    def _collect_seen(self, context: Any | None) -> set[str]:
-        seen: set[str] = set()
-        try:
-            if context and getattr(context, "metadata", None):
-                if isinstance(context.metadata.get("seen_uris"), list):
-                    seen.update([str(u) for u in context.metadata.get("seen_uris")])
-        except (AttributeError, TypeError, ValueError):
-            pass
-        return seen
-
-    def _update_seen(self, context: Any | None, new_uris: list[str]):
-        try:
-            if context and getattr(context, "metadata", None):
-                arr = list(set([str(u) for u in (context.metadata.get("seen_uris") or [])] + new_uris))
-                context.metadata["seen_uris"] = arr
-        except (AttributeError, TypeError, ValueError):
-            pass
-
-    def _combine_and_sort(self, buckets: list[list[dict[str, Any]]], order_by: str) -> list[dict[str, Any]]:
-        items = [it for b in buckets for it in (b or [])]
-        if order_by == "recent":
-            items.sort(key=lambda x: (_iso_to_dt(x.get("last_modified")) or datetime.min), reverse=True)
-        else:
-            items.sort(key=lambda x: float(x.get("score") or 0.0), reverse=True)
-        return items
+    @staticmethod
+    def _update_seen(context: Any | None, new_uris: list[str]) -> None:
+        metadata = getattr(context, "metadata", None)
+        if isinstance(metadata, dict):
+            seen = metadata.get("seen_uris")
+            previous = seen if isinstance(seen, list) else []
+            metadata["seen_uris"] = list(dict.fromkeys([*(str(uri) for uri in previous), *new_uris]))
 
     @staticmethod
-    def _id_matches_scope(candidate: Any, scoped_ids: set[str] | None) -> bool:
+    def _id_matches_scope(candidate: Any, scoped_ids: frozenset[str] | None) -> bool:
         if scoped_ids is None:
             return True
         return str(candidate or "").strip() in scoped_ids
 
-    def _item_allowed_by_scope(self, item: dict[str, Any], context: Any | None) -> bool:
+    def _item_allowed_by_scope(self, item: dict[str, Any], scope: dict[str, frozenset[str]]) -> bool:
         source = str(item.get("source") or "").strip().lower()
-        if source == "media":
-            scoped_media_ids = get_explicit_scope_ids(context, "media_id")
-            candidate = item.get("id")
-            if candidate is None:
-                uri = str(item.get("uri") or "")
-                if uri.startswith("media://"):
-                    candidate = uri.split("media://", 1)[1].split("#", 1)[0]
-            return self._id_matches_scope(candidate, scoped_media_ids)
+        rule = _SOURCE_RULES.get(source)
+        if not rule:
+            return True
+        candidate = item.get("id")
+        if source in {"chats", "characters", "prompts"}:
+            candidate = item.get(rule) or candidate
+        uri = str(item.get("uri") or "")
+        if candidate is None and uri.startswith(f"{source}://"):
+            candidate = uri.removeprefix(f"{source}://").split("#", 1)[0]
+        return self._id_matches_scope(candidate, scope.get(rule))
 
-        if source == "notes":
-            scoped_note_ids = get_explicit_scope_ids(context, "note_id")
-            candidate = item.get("id")
-            if candidate is None:
-                uri = str(item.get("uri") or "")
-                if uri.startswith("notes://"):
-                    candidate = uri.split("notes://", 1)[1].split("#", 1)[0]
-            return self._id_matches_scope(candidate, scoped_note_ids)
+    async def _merge_pages(
+        self,
+        requests: dict[str, dict[str, Any]],
+        context: Any | None,
+        scope: dict[str, frozenset[str]],
+        order_by: str,
+        offset: int,
+        limit: int,
+    ) -> dict[str, Any]:
+        """Replay a stable merge and count only distinct eligible rows toward offset."""
+        offsets = dict.fromkeys(requests, 0)
+        implicit_pages: dict[str, tuple[str, ...]] = {}
+        buffers: dict[str, deque[dict[str, Any]]] = {src: deque() for src in requests}
+        seen: set[str] = set()
+        results = []
+        while True:
+            # Refill only exhausted buffers. Fixed page boundaries matter because
+            # some sources normalize scores per page, independently of other pages.
+            pending = [src for src in offsets if not buffers[src]]
+            if pending:
+                pages = await asyncio.gather(
+                    *(
+                        self._call_tool(
+                            f"{src}.search",
+                            {**requests[src], "offset": offsets[src], "limit": _SOURCE_PAGE_SIZE},
+                            context,
+                        )
+                        for src in pending
+                    ),
+                    return_exceptions=True,
+                )
+                for src, page in zip(pending, pages, strict=True):
+                    start = offsets.pop(src)
+                    if isinstance(page, BaseException):
+                        logger.warning("Knowledge source {} failed: {}", src, type(page).__name__)
+                        continue
+                    if not isinstance(page, dict) or not isinstance(page.get("results"), list):
+                        continue
+                    rows = page["results"]
+                    eligible = (r for r in rows if self._item_allowed_by_scope(r, scope))
+                    buffers[src].extend(sorted(eligible, key=lambda r: _rank(r, order_by), reverse=True))
 
-        if source == "chats":
-            scoped_conv_ids = get_explicit_scope_ids(context, "conversation_id")
-            candidate = item.get("conversation_id") or item.get("id")
-            if candidate is None:
-                uri = str(item.get("uri") or "")
-                if uri.startswith("chats://"):
-                    candidate = uri.split("chats://", 1)[1].split("#", 1)[0]
-            return self._id_matches_scope(candidate, scoped_conv_ids)
+                    # characters.search cannot signal more, so probe after a full page.
+                    if page.get("has_more") or (src == "characters" and len(rows) == _SOURCE_PAGE_SIZE):
+                        next_offset = page.get("next_offset")
+                        if next_offset is None:
+                            # A source without cursors may ignore the offset entirely.
+                            uris = tuple(str(row.get("uri") or "") for row in rows)
+                            if implicit_pages.get(src) == uris:
+                                continue
+                            implicit_pages[src] = uris
+                            next_offset = start + len(rows)
+                        if isinstance(next_offset, int) and next_offset > start:
+                            offsets[src] = next_offset
+                # An entire source page may have been out of scope.
+                continue
 
-        if source == "characters":
-            scoped_char_ids = get_explicit_scope_ids(context, "character_id")
-            candidate = item.get("character_id") or item.get("id")
-            if candidate is None:
-                uri = str(item.get("uri") or "")
-                if uri.startswith("characters://"):
-                    candidate = uri.split("characters://", 1)[1].split("#", 1)[0]
-            return self._id_matches_scope(candidate, scoped_char_ids)
+            available = [buf for buf in buffers.values() if buf]
+            if not available:
+                break
+            item = max(available, key=lambda buf: _rank(buf[0], order_by)).popleft()
+            uri = str(item.get("uri") or "")
+            if not uri or uri in seen:
+                continue
+            seen.add(uri)
+            if len(seen) > offset + limit:
+                break  # One more eligible, unique result is reachable.
+            if len(seen) > offset:
+                results.append(item)
 
-        if source == "prompts":
-            scoped_prompt_ids = get_explicit_scope_ids(context, "prompt_id")
-            candidate = item.get("prompt_id") or item.get("id")
-            if candidate is None:
-                uri = str(item.get("uri") or "")
-                if uri.startswith("prompts://"):
-                    candidate = uri.split("prompts://", 1)[1].split("#", 1)[0]
-            return self._id_matches_scope(candidate, scoped_prompt_ids)
-
-        return True
+        self._update_seen(context, [str(item["uri"]) for item in results])
+        has_more = len(seen) > offset + limit
+        return {
+            "results": results,
+            "has_more": has_more,
+            "next_offset": offset + len(results) if has_more else None,
+            "total_estimated": len(seen),
+        }
 
     async def _search(self, args: dict[str, Any], context: Any | None) -> dict[str, Any]:
         query: str = args.get("query")
@@ -249,8 +322,7 @@ class KnowledgeModule(BaseModule):
         offset: int = int(args.get("offset", 0))
         snippet_len: int = int(args.get("snippet_length", 300))
         order_by: str = args.get("order_by", "relevance")
-        default_sources = ["notes", "media", "chats", "characters", "prompts"]
-        sources: list[str] = args.get("sources") or default_sources
+        sources: list[str] = args.get("sources") or list(_SOURCE_RULES)
         filters: dict[str, Any] = args.get("filters") or {}
 
         # Apply session defaults
@@ -262,14 +334,7 @@ class KnowledgeModule(BaseModule):
         except (AttributeError, OverflowError, TypeError, ValueError):
             pass
 
-        # Seed dedupe with session-persisted URIs if any
-        seen = self._collect_seen(context)
-
-        scoped_note_ids = get_explicit_scope_ids(context, "note_id")
-        scoped_media_ids = get_explicit_scope_ids(context, "media_id")
-        scoped_conv_ids = get_explicit_scope_ids(context, "conversation_id")
-        scoped_char_ids = get_explicit_scope_ids(context, "character_id")
-        scoped_prompt_ids = get_explicit_scope_ids(context, "prompt_id")
+        scope = _scope_ids(context)
 
         # Enforce per-source RBAC before fan-out calls
         allowed_sources: list[str] = []
@@ -291,157 +356,68 @@ class KnowledgeModule(BaseModule):
         if not sources:
             return {"results": [], "has_more": False, "next_offset": None, "total_estimated": 0}
 
-        # Fan-out calls
-        tasks = []
-        if "notes" in sources:
-            tasks.append(
-                self._call_tool(
-                    "notes.search",
-                    {
-                        "query": query,
-                        "limit": limit + offset,
-                        "offset": 0,
-                        "snippet_length": snippet_len,
-                        "note_ids_filter": sorted(scoped_note_ids) if scoped_note_ids is not None else None,
-                    },
-                    context,
-                )
-            )
-        if "media" in sources:
-            f = (filters or {}).get("media") or {}
-            tasks.append(
-                self._call_tool(
-                    "media.search",
-                    {
-                        "query": query,
-                        "limit": limit + offset,
-                        "offset": 0,
-                        "snippet_length": snippet_len,
-                        "media_types": f.get("media_types"),
-                        "date_from": f.get("date_from"),
-                        "date_to": f.get("date_to"),
-                        "order_by": f.get("order_by", order_by),
-                        "media_ids_filter": sorted(scoped_media_ids) if scoped_media_ids is not None else None,
-                    },
-                    context,
-                )
-            )
-        if "chats" in sources:
-            f = (filters or {}).get("chats") or {}
-            character_filter = f.get("character_id")
-            if character_filter is None and scoped_char_ids and len(scoped_char_ids) == 1:
-                try:
-                    character_filter = int(next(iter(scoped_char_ids)))
-                except (TypeError, ValueError):
-                    character_filter = None
-            tasks.append(self._call_tool("chats.search", {
+        # A fixed source order resolves ties consistently, even across pages.
+        requests = {}
+        for source, rule in _SOURCE_RULES.items():
+            if source not in sources:
+                continue
+            ids = scope.get(rule)
+            child_args = {
                 "query": query,
-                "by": f.get("by", "both"),
-                "limit": limit + offset,
-                "offset": 0,
                 "snippet_length": snippet_len,
-                "character_id": character_filter,
-                "sender": f.get("sender"),
-                "conversation_ids_filter": sorted(scoped_conv_ids) if scoped_conv_ids is not None else None,
-            }, context))
-        if "characters" in sources:
-            tasks.append(
-                self._call_tool(
-                    "characters.search",
-                    {
-                        "query": query,
-                        "limit": limit + offset,
-                        "offset": 0,
-                        "snippet_length": snippet_len,
-                        "character_ids_filter": sorted(scoped_char_ids) if scoped_char_ids is not None else None,
-                    },
-                    context,
+                f"{rule}s_filter": sorted(ids) if ids is not None else None,
+            }
+            options = filters.get(source) or {}
+            if source == "media":
+                child_args.update(
+                    media_types=options.get("media_types"),
+                    date_from=options.get("date_from"),
+                    date_to=options.get("date_to"),
+                    order_by=options.get("order_by", order_by),
                 )
-            )
-        if "prompts" in sources:
-            f = (filters or {}).get("prompts") or {}
-            tasks.append(
-                self._call_tool(
-                    "prompts.search",
-                    {
-                        "query": query,
-                        "fields": f.get("fields"),
-                        "limit": limit + offset,
-                        "offset": 0,
-                        "snippet_length": snippet_len,
-                        "prompt_ids_filter": sorted(scoped_prompt_ids) if scoped_prompt_ids is not None else None,
-                    },
-                    context,
+            elif source == "chats":
+                character_filter = options.get("character_id")
+                character_ids = scope.get("character_id")
+                if character_filter is None and character_ids and len(character_ids) == 1:
+                    try:
+                        character_filter = int(next(iter(character_ids)))
+                    except ValueError:
+                        character_filter = None
+                child_args.update(
+                    by=options.get("by", "both"),
+                    character_id=character_filter,
+                    sender=options.get("sender"),
                 )
-            )
+            elif source == "prompts":
+                child_args["fields"] = options.get("fields")
+            requests[source] = child_args
 
-        results_raw = await asyncio.gather(*tasks, return_exceptions=True) if tasks else []
-
-        buckets: list[list[dict[str, Any]]] = []
-        for r in results_raw:
-            try:
-                if isinstance(r, dict) and isinstance(r.get("results"), list):
-                    buckets.append(r.get("results"))
-            except (AttributeError, TypeError, ValueError):
-                continue
-
-        combined = self._combine_and_sort(buckets, order_by=order_by)
-
-        # Dedupe by URI (skip items already seen in session/request)
-        out: list[dict[str, Any]] = []
-        new_uris: list[str] = []
-        for item in combined:
-            if not self._item_allowed_by_scope(item, context):
-                continue
-            uri = str(item.get("uri") or "")
-            if not uri or uri in seen:
-                continue
-            seen.add(uri)
-            new_uris.append(uri)
-            out.append(item)
-
-        # Apply offset/limit across combined results
-        sliced = out[offset: offset + limit]
-        has_more = (len(out) > (offset + len(sliced)))
-        next_offset = (offset + len(sliced)) if has_more else None
-
-        # Persist dedupe across WS sessions via context.metadata
-        self._update_seen(context, new_uris)
-
-        return {
-            "results": sliced,
-            "has_more": has_more,
-            "next_offset": next_offset,
-            "total_estimated": len(combined),
-        }
+        return await self._merge_pages(requests, context, scope, order_by, offset, limit)
 
     async def _get(self, args: dict[str, Any], context: Any | None) -> dict[str, Any]:
         source: str = args.get("source")
         idv = args.get("id")
         retrieval: dict[str, Any] = args.get("retrieval") or {}
         mode = retrieval.get("mode", "snippet")
-        int(retrieval.get("snippet_length", 300))
-        # If auto and a token budget is provided, prefer chunk_with_siblings
-        if mode == "auto" and isinstance(retrieval.get("max_tokens"), (int, float)):
-            retrieval = dict(retrieval)
-            retrieval["mode"] = "chunk_with_siblings"
+        if source == "notes" and mode != "full":
+            mode = "snippet"
+        elif mode == "auto":
+            has_budget = retrieval.get("max_tokens") is not None
+            window = source == "media" or (source == "chats" and _has_message_anchor(retrieval))
+            mode = "chunk_with_siblings" if has_budget and window else "snippet"
+        elif source == "chats" and mode == "chunk":
+            mode = "chunk_with_siblings"
+        retrieval = {**retrieval, "mode": mode}
 
         tool = self._tool_for_source(source, "get")
         if not tool:
             raise ValueError(f"Unsupported source for get: {source}")
 
-        if source == "notes":
-            if not self._id_matches_scope(idv, get_explicit_scope_ids(context, "note_id")):
-                raise PermissionError("Source/id not allowed by persona scope")
-        if source == "media":
-            if not self._id_matches_scope(idv, get_explicit_scope_ids(context, "media_id")):
-                raise PermissionError("Source/id not allowed by persona scope")
-        if source == "chats":
-            if not self._id_matches_scope(idv, get_explicit_scope_ids(context, "conversation_id")):
-                raise PermissionError("Source/id not allowed by persona scope")
-        if source == "characters":
-            if not self._id_matches_scope(idv, get_explicit_scope_ids(context, "character_id")):
-                raise PermissionError("Source/id not allowed by persona scope")
+        scope = _scope_ids(context)
+        scoped_ids = scope.get(_SOURCE_RULES[source])
+        # Prompt names only resolve to an ID after the source lookup.
+        if source != "prompts" and not self._id_matches_scope(idv, scoped_ids):
+            raise PermissionError("Source/id not allowed by persona scope")
 
         # Enforce per-source RBAC for direct fetch
         allowed = await self._tool_allowed(tool, context)
@@ -454,9 +430,8 @@ class KnowledgeModule(BaseModule):
                 "note_id": str(idv),
                 "retrieval": retrieval,
             }
-            scoped_note_ids = get_explicit_scope_ids(context, "note_id")
-            if scoped_note_ids is not None:
-                note_args["note_ids_filter"] = sorted(scoped_note_ids)
+            if scoped_ids is not None:
+                note_args["note_ids_filter"] = sorted(scoped_ids)
             return await self._call_tool("notes.get", note_args, context)
         if source == "media":
             return await self._call_tool(
@@ -469,16 +444,15 @@ class KnowledgeModule(BaseModule):
                 "conversation_id": str(idv),
                 "retrieval": retrieval,
             }
-            scoped_conv_ids = get_explicit_scope_ids(context, "conversation_id")
-            if scoped_conv_ids is not None:
-                chats_args["conversation_ids_filter"] = sorted(scoped_conv_ids)
+            if scoped_ids is not None:
+                chats_args["conversation_ids_filter"] = sorted(scoped_ids)
             return await self._call_tool("chats.get", chats_args, context)
         if source == "characters":
             return await self._call_tool("characters.get", {"character_id": int(idv)}, context)
         if source == "prompts":
             out = await self._call_tool("prompts.get", {"prompt_id_or_name": str(idv)}, context)
             meta = out.get("meta") if isinstance(out, dict) else None
-            if isinstance(meta, dict) and not self._item_allowed_by_scope(meta, context):
+            if isinstance(meta, dict) and not self._item_allowed_by_scope(meta, scope):
                 raise PermissionError("Source/id not allowed by persona scope")
             return out
         # Unsupported source
@@ -499,11 +473,14 @@ class KnowledgeModule(BaseModule):
             if snip < 50 or snip > 2000:
                 raise ValueError("snippet_length must be 50..2000")
             sources = arguments.get("sources")
-            if sources is not None and (not isinstance(sources, list) or any(s not in {"notes","media","chats","characters","prompts"} for s in sources)):
+            if sources is not None and (
+                not isinstance(sources, list)
+                or any(s not in {"notes", "media", "chats", "characters", "prompts"} for s in sources)
+            ):
                 raise ValueError("sources must be subset of notes|media|chats|characters|prompts")
         elif tool_name == "knowledge.get":
             source = arguments.get("source")
-            if source not in {"notes","media","chats","characters","prompts"}:
+            if source not in {"notes", "media", "chats", "characters", "prompts"}:
                 raise ValueError("source invalid")
             if arguments.get("id") is None:
                 raise ValueError("id is required")
@@ -511,5 +488,7 @@ class KnowledgeModule(BaseModule):
             if not isinstance(retrieval, dict):
                 raise ValueError("retrieval must be an object")
             mode = retrieval.get("mode", "snippet")
-            if mode not in {"snippet","full","chunk","chunk_with_siblings","auto"}:
+            if mode not in {"snippet", "full", "chunk", "chunk_with_siblings", "auto"}:
                 raise ValueError("retrieval.mode invalid")
+            if source == "chats" and mode in {"chunk", "chunk_with_siblings"} and not _has_message_anchor(retrieval):
+                raise ValueError(f"chats retrieval mode {mode} requires retrieval.loc.message_id")
