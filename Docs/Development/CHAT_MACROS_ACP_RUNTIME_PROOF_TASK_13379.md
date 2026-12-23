@@ -292,7 +292,7 @@ completed Stage 1–5 codebase on branch `feat/chat-macros-acp-stage5`:
   production `MacroRuntimeProfile` on Linux requires re-running the pinned live
   proof harness on that exact target version, binary digest, image, and
   configuration per [ADR-136](../ADR/136-chat-macros-acp-history-only-restore.md).
-- **Automated release verification (measured on branch `feat/chat-macros-acp-stage5`):**
+- **Automated release verification (measured on `feat/chat-macros-acp-stage5`, commit `7976c108807`):**
   - **Property & stateful model checks (`test_acp_lifecycle_properties.py`):**
     Hypothesis `ACPLinkedLifecycleStateMachine` (`25` examples × `18` steps)
     plus `4` `@given` suites (`25`, `100`, `8`, `100` passing examples).
@@ -301,19 +301,27 @@ completed Stage 1–5 codebase on branch `feat/chat-macros-acp-stage5`:
     across DB-only session closure, claim/enqueue/record-runtime/head-CAS/barrier
     crash windows, multi-cycle public-route retention/expiry, and purged saved
     sessions without `acp_history_expires_at` (`409 history_not_restorable`).
-  - **Restore, Jobs, RG & OpenAPI contract suites:** `161` passed across
-    `test_acp_restore_api.py`, `test_acp_restore_jobs.py`,
-    `test_chat_macros_jobs_worker_startup.py`, `test_openapi_contracts.py`,
-    `test_auth_route_map_coverage.py`, and `test_openapi_contract_artifacts.py`.
-  - **Frontend Vitest & Playwright QA:** `12` suites (`143` tests passing on
-    Task 9 fix round) plus Playwright QA at `1440×900` and `390×844` verifying
-    zero horizontal overflow, keyboard toggles, disabled linked fork, expired
-    transcript clearing, `202 pending` single-call polling, and `409` refresh.
-  - **Static, lint & type gates:** `check_python_static_ratchet.py --tool ruff`
-    (`54` files, `0` new), `--tool mypy` (`31` files, `0` new),
-    `static_lint_suite.py --run` (`117` passed),
-    `guard_python_suppressions_and_todos.py`, `check-shared-hooks.mjs` (`0`
-    failures), `tsc --project tsconfig.strict.json`,
+  - **Full backend, compatibility, socket-proof & PostgreSQL parity suites:**
+    `778` passed across Chat Macros unit/property/API/restore/retention-lifecycle/
+    runtime-proof, ACP linked history/store/capacity/persisted reads/sessions DB/
+    session store/WS, worker startup, OpenAPI contracts/artifacts (`26/26`), and
+    RG route-map/policy consistency; `29` passed across `test_acp_fork_lineage.py`,
+    `test_acp_health_routes.py`, and `test_stdio_adapter.py`; `263` passed across
+    unsandboxed socket ACP suites (`test_acp_owner_transport.py` `57/57` solo,
+    `test_acp_live_proof_harness.py` `51/51`, `test_acp_proof_auth.py` `14/14`,
+    `test_acp_proof_isolation.py` `141/141`); and `3` passed / `0` skipped on
+    live PostgreSQL v110→v111 & SQLite v104→v105 macro parity
+    (`test_pr3071_catalog_reconciliation.py`).
+  - **Frontend Vitest & Playwright QA:** `12` suites (`148` tests passing) plus
+    Playwright QA at `1440×900` and `390×844` verifying zero horizontal overflow,
+    keyboard toggles, disabled linked fork (`linked_session_fork_unsupported`),
+    expired transcript clearing, `202 pending` single-call polling, and `409`
+    refresh with no auto-retry.
+  - **Static, lint & type gates:** `rg_route_map_lint.py` (`policies=45`),
+    `check_python_static_ratchet.py --tool ruff` (`54` files, `0` new),
+    `--tool mypy` (`31` files, `0` new), `static_lint_suite.py --run` (`117`
+    passed), `guard_python_suppressions_and_todos.py`, `check-shared-hooks.mjs`
+    (`6,998` files, `0` failures), `tsc --project tsconfig.strict.json`,
     `check-strict-ts-ratchet.mjs`, and `tsc --noEmit` all exit `0`.
   - **Bandit security scans (without `-ll`):** `0` findings in changed lines
     across Stages 1–5; pre-existing untouched-line baselines recorded in
