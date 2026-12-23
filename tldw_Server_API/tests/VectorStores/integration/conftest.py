@@ -17,13 +17,11 @@ def vectorstores_isolated_env(monkeypatch, tmp_path_factory):
     """
     from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import reset_media_db_cache
     from tldw_Server_API.app.core.config import settings
-    from tldw_Server_API.app.core.Embeddings.vector_store_batches_db import init_db
 
     monkeypatch.setenv("TEST_MODE", "true")
     monkeypatch.setenv("CHROMADB_FORCE_STUB", "true")
     monkeypatch.setitem(settings, "USER_DB_BASE_DIR", tmp_path_factory.mktemp("vs_chroma_base"))
     reset_media_db_cache()
-    init_db(str(settings.get("SINGLE_USER_FIXED_ID", "1")))
     yield
     # Cached media DB factories still point at this test's directory.
     reset_media_db_cache()

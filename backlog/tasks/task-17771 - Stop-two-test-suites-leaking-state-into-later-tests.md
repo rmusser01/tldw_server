@@ -26,6 +26,9 @@ In one pytest process, the VectorStores integration conftest keeps CHROMADB_FORC
 Root causes: (1) vectorstores_isolated_env was session-scoped, so its env outlived the package; the root conftest also clears the settings cache after every test, so its temporary USER_DB_BASE_DIR only covered the first test. (2) Two Sync fixtures entered scoped_context(101) and then requested migrated_runtime, which enters its own scope; pytest finishes the requesting fixture first, so migrated_runtime's reset ran last and restored 101.
 ADR required: no. Test fixtures only, no architecture or public contract change.
 Verification (-p no:randomly, private PostgreSQL 18): reproduction 1 with RUN_JOBS=1 40 passed; reproduction 2 16 passed; VectorStores integration 71 passed plus 6 pgvector cases on a pgvector server; affected Sync files passed with the content scope unset after every test. test_research_studio_exchange.py::test_postgres_runtime_cannot_read_another_owners_studio_records errors in teardown at the PostgreSQL default max_locks_per_transaction, on origin/dev too; it passes at 512. Some runs used --timeout=1500 because the machine was heavily loaded.
+Bandit: test-only change; one new B101 (a test assert), nothing else. Documentation: none needed.
+Guard coverage: singleton_guard is opt-in and CI enables it only in test-order-shuffle-nightly.yml (Embeddings_isolated, RAG and Infrastructure lanes, warn mode), so it does not watch tests/Sync in CI.
+Review follow-up: removed the fixture's redundant init_db call, since every vector_store_batches_db function initialises its own database.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -36,10 +39,10 @@ vectorstores_isolated_env is now function-scoped and restores env and settings t
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

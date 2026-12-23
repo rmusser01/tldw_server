@@ -2,7 +2,8 @@
 
 These prove the boundary-snapshot leak detector works, independent of which
 real globals are on the production watchlist — a synthetic module is placed in
-``sys.modules`` and a synthetic ``WatchedGlobal`` points at it.
+``sys.modules`` and a synthetic ``WatchedGlobal`` points at it. The content-scope
+test is the exception: it checks the production entry itself.
 """
 from __future__ import annotations
 
