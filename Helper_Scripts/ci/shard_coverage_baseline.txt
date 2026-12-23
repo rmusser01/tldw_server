@@ -1,6 +1,7 @@
 # shard_coverage_baseline.txt — known-unshared test files at guard
 # introduction. The guard stays green on these but fails on a NEWLY
-# unshared test. Shrink this list by assigning files to ci.yml shards.
+# unshared test. Shrink this list by assigning files to shards in
+# tldw_Server_API/tests/full_suite_shards.yml.
 # Regenerate with: python Helper_Scripts/ci/check_shard_coverage.py --write-baseline
 tldw_Server_API/tests/VN_Scripts/test_vn_script_authoring_catalog.py
 tldw_Server_API/tests/VN_Scripts/test_vn_script_authoring_graph.py

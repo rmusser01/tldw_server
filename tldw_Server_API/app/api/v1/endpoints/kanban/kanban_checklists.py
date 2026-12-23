@@ -60,7 +60,7 @@ def _handle_error(e: Exception) -> HTTPException:
     description="Create a new checklist for a card.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklists.create"))]
 )
-async def create_checklist(
+def create_checklist(
     card_id: int,
     checklist_in: ChecklistCreate,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -89,7 +89,7 @@ async def create_checklist(
     description="Get all checklists for a card.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklists.list"))]
 )
-async def list_checklists(
+def list_checklists(
     card_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> ChecklistsListResponse:
@@ -110,7 +110,7 @@ async def list_checklists(
     description="Get a checklist by ID with its items.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklists.get"))]
 )
-async def get_checklist(
+def get_checklist(
     checklist_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> ChecklistWithItemsResponse:
@@ -136,7 +136,7 @@ async def get_checklist(
     description="Update an existing checklist.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklists.update"))]
 )
-async def update_checklist(
+def update_checklist(
     checklist_id: int,
     checklist_in: ChecklistUpdate,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -164,7 +164,7 @@ async def update_checklist(
     description="Delete a checklist (hard delete). This deletes all items in the checklist.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklists.delete"))]
 )
-async def delete_checklist(
+def delete_checklist(
     checklist_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> Response:
@@ -190,7 +190,7 @@ async def delete_checklist(
     description="Reorder checklists on a card.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklists.reorder"))]
 )
-async def reorder_checklists(
+def reorder_checklists(
     card_id: int,
     reorder_in: ChecklistReorderRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -224,7 +224,7 @@ async def reorder_checklists(
     description="Create a new item in a checklist.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklist_items.create"))]
 )
-async def create_checklist_item(
+def create_checklist_item(
     checklist_id: int,
     item_in: ChecklistItemCreate,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -255,7 +255,7 @@ async def create_checklist_item(
     description="Get all items in a checklist.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklist_items.list"))]
 )
-async def list_checklist_items(
+def list_checklist_items(
     checklist_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> ChecklistItemsListResponse:
@@ -276,7 +276,7 @@ async def list_checklist_items(
     description="Get a checklist item by ID.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklist_items.get"))]
 )
-async def get_checklist_item(
+def get_checklist_item(
     item_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> ChecklistItemResponse:
@@ -302,7 +302,7 @@ async def get_checklist_item(
     description="Update a checklist item (name and/or checked status).",
     dependencies=[Depends(kanban_rate_limit("kanban.checklist_items.update"))]
 )
-async def update_checklist_item(
+def update_checklist_item(
     item_id: int,
     item_in: ChecklistItemUpdate,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -332,7 +332,7 @@ async def update_checklist_item(
     description="Delete a checklist item (hard delete).",
     dependencies=[Depends(kanban_rate_limit("kanban.checklist_items.delete"))]
 )
-async def delete_checklist_item(
+def delete_checklist_item(
     item_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> Response:
@@ -358,7 +358,7 @@ async def delete_checklist_item(
     description="Reorder items in a checklist.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklist_items.reorder"))]
 )
-async def reorder_checklist_items(
+def reorder_checklist_items(
     checklist_id: int,
     reorder_in: ChecklistItemReorderRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)
@@ -391,7 +391,7 @@ async def reorder_checklist_items(
     description="Mark a checklist item as checked.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklist_items.update"))]
 )
-async def check_item(
+def check_item(
     item_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> ChecklistItemResponse:
@@ -410,7 +410,7 @@ async def check_item(
     description="Mark a checklist item as unchecked.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklist_items.update"))]
 )
-async def uncheck_item(
+def uncheck_item(
     item_id: int,
     db: KanbanDB = Depends(get_kanban_db_for_user)
 ) -> ChecklistItemResponse:
@@ -429,7 +429,7 @@ async def uncheck_item(
     description="Check or uncheck all items in a checklist.",
     dependencies=[Depends(kanban_rate_limit("kanban.checklist_items.toggle_all"))]
 )
-async def toggle_all_checklist_items(
+def toggle_all_checklist_items(
     checklist_id: int,
     request: ToggleAllChecklistItemsRequest,
     db: KanbanDB = Depends(get_kanban_db_for_user)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from abc import abstractmethod
 from bisect import bisect_right
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 
@@ -113,7 +113,7 @@ class SourceCodeStrategy(BaseChunkingStrategy):
             yield window, previous, following, offsets, language
             previous = following
 
-    def chunk_generator(self, text: str, max_size: int, overlap: int = 0, **options) -> Iterator[str]:
+    def chunk_generator(self, text: str, max_size: int, overlap: int = 0, **options) -> Generator[str, None, None]:
         """Yield each original source slice as soon as its core window has been packed."""
         for window, previous, _, _, _ in self._windows(text, max_size, overlap, options):
             yield text[window.start - previous : window.end]
@@ -124,7 +124,7 @@ class SourceCodeStrategy(BaseChunkingStrategy):
 
     def chunk_with_metadata(self, text: str, max_size: int, overlap: int = 0, **options) -> list[ChunkResult]:
         """Return source slices with their exact character, physical line and declaration ranges."""
-        results = []
+        results: list[ChunkResult] = []
         for window, previous, following, offsets, language in self._windows(text, max_size, overlap, options):
             start = window.start - previous
             piece = text[start : window.end]
