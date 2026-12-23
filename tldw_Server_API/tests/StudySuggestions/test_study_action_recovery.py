@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from contextlib import contextmanager
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -16,7 +17,8 @@ from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBack
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.db_errors import NotFoundError
-from tldw_Server_API.app.core.StudySuggestions.actions import build_selection_fingerprint
+from tldw_Server_API.app.core.StudySuggestions.actions import build_selection_fingerprint, is_pending_generation_target_id
+from tldw_Server_API.app.core.Workflows.adapters.content import generation
 
 pytestmark = pytest.mark.integration
 
@@ -59,10 +61,10 @@ def study(request, tmp_path, monkeypatch):
         )
         app.dependency_overrides[get_media_db_for_user] = lambda: None
 
-        async def cards(*args):
-            return {"flashcards": [{"front": "Water?", "back": "Liquid."}]}
+        async def cards(**kwargs):
+            return '[{"front": "Water?", "back": "Liquid."}]'
 
-        monkeypatch.setattr(api, "run_flashcard_generate_adapter", cards)
+        monkeypatch.setattr(generation, "perform_chat_api_call_async", cards)
         monkeypatch.setenv("TEST_MODE", "true")
         with TestClient(app) as client:
             yield db, snapshot_id, client
@@ -133,22 +135,40 @@ def test_expired_legacy_reservation_recovers_and_replays(study):
 async def test_interruption_after_target_commit_reopens_original(study, monkeypatch, service):
     db, snapshot_id, _ = study
     payload = action(service)
-    real_dispatch = api._dispatch_follow_up_action
+    # Flashcards commit in the keyword publication around the snapshot lock, quizzes in the lock itself.
+    owner, scope = (
+        (db.flashcard_store, "suggestion_action_transaction") if service == "quiz" else (db, "_keyword_publication")
+    )
+    transaction = getattr(owner, scope)
+    expect = (1, 1) if service == "quiz" else (0, 2)
 
-    async def interrupt_after_dispatch(**kwargs):
-        result = await real_dispatch(**kwargs)
-        assert result["target_id"]
-        raise asyncio.CancelledError
+    committed_id = None
+
+    @contextmanager
+    def interrupt_after_publication(*args, **kwargs):
+        nonlocal committed_id
+        with transaction(*args, **kwargs) as conn:
+            yield conn
+        # The first transaction only reserves the attempt. Interrupt once the target is durable.
+        receipt = db.execute_query(
+            "SELECT target_id FROM suggestion_generation_links WHERE snapshot_id = ? AND deleted = FALSE",
+            (snapshot_id,),
+            read_only=True,
+        ).fetchone()
+        assert receipt and receipt["target_id"]
+        if not is_pending_generation_target_id(receipt["target_id"]):
+            committed_id = receipt["target_id"]
+            raise asyncio.CancelledError
 
     with monkeypatch.context() as patch:
-        patch.setattr(api, "_dispatch_follow_up_action", interrupt_after_dispatch)
+        patch.setattr(owner, scope, interrupt_after_publication)
         with pytest.raises(asyncio.CancelledError):
             await api.trigger_suggestion_action(snapshot_id, payload, db, None)
-    expect = (1, 1) if service == "quiz" else (0, 2)
     assert target_counts(db) == expect
     result = send(study, payload)
     assert result.status_code == 200, result.text
     assert result.json()["disposition"] == "opened_existing"
+    assert result.json()["target_id"] == committed_id
     assert target_counts(db) == expect
 
 
@@ -158,18 +178,18 @@ async def test_active_force_and_delayed_old_publisher_are_fenced(study, monkeypa
     payload = action("flashcards")
     entered = asyncio.Event()
     resume = asyncio.Event()
-    original = api.run_flashcard_generate_adapter
+    original = generation.perform_chat_api_call_async
 
-    async def slow_provider(*args):
+    async def slow_provider(**kwargs):
         entered.set()
         await resume.wait()
-        return await original(*args)
+        return await original(**kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(api, "run_flashcard_generate_adapter", slow_provider)
+        patch.setattr(generation, "perform_chat_api_call_async", slow_provider)
         first = asyncio.create_task(api.trigger_suggestion_action(snapshot_id, payload, db, None))
         await asyncio.wait_for(entered.wait(), 10)
-        patch.setattr(api, "run_flashcard_generate_adapter", original)
+        patch.setattr(generation, "perform_chat_api_call_async", original)
         try:
             assert send(study, action("flashcards", force=True)).status_code == 409
             expire(db, snapshot_id)
@@ -217,11 +237,16 @@ def test_force_preserves_existing_result_on_rollback_and_expiry(study, monkeypat
     payload = action("flashcards")
     original = send(study, payload).json()["target_id"]
 
-    def fail_after_cards(*args):
+    finalize = db.flashcard_store.finalize_suggestion_generation_link
+
+    def fail_after_cards(**kwargs):
+        # The release path uses this same store method to restore the prior target.
+        if kwargs["final_target_id"] == original:
+            return finalize(**kwargs)
         raise RuntimeError("synthetic write failure")
 
     with monkeypatch.context() as patch:
-        patch.setattr(api, "finalize_generation_link", fail_after_cards)
+        patch.setattr(db.flashcard_store, "finalize_suggestion_generation_link", fail_after_cards)
         with pytest.raises(RuntimeError, match="synthetic write failure"):
             send(study, action("flashcards", force=True))
     assert send(study, payload).json()["target_id"] == original
@@ -240,13 +265,13 @@ async def test_cancelled_provider_releases_its_own_attempt(study, monkeypatch):
     db, snapshot_id, _ = study
     entered = asyncio.Event()
 
-    async def wait_for_cancellation(*args):
+    async def wait_for_cancellation(**kwargs):
         entered.set()
         await asyncio.Event().wait()
 
     payload = action("flashcards")
     with monkeypatch.context() as patch:
-        patch.setattr(api, "run_flashcard_generate_adapter", wait_for_cancellation)
+        patch.setattr(generation, "perform_chat_api_call_async", wait_for_cancellation)
         task = asyncio.create_task(api.trigger_suggestion_action(snapshot_id, payload, db, None))
         await asyncio.wait_for(entered.wait(), 10)
         task.cancel()
@@ -279,18 +304,19 @@ def test_slow_generation_can_finish_if_nobody_reclaimed_its_attempt(study):
 async def test_cancelled_prepare_releases_a_claim_committed_before_return(study, monkeypatch):
     db, snapshot_id, _ = study
     payload = action("flashcards")
-    original = api._prepare_action
+    transaction = db.flashcard_store.suggestion_action_transaction
     committed = threading.Event()
     return_to_caller = threading.Event()
 
-    def delay_return(*args):
-        prepared = original(*args)
+    @contextmanager
+    def delay_return(snapshot):
+        with transaction(snapshot):
+            yield
         committed.set()
         assert return_to_caller.wait(10)
-        return prepared
 
     with monkeypatch.context() as patch:
-        patch.setattr(api, "_prepare_action", delay_return)
+        patch.setattr(db.flashcard_store, "suggestion_action_transaction", delay_return)
         first = asyncio.create_task(api.trigger_suggestion_action(snapshot_id, payload, db, None))
         try:
             assert await asyncio.to_thread(committed.wait, 10)
@@ -309,17 +335,17 @@ async def test_cancelled_prepare_releases_a_claim_committed_before_return(study,
 async def test_cancel_during_atomic_publication_preserves_committed_target(study, monkeypatch, service):
     db, snapshot_id, _ = study
     payload = action(service)
-    original = api.finalize_generation_link
+    original = db.flashcard_store.finalize_suggestion_generation_link
     writing = threading.Event()
     complete = threading.Event()
 
-    def pause_before_receipt(*args):
+    def pause_before_receipt(**kwargs):
         writing.set()
         assert complete.wait(10)
-        return original(*args)
+        return original(**kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(api, "finalize_generation_link", pause_before_receipt)
+        patch.setattr(db.flashcard_store, "finalize_suggestion_generation_link", pause_before_receipt)
         first = asyncio.create_task(api.trigger_suggestion_action(snapshot_id, payload, db, None))
         try:
             assert await asyncio.to_thread(writing.wait, 10)

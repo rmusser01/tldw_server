@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 from contextlib import closing
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import cast
 
 import pytest
 
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import require_keyword_publication
 from tldw_Server_API.app.core.DB_Management.chacha.organization_sync_store import (
     NotesOrganizationSyncStore,
 )
@@ -414,11 +416,11 @@ def applied_guarded_keyword(request, tmp_path):
         callbacks = []
 
         def before(conn):
-            note_db._require_keyword_publication(conn)
+            require_keyword_publication(note_db, conn)
             callbacks.append("before")
 
         def after(conn, identity):
-            note_db._require_keyword_publication(conn)
+            require_keyword_publication(note_db, conn)
             assert identity == object_id
             callbacks.append("after")
 
@@ -660,7 +662,7 @@ def test_guarded_normalized_keyword_collision_still_supersedes_alias(note_db, sy
         payload={"keyword": "research"}, suffix="alias",
     )
     before_rows = _keyword_product_rows(note_db)
-    guard = GuardedProductMutation(alias.domain, alias.object_id, note_db._require_keyword_publication, None)
+    guard = GuardedProductMutation(alias.domain, alias.object_id, partial(require_keyword_publication, note_db), None)
 
     with sync_store.materialization_guard([alias]) as guarded_store:
         result = materializer.apply(alias, store=guarded_store, guarded_mutation=guard)
@@ -713,7 +715,7 @@ def test_confirmed_product_commit_with_cleanup_failure_is_checkpointed(note_db, 
     monkeypatch.setattr(raw, "_refresh_publication_authorizer", fail_committed_cleanup)
     guard = (
         GuardedProductMutation(
-            domain, accepted.object_id, note_db._require_keyword_publication, lambda _conn, _identity: None,
+            domain, accepted.object_id, partial(require_keyword_publication, note_db), lambda _conn, _identity: None,
         )
         if domain == "notes.keyword_link"
         else None

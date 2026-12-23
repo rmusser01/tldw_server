@@ -111,10 +111,16 @@ def test_http_flashcard_import_is_atomic_per_row(request, tmp_path, engine, form
             assert _tags(db, failed) == []
             assert db.get_keyword_by_text("Temporary") is None
             assert store.get_deck_by_name("Default", include_deleted=True) is None
-            row = store.get_flashcard(first)
-            assert row["deck_id"] == store.get_deck_by_name("Keep")["id"]
-            assert row["version"] == 1
-            assert json.loads(row["tags_json"]) == _tags(db, first) == ["Current"]
+            if format_name == "apkg":
+                # An archive is one unit, so the earlier card is rolled back too.
+                assert store.get_flashcard(first) is None
+                assert _tags(db, first) == []
+                assert store.get_deck_by_name("Keep", include_deleted=True) is None
+            else:
+                row = store.get_flashcard(first)
+                assert row["deck_id"] == store.get_deck_by_name("Keep")["id"]
+                assert row["version"] == 1
+                assert json.loads(row["tags_json"]) == _tags(db, first) == ["Current"]
         retry = upload(client, retry=True)
         assert retry.status_code == 200, retry.text
         item, = retry.json()["items"]
@@ -845,25 +851,24 @@ def test_keyword_publication_faults_do_not_persist_card_or_graph_changes(tags_db
         with pytest.raises(CharactersRAGDBError, match="^Keyword publication was rolled back$"):
             db.flashcard_store.set_flashcard_tags(card, ["New"])
         assert attempted == ["COMMIT"]
-    elif fault == "swallowed_false":
+    else:
         sync = db.flashcard_store._sync_flashcard_keyword_links
 
         def write_then_false(*args, **kwargs):
             sync(*args, **kwargs)
             return False
 
-        monkeypatch.setattr(db.flashcard_store, "_sync_flashcard_keyword_links", write_then_false)
-        with pytest.raises(CharactersRAGDBError, match="rolled back"):
-            with db._keyword_publication():
-                with pytest.raises(CharactersRAGDBError, match="keyword links"):
-                    db.flashcard_store.set_flashcard_tags(card, ["New"])
-    else:
-        sync = db.flashcard_store._sync_flashcard_keyword_links
-
         def remove_old_links_only(conn, card_id, desired):
             return sync(conn, card_id, [])
 
-        monkeypatch.setattr(db.flashcard_store, "_sync_flashcard_keyword_links", remove_old_links_only)
-        with pytest.raises(CharactersRAGDBError, match="keyword links"):
-            db.flashcard_store.set_flashcard_tags(card, ["New"])
+        faulty_sync = write_then_false if fault == "swallowed_false" else remove_old_links_only
+        monkeypatch.setattr(db.flashcard_store, "_sync_flashcard_keyword_links", faulty_sync)
+        if fault == "swallowed_false":
+            with pytest.raises(CharactersRAGDBError, match="rolled back"):
+                with db._keyword_publication():
+                    with pytest.raises(CharactersRAGDBError, match="keyword links"):
+                        db.flashcard_store.set_flashcard_tags(card, ["New"])
+        else:
+            with pytest.raises(CharactersRAGDBError, match="keyword links"):
+                db.flashcard_store.set_flashcard_tags(card, ["New"])
     assert _stored_graph(db) == before

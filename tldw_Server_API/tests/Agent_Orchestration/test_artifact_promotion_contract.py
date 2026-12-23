@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import replace
 from typing import Any
 
@@ -25,10 +26,10 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGD
 from tldw_Server_API.app.core.DB_Management.Orchestration_DB import (
     CANONICAL_WORKSPACE_ID_METADATA_KEY,
 )
+from tldw_Server_API.app.core.exceptions import WorkspaceArtifactExportStateError
 from tldw_Server_API.app.core.Workspaces.workspace_artifact_exports import (
     export_workspace_artifact_version,
 )
-from tldw_Server_API.app.core.exceptions import WorkspaceArtifactExportStateError
 
 pytestmark = pytest.mark.unit
 
@@ -370,3 +371,243 @@ def test_unaccepted_traceable_artifact_snapshot_remains_non_exportable(note_db):
 
     with pytest.raises(WorkspaceArtifactExportStateError, match="workspace_artifact_not_accepted"):
         export_workspace_artifact_version(artifact, export_format="md")
+
+
+@pytest.mark.parametrize(
+    ("status", "artifact_type", "reason"),
+    [
+        (TaskStatus.TRIAGE, "workspace_brief", "rejected"),
+        (TaskStatus.COMPLETE, "session_evidence", "not_promotable"),
+    ],
+)
+def test_declined_or_unpromotable_signal_never_opens_inventory(
+    note_db, promotion_context, status, artifact_type, reason
+):
+    connection = note_db.get_connection()
+    statements = []
+    connection.set_trace_callback(statements.append)
+    try:
+        result = _promote(
+            note_db, promotion_context, [_brief_artifact(artifact_type=artifact_type)], final_status=status
+        )
+    finally:
+        connection.set_trace_callback(None)
+    assert result.skipped == [{"artifact_id": "brief-1", "reason": reason}]
+    assert not [sql for sql in statements if "from workspace" in sql.lower()]
+
+
+def _workspace_reads(statements):
+    """Split workspace reads into full lookups and the deletion check each write makes."""
+    reads = [" ".join(sql.lower().split()) for sql in statements if "from workspaces " in sql.lower()]
+    lookups = [sql for sql in reads if sql.startswith("select * ")]
+    checks = [sql for sql in reads if sql.startswith("select id ") and "native_chat_admission_closed" in sql]
+    assert len(lookups) + len(checks) == len(reads)
+    return len(lookups), len(checks)
+
+
+def test_only_candidate_headers_are_read_before_writing_a_large_workspace(note_db, promotion_context):
+    """A single nominated ID must not hydrate any of the 10,000 unrelated records."""
+    with note_db.transaction() as conn:
+        conn.executemany(
+            "INSERT INTO workspace_artifacts (workspace_id, id, artifact_type, title, content) "
+            "VALUES ('workspace-alpha', ?, 'workspace_brief', 'manual', ?)",
+            ((f"manual-{i}", "irrelevant" * 64) for i in range(10_000)),
+        )
+    connection = note_db.get_connection()
+    statements = []
+    connection.set_trace_callback(statements.append)
+    try:
+        result = _promote(note_db, promotion_context, [_brief_artifact()])
+    finally:
+        connection.set_trace_callback(None)
+    assert result.created_artifact_ids == ["brief-1"]
+    queries = [" ".join(sql.lower().split()) for sql in statements]
+    before_insert = queries[
+        : next(i for i, sql in enumerate(queries) if sql.startswith("insert into workspace_artifacts"))
+    ]
+    inventory = [sql for sql in before_insert if "from workspace_artifacts" in sql]
+    assert len(inventory) == 1
+    assert "'brief-1'" in inventory[0] and "workspace-alpha" in inventory[0]
+    assert "*" not in inventory[0] and "content" not in inventory[0]
+    assert _workspace_reads(statements) == (1, 1)
+
+
+def test_multiple_candidates_reuse_workspace_and_handle_duplicates_in_order(note_db, promotion_context):
+    connection = note_db.get_connection()
+    statements = []
+    connection.set_trace_callback(statements.append)
+    try:
+        result = _promote(
+            note_db,
+            promotion_context,
+            [_brief_artifact(), _brief_artifact(id="other"), _brief_artifact(content="revision")],
+        )
+    finally:
+        connection.set_trace_callback(None)
+    assert result.created_artifact_ids == ["brief-1", "other"]
+    assert result.updated_artifact_ids == ["brief-1"]
+    assert result.errors == []
+    assert _workspace_reads(statements) == (1, 3)
+    assert note_db.workspace_store.get_workspace_artifact("workspace-alpha", "brief-1")["content"] == "revision"
+
+
+def test_unrelated_producers_cannot_replace_manual_or_other_task_content(note_db, promotion_context):
+    store = note_db.workspace_store
+    original = store.add_workspace_artifact("workspace-alpha", _brief_artifact(content="manual"))
+    original_versions = store.list_workspace_artifact_versions("workspace-alpha", "brief-1")
+    first = _promote(note_db, promotion_context, [_brief_artifact(), _brief_artifact(id="shared", content="first")])
+    other = {
+        **promotion_context,
+        "task": replace(promotion_context["task"], id=99),
+        "run": replace(promotion_context["run"], id=12, task_id=99),
+    }
+    second = _promote(
+        note_db,
+        other,
+        [
+            _brief_artifact(),
+            _brief_artifact(id="bad", title=""),
+            _brief_artifact(id=None, root_artifact_id="shared", producer_metadata={"producer_id": "42"}),
+            _brief_artifact(id="separate"),
+        ],
+    )
+    assert first.created_artifact_ids == ["shared"]
+    assert first.errors == [{"artifact_id": "brief-1", "reason": "artifact_id_collision"}]
+    assert second.created_artifact_ids == ["separate"]
+    assert second.updated_artifact_ids == []
+    assert second.errors == [
+        {"artifact_id": "brief-1", "reason": "artifact_id_collision"},
+        {"artifact_id": "bad", "reason": "missing_title"},
+        {"artifact_id": "shared", "reason": "artifact_id_collision"},
+    ]
+    assert store.get_workspace_artifact("workspace-alpha", "brief-1") == original
+    assert store.list_workspace_artifact_versions("workspace-alpha", "brief-1") == original_versions
+    assert store.get_workspace_artifact("workspace-alpha", "shared")["content"] == "first"
+    assert len(store.list_workspace_artifact_versions("workspace-alpha", "shared")) == 1
+
+
+def test_canonical_scope_and_missing_workspace_keep_fallback_ids_stable(note_db, promotion_context):
+    fallback = _brief_artifact(id=None)
+    first = _promote(note_db, promotion_context, [fallback])
+    replay = _promote(note_db, promotion_context, [fallback])
+    assert first.created_artifact_ids == replay.updated_artifact_ids == ["acp-task-42-run-7-1"]
+    context = {
+        **promotion_context,
+        "workspace": replace(
+            promotion_context["workspace"], metadata={CANONICAL_WORKSPACE_ID_METADATA_KEY: "workspace-beta"}
+        ),
+    }
+    missing = _promote(note_db, context, [fallback])
+    assert missing.errors == [{"artifact_id": "acp-task-42-run-7-1", "reason": "workspace_not_found"}]
+    note_db.workspace_store.upsert_workspace("workspace-beta", "Beta")
+    assert _promote(note_db, context, [fallback]).created_artifact_ids == first.created_artifact_ids
+
+
+def test_recreated_artifact_cannot_be_overwritten_by_a_stale_promotion(note_db, promotion_context, monkeypatch):
+    store = note_db.workspace_store
+    assert _promote(note_db, promotion_context, [_brief_artifact()]).created_artifact_ids == ["brief-1"]
+    original_update = store.update_workspace_artifact
+
+    def replace_before_update(workspace_id, artifact_id, updates, **kwargs):
+        store.delete_workspace_artifact(workspace_id, artifact_id)
+        store.add_workspace_artifact(workspace_id, _brief_artifact(content="new manual draft"))
+        return original_update(workspace_id, artifact_id, updates, **kwargs)
+
+    monkeypatch.setattr(store, "update_workspace_artifact", replace_before_update)
+    result = _promote(note_db, promotion_context, [_brief_artifact(content="stale")])
+    assert result.updated_artifact_ids == []
+    assert result.errors == [{"artifact_id": "brief-1", "reason": "artifact_id_collision"}]
+    assert store.get_workspace_artifact("workspace-alpha", "brief-1")["content"] == "new manual draft"
+
+
+def test_concurrent_same_producer_revision_is_not_overwritten(note_db, promotion_context, monkeypatch):
+    store = note_db.workspace_store
+    assert _promote(note_db, promotion_context, [_brief_artifact()]).created_artifact_ids == ["brief-1"]
+    original_update = store.update_workspace_artifact
+
+    def advance_before_update(workspace_id, artifact_id, updates, **kwargs):
+        original_update(workspace_id, artifact_id, {"content": "winner"}, expected_version=1)
+        return original_update(workspace_id, artifact_id, updates, **kwargs)
+
+    monkeypatch.setattr(store, "update_workspace_artifact", advance_before_update)
+    result = _promote(note_db, promotion_context, [_brief_artifact(content="stale")])
+    assert result.errors == [{"artifact_id": "brief-1", "reason": "version_conflict"}]
+    assert store.get_workspace_artifact("workspace-alpha", "brief-1")["content"] == "winner"
+
+
+def test_different_acp_workspace_cannot_reuse_task_number(note_db, promotion_context):
+    assert _promote(note_db, promotion_context, [_brief_artifact()]).created_artifact_ids == ["brief-1"]
+    other = {**promotion_context, "workspace": replace(promotion_context["workspace"], id=10)}
+    result = _promote(note_db, other, [_brief_artifact(content="unrelated")])
+    assert result.errors == [{"artifact_id": "brief-1", "reason": "artifact_id_collision"}]
+    assert note_db.workspace_store.get_workspace_artifact("workspace-alpha", "brief-1")["version"] == 1
+
+
+def test_concurrent_manual_insert_reports_a_collision(note_db, promotion_context, monkeypatch):
+    store = note_db.workspace_store
+    original_add = store.add_workspace_artifact
+
+    def claim_id_before_add(workspace_id, payload):
+        original_add(workspace_id, _brief_artifact(content="manual"))
+        return original_add(workspace_id, payload)
+
+    monkeypatch.setattr(store, "add_workspace_artifact", claim_id_before_add)
+    result = _promote(note_db, promotion_context, [_brief_artifact()])
+    assert result.errors == [{"artifact_id": "brief-1", "reason": "artifact_id_collision"}]
+    assert store.get_workspace_artifact("workspace-alpha", "brief-1")["content"] == "manual"
+
+
+def test_unrelated_database_constraint_is_not_a_version_conflict(note_db, promotion_context, monkeypatch):
+    def fail_before_add(workspace_id, payload):
+        raise sqlite3.IntegrityError("failed check")
+
+    monkeypatch.setattr(note_db.workspace_store, "add_workspace_artifact", fail_before_add)
+    result = _promote(note_db, promotion_context, [_brief_artifact()])
+    assert result.errors == [{"artifact_id": "brief-1", "reason": "promotion_failed"}]
+
+
+def test_postgres_constraint_or_backend_db_error_isolates_per_artifact(note_db, promotion_context, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.backends.base import (
+        ConstraintViolationError,
+        UniqueConstraintError,
+    )
+    from tldw_Server_API.app.core.DB_Management.backends.base import (
+        DatabaseError as BackendDatabaseError,
+    )
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError
+
+    original_add = note_db.workspace_store.add_workspace_artifact
+    original_prov = note_db.workspace_store.get_workspace_artifact_provenance
+
+    def fail_selected(workspace_id, payload):
+        if payload["id"] == "pg-fk":
+            raise ConstraintViolationError("fk violation")
+        if payload["id"] == "chacha-err":
+            raise CharactersRAGDBError("db error")
+        if payload["id"] == "reread-fail":
+            raise UniqueConstraintError("duplicate key")
+        return original_add(workspace_id, payload)
+
+    def fail_conflict_reread(workspace_id, artifact_ids):
+        if artifact_ids == ["reread-fail"]:
+            raise BackendDatabaseError("transient read error")
+        return original_prov(workspace_id, artifact_ids)
+
+    monkeypatch.setattr(note_db.workspace_store, "add_workspace_artifact", fail_selected)
+    monkeypatch.setattr(note_db.workspace_store, "get_workspace_artifact_provenance", fail_conflict_reread)
+    result = _promote(
+        note_db,
+        promotion_context,
+        [
+            _brief_artifact(id="pg-fk"),
+            _brief_artifact(id="chacha-err"),
+            _brief_artifact(id="reread-fail"),
+            _brief_artifact(id="survivor"),
+        ],
+    )
+    assert result.created_artifact_ids == ["survivor"]
+    assert result.errors == [
+        {"artifact_id": "pg-fk", "reason": "promotion_failed"},
+        {"artifact_id": "chacha-err", "reason": "promotion_failed"},
+        {"artifact_id": "reread-fail", "reason": "promotion_failed"},
+    ]

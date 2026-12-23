@@ -9,7 +9,6 @@ tracking, tags, and export.
 import asyncio
 import base64
 import json
-import re
 from contextlib import closing
 from itertools import chain
 from tempfile import SpooledTemporaryFile
@@ -710,9 +709,10 @@ class FlashcardsModule(BaseModule):
                 card = db.flashcard_store.get_flashcard(card_uuid)
                 self._assert_card_workspace(card, workspace_id)
                 if workspace_id is not None:
-                    if not card or (expected_version is not None and expected_version != card["version"]):
+                    if not card:
                         raise ValueError(f"Card not found or version conflict: {card_uuid}")
-                    expected_version = card["version"]
+                    if expected_version is None:
+                        expected_version = card["version"]
 
                 if "deck_id" in updates and workspace_id is not None:
                     destination_deck = db.flashcard_store.get_deck(updates["deck_id"])
@@ -878,7 +878,7 @@ class FlashcardsModule(BaseModule):
             mime_type = {"apkg": "application/apkg", "tsv": "text/tab-separated-values"}.get(fmt, "text/csv")
             result = {"format": fmt, "mime_type": mime_type, "content_base64": "", "size_bytes": 0, "success": True}
             default_limits = GatewayLimits()
-            limit = self.config.settings.get("max_export_result_bytes", default_limits.max_result_bytes)
+            limit: int = self.config.settings.get("max_export_result_bytes", default_limits.max_result_bytes)
             # Use the gateway's validated application-result budget, including base64
             # padding and the other JSON fields, before allocating an encoded payload.
             GatewayLimits(max_result_bytes=limit, max_output_line_bytes=max(default_limits.max_output_line_bytes, limit))

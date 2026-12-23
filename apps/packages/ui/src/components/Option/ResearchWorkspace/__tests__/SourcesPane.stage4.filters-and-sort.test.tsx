@@ -2,6 +2,7 @@ import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { createStore } from "zustand/vanilla"
 import type { WorkspaceSourceSavedViewResponse } from "@/services/tldw/domains/workspace-api"
 import { SourcesPane } from "../SourcesPane"
 import {
@@ -65,6 +66,7 @@ const defaultSources: WorkspaceSource[] = [
 ]
 
 const workspaceStoreState = {
+  workspaceId: "workspace-1",
   sources: [...defaultSources] as WorkspaceSource[],
   selectedSourceIds: [] as string[],
   sourceFolders: [] as Array<{
@@ -97,6 +99,8 @@ const workspaceStoreState = {
   assignSourceToFolders: mockAssignSourceToFolders,
   getEffectiveSelectedSources: mockGetEffectiveSelectedSources
 }
+
+const fixtureWorkspaceStore = createStore(() => workspaceStoreState)
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -132,14 +136,31 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("@/store/workspace", () => ({
-  useWorkspaceStore: (
-    selector: (state: typeof workspaceStoreState) => unknown
-  ) => selector(workspaceStoreState)
+  useWorkspaceStore: Object.assign(
+    (selector: (state: typeof workspaceStoreState) => unknown) => selector(workspaceStoreState),
+    {
+      getState: () => fixtureWorkspaceStore.getState(),
+      subscribe: (listener: Parameters<typeof fixtureWorkspaceStore.subscribe>[0]) =>
+        fixtureWorkspaceStore.subscribe(listener)
+    }
+  )
+}))
+
+vi.mock("@/services/service-prompts", () => ({
+  resolveServicePromptScope: async () => ({ scopeKey: "workspace-owner-7", userId: 7 })
 }))
 
 vi.mock("@/services/tldw/TldwApiClient", () => ({
   tldwClient: {
-    getWorkspaceSourcePreview: vi.fn().mockResolvedValue({ content_available: false, snippets: [] })
+    getWorkspaceSourcePreview: vi.fn().mockResolvedValue({
+      workspace_id: "workspace-1",
+      source_id: "s1",
+      media_id: 101,
+      title: "Alpha PDF",
+      source_type: "pdf",
+      content_available: false,
+      snippets: []
+    })
   }
 }))
 

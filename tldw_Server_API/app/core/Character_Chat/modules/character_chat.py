@@ -62,6 +62,11 @@ def get_message_publication_lock(conversation_id: str) -> threading.RLock:
         return _MESSAGE_LIMIT_LOCKS.setdefault(str(conversation_id), threading.RLock())
 
 
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import (
+    require_keyword_publication,
+    require_managed_transaction_connection,
+)
+
 from .character_db import load_character_and_image
 from .character_utils import (
     NON_CHARACTER_SENDER_ALIASES as _NON_CHARACTER_SENDER_ALIASES,
@@ -1275,6 +1280,23 @@ class _MessageMetadataWriter(Protocol):
     ) -> bool: ...
 
 
+def _finish_message_batch(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    owner_user_id: int | str | None,
+) -> None:
+    """Refresh conversation metadata and request tagging once after successful posts."""
+    _bump_conversation_metadata(db, conversation_id)
+    if owner_user_id is None:
+        return
+    try:
+        from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
+
+        schedule_auto_tagging(db, conversation_id, owner_user_id=owner_user_id)
+    except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug("Auto-tagging trigger skipped for conversation {}: {}", conversation_id, exc)
+
+
 def post_message_to_conversation(
     db: CharactersRAGDB,
     conversation_id: str,
@@ -1292,8 +1314,11 @@ def post_message_to_conversation(
     metadata_extra: dict[str, Any] | None = None,
     original_files: list[dict[str, Any]] | None = None,
     conn: Any | None = None,
+    defer_conversation_update: bool = False,
 ) -> Optional[str]:
     """Post a new message to a specified conversation.
+
+    Batch importers may defer the final update to _finish_message_batch.
 
     With ``conn`` from the current ``db.transaction()``, the caller owns publication locks, admission, cap validation,
     commit/rollback, and postcommit enrichment. This mode propagates metadata
@@ -1356,8 +1381,8 @@ def post_message_to_conversation(
     }
 
     if conn is not None:
-        db.require_managed_transaction_connection(conn)
-        db._require_keyword_publication(conn)
+        require_managed_transaction_connection(db, conn)
+        require_keyword_publication(db, conn)
         if original_files:
             msg_payload["original_files"] = original_files
         created_id = db.add_message(msg_payload, conn=conn)
@@ -1367,7 +1392,7 @@ def post_message_to_conversation(
             created_id, metadata_extra, conn=conn, _advance_history=False,
         ):
             raise InputError("Failed to retain message references")
-        conversation = db.get_conversation_by_id(conversation_id)
+        conversation = db.conversation_store.get_conversation_by_id(conversation_id)
         if not conversation or not isinstance(conversation.get("version"), int):
             raise CharactersRAGDBError("Message publication lost its conversation version")
         if not db.update_conversation(conversation_id, {}, conversation["version"]):
@@ -1418,18 +1443,8 @@ def post_message_to_conversation(
                 sender_name,
                 conversation_id,
             )
-            _bump_conversation_metadata(db, conversation_id)
-            try:
-                from tldw_Server_API.app.core.Chat.conversation_enrichment import schedule_auto_tagging
-
-                if owner_user_id is not None:
-                    schedule_auto_tagging(db, conversation_id, owner_user_id=owner_user_id)
-            except _CHAR_CHAT_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(
-                    'Auto-tagging trigger skipped for conversation {}: {}',
-                    conversation_id,
-                    exc,
-                )
+            if not defer_conversation_update:
+                _finish_message_batch(db, conversation_id, owner_user_id)
         else:
             logger.error(
                 "Failed to post message from '{}' to conversation {} (DB returned no ID without error).",

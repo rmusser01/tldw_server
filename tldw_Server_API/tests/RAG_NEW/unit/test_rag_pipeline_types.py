@@ -136,10 +136,9 @@ def test_an_explicit_none_beats_the_default() -> None:
 
 def test_config_is_frozen() -> None:
     cfg = RagRunConfig.from_kwargs(query="q")
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        cfg.retrieval = cfg.retrieval  # type: ignore[misc]
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        cfg.retrieval.top_k = 1  # type: ignore[misc]
+    for target, name, value in ((cfg, "retrieval", cfg.retrieval), (cfg.retrieval, "top_k", 1)):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            setattr(target, name, value)
 
 
 def test_config_tracks_the_request_schema() -> None:

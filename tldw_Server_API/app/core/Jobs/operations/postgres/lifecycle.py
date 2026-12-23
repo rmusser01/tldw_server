@@ -51,10 +51,10 @@ from tldw_Server_API.app.core.workspace_vector_contract import JOB_TYPE as VECTO
 from .admission import _read_committed_quota_transaction
 
 try:
-    import psycopg as _psycopg  # type: ignore
+    import psycopg as _psycopg
 except ImportError:  # pragma: no cover - optional dependency path
     _PG_ERRORS = ()
-    _PG_CLAIM_TIMEOUTS = ()
+    _PG_CLAIM_TIMEOUTS: tuple[type[Exception], ...] = ()
 else:
     _PG_ERRORS: tuple[type[BaseException], ...] = (_psycopg.Error,)
     _PG_CLAIM_TIMEOUTS = (_psycopg.errors.LockNotAvailable, _psycopg.errors.QueryCanceled)

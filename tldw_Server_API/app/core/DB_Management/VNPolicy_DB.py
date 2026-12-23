@@ -423,12 +423,28 @@ class VNProfileSnapshotRepository:
             raise RuntimeError("created_profile_snapshot_not_found")
         return row
 
+    def get_profile_snapshots(self, snapshot_ids: set[int], *, owner_user_id: int) -> dict[int, dict[str, Any]]:
+        """Read the distinct owned snapshots referenced by a generation page."""
+        if not snapshot_ids:
+            return {}
+        self._ensure_schema_initialized()
+        cursor = self.db.execute_query(
+            """
+            SELECT * FROM vn_profile_snapshots
+            WHERE owner_user_id = ? AND id IN (SELECT value FROM json_each(?))
+            """,
+            (owner_user_id, _json_dump(sorted(snapshot_ids))),
+            read_only=True,
+        )
+        return {int(row["id"]): _decode_snapshot(row) for row in cursor.fetchall()}
+
     def get_profile_snapshot(self, snapshot_id: int, *, owner_user_id: int) -> dict[str, Any] | None:
         """Return a profile snapshot owned by a user."""
         self._ensure_schema_initialized()
         cursor = self.db.execute_query(
             "SELECT * FROM vn_profile_snapshots WHERE id = ? AND owner_user_id = ?",
             (snapshot_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_snapshot(row) if row is not None else None
@@ -518,6 +534,26 @@ class VNPolicyProfileStore:
                 # Capture the post-DDL generation while the initialization transaction still owns it.
                 database = await self._database_identity(self.db_pool, conn)
             self._ready_database = database
+
+    async def list_visible_profile_summaries(self) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+        """Read all enabled policy and generation IDs and names in one snapshot, without definitions."""
+        await self.initialize()
+        if self.db_pool is None:
+            raise RuntimeError("VN profile store initialization did not provide a database pool")
+        rows = await self.db_pool.fetchall("""
+            SELECT 'policy' AS kind, profile_id, display_name, builtin
+            FROM vn_policy_profiles WHERE disabled = FALSE
+            UNION ALL
+            SELECT 'generation' AS kind, profile_id, display_name, builtin
+            FROM vn_generation_profiles WHERE disabled = FALSE
+            ORDER BY builtin DESC, profile_id ASC
+            """)
+        policy: list[tuple[str, str]] = []
+        generation: list[tuple[str, str]] = []
+        for row in rows:
+            profiles = policy if row["kind"] == "policy" else generation
+            profiles.append((row["profile_id"], row["display_name"]))
+        return policy, generation
 
     async def list_policy_profiles(
         self,
@@ -1233,6 +1269,7 @@ class VNPolicyRepository:
         cursor = self.db.execute_query(
             "SELECT * FROM vn_profile_snapshots WHERE id = ? AND owner_user_id = ?",
             (snapshot_id, owner_user_id),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_snapshot(row) if row is not None else None
@@ -1275,7 +1312,8 @@ class VNPolicyRepository:
         _validate_table_name(table_name)
         where_clause = "" if include_disabled else "WHERE disabled = 0"
         total_cursor = self.db.execute_query(
-            f"SELECT COUNT(*) FROM {table_name} {where_clause}"  # nosec B608
+            f"SELECT COUNT(*) FROM {table_name} {where_clause}",  # nosec B608
+            read_only=True,
         )
         total = int(total_cursor.fetchone()[0])
         cursor = self.db.execute_query(
@@ -1287,6 +1325,7 @@ class VNPolicyRepository:
             LIMIT ? OFFSET ?
             """,  # nosec B608
             (max(1, min(int(limit), 100)), max(0, int(offset))),
+            read_only=True,
         )
         return [_decode_profile(row) for row in cursor.fetchall()], total
 
@@ -1303,6 +1342,7 @@ class VNPolicyRepository:
         cursor = self.db.execute_query(
             f"SELECT * FROM {table_name} WHERE {where_clause}",  # nosec B608
             (profile_id,),
+            read_only=True,
         )
         row = cursor.fetchone()
         return _decode_profile(row) if row is not None else None
@@ -1453,6 +1493,7 @@ class VNPolicyRepository:
             ORDER BY version ASC
             """,  # nosec B608
             (profile_id,),
+            read_only=True,
         )
         return [_decode_profile_version(row) for row in cursor.fetchall()]
 

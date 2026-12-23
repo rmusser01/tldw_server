@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
 
@@ -329,7 +329,7 @@ test('proves the canonical webhook lifecycle against the real backend and receiv
       await expect(runtime).toContainText(readyState);
     }
 
-    const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
+    const suffix = randomBytes(10).toString('hex');
     const description = `Private beta receiver ${suffix}`;
     await page.getByRole('button', { name: /add webhook/i }).click();
     const createDialog = page.getByRole('dialog', { name: /^add webhook$/i });
@@ -369,9 +369,9 @@ test('proves the canonical webhook lifecycle against the real backend and receiv
     await expect(registrationRow).toContainText('Active');
 
     await postProxyJson(page, '/api/proxy/admin/users', {
-      username: `webhook_${suffix.replaceAll('-', '_')}`,
+      username: `webhook_${suffix}`,
       email: `webhook-${suffix}@example.com`,
-      password: 'Admin@Pass#2024!',
+      password: `Webhook!4${randomBytes(16).toString('hex')}`,
       role: 'user',
       is_active: true,
       is_verified: true,

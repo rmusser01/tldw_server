@@ -7,8 +7,6 @@ from graphlib import TopologicalSorter
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Chat.generation_metadata import GENERATION_METADATA_KEYS, validate_generation_metadata
-from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
 from tldw_Server_API.app.core.DB_Management import owned_workspace_exchange as parents
 from tldw_Server_API.app.core.DB_Management import research_chat_files as files
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -18,6 +16,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     InputError,
     KeywordPublicationCommittedCleanupError,
 )
+from tldw_Server_API.app.core.DB_Management.reading_bookmark_store import BookmarkConflict, BookmarkSelectionError
 from tldw_Server_API.app.core.Sync_Contracts.chat_files import MAX_TOTAL_BYTES
 from tldw_Server_API.app.core.Sync_Contracts.research_chat import (
     DETAILS_FEATURE,
@@ -31,9 +30,10 @@ from tldw_Server_API.app.core.Sync_Contracts.research_chat import (
     validate_record,
     version,
 )
+from tldw_Server_API.app.core.Utils.generation_metadata import GENERATION_METADATA_KEYS, validate_generation_metadata
 
 
-def _scope(db, conn, dataset, device, epoch, *, enroll=False, require=True, details=False):
+def _scope(db, conn, dataset, device, epoch, *, enroll=False, require=True, details=False) -> dict:
     scope, _ = parents._scope(db, conn, dataset, device, epoch, lock=True)
     key = (db.owner_user_id, dataset, device)
     if enroll and not details:
@@ -102,7 +102,7 @@ def _reserve(db, conn, cid=None):
 
 def _capture_metadata(db, conn, workspace, message, calls, extra):
     """Project only recorded sidecars and keep execution and local generation state private."""
-    from ..Sync_Contracts.research_chat_tools import capture_tools
+    from ..Utils.sync_wire.research_chat_tools import capture_tools
     from .research_chat_citations import capture_citations
 
     role = message["sender"].casefold()
@@ -398,7 +398,7 @@ def require_message(
 
 def _install_metadata(db, conn, workspace, old, message):
     """Replace portable fields only. Keep native sender and generation details on edits."""
-    from ..Sync_Contracts.research_chat_tools import capture_tools, restore_tools
+    from ..Utils.sync_wire.research_chat_tools import capture_tools, restore_tools
     from .research_chat_citations import restore_citations
 
     mid = message["id"]
@@ -439,7 +439,7 @@ def _apply_messages(db, conn, before, versions, record, key, epoch, expected_hea
     # Native add_message requires a live parent and a non-empty body. First link
     # can legitimately include an already deleted parent, so insert the validated
     # text rows in dependency order and advance the native history fence once.
-    graph = TopologicalSorter()
+    graph: TopologicalSorter[str] = TopologicalSorter()
     for m in messages:
         parent = m["parent_message_id"]
         graph.add(m["id"], *([parent] if parent else []))

@@ -308,6 +308,7 @@ def test_sqlite_authorizer_result_finalizer_cannot_publish_late_row(publication_
         assert events == ["finalized", "blocked"]
     finally:
         raw.set_authorizer(None)
+    assert _workspace_snapshot(db) == before
 
 
 def test_sqlite_authorizer_commit_result_finalizer_cannot_settle_owner(publication_db):
@@ -344,6 +345,7 @@ def test_sqlite_authorizer_commit_result_finalizer_cannot_settle_owner(publicati
         assert events == ["finalized", "blocked"]
     finally:
         raw.set_authorizer(None)
+    assert _workspace_snapshot(db) == before
 
 
 def test_sqlite_deferred_authorizer_finalizer_cannot_borrow_rollback_permit(publication_db):
@@ -1152,6 +1154,7 @@ def test_sqlite_stage3_named_sequence_refuses_before_warning(publication_db, mon
                     raw.execute(sql, (7,))
                 assert events == []
         _assert_native_rollback_released_writer(db, before)
+    assert _workspace_snapshot(db) == before
 
 
 @pytest.mark.parametrize(

@@ -6,9 +6,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.main import app
-import tldw_Server_API.app.api.v1.endpoints.setup as setup_endpoint
+from tldw_Server_API.app.core.Setup import audio_profile_service, install_manager, readiness_store, setup_manager
 from tldw_Server_API.app.core.Setup.readiness_store import SetupReadinessStore
+from tldw_Server_API.app.main import app
 
 
 def _make_client() -> TestClient:
@@ -22,9 +22,9 @@ class _EmptyBundleCatalog:
 @pytest.fixture()
 def _readiness_api_setup(monkeypatch, tmp_path):
     store = SetupReadinessStore(tmp_path / "setup_readiness.json")
-    monkeypatch.setattr(setup_endpoint.readiness_store, "get_setup_readiness_store", lambda: store)
+    monkeypatch.setattr(readiness_store, "get_setup_readiness_store", lambda: store)
     monkeypatch.setattr(
-        setup_endpoint.setup_manager,
+        setup_manager,
         "get_status_snapshot",
         lambda: {
             "enabled": True,
@@ -38,7 +38,7 @@ def _readiness_api_setup(monkeypatch, tmp_path):
         },
     )
     monkeypatch.setattr(
-        setup_endpoint.setup_manager,
+        setup_manager,
         "get_config_snapshot",
         lambda: {
             "config_path": "config.txt",
@@ -65,7 +65,7 @@ def _readiness_api_setup(monkeypatch, tmp_path):
         },
     )
     monkeypatch.setattr(
-        setup_endpoint.audio_profile_service,
+        audio_profile_service,
         "detect_machine_profile",
         lambda: {
             "platform": "linux",
@@ -79,7 +79,7 @@ def _readiness_api_setup(monkeypatch, tmp_path):
         },
     )
     monkeypatch.setattr(
-        setup_endpoint.audio_profile_service,
+        audio_profile_service,
         "recommend_audio_bundles",
         lambda *args, **kwargs: {"recommendations": [], "excluded": []},
     )
@@ -90,9 +90,9 @@ def _readiness_api_setup(monkeypatch, tmp_path):
 @pytest.fixture()
 def _admin_readiness_api_setup(monkeypatch, tmp_path):
     store = SetupReadinessStore(tmp_path / "setup_readiness.json")
-    monkeypatch.setattr(setup_endpoint.readiness_store, "get_setup_readiness_store", lambda: store)
+    monkeypatch.setattr(readiness_store, "get_setup_readiness_store", lambda: store)
     monkeypatch.setattr(
-        setup_endpoint.setup_manager,
+        setup_manager,
         "get_status_snapshot",
         lambda: {
             "enabled": False,
@@ -107,7 +107,7 @@ def _admin_readiness_api_setup(monkeypatch, tmp_path):
         },
     )
     monkeypatch.setattr(
-        setup_endpoint.setup_manager,
+        setup_manager,
         "get_config_snapshot",
         lambda: {
             "config_path": "config.txt",
@@ -131,7 +131,7 @@ def _admin_readiness_api_setup(monkeypatch, tmp_path):
         },
     )
     monkeypatch.setattr(
-        setup_endpoint.audio_profile_service,
+        audio_profile_service,
         "detect_machine_profile",
         lambda: {
             "platform": "linux",
@@ -145,7 +145,7 @@ def _admin_readiness_api_setup(monkeypatch, tmp_path):
         },
     )
     monkeypatch.setattr(
-        setup_endpoint.audio_profile_service,
+        audio_profile_service,
         "recommend_audio_bundles",
         lambda *args, **kwargs: {"recommendations": [], "excluded": []},
     )
@@ -188,7 +188,7 @@ def test_readiness_status_reports_overlays_separately(_readiness_api_setup):
 
 def test_readiness_status_polling_does_not_rebuild_recommendations(monkeypatch, _readiness_api_setup):
     monkeypatch.setattr(
-        setup_endpoint.audio_profile_service,
+        audio_profile_service,
         "recommend_audio_bundles",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("status polling must stay lightweight")),
     )
@@ -208,7 +208,7 @@ def test_readiness_preview_route_does_not_write_or_echo_secret(monkeypatch, _rea
         called = True
         raise AssertionError("readiness preview route must not write config")
 
-    monkeypatch.setattr(setup_endpoint.setup_manager, "update_config", fail_if_called)
+    monkeypatch.setattr(setup_manager, "update_config", fail_if_called)
 
     client = _make_client()
     response = client.post(
@@ -275,7 +275,7 @@ def test_readiness_provision_returns_pollable_status_without_waiting_for_downloa
     install_plans: list[dict[str, object]] = []
 
     monkeypatch.setattr(
-        setup_endpoint.setup_manager,
+        setup_manager,
         "update_config",
         lambda updates: config_updates.append(updates),
     )
@@ -381,7 +381,7 @@ def test_readiness_inline_provision_persists_submitted_secret_without_storing_it
     config_updates: list[dict[str, dict[str, str]]] = []
 
     monkeypatch.setattr(
-        setup_endpoint.setup_manager,
+        setup_manager,
         "update_config",
         lambda updates: config_updates.append(updates),
     )
@@ -425,7 +425,7 @@ def test_readiness_preview_id_provision_rejects_unretained_submitted_secret(
     monkeypatch,
     _readiness_api_setup,
 ):
-    monkeypatch.setattr(setup_endpoint.setup_manager, "update_config", lambda updates: None)
+    monkeypatch.setattr(setup_manager, "update_config", lambda updates: None)
     monkeypatch.setattr("tldw_Server_API.app.core.Setup.install_manager.execute_install_plan", lambda plan, *, operation_id: None)
 
     client = _make_client()
@@ -475,7 +475,7 @@ def test_readiness_verify_route_persists_speech_warnings(monkeypatch, _readiness
             "tts_health": {"status": "failed"},
         }
 
-    monkeypatch.setattr(setup_endpoint.install_manager, "verify_audio_bundle_async", fake_verify)
+    monkeypatch.setattr(install_manager, "verify_audio_bundle_async", fake_verify)
 
     client = _make_client()
     response = client.post(
@@ -553,7 +553,7 @@ def test_admin_readiness_provision_returns_admin_status_url(monkeypatch, _admin_
         "tldw_Server_API.app.api.v1.API_Deps.auth_deps.get_auth_principal",
         _admin_principal,
     )
-    monkeypatch.setattr(setup_endpoint.setup_manager, "update_config", lambda updates: None)
+    monkeypatch.setattr(setup_manager, "update_config", lambda updates: None)
     monkeypatch.setattr("tldw_Server_API.app.core.Setup.install_manager.execute_install_plan", lambda plan, *, operation_id: None)
 
     client = _make_client()
@@ -574,13 +574,12 @@ def test_admin_readiness_provision_returns_admin_status_url(monkeypatch, _admin_
 
 def test_overlapping_submissions_have_independent_status_urls(_readiness_api_setup, monkeypatch):
     """Identical plans retain separate queued, running and terminal results after restart."""
-    from tldw_Server_API.app.core.Setup import install_manager
     from tldw_Server_API.app.core.Setup.install_schema import InstallPlan
 
     client = _make_client()
     root = _readiness_api_setup.path.parent
     monkeypatch.setattr(install_manager, "_candidate_status_dirs", lambda: [root])
-    monkeypatch.setattr(setup_endpoint.setup_manager, "update_config", lambda _: None)
+    monkeypatch.setattr(setup_manager, "update_config", lambda _: None)
     dispatched = []
 
     def capture(plan, *, operation_id=None):
@@ -622,7 +621,7 @@ def test_overlapping_submissions_have_independent_status_urls(_readiness_api_set
     second_writer.fail("missing model")
     third_writer.complete()
     restarted = SetupReadinessStore(_readiness_api_setup.path)
-    monkeypatch.setattr(setup_endpoint.readiness_store, "get_setup_readiness_store", lambda: restarted)
+    monkeypatch.setattr(readiness_store, "get_setup_readiness_store", lambda: restarted)
     assert [poll(operation) for operation in [third, first, second]] == ["completed", "completed", "failed"]
     assert client.get(route + "/status", headers=headers).json()["operation_id"] == third_id
     assert client.get(route + "/status?operation_id=unknown", headers=headers).status_code == 404
@@ -630,8 +629,8 @@ def test_overlapping_submissions_have_independent_status_urls(_readiness_api_set
 
 def test_readiness_admission_unavailable_does_not_queue_installer(_readiness_api_setup, monkeypatch):
     calls = []
-    monkeypatch.setattr(setup_endpoint.setup_manager, "update_config", lambda _: None)
-    monkeypatch.setattr(setup_endpoint.install_manager, "execute_install_plan", lambda *args, **kw: calls.append(args))
+    monkeypatch.setattr(setup_manager, "update_config", lambda _: None)
+    monkeypatch.setattr(install_manager, "execute_install_plan", lambda *args, **kw: calls.append(args))
     def deny(_record):
         raise OSError("unavailable")
     monkeypatch.setattr(_readiness_api_setup, "start_operation", deny)

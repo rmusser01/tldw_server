@@ -1002,7 +1002,7 @@ class WorkerSDK:
                             )
                         except _WORKER_SDK_NONCRITICAL_EXCEPTIONS as exc:
                             logger.debug("Release job failed for {}: {}", job_id, exc)
-                        with contextlib.suppress(_WORKER_SDK_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_WORKER_SDK_NONCRITICAL_EXCEPTIONS):
                             await self._sleep(0)
                         continue
                 # Cancellation check (optional)
@@ -1025,7 +1025,7 @@ class WorkerSDK:
                             )
                         except _WORKER_SDK_NONCRITICAL_EXCEPTIONS as exc:
                             logger.debug("Cancel finalize error for job {}: {}", job_id, exc)
-                        with contextlib.suppress(_WORKER_SDK_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_WORKER_SDK_NONCRITICAL_EXCEPTIONS):
                             await self._sleep(0)
                         continue
                 # Start auto-renew task only if not cancelled

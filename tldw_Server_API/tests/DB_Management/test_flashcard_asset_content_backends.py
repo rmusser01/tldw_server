@@ -214,6 +214,7 @@ def test_postgres_lost_claim_uses_owner_and_card_guards_then_rolls_back(monkeypa
         executed.append("commit")
 
     monkeypatch.setattr(db, "transaction", transaction)
+    monkeypatch.setattr(db, "_connection_state", lambda: None)
     store = FlashcardStore(db.ctx)
     with pytest.raises(ConflictError):
         store.reconcile_flashcard_asset_refs("card", front="![x](flashcard-asset://asset)", back="", extra="", notes="")

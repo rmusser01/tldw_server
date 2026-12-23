@@ -610,6 +610,7 @@ describe("ResearchWorkspace source list view state", () => {
       "workspace-2",
       true,
       expect.anything(),
+      expect.anything(),
       expect.anything()
     )
 

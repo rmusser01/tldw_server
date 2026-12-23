@@ -3,7 +3,7 @@
 import os
 from collections import Counter
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 from tldw_Server_API.app.core.testing import is_truthy
@@ -51,7 +51,7 @@ def resolve_sources(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 list(explicit_include_sources) if scope_intersection_empty else scoped_data_sources
             )
             state.retrieval_sources = [up._DATASOURCE_TO_CANONICAL_SOURCE[source] for source in state.resolved_data_sources]
-            state.resolved_request.payload["sources"] = list(state.retrieval_sources)
+            state.prepared_request().payload["sources"] = list(state.retrieval_sources)
             cache_disabled_for_scope = bool(state.enable_cache)
             if cache_disabled_for_scope:
                 state.enable_cache = False
@@ -110,7 +110,7 @@ def resolve_sources(rcfg: RagRunConfig, state: "PipelineState") -> None:
             ) as exc:
                 state.result.errors.append(f"SQL retriever init failed: {exc}")
 
-    state.source_status_retriever: Any = None
-    state.source_failures: set[up.DataSource] = set()
-    state.cumulative_filtered_artifact_counts: dict[str, int] = {}
-    state.security_excluded_counts: Counter[str] = Counter()
+    state.source_status_retriever = None
+    state.source_failures = set()
+    state.cumulative_filtered_artifact_counts = {}
+    state.security_excluded_counts = Counter()

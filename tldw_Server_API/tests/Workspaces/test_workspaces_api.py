@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import anyio.to_thread
 import pytest
 from fastapi import FastAPI, HTTPException, Query
 from fastapi import Response as FastAPIResponse
@@ -19,6 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from httpx import Response
+from loguru import logger
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
@@ -557,20 +559,53 @@ def test_chat_metadata_rejects_version_change_after_preflight(deletion_db, monke
     assert _deletion_snapshot(db) == after_competing_write
 
 
-def test_chat_metadata_response_failure_rolls_back_mutation(deletion_db, monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import character_chat_sessions
+def _after_first_read(monkeypatch, store, method, action):
+    """Run ``action`` once, right after the endpoint's access check has read its row."""
+    read = getattr(store, method)
+    ran = False
 
+    def read_then_act(*args, **kwargs):
+        nonlocal ran
+        row = read(*args, **kwargs)
+        if not ran:
+            ran = True
+            action(row)
+        return row
+
+    monkeypatch.setattr(store, method, read_then_act)
+
+
+def _on_response_read(monkeypatch, db, change):
+    """Pass the stored message the endpoint reads back for its response through ``change``."""
+    read = db.message_store.get_message_by_id
+
+    def read_response(*args, **kwargs):
+        row = read(*args, **kwargs)
+        return change(row) if kwargs.get("strict_images") and not kwargs.get("include_deleted") else row
+
+    monkeypatch.setattr(db.message_store, "get_message_by_id", read_response)
+
+
+def test_chat_metadata_response_failure_rolls_back_mutation(deletion_db, monkeypatch):
     db = deletion_db
     conversation_id, *_ = _seed_deletion_graph(db)
     before = _deletion_snapshot(db)
 
+    resume_store = db.conversation_resume_store
+    read_state = resume_store.get_roleplay_resume_state
+    pending = []
+
     def fail_response(*args, **kwargs):
+        if kwargs.get("lock_for_update"):
+            return read_state(*args, **kwargs)
+        pending.append(_deletion_snapshot(db))
         raise ValueError("injected response failure")
 
-    monkeypatch.setattr(character_chat_sessions, "_convert_db_conversation_to_response", fail_response)
+    monkeypatch.setattr(resume_store, "get_roleplay_resume_state", fail_response)
     with pytest.raises(HTTPException) as exc:
         _update_workspace_chat_metadata(db, conversation_id)
     assert exc.value.status_code == 500
+    assert len(pending) == 1 and pending[0] != before
     assert _deletion_snapshot(db) == before
 
 
@@ -730,12 +765,12 @@ def _send_workspace_message(db, conversation_id, *, role="user", parent_message_
 
 @pytest.fixture
 def message_send_limiter(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import character_messages
     from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import CharacterRateLimiter
     from tldw_Server_API.app.core.Chat import conversation_enrichment
 
     limiter = CharacterRateLimiter(enabled=False)
-    monkeypatch.setattr(character_messages, "get_character_rate_limiter", lambda: limiter)
+    limiter._is_test_mode = True  # Keep get_character_rate_limiter() from replacing it.
+    monkeypatch.setattr("tldw_Server_API.app.core.Character_Chat.character_rate_limiter._rate_limiter", limiter)
     scheduled = []
     monkeypatch.setattr(conversation_enrichment, "schedule_auto_tagging", lambda *args, **kwargs: scheduled.append(kwargs))
     return limiter, scheduled
@@ -760,8 +795,6 @@ def test_message_send_rejects_deleted_workspace_parent(deletion_db, message_send
 
 @pytest.mark.parametrize("failure", ["metadata_bump", "metadata_false", "response"])
 def test_message_send_failure_rolls_back_all_writes(deletion_db, monkeypatch, message_send_limiter, failure):
-    from tldw_Server_API.app.api.v1.endpoints import character_messages
-
     db = deletion_db
     conversation_id, *_ = _seed_deletion_graph(db)
     before = _message_edit_snapshot(db)
@@ -774,7 +807,7 @@ def test_message_send_failure_rolls_back_all_writes(deletion_db, monkeypatch, me
     elif failure == "metadata_false":
         monkeypatch.setattr(db, "update_conversation", lambda *args, **kwargs: False)
     else:
-        monkeypatch.setattr(character_messages, "_convert_db_message_to_response", fail)
+        _on_response_read(monkeypatch, db, lambda row: {**row, "version": "not a version"})
     with pytest.raises(HTTPException) as exc:
         _send_workspace_message(db, conversation_id)
     assert exc.value.status_code == 500
@@ -784,16 +817,12 @@ def test_message_send_failure_rolls_back_all_writes(deletion_db, monkeypatch, me
 
 @pytest.mark.parametrize("new_identity", ["global", "other_workspace", "other_owner", "trashed"])
 def test_message_send_rechecks_locked_identity(deletion_db, monkeypatch, message_send_limiter, new_identity):
-    from tldw_Server_API.app.api.v1.endpoints import character_messages
-
     db = deletion_db
     conversation_id, *_ = _seed_deletion_graph(db)
     db.workspace_store.upsert_workspace("ws-other", "Other")
-    verify = character_messages._verify_conversation_access
     after_move = {}
 
-    def move_after_preflight(*args, **kwargs):
-        conversation = verify(*args, **kwargs)
+    def move_after_preflight(conversation):
         if new_identity == "trashed":
             assert db.soft_delete_conversation(conversation_id, conversation["version"])
         else:
@@ -804,9 +833,8 @@ def test_message_send_rechecks_locked_identity(deletion_db, monkeypatch, message
                 workspace_id=None if new_identity == "global" else "ws-other" if new_identity == "other_workspace" else "ws-delete",
             )
         after_move.update(_message_edit_snapshot(db))
-        return conversation
 
-    monkeypatch.setattr(character_messages, "_verify_conversation_access", move_after_preflight)
+    _after_first_read(monkeypatch, db.conversation_store, "get_conversation_by_id", move_after_preflight)
     with pytest.raises(HTTPException) as exc:
         _send_workspace_message(db, conversation_id)
     assert exc.value.status_code == 404
@@ -839,25 +867,20 @@ def test_message_send_rechecks_configured_cap_after_preflight(deletion_db, monke
 
 @pytest.mark.parametrize("parent_change", ["deleted", "moved"])
 def test_message_send_rechecks_reply_parent(deletion_db, monkeypatch, message_send_limiter, parent_change):
-    from tldw_Server_API.app.api.v1.endpoints import character_messages
-
     db = deletion_db
     conversation_id, message_ids, *_ = _seed_deletion_graph(db)
     destination = db.add_conversation({"title": "Other"})
-    verify = character_messages._verify_message_access
     after_change = {}
 
-    def change_after_preflight(*args, **kwargs):
-        message = verify(*args, **kwargs)
+    def change_after_preflight(_message):
         with db.transaction() as conn:
             if parent_change == "deleted":
                 conn.execute("UPDATE messages SET deleted = TRUE WHERE id = ?", (message_ids[0],))
             else:
                 conn.execute("UPDATE messages SET conversation_id = ? WHERE id = ?", (destination, message_ids[0]))
         after_change.update(_message_edit_snapshot(db))
-        return message
 
-    monkeypatch.setattr(character_messages, "_verify_message_access", change_after_preflight)
+    _after_first_read(monkeypatch, db.message_store, "get_message_by_id", change_after_preflight)
     with pytest.raises(HTTPException) as exc:
         _send_workspace_message(db, conversation_id, parent_message_id=message_ids[0])
     assert exc.value.status_code in {404, 409}
@@ -898,6 +921,7 @@ def test_message_send_scheduling_failure_does_not_fail_committed_send(deletion_d
 def test_message_send_enrichment_runs_after_commit_and_lock_release(deletion_db, monkeypatch, message_send_limiter):
     from tldw_Server_API.app.core.Character_Chat.modules import character_chat
     from tldw_Server_API.app.core.Chat import conversation_enrichment
+    from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import chacha_in_transaction
 
     db = deletion_db
     conversation_id, *_ = _seed_deletion_graph(db)
@@ -907,7 +931,7 @@ def test_message_send_enrichment_runs_after_commit_and_lock_release(deletion_db,
         lock = character_chat.get_message_publication_lock(conversation_id)
         acquired = lock.acquire(blocking=False)
         try:
-            observed.append((db.in_transaction, acquired, db.count_messages_for_conversation(conversation_id)))
+            observed.append((chacha_in_transaction(db), acquired, db.count_messages_for_conversation(conversation_id)))
         finally:
             if acquired:
                 lock.release()
@@ -952,19 +976,14 @@ def test_message_send_strict_helper_joins_caller_transaction_without_scheduling(
 
 @pytest.mark.parametrize("commit_delete", [False, True])
 def test_message_send_waits_for_workspace_deletion(deletion_db, monkeypatch, message_send_limiter, commit_delete):
-    from tldw_Server_API.app.api.v1.endpoints import character_messages
-
     db = deletion_db
     conversation_id, *_ = _seed_deletion_graph(db)
     preflight, proceed, attempting = threading.Event(), threading.Event(), threading.Event()
-    verify = character_messages._verify_conversation_access
 
-    def pause_after_preflight(*args, **kwargs):
-        conversation = verify(*args, **kwargs)
+    def pause_after_preflight(_conversation):
         preflight.set()
         assert proceed.wait(10)
         attempting.set()
-        return conversation
 
     def send():
         try:
@@ -973,7 +992,7 @@ def test_message_send_waits_for_workspace_deletion(deletion_db, monkeypatch, mes
             db.close_connection()
 
 
-    monkeypatch.setattr(character_messages, "_verify_conversation_access", pause_after_preflight)
+    _after_first_read(monkeypatch, db.conversation_store, "get_conversation_by_id", pause_after_preflight)
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(send)
         try:
@@ -1001,20 +1020,16 @@ def test_message_send_waits_for_workspace_deletion(deletion_db, monkeypatch, mes
 
 @pytest.mark.parametrize("commit_send", [False, True])
 def test_workspace_deletion_waits_for_message_send(deletion_db, monkeypatch, message_send_limiter, commit_send):
-    from tldw_Server_API.app.api.v1.endpoints import character_messages
-
     db = deletion_db
     conversation_id, *_ = _seed_deletion_graph(db)
     hydrating, finish_send, deleting = threading.Event(), threading.Event(), threading.Event()
-    convert = character_messages._convert_db_message_to_response
 
-    def pause_response(*args, **kwargs):
-        response = convert(*args, **kwargs)
+    def pause_response(message):
         hydrating.set()
         assert finish_send.wait(10)
         if not commit_send:
             raise CharactersRAGDBError("injected publication rollback")
-        return response
+        return message
 
     def send():
         try:
@@ -1029,7 +1044,7 @@ def test_workspace_deletion_waits_for_message_send(deletion_db, monkeypatch, mes
         finally:
             db.close_connection()
 
-    monkeypatch.setattr(character_messages, "_convert_db_message_to_response", pause_response)
+    _on_response_read(monkeypatch, db, pause_response)
     with ThreadPoolExecutor(max_workers=2) as executor:
         sending = executor.submit(send)
         try:
@@ -1117,7 +1132,7 @@ def test_message_send_locks_conversation_before_reply(deletion_db, monkeypatch, 
 
     with ThreadPoolExecutor(max_workers=1) as executor:
         with db.transaction() as conn:
-            db._lock_workspace_for_content_write(conn, "ws-delete")
+            db.workspace_store.lock_workspace_for_content_write(conn, "ws-delete")
             resume(conversation_id, conn=conn, lock_for_update=True)
             monkeypatch.setattr(db.conversation_resume_store, "get_roleplay_resume_state", observe_conversation)
             monkeypatch.setattr(db.message_store, "lock_message_for_edit", observe_message)
@@ -1276,7 +1291,6 @@ def test_message_send_claims_workspace_before_reply_and_conversation(deletion_db
 def test_message_send_rejects_native_backend_transaction_without_committing(
     deletion_db, monkeypatch, message_send_limiter, strict_helper, native_kind,
 ):
-    from tldw_Server_API.app.api.v1.endpoints import character_messages
     from tldw_Server_API.app.core.Character_Chat.modules.character_chat import post_message_to_conversation
 
     db = deletion_db
@@ -1300,7 +1314,10 @@ def test_message_send_rejects_native_backend_transaction_without_committing(
     def unexpected_lock(*args, **kwargs):
         pytest.fail("Publication must reject borrowed transactions before acquiring a process lock")
 
-    monkeypatch.setattr(character_messages, "get_message_publication_lock", unexpected_lock)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Character_Chat.modules.character_chat._MESSAGE_LIMIT_LOCKS",
+        SimpleNamespace(setdefault=unexpected_lock),
+    )
 
     class AbortCaller(Exception):
         pass
@@ -1325,7 +1342,6 @@ def test_message_send_rejects_native_backend_transaction_without_committing(
 
 
 def test_message_send_cap_is_database_serialized_without_shared_process_lock(deletion_db, monkeypatch, message_send_limiter):
-    from tldw_Server_API.app.api.v1.endpoints import character_messages
     from tldw_Server_API.app.core.Character_Chat.character_rate_limiter import CharacterRateLimiter
 
     db = deletion_db
@@ -1350,7 +1366,10 @@ def test_message_send_cap_is_database_serialized_without_shared_process_lock(del
 
     monkeypatch.setattr(limiter, "check_message_limit", preflight)
     # Independent locks model workers in separate processes, proving DB admission.
-    monkeypatch.setattr(character_messages, "get_message_publication_lock", lambda _: threading.Lock())
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Character_Chat.modules.character_chat._MESSAGE_LIMIT_LOCKS",
+        SimpleNamespace(setdefault=lambda _conversation_id, new_lock: new_lock),
+    )
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [executor.submit(send) for _ in range(2)]
         results = [future.result(timeout=15) for future in futures]
@@ -1434,12 +1453,13 @@ def _message_edit_snapshot(db):
 
 @pytest.fixture
 def message_edit_limiter(monkeypatch):
-    from tldw_Server_API.app.api.v1.endpoints import character_messages
-
     async def allow(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(character_messages, "get_character_rate_limiter", lambda: SimpleNamespace(check_rate_limit=allow))
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Character_Chat.character_rate_limiter._rate_limiter",
+        SimpleNamespace(check_rate_limit=allow, _is_test_mode=True),
+    )
 
 
 @pytest.mark.parametrize("pinned", [None, True])
@@ -1461,8 +1481,6 @@ def test_message_edit_rejects_deleted_workspace_parent(deletion_db, message_edit
 
 @pytest.mark.parametrize("new_identity", ["global", "other_workspace", "other_owner", "message_reparent", "global_to_workspace"])
 def test_message_edit_rechecks_locked_identity(deletion_db, monkeypatch, message_edit_limiter, new_identity):
-    from tldw_Server_API.app.api.v1.endpoints import character_messages
-
     db = deletion_db
     conversation_id, message_ids, *_ = _seed_deletion_graph(db)
     if new_identity == "global_to_workspace":
@@ -1470,11 +1488,9 @@ def test_message_edit_rechecks_locked_identity(deletion_db, monkeypatch, message
         message_ids = [db.add_message({"conversation_id": conversation_id, "sender": "user", "content": "Original"})]
     db.workspace_store.upsert_workspace("ws-other", "Other")
     destination = db.add_conversation({"title": "Destination", "scope_type": "workspace", "workspace_id": "ws-other"})
-    verify = character_messages._verify_message_access
     after_move = {}
 
-    def move_after_preflight(*args, **kwargs):
-        message = verify(*args, **kwargs)
+    def move_after_preflight(_conversation):
         if new_identity == "message_reparent":
             with db.transaction() as conn:
                 conn.execute("UPDATE messages SET conversation_id = ? WHERE id = ?", (destination, message_ids[0]))
@@ -1486,9 +1502,8 @@ def test_message_edit_rechecks_locked_identity(deletion_db, monkeypatch, message
                 workspace_id=None if new_identity == "global" else "ws-other" if new_identity == "other_workspace" else "ws-delete",
             )
         after_move.update(_message_edit_snapshot(db))
-        return message
 
-    monkeypatch.setattr(character_messages, "_verify_message_access", move_after_preflight)
+    _after_first_read(monkeypatch, db.conversation_store, "get_conversation_by_id", move_after_preflight)
     with pytest.raises(HTTPException) as exc:
         _edit_workspace_message(db, message_ids[0], pinned=True, workspace_scoped=new_identity != "global_to_workspace")
     assert exc.value.status_code == 404
@@ -1497,8 +1512,6 @@ def test_message_edit_rechecks_locked_identity(deletion_db, monkeypatch, message
 
 @pytest.mark.parametrize("failure", ["metadata_bump", "response", "response_metadata"])
 def test_message_edit_failure_rolls_back_all_writes(deletion_db, monkeypatch, message_edit_limiter, failure):
-    from tldw_Server_API.app.api.v1.endpoints import character_messages
-
     db = deletion_db
     _, message_ids, *_ = _seed_deletion_graph(db)
     before = _message_edit_snapshot(db)
@@ -1509,9 +1522,9 @@ def test_message_edit_failure_rolls_back_all_writes(deletion_db, monkeypatch, me
     if failure == "metadata_bump":
         monkeypatch.setattr(db, "update_conversation", fail)
     elif failure == "response":
-        monkeypatch.setattr(character_messages, "_convert_db_message_to_response", fail)
+        _on_response_read(monkeypatch, db, lambda row: {**row, "version": "not a version"})
     else:
-        monkeypatch.setattr(db, "get_message_metadata", fail)
+        monkeypatch.setattr(db.message_store, "get_message_metadata", fail)
     with pytest.raises(HTTPException) as exc:
         _edit_workspace_message(db, message_ids[0], pinned=True)
     assert exc.value.status_code == 500
@@ -1520,19 +1533,14 @@ def test_message_edit_failure_rolls_back_all_writes(deletion_db, monkeypatch, me
 
 @pytest.mark.parametrize("commit_delete", [False, True])
 def test_message_edit_waits_for_workspace_deletion(deletion_db, monkeypatch, message_edit_limiter, commit_delete):
-    from tldw_Server_API.app.api.v1.endpoints import character_messages
-
     db = deletion_db
     _, message_ids, *_ = _seed_deletion_graph(db)
     preflight, proceed, attempting = threading.Event(), threading.Event(), threading.Event()
-    verify = character_messages._verify_message_access
 
-    def pause_after_preflight(*args, **kwargs):
-        message = verify(*args, **kwargs)
+    def pause_after_preflight(_conversation):
         preflight.set()
         assert proceed.wait(10)
         attempting.set()
-        return message
 
     def edit():
         try:
@@ -1542,7 +1550,7 @@ def test_message_edit_waits_for_workspace_deletion(deletion_db, monkeypatch, mes
 
 
     with ThreadPoolExecutor(max_workers=1) as executor:
-        monkeypatch.setattr(character_messages, "_verify_message_access", pause_after_preflight)
+        _after_first_read(monkeypatch, db.conversation_store, "get_conversation_by_id", pause_after_preflight)
         future = executor.submit(edit)
         try:
             assert preflight.wait(10)
@@ -1609,7 +1617,7 @@ def test_message_edit_claims_parent_before_child_locks(deletion_db, monkeypatch,
     _, message_ids, *_ = _seed_deletion_graph(db)
     parent_claimed, finish_delete, attempting = threading.Event(), threading.Event(), threading.Event()
     read_page = db.workspace_store._workspace_message_deletion_page
-    lock_parent = db._lock_workspace_for_content_write
+    lock_parent = db.workspace_store.lock_workspace_for_content_write
 
     def pause_before_children(*args, **kwargs):
         parent_claimed.set()
@@ -1633,7 +1641,7 @@ def test_message_edit_claims_parent_before_child_locks(deletion_db, monkeypatch,
             db.close_connection()
 
     monkeypatch.setattr(db.workspace_store, "_workspace_message_deletion_page", pause_before_children)
-    monkeypatch.setattr(db, "_lock_workspace_for_content_write", observe_parent)
+    monkeypatch.setattr(db.workspace_store, "lock_workspace_for_content_write", observe_parent)
     with ThreadPoolExecutor(max_workers=2) as executor:
         deleting = executor.submit(delete)
         try:
@@ -1919,7 +1927,7 @@ def test_workspace_chat_settings_do_not_lock_child_before_parent(deletion_db, mo
         threading.Event(), threading.Event(), threading.Event()
     )
     read_page = db.workspace_store._workspace_message_deletion_page
-    lock_parent = db._lock_workspace_for_content_write
+    lock_parent = db.workspace_store.lock_workspace_for_content_write
 
     def pause_before_children(*args, **kwargs):
         parent_claimed.set()
@@ -1943,7 +1951,7 @@ def test_workspace_chat_settings_do_not_lock_child_before_parent(deletion_db, mo
             db.close_connection()
 
     monkeypatch.setattr(db.workspace_store, "_workspace_message_deletion_page", pause_before_children)
-    monkeypatch.setattr(db, "_lock_workspace_for_content_write", observe_parent_admission)
+    monkeypatch.setattr(db.workspace_store, "lock_workspace_for_content_write", observe_parent_admission)
     with ThreadPoolExecutor(max_workers=2) as executor:
         deleting = executor.submit(delete)
         try:
@@ -2008,7 +2016,7 @@ def test_workspace_chat_restore_serializes_sync_scope_reassignment(
     db = deletion_db
     conversation = _seed_trashed_workspace_chat(db)
     db.workspace_store.upsert_workspace("other-workspace", "Other workspace")
-    lock_parent = db._lock_workspace_for_content_write
+    lock_parent = db.workspace_store.lock_workspace_for_content_write
     refused = threading.Event()
 
     def reassign():
@@ -2029,7 +2037,7 @@ def test_workspace_chat_restore_serializes_sync_scope_reassignment(
         with ThreadPoolExecutor(max_workers=1) as executor:
             executor.submit(reassign).result(timeout=10)
 
-    monkeypatch.setattr(db, "_lock_workspace_for_content_write", reassign_after_parent_lock)
+    monkeypatch.setattr(db.workspace_store, "lock_workspace_for_content_write", reassign_after_parent_lock)
     assert db.restore_conversation(conversation["id"], conversation["version"])
     assert refused.is_set()
     restored = db.get_conversation_by_id(conversation["id"])
@@ -2373,7 +2381,7 @@ def deletion_client(workspace_fastapi_app, db, monkeypatch):
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     workspace_fastapi_app.dependency_overrides[WORKSPACES_READ_RATE_LIMIT] = allow
     workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = allow
-    monkeypatch.setattr(workspaces_endpoint._workspace_deletion_hook, "on_workspace_deleted", cleanup)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sharing.workspace_deletion_hook.on_workspace_deleted", cleanup)
     with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
         yield client
 
@@ -2396,21 +2404,17 @@ def test_content_api_conflicts_when_deleted_after_preflight(
 ):
     db.workspace_store.upsert_workspace("ws-delete", "Workspace")
     workspace_fastapi_app.dependency_overrides[WORKSPACES_WRITE_RATE_LIMIT] = lambda: None
-    workspace_fastapi_app.dependency_overrides[workspaces_endpoint.try_get_workspace_job_manager] = lambda: None
-    require_workspace = workspaces_endpoint._require_workspace
-    enqueue = MagicMock()
+    jobs = MagicMock()
+    workspace_fastapi_app.dependency_overrides[workspaces_endpoint.try_get_workspace_job_manager] = lambda: jobs
 
-    def delete_after_preflight(database, workspace_id):
-        workspace = require_workspace(database, workspace_id)
-        assert database.workspace_store.delete_workspace(workspace_id, workspace["version"])
-        return workspace
+    def delete_after_preflight(workspace):
+        assert db.workspace_store.delete_workspace("ws-delete", workspace["version"])
 
-    monkeypatch.setattr(workspaces_endpoint, "_require_workspace", delete_after_preflight)
-    monkeypatch.setattr(workspaces_endpoint, "_enqueue_workspace_source_ingest_job", enqueue)
+    _after_first_read(monkeypatch, db.workspace_store, "get_workspace", delete_after_preflight)
     response = deletion_client.post(f"/api/v1/workspaces/ws-delete/{resource}", json=payload)
     assert response.status_code == 409, response.text
     assert all(not rows for rows in _workspace_content_snapshot(db).values())
-    enqueue.assert_not_called()
+    assert jobs.mock_calls == []
 
 
 def test_content_fence_preserves_sqlite_device_client_semantics(db):
@@ -2435,8 +2439,10 @@ def test_workspace_deletion_missing_or_deleted_is_404(deletion_client, db, state
     if state == "deleted":
         db.workspace_store.upsert_workspace("ws-delete", "Private")
         db.workspace_store.delete_workspace("ws-delete", 1)
+    before = db.workspace_store.get_workspace("ws-delete", include_deleted=True)
     response = deletion_client.delete("/api/v1/workspaces/ws-delete" + query)
     assert response.status_code == 404, response.text
+    assert db.workspace_store.get_workspace("ws-delete", include_deleted=True) == before
 
 
 @pytest.mark.parametrize("version", ["0", "-1", "invalid", "2147483647", "2147483648", "9" * 100])
@@ -2503,29 +2509,28 @@ def test_workspace_deletion_status_is_minimal_and_no_store(deletion_client, db, 
     ("delete", "/ws-delete?expected_version=1"),
     ("get", "/ws-delete/deletion-status"),
 ])
-def test_workspace_deletion_db_operation_runs_in_worker(deletion_client, db, monkeypatch, method, path):
+def test_workspace_deletion_db_operation_runs_in_worker(
+    deletion_client, workspace_fastapi_app, db, monkeypatch, method, path,
+):
     db.workspace_store.upsert_workspace("ws-delete", "Private")
-    worker_threads = []
+    request_threads = []
     operation_threads = []
-    original_pool = workspaces_endpoint.run_in_threadpool
     original_connection = db._get_thread_connection
 
-    async def record_pool(func, *args, **kwargs):
-        def operation():
-            worker_threads.append(threading.get_ident())
-            return func(*args, **kwargs)
-        return await original_pool(operation)
+    async def request_user():
+        request_threads.append(threading.get_ident())  # An async dependency runs on the event loop.
+        return SimpleNamespace(id=1, id_int=1)
 
     def record_connection():
         operation_threads.append(threading.get_ident())
         return original_connection()
 
-    monkeypatch.setattr(workspaces_endpoint, "run_in_threadpool", record_pool)
+    workspace_fastapi_app.dependency_overrides[get_request_user] = request_user
     monkeypatch.setattr(db, "_get_thread_connection", record_connection)
     response = getattr(deletion_client, method)("/api/v1/workspaces" + path)
     assert response.status_code == (204 if method == "delete" else 200), response.text
-    assert len(worker_threads) == 1
-    assert operation_threads and set(operation_threads) == set(worker_threads)
+    assert request_threads and len(set(operation_threads)) == 1
+    assert set(operation_threads).isdisjoint(request_threads)
 
 
 @pytest.mark.parametrize("method,failure", [
@@ -2534,11 +2539,10 @@ def test_workspace_deletion_db_operation_runs_in_worker(deletion_client, db, mon
 ])
 def test_workspace_deletion_worker_releases_connection(deletion_client, db, monkeypatch, method, failure):
     db.workspace_store.upsert_workspace("ws-delete", "Private")
-    original_pool = workspaces_endpoint.run_in_threadpool
+    original_connection = db._get_thread_connection
     original_read = db.workspace_store.get_workspace
     original_close = db.close_connection
-    worker_threads = []
-    closed_threads = []
+    events = []
     retained = []
     connections = []
 
@@ -2549,32 +2553,31 @@ def test_workspace_deletion_worker_releases_connection(deletion_client, db, monk
             raise CharactersRAGDBError("read failed")
         return result
 
-    def fail_cascade(*args, **kwargs):
-        raise CharactersRAGDBError("cascade failed")
+    def connect():
+        events.append(("used", threading.get_ident()))
+        return original_connection()
 
     def close():
-        closed_threads.append(threading.get_ident())
         original_close()
-
-    async def pool(func, *args, **kwargs):
-        def operation():
-            worker_threads.append(threading.get_ident())
-            try:
-                return func(*args, **kwargs)
-            finally:
-                retained.append(getattr(db._local, "conn", None))
-        return await original_pool(operation)
+        events.append(("closed", threading.get_ident()))
+        retained.append(getattr(db._local, "conn", None))
 
     monkeypatch.setattr(db.workspace_store, "get_workspace", read)
     monkeypatch.setattr(db, "close_connection", close)
-    monkeypatch.setattr(workspaces_endpoint, "run_in_threadpool", pool)
     if failure == "cascade":
-        monkeypatch.setattr(db.workspace_store, "delete_workspace", fail_cascade)
+        db.execute_query(
+            "CREATE TRIGGER fail_cascade BEFORE UPDATE ON workspaces "
+            "BEGIN SELECT RAISE(ABORT, 'cascade failed'); END",
+            commit=True,
+        )
+    monkeypatch.setattr(db, "_get_thread_connection", connect)
     suffix = "?expected_version=1" if method == "delete" else "/deletion-status"
     response = getattr(deletion_client, method)("/api/v1/workspaces/ws-delete" + suffix)
     assert response.status_code == (500 if failure else 204 if method == "delete" else 200)
     assert retained == [None]
-    assert closed_threads == worker_threads
+    # The worker that used the connection closes it once, as its last database step.
+    assert [name for name, _ in events].index("closed") == len(events) - 1
+    assert len({thread for _, thread in events}) == 1
     for connection in connections:
         with pytest.raises(sqlite3.ProgrammingError, match="closed"):
             connection.execute("SELECT 1")
@@ -2590,7 +2593,7 @@ async def test_workspace_deletion_worker_preserves_request_owner(deletion_db, mo
     async def cleanup(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(workspaces_endpoint._workspace_deletion_hook, "on_workspace_deleted", cleanup)
+    monkeypatch.setattr("tldw_Server_API.app.core.Sharing.workspace_deletion_hook.on_workspace_deleted", cleanup)
     with chacha_operation(independent=True):
         connection = db.get_connection()
         if method == "delete":
@@ -2637,7 +2640,7 @@ async def test_workspace_deletion_cancelled_owner_preserves_worker_outcome(
     pool = backend.get_pool()
     original_execute = backend.execute
     original_return = pool.return_connection
-    original_pool = workspaces_endpoint.run_in_threadpool
+    original_pool = anyio.to_thread.run_sync
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
     checkouts, returns, outcomes = [], [], []
 
@@ -2682,7 +2685,7 @@ async def test_workspace_deletion_cancelled_owner_preserves_worker_outcome(
 
     monkeypatch.setattr(backend, "execute", execute)
     monkeypatch.setattr(pool, "return_connection", return_connection)
-    monkeypatch.setattr(workspaces_endpoint, "run_in_threadpool", record_worker)
+    monkeypatch.setattr(anyio.to_thread, "run_sync", record_worker)
     task = asyncio.create_task(request())
     try:
         assert await asyncio.to_thread(started.wait, 5)
@@ -2715,7 +2718,7 @@ async def test_workspace_deletion_worker_cancellation_defers_release(db, monkeyp
     events = []
     original_read = db.workspace_store.get_workspace
     original_close = db.close_connection
-    original_pool = workspaces_endpoint.run_in_threadpool
+    original_pool = anyio.to_thread.run_sync
 
     def blocked_read(*args, **kwargs):
         result = original_read(*args, **kwargs)
@@ -2741,7 +2744,7 @@ async def test_workspace_deletion_worker_cancellation_defers_release(db, monkeyp
 
     monkeypatch.setattr(db.workspace_store, "get_workspace", blocked_read)
     monkeypatch.setattr(db, "close_connection", close)
-    monkeypatch.setattr(workspaces_endpoint, "run_in_threadpool", pool)
+    monkeypatch.setattr(anyio.to_thread, "run_sync", pool)
     if method == "delete":
         operation = workspaces_endpoint.delete_workspace(
             "ws-delete", expected_version=1, db=db, current_user=SimpleNamespace(id=1, id_int=1),
@@ -3330,29 +3333,30 @@ def test_delete_workspace_cleanup_failure_log_includes_context(
     async def _fail_cleanup(workspace_id: str, owner_user_id: int) -> None:
         raise RuntimeError("cleanup backend unavailable")
 
-    fake_logger = MagicMock()
+    warnings = []
     db.workspace_store.upsert_workspace("ws-delete-log", "Delete Log")
     workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: User(id=1, username="owner")
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = _allow_rate_limit
     monkeypatch.setattr("tldw_Server_API.app.core.Sharing.workspace_deletion_hook.on_workspace_deleted", _fail_cleanup)
-    monkeypatch.setattr(workspaces_endpoint, "logger", fake_logger)
+    sink = logger.add(
+        lambda message: warnings.append(message.record["message"]),
+        filter=lambda record: record["name"] == workspaces_endpoint.__name__ and record["level"].name == "WARNING",
+    )
     try:
         with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
             response = client.delete("/api/v1/workspaces/ws-delete-log")
     finally:
+        logger.remove(sink)
         workspace_fastapi_app.dependency_overrides.pop(get_request_user, None)
         workspace_fastapi_app.dependency_overrides.pop(get_chacha_db_for_user, None)
         workspace_fastapi_app.dependency_overrides.pop(WORKSPACES_DELETE_RATE_LIMIT, None)
 
     assert response.status_code == 204, response.text
-    fake_logger.warning.assert_called_once()
-    assert fake_logger.warning.call_args.args == (
+    assert warnings == [
         "Workspace sharing cleanup hook failed after workspace deletion; "
-        "workspace_id={} owner_user_id={}",
-        "ws-delete-log",
-        1,
-    )
+        "workspace_id=ws-delete-log owner_user_id=1"
+    ]
 
 
 @pytest.mark.integration

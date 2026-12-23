@@ -373,10 +373,10 @@ vi.mock("antd", async () => {
   }
 })
 
-function renderChatPane(onRequestChat?: () => void) {
+function renderChatPane() {
   return render(
     <MemoryRouter>
-      <ChatPane onRequestChat={onRequestChat} />
+      <ChatPane />
     </MemoryRouter>
   )
 }
@@ -1701,24 +1701,22 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
     ).toBeInTheDocument()
   })
 
-  it("opens Chat and submits valid discuss-artifact payloads from Studio", async () => {
-    const requestChat = vi.fn()
-    renderChatPane(requestChat)
-    window.dispatchEvent(new CustomEvent("research-workspace:discuss-artifact", { detail: { content: " " } }))
-    expect(requestChat).not.toHaveBeenCalled()
-
-    window.dispatchEvent(
-      new CustomEvent("research-workspace:discuss-artifact", {
-        detail: {
-          artifactId: "artifact-123",
-          artifactType: "summary",
-          title: "Research Summary",
-          content: "Point 1\\nPoint 2"
-        }
-      })
+  it("submits a Studio discussion only once across renders", async () => {
+    const consumed = vi.fn()
+    const discussion = {
+      artifactId: "artifact-123",
+      artifactType: "summary",
+      title: "Research Summary",
+      content: "Point 1\nPoint 2"
+    }
+    const pane = () => (
+      <MemoryRouter>
+        <ChatPane discussion={discussion} onDiscussionConsumed={consumed} />
+      </MemoryRouter>
     )
-
-    expect(requestChat).toHaveBeenCalledOnce()
+    const view = render(pane())
+    view.rerender(pane())
+    expect(consumed).toHaveBeenCalledOnce()
     await waitFor(() => {
       expect(mockOnSubmit).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1731,6 +1729,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
         message: expect.stringContaining("Point 1")
       })
     )
+    expect(mockOnSubmit).toHaveBeenCalledOnce()
   })
 
   it("exposes save-to-notes action for both user and assistant messages", () => {

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 
-from tldw_Server_API.app.core.Sync_Contracts.chat_files import descriptors, validate_descriptors
+from tldw_Server_API.app.core.Sync_Contracts.chat_files import descriptors, validate_descriptors, validate_image
 from tldw_Server_API.app.core.Sync_Contracts.manual_products import CHAT_FILES, selected_for_device
 
 from .errors import SyncStoreError
@@ -49,19 +49,6 @@ def _binding(dataset_id, user_id, message_id, descriptor):
     }
 
 
-def validate_image(file: dict) -> None:
-    if file["mime_type"].startswith("image/"):
-        # Use the same decoder and image limits that normal saved history uses to render it.
-        from fastapi import HTTPException
-
-        from tldw_Server_API.app.api.v1.utils.chat_message_images import _complete_message_images
-
-        try:
-            _complete_message_images({"image_data": file["data"], "image_mime_type": file["mime_type"]})
-        except HTTPException as exc:
-            raise ValueError("Invalid saved Chat image") from exc
-
-
 def publish_files(service, dataset_id, owner_id, message_id, files):
     manifest = descriptors(dataset_id, message_id, files)
     for entry, file in zip(manifest, files, strict=True):
@@ -80,6 +67,7 @@ def bound_files(service, store, dataset, message_id, payload, *, read):
     if not db.execute_query(
         "SELECT id FROM conversations WHERE id=? AND client_id=? AND scope_type='global' AND deleted=FALSE",
         (parent_id, dataset.owner_user_id),
+        read_only=True,
     ).fetchone():
         raise SyncStoreError("Chat attachment parent is unavailable")
     result = []

@@ -279,7 +279,7 @@ class TTLCache:
         self.ttl_seconds = ttl_seconds
         self.cache: dict[str, dict[str, Any]] = {}
         self._lock = threading.RLock()
-        self.cleanup_task = None
+        self.cleanup_task: asyncio.Task[None] | None = None
         # Optional daemon-thread cleanup to decouple from app loop
         self._cleanup_thread: threading.Thread | None = None
         self._cleanup_stop: threading.Event | None = None
@@ -307,7 +307,7 @@ class TTLCache:
                 def _runner():
                     try:
                         while self._cleanup_stop and not self._cleanup_stop.is_set():
-                            with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
+                            with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                                 self._cleanup_expired_locked()
                             if self._cleanup_stop:
                                 self._cleanup_stop.wait(CACHE_CLEANUP_INTERVAL)
@@ -406,7 +406,7 @@ class TTLCache:
                     self.cache.keys(),
                     key=lambda k: self.cache[k].get('last_access_order', 0)
                 )
-                with suppress(_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_EMBEDDINGS_NONCRITICAL_EXCEPTIONS):
                     logger.debug(f"Embeddings TTLCache evict LRU key={lru_key[:8]}..., size={len(self.cache)}")
                 del self.cache[lru_key]
 
@@ -942,7 +942,7 @@ async def embed_pinned_local_batch(
 async def create_embeddings_with_circuit_breaker(
     texts: list[str],
     provider: str,
-    model_id: str,
+    model_id: str | None,
     config: dict[str, Any],
     metadata: dict[str, Any] | None = None,
     dimensions: int | None = None,
@@ -1164,7 +1164,7 @@ async def create_embeddings_batch_async(
             provider = prefix_provider
             model_id = stripped_model
 
-    embeddings = []
+    embeddings: list[list[float] | None] = []
     uncached_texts = []
     uncached_indices = []
 
@@ -1371,7 +1371,7 @@ def create_embeddings_batch_blocking(
     if metadata:
         metadata = {key: value for key, value in metadata.items() if key != "user_id"}
     try:
-        return _sync_bridge.run(
+        vectors: list[list[float]] = _sync_bridge.run(
             (list(texts), provider, model_id, dimensions),
             {
                 "api_key": api_key,
@@ -1382,6 +1382,7 @@ def create_embeddings_batch_blocking(
             },
             timeout,
         )
+        return vectors
     except HTTPException as exc:
         if is_embeddings_refusal(exc):
             raise

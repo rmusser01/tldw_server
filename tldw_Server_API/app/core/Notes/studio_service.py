@@ -145,7 +145,7 @@ class NotesStudioService:
             replay = coordinator.replay_request_plan(
                 source="notes-studio",
                 idempotency_key=capture_key,
-                request_fingerprint=request_fingerprint,
+                request_fingerprint=capture_key,
                 result_domain="notes.note",
             )
             if replay is not None:
@@ -155,6 +155,8 @@ class NotesStudioService:
                     source="notes-studio",
                     key=capture_key,
                 )
+                if not isinstance(replayed_note, dict):
+                    raise ConflictError("Replayed Notes Studio mutation did not return a note")
                 replayed_note_id = str(replayed_note["id"])
                 studio_document = self.db.get_note_studio_document(replayed_note_id)
                 if studio_document is not None:
@@ -233,7 +235,10 @@ class NotesStudioService:
 
         markdown = render_studio_markdown(payload)
         note_title = str(payload.get("meta", {}).get("title") or derived_title).strip() or derived_title
+        note_id: str | None
         if coordinator is not None:
+            if capture_key is None:
+                raise ConflictError("Missing Notes Studio request fingerprint")
             note_id = stable_note_id("notes-studio", capture_key)
             capture_note_upsert(
                 coordinator,
@@ -242,7 +247,7 @@ class NotesStudioService:
                 content=markdown,
                 source="notes-studio",
                 key=capture_key,
-                request_fingerprint=request_fingerprint,
+                request_fingerprint=capture_key,
             )
             studio_document = self._ensure_studio_document(
                 note_id=str(note_id),
@@ -310,7 +315,7 @@ class NotesStudioService:
             replay = coordinator.replay_request_plan(
                 source="notes-studio",
                 idempotency_key=capture_key,
-                request_fingerprint=request_fingerprint,
+                request_fingerprint=capture_key,
                 result_domain="notes.note",
             )
             if replay is not None:
@@ -320,6 +325,8 @@ class NotesStudioService:
                     source="notes-studio",
                     key=capture_key,
                 )
+                if not isinstance(replayed_note, dict):
+                    raise ConflictError("Replayed Notes Studio mutation did not return a note")
                 replayed_note_id = str(replayed_note["id"])
                 studio_document = self._require_studio_document(replayed_note_id, for_edit=True)
                 if studio_document.get("companion_content_hash") == stable_content_hash(
@@ -398,9 +405,12 @@ class NotesStudioService:
                         expected_version=expected_version,
                         source="notes-studio",
                         key=capture_key,
-                        request_fingerprint=request_fingerprint,
+                        request_fingerprint=capture_key,
                     )
-                    note_version = int(captured["version"])
+                    captured_version = captured["version"]
+                    if not isinstance(captured_version, (int, str)):
+                        raise ConflictError("Notes Studio mutation returned an invalid note version")
+                    note_version = int(captured_version)
                 with self.db.transaction() if coordinator is not None else nullcontext(conn) as sidecar_conn:
                     if sidecar_conn is None:
                         raise RuntimeError("Studio regeneration requires a database connection")
@@ -434,7 +444,7 @@ class NotesStudioService:
     ) -> dict[str, Any]:
         """Keep a committed diagram only while its exact selected sources still match."""
         content_hash = stable_content_hash(markdown)
-        current = self.db.lock_note_studio_document(
+        current = self.db.note_store.lock_note_studio_document(
             note_id,
             conn=conn,
             expected_note_version=note_version,
@@ -590,7 +600,7 @@ class NotesStudioService:
                 "Studio legacy data needs repair before generation.",
                 entity="note_studio_documents",
                 entity_id=note_id,
-            )  # noqa: TRY003
+            )
         return studio_document
 
     def _validate_excerpt(self, *, source_note: dict[str, Any], excerpt_text: str) -> str:

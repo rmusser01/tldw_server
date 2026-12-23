@@ -167,9 +167,9 @@ def _prepare_v60_product_database(
     try:
         db = CharactersRAGDB(str(db_path), client_id=OWNER)
         with db.transaction() as conn:
-            # The current writer checks purge identities, which do not exist at v60.
+            # The v60 schema predates the purged-note identity check in the live writer.
             conn.executemany(
-                "INSERT INTO notes(id,title,content,client_id) VALUES (?,?,?,?)",
+                "INSERT INTO notes(id, title, content, client_id) VALUES (?, ?, ?, ?)",
                 [
                     (BOARD_NOTE_ID, "Board note", "Pinned content", OWNER),
                     (STUDIO_NOTE_ID, "Studio target", "Studio markdown", OWNER),
@@ -1024,8 +1024,9 @@ def test_v61_rejects_task_authority_mismatch_before_blessing_existing_row(
         now = db._get_current_utc_timestamp_iso()
         task_hash = db._note_task_v60_hash({"id": "task-1", "dataset_id": DATASET_A})
         with db.transaction() as conn:
+            # Insert the parent using only the columns available before the v61 upgrade.
             conn.execute(
-                "INSERT INTO notes(id,title,content,client_id) VALUES (?,?,?,?)",
+                "INSERT INTO notes(id, title, content, client_id) VALUES (?, ?, ?, ?)",
                 (note_id, "Task parent", "Body", OWNER),
             )
             conn.execute(

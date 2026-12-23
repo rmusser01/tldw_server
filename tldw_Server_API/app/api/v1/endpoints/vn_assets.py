@@ -90,7 +90,6 @@ from tldw_Server_API.app.core.VN_Assets.portability.recovery import ImportCleanu
 from tldw_Server_API.app.core.VN_Assets.preflight import generation_preflight, populate_preflight_storage
 from tldw_Server_API.app.core.VN_Assets.runtime_integrity import (
     VNAssetRuntimeIssue,
-    VNAssetRuntimeReference,
     inspect_runtime_assets,
     manifest_runtime_references,
 )
@@ -911,10 +910,9 @@ async def _validate_approval_assets(
     *,
     load_file_records: Callable[[list[int]], Awaitable[list[dict[str, Any]]]] = _load_runtime_file_records,
 ) -> dict[int, VNAssetApprovalFile]:
-    items = await service.repo.run_pack_operation(
-        lambda: [service.get_item_for_pack(pack_id, item_id) for item_id in dict.fromkeys(item_ids)]
+    references = await service.repo.run_pack_operation(
+        service.approval_references_for_pack, pack_id, item_ids
     )
-    references = [VNAssetRuntimeReference(item.id, item.generated_file_id, item.mime_type) for item in items]
     issues = await inspect_runtime_assets(
         references, user_id=service.owner_user_id, load_file_records=load_file_records,
     )
@@ -1922,7 +1920,7 @@ async def cleanup_pack_import_commit(
     try:
         await discard_import_checkpoint(
             service.repo, import_id=import_id, owner_user_id=owner_user_id, abandoned=True,
-            storage=await get_storage_service() if records.get("checkpoint_version") == 1 else None,
+            storage=await _storage_service() if records.get("checkpoint_version") == 1 else None,
         )
     except ImportCleanupConflict as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc

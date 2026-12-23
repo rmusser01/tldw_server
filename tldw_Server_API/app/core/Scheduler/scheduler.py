@@ -12,7 +12,7 @@ from loguru import logger
 
 from .authorization import AuthContext, get_authorizer
 from .backends import BackendManager
-from .base import Task, TaskPriority, TaskStatus
+from .base import QueueBackend, Task, TaskPriority, TaskStatus
 from .base.exceptions import SchedulerError
 from .base.registry import get_registry
 from .config import SchedulerConfig, get_config
@@ -51,7 +51,7 @@ class Scheduler:
 
         # Core components (initialized in start())
         self.backend_manager = BackendManager(self.config)
-        self.backend = None
+        self.backend: QueueBackend | None = None
         self.write_buffer: Optional[SafeWriteBuffer] = None
         self.worker_pool: Optional[WorkerPool] = None
         self.leader_election: Optional[LeaderElection] = None
@@ -199,7 +199,7 @@ class Scheduler:
         Returns:
             Task ID
         """
-        if not self._started:
+        if not self._started or self.backend is None:
             raise SchedulerError("Scheduler not started")
 
         if recurring_occurrence is not None and (not recurring_occurrence or idempotency_key or depends_on):
@@ -217,14 +217,18 @@ class Scheduler:
             auth_context=auth_context
         )
 
-        if recurring_occurrence:
-            return await self.backend.enqueue_occurrence(task, recurring_occurrence)
         if existing_task_id:
             return existing_task_id
+        if task is None:
+            raise SchedulerError("Task submission is not ready")
+        if recurring_occurrence:
+            return await self.backend.enqueue_occurrence(task, recurring_occurrence)
 
         commit_keyed = task.idempotency_key is not None
         if commit_keyed and depends_on:
             # Workers must be able to see any locally buffered prerequisites.
+            if self.write_buffer is None:
+                raise SchedulerError("Scheduler write buffer is not initialized")
             await self.write_buffer.flush()
 
         # Dependency validation before buffering to avoid enqueuing invalid tasks
@@ -253,6 +257,8 @@ class Scheduler:
             return await self.backend.enqueue(task)
 
         # Add to write buffer
+        if self.write_buffer is None:
+            raise SchedulerError("Scheduler write buffer is not initialized")
         add_result = self.write_buffer.add(task)
         try:
             import inspect
@@ -285,7 +291,7 @@ class Scheduler:
             ValueError: If any task validation fails
             SchedulerError: If batch submission fails
         """
-        if not self._started:
+        if not self._started or self.backend is None:
             raise SchedulerError("Scheduler not started")
 
         if not tasks:
@@ -392,7 +398,7 @@ class Scheduler:
         Returns:
             Task if found
         """
-        if not self._started:
+        if not self._started or self.backend is None:
             raise SchedulerError("Scheduler not started")
 
         return await self.backend.get_task(task_id)
@@ -409,7 +415,7 @@ class Scheduler:
         Returns:
             True if cancelled
         """
-        if not self._started:
+        if not self._started or self.backend is None:
             raise SchedulerError("Scheduler not started")
 
         task = await self.backend.get_task(task_id)
@@ -492,7 +498,7 @@ class Scheduler:
         Returns:
             Status dictionary
         """
-        if not self._started:
+        if not self._started or self.backend is None:
             raise SchedulerError("Scheduler not started")
 
         if queue_name:

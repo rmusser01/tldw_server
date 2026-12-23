@@ -840,25 +840,33 @@ class VNAssetPackService:
             self._maybe_enqueue_lazy_depth_companion(item)
         return self._item_response(item)
 
+    def approval_references_for_pack(self, pack_id: int, item_ids: list[int]) -> list[VNAssetRuntimeReference]:
+        """Collect the owner-scoped file references for external approval checks."""
+        return [
+            VNAssetRuntimeReference(row["id"], row["generated_file_id"], row["mime_type"])
+            for row in self.repo.review_references(item_ids, owner_user_id=self.owner_user_id, pack_id=pack_id)
+        ]
+
     def bulk_review_items(
         self,
         request: VNAssetBulkReviewRequest,
         *,
         verified_files: Mapping[int, VNAssetApprovalFile] | None = None,
+        pack_id: int | None = None,
     ) -> list[VNAssetItemResponse]:
         if request.review_status not in VALID_REVIEW_STATUSES:
             raise ValueError("invalid_review_status")
-        for item_id in request.item_ids:
-            self._require_owned_item(item_id)
-
         updated_items = self.repo.bulk_update_item_review(
             request.item_ids,
+            owner_user_id=self.owner_user_id,
+            pack_id=pack_id,
             review_status=request.review_status,
             verified_files=verified_files,
         )
         if request.review_status == ITEM_REVIEW_STATUS_APPROVED:
             for item in updated_items:
-                self._maybe_enqueue_lazy_depth_companion(item)
+                if item["slot_asset_type"] == ASSET_TYPE_BACKGROUND:
+                    self._maybe_enqueue_lazy_depth_companion(item)
         return [self._item_response(item) for item in updated_items]
 
     def bulk_review_items_for_pack(
@@ -868,10 +876,7 @@ class VNAssetPackService:
         *,
         verified_files: Mapping[int, VNAssetApprovalFile] | None = None,
     ) -> list[VNAssetItemResponse]:
-        self._require_pack(pack_id)
-        for item_id in request.item_ids:
-            self._require_item_in_pack(pack_id, item_id)
-        return self.bulk_review_items(request, verified_files=verified_files)
+        return self.bulk_review_items(request, pack_id=pack_id, verified_files=verified_files)
 
     def set_preferred_item(self, pack_id: int, item_id: int) -> VNAssetItemResponse:
         item = self._require_item_in_pack(pack_id, item_id)
@@ -1043,7 +1048,7 @@ class VNAssetPackService:
                 variant_count=variant_count,
             )
             self._pin_depth_parents(pack_id, slots, recipe, depth_parent_id)
-            recipes = [
+            recipes: list[Mapping[str, Any]] = [
                 {
                     "slot_id": int(entry["slot_id"]),
                     "variant_index": index,

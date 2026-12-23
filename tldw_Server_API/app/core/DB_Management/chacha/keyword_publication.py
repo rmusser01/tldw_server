@@ -17,7 +17,7 @@ from ..backends.sqlite_backend import SQLiteConnectionPool, _PublicationSQLiteCo
 from .operation_scope import ConnectionState
 
 if TYPE_CHECKING:
-    from ..backends.postgresql_backend import PostgreSQLConnectionPool
+    from ..backends.postgresql_backend import PostgreSQLBackend, PostgreSQLConnectionPool
     from ..ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -257,11 +257,87 @@ class _PublicationAdmission:
                 self.state.publication_admission = None
 
 
+def chacha_in_transaction(db: "CharactersRAGDB") -> bool:
+    """Whether this database's current operation already has a transaction.
+
+    Endpoint publication owners use this before acquiring process locks to
+    avoid borrowing an outer transaction with a reversed lock order.
+    PostgreSQL cannot distinguish raw BEGIN from an implicit transaction by
+    driver status. Publication owners must check before their own reads and
+    treat any pre-existing transaction as borrowed, never settle it.
+    """
+    if db.backend_type == BackendType.SQLITE:
+        return bool(db.get_connection().in_transaction)
+    state = db.ctx.connection_state()
+    backend = getattr(state, "backend_ref", None) or db.backend
+    raw = db.get_connection()._connection
+    driver_status = getattr(getattr(raw, "info", None), "transaction_status", None)
+    return bool(
+        getattr(db.ctx.connection_state(), "tx_depth", 0)
+        or cast("PostgreSQLBackend", backend)._tx_depth(raw)
+        or getattr(driver_status, "name", None) not in {None, "IDLE"}
+    )
+
+
+def require_managed_transaction_connection(db: "CharactersRAGDB", conn: Any) -> None:
+    """Require the current operation's ChaCha transaction before publication.
+
+    Native PostgreSQL backend transactions cannot safely use ambient ChaCha
+    metadata methods, which otherwise may commit the caller's transaction.
+    Foreign, idle, or native-only connections reject before any insertion.
+    """
+    from ..ChaChaNotes_DB import BackendConnectionWrapper, InputError
+
+    current = db.get_connection()
+    if db.backend_type == BackendType.SQLITE:
+        valid = conn is current and current.in_transaction
+    else:
+        valid = (
+            isinstance(conn, BackendConnectionWrapper)
+            and conn._db is db
+            and conn._connection is current._connection
+            and getattr(db.ctx.connection_state(), "tx_depth", 0) > 0
+            and cast("PostgreSQLBackend", conn._backend)._tx_depth(conn._connection) == 0
+        )
+    if not valid:
+        raise InputError("Publication requires a connection from the current ChaCha transaction.")
+
+
+@contextmanager
+def tagging_read_snapshot(db: "CharactersRAGDB") -> Iterator[Any]:
+    """Own a short read snapshot, yielding no checkout for caller-owned work."""
+    from ..ChaChaNotes_DB import BackendManagedTransaction
+
+    state = db.ctx.connection_state()
+    if getattr(state, "borrowed", False) or getattr(state, "tx_depth", 0):
+        yield None
+        return
+    if getattr(getattr(state, "conn", None), "in_transaction", False) or db.get_connection().in_transaction:
+        yield None
+        return
+    checkout = state.conn
+    if db.backend_type == BackendType.SQLITE:
+        # Ordinary writes take BEGIN IMMEDIATE, which would block behind a deleter.
+        checkout.execute("BEGIN DEFERRED")
+        try:
+            yield checkout
+        finally:
+            checkout.rollback()
+    else:
+        read = BackendManagedTransaction(db, preserve_existing=True)
+        with read as conn:
+            if not read._managed or state.conn is not checkout:
+                yield None
+                return
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            yield checkout
+
+
 def require_keyword_publication(db: "CharactersRAGDB", conn: Any, *, owner_client_id: str | None = None) -> None:
     """Require a live admitted join; SQLite device labels are not owners."""
     from ..ChaChaNotes_DB import InputError
 
-    state = db._connection_state()
+    state = db.ctx.connection_state()
     admission = getattr(state, "publication_admission", None)
     if db.backend_type == BackendType.POSTGRESQL:
         conn = getattr(conn, "_connection", conn)
@@ -299,7 +375,7 @@ def keyword_publication(db: "CharactersRAGDB", *, owner_client_ids: tuple[str, .
         with _postgresql_publication(db, owner_client_ids=owner_client_ids) as conn:
             yield conn
         return
-    state = db._connection_state()
+    state = db.ctx.connection_state()
     # A retained callback must not run in the ordinary checkout health probe
     # before eligibility is known; an interrupt could discard borrowed work.
     conn = getattr(state, "conn", None)
@@ -415,7 +491,7 @@ def _admit_postgresql(db: "CharactersRAGDB", admission: _PublicationAdmission) -
         rows = execute(
             "SELECT n.nspname AS schema, c.relname AS name, c.relkind AS kind FROM pg_catalog.pg_class c "
             "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.oid=pg_catalog.to_regclass(%s)",
-            (db._map_table_for_backend(table),),
+            (db.ctx.map_table(table),),
         )
         if len(rows) != 1 or rows[0]["kind"] not in {"r", "p"}:
             raise SchemaError("Keyword publication schema is unavailable")
@@ -459,7 +535,7 @@ def _postgresql_publication(db: "CharactersRAGDB", *, owner_client_ids: tuple[st
     )
     from ..ChaChaNotes_DB import BackendManagedTransaction, CharactersRAGDBError, InputError
 
-    state = db._connection_state()
+    state = db.ctx.connection_state()
     conn = getattr(state, "conn", None)
     if conn is None:
         conn = db.get_connection()._connection

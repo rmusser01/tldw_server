@@ -437,8 +437,6 @@ def test_shared_pg_config_conninfo_preserves_runtime_precedence(explicit):
 
 @pytest.mark.parametrize("explicit", [None, "postgresql://explicit_user@localhost:15492/explicit_db"])
 def test_direct_pg_connection_forwards_the_shared_effective_conninfo(monkeypatch, explicit):
-    from types import SimpleNamespace
-
     from tldw_Server_API.app.core.DB_Management.backends import postgresql_backend
 
     seen = []
@@ -465,7 +463,7 @@ def test_direct_pg_connection_forwards_the_shared_effective_conninfo(monkeypatch
         raise transport_error
 
     monkeypatch.setattr(postgresql_backend, "PSYCOPG2_AVAILABLE", True)
-    monkeypatch.setattr(postgresql_backend, "psycopg", SimpleNamespace(connect=transport_boundary))
+    monkeypatch.setattr(postgresql_backend._PublicationPostgreSQLConnection, "connect", transport_boundary)
     with pytest.raises(ConnectionError, match="controlled no-network boundary") as failure:
         postgresql_backend.PostgreSQLBackend(config).connect()
     assert failure.value is transport_error  # nosec B101 -- preserve the actual transport failure instead of masking it.

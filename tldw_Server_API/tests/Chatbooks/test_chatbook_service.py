@@ -964,7 +964,7 @@ class TestChatbookService:
             def transaction(self):
                 return _Transaction()
 
-            def execute_query(self, query, params=None, *, commit=False, script=False):
+            def execute_query(self, query, params=None, *, commit=False, script=False, read_only=False):
                 self.calls.append((query, params, commit, script))
                 if "COUNT(1)" in query:
                     return [(0,)]
@@ -1080,7 +1080,7 @@ class TestChatbookService:
     def test_preview_export(self, service, mock_db):
         """Test previewing export content."""
         # Mock queries based on what's being queried
-        def mock_query(query, params=None):
+        def mock_query(query, params=None, *, read_only=False):
             if "conversations" in query.lower():
                 return [{"id": "conv1"}, {"id": "conv2"}]
             elif "character_cards" in query.lower():
@@ -1108,7 +1108,7 @@ class TestChatbookService:
             []            # Next candidate is available
         ]
 
-        def side_effect(query, params=None):
+        def side_effect(query, params=None, *, read_only=False):
             return responses.pop(0)
 
         mock_db.execute_query.side_effect = side_effect
@@ -1987,6 +1987,7 @@ class TestGap6BinaryLimitTruncationMetadata:
     ("total", "successful", "failed", "skipped", "expected"),
     [
         (2, 1, 1, 0, (False, "Import incomplete: 1/2 items failed; 1 imported, 0 skipped")),
+        (2, 0, 1, 1, (False, "Import incomplete: 1/2 items failed; 0 imported, 1 skipped")),
         (2, 2, 0, 0, (True, "Successfully imported 2/2 items")),
         (0, 0, 0, 0, (True, "Import completed: No items to import")),
         (2, 0, 0, 2, (True, "Import completed: All 2 items were skipped")),

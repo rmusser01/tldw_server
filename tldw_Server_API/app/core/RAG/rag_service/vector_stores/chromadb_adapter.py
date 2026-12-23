@@ -9,7 +9,7 @@ import asyncio
 import re
 from collections.abc import Iterator, Sequence, Sized
 from contextlib import contextmanager, nullcontext
-from typing import Any, Literal, Optional, cast
+from typing import Any, Literal, Optional, TypedDict, cast
 
 from loguru import logger
 
@@ -29,6 +29,10 @@ from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Metrics.traces import get_tracing_manager
 
 from .base import VectorSearchResult, VectorStoreAdapter, VectorStoreConfig
+
+
+class _GetOptions(TypedDict, total=False):
+    where: dict[str, Any]
 
 
 class ChromaDBNotInitializedError(RuntimeError):
@@ -377,7 +381,7 @@ class ChromaDBAdapter(VectorStoreAdapter):
             total = int(collection.count())
         except Exception:  # noqa: BLE001 - count best-effort
             total = 0
-        options = {"where": filter} if filter is not None else {}
+        options: _GetOptions = {"where": filter} if filter is not None else {}
         data = collection.get(limit=limit, offset=offset, include=["embeddings", "documents", "metadatas"], **options)
         rows = embedding_rows(data)
         if not isinstance(rows, Sized):

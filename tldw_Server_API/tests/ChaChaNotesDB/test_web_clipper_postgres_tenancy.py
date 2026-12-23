@@ -35,7 +35,7 @@ def _create_owner_clip(
 ) -> None:
     assert db.add_note(title=f"Clip for {db.client_id}", content="Body", note_id=note_id)
     db.workspace_store.upsert_workspace(workspace_id, f"Workspace for {db.client_id}")
-    db.upsert_note_clipper_document(
+    db.note_clipper_store.upsert_note_clipper_document(
         clip_id=clip_id,
         note_id=note_id,
         clip_type="article",
@@ -127,7 +127,7 @@ def test_postgres_web_clipper_v56_upgrades_owner_scoped_layout(
 
         if with_clips:
             for index, (db, note_id) in enumerate(zip(databases, note_ids)):
-                document = db.get_note_clipper_document_by_clip_id(clip_id)
+                document = db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
                 assert document is not None
                 migrated_id = document["note_id"]
                 if note_id == clip_id:
@@ -332,7 +332,7 @@ def test_postgres_web_clipper_v56_rolls_back_duplicate_sync_payload_ids(
 
         with backend.transaction() as conn:
             assert postgres_schema._get_schema_version_postgres(db.ctx, conn) == 55
-        document = db.get_note_clipper_document_by_clip_id(clip_id)
+        document = db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
         assert document is not None and document["note_id"] == clip_id
 
         valid = {"id": clip_id, "metadata": {"id": "nested"}}
@@ -344,7 +344,7 @@ def test_postgres_web_clipper_v56_rolls_back_duplicate_sync_payload_ids(
             postgres_steps._migrate_from_v55_to_v56_postgres(db.ctx, conn)
             assert postgres_schema._get_schema_version_postgres(db.ctx, conn) == 56
 
-        document = db.get_note_clipper_document_by_clip_id(clip_id)
+        document = db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
         assert document is not None and document["note_id"] != clip_id
         with db.transaction() as conn:
             row = conn.execute(
@@ -381,12 +381,12 @@ def test_postgres_web_clipper_same_clip_is_owner_isolated_by_rls(
             workspace_id="workspace-b",
         )
 
-        document_a = db_a.get_note_clipper_document_by_clip_id(clip_id)
-        document_b = db_b.get_note_clipper_document_by_clip_id(clip_id)
+        document_a = db_a.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
+        document_b = db_b.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
         assert document_a is not None and document_a["note_id"] == note_a
         assert document_b is not None and document_b["note_id"] == note_b
-        assert db_a.get_note_clipper_document_by_note_id(note_b) is None
-        assert db_b.get_note_clipper_document_by_note_id(note_a) is None
+        assert db_a.note_clipper_store.get_note_clipper_document_by_note_id(note_b) is None
+        assert db_b.note_clipper_store.get_note_clipper_document_by_note_id(note_a) is None
         assert [row["workspace_id"] for row in db_a.workspace_store.list_note_clipper_workspace_placements(clip_id)] == ["workspace-a"]
         assert [row["workspace_id"] for row in db_b.workspace_store.list_note_clipper_workspace_placements(clip_id)] == ["workspace-b"]
 
@@ -416,7 +416,7 @@ def test_postgres_web_clipper_same_clip_is_owner_isolated_by_rls(
             )
             assert hidden_update.rowcount == 0
 
-        assert db_b.get_note_clipper_document_by_clip_id(clip_id)["source_title"] == (f"Title for {owner_b}")
+        assert db_b.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)["source_title"] == (f"Title for {owner_b}")
 
         with pytest.raises(DatabaseError):
             with db_a.transaction() as conn:

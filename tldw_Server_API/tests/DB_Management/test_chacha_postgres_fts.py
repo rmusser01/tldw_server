@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 from unittest.mock import MagicMock, call
 
 import pytest
@@ -141,7 +141,7 @@ def test_search_character_cards_postgres_uses_tsquery(monkeypatch: pytest.Monkey
 
 def test_list_flashcards_postgres_translates_fts(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _make_postgres_db()
-    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
+    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]  # Freeze the database clock for deterministic full-text search fixtures.
     db.execute_query = MagicMock(return_value=_CursorStub([]))
 
     result = db.flashcard_store.list_flashcards(q="alchemy", limit=10, offset=0)
@@ -173,7 +173,7 @@ def test_manage_link_postgres_uses_on_conflict():
 
     db = _make_postgres_db()
     db.client_id = "pg-test"
-    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
+    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]  # Freeze the database clock for deterministic full-text search fixtures.
 
     class _Cursor:
         def __init__(self, rowcount: int = 0):
@@ -206,59 +206,30 @@ def test_manage_link_postgres_uses_on_conflict():
     assert all("insert or ignore" not in sql for sql in insert_calls)
 
 
-def test_set_flashcard_tags_postgres_uses_on_conflict():
+def test_flashcard_tag_links_postgres_insert_only_missing_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PostgreSQL has no INSERT OR IGNORE, so an existing link must not be inserted again."""
+    from tldw_Server_API.app.core.DB_Management.chacha import flashcard_store
 
+    monkeypatch.setattr(flashcard_store, "require_keyword_publication", lambda *_args, **_kwargs: None)
     db = _make_postgres_db()
     db.client_id = "pg-test"
-    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
-
-    class _Cursor:
-        def __init__(self, *, rows: Optional[List[Any]] = None, rowcount: int = 0):
-            self._rows = rows or []
-            self.rowcount = rowcount
-
-        def fetchone(self):
-
-            return self._rows[0] if self._rows else None
-
-        def fetchall(self):
-
-            return list(self._rows)
+    links: set[int] = {7}
+    writes: list[tuple[str, Any]] = []
 
     class _Conn:
-        def __init__(self) -> None:
-            self.calls: List[str] = []
+        def execute(self, sql: str, params: Any = None) -> MagicMock:
+            if sql.startswith("SELECT keyword_id FROM flashcard_keywords"):
+                return MagicMock(fetchall=lambda: [{"keyword_id": kid} for kid in sorted(links)])
+            writes.append((sql.lower(), params))
+            return MagicMock(rowcount=1)
 
-        def execute(self, sql: str, params: Any = None) -> _Cursor:
-            self.calls.append(sql)
-            sql_upper = sql.strip().upper()
-            if sql_upper.startswith(("SELECT ID FROM FLASHCARDS", "SELECT ID, VERSION")) and "FROM FLASHCARDS" in sql_upper:
-                return _Cursor(rows=[{"id": 1, "version": 1, "deleted": False}])
-            if sql_upper.startswith("SELECT KEYWORD_ID FROM FLASHCARD_KEYWORDS"):
-                return _Cursor(rows=[])
-            if sql_upper.startswith(("SELECT ID, DELETED FROM CHACHA_KEYWORDS", "SELECT ID, KEYWORD, DELETED FROM CHACHA_KEYWORDS")):
-                assert params == ("pg-test", "Alpha")
-                return _Cursor(rows=[{"id": 7, "keyword": "Alpha", "deleted": False}])
-            if "INSERT INTO FLASHCARD_KEYWORDS" in sql_upper:
-                return _Cursor(rowcount=1)
-            if sql_upper.startswith("UPDATE FLASHCARDS SET"):
-                return _Cursor(rowcount=1)
-            return _Cursor()
+    desired = [{"id": 7, "keyword": "Alpha"}, {"id": 8, "keyword": "Beta"}]
+    assert db.flashcard_store._sync_flashcard_keyword_links(_Conn(), 1, desired)
 
-    conn = _Conn()
-
-    @contextmanager
-    def fake_transaction(*, preserve_existing: bool = False):  # the signature of CharactersRAGDB.transaction
-        yield conn
-
-    db.transaction = fake_transaction  # type: ignore[assignment]
-
-    assert db.flashcard_store.set_flashcard_tags("uuid-123", ["Alpha"]) is True
-
-    insert_calls = [sql.lower() for sql in conn.calls if sql.lower().startswith("insert into flashcard_keywords")]
-    assert insert_calls, "expected flashcard_keywords insert when adding tags"
-    assert all("on conflict (card_id, keyword_id) do nothing" in sql for sql in insert_calls)
-    assert all("insert or ignore" not in sql for sql in insert_calls)
+    assert len(writes) == 1
+    sql, params = writes[0]
+    assert sql.startswith("insert into flashcard_keywords")
+    assert params[:2] == (1, 8)
 
 
 def test_search_keywords_postgres_uses_tsquery(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -291,7 +262,7 @@ def test_postgres_notes_search_uses_selected_owner_predicates(monkeypatch, mode)
         # together; production policy still selects the unchanged single owner.
         return f" AND {alias}.client_id = ?", (f"selected-{alias}",)
 
-    def execute(query, params):
+    def execute(query, params, *, read_only=False):
         statements.append((query, params))
         if query.startswith("SELECT id, keyword FROM keywords"):
             return SimpleNamespace(fetchall=lambda: [{"id": 7, "keyword": "Tag"}])
@@ -336,7 +307,7 @@ def test_postgres_notes_relevance_order_breaks_ties_by_id(monkeypatch, mode):
     store = NoteStore(db.ctx)
     statements = []
 
-    def execute(query, params):
+    def execute(query, params, *, read_only=False):
         statements.append((query, params))
         if query.startswith("SELECT id, keyword FROM keywords"):
             return SimpleNamespace(fetchall=lambda: [{"id": 7, "keyword": "Tag"}])
@@ -394,7 +365,7 @@ def test_postgres_notes_all_tags_filter_uses_owned_active_keyword_ids(monkeypatc
     def selected_owner(owner_client_id, alias="", *, table="?"):
         return f" AND {alias}.client_id = ?", (f"selected-{alias}",)
 
-    def execute(query, params):
+    def execute(query, params, *, read_only=False):
         statements.append((query, params))
         if query.startswith("SELECT id, keyword FROM keywords"):
             rows = [{"id": 11, "keyword": "RAG"}, {"id": 12, "keyword": "Baking"}, {"id": 13, "keyword": "Straße"}]

@@ -10,6 +10,8 @@ from typing import Any
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.chacha import research_quick_note_tags as tags_store
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDBError, ConflictError, InputError
+from tldw_Server_API.app.core.Sync_Contracts import active_note_journal, native_note_edits
+from tldw_Server_API.app.core.Utils.sync_wire.errors import SyncStoreError
 
 # An associated integer row is an empty shell. A missing Notes target can never
 # expose a stale body from a clip, shared workspace, or previous incarnation.
@@ -40,7 +42,7 @@ def project_sql(ctx):
 
 def _lock_workspace(ctx, conn, workspace_id):
     query = "SELECT id FROM workspaces WHERE id=? AND NOT deleted AND system_operation_state IS NULL"
-    params = (workspace_id,)
+    params: tuple[str, ...] = (workspace_id,)
     if ctx.backend_type == BackendType.POSTGRESQL:
         query += " AND client_id=? FOR UPDATE"
         params += (ctx.owner_user_id,)
@@ -63,7 +65,7 @@ def projection(row) -> dict[str, Any] | None:
     return result
 
 
-def link(store, workspace_id, note_id, owner_id, tags=None, *, conn=None):
+def link(store, workspace_id, note_id, owner_id, tags=None, *, conn=None) -> dict | None:
     """Attach by exact owner and ID; replay cannot revive an unlinked row."""
     ctx = store._ctx
     if owner_id != ctx.owner_user_id or not note_id:
@@ -81,7 +83,7 @@ def link(store, workspace_id, note_id, owner_id, tags=None, *, conn=None):
                 ).fetchone()
             )
         target_sql = "SELECT id FROM notes WHERE id=? AND NOT deleted"
-        target_params = (note_id,)
+        target_params: tuple[str, ...] = (note_id,)
         if ctx.backend_type == BackendType.POSTGRESQL:
             target_sql += " AND client_id=?"
             target_params += (owner_id,)
@@ -106,7 +108,7 @@ def link(store, workspace_id, note_id, owner_id, tags=None, *, conn=None):
         )
 
 
-def search(ctx, workspace_id, tag, query, limit, offset=0):
+def search(ctx, workspace_id, tag, query, limit, offset=0) -> list[dict]:
     """Page explicit links, preserving discoverability of older tagged canonical Notes."""
     params = [ctx.owner_user_id, workspace_id, tag, f"workspace:{workspace_id}"]
     clauses = """
@@ -142,12 +144,6 @@ def search(ctx, workspace_id, tag, query, limit, offset=0):
 
 def _complete_native_checkpoint(service, ctx, row, operation):
     """Resume a committed native body edit after a missing Sync checkpoint."""
-    from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import GuardedProductMutation
-    from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
-        materialize_accepted_mutation_group,
-        server_origin_mutation_batch_group_id,
-    )
-
     owner = ctx.owner_user_id
     note_id = row["canonical_note_id"]
     receipt_query = (
@@ -157,43 +153,16 @@ def _complete_native_checkpoint(service, ctx, row, operation):
     args = (owner, "native:" + operation, row["workspace_id"], note_id, operation)
     if ctx.execute_query(receipt_query, args, read_only=True).fetchone() is None:
         return False
-    dataset = service._profile_manager()._default_personal_dataset(owner)
-    if dataset is None:
-        return False
-    group_id = server_origin_mutation_batch_group_id(
-        dataset_id=dataset.dataset_id, source="research-workspace-note-edit", idempotency_key=operation
-    )
-    group = service.store.list_mutation_group(dataset.dataset_id, group_id)
-    if len(group) != 1 or group[0].apply_status not in {"pending", "failed"} or group[0].object_id != note_id:
-        return False
 
     def require_receipt(conn):
         if not conn.execute(receipt_query, args).fetchone():
             raise ConflictError("Committed Research Note receipt is missing", entity="notes", entity_id=note_id)
 
-    replay = GuardedProductMutation(
-        "notes.note", note_id, require_receipt, lambda conn, saved_id: None, committed_receipt=lambda conn: True
-    )
-    return materialize_accepted_mutation_group(
-        service=service, dataset=dataset, envelopes=group, guarded_mutations=(replay,)
-    ).fully_applied
+    return service.resume_note_edit(owner, note_id, operation, require_receipt)
 
 
-def update(store, workspace_id, row, updates, expected_version):
+def update(store, workspace_id, row: dict[str, Any], updates, expected_version) -> dict[str, Any]:
     """Edit the canonical body and association tags at their observed heads."""
-    from tldw_Server_API.app.core.Sync.v2 import server_origin
-    from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import (
-        GuardedProductMutation,
-        ResearchNoteMembershipConflict,
-    )
-    from tldw_Server_API.app.core.Sync.v2.notes_first_link import capture_existing_note_head
-    from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
-        ServerOriginMutationStep,
-        SyncServerOriginBatchMaterializationError,
-        capture_server_origin_mutation_batch,
-    )
-    from tldw_Server_API.app.core.Sync.v2.store import SyncStoreError
-
     ctx = store._ctx
     note_id = row["canonical_note_id"]
     native_id = row["id"]
@@ -202,7 +171,7 @@ def update(store, workspace_id, row, updates, expected_version):
     relation_version = expected_version - canonical_version + 1
     body = {field: updates[field] for field in ("title", "content") if field in updates}
     keywords = updates.get("keywords_json")
-    service = server_origin.get_active_server_origin_sync_service_for_user(owner) if body else None
+    service = active_note_journal(owner) if body else None
     operation = hashlib.sha256(
         json.dumps([workspace_id, native_id, note_id, expected_version, updates], sort_keys=True).encode()
     ).hexdigest()
@@ -285,20 +254,16 @@ def update(store, workspace_id, row, updates, expected_version):
         current = ctx.db.get_note_by_id(note_id)
         if not current or current["version"] != canonical_version:
             raise ConflictError("Quick Note version mismatch", entity="workspace_notes", entity_id=str(native_id))
-        dataset = service._profile_manager()._default_personal_dataset(owner)
-        if dataset is None or capture_existing_note_head(
-            service=service, note_db=ctx.db, dataset=dataset, user_id=owner, note=current
-        ) not in {"projected", "captured"}:
+        if not service.prepare_note_edit(owner, ctx.db, current):
             raise ConflictError("Canonical Note head requires review", entity="notes", entity_id=note_id)
         fields = {key: current.get(key) for key in ("title", "content", "conversation_id", "message_id")}
         fields.update(body)
-        source = "research-workspace-note-edit"
 
         def guard_before(conn):
             try:
                 fence(conn)
             except ConflictError as exc:
-                raise ResearchNoteMembershipConflict() from exc
+                raise native_note_edits.ResearchNoteMembershipConflict() from exc
 
         def guard_after(conn, saved_id):
             try:
@@ -308,29 +273,15 @@ def update(store, workspace_id, row, updates, expected_version):
                     (owner, "native:" + operation, workspace_id, note_id, operation),
                 )
             except ConflictError as exc:
-                raise ResearchNoteMembershipConflict() from exc
+                raise native_note_edits.ResearchNoteMembershipConflict() from exc
 
         try:
-            result = capture_server_origin_mutation_batch(
-                service=service,
-                user_id=owner,
-                source=source,
-                idempotency_key=operation,
-                steps=(
-                    ServerOriginMutationStep(
-                        domain="notes.note",
-                        operation="upsert",
-                        object_id=note_id,
-                        payload=fields,
-                        object_revision=canonical_version + 1,
-                        routing_metadata={"source": source},
-                    ),
-                ),
-                guarded_mutation=GuardedProductMutation("notes.note", note_id, guard_before, guard_after),
-            )
-            if not result.fully_applied:
+            if not service.project_note_edit(
+                user_id=owner, note_id=note_id, operation=operation, fields=fields, revision=canonical_version + 1,
+                before=guard_before, after=guard_after,
+            ):
                 raise SyncStoreError("Research Note projection is pending")
-        except SyncServerOriginBatchMaterializationError as exc:
+        except native_note_edits.ProjectionFailure as exc:
             if exc.retryable:
                 raise ResearchQuickNoteCheckpointPending("Research Note checkpoint pending") from exc
             raise ConflictError("Quick Note changed", entity="workspace_notes", entity_id=str(native_id)) from exc
@@ -371,6 +322,17 @@ def _browser_messages(ctx, conn, workspace_id, row, requested):
         if not target:
             raise ConflictError("Research message unavailable", entity="workspace_notes")
     return combined if combined != sorted(previous) else None
+
+
+def browser_receipt_committed(
+    conn: Any, owner_id: str, key: str, workspace_id: str, note_id: str,
+) -> bool:
+    """Match the exact browser operation and attachment on its writer connection."""
+    return conn.execute(
+        "SELECT 1 FROM research_quick_note_browser_receipts "
+        "WHERE owner_id=? AND operation_id=? AND workspace_id=? AND note_id=?",
+        (owner_id, "browser:" + key.strip(), workspace_id, note_id),
+    ).fetchone() is not None
 
 
 def browser_attachment(

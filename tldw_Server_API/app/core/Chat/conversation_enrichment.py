@@ -12,6 +12,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.chacha.keyword_publication import tagging_read_snapshot
 from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import chacha_operation
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
@@ -255,7 +256,7 @@ def _auto_tag_snapshot(
     min_new_messages: int,
 ) -> AutoTagResult:
     """Read a stable input, compute outside the transaction, then publish through the appropriate authority."""
-    with db._tagging_read_snapshot() as checkout:
+    with tagging_read_snapshot(db) as checkout:
         if checkout is None:
             return AutoTagResult(conversation_id, False, "borrowed_transaction", None, [])
         conversation = db.get_conversation_by_id(conversation_id)
@@ -274,7 +275,7 @@ def _auto_tag_snapshot(
             return AutoTagResult(conversation_id, False, "workspace_unavailable", None, [])
 
         limit = max(min_new_messages, AUTO_TAG_MESSAGE_WINDOW)
-        messages = db.get_recent_tagging_messages(conversation_id, limit)
+        messages = db.message_store.get_recent_tagging_messages(conversation_id, limit)
     watermark = conversation.get("topic_last_tagged_message_id")
     new_messages = next((i for i, row in enumerate(messages) if row["id"] == watermark), len(messages))
     if not force and new_messages < min_new_messages:
@@ -415,7 +416,8 @@ class _EnrichmentJob:
 
     @property
     def scope(self) -> tuple[str, str | int]:
-        return self.db.client_id, id(self.db) if self.db.is_memory_db else self.db.db_path_str
+        # A writer may change independently of the owner while a pass is running.
+        return self.db.owner_user_id, id(self.db) if self.db.is_memory_db else self.db.db_path_str
 
     @property
     def key(self) -> tuple[str | None, str | None]:
@@ -499,4 +501,6 @@ def schedule_conversation_clustering(
     *,
     client_id: str | None = None,
 ) -> None:
-    _schedule(_EnrichmentJob(db, client_id=client_id))
+    # Match the conversation store's default filter so explicit and implicit
+    # requests for the same client share one pending pass.
+    _schedule(_EnrichmentJob(db, client_id=db.client_id if client_id is None else client_id))

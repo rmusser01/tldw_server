@@ -32,6 +32,12 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     MergedKeywordIdentityConflict,
 )
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
+    LEGACY_ATTACHMENT_META_SUFFIX,
+    legacy_attachment_has_ambiguous_sidecar,
+    legacy_attachment_is_payload_name,
+    legacy_attachment_metadata_path,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError as MediaConflictError,
 )
@@ -43,12 +49,6 @@ from tldw_Server_API.app.core.DB_Management.media_db.errors import (
 )
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_repository import MediaRepository
 from tldw_Server_API.app.core.Notes.attachment_policy import note_attachment_max_bytes
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
-    LEGACY_ATTACHMENT_META_SUFFIX,
-    legacy_attachment_has_ambiguous_sidecar,
-    legacy_attachment_is_payload_name,
-    legacy_attachment_metadata_path,
-)
 from tldw_Server_API.app.core.Notes.organization_capture import (
     active_coordinator,
     capture_note_upsert,
@@ -385,7 +385,7 @@ class WebClipperService:
         }
         if pending_content_budget is not None:
             try:
-                self.db.record_note_clipper_save_outcome(
+                self.db.note_clipper_store.record_note_clipper_save_outcome(
                     clip_id=request.clip_id,
                     note_id=note_id,
                     expected_pending_budget=pending_content_budget,
@@ -553,7 +553,10 @@ class WebClipperService:
                 if rejected.analysis != analysis:
                     self._write_analysis(conn, document, rejected.analysis, current_version)
                 return self._enrichment_response(payload, rejected, current_version)
-        return self._enrichment_response(payload, projected_update, int(result["version"]))
+        projected_version = result["version"]
+        if not isinstance(projected_version, (int, str)):
+            raise SyncStoreError("WebClipper projection returned an invalid note version")
+        return self._enrichment_response(payload, projected_update, int(projected_version))
 
     def _locked_clip(self, clip_id: str, conn: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         state = self.db.note_clipper_store.lock_note_clipper_state(clip_id, conn=conn)
@@ -594,7 +597,7 @@ class WebClipperService:
             return
         analysis = self._normalize_json_dict(document.get("analysis_json"))
         self._record_requested_enhancements(analysis, request)
-        self.db.upsert_note_clipper_document(
+        self.db.note_clipper_store.upsert_note_clipper_document(
             clip_id=request.clip_id,
             note_id=note_id,
             clip_type=request.clip_type,
@@ -608,7 +611,7 @@ class WebClipperService:
         )
 
     def _write_analysis(self, conn: Any, document: dict[str, Any], analysis: dict[str, Any], version: int) -> None:
-        self.db.update_note_clipper_analysis(
+        self.db.note_clipper_store.update_note_clipper_analysis(
             clip_id=document["clip_id"],
             note_id=document["note_id"],
             enrichments=analysis,
@@ -758,7 +761,7 @@ class WebClipperService:
         *,
         conn: Any | None = None,
     ) -> dict[str, Any] | None:
-        document = self.db._fetch_note_clipper_document_row(
+        document = self.db.note_clipper_store._fetch_note_clipper_document_row(
             column="clip_id",
             value=self._normalized_clip_id(clip_id),
             conn=conn,
@@ -824,7 +827,7 @@ class WebClipperService:
             raise InputError(str(exc)) from exc  # noqa: TRY003
 
     def _current_analysis_state(self, clip_id: str) -> dict[str, Any]:
-        current_document = self.db.get_note_clipper_document_by_clip_id(clip_id)
+        current_document = self.db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
         if current_document is None:
             return {}
         return self._normalize_json_dict(current_document.get("analysis_json"))
@@ -1044,14 +1047,14 @@ class WebClipperService:
             raise InputError("Invalid attachment path.") from exc  # noqa: TRY003
 
         if legacy_attachment_has_ambiguous_sidecar(target_path):
-            raise InputError("Existing historical attachment metadata prevents updating this slot.")  # noqa: TRY003
+            raise InputError("Existing historical attachment metadata prevents updating this slot.")
         if safe_file_name.casefold().endswith(LEGACY_ATTACHMENT_META_SUFFIX):
             if not (
                 target_path.is_file()
                 and legacy_attachment_is_payload_name(target_path)
                 and self._read_attachment_metadata(target_path).get("slot") == attachment.slot
             ):
-                raise InputError("Attachment names ending in .meta.json are reserved for metadata.")  # noqa: TRY003
+                raise InputError("Attachment names ending in .meta.json are reserved for metadata.")
 
         resolved_media_type = attachment.media_type or mimetypes.guess_type(safe_file_name)[0]
         if any(suffix.lower() in _BLOCKED_ATTACHMENT_SUFFIXES for suffix in Path(safe_file_name).suffixes):
@@ -1244,7 +1247,7 @@ class WebClipperService:
         return note
 
     def _require_clip_document(self, clip_id: str) -> dict[str, Any]:
-        document = self.db.get_note_clipper_document_by_clip_id(clip_id)
+        document = self.db.note_clipper_store.get_note_clipper_document_by_clip_id(clip_id)
         if document is None:
             raise ConflictError("Clip document not found.", entity="note_clipper_documents", entity_id=clip_id)  # noqa: TRY003
         return document

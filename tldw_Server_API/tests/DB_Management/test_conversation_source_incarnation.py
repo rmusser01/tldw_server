@@ -11,9 +11,10 @@ pytestmark = pytest.mark.integration
 
 
 def incarnation(db, cid):
-    return db.execute_query("SELECT source_incarnation_id FROM conversations WHERE id = ?", (cid,)).fetchone()[
-        "source_incarnation_id"
-    ]
+    row = db.execute_query(
+        "SELECT source_incarnation_id FROM conversations WHERE id = ?", (cid,), read_only=True
+    ).fetchone()
+    return row["source_incarnation_id"]
 
 
 def test_server_issues_identity_preserves_restore_and_retires_same_id(native_fork_db, monkeypatch):

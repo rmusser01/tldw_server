@@ -14,7 +14,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     InputError,
 )
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     SYNC_ENVELOPE_MAX_BYTES,
     NotesMoodboardStudioContractError,
     notes_moodboard_note_object_hash,
@@ -103,7 +103,7 @@ class MoodboardSyncStore:
             f"WHERE owner_user_id = ? AND {flag} = ? LIMIT 2"  # nosec B608 - fixed flag names.
         )
         cursor = (
-            self._db.execute_query(query, (owner, bound_value))
+            self._db.execute_query(query, (owner, bound_value), read_only=True)
             if conn is None
             else self._execute(conn, query, (owner, bound_value))
         )
@@ -981,6 +981,7 @@ class MoodboardSyncStore:
                 "SELECT sync_id, id FROM keyword_collections WHERE client_id = ? "
                 f"AND sync_id IN ({placeholders})",  # nosec B608 - bound values
                 (self._db.client_id, *batch),
+                read_only=True,
             ).fetchall()
             local_ids.update((str(row["sync_id"]), int(row["id"])) for row in rows)
         return local_ids

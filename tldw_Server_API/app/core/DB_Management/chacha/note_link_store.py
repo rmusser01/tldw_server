@@ -616,7 +616,7 @@ class NotesLinkStore:
             params.extend((self._deleted_value(False), self._deleted_value(False)))
         query += " ORDER BY edge.edge_id LIMIT ?"
         params.append(limit)
-        rows = self._db.execute_query(query, tuple(params)).fetchall()
+        rows = self._db.execute_query(query, tuple(params), read_only=True).fetchall()
         return tuple(self._from_row(row) for row in rows)
 
 

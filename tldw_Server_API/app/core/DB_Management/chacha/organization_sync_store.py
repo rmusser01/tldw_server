@@ -105,7 +105,7 @@ class NotesOrganizationSyncStore:
             logical_table, name_column = _RESOURCE_TABLES[domain]
         except KeyError as exc:
             raise InputError(f"Unsupported organization resource domain: {domain}") from exc
-        return self._db._map_table_for_backend(logical_table), name_column
+        return self._db.ctx.map_table(logical_table), name_column
 
     @staticmethod
     def _validated_payload(
@@ -329,7 +329,7 @@ class NotesOrganizationSyncStore:
                 ).fetchall()
                 resources.extend(self._resource_from_row(conn, domain, row) for row in rows)
 
-            keyword_table = self._db._map_table_for_backend("keywords")
+            keyword_table = self._db.ctx.map_table("keywords")
             for subject_type, link_table, subject_column in (
                 ("note", "note_keywords", "note_id"),
                 ("conversation", "conversation_keywords", "conversation_id"),
@@ -421,7 +421,7 @@ class NotesOrganizationSyncStore:
         """Return whether one canonical relationship is effectively present."""
 
         normalized = self._validated_payload(domain, "upsert", object_id, payload)
-        keyword_table = self._db._map_table_for_backend("keywords")
+        keyword_table = self._db.ctx.map_table("keywords")
         owner_id = self._owner_id
         with self._db.transaction() as conn:
             if domain == "notes.keyword_link":

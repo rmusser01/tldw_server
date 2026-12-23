@@ -97,7 +97,7 @@ def _get_late_chunker():
     global _LATE_CHUNKER
     with _LATE_CHUNKER_LOCK:
         if _LATE_CHUNKER is None:
-            from tldw_Server_API.app.core.Chunking.chunker import Chunker  # type: ignore
+            from tldw_Server_API.app.core.Chunking.chunker import Chunker
 
             _LATE_CHUNKER = Chunker()
         return _LATE_CHUNKER
@@ -626,6 +626,12 @@ def _get_metadata_value(metadata: dict[str, Any], *keys: str) -> Any:
         if dotted_key in metadata and metadata.get(dotted_key) is not None:
             return metadata.get(dotted_key)
     return None
+
+
+def _finalize_vector_documents(documents: list[Document]) -> list[Document]:
+    for doc in documents:
+        _apply_location_metadata(doc)
+    return documents
 
 
 def _apply_location_metadata(document: Document) -> None:
@@ -1691,12 +1697,6 @@ class MediaDBRetriever(BaseRetriever):
         if not media_documents:
             return []
 
-        try:
-            from tldw_Server_API.app.core.Chunking.chunker import Chunker  # type: ignore
-        except ImportError:
-            logger.debug("Late chunk media retrieval skipped because Chunker is unavailable")
-            return []
-
         chunk_method = str(kwargs.get("chunk_method") or getattr(self.config, "chunk_method", None) or "sentences")
         chunk_size = (
             _coerce_int(kwargs.get("chunk_size") or kwargs.get("max_chunk_size"))
@@ -1711,6 +1711,9 @@ class MediaDBRetriever(BaseRetriever):
 
         try:
             chunker = _get_late_chunker()
+        except ImportError:
+            logger.debug("Late chunk media retrieval skipped because Chunker is unavailable")
+            return []
         except (AttributeError, RuntimeError, ValueError) as exc:
             logger.debug(f"Late chunk media retrieval skipped because Chunker could not initialize: {exc}")
             return []
@@ -2521,14 +2524,12 @@ class MediaDBRetriever(BaseRetriever):
         return embeddings
 
     async def _retrieve_vector(self, query: str, media_type: Optional[str] = None, **kwargs) -> list[Document]:
-        """
-        Retrieve documents using vector search.
+        """Retrieve documents using vector search without changing shared defaults.
 
         Args:
             query: Search query text
             media_type: Optional media type filter
             query_max_results: Per-call limit, also forwarded to FTS fallback.
-                Shared retrievers keep their configured default across awaits.
 
         Returns:
             List of documents from vector search
@@ -2552,9 +2553,9 @@ class MediaDBRetriever(BaseRetriever):
         ids: tuple[int, ...] = ()
 
         def _finalize_docs(documents: list[Document]) -> list[Document]:
-            for doc in documents:
-                _apply_location_metadata(doc)
-                if snapshot is not None:
+            _finalize_vector_documents(documents)
+            if snapshot is not None:
+                for doc in documents:
                     doc.metadata["retrieval_mode"] = "vector"
             if snapshot is not None and selection is not None:
                 # Check and pin without yielding: a concurrent variant may have finished first.
@@ -3271,6 +3272,7 @@ class NotesDBRetriever(BaseRetriever):
                 params,
                 log_params=False,
                 log_errors=False,
+                read_only=True,
             )
             rows = _read_slides_source_candidate_rows(cursor)
         except Exception as exc:  # noqa: BLE001 - closed boundary normalizes DB failures
@@ -3373,6 +3375,7 @@ class NotesDBRetriever(BaseRetriever):
                 tuple(params),
                 log_params=False,
                 log_errors=False,
+                read_only=True,
             )
             rows = _read_slides_source_projection_rows(
                 cursor,
@@ -3801,7 +3804,7 @@ class KanbanDBRetriever(BaseRetriever):
         )
         if not results:
             return []
-        card_ids = [r.get("card_id") for r in results if r.get("card_id")]
+        card_ids = [r["card_id"] for r in results if r.get("card_id")]
         score_map = {r["card_id"]: r.get("relevance_score", 0.0) for r in results if r.get("card_id")}
         cards = db.get_cards_by_ids(
             card_ids=card_ids,
@@ -4205,6 +4208,7 @@ class ChatHistoryRetriever(BaseRetriever):
                 params,
                 log_params=False,
                 log_errors=False,
+                read_only=True,
             )
             rows = _read_slides_source_candidate_rows(cursor)
         except Exception as exc:  # noqa: BLE001 - closed boundary normalizes DB failures
@@ -4314,6 +4318,7 @@ class ChatHistoryRetriever(BaseRetriever):
                 tuple(params),
                 log_params=False,
                 log_errors=False,
+                read_only=True,
             )
             rows = _read_slides_source_projection_rows(
                 cursor,

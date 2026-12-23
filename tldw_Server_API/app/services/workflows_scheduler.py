@@ -52,13 +52,13 @@ from tldw_Server_API.app.core.DB_Management.Workflows_Scheduler_DB import (
 )
 from tldw_Server_API.app.core.Scheduler import Scheduler, SchedulerError, get_global_scheduler
 from tldw_Server_API.app.core.Scheduler.handlers import (
-    acp as _ensure_acp_handlers,  # noqa: F401  # register acp_run
+    acp as _ensure_acp_handlers,  # noqa: F401 - importing the handler registers acp_run
 )
 from tldw_Server_API.app.core.Scheduler.handlers import (
-    watchlists as _ensure_watchlists,  # noqa: F401  # register watchlist_run
+    watchlists as _ensure_watchlists,  # noqa: F401 - importing the handler registers watchlist_run
 )
 from tldw_Server_API.app.core.Scheduler.handlers import (
-    workflows as _ensure_handlers,  # noqa: F401  # register workflow_run
+    workflows as _ensure_handlers,  # noqa: F401 - importing the handler registers workflow_run
 )
 from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.services._scheduler_common import enumerate_user_ids_with_status_cached
@@ -353,6 +353,7 @@ class _WFRecurringScheduler:
         if cached is not None:
             return cached
         path = WorkflowsSchedulerDB.resolve_config(user_id).sqlite_path
+        db: WorkflowsSchedulerDB | None
         if path == config.sqlite_path:
             db = self._db
         else:
@@ -730,8 +731,8 @@ class _WFRecurringScheduler:
             )
         try:
             next_run = job.next_run_time
-            stored_next = schedule.next_run_at
-            if stored_next is not None:
+            stored_next: str | datetime | None = schedule.next_run_at
+            if isinstance(stored_next, str):
                 with contextlib.suppress(ValueError):
                     stored_next = datetime.fromisoformat(stored_next)
             if next_run is not None and next_run != stored_next:
@@ -787,16 +788,16 @@ class _WFRecurringScheduler:
         db = self._get_db(self._schedule_sources.get(schedule_id, user_id))
         s = db.get_schedule(schedule_id)
         if not s or (expected_cron is not None and expected_cron != self._cron_definition(s)):
-            return
+            return None
         if scheduled_for is not None and db.dispatch_already_confirmed(s, scheduled_for.astimezone(dt.timezone.utc).isoformat()):
-            return
+            return None
         user_id = self._resolve_schedule_owner_id(s, fallback_user_id=user_id)
         if not s.enabled:
             try:
                 db.set_history(schedule_id, last_status="skipped_disabled")
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for ACP schedule {schedule_id}: {e}")
-            return
+            return None
 
         if await blocked_owners.owner_blocked_async(user_id):
             logger.debug("Workflows scheduler: ACP schedule {} skipped, owner {} is {}", schedule_id, user_id, blocked_owners.OWNER_BLOCKED_REASON)
@@ -804,7 +805,7 @@ class _WFRecurringScheduler:
                 db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s, self._aps))
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for ACP schedule {schedule_id}: {e}")
-            return
+            return None
 
         # Record last_run_at and pending status
         try:
@@ -861,6 +862,7 @@ class _WFRecurringScheduler:
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e2:
                 logger.debug(f"Workflows scheduler: failed to set error status for ACP schedule {schedule_id}: {e2}")
             return False
+        return None
 
     async def _run_schedule(
         self, schedule_id: str, user_id: int | None = None, *, expected_cron: tuple[str, str | None, bool] | None = None,
@@ -875,15 +877,15 @@ class _WFRecurringScheduler:
         else:
             s = self.get(schedule_id)
             if s is None:
-                return
+                return None
             try:
                 db = self._get_db(int(s.user_id))
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS:
                 db = self._db
         if not s or not s.enabled or (expected_cron is not None and expected_cron != self._cron_definition(s)):
-            return
+            return None
         if scheduled_for is not None and db.dispatch_already_confirmed(s, scheduled_for.astimezone(dt.timezone.utc).isoformat()):
-            return
+            return None
         try:
             fallback_owner_id = (
                 int(user_id)
@@ -899,7 +901,7 @@ class _WFRecurringScheduler:
                 db.set_history(schedule_id, last_status="skipped_owner_blocked", next_run_at=_next_run_iso(s, self._aps))
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set skipped status for {schedule_id}: {e}")
-            return
+            return None
         # Record last_run_at and pending status
         try:
             from datetime import timezone
@@ -909,6 +911,7 @@ class _WFRecurringScheduler:
         payload = build_schedule_payload(s)
         payload["user_id"] = str(owner_user_id)
         if getattr(s, "require_online", False):
+            skipped_status: str | None
             try:
                 manager = await get_session_manager()
                 sessions = await manager.get_active_sessions(owner_user_id, strict=True)
@@ -922,7 +925,7 @@ class _WFRecurringScheduler:
                     db.set_history(schedule_id, last_status=skipped_status, next_run_at=_next_run_iso(s, self._aps))
                 except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as exc:
                     logger.debug("Failed to record {} for schedule {} ({})", skipped_status, schedule_id, type(exc).__name__)
-                return
+                return None
         try:
             if self._core_scheduler is None:
                 logger.warning("Core Scheduler not initialized; skipping schedule run")
@@ -983,6 +986,7 @@ class _WFRecurringScheduler:
             except _WORKFLOWS_SCHED_NONCRITICAL_EXCEPTIONS as e:
                 logger.debug(f"Workflows scheduler: failed to set error status for {schedule_id}: {e}")
             return False
+        return None
 
     # CRUD wrappers
     def _note_schedule_change(self, schedule_id: str) -> None:
