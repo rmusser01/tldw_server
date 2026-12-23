@@ -323,34 +323,36 @@ TASK-12020.45 for the verification record.
 new Docs/Development/workspace-vector-index-acceptance.md,
 .github/workflows/ci.yml where needed for new tests, and the Backlog record.
 
-- [ ] Write a repeatable live test with synthetic owner, recipient and
+- [x] Write a repeatable live test with synthetic owner, recipient and
   outsider, two sibling sources and a distinctive copied passage. Prove
   the missing-index control fails the positive retrieval assertion.
   Use Playwright CDP with real FastAPI, WebUI, standalone ingest worker,
   clone worker, persistent Chroma and a local embedding provider. No Redis,
   browser interception, external provider, or mocked retrieval.
-- [ ] Clone and open; assert zero provider calls through confirmation
+- [x] Clone and open; assert zero provider calls through confirmation
   cancellation. Induce a recoverable error, retry, restart, reload and
   check selected-source coverage and citations. Verify the original and
   unrelated account cannot access the copy or Job. Repeat worker checks
   embedded, absent, stale, paused, custom-queue and old-consumer isolated.
-- [ ] Require recipient `include_media_ids` and actual vector provenance.
+- [x] Require recipient `include_media_ids` and actual vector provenance.
   Trace the live request to confirm fallback is off; a mode label alone
   is insufficient. Pair CDP with a backend assertion on the same fixture
   using `MediaDBRetriever.retrieve_hybrid(alpha=1)`. Negative control:
   remove the target vectors in the isolated fixture, bypass caches and
   require vector miss while FTS still hits. Test exact restoration plus
   free recheck separately from confirmed loss plus explicit rebuild.
-- [ ] Rerun all groups and both DB modes; record versions, commit,
+- [x] Rerun all groups and both DB modes; record versions, commit,
   branch, commands, pass/fail/skip counts and redacted evidence. Check
   desktop and narrow viewports, keyboard and accessibility. Document
   permission grants, actual queue, consumer startup, capacity, recovery
   and rollback. Disable admission, drain and reconcile before downgrade;
   do not run incompatible readers against an upgraded store.
-- [ ] Run gates below and independent Superpowers review. Resolve findings,
+- [x] Run gates below and independent Superpowers review. Resolve findings,
   rerun affected groups, and record residual limitations. Only then mark
   remaining criteria with evidence and commit:
   `Verify recipient-only vector retrieval and recovery without Redis`.
+
+Evidence and limits: [recorded acceptance](../../Development/workspace-vector-index-acceptance.md#recorded-acceptance-2026-12-23).
 
 ## Repeatable gates
 

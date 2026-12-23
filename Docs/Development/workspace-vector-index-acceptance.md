@@ -125,3 +125,84 @@ and the run's `apps/tldw-frontend/.next-live-tier-vector-*`.
   other upgraded data, do not downgrade readers against upgraded
   data; restore a coordinated, compatible backup while quiescent if required.
   Keep admission disabled if the storage or generation cannot be verified.
+
+## Recorded acceptance, 2026-12-23
+
+Branch `codex/open-workspace-copy`, not pushed. The live run used clean commit
+`bc7a9dcd0ca`. Its application code is that of `3d33af00519`; later commits
+change only this scenario's browser test and Backlog tasks. Plan base
+`93075031e79`, merge base with `dev` `fdd7a3a70b2`. The feature flag stays off by
+default, and ADR-351 is still proposed.
+
+Versions: macOS (Apple silicon), Python 3.12.13, Node 24.6.0, Chrome
+159.0.8154.113, Next.js 16.1.4, chromadb 1.5.9, sentence-transformers 6.2.0,
+torch 2.14.1, PostgreSQL 18.6.
+
+### Live scenario
+
+The command under "Run locally", with a production WebUI build and the default
+outbound policy, passed every step, exit 0. Provider calls: 3 index (1 the
+planned outage) and 7 query, matching the expected ledger at every step.
+
+| Observation | Result |
+|---|---|
+| Copy, open, cancel by keyboard | 0 provider calls |
+| Outage at first confirmation | text search hit, scoped vector miss, Retry offered |
+| Retry, then worker restart | recipient reads copy and job; owner and outsider get 403 or 404 |
+| Selection coverage | 1 of 2, then 1 of 1 Ready at 1440 px; details Ready at 390 px |
+| Browser retrieval | recipient's copy only, chunk citations, no lexical fallback |
+| Rows hidden | vector miss and text hit; still shown Ready, as documented |
+| Exact rows restored | Check index keeps the generation, 0 provider calls |
+| Loss confirmed, Rebuild | new generation, 1 index call, vector hit |
+
+### Automated checks
+
+SQLite and native PostgreSQL unless noted, no external provider, at
+`3d33af00519`:
+
+- Workspace commands, status, delivery and publication 212 passed; Jobs vector
+  groups 145 and 104; retrieval 411; storage scope, journal rollback and clone
+  snapshots 277; worker, status API and clone service 454; import and search
+  filters 298; claims race 43. No skips in these groups.
+- Whole `tests/Jobs` folder: 3,476 passed, 4 skipped, 2 failed. One also fails
+  at the plan base. The other has a one-second limit, timed out under load, and
+  then passed 6 of 6 on both commits.
+- 247 more test files that use the changed shared code, run at `683057d0e31`:
+  no failure caused by this work remains. The failures found there that were
+  ours are fixed in `f4942b91523` and `3d33af00519`. The rest fail the same way
+  at the plan base, fail only when certain older suites run first in the same
+  process, or are timing tests that pass alone.
+- Runner's own tests: 49 passed. Worker states absent, stale, paused, custom
+  queue, embedded and old consumer are covered by
+  `tests/Jobs/test_workspace_vector_worker_matrix.py`.
+- Ruff and mypy ratchets, OpenAPI drift, shard coverage, embeddings call graph,
+  Backlog ids and whitespace: clean. Bandit: 14 findings before and after, none
+  new.
+- ResearchWorkspace UI suites, at a commit with the same UI code: 54 failed under
+  load against 37 at the merge base. Each extra failure passed when rerun.
+
+### Failures on the way
+
+- An ordinary PostgreSQL role could not install the Jobs schema, even with the
+  feature off. Found by the wider sweep and fixed.
+- Two live runs on the final application code stopped on test timing, not on
+  the application. The test opened the confirmation before the details dialog
+  had taken focus; the first correction then expected the Close button to have
+  focus after a reopening too, where focus goes to the dialog itself.
+
+### Known limits
+
+- **Required before enabling for users:** record which text chunks were made
+  from (TASK-17775) and finish cleanup, bounds and cancellation (TASK-17776).
+  Until the first, a rare edit sequence can offer a paid index of old text.
+- `tests/lint` fails 21 tests, all of which also fail without this work. It adds
+  27 violations to them. Those checks do not run for pull requests into `dev`,
+  but they block promotion to `main` (TASK-17772).
+- The live run uses SQLite. PostgreSQL is covered by the automated groups.
+  **Cancel indexing** is covered by automated tests, not by the live scenario.
+- Accessibility was checked by keyboard, focus, names and descriptions, not with
+  a full audit tool or a screen reader.
+- The first time the details dialog opens, its focus lock starts a few
+  milliseconds after it appears. A double tap queued into that gap could leave
+  keyboard focus outside the confirmation until it is reopened. It lands on
+  Close, never on the paid button. The ordering is in the dialog library.
