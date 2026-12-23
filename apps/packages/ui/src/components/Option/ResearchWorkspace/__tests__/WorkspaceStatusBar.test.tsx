@@ -196,6 +196,11 @@ describe("WorkspaceStatusBar", () => {
     expect(onClick).toHaveBeenCalledTimes(1)
   })
 
+  it("announces vector coverage as a whole", () => {
+    render(<WorkspaceStatusBar vectorSearch={{ selected: 3, verified: 2, availability: "needs_indexing" }} />)
+    expect(screen.getByText(/Vector search for selected sources/)).toHaveAttribute("aria-atomic", "true")
+  })
+
   it("labels the status region and supports compact mobile density", () => {
     render(<WorkspaceStatusBar compact />)
 

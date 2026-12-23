@@ -642,6 +642,34 @@ describe("StudioPane Stage 3 information architecture and UX polish", () => {
     expect(screen.queryByText(/indexing continues|still indexing/i)).not.toBeInTheDocument()
   })
 
+  it("explains an idle selected source that is not ready", () => {
+    Object.assign(workspaceStoreState.sources[0], {
+      status: "processing",
+      readiness: { text_extracted: false, fts_ready: false, citation_ready: false },
+      statusDetails: { lifecycleState: "extracting", statusReason: "extraction_pending" }
+    })
+    render(<StudioPane />)
+    expect(screen.getAllByText(/1 selected source is not ready\. Check its status in Sources\./).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/still indexing/i)).not.toBeInTheDocument()
+  })
+
+  it("counts sources that are not ready beside failed and usable ones", () => {
+    const [ready] = workspaceStoreState.sources
+    const waiting = { status: "processing", statusDetails: { lifecycleState: "extracting" } }
+    workspaceStoreState.sources = [
+      ready,
+      { ...ready, ...waiting, id: "waiting-1", mediaId: 901 },
+      { ...ready, ...waiting, id: "waiting-2", mediaId: 902 },
+      { ...ready, status: "error", id: "failed", mediaId: 903 }
+    ]
+    workspaceStoreState.selectedSourceIds = workspaceStoreState.sources.map(({ id }: { id: string }) => id)
+    render(<StudioPane />)
+    expect(screen.getByText("Some selected sources are not ready")).toBeInTheDocument()
+    expect(screen.getByText(
+      "2 selected sources are not ready. Check their status in Sources. Also selected: 1 failed. Studio will use the 1 source with extracted text for now."
+    )).toBeInTheDocument()
+  })
+
   it("closes saved ACP provenance when its workspace changes", async () => {
     const originalWorkspace = workspaceStoreState.workspaceId
     workspaceStoreState.generatedArtifacts = [{

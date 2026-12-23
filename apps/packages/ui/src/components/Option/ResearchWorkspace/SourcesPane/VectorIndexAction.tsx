@@ -10,8 +10,9 @@ import {
 
 interface Props {
   source: WorkspaceSource
-  scopeKey: string
-  onSubmit: (command: VectorIndexCommand) => Promise<void>
+  scopeKey?: string
+  /** Absent when no verified owner may act; only the read-only line is shown then. */
+  onSubmit?: (command: VectorIndexCommand) => Promise<void>
   onCancel?: () => Promise<void>
 }
 
@@ -28,6 +29,10 @@ const reasons: Record<string, string> = {
     "Check that this source is available and its text has been extracted and split into chunks.",
   vector_refresh_required:
     "The source or indexing settings changed. Review the latest details before submitting.",
+  vector_status_unavailable:
+    "Index status could not be read. Refresh the workspace to check again.",
+  vector_repair_required:
+    "The saved index is missing or damaged. Rebuild it to use vector search again.",
   vector_busy: "Another indexing request is active. Wait for it to finish.",
   vector_proof_uncertain: "The index could not be verified. Check it again before rebuilding.",
   jobs_unavailable: "Job status is unavailable. Check again later.",
@@ -41,9 +46,10 @@ const reasons: Record<string, string> = {
 const knownReason = (code: unknown): code is string =>
   typeof code === "string" && Object.prototype.hasOwnProperty.call(reasons, code)
 
+// Tags such as model:latest are fine; this only keeps endpoints and credentials off the page.
 const routeLabel = (value: string | null | undefined) =>
   typeof value === "string" &&
-  /^[a-zA-Z0-9][a-zA-Z0-9._ /-]{0,127}$/.test(value) &&
+  /^[a-zA-Z0-9][a-zA-Z0-9._ /:@-]{0,127}$/.test(value) &&
   !/\/\/|^sk-|^bearer /i.test(value)
 
 function commandFor(index: WorkspaceVectorIndex): VectorIndexCommand | null {
@@ -75,9 +81,21 @@ function describeDialog(node: HTMLDivElement | null) {
   node?.closest('[role="dialog"]')?.setAttribute("aria-describedby", node.id)
 }
 
+function LastVerified({ at }: { at: string | null | undefined }) {
+  const { t } = useTranslation("playground")
+  if (!at || !Number.isFinite(Date.parse(at))) return null
+  return (
+    <div>
+      {t("sources.verifiedAt", "Last verified")}:{" "}
+      <time dateTime={at}>{new Date(at).toLocaleString()}</time>
+    </div>
+  )
+}
+
 export default function VectorIndexAction({ source, scopeKey, onSubmit, onCancel }: Props) {
   const index = source.statusDetails?.vectorIndex
-  if (!scopeKey || !index) return null
+  if (!index) return null
+  if (!scopeKey || !onSubmit) return <LastVerified at={index.verified_at} />
   return (
     <SourceAction
       key={JSON.stringify([scopeKey, source.id, source.mediaId])}
@@ -94,8 +112,9 @@ function SourceAction({
   index,
   onSubmit,
   onCancel
-}: Omit<Props, "scopeKey"> & {
+}: Omit<Props, "scopeKey" | "onSubmit"> & {
   index: WorkspaceVectorIndex
+  onSubmit: NonNullable<Props["onSubmit"]>
 }) {
   const { t } = useTranslation("playground")
   const command = commandFor(index)
@@ -105,6 +124,7 @@ function SourceAction({
   const [review, setReview] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
   const [notice, setNotice] = React.useState<{ offer: string; text: string; blocked?: boolean }>()
+  const latestOffer = React.useRef(offer)
   const submitting = React.useRef(false)
   const trigger = React.useRef<HTMLButtonElement>(null)
   const cancel = React.useRef<HTMLButtonElement>(null)
@@ -116,8 +136,17 @@ function SourceAction({
   const feedback = notice?.offer === offer ? notice : undefined
   const checking = command?.action === "recheck"
   const reasonText = (code: string) => t(`sources.vectorAction.reasons.${code}`, reasons[code])
+  const changedText = t(
+    "sources.vectorAction.changed",
+    "Indexing details changed. Review the current status before continuing."
+  )
+  const reloadText = t(
+    "sources.vectorAction.reload",
+    "Could not refresh the index status. Reload the workspace before trying again."
+  )
 
   React.useLayoutEffect(() => {
+    latestOffer.current = offer
     if (wasReviewing.current && !reviewing) {
       const button = trigger.current
       if (button && !button.disabled) button.focus()
@@ -126,15 +155,20 @@ function SourceAction({
     wasReviewing.current = reviewing
     if (review !== null && review !== offer) {
       setReview(null)
-      setNotice({
-        offer,
-        text: t(
-          "sources.vectorAction.changed",
-          "Indexing details changed. Review the current status before continuing."
-        )
-      })
+      setNotice({ offer, text: changedText })
     }
-  }, [offer, review, reviewing, t])
+  }, [offer, review, reviewing, changedText])
+
+  // The status usually moves while a request is open, so a result belongs to the offer shown when
+  // it settles. Advice about the submitted offer must neither invite nor block a different one.
+  const settle = (text: string, about: "result" | "offer" = "result", blocked = false) => {
+    const changed = latestOffer.current !== offer
+    setNotice({
+      offer: latestOffer.current,
+      text: changed && about === "offer" ? changedText : text,
+      blocked: blocked && !changed
+    })
+  }
 
   const submit = async () => {
     if (!command || submitting.current || feedback?.blocked || (!checking && !reviewing)) return
@@ -143,12 +177,11 @@ function SourceAction({
     setReview(null)
     try {
       await onSubmit(command)
-      setNotice({
-        offer,
-        text: checking
+      settle(
+        checking
           ? t("sources.vectorAction.checked", "Index check complete.")
           : t("sources.vectorAction.confirmed", "Indexing request confirmed.")
-      })
+      )
     } catch (error) {
       // The caller refreshes before rejecting. Never replay if that read failed.
       const failure = error as {
@@ -157,21 +190,38 @@ function SourceAction({
         detail?: { code?: string }
       } | null
       const code = failure?.details?.detail?.code ?? failure?.detail?.code
-      const blocked = error instanceof Error && error.message === "refresh_failed"
-      const text = blocked
-        ? t(
-            "sources.vectorAction.reload",
-            "Could not refresh the index status. Reload the workspace before trying again."
+      const httpStatus = failure?.status ?? 0
+      if (error instanceof Error && error.message === "refresh_failed") {
+        settle(reloadText, "offer", true)
+      } else if (knownReason(code)) {
+        settle(reasonText(code), code === "vector_refresh_required" ? "offer" : "result")
+      } else if (httpStatus === 429) {
+        settle(t("sources.vectorAction.limited", "Too many requests. Wait before trying again."))
+      } else if (httpStatus === 401) {
+        settle(
+          t(
+            "sources.vectorAction.signIn",
+            "Sign in again to continue. This request was not sent for indexing."
           )
-        : knownReason(code)
-          ? reasonText(code)
-          : failure?.status === 429
-            ? t("sources.vectorAction.limited", "Too many requests. Wait before trying again.")
-            : t(
-                "sources.vectorAction.uncertain",
-                "The result is uncertain. You can send the same request again to recover its status."
-              )
-      setNotice({ offer, text, blocked })
+        )
+      } else if (httpStatus >= 400 && httpStatus < 500 && ![408, 409].includes(httpStatus)) {
+        settle(
+          t(
+            "sources.vectorAction.refused",
+            "The server refused this request, so it was not sent for indexing. Reload the workspace and review the status."
+          ),
+          "offer"
+        )
+      } else {
+        // The server replays an identical command, so a repeat recovers the first run's status.
+        settle(
+          t(
+            "sources.vectorAction.uncertain",
+            "The result is uncertain. You can send the same request again to recover its status. If the server already accepted it, sending it again does not start a second paid run."
+          ),
+          "offer"
+        )
+      }
     } finally {
       submitting.current = false
       setPending(false)
@@ -195,19 +245,14 @@ function SourceAction({
       await onCancel()
     } catch (error) {
       const blocked = error instanceof Error && error.message === "refresh_failed"
-      setNotice({
-        offer,
-        blocked,
-        text: blocked
-          ? t(
-              "sources.vectorAction.reload",
-              "Could not refresh the index status. Reload the workspace before trying again."
-            )
-          : t(
-              "sources.vectorAction.stopFailed",
-              "Could not cancel indexing. Check its current status before trying again."
-            )
-      })
+      if (blocked) settle(reloadText, "offer", true)
+      else
+        settle(
+          t(
+            "sources.vectorAction.stopFailed",
+            "Could not cancel indexing. Check its current status before trying again."
+          )
+        )
     } finally {
       submitting.current = false
       setPending(false)
@@ -247,12 +292,7 @@ function SourceAction({
 
   return (
     <div className="min-w-0 space-y-1 text-xs [overflow-wrap:anywhere]">
-      {verified_at && Number.isFinite(Date.parse(verified_at)) && (
-        <div>
-          {t("sources.verifiedAt", "Last verified")}:{" "}
-          <time dateTime={verified_at}>{new Date(verified_at).toLocaleString()}</time>
-        </div>
-      )}
+      <LastVerified at={verified_at} />
       <div role="status" aria-live="polite" aria-atomic="true" tabIndex={-1} ref={status}>
         <span className="sr-only">
           {t("sources.vectorSearch", "Vector search")}: {t(`sources.vector.${index.availability}`)}
@@ -348,7 +388,7 @@ function SourceAction({
             <p>
               {t(
                 "sources.vectorAction.references",
-                "Indexing this media item affects all other references to it in this account."
+                "This index is shared: it also affects your other workspaces that use the same content."
               )}
             </p>
             {reason === "vector_dispatch_uncertain" && <p>{reasonText(reason)}</p>}

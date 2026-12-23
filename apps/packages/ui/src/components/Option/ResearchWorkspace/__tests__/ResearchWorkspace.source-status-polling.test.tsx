@@ -641,6 +641,46 @@ describe("ResearchWorkspace source status polling (WP-42)", () => {
     }
   )
 
+  it("backs off while queued work does not move and speeds up when it does", async () => {
+    const waiting = (progressPercent: number) => ({
+      id: "source-1", mediaId: 808, title: "Source", type: "pdf" as const,
+      addedAt: new Date(), status: "ready" as const,
+      statusDetails: {
+        lifecycleState: "partially_queryable", progressPercent, updatedAt: new Date(),
+        vectorIndex: { activity: "queued", availability: "needs_indexing", reason: "vector_worker_unavailable" }
+      }
+    })
+    testState.sources = [waiting(0)]
+    const view = render(<ResearchWorkspace />)
+    await waitForProjection()
+    const during = async (ms: number) => {
+      mockGetWorkspaceSourcesStatus.mockClear()
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      return mockGetWorkspaceSourcesStatus.mock.calls.length
+    }
+    expect(await during(60_000)).toBe(12)
+    // A poll rebuilds the source without changing what it says.
+    testState.sources = [waiting(0)]
+    view.rerender(<ResearchWorkspace />)
+    expect(await during(60_000)).toBe(2)
+    testState.sources = [waiting(10)]
+    view.rerender(<ResearchWorkspace />)
+    mockGetMediaDetails.mockClear()
+    expect(await during(30_000)).toBe(6)
+    expect(mockGetMediaDetails).not.toHaveBeenCalled()
+  })
+
+  it("reports an unverified account only once status has loaded", async () => {
+    testState.sources = [{ id: "source-1", mediaId: 808, title: "Source", type: "pdf", addedAt: new Date() }]
+    let resolve!: (payload: ReturnType<typeof makeStatusPayload>) => void
+    mockGetWorkspaceSourcesStatus.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    render(<ResearchWorkspace />)
+    await waitForProjection()
+    expect(mockSourcesProps.at(-1).vectorAccountUnverified).toBe(false)
+    await act(async () => { resolve(makeStatusPayload()) })
+    expect(mockSourcesProps.at(-1).vectorAccountUnverified).toBe(true)
+  })
+
   it("ignores a stale job on an old server", async () => {
     const source = {
       id: "source-1", mediaId: 808, title: "Source", type: "pdf" as const,
@@ -723,6 +763,7 @@ describe("ResearchWorkspace source status polling (WP-42)", () => {
       expect(commands().isCurrent(projected)).toBe(true)
       expect(commands().isCurrent({ ...projected, mediaId: 809 })).toBe(false)
       expect(commands().isCurrent(testState.sources[0])).toBe(false)
+      expect(mockSourcesProps.at(-1).vectorAccountUnverified).toBe(false)
       return { read, view }
     }
 
@@ -952,6 +993,8 @@ describe("ResearchWorkspace source status polling (WP-42)", () => {
   })
 
   it("keeps the 5 s projection and readiness cadence while a source is processing", async () => {
+    // Only a source the projection does not cover needs the per-source readiness check.
+    mockGetWorkspaceSourcesStatus.mockResolvedValue(makeStatusPayload({ sources: [] }))
     testState.sources = [
       {
         id: "source-1",

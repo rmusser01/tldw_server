@@ -571,6 +571,30 @@ describe("SourcesPane Stage 2 source highlighting", () => {
     expect(screen.getByRole("dialog")).not.toHaveTextContent(/ready|wait for extraction|processing/i)
   })
 
+  it("marks an idle source without text as a warning, not a success", () => {
+    workspaceStoreState.sources = [{
+      ...defaultSources[1],
+      statusDetails: { lifecycleState: "extracting", statusReason: "extraction_pending", job: null }
+    }]
+    render(<SourcesPane />)
+    const badge = screen.getByText("Not ready")
+    expect(badge).toHaveClass("text-warning")
+    expect(badge).not.toHaveClass("text-success")
+  })
+
+  it.each([true, false])("explains the missing index action only without a verified account (%s)", unverified => {
+    workspaceStoreState.sources = [{
+      ...defaultSources[0],
+      statusDetails: {
+        lifecycleState: "queryable",
+        vectorIndex: { activity: "idle", availability: "needs_indexing", reason: "vector_needs_indexing" }
+      }
+    }]
+    render(<SourcesPane vectorAccountUnverified={unverified} />)
+    fireEvent.click(screen.getByRole("button", { name: "View source status details for Source One" }))
+    expect(screen.queryAllByText(/could not verify your account/)).toHaveLength(unverified ? 1 : 0)
+  })
+
   it("binds the current source in details only for a live owned projection", () => {
     const source: WorkspaceSource = {
       ...defaultSources[0],

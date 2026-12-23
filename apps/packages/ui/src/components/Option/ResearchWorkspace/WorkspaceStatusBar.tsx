@@ -292,7 +292,7 @@ export const WorkspaceStatusBar: React.FC<WorkspaceStatusBarProps> = ({
       {/* Active operations */}
       <div className={`flex min-w-0 items-center ${compact ? "gap-2" : "gap-3"}`}>
         {vectorSearch && (
-          <span role="status" className="truncate">
+          <span role="status" aria-atomic="true" className="truncate">
             {t("playground:statusBar.vectorSearch", "Vector search for selected sources")}:{" "}
             <span aria-hidden="true">{vectorSearch.verified}/{vectorSearch.selected}</span>{" "}
             <span className="sr-only">

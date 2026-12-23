@@ -17,6 +17,15 @@ void i18n.init({
   interpolation: { escapeValue: false }
 })
 
+// Every string of this component falls back to its default here; the rest of the locale stays.
+const { vectorAction, ...otherSources } = playground.sources
+const defaults = i18next.createInstance()
+void defaults.init({
+  lng: "en",
+  resources: { en: { playground: { ...playground, sources: otherSources } } },
+  interpolation: { escapeValue: false }
+})
+
 const offer_revision = "a".repeat(64)
 const predecessor_uuid = "bcc776c8-d3fe-4fb8-a595-ddaeb08e38ba"
 const initial: WorkspaceVectorIndex = {
@@ -42,9 +51,10 @@ const view = (
   onSubmit: ReturnType<typeof submit>,
   vectorIndex?: WorkspaceVectorIndex,
   scopeKey = "server/account/workspace",
-  overrides: Partial<WorkspaceSource> = {}
+  overrides: Partial<WorkspaceSource> = {},
+  locale = i18n
 ) => (
-  <I18nextProvider i18n={i18n}>
+  <I18nextProvider i18n={locale}>
     <ConfigProvider theme={{ token: { motion: false } }}>
       <VectorIndexAction
         source={{ ...source, ...overrides, statusDetails: { vectorIndex } }}
@@ -112,7 +122,7 @@ describe("VectorIndexAction", () => {
       expect(dialog).toHaveTextContent(local ? /local/i : /remote/i)
       expect(dialog).toHaveTextContent(/source's text/)
       expect(dialog).toHaveTextContent(/charges may apply/i)
-      expect(dialog).toHaveTextContent(/other references.*this account/i)
+      expect(dialog).toHaveTextContent(/shared.*your other workspaces/i)
       expect(onSubmit).not.toHaveBeenCalled()
       await user.click(confirm(label))
       expect(onSubmit.mock.calls).toEqual([[command]])
@@ -139,6 +149,10 @@ describe("VectorIndexAction", () => {
     { ...initial, offer_revision: "malformed" },
     { ...initial, provider: null },
     { ...initial, model: "https://secret.example" },
+    { ...initial, model: "sk-secret:latest" },
+    { ...initial, model: "Bearer secret@v1" },
+    { ...initial, model: ":latest" },
+    { ...initial, provider: "@provider" },
     { ...initial, action: "retry" },
     { ...initial, action: "rebuild", predecessor_uuid },
     { ...initial, action: "recheck", generation: 0 }
@@ -389,11 +403,130 @@ describe("VectorIndexAction", () => {
     ["vector_worker_unavailable", "idle", /worker/i],
     ["vector_dispatch_uncertain", "failed", /charged/i],
     ["vector_permission_denied", "idle", /permission/i],
-    ["vector_storage_unavailable", "idle", /storage/i]
+    ["vector_storage_unavailable", "idle", /storage/i],
+    ["vector_status_unavailable", "unknown", /could not be read.*refresh the workspace/i],
+    ["vector_repair_required", "idle", /missing or damaged.*rebuild/i]
   ] as const)("explains %s while %s", (reason, activity, expected) => {
     render(view(submit(), { availability: "unknown", reason, activity }))
     expect(screen.getByRole("status")).toHaveTextContent(expected)
     expect(screen.queryByRole("button")).toBeNull()
+  })
+
+  const reviewed = "b".repeat(64)
+  const refusal = (status: number, code: string) => ({ status, details: { detail: { code } } })
+  const settleAfterChange = async (
+    next: WorkspaceVectorIndex,
+    outcome: unknown,
+    from: WorkspaceVectorIndex = initial
+  ) => {
+    let settle!: () => void
+    const onSubmit = submit().mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = () => outcome === "accepted" ? resolve() : reject(outcome)
+    }))
+    const { rerender } = render(view(onSubmit, from))
+    if (from.action === "recheck") fireEvent.click(screen.getByRole("button", { name: "Check index" }))
+    else {
+      fireEvent.click(trigger())
+      fireEvent.click(confirm())
+    }
+    rerender(view(onSubmit, next))
+    await act(async () => settle())
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    return (index: WorkspaceVectorIndex) => rerender(view(onSubmit, index))
+  }
+
+  it("confirms an accepted request although its status changed, until the next change", async () => {
+    const queued = { ...initial, activity: "queued", action: null, reason: "vector_queued" } as const
+    const update = await settleAfterChange(queued, "accepted")
+    expect(screen.getByRole("status")).toHaveTextContent("Indexing request confirmed.")
+    update({ ...queued, activity: "processing", reason: "vector_processing" })
+    expect(screen.queryByText(/request confirmed/i)).toBeNull()
+  })
+
+  it("reports a finished check although it changed the offer", async () => {
+    await settleAfterChange(
+      { ...initial, availability: "repair_required", action: "rebuild", predecessor_uuid, generation: 3 },
+      "accepted",
+      { availability: "unknown", activity: "idle", reason: "vector_storage_unavailable",
+        action: "recheck", offer_revision, generation: 3 }
+    )
+    expect(screen.getByRole("status")).toHaveTextContent("Index check complete.")
+  })
+
+  it.each([
+    ["a stale offer", refusal(409, "vector_refresh_required"), /details changed/i],
+    ["an unknown refusal", refusal(422, "vector_invalid_command"), /details changed/i],
+    ["a specific refusal", refusal(413, "vector_limit"), /exceeds the indexing limit/i],
+    ["an ended session", refusal(401, "authentication_required"), /sign in again/i],
+    ["a lost reply", new Error("lost"), /details changed/i],
+    ["a server failure", refusal(503, "vector_unavailable"), /details changed/i],
+    ["a failed refresh", new Error("refresh_failed"), /details changed/i]
+  ])("explains %s against the changed offer without inviting or blocking it", async (_, error, expected) => {
+    const update = await settleAfterChange({ ...initial, offer_revision: reviewed }, error)
+    const status = screen.getByRole("status")
+    expect(status).toHaveTextContent(expected)
+    expect(status).not.toHaveTextContent(/same request|reload/i)
+    expect(trigger()).toBeEnabled()
+    update({ ...initial, offer_revision: "c".repeat(64) })
+    expect(status).not.toHaveTextContent(expected)
+  })
+
+  it("explains a failed cancellation although the job moved on", async () => {
+    let fail!: () => void
+    const onCancel = () => new Promise<void>((_, reject) => { fail = () => reject(new Error("lost")) })
+    const { rerender } = render(work(onCancel, "queued"))
+    fireEvent.click(screen.getByRole("button", { name: "Cancel indexing" }))
+    rerender(work(onCancel, "processing"))
+    await act(async () => fail())
+    expect(screen.getByRole("status")).toHaveTextContent(/could not cancel/i)
+  })
+
+  it.each([
+    [refusal(422, "vector_invalid_command"), /refused.*not sent for indexing/i, false],
+    [refusal(401, "authentication_required"), /sign in again/i, false],
+    [refusal(408, "timeout"), /same request/i, true],
+    [refusal(409, "vector_already_indexed"), /same request/i, true],
+    [refusal(503, "vector_unavailable"), /same request.*not start a second paid run/i, true],
+    [new Error("offline"), /same request/i, true],
+    [refusal(429, "vector_quota_exceeded"), /too many requests/i, false]
+  ])("separates refusals from uncertain results %#", async (error, expected, uncertain) => {
+    render(view(submit().mockRejectedValueOnce(error), initial))
+    fireEvent.click(trigger())
+    await userEvent.setup().click(confirm())
+    const status = screen.getByRole("status")
+    expect(status).toHaveTextContent(expected)
+    if (!uncertain) expect(status).not.toHaveTextContent(/uncertain|same request/i)
+  })
+
+  it.each(["nomic-embed-text:latest", "text-model@v1"])("offers a model tagged like %s", model => {
+    render(view(submit(), { ...initial, model }))
+    fireEvent.click(trigger())
+    expect(screen.getByRole("dialog")).toHaveTextContent(model)
+  })
+
+  it.each(["2026-12-19T10:30:00Z", "not a date"])("keeps %s readable without commands", verified_at => {
+    render(
+      <VectorIndexAction source={{ ...source, statusDetails: { vectorIndex: { ...initial, verified_at } } }} />
+    )
+    expect(screen.queryAllByText(/Last verified/)).toHaveLength(verified_at === "not a date" ? 0 : 1)
+    expect(screen.queryByRole("button")).toBeNull()
+    expect(screen.queryByRole("status")).toBeNull()
+  })
+
+  it.each([
+    ...Object.keys(vectorAction.reasons).map(reason => ({ ...initial, reason, action: null })),
+    { ...initial, reason: "vector_dispatch_uncertain" },
+    { ...initial, action: "recheck", generation: 3 } as const
+  ])("keeps default text identical to the English locale %#", offer => {
+    const read = (locale: typeof i18n) => {
+      const { unmount } = render(view(submit(), offer, undefined, undefined, locale))
+      const review = screen.queryByRole("button", { name: index })
+      if (review) fireEvent.click(review)
+      const text = document.body.textContent
+      unmount()
+      return text
+    }
+    expect(read(defaults)).toBe(read(i18n))
   })
 
   it("maps only safe command errors and never echoes the status reason", async () => {

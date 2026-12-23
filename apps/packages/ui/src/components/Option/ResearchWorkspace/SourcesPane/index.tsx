@@ -409,6 +409,8 @@ interface SourcesPaneProps {
     submit: (source: WorkspaceSource, command: VectorIndexCommand) => Promise<void>
     cancel: (source: WorkspaceSource) => Promise<void>
   }
+  /** Status loaded without a verified user, so no index command can be offered. */
+  vectorAccountUnverified?: boolean
   onCaptureArticle?: (source: WorkspaceSource) => void
   citationPreviewRequest?: { sourceId: string; excerpt?: string } | null
   onCitationPreviewOpened?: () => void
@@ -443,6 +445,7 @@ interface SourcesPaneProps {
  */
 export const SourcesPane: React.FC<SourcesPaneProps> = ({
   vectorCommands,
+  vectorAccountUnverified = false,
   onCaptureArticle,
   citationPreviewRequest,
   onCitationPreviewOpened,
@@ -1824,7 +1827,9 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
         ? "border-primary/30 bg-primary/10 text-primary"
       : isError
         ? "border-error/30 bg-error/10 text-error"
-        : "border-success/30 bg-success/10 text-success"
+        : isReady
+          ? "border-success/30 bg-success/10 text-success"
+          : "border-warning/30 bg-warning/10 text-warning"
     const reviewState = source.reviewState ?? "unset"
     const reviewBadge = SOURCE_REVIEW_BADGES[reviewState]
 
@@ -2522,6 +2527,7 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
               statusDetailsSource.status === "error" ? "error" : "ready"
             const inactivePartial = !active && details?.lifecycleState === "partially_queryable"
             const vector = details?.vectorIndex
+            const commands = vectorCommands?.isCurrent(statusDetailsSource) ? vectorCommands : undefined
             const lifecycleLabel = unavailable
               ? t("playground:sources.textUnavailable", "Text unavailable")
               : humanizeStatusToken(details?.lifecycleState) ||
@@ -2605,18 +2611,16 @@ export const SourcesPane: React.FC<SourcesPaneProps> = ({
                       {vector.activity !== "idle" && (
                         <> · {t(`playground:sources.activity.${vector.activity}`, humanizeStatusToken(vector.activity) ?? "Unknown")}</>
                       )}
-                      {vectorCommands?.isCurrent(statusDetailsSource) ? (
-                        <VectorIndexAction
-                          key={JSON.stringify([vectorCommands.scopeKey, statusDetailsSource.id])}
-                          scopeKey={vectorCommands.scopeKey}
-                          source={statusDetailsSource}
-                          onSubmit={command => vectorCommands.submit(statusDetailsSource, command)}
-                          onCancel={() => vectorCommands.cancel(statusDetailsSource)}
-                        />
-                      ) : vector.verified_at && (
-                        <div>
-                          {t("playground:sources.verifiedAt", "Last verified")}:{" "}
-                          {formatStatusDateTime(new Date(vector.verified_at))}
+                      <VectorIndexAction
+                        scopeKey={commands?.scopeKey}
+                        source={statusDetailsSource}
+                        onSubmit={commands && (command => commands.submit(statusDetailsSource, command))}
+                        onCancel={commands && (() => commands.cancel(statusDetailsSource))}
+                      />
+                      {vectorAccountUnverified && (
+                        <div className="text-xs">
+                          {t("playground:sources.vectorAction.unverified",
+                            "Indexing is not available here because this workspace could not verify your account.")}
                         </div>
                       )}
                     </StatusDetailRow>

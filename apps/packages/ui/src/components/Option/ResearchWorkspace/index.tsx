@@ -2576,7 +2576,9 @@ const ResearchWorkspaceBody: React.FC = () => {
       return state.sources.find(item => item.id === source.id && item.mediaId === source.mediaId)
     }
     const isCurrent = (source: WorkspaceSource) => {
-      const row = workspaceSourceStatus.matches.get(source.id)
+      // React can commit the store's new source before this page's own state. The ref moves with
+      // the store, so an open dialog is not torn down, and its result lost, in between.
+      const row = workspaceStatusProjectionRef.current.matches?.get(source.id)
       return row?.id === source.id && row.media_id === source.mediaId && !!row.vector_index &&
         row.vector_index.offer_revision === source.statusDetails?.vectorIndex?.offer_revision
     }
@@ -2627,6 +2629,8 @@ const ResearchWorkspaceBody: React.FC = () => {
           const projection = workspaceStatusProjectionRef.current
           projection.unconfirmed ??= new Set()
           projection.unconfirmed.add(id)
+          // An ended session admits nothing and also fails this read; say so instead of "reload".
+          if ((error as { status?: number } | null)?.status === 401) throw error
           throw new Error("refresh_failed")
         }
         throw error
@@ -2669,6 +2673,9 @@ const ResearchWorkspaceBody: React.FC = () => {
     return { scopeKey: workspaceView.key, isCurrent, submit, cancel }
   }, [activeWorkspaceOrigin, isOwnedWorkspace, projectSource, retireStatusView, statusGuardrailsEnabled,
     workspaceId, workspaceScopeKey, workspaceServerReady, workspaceSourceStatus, workspaceView])
+
+  const vectorAccountUnverified = statusGuardrailsEnabled && workspaceServerReady &&
+    workspaceSourceStatus?.view === workspaceView && workspaceSourceStatus.userId == null
 
   const refreshWorkspaceStorageUsage = React.useCallback(async () => {
     if (typeof window === "undefined") return
@@ -3987,20 +3994,16 @@ const ResearchWorkspaceBody: React.FC = () => {
       })
       await Promise.all(
         processingSources.map(async ({ id, mediaId }) => {
-          const initialProjectedSourceSnapshot =
-            workspaceStatusProjectionRef.current
-          if (
-            initialProjectedSourceSnapshot.workspaceId === workspaceId &&
-            !initialProjectedSourceSnapshot.fallbackReady
-          ) {
-            return
+          const projectionLacksSource = () => {
+            const projection = workspaceStatusProjectionRef.current
+            return projection.workspaceId !== workspaceId ||
+              (projection.fallbackReady && projection.matches?.get(id)?.media_id !== mediaId)
           }
+          // The detail read carries the full text, so skip it when its answer would be discarded.
+          if (!projectionLacksSource()) return
 
           const canApplyFallback = () => {
-            const projection = workspaceStatusProjectionRef.current
-            return isCurrent() &&
-              (projection.workspaceId !== workspaceId ||
-                (projection.fallbackReady && projection.matches?.get(id)?.media_id !== mediaId)) &&
+            return isCurrent() && projectionLacksSource() &&
               useWorkspaceStore.getState().sources.some(source =>
                 source.id === id && source.mediaId === mediaId && isWorkspaceSourceActive(source))
           }
@@ -4067,6 +4070,13 @@ const ResearchWorkspaceBody: React.FC = () => {
       shouldPoll: () =>
         processingSourcesRef.current.length > 0 ||
         workspaceMigrationLoadingRef.current,
+      statusKey: () => JSON.stringify(processingSourcesRef.current.map(
+        ({ id, mediaId, status, statusMessage, statusDetails: details }) => [
+          id, mediaId, status, statusMessage, details?.lifecycleState, details?.statusReason,
+          details?.progressPercent, details?.progressMessage, details?.job?.id, details?.job?.status,
+          details?.job?.progressPercent, details?.vectorIndex?.availability,
+          details?.vectorIndex?.activity, details?.vectorIndex?.reason
+        ])),
       poll: () => {
         workspaceStatusTickRef.current?.()
         processingSourceTickRef.current?.()
@@ -4243,6 +4253,7 @@ const ResearchWorkspaceBody: React.FC = () => {
       >
         <SourcesPane
           vectorCommands={vectorCommands}
+          vectorAccountUnverified={vectorAccountUnverified}
           onCaptureArticle={webCapture.open}
           citationPreviewRequest={activeCitationPreviewRequest}
           onCitationPreviewOpened={() => setCitationPreviewRequest((current) =>

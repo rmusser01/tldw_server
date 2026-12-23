@@ -427,14 +427,36 @@ const buildSelectedSourceReadinessNotice = (input: {
   textReadyProcessingCount: number
   blockingProcessingCount: number
   errorCount: number
+  notReadyCount: number
 }): { title: string; description: string; blocking: boolean } | null => {
   const {
     readyCount,
     textReadyProcessingCount,
     blockingProcessingCount,
-    errorCount
+    errorCount,
+    notReadyCount
   } = input
   const usableCount = readyCount + textReadyProcessingCount
+  if (notReadyCount > 0) {
+    const others = [
+      blockingProcessingCount > 0 && `${blockingProcessingCount} still indexing`,
+      errorCount > 0 && `${errorCount} failed`
+    ].filter(Boolean)
+    return {
+      title: usableCount === 0
+        ? "Selected sources need attention"
+        : "Some selected sources are not ready",
+      description: [
+        notReadyCount === 1
+          ? "1 selected source is not ready. Check its status in Sources."
+          : `${notReadyCount} selected sources are not ready. Check their status in Sources.`,
+        others.length > 0 && `Also selected: ${others.join(" and ")}.`,
+        usableCount > 0 &&
+          `Studio will use the ${usableCount} source${usableCount === 1 ? "" : "s"} with extracted text for now.`
+      ].filter(Boolean).join(" "),
+      blocking: usableCount === 0
+    }
+  }
   if (
     textReadyProcessingCount === 0 &&
     blockingProcessingCount === 0 &&
@@ -992,11 +1014,19 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
   const selectedErrorSourceCount = effectiveSelectedSources.filter(
     (source) => getStudioWorkspaceSourceStatus(source) === "error"
   ).length
+  // Nothing is running for these, so waiting will not make them ready.
+  const selectedNotReadySourceCount = effectiveSelectedSources.filter(
+    (source) =>
+      !isWorkspaceSourceActive(source) &&
+      !isStudioWorkspaceSourceUsable(source) &&
+      getStudioWorkspaceSourceStatus(source) !== "error"
+  ).length
   const selectedSourceReadinessNotice = buildSelectedSourceReadinessNotice({
     readyCount: selectedReadySourceCount,
     textReadyProcessingCount: selectedTextReadyProcessingSourceCount,
     blockingProcessingCount: selectedBlockingProcessingSourceCount,
-    errorCount: selectedErrorSourceCount
+    errorCount: selectedErrorSourceCount,
+    notReadyCount: selectedNotReadySourceCount
   })
   const buildStudioWorkspaceTaskPrefill = React.useCallback((): WorkspaceAgentTaskPrefill => {
     const sourceContextSources = (effectiveSelectedSources || []).slice(

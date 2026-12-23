@@ -110,6 +110,14 @@ const confirm = async () => {
   const dialogs = await screen.findAllByRole("dialog")
   return within(dialogs.at(-1)!).getByRole("button", { name: "Index for vector search" })
 }
+// A real reply arrives after the click, so React may commit the store before the page's status.
+// jsdom keeps reporting the finished click as window.event, which would hide that.
+const sendAndAwaitReply = (button: HTMLElement) => {
+  vi.stubGlobal("event", undefined)
+  fireEvent.click(button)
+}
+const later = <T,>(value: T) => () => new Promise<T>(resolve => setTimeout(() => resolve(value), 0))
+const laterFail = (error: unknown) => () => new Promise((_, reject) => setTimeout(() => reject(error), 0))
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
 
 describe("vector commands on a workspace opened by the route", { timeout: 60_000 }, () => {
@@ -271,6 +279,43 @@ describe("vector commands on a workspace opened by the route", { timeout: 60_000
     expect(api.submitWorkspaceVectorCommand).toHaveBeenCalledOnce()
   })
 
+  it("shows that an accepted request was confirmed although its status changed", async () => {
+    await open()
+    const submit = await confirm()
+    api.submitWorkspaceVectorCommand.mockImplementation(later({ outcome: "accepted", source: row(queued) }))
+    api.getWorkspaceContext.mockImplementation(later(context(queued)))
+    sendAndAwaitReply(submit)
+    expect(await screen.findByText(/Indexing request confirmed/, {}, wait)).toBeInTheDocument()
+    await flush()
+    expect(screen.getByText(/Indexing request confirmed/)).toBeInTheDocument()
+    expect(indexStatus()?.activity).toBe("queued")
+    expect(screen.queryByText(/could not verify your account/)).toBeNull()
+  })
+
+  it("says the details changed when the server refuses a stale offer", async () => {
+    await open()
+    const submit = await confirm()
+    api.submitWorkspaceVectorCommand.mockImplementation(laterFail({
+      status: 409, details: { detail: { code: "vector_refresh_required" } }
+    }))
+    api.getWorkspaceContext.mockImplementation(later(context({ ...offered, offer_revision: "b".repeat(64) })))
+    sendAndAwaitReply(submit)
+    expect(await screen.findByText(/Indexing details changed/, {}, wait)).toBeInTheDocument()
+    expect(indexButton()).toBeEnabled()
+    expect(api.submitWorkspaceVectorCommand).toHaveBeenCalledOnce()
+  })
+
+  it("asks for a new sign-in when the session ended, although status cannot be read either", async () => {
+    await open()
+    const submit = await confirm()
+    const ended = { status: 401, details: { detail: { code: "authentication_required" } } }
+    api.submitWorkspaceVectorCommand.mockImplementation(laterFail(ended))
+    api.getWorkspaceContext.mockImplementation(laterFail(ended))
+    sendAndAwaitReply(submit)
+    expect(await screen.findByText(/Sign in again/, {}, wait)).toBeInTheDocument()
+    expect(api.submitWorkspaceVectorCommand).toHaveBeenCalledOnce()
+  })
+
   it("shows status but no command without a verified user", async () => {
     const singleUser = { ...owner, userId: null, config: { ...owner.config, authMode: "single-user" } }
     account.open.mockResolvedValue(singleUser)
@@ -280,6 +325,7 @@ describe("vector commands on a workspace opened by the route", { timeout: 60_000
     await flush()
     expect(api.getWorkspaceContext).toHaveBeenCalledWith(WORKSPACE, pinned(singleUser))
     expect(indexButton()).toBeNull()
+    expect(screen.getByText(/could not verify your account/)).toBeInTheDocument()
   })
 
   it("leaves a local workspace unscoped and without commands", async () => {

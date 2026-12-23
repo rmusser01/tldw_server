@@ -2198,14 +2198,9 @@ describe("ResearchWorkspace stage 3 global navigation", () => {
         })
       )
     })
-    await waitFor(() => {
-      expect(mockGetMediaDetails).toHaveBeenCalledWith(
-        808,
-        expect.objectContaining({
-          include_content: true
-        })
-      )
-    })
+    // Reads may start only before the server covers this source; later answers would be discarded.
+    const covered = mockGetWorkspaceSourcesStatus.mock.invocationCallOrder[0]
+    expect(mockGetMediaDetails.mock.invocationCallOrder.filter(order => order > covered)).toEqual([])
 
     expect(testState.setSourceStatusById).toHaveBeenLastCalledWith(
       "source-partial",
