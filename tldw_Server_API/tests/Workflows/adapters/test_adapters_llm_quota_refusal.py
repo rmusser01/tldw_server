@@ -415,3 +415,50 @@ def test_a_transient_summary_failure_maps_to_nothing(code) -> None:
     from tldw_Server_API.app.core.Workflows.adapters._common import llm_error_for_summary_failure
 
     assert llm_error_for_summary_failure(SummaryProviderError(code=code, provider="openai")) is None
+
+
+async def _run_evaluations(action: str, error: Exception) -> dict:
+    """Run the evaluations step with the service's ``action`` call raising ``error``."""
+    service = MagicMock()
+    service.initialize = AsyncMock()
+    method = {"geval": "evaluate_geval", "rag": "evaluate_rag", "response_quality": "evaluate_response_quality"}[action]
+    setattr(service, method, AsyncMock(side_effect=error))
+    config = {"action": action, "response": TEXT, "context": TEXT, "question": "What do plants make?"}
+    with patch.object(evaluation_step, "is_test_mode", return_value=False), patch(
+        "tldw_Server_API.app.core.Evaluations.unified_evaluation_service.UnifiedEvaluationService",
+        MagicMock(return_value=service),
+    ):
+        return await evaluation_step.run_evaluations_adapter(config, {"user_id": "1"})
+
+
+@pytest.mark.asyncio
+async def test_evaluations_step_fails_on_a_rejected_key() -> None:
+    with pytest.raises(ChatAuthenticationError):
+        await _run_evaluations("geval", ChatAuthenticationError(provider="openai"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["rag", "response_quality"])
+async def test_evaluations_step_fails_on_a_summary_credential_failure(action: str) -> None:
+    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError
+
+    with pytest.raises(ChatAuthenticationError):
+        await _run_evaluations(action, SummaryProviderError(code="authentication", provider="openai"))
+
+
+@pytest.mark.asyncio
+async def test_evaluations_step_keeps_its_error_output_on_a_provider_outage() -> None:
+    from tldw_Server_API.app.core.exceptions import ChatAPIError
+    from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import SummaryProviderError
+
+    outage = ChatAPIError("G-Eval could not score this input.", status_code=502)
+    assert await _run_evaluations("geval", outage) == {"error": "evaluations_error"}
+    rag_outage = SummaryProviderError(code="provider_failure", provider="openai")
+    assert await _run_evaluations("rag", rag_outage) == {"error": "evaluations_error"}
+
+
+@pytest.mark.asyncio
+async def test_evaluations_step_fails_on_a_denied_model() -> None:
+    denied = ChatConfigurationError(message="Model is denied by the administrator.", error_code="model_denied")
+    with pytest.raises(ChatConfigurationError):
+        await _run_evaluations("geval", denied)

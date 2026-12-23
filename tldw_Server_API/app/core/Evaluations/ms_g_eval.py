@@ -34,7 +34,12 @@ from tldw_Server_API.app.core.Chat.chat_helpers import extract_response_content
 from tldw_Server_API.app.core.config import load_comprehensive_config
 from tldw_Server_API.app.core.custom_openai_providers import custom_openai_provider_number
 from tldw_Server_API.app.core.Evaluations.scoring import geval_scale_max
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
+from tldw_Server_API.app.core.exceptions import (
+    LLMPolicyRefusal,
+    LLMQuotaExceededError,
+    is_missing_credentials_error,
+    raise_detached_error,
+)
 from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
     ensure_app_config,
     normalize_provider,
@@ -506,7 +511,9 @@ def geval_summarization(
             except ChatAuthenticationError as exc:
                 raise_detached_error(ChatAuthenticationError(provider=provider, status_code=exc.status_code))
             except ChatConfigurationError as exc:
-                raise_detached_error(ChatConfigurationError(provider=provider, error_code=exc.error_code))
+                # The rewrap drops the message, so a missing key reported in prose keeps its code here.
+                error_code = "missing_provider_credentials" if is_missing_credentials_error(exc) else exc.error_code
+                raise_detached_error(ChatConfigurationError(provider=provider, error_code=error_code))
             except ChatBadRequestError:
                 raise_detached_error(ChatBadRequestError(provider=provider))
             except ChatAPIError as exc:
@@ -597,6 +604,7 @@ def validate_inputs(
 
     Raises:
         ValueError: If any of the inputs are invalid
+        ChatConfigurationError: ``missing_provider_credentials`` when the provider needs a key and none is given
     """
     if not document.strip():
         raise ValueError("Source document cannot be empty")
@@ -615,7 +623,11 @@ def validate_inputs(
         app_config=app_config,
         credentials_resolved=credentials_resolved,
     ):
-        raise ValueError(f"API key is required for {api_name}. Please provide a valid API key.")
+        raise ChatConfigurationError(
+            provider=api_provider_key,
+            message=f"API key is required for {api_name}. Please provide a valid API key.",
+            error_code="missing_provider_credentials",
+        )
 
 
 def detailed_api_error(api_name: str, error: Exception) -> str:

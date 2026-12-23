@@ -79,3 +79,26 @@ def test_run_geval_strict_raises_on_validation_empty_reference_and_unexpected_er
     non_strict_err = run_geval("Source text.", "Short summary.", "fixture", "openai", metrics=["coherence"])
     assert non_strict_err["status"] == "error"
     assert non_strict_err["metrics"] == {}
+
+
+@pytest.mark.parametrize("strict", [True, False], ids=["strict", "lenient"])
+def test_geval_reports_a_missing_key_as_a_credential_error(strict: bool) -> None:
+    """TASK-16535.30: callers can tell a missing key from bad input, in both modes."""
+    from tldw_Server_API.app.core.exceptions import ChatConfigurationError
+
+    with pytest.raises(ChatConfigurationError) as raised:
+        run_geval("Source text.", "Short summary.", None, "openai", strict=strict)
+    assert raised.value.error_code == "missing_provider_credentials"
+
+
+def test_geval_keeps_the_credential_code_of_a_missing_key(monkeypatch) -> None:
+    """A provider without a model listing reports a missing key in prose; the rewrap must keep it a credential error."""
+    from tldw_Server_API.app.core.exceptions import ChatConfigurationError, is_missing_credentials_error
+
+    def call(**_kwargs):
+        raise ChatConfigurationError(provider="zai", message="Z.AI API Key is required but not found.")
+
+    monkeypatch.setattr(ms_g_eval, "_call_adapter_text", call)
+    with pytest.raises(ChatConfigurationError) as raised:
+        ms_g_eval.geval_summarization("Rate this.", 5, "zai", "k", model="m")
+    assert is_missing_credentials_error(raised.value)
