@@ -158,7 +158,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
   }
 
   return (
-    <div className="border-b border-border/70">
+    <div className="border-b border-border/70 text-caption">
       {/* Collapsed summary bar */}
       <div className="flex w-full items-center px-3 py-2 transition-colors hover:bg-surface2/50">
         <button
@@ -170,10 +170,10 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
           title={`${t("playground:attachments.title", "Attachments")} (${totalCount})`}
         >
           <div className="flex min-w-0 items-center gap-3">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.15em] text-text-subtle">
+            <span className="text-label font-semibold uppercase text-text-subtle">
               {t("playground:attachments.title", "Attachments")} ({totalCount})
             </span>
-            <div className="flex items-center gap-2 text-[11px] text-text-muted">
+            <div className="flex items-center gap-2 text-text-muted">
               {imageCount > 0 && (
                 <span className="inline-flex items-center gap-1">
                   <ImageIcon className="h-3 w-3" aria-hidden="true" />
@@ -220,7 +220,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
         <div
           data-testid="attachments-vision-mismatch-banner"
           role="status"
-          className="flex flex-wrap items-center justify-between gap-2 border-t border-warn/30 bg-warn/10 px-3 py-1.5 text-xs text-warn"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-warn/30 bg-warn/10 px-3 py-1.5 text-warn"
         >
           <span>{visionMismatchWarning}</span>
           <div className="flex items-center gap-1.5">
@@ -229,7 +229,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
                 type="button"
                 data-testid="attachments-switch-vision-model"
                 onClick={onSwitchVisionModel}
-                className="rounded border border-warn/40 bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2"
+                className="rounded border border-warn/40 bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface2"
               >
                 {t("playground:attachments.switchVisionModel", "Switch model")}
               </button>
@@ -239,7 +239,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
                 type="button"
                 data-testid="attachments-remove-all-images"
                 onClick={handleClearImages}
-                className="rounded border border-warn/40 bg-surface px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface2"
+                className="rounded border border-warn/40 bg-surface px-2 py-0.5 font-medium text-text hover:bg-surface2"
               >
                 {t("playground:attachments.removeImages", "Remove images")}
               </button>
@@ -257,7 +257,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
           {/* Image section (single or multi-image) */}
           {effectiveImages.length > 0 && (
             <div className="space-y-2" data-testid="attachments-images-section">
-              <div className="flex items-center justify-between text-[11px] text-text-muted">
+              <div className="flex items-center justify-between text-text-muted">
                 <span className="min-w-0 truncate font-medium">
                   {effectiveImages.length === 1
                     ? effectiveImages[0].filename ||
@@ -320,7 +320,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
           {/* Tabs/Documents section */}
           {documents.length > 0 && (
             <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-text-muted">
+              <div className="flex items-center justify-between text-text-muted">
                 <span className="font-medium">
                   {t("playground:attachments.tabs", "Web pages")} ({documents.length})
                 </span>
@@ -352,7 +352,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
           {/* Files section */}
           {files.length > 0 && (
             <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-text-muted">
+              <div className="flex items-center justify-between text-text-muted">
                 <span className="font-medium">
                   {t("playground:attachments.files", "Uploaded files")} ({files.length})
                 </span>
@@ -373,26 +373,26 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
                   return (
                     <div
                       key={file.id}
-                      className="group relative flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5 text-xs"
+                      className="group relative flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5"
                     >
                       <FileText className="h-3.5 w-3.5 text-text-subtle" />
                       <div className="flex flex-col">
                         <span className="font-medium text-text line-clamp-1 max-w-[150px]">
                           {file.filename}
                         </span>
-                        <span className="text-[10px] text-text-muted">
+                        <span className="text-text-muted">
                           {formatFileSize(file.size)}
                         </span>
                         {processingLabel && (
                           <Tooltip title={file.processingBlockedReason}>
-                            <span className="text-[10px] font-medium text-text-subtle">
+                            <span className="font-medium text-text-subtle">
                               {processingLabel}
                             </span>
                           </Tooltip>
                         )}
                         {file.processingStatus === "blocked" &&
                           file.processingBlockedReason && (
-                            <span className="max-w-[150px] text-[10px] text-warn line-clamp-2">
+                            <span className="max-w-[150px] text-warn line-clamp-2">
                               {file.processingBlockedReason}
                             </span>
                           )}
@@ -417,7 +417,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
 
           {hasLargeAttachments && (
             <div
-              className="rounded-md border border-warn/40 bg-warn/10 px-2 py-2 text-xs text-warn"
+              className="rounded-md border border-warn/40 bg-warn/10 px-2 py-2 text-warn"
               data-testid="attachments-large-warning"
             >
               <p className="font-medium">
@@ -426,7 +426,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
                   "Large file attachments can increase latency and context usage."
                 )}
               </p>
-              <p className="mt-1 text-[11px] text-warn">
+              <p className="mt-1">
                 {t(
                   "playground:attachments.largeFileHint",
                   "Consider pinning focused excerpts or using tab context for long sources."
@@ -437,7 +437,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
                   <button
                     type="button"
                     onClick={onOpenKnowledgePanel}
-                    className="rounded border border-warn/40 bg-surface px-2 py-0.5 text-[11px] font-medium text-warn hover:bg-warn/10"
+                    className="rounded border border-warn/40 bg-surface px-2 py-0.5 font-medium text-warn hover:bg-warn/10"
                   >
                     {t(
                       "playground:attachments.reviewInKnowledge",
@@ -449,7 +449,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
                   <button
                     type="button"
                     onClick={onClearFiles}
-                    className="rounded border border-warn/40 bg-surface px-2 py-0.5 text-[11px] font-medium text-warn hover:bg-warn/10"
+                    className="rounded border border-warn/40 bg-surface px-2 py-0.5 font-medium text-warn hover:bg-warn/10"
                   >
                     {t(
                       "playground:attachments.clearLargeFiles",
@@ -467,7 +467,7 @@ export const AttachmentsSummary: React.FC<AttachmentsSummaryProps> = ({
               <button
                 type="button"
                 onClick={onOpenKnowledgePanel}
-                className="flex items-center gap-1.5 text-[11px] text-accent hover:text-accent/80 transition-colors"
+                className="flex items-center gap-1.5 text-accent hover:text-accent/80 transition-colors"
                 title={t("playground:attachments.manageContext", "Manage in Search & Context") as string}
               >
                 <Settings2 className="h-3.5 w-3.5" />

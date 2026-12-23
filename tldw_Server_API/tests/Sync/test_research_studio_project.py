@@ -7,7 +7,7 @@ import pytest
 
 from tldw_Server_API.app.core.Collections.reading_bookmark_exchange import BookmarkConflict, BookmarkSelectionError
 from tldw_Server_API.app.core.DB_Management import research_studio_exchange as studio
-from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401
+from tldw_Server_API.tests.DB_Management.test_postgres_nonowner_runtime import migrated_runtime  # noqa: F401 -- Register the imported fixture for pytest discovery.
 from tldw_Server_API.tests.Sync.test_research_chat_exchange import library as library
 from tldw_Server_API.tests.Sync.test_research_studio_file_exchange import NATIVE
 from tldw_Server_API.tests.Sync.test_research_studio_file_exchange import http as http

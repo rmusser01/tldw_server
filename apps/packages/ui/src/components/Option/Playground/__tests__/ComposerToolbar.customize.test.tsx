@@ -439,7 +439,7 @@ describe("Casual task-based customization", () => {
         "Research",
         "Chat modes",
         "Compare models",
-        "Interactive response",
+        "Interactive answer",
         "Voice chat"
       ])
         expect(

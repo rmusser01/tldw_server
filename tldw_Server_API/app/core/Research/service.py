@@ -688,7 +688,7 @@ class ResearchService:
         if session is not None and session.owner_user_id != str(owner_user_id):
             raise KeyError(session_id)
         numeric_job_id = self._numeric_job_id(session.active_job_id) if session is not None else None
-        if numeric_job_id is not None and not self._is_terminal(session):
+        if session is not None and numeric_job_id is not None and not self._is_terminal(session):
             manager = self._job_manager if self._job_manager is not None else self._job_manager_for_session()
             cancel_job = getattr(manager, "cancel_job", None)
             if callable(cancel_job):
@@ -905,7 +905,7 @@ class ResearchService:
 
         db = self._db_for_user(owner_user_id)
         self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
-        artifact_row = self._get_latest_artifact_row(db=db, session_id=session_id, artifact_name=artifact_name)
+        artifact_row = db.get_latest_artifact(session_id, artifact_name)
         if artifact_row is None:
             raise KeyError(artifact_name)
         path = Path(artifact_row.storage_path)
@@ -929,22 +929,6 @@ class ResearchService:
             "content_type": artifact_row.content_type,
             "content": content,
         }
-
-    @staticmethod
-    def _get_latest_artifact_row(
-        *,
-        db: ResearchSessionsDB,
-        session_id: str,
-        artifact_name: str,
-    ) -> ResearchArtifactRow | None:
-        matches = [
-            artifact
-            for artifact in db.list_artifacts(session_id)
-            if artifact.artifact_name == artifact_name
-        ]
-        if not matches:
-            return None
-        return max(matches, key=lambda artifact: artifact.artifact_version)
 
 
 __all__ = ["ResearchService"]

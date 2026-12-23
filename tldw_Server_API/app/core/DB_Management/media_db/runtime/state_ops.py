@@ -58,7 +58,7 @@ def update_media_reprocess_state(
     """
     if replacement_chunks is not None:
         if source_revision is None:
-            raise InputError("Chunk replacement requires the source media revision.")  # noqa: TRY003
+            raise InputError("Chunk replacement requires the source media revision.")
         for chunk in replacement_chunks:
             if (
                 not isinstance(chunk, dict)
@@ -66,7 +66,7 @@ def update_media_reprocess_state(
                 or not chunk["chunk_text"].strip()
                 or not isinstance(chunk.get("chunk_index"), int)
             ):
-                raise InputError("Each replacement chunk requires text and an integer index.")  # noqa: TRY003
+                raise InputError("Each replacement chunk requires text and an integer index.")
 
     try:
         with _reprocess_transaction(self) as conn:
@@ -80,7 +80,7 @@ def update_media_reprocess_state(
                 select_media += " FOR UPDATE"
             row = self._fetchone_with_connection(conn, select_media, (media_id,))
             if source_revision is not None and (not row or (row["uuid"], row["version"]) != source_revision):
-                raise ConflictError(entity="Media", identifier=media_id)  # noqa: TRY301
+                raise ConflictError(entity="Media", identifier=media_id)
             if not row:
                 raise InputError(f"Media {media_id} not found or inactive.")  # noqa: TRY003, TRY301
             if replacement_chunks is not None:

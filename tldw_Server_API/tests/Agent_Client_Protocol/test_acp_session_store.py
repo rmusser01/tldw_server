@@ -187,7 +187,7 @@ async def test_failed_fork_bootstrap_update_rolls_back_and_retries(tmp_path):
     db.record_prompt("source", [], {"detail": {"opaque": True}})
     conn = db._get_conn()
     conn.execute("""
-        CREATE TEMP TRIGGER fail_readiness BEFORE UPDATE OF bootstrap_ready ON sessions
+        CREATE TRIGGER fail_readiness BEFORE UPDATE OF bootstrap_ready ON sessions
         WHEN NEW.session_id = 'child' BEGIN SELECT RAISE(ABORT, 'readiness failed'); END
     """)
     with pytest.raises(sqlite3.IntegrityError, match="readiness failed"):
@@ -255,9 +255,10 @@ async def test_record_prompt_commits_readiness_and_usage_with_messages(tmp_path)
     store = ACPSessionStore(db=db)
     conn = db._get_conn()
     conn.execute("""
-        CREATE TEMP TRIGGER reject_readiness BEFORE UPDATE OF bootstrap_ready ON sessions
+        CREATE TRIGGER reject_readiness BEFORE UPDATE OF bootstrap_ready ON sessions
         WHEN NEW.bootstrap_ready = 0 BEGIN SELECT RAISE(ABORT, 'cannot persist readiness'); END
     """)
+    conn.commit()
     result = {"detail": "no text", "usage": {"total_tokens": 7}}
     with pytest.raises(sqlite3.IntegrityError, match="cannot persist readiness"):
         await store.record_prompt("source", [], result)
@@ -265,6 +266,7 @@ async def test_record_prompt_commits_readiness_and_usage_with_messages(tmp_path)
     assert db.get_session("source")["total_tokens"] == 0
     assert not conn.in_transaction
     conn.execute("DROP TRIGGER reject_readiness")
+    conn.commit()
     await store.record_prompt("source", [], result)
     await store.record_prompt("source", [], {"content": "ok"})
     record = await store.get_session("source")

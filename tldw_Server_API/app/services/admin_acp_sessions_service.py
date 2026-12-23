@@ -10,10 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from functools import wraps
+from typing import Any, Concatenate, ParamSpec, TypeVar
+from weakref import WeakValueDictionary
 
+from anyio import CancelScope
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import ACPSessionsDB
@@ -226,6 +230,46 @@ class AgentConfig:
 # Singleton session store
 # ---------------------------------------------------------------------------
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _storage_worker(
+    *, creates_session: bool = False,
+) -> Callable[
+    [Callable[Concatenate[ACPSessionStore, _P], _R]],
+    Callable[Concatenate[ACPSessionStore, _P], Coroutine[Any, Any, _R]],
+]:
+    """Keep a complete SQLite operation, including conversion, on one worker."""
+
+    def decorate(
+        operation: Callable[Concatenate[ACPSessionStore, _P], _R],
+    ) -> Callable[Concatenate[ACPSessionStore, _P], Coroutine[Any, Any, _R]]:
+        @wraps(operation)
+        async def run(store: ACPSessionStore, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+            def execute() -> _R:
+                try:
+                    return operation(store, *args, **kwargs)
+                except BaseException:
+                    # Never return a worker with a failed transaction to the pool.
+                    store._db.close()
+                    raise
+
+            worker = asyncio.create_task(asyncio.to_thread(execute))
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                # SQLite cannot be cancelled mid-write. Drain before releasing
+                # any session lock or returning control to runtime cleanup.
+                with CancelScope(shield=True):
+                    await store._finish_cancelled(worker, creates_session=creates_session)
+                raise
+
+        return run
+
+    return decorate
+
+
 class ACPSessionStore:
     """SQLite-backed session metadata store with query capabilities.
 
@@ -238,7 +282,7 @@ class ACPSessionStore:
             self._db = ACPSessionsDB()
         else:
             self._db = db
-        self._lock = asyncio.Lock()
+        self._session_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         # Session TTL cleanup task
         self._cleanup_task: asyncio.Task | None = None
         # Quotas (loaded from config on first use)
@@ -248,6 +292,26 @@ class ACPSessionStore:
         self._max_session_duration_seconds: int = 14400
         self._session_retention_days: int = 30
         self._audit_retention_days: int = 30
+
+    async def _finish_cancelled(self, worker: asyncio.Task[Any], *, creates_session: bool) -> None:
+        """Allow commit or rollback and retire any newly orphaned session."""
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if worker.cancelled():
+            return
+        if worker.exception() is not None:
+            logger.warning("ACP storage operation failed during cancellation")
+        elif creates_session and (record := worker.result()) is not None:
+            await self.close_session(record.session_id)
+
+    def _session_lock(self, session_id: str) -> asyncio.Lock:
+        """Order related transcript operations without queuing unrelated sessions."""
+        return self._session_locks.setdefault(session_id, asyncio.Lock())
 
     def get_db(self) -> ACPSessionsDB:
         """Return the underlying database instance."""
@@ -387,11 +451,13 @@ class ACPSessionStore:
                 logger.error("ACP session cleanup error: {}", exc)
                 await asyncio.sleep(60)
 
-    async def _evict_expired_sessions(self) -> int:
+    @_storage_worker()
+    def _evict_expired_sessions(self) -> int:
         """Evict sessions past TTL or max duration. Returns count evicted."""
         return self._db.evict_expired_sessions()
 
-    async def run_retention_maintenance(self, *, audit_db: Any | None = None) -> dict[str, int]:
+    @_storage_worker()
+    def run_retention_maintenance(self, *, audit_db: Any | None = None) -> dict[str, int]:
         """Enforce ACP TTL and hard-delete retention policies."""
         sessions_evicted = self._db.evict_expired_sessions()
         sessions_purged = self._db.purge_retained_sessions(
@@ -409,15 +475,18 @@ class ACPSessionStore:
             "audit_events_purged": int(audit_events_purged),
         }
 
-    async def check_session_quota(self, user_id: int) -> dict[str, Any] | None:
+    @_storage_worker()
+    def check_session_quota(self, user_id: int) -> dict[str, Any] | None:
         """Check if user can create a new session. Returns None if ok, or error dict."""
         return self._db.check_session_quota(user_id)
 
-    async def check_token_quota(self, session_id: str) -> dict[str, Any] | None:
+    @_storage_worker()
+    def check_token_quota(self, session_id: str) -> dict[str, Any] | None:
         """Check if a session has exceeded its token quota. Returns None if ok."""
         return self._db.check_token_quota(session_id)
 
-    async def get_quota_status(self, user_id: int, session_id: str | None = None) -> dict[str, Any]:
+    @_storage_worker()
+    def get_quota_status(self, user_id: int, session_id: str | None = None) -> dict[str, Any]:
         """Get current quota usage for a user/session."""
         result = self._db.get_quota_status(user_id, session_id=session_id)
         # Add TTL fields that the DB layer doesn't include
@@ -427,7 +496,8 @@ class ACPSessionStore:
 
     # -- Session CRUD -------------------------------------------------------
 
-    async def register_session(
+    @_storage_worker(creates_session=True)
+    def register_session(
         self,
         session_id: str,
         user_id: int,
@@ -452,6 +522,8 @@ class ACPSessionStore:
         model: str | None = None,
         token_budget: int | None = None,
         auto_terminate_at_budget: bool = False,
+        *,
+        enforce_quota: bool = False,
     ) -> SessionRecord:
         d = self._db.register_session(
             session_id=session_id,
@@ -477,11 +549,13 @@ class ACPSessionStore:
             model=model,
             token_budget=token_budget,
             auto_terminate_at_budget=auto_terminate_at_budget,
+            enforce_quota=enforce_quota,
         )
         logger.debug("Registered ACP session {} for user {}", session_id, user_id)
         return self._dict_to_record(d)
 
-    async def update_session_budget(
+    @_storage_worker()
+    def update_session_budget(
         self,
         session_id: str,
         token_budget: int | None,
@@ -493,16 +567,18 @@ class ACPSessionStore:
         )
         if not updated:
             return None
-        return await self.get_session(session_id)
+        return self._read_session(session_id, include_messages=True)
 
-    async def check_and_enforce_budget(self, session_id: str) -> bool:
+    @_storage_worker()
+    def check_and_enforce_budget(self, session_id: str) -> bool:
         """Check if session has exceeded its token budget.
 
         Returns True if the session was terminated due to budget exhaustion.
         """
         return self._db.check_budget_and_terminate(session_id)
 
-    async def update_policy_snapshot_state(
+    @_storage_worker()
+    def update_policy_snapshot_state(
         self,
         session_id: str,
         *,
@@ -522,9 +598,10 @@ class ACPSessionStore:
             policy_provenance_summary=policy_provenance_summary,
             policy_refresh_error=policy_refresh_error,
         )
-        return await self.get_session(session_id)
+        return self._read_session(session_id, include_messages=False)
 
-    async def close_session(self, session_id: str) -> None:
+    @_storage_worker()
+    def close_session(self, session_id: str) -> None:
         self._db.close_session(session_id)
 
     async def record_prompt(
@@ -535,26 +612,50 @@ class ACPSessionStore:
         *, assistant_text: str | None = None,
     ) -> SessionTokenUsage | None:
         """Record a prompt+response exchange and accumulate token usage."""
-        async with self._lock:
-            usage_dict = self._db.record_prompt(session_id, prompt, result, assistant_text=assistant_text)
-            if usage_dict is None:
-                return None
+        async with self._session_lock(session_id):
+            return await self._record_prompt(session_id, prompt, result, assistant_text=assistant_text)
 
-            return SessionTokenUsage(
-                prompt_tokens=usage_dict["prompt_tokens"],
-                completion_tokens=usage_dict["completion_tokens"],
-                total_tokens=usage_dict["total_tokens"],
-            )
+    @_storage_worker()
+    def _record_prompt(
+        self,
+        session_id: str,
+        prompt: list[dict[str, Any]],
+        result: dict[str, Any],
+        *, assistant_text: str | None = None,
+    ) -> SessionTokenUsage | None:
+        """Record a prompt+response exchange and accumulate token usage."""
+        usage_dict = self._db.record_prompt(session_id, prompt, result, assistant_text=assistant_text)
+        if usage_dict is None:
+            return None
 
-    async def get_session(self, session_id: str) -> SessionRecord | None:
+        return SessionTokenUsage(
+            prompt_tokens=usage_dict["prompt_tokens"],
+            completion_tokens=usage_dict["completion_tokens"],
+            total_tokens=usage_dict["total_tokens"],
+        )
+
+    @_storage_worker()
+    def get_session_metadata(self, session_id: str) -> SessionRecord | None:
+        """Read counters, policy and ownership without fetching the transcript."""
+        return self._read_session(session_id, include_messages=False)
+
+    @_storage_worker()
+    def get_session(self, session_id: str) -> SessionRecord | None:
+        """Load a full session for transcript consumers."""
+        return self._read_session(session_id, include_messages=True)
+
+    def _read_session(self, session_id: str, *, include_messages: bool) -> SessionRecord | None:
         d = self._db.get_session(session_id)
         if d is None:
             return None
+        if not include_messages:
+            return self._dict_to_record(d)
         db_messages = self._db.get_messages(session_id)
         messages = self._db_messages_to_record_messages(db_messages)
         return self._dict_to_record(d, messages)
 
-    async def get_fork_lineage(self, session_id: str, *, max_depth: int = 50) -> list[str]:
+    @_storage_worker()
+    def get_fork_lineage(self, session_id: str, *, max_depth: int = 50) -> list[str]:
         """Walk the forked_from chain and return ancestor session IDs (oldest first)."""
         return self._db.get_fork_lineage(session_id, max_depth=max_depth)
 
@@ -563,28 +664,38 @@ class ACPSessionStore:
         session_id: str,
         prompt: list[dict[str, Any]],
     ) -> tuple[list[dict[str, Any]], bool]:
-        async with self._lock:
-            d = self._db.get_session(session_id)
-            if d is None or not d.get("needs_bootstrap"):
-                return copy.deepcopy(prompt), False
+        async with self._session_lock(session_id):
+            return await self._build_bootstrap_prompt(session_id, prompt)
 
-            db_messages = self._db.get_messages(session_id)
-            messages = self._db_messages_to_record_messages(db_messages)
+    @_storage_worker()
+    def _build_bootstrap_prompt(
+        self,
+        session_id: str,
+        prompt: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], bool]:
+        d = self._db.get_session(session_id)
+        if d is None or not d.get("needs_bootstrap"):
+            return copy.deepcopy(prompt), False
 
-            if not _messages_bootstrap_ready(messages):
-                self._db.set_bootstrap_ready(session_id, False)
-                raise ValueError("fork_not_resumable")
+        db_messages = self._db.get_messages(session_id)
+        messages = self._db_messages_to_record_messages(db_messages)
 
-            bootstrap_prompt = [
-                {"role": str(msg["role"]), "content": str(msg["content"])}
-                for msg in messages
-            ]
-            return bootstrap_prompt + copy.deepcopy(prompt), True
+        if not _messages_bootstrap_ready(messages):
+            self._db.set_bootstrap_ready(session_id, False)
+            raise ValueError("fork_not_resumable")
 
-    async def clear_bootstrap(self, session_id: str) -> None:
+        bootstrap_prompt = [
+            {"role": str(msg["role"]), "content": str(msg["content"])}
+            for msg in messages
+        ]
+        return bootstrap_prompt + copy.deepcopy(prompt), True
+
+    @_storage_worker()
+    def clear_bootstrap(self, session_id: str) -> None:
         self._db.clear_needs_bootstrap(session_id)
 
-    async def list_sessions(
+    @_storage_worker()
+    def list_sessions(
         self,
         *,
         user_id: int | None = None,
@@ -660,10 +771,11 @@ class ACPSessionStore:
             for row in rows_in_range
         ]
 
-    async def get_agent_usage_stats(self, *, range_days: int = 7) -> list[dict[str, Any]]:
+    @_storage_worker()
+    def get_agent_usage_stats(self, *, range_days: int = 7) -> list[dict[str, Any]]:
         """Return per-agent aggregated token usage for the last *range_days* days."""
         cutoff = (datetime.now(timezone.utc) - timedelta(days=range_days)).isoformat()
-        rows = await asyncio.to_thread(self._db.get_agent_usage_stats, since_iso=cutoff, by_model=True)
+        rows = self._db.get_agent_usage_stats(since_iso=cutoff, by_model=True)
         agents: dict[str, dict[str, Any]] = {}
         counts = ("invocation_count", "prompt_tokens", "completion_tokens", "total_tokens", "error_count")
         for row in rows:
@@ -699,21 +811,38 @@ class ACPSessionStore:
         name: str | None = None,
     ) -> SessionRecord | None:
         """Fork a session, copying messages up to message_index."""
-        async with self._lock:
-            with self._db.fork_session_transaction(
-                source_session_id, new_session_id, message_index, user_id, name,
-            ) as child:
-                if child is None:
-                    return None
-                messages = self._db_messages_to_record_messages(self._db.get_messages(new_session_id))
-                if not _messages_bootstrap_ready(messages):
-                    self._db.set_bootstrap_ready(new_session_id, False)
-                    child["bootstrap_ready"] = False
-                return self._dict_to_record(child, messages)
+        async with self._session_lock(source_session_id):
+            return await self._fork_session(source_session_id, new_session_id, message_index, user_id, name)
+
+    @_storage_worker(creates_session=True)
+    def _fork_session(
+        self,
+        source_session_id: str,
+        new_session_id: str,
+        message_index: int,
+        user_id: int,
+        name: str | None = None,
+    ) -> SessionRecord | None:
+        """Fork a session, copying messages up to message_index."""
+        with self._db.fork_session_transaction(
+            source_session_id, new_session_id, message_index, user_id, name,
+        ) as child:
+            if child is None:
+                return None
+            messages = self._db_messages_to_record_messages(self._db.get_messages(new_session_id))
+            if not _messages_bootstrap_ready(messages):
+                self._db.set_bootstrap_ready(new_session_id, False)
+                child["bootstrap_ready"] = False
+            return self._dict_to_record(child, messages)
 
     # -- Aggregation --------------------------------------------------------
 
-    async def get_agent_metrics(self) -> list[dict[str, Any]]:
+    async def get_realtime_stats(self) -> dict[str, Any]:
+        """Fetch the dashboard counters without loading historical sessions or pricing."""
+        return await asyncio.to_thread(self._db.get_realtime_stats)
+
+    @_storage_worker()
+    def get_agent_metrics(self) -> list[dict[str, Any]]:
         """Aggregate session metrics per agent type.
 
         Delegates to the SQLite backend for an efficient GROUP BY query,
@@ -746,7 +875,8 @@ class ACPSessionStore:
 
     # -- Run history queries ------------------------------------------------
 
-    async def list_runs(
+    @_storage_worker()
+    def list_runs(
         self,
         *,
         user_id: int | None = None,
@@ -776,7 +906,8 @@ class ACPSessionStore:
             "offset": offset,
         }
 
-    async def aggregate_runs(
+    @_storage_worker()
+    def aggregate_runs(
         self,
         *,
         user_id: int | None = None,
@@ -818,14 +949,16 @@ class ACPSessionStore:
 
     # -- Agent Config CRUD --------------------------------------------------
 
-    async def create_agent_config(self, data: dict[str, Any]) -> AgentConfig:
+    @_storage_worker()
+    def create_agent_config(self, data: dict[str, Any]) -> AgentConfig:
         """Persist an admin configuration separately from the ACP runtime registry."""
         created_at = datetime.now(timezone.utc).isoformat()
         config = AgentConfig(id=0, created_at=created_at, **data)
         config.id = self._db.create_admin_agent_config(data, created_at)
         return config
 
-    async def update_agent_config(self, config_id: int, data: dict[str, Any]) -> AgentConfig | None:
+    @_storage_worker()
+    def update_agent_config(self, config_id: int, data: dict[str, Any]) -> AgentConfig | None:
         """Replace only supplied operator-editable settings in the shared database."""
         settings = {
             key: value for key, value in data.items()
@@ -834,16 +967,19 @@ class ACPSessionStore:
         row = self._db.update_admin_agent_config(config_id, settings)
         return AgentConfig(**row) if row is not None else None
 
-    async def delete_agent_config(self, config_id: int) -> bool:
+    @_storage_worker()
+    def delete_agent_config(self, config_id: int) -> bool:
         """Delete the shared editor configuration by its stable ID."""
         return self._db.delete_admin_agent_config(config_id)
 
-    async def get_agent_config(self, config_id: int) -> AgentConfig | None:
+    @_storage_worker()
+    def get_agent_config(self, config_id: int) -> AgentConfig | None:
         """Read an editor configuration from the shared database."""
         row = self._db.get_admin_agent_config(config_id)
         return AgentConfig(**row) if row is not None else None
 
-    async def list_agent_configs(
+    @_storage_worker()
+    def list_agent_configs(
         self,
         *,
         org_id: int | None = None,
@@ -856,7 +992,8 @@ class ACPSessionStore:
 
     # -- Permission Policy CRUD --------------------------------------------
 
-    async def create_permission_policy(self, data: dict[str, Any]) -> PermissionPolicy:
+    @_storage_worker()
+    def create_permission_policy(self, data: dict[str, Any]) -> PermissionPolicy:
         import json as _json
         rules_raw = data.get("rules", [])
         rules_json = _json.dumps(rules_raw)
@@ -871,7 +1008,8 @@ class ACPSessionStore:
         row = self._db.get_permission_policy(policy_id)
         return self._db_row_to_permission_policy(row)  # type: ignore[arg-type]
 
-    async def update_permission_policy(self, policy_id: int, data: dict[str, Any]) -> PermissionPolicy | None:
+    @_storage_worker()
+    def update_permission_policy(self, policy_id: int, data: dict[str, Any]) -> PermissionPolicy | None:
         import json as _json
         kwargs: dict[str, Any] = {}
         for key in ("name", "description", "org_id", "team_id", "priority"):
@@ -892,10 +1030,12 @@ class ACPSessionStore:
             return None
         return self._db_row_to_permission_policy(row)
 
-    async def delete_permission_policy(self, policy_id: int) -> bool:
+    @_storage_worker()
+    def delete_permission_policy(self, policy_id: int) -> bool:
         return self._db.delete_permission_policy(policy_id)
 
-    async def list_permission_policies(
+    @_storage_worker()
+    def list_permission_policies(
         self,
         *,
         org_id: int | None = None,

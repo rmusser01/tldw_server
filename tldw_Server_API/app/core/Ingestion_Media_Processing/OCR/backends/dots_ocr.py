@@ -4,21 +4,22 @@ import importlib.util
 import json
 import os
 import shlex
-import subprocess
+import shutil
 import sys
 import tempfile
 
-from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.base import OCRBackend
-from tldw_Server_API.app.core.Utils.Utils import logging
-from tldw_Server_API.app.core.Utils.coercion import env_bool
+from tldw_Server_API.app.core.config_sections.ocr import ocr_cli_timeout
+from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.cli import TextCommandBackend, run_ocr_command
 from tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.runtime_support import image_payload
+from tldw_Server_API.app.core.Utils.coercion import env_bool
+from tldw_Server_API.app.core.Utils.Utils import logging
 
 
 def _vllm_uses_data_url() -> bool:
     return env_bool("DOTS_VLLM_USE_DATA_URL", default=True)
 
 
-class DotsOCRBackend(OCRBackend):
+class DotsOCRBackend(TextCommandBackend):
     """
     dots.ocr backend wrapper using the project-provided parser CLI.
 
@@ -26,7 +27,7 @@ class DotsOCRBackend(OCRBackend):
     `python -m dots_ocr.parser <image> --prompt <prompt>` to retrieve text.
 
     Assumptions/Requirements:
-    - dots.ocr is installed and importable as the `dots_ocr` package.
+    - Configure a vLLM endpoint, an executable override, or the `dots_ocr` package.
     - Its parser CLI can run in the current environment and is configured
       to use either vLLM or HuggingFace per the upstream installation docs.
 
@@ -39,13 +40,30 @@ class DotsOCRBackend(OCRBackend):
 
     @classmethod
     def available(cls) -> bool:
-        # Available if module importable OR a VLLM endpoint is configured
+        return bool(os.getenv("DOTS_VLLM_URL")) or cls._build_command("page.png") is not None
+
+    @staticmethod
+    def _build_command(img_path: str) -> list[str] | None:
+        """Resolve a shell-free override or the installed module without running either."""
+        override = os.getenv("DOTS_OCR_CMD")
+        if override:
+            try:
+                argv = shlex.split(override)
+                executable = shutil.which(argv[0]) if argv and argv[0] else None
+            except (OSError, ValueError):
+                executable = None
+            if executable:
+                return [executable, *argv[1:], img_path]
+            logging.warning("Invalid DOTS_OCR_CMD syntax or executable unavailable")
         try:
-            if os.getenv("DOTS_VLLM_URL"):
-                return True
-            return importlib.util.find_spec("dots_ocr") is not None
+            if importlib.util.find_spec("dots_ocr") is not None:
+                return [
+                    sys.executable or "python3", "-m", "dots_ocr.parser", img_path,
+                    "--prompt", os.getenv("DOTS_OCR_PROMPT", "prompt_ocr"),
+                ]
         except (AttributeError, ImportError, OSError, TypeError, ValueError):
-            return False
+            return None
+        return None
 
     def describe(self) -> dict:
         return {
@@ -57,18 +75,7 @@ class DotsOCRBackend(OCRBackend):
             "vllm_use_data_url": str(_vllm_uses_data_url()).lower(),
         }
 
-    def _build_command(self, img_path: str) -> list:
-        python_exe = sys.executable or "python3"
-        env_cmd = os.getenv("DOTS_OCR_CMD")
-        if env_cmd:
-            return shlex.split(env_cmd) + [img_path]
-        return [python_exe, "-m", "dots_ocr.parser", img_path, "--prompt", os.getenv("DOTS_OCR_PROMPT", "prompt_ocr")]
-
-    def ocr_image(self, image_bytes: bytes, lang: str | None = None) -> str:
-        if not self.available():
-            logging.warning("DotsOCRBackend not available: set DOTS_VLLM_URL or install dots_ocr module.")
-            return ""
-
+    def _recognize_page(self, image_bytes: bytes, lang: str | None = None) -> str:
         # If DOTS_VLLM_URL configured, use OpenAI-compatible endpoint
         if os.getenv("DOTS_VLLM_URL"):
             try:
@@ -79,6 +86,10 @@ class DotsOCRBackend(OCRBackend):
         # Write the image to a temporary PNG file and run the parser
         with tempfile.TemporaryDirectory(prefix="dots_ocr_") as tmpdir:
             img_path = os.path.join(tmpdir, "page.png")
+            cmd = self._build_command(img_path)
+            if cmd is None:
+                logging.warning("Dots OCR parser unavailable")
+                return ""
             try:
                 with open(img_path, "wb") as f:
                     f.write(image_bytes)
@@ -86,14 +97,8 @@ class DotsOCRBackend(OCRBackend):
                 logging.error(f"DotsOCRBackend: failed to write temp image: {e}", exc_info=True)
                 return ""
 
-            cmd = self._build_command(img_path)
             try:
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                proc = run_ocr_command(cmd, timeout=ocr_cli_timeout("dots"))
             except (OSError, ValueError) as e:
                 logging.error(f"DotsOCRBackend: parser invocation failed: {e}", exc_info=True)
                 return ""

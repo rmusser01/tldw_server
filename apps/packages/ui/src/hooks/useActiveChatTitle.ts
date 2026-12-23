@@ -125,6 +125,7 @@ export function useActiveChatTitle() {
     owner.saving = true;
     refresh();
     const nextTitle = value.trim() || 'Untitled';
+    let resolvedTitle = nextTitle;
     let snapshot: Awaited<ReturnType<typeof loadServicePromptSnapshot>> | undefined;
     try {
       if (serverChatId) {
@@ -149,18 +150,29 @@ export function useActiveChatTitle() {
         );
         if (!isCurrent() || snapshot.scopeSignal.aborted) return;
         const state = useStoreMessageOption.getState();
-        state.setServerChatTitle(saved.title || nextTitle);
+        resolvedTitle = saved.title || nextTitle;
+        state.setServerChatTitle(resolvedTitle);
         if (typeof saved.version === 'number') state.setServerChatVersion(saved.version);
       }
       if (!isCurrent()) return;
-      await runChatPersistenceTransaction(snapshot?.scopeSignal ?? owner.controller.signal, () =>
-        updateHistory(historyId, nextTitle)
-      );
+      try {
+        const updated = await runChatPersistenceTransaction(
+          snapshot?.scopeSignal ?? owner.controller.signal,
+          () => updateHistory(historyId, resolvedTitle),
+          undefined,
+          isCurrent
+        );
+        if (updated === 0) throw new Error('Chat history is unavailable on this device');
+      } catch (error) {
+        if (!isCurrent() || snapshot?.scopeSignal.aborted) return;
+        if (!serverChatId) throw error;
+        return { deviceCopyFailed: true };
+      }
     } finally {
       snapshot?.release();
       owner.saving = false;
       if (active.current === owner) refresh();
     }
   };
-  return { title, renameTitle, owner, ready };
+  return { title, renameTitle, owner, ready, isCurrent };
 }

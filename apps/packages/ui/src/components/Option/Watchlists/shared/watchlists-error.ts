@@ -1,4 +1,6 @@
 import { formatErrorMessage } from "@/utils/format-error-message"
+import { createServicePromptScopeChangedError } from "@/services/tldw/service-prompt-scope-error"
+import { UndoOutcomeError } from "@/utils/server-error-message"
 
 type ErrorSeverity = "warning" | "error"
 type ErrorKind =
@@ -17,6 +19,9 @@ type Translator = (...args: any[]) => unknown
 
 const toText = (value: unknown, fallback = ""): string =>
   typeof value === "string" && value.trim().length > 0 ? value : fallback
+
+export const createWatchlistsUndoScopeChangedError = () =>
+  Object.assign(createServicePromptScopeChangedError("Watchlists account changed"), { name: "AbortError" })
 
 export interface WatchlistsMappedError {
   kind: ErrorKind
@@ -180,11 +185,30 @@ const isGeneric = (value: string): boolean => {
   )
 }
 
+const isPublishedTemplateReadOnlyError = (status: number | null, rawMessage: string): boolean => {
+  const normalized = rawMessage.toLowerCase()
+  return (
+    normalized.includes("published_template_read_only") ||
+    (status === 403 && normalized.includes("published") && normalized.includes("read-only"))
+  )
+}
+
 const getNextStep = (
   kind: ErrorKind,
   t: Translator,
-  context: string
+  context: string,
+  status?: number | null,
+  rawMessage = ""
 ): string => {
+  if (isPublishedTemplateReadOnlyError(status ?? null, rawMessage)) {
+    return toText(
+      t(
+        "watchlists:errors.next.publishedTemplateReadOnly",
+        "Published default templates are read-only. Use Save as copy to create an editable template."
+      ),
+      "Published default templates are read-only. Use Save as copy to create an editable template."
+    )
+  }
   if (kind === "auth") {
     return toText(
       t(
@@ -285,6 +309,19 @@ const getNextStep = (
   )
 }
 
+export const toWatchlistsUndoError = (error: unknown, t: Translator, context: string): unknown => {
+  switch (getWatchlistsErrorStatus(error)) {
+    case 404:
+      return new UndoOutcomeError(getNextStep("not_found", t, context))
+    case 410: {
+      const fallback = "This Undo window ended. Refresh the list to see the latest changes."
+      return new UndoOutcomeError(toText(t("common:undo.expired", fallback), fallback))
+    }
+    default:
+      return error
+  }
+}
+
 export const mapWatchlistsError = (
   error: unknown,
   options: MapWatchlistsErrorOptions
@@ -309,7 +346,7 @@ export const mapWatchlistsError = (
     }),
     `Could not ${operation} ${context}.`
   )
-  const nextStep = getNextStep(kind, t, context)
+  const nextStep = getNextStep(kind, t, context, status, rawMessage)
   const details = isGeneric(rawMessage)
     ? ""
     : toText(

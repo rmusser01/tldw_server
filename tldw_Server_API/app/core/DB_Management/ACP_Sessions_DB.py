@@ -10,8 +10,11 @@ import json
 import os
 import sqlite3
 import threading
+import time
+import uuid
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -24,7 +27,21 @@ from tldw_Server_API.app.core.DB_Management.sqlite_policy import (
 )
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
-_SCHEMA_VERSION = 18
+_SCHEMA_VERSION = 20
+_WEBHOOK_WINDOW_SECONDS = 60
+_WEBHOOK_RECEIPT_SECONDS = 300
+
+
+@dataclass(frozen=True)
+class WebhookAdmission:
+    """A delivery decision or a fenced right to submit one Scheduler task."""
+
+    status: str
+    handoff_key: str | None = None
+    claim_id: str | None = None
+    task_id: str | None = None
+
+
 
 _SCHEMA_SQL = """\
 CREATE TABLE IF NOT EXISTS sessions (
@@ -178,6 +195,19 @@ CREATE TABLE IF NOT EXISTS webhook_triggers (
 CREATE INDEX IF NOT EXISTS idx_webhook_triggers_owner
     ON webhook_triggers(owner_user_id);
 
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+    trigger_id TEXT NOT NULL REFERENCES webhook_triggers(id) ON DELETE CASCADE,
+    delivery_hash TEXT NOT NULL,
+    handoff_key TEXT NOT NULL UNIQUE,
+    claim_id TEXT,
+    admitted_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    task_id TEXT,
+    PRIMARY KEY (trigger_id, delivery_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_expiry ON webhook_deliveries(expires_at);
+CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_window ON webhook_deliveries(trigger_id, admitted_at);
+
 CREATE TABLE IF NOT EXISTS config_templates (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -256,6 +286,99 @@ def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _reported_usage(result: dict[str, Any]) -> tuple[int, int, int]:
+    """Read provider counters, including an independently reported total."""
+    usage = result.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+
+    def reported_tokens(*names: str) -> int | None:
+        for name in names:
+            value = usage.get(name)
+            if type(value) is int and value >= 0:
+                return value
+        return None
+
+    p_tokens = reported_tokens("prompt_tokens", "input_tokens", "inputTokens") or 0
+    c_tokens = reported_tokens("completion_tokens", "output_tokens", "outputTokens") or 0
+    reported_total = reported_tokens("total_tokens", "totalTokens")
+    t_tokens = reported_total if reported_total is not None else p_tokens + c_tokens
+    return p_tokens, c_tokens, t_tokens
+
+
+def _add_daily_usage(
+    conn: sqlite3.Connection, session_id: str, day: str, prompt: int, completion: int, total: int,
+) -> None:
+    """Accumulate this session's UTC bucket in the same transaction as its lifetime counters."""
+    if prompt or completion or total:
+        conn.execute(
+            """INSERT INTO session_daily_usage (usage_day, session_id, prompt, completion, total)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT (usage_day, session_id) DO UPDATE SET
+                   prompt = prompt + excluded.prompt, completion = completion + excluded.completion,
+                   total = total + excluded.total""",
+            (day, session_id, prompt, completion, total),
+        )
+
+
+def _backfill_current_day(conn: sqlite3.Connection) -> None:
+    """Recover v18 usage attributable to the current day at cutover."""
+    today = _utcnow_iso()[:10]
+
+    def utc_day(value: str | None) -> str | None:
+        stamp = parse_iso_utc(value)
+        return stamp.date().isoformat() if stamp is not None else None
+
+    conn.create_function("acp_migration_utc_day", 1, utc_day, deterministic=True)
+    try:
+        # A session wholly within this UTC day has exact counters, including
+        # legacy direct updates and excluding any inherited fork transcript.
+        conn.execute(
+            """INSERT INTO session_daily_usage (usage_day, session_id, prompt, completion, total)
+               SELECT ?, session_id, prompt_tokens, completion_tokens, total_tokens FROM sessions
+               WHERE acp_migration_utc_day(created_at) = ? AND acp_migration_utc_day(last_activity_at) = ?
+                 AND (prompt_tokens != 0 OR completion_tokens != 0 OR total_tokens != 0)""",
+            (today, today, today),
+        )
+        # The activity timestamp can move backwards when writers commit out of
+        # order. Attribute spanning sessions by retained provider responses.
+        rows = conn.execute(
+            """SELECT s.session_id, s.created_at, s.forked_from, m.timestamp, m.raw_data, EXISTS (
+                   SELECT 1 FROM session_messages AS following
+                   WHERE following.session_id = m.session_id AND following.message_index = m.message_index + 1
+                     AND following.timestamp = m.timestamp
+               ) AS followed_in_exchange
+               FROM session_messages AS m JOIN sessions AS s ON s.session_id = m.session_id
+               WHERE m.role = 'assistant' AND m.raw_data IS NOT NULL AND acp_migration_utc_day(m.timestamp) = ?
+                 AND NOT coalesce(acp_migration_utc_day(s.created_at) = ?
+                                  AND acp_migration_utc_day(s.last_activity_at) = ?, 0)
+                 AND (s.prompt_tokens != 0 OR s.completion_tokens != 0 OR s.total_tokens != 0)
+                 AND NOT EXISTS (
+                     SELECT 1 FROM session_messages AS parent
+                     WHERE parent.session_id = s.forked_from AND parent.message_index = m.message_index
+                       AND parent.timestamp = m.timestamp AND parent.raw_data = m.raw_data
+                 )""", (today, today, today),
+        )
+        for row in rows:
+            if row["forked_from"]:
+                created = parse_iso_utc(row["created_at"])
+                stamp = parse_iso_utc(row["timestamp"])
+                if created is None or stamp is None or stamp <= created:
+                    continue
+            try:
+                result = json.loads(row["raw_data"])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(result, dict):
+                continue
+            # v18 had no exchange marker. An assistant-role object followed at
+            # the same timestamp may be caller-supplied prompt history.
+            if result.get("role") == "assistant" and row["followed_in_exchange"]:
+                continue
+            _add_daily_usage(conn, row["session_id"], today, *_reported_usage(result))
+    finally:
+        conn.create_function("acp_migration_utc_day", 1, None)
+
+
 def _session_expired(
     created_at: str, last_activity_at: str | None, now_iso: str, ttl: int, max_duration: int,
 ) -> bool:
@@ -323,6 +446,14 @@ def _ensure_config_template_unique_index(conn: sqlite3.Connection) -> None:
         ON config_templates(name, scope, COALESCE(scope_id, ''))
         """
     )
+
+
+class SessionQuotaExceeded(Exception):
+    """The final session slot was taken before this registration acquired its write lock."""
+
+    def __init__(self, detail: dict[str, Any]) -> None:
+        super().__init__(detail["message"])
+        self.detail = detail
 
 
 class ACPSessionsDB:
@@ -709,6 +840,18 @@ class ACPSessionsDB:
                 ACPSessionsDB._upgrade_schema_v16(conn)
             if current_version < 17:
                 ACPSessionsDB._upgrade_schema_v17(conn)
+            if current_version < 19:
+                execute_sqlite_schema(conn, """
+                    CREATE TABLE IF NOT EXISTS session_daily_usage (
+                        usage_day TEXT NOT NULL,
+                        session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                        prompt INTEGER NOT NULL, completion INTEGER NOT NULL, total INTEGER NOT NULL,
+                        PRIMARY KEY (usage_day, session_id)
+                    ) WITHOUT ROWID;
+                    CREATE INDEX IF NOT EXISTS idx_daily_usage_session ON session_daily_usage(session_id);
+                    CREATE INDEX IF NOT EXISTS idx_sessions_active ON sessions(status) WHERE status = 'active';
+                """)
+                _backfill_current_day(conn)
 
     @staticmethod
     def _upgrade_schema_v16(conn: sqlite3.Connection) -> None:
@@ -810,46 +953,54 @@ class ACPSessionsDB:
         model: str | None = None,
         token_budget: int | None = None,
         auto_terminate_at_budget: bool = False,
+        *,
+        enforce_quota: bool = False,
     ) -> dict[str, Any]:
         """Insert a new session record and return it as a dict."""
         conn = self._get_conn()
         now = _utcnow_iso()
-        conn.execute(
-            """
-            INSERT INTO sessions (
-                session_id, user_id, agent_type, name, status, cwd,
-                created_at, last_activity_at,
-                tags, mcp_servers,
-                persona_id, workspace_id, workspace_group_id, scope_snapshot_id,
-                sandbox_session_id, sandbox_run_id,
-                policy_snapshot_version, policy_snapshot_fingerprint, policy_snapshot_refreshed_at,
-                policy_summary, policy_provenance_summary, policy_refresh_error,
-                forked_from, needs_bootstrap, model,
-                token_budget, auto_terminate_at_budget
-            ) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                session_id, user_id, agent_type, name, cwd,
-                now, now,
-                json.dumps(tags or []),
-                json.dumps(mcp_servers or []),
-                persona_id, workspace_id, workspace_group_id, scope_snapshot_id,
-                sandbox_session_id, sandbox_run_id,
-                policy_snapshot_version,
-                policy_snapshot_fingerprint,
-                policy_snapshot_refreshed_at,
-                json.dumps(policy_summary) if policy_summary is not None else None,
-                json.dumps(policy_provenance_summary)
-                if policy_provenance_summary is not None
-                else None,
-                policy_refresh_error,
-                forked_from, int(needs_bootstrap),
-                model,
-                token_budget,
-                int(auto_terminate_at_budget),
-            ),
-        )
-        conn.commit()
+        with conn:
+            if enforce_quota:
+                # The preflight count can change while a runner opens its session.
+                conn.execute("BEGIN IMMEDIATE")
+                quota_error = self.check_session_quota(user_id)
+                if quota_error is not None:
+                    raise SessionQuotaExceeded(quota_error)
+            conn.execute(
+                """
+                INSERT INTO sessions (
+                    session_id, user_id, agent_type, name, status, cwd,
+                    created_at, last_activity_at,
+                    tags, mcp_servers,
+                    persona_id, workspace_id, workspace_group_id, scope_snapshot_id,
+                    sandbox_session_id, sandbox_run_id,
+                    policy_snapshot_version, policy_snapshot_fingerprint, policy_snapshot_refreshed_at,
+                    policy_summary, policy_provenance_summary, policy_refresh_error,
+                    forked_from, needs_bootstrap, model,
+                    token_budget, auto_terminate_at_budget
+                ) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id, user_id, agent_type, name, cwd,
+                    now, now,
+                    json.dumps(tags or []),
+                    json.dumps(mcp_servers or []),
+                    persona_id, workspace_id, workspace_group_id, scope_snapshot_id,
+                    sandbox_session_id, sandbox_run_id,
+                    policy_snapshot_version,
+                    policy_snapshot_fingerprint,
+                    policy_snapshot_refreshed_at,
+                    json.dumps(policy_summary) if policy_summary is not None else None,
+                    json.dumps(policy_provenance_summary)
+                    if policy_provenance_summary is not None
+                    else None,
+                    policy_refresh_error,
+                    forked_from, int(needs_bootstrap),
+                    model,
+                    token_budget,
+                    int(auto_terminate_at_budget),
+                ),
+            )
         return self.get_session(session_id)  # type: ignore[return-value]
 
     def update_policy_snapshot_state(
@@ -1323,20 +1474,8 @@ class ACPSessionsDB:
             inserted += 1
 
             # Extract token usage
-            usage = result.get("usage")
-            usage = usage if isinstance(usage, dict) else {}
-
-            def reported_tokens(*names: str) -> int | None:
-                for name in names:
-                    value = usage.get(name)
-                    if type(value) is int and value >= 0:
-                        return value
-                return None
-
-            p_tokens = reported_tokens("prompt_tokens", "input_tokens", "inputTokens") or 0
-            c_tokens = reported_tokens("completion_tokens", "output_tokens", "outputTokens") or 0
-            reported_total = reported_tokens("total_tokens", "totalTokens")
-            t_tokens = reported_total if reported_total is not None else p_tokens + c_tokens
+            p_tokens, c_tokens, t_tokens = _reported_usage(result)
+            _add_daily_usage(conn, session_id, now[:10], p_tokens, c_tokens, t_tokens)
 
             # A later valid exchange cannot repair an earlier gap in the transcript.
             conn.execute(
@@ -1425,20 +1564,33 @@ class ACPSessionsDB:
         completion_tokens: int,
     ) -> None:
         """Directly increment token counters for a session."""
-        conn = self._get_conn()
         total = prompt_tokens + completion_tokens
-        conn.execute(
-            """
-            UPDATE sessions SET
-                prompt_tokens = prompt_tokens + ?,
-                completion_tokens = completion_tokens + ?,
-                total_tokens = total_tokens + ?,
-                last_activity_at = ?
-            WHERE session_id = ?
-            """,
-            (prompt_tokens, completion_tokens, total, _utcnow_iso(), session_id),
-        )
-        conn.commit()
+        now = _utcnow_iso()
+        with self._transaction() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE sessions SET
+                    prompt_tokens = prompt_tokens + ?,
+                    completion_tokens = completion_tokens + ?,
+                    total_tokens = total_tokens + ?,
+                    last_activity_at = ?
+                WHERE session_id = ?
+                """,
+                (prompt_tokens, completion_tokens, total, now, session_id),
+            )
+            if cursor.rowcount:
+                _add_daily_usage(conn, session_id, now[:10], prompt_tokens, completion_tokens, total)
+
+    def get_realtime_stats(self) -> dict[str, Any]:
+        """Read active sessions and today's UTC usage in one SQLite snapshot."""
+        row = self._get_conn().execute(
+            """SELECT (SELECT count(*) FROM sessions WHERE status = 'active') AS active_sessions,
+                      coalesce(sum(prompt), 0) AS prompt, coalesce(sum(completion), 0) AS completion,
+                      coalesce(sum(total), 0) AS total
+               FROM session_daily_usage WHERE usage_day = ?""", (_utcnow_iso()[:10],),
+        ).fetchone()
+        return {"active_sessions": row["active_sessions"],
+                "tokens_today": {name: row[name] for name in ("prompt", "completion", "total")}}
 
     def update_session_budget(
         self,
@@ -1964,7 +2116,9 @@ class ACPSessionsDB:
                 "INSERT INTO admin_agent_configs (settings, created_at) VALUES (?, ?)",
                 (json.dumps(settings), created_at),
             )
-            return int(cursor.lastrowid)
+            if cursor.lastrowid is None:
+                raise sqlite3.DatabaseError("Insert did not return a row ID")
+            return cursor.lastrowid
 
     def get_admin_agent_config(self, config_id: int) -> dict[str, Any] | None:
         """Fetch one editor configuration with its original settings."""
@@ -2202,6 +2356,69 @@ class ACPSessionsDB:
     # ------------------------------------------------------------------
     # Webhook trigger CRUD
     # ------------------------------------------------------------------
+
+    def claim_webhook_delivery(
+        self,
+        trigger_id: str,
+        delivery_hash: str,
+        *,
+        max_per_minute: int,
+        now: float | None = None,
+    ) -> WebhookAdmission:
+        """Serialize duplicate checks and admission without holding a lock across submission."""
+        with self._transaction() as conn:
+            # Write first to serialize readers on other connections, even if nothing expired.
+            current = time.time() if now is None else now
+            conn.execute("DELETE FROM webhook_deliveries WHERE expires_at <= ?", (current,))
+            cutoff = current - _WEBHOOK_WINDOW_SECONDS
+            row = conn.execute(
+                "SELECT * FROM webhook_deliveries WHERE trigger_id = ? AND delivery_hash = ?",
+                (trigger_id, delivery_hash),
+            ).fetchone()
+            if row and row["task_id"] is not None:
+                return WebhookAdmission("accepted", task_id=row["task_id"])
+            if row and row["admitted_at"] > cutoff:
+                if row["claim_id"] is not None:
+                    return WebhookAdmission("pending")
+                # A known failure retries in the same rate slot, even at a limit of one.
+            else:
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM webhook_deliveries WHERE trigger_id = ? AND admitted_at > ?",
+                    (trigger_id, cutoff),
+                ).fetchone()[0]
+                if count >= max_per_minute:
+                    return WebhookAdmission("limited")
+
+            handoff_key = row["handoff_key"] if row else f"acp-webhook:{uuid.uuid4().hex}"
+            claim_id = uuid.uuid4().hex
+            conn.execute(
+                """
+                INSERT INTO webhook_deliveries
+                    (trigger_id, delivery_hash, handoff_key, claim_id, admitted_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(trigger_id, delivery_hash) DO UPDATE SET
+                    claim_id = excluded.claim_id,
+                    admitted_at = excluded.admitted_at,
+                    expires_at = excluded.expires_at
+                """,
+                (trigger_id, delivery_hash, handoff_key, claim_id, current, current + _WEBHOOK_RECEIPT_SECONDS),
+            )
+            return WebhookAdmission("claimed", handoff_key=handoff_key, claim_id=claim_id)
+
+    def finish_webhook_delivery(
+        self, claim: WebhookAdmission, *, task_id: str | None, now: float | None = None,
+    ) -> bool:
+        """Record acceptance or release a failed claim, retaining its retry key."""
+        current = time.time() if now is None else now
+        with self._transaction() as conn:
+            updated = conn.execute(
+                """
+                UPDATE webhook_deliveries SET task_id = ?, claim_id = NULL, expires_at = ?
+                WHERE handoff_key = ? AND claim_id = ?
+                """,
+                (task_id, current + _WEBHOOK_RECEIPT_SECONDS, claim.handoff_key, claim.claim_id),
+            )
+            return updated.rowcount == 1
 
     def create_webhook_trigger(
         self,
