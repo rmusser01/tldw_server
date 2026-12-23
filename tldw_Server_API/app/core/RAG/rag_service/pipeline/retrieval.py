@@ -7,7 +7,7 @@ import sqlite3
 import time
 from dataclasses import replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
@@ -15,6 +15,7 @@ from .query_prep import embed_hypothesis
 from .run_config import RagRunConfig
 
 if TYPE_CHECKING:
+    from ..database_retrievers import MediaDBRetriever
     from .run_state import PipelineState
 
 
@@ -315,7 +316,7 @@ async def merge_hyde_and_variants(rcfg: RagRunConfig, state: "PipelineState") ->
         try:
             media_retr = state.retriever.retrievers.get(up.DataSource.MEDIA_DB)
             if media_retr and hasattr(media_retr, "retrieve_hybrid"):
-                if state.hyde_query and media_retr._uses_selected_chroma():
+                if state.hyde_query and cast("MediaDBRetriever", media_retr)._uses_selected_chroma():
                     hyde_docs = await state.retriever.retrieve(
                         query=state.hyde_query,
                         sources=[up.DataSource.MEDIA_DB],

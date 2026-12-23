@@ -92,10 +92,6 @@ class EarlyReturn(Exception):
 class PipelineState:
     """One call's mutable state; ``rcfg`` is the frozen configuration it started from."""
 
-    documents: list[up.Document]
-    vector_selection: "VectorSelection | None"
-    hyde_query: str | None
-
     __slots__: tuple[str, ...] = (
         "rcfg",
         "adaptive_time_budget_sec",
@@ -313,6 +309,7 @@ class PipelineState:
         gated_generation: bool
         generation_start: float
         generator: AnswerGeneratorType
+        hyde_query: str | None
         hyde_vector: list[float] | None
         include_rerank_snapshots: bool
         job_budget: ClaimsJobBudget | None
@@ -335,6 +332,7 @@ class PipelineState:
         skip_claims_due_to_groundedness: bool
         standard_evidence_coordinated: bool
         start_time: float
+        vector_selection: VectorSelection | None
         vres: VerificationOutcome
 
     def __init__(self, rcfg: RagRunConfig) -> None:

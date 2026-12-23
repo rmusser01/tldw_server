@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
@@ -178,6 +178,14 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                             chunk_language=rcfg.processing.chunk_language,
                         )
                         data_sources = list(state.resolved_data_sources)
+                        scope_ids: dict[str, Any] = (
+                            {
+                                "allowed_media_ids": rcfg.scope.include_media_ids,
+                                "allowed_note_ids": rcfg.scope.include_note_ids,
+                            }
+                            if state.vector_selection is not None
+                            else {}
+                        )
 
                         new_docs = await state.retriever.retrieve(
                             query=rewritten_query,
@@ -186,14 +194,7 @@ async def run_rewrite_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
                             source_failures=state.source_failures,
                             index_namespace=state.retrieval_index_namespace,
                             retrieval_plan=state.retrieval_plan_for(rewritten_query),
-                            **(
-                                {
-                                    "allowed_media_ids": rcfg.scope.include_media_ids,
-                                    "allowed_note_ids": rcfg.scope.include_note_ids,
-                                }
-                                if state.vector_selection is not None
-                                else {}
-                            ),
+                            **scope_ids,
                         )
 
                         new_docs = state.filter_vector_selection(new_docs)
