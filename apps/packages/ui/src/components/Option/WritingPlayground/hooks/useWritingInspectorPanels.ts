@@ -103,6 +103,7 @@ export function useWritingInspectorPanels(deps: UseWritingInspectorPanelsDeps) {
   const [libraryOpen, setLibraryOpen] = React.useState(
     !(activeSessionId && isCompact)
   )
+  const pinnedLibraryOpenRef = React.useRef(true)
   const [inspectorOpen, setInspectorOpen] = React.useState(false)
   const [activeInspectorTab, setActiveInspectorTab] =
     React.useState<InspectorTabKey>("sampling")
@@ -119,14 +120,18 @@ export function useWritingInspectorPanels(deps: UseWritingInspectorPanelsDeps) {
     const onResize = () => {
       const nextMode = readLayoutMode()
       setLayoutMode(nextMode)
+      if (nextMode === layoutMode) return
       // Set together, so the pinned list never reappears as an open drawer.
-      if (nextMode === "compact" && !isCompact && activeSessionId) {
-        setLibraryOpen(false)
+      if (nextMode === "compact") {
+        pinnedLibraryOpenRef.current = libraryOpen
+        if (activeSessionId) setLibraryOpen(false)
+      } else {
+        setLibraryOpen(pinnedLibraryOpenRef.current)
       }
     }
     window.addEventListener("resize", onResize)
     return () => window.removeEventListener("resize", onResize)
-  }, [activeSessionId, isCompact])
+  }, [activeSessionId, layoutMode, libraryOpen])
 
   // --- Token inspector ---
   const [tokenCountResult, setTokenCountResult] =
