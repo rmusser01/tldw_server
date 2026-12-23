@@ -1,3 +1,4 @@
+import { normalizeDashboardHealthStatus } from '../../../lib/dashboard-health';
 import { expect, test } from './helpers/fixtures';
 
 test.describe('Dependencies', () => {
@@ -20,7 +21,6 @@ test.describe('Dependencies', () => {
     const response = await dependencyRead;
     expect(response.ok()).toBe(true);
     const { items } = await response.json() as { items: { name: string; status: string }[] };
-    const { normalizeDashboardHealthStatus } = await import('../../../lib/dashboard-health');
     for (const name of ['AuthNZ Database', 'ChaChaNotes', 'Workflows Engine', 'Embeddings Service', 'Metrics Registry']) {
       const item = items.find((dependency) => dependency.name === name);
       expect(item, name).toBeDefined();
