@@ -445,7 +445,6 @@ shards:
       - tldw_Server_API/tests/ChaChaNotesDB/test_conversation_*.py
   chacha-content-persona:
     paths:
-      - tldw_Server_API/tests/Workspaces/test_research_quick_note_links.py
       - tldw_Server_API/tests/ChaChaNotesDB/test_flashcard*.py
       - tldw_Server_API/tests/ChaChaNotesDB/test_note_*.py
       - tldw_Server_API/tests/ChaChaNotesDB/test_notes_provenance.py
@@ -464,6 +463,11 @@ shards:
       - tldw_Server_API/tests/ChaChaNotesDB/test_notes_organization_migration_v57.py
       - tldw_Server_API/tests/ChaChaNotesDB/test_web_clipper_migration_v56.py
       - tldw_Server_API/tests/ChaChaNotesDB/test_web_clipper_postgres_tenancy.py
+      - tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
+  # tests/Workspaces outgrew chacha-content-persona: together they reached 2,626 cases and 57 min.
+  chacha-workspaces:
+    paths:
+      - tldw_Server_API/tests/Workspaces/test_research_quick_note_links.py
       - tldw_Server_API/tests/ChaChaNotesDB/test_workspace_assistant_defaults_db.py
       - tldw_Server_API/tests/ChaChaNotesDB/test_workspace_resource_memberships_db.py
       - tldw_Server_API/tests/ChaChaNotesDB/test_workspace_source_saved_views_db.py
@@ -492,7 +496,6 @@ shards:
       - tldw_Server_API/tests/Workspaces/test_scratch_diff_pty_worktree_horizon3.py
       - tldw_Server_API/tests/Workspaces/test_workspace_instructions_and_rls_horizon3.py
       - tldw_Server_API/tests/Workspaces/test_workspace_tool_preview.py
-      - tldw_Server_API/tests/ChaChaNotesDB/test_writing_playground_db.py
       - tldw_Server_API/tests/Workspaces/test_workspace_upsert_owner_boundary.py
       - tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py
   # Cold ChaCha bootstraps stay in chacha-core-stores; split remaining database cases.
@@ -522,9 +525,13 @@ shards:
   db-management-o-r:
     paths:
       - tldw_Server_API/tests/DB_Management/test_[o-r]*.py
-  db-management-s-z:
+  # ~1500 cases ran 53 of 57 minutes as one shard.
+  db-management-s-v:
     paths:
-      - tldw_Server_API/tests/DB_Management/test_[s-z]*.py
+      - tldw_Server_API/tests/DB_Management/test_[s-v]*.py
+  db-management-w-z:
+    paths:
+      - tldw_Server_API/tests/DB_Management/test_[w-z]*.py
   db-privileges:
     paths:
       - tldw_Server_API/tests/DB
