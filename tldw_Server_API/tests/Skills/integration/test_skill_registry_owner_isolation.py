@@ -120,3 +120,40 @@ async def test_same_name_mutations_trash_restore_and_purge_are_independent(skill
     scoped_registry_call(bob, "purge_skill_registry", "shared-owner-check", expected_version=3)
     assert registry(alice, "shared-owner-check") == a_restored  # nosec B101 # Peer purge leaves the complete restored owner row.
     assert registry(bob, "shared-owner-check") is None  # nosec B101 # Only Bob's equal-name row was removed.
+
+
+@pytest.mark.asyncio
+async def test_later_page_reappearance_changes_only_the_owner(skill_owners, monkeypatch):
+    """A shared database must retain independent versions across page boundaries."""
+    from tldw_Server_API.app.core.Skills import skills_service
+
+    monkeypatch.setattr(skills_service, "SKILL_SYNC_PAGE_SIZE", 2)
+    alice, bob = skill_owners
+    for service in skill_owners:
+        for name in ("alpha", "bravo", "charlie", "delta"):
+            directory = service.skills_dir / name
+            directory.mkdir()
+            (directory / "SKILL.md").write_text(RAW.replace("shared-owner-check", name), encoding="utf-8")
+        with chacha_operation(independent=True):
+            await service.list_skills()
+    peer = registry(bob, "delta")
+    before = registry(alice, "delta")
+    saved = alice.base_path / "saved"
+    (alice.skills_dir / "delta").rename(saved)
+    (alice.skills_dir / "charlie" / "SKILL.md").write_text(
+        RAW.replace("shared-owner-check", "charlie").replace("Owned registry test", "Edited"),
+        encoding="utf-8",
+    )
+    with chacha_operation(independent=True):
+        await alice.list_skills()
+    assert registry(alice, "delta")["deleted"]
+    assert registry(alice, "charlie")["description"] == "Edited"
+    saved.rename(alice.skills_dir / "delta")
+    with chacha_operation(independent=True):
+        fresh = SkillsService(alice.user_id, alice.base_path, db=alice.db)
+        await fresh.list_skills()
+    after = registry(alice, "delta")
+    assert (after["uuid"], after["version"], after["deleted"]) == (before["uuid"], 3, False)
+    assert registry(alice, "charlie")["version"] == 2
+    assert registry(bob, "delta") == peer
+    assert registry(bob, "charlie")["version"] == 1

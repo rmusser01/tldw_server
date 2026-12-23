@@ -11,6 +11,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.legacy_attachment_source import (
+    LEGACY_ATTACHMENT_NOTE_PAGE_LIMIT,
+    LegacyAttachmentCandidate,
+    LegacyAttachmentSource,
+)
 from tldw_Server_API.app.core.exceptions import (
     LegacyAttachmentSourceError,
     NoteAttachmentPolicyError,
@@ -20,11 +25,6 @@ from tldw_Server_API.app.core.Notes.attachment_policy import (
     canonicalize_note_attachment_file_name,
     validate_note_attachment_content_type,
     validate_note_attachment_original_file_name,
-)
-from tldw_Server_API.app.core.Notes.legacy_attachment_source import (
-    LEGACY_ATTACHMENT_NOTE_PAGE_LIMIT,
-    LegacyAttachmentCandidate,
-    LegacyAttachmentSource,
 )
 
 from .attachment_refs_v2 import parse_attachment_ref_v2_payload

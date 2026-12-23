@@ -986,3 +986,651 @@ def test_overview_source_error_runs_exact_count_above_500_without_truncation(wat
         batch_size=100,
     )
     assert batched_count == 525
+
+
+def test_overview_includes_next_active_job_deduped_output_attention_and_304_health(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    cdb: CollectionsDatabase = watchlists_test_ctx["cdb"]
+
+    wl_id = _create_watchlist(wdb, "Overview H0 Watchlist")
+    quiet_src = _create_source(wdb, name="Quiet 304 Feed", url="https://example.test/quiet.xml", watchlist_id=wl_id)
+    error_src = _create_source(wdb, name="Error 429 Feed", url="https://example.test/err.xml", watchlist_id=wl_id)
+
+    future_defer = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    # Quiet 304 feed deferred with consec_errors=0 must be HEALTHY (ADR-109), NOT degraded.
+    wdb.backend.execute(
+        "UPDATE sources SET status = ?, defer_until = ?, consec_errors = 0, consec_not_modified = 6 WHERE id = ?",
+        ("not_modified_backoff:7200", future_defer, quiet_src),
+    )
+    # Error-backed deferred feed with consec_errors>0 MUST be degraded.
+    wdb.backend.execute(
+        "UPDATE sources SET status = ?, defer_until = ?, consec_errors = 3, consec_not_modified = 0 WHERE id = ?",
+        ("error:429", future_defer, error_src),
+    )
+
+    next_run_iso = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    job_id = _create_job(
+        wdb,
+        name="Morning Briefing Monitor",
+        source_ids=[quiet_src, error_src],
+        watchlist_id=wl_id,
+        active=True,
+        schedule_expr="0 7 * * *",
+    )
+    wdb.backend.execute(
+        "UPDATE scrape_jobs SET next_run_at = ?, schedule_timezone = ? WHERE id = ?",
+        (next_run_iso, "America/Los_Angeles", job_id),
+    )
+
+    run = wdb.create_run(job_id=job_id, status="succeeded")
+    # Single output with BOTH expired + delivery_status=failed + audio_status=failed should count once in attention.
+    expired_iso = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+    cdb.create_output_artifact(
+        job_id=job_id,
+        run_id=int(run.id),
+        type_="briefing_markdown",
+        title="Multi-Issue Briefing",
+        format_="md",
+        storage_path="fake-briefing.md",
+        metadata_json=json.dumps(
+            {
+                "origin": "watchlists",
+                "expires_at": expired_iso,
+                "delivery_status": "partially_delivered",
+                "audio_briefing_status": "failed",
+            }
+        ),
+    )
+
+    resp = client.get("/api/v1/watchlists/overview", params={"watchlist_id": wl_id})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+
+    # H0.7: 304 quiet feed is healthy; only the 429 error-backoff feed is degraded.
+    assert body["sources"]["healthy"] == 1
+    assert body["sources"]["degraded"] == 1
+
+    # H0.6: next_active_job is populated with id, next_run_at, and timezone.
+    next_job = body["jobs"].get("next_active_job")
+    assert next_job is not None
+    assert int(next_job["id"]) == job_id
+    assert next_job["next_run_at"] == next_run_iso
+    assert next_job["timezone"] == "America/Los_Angeles"
+
+    # H0.6: outputs.attention deduplicates multi-issue outputs and recognizes metadata.delivery_status.
+    assert body["outputs"]["expired"] == 1
+    assert body["outputs"]["delivery_issues"] == 1
+    assert body["outputs"]["audio_issues"] == 1
+    assert body["outputs"]["attention"] == 1
+
+
+def test_sources_check_now_egress_failure_returns_structured_result_not_500(watchlists_test_ctx, monkeypatch):
+    from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError
+
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    wl_id = _create_watchlist(wdb, "Egress Watchlist")
+
+    async def _raise_egress(*_args, **_kwargs):
+        raise EgressPolicyError("HTTPS downgrade refused", reason_code="origin_mismatch")
+
+    monkeypatch.setattr(wl_endpoints, "_core_build_source_preview", _raise_egress)
+    resp = client.post(
+        "/api/v1/watchlists/sources/test",
+        json={"url": "https://arxiv.org/rss/cs.AI", "source_type": "rss"},
+    )
+    assert resp.status_code == 400, resp.text
+    assert "HTTPS downgrade refused" in str(resp.json().get("detail", ""))
+
+    async def _raise_network(*_args, **_kwargs):
+        raise NetworkError("Upstream connection reset", classification="timeout")
+
+    monkeypatch.setattr(wl_endpoints, "_core_build_source_preview", _raise_network)
+    resp_net = client.post(
+        "/api/v1/watchlists/sources/test",
+        json={"url": "https://arxiv.org/rss/cs.AI", "source_type": "rss"},
+    )
+    assert resp_net.status_code == 502, resp_net.text
+    assert wl_id > 0
+
+
+def test_trigger_run_egress_policy_error_returns_structured_run_not_500(watchlists_test_ctx, monkeypatch):
+    from tldw_Server_API.app.core.exceptions import EgressPolicyError
+    from tldw_Server_API.app.core.Watchlists import pipeline as wl_pipeline
+
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    wl_id = _create_watchlist(wdb, "Egress Run Watchlist")
+    src_bad = wdb.create_source(
+        name="Downgrade Feed",
+        url="https://arxiv.org/rss/cs.AI",
+        source_type="rss",
+        active=True,
+        settings_json=None,
+        tags=[],
+        group_ids=[],
+        watchlist_id=wl_id,
+    )
+    src_good = wdb.create_source(
+        name="Healthy Feed",
+        url="https://example.com/good.xml",
+        source_type="rss",
+        active=True,
+        settings_json=None,
+        tags=[],
+        group_ids=[],
+        watchlist_id=wl_id,
+    )
+    job = wdb.create_job(
+        name="Egress Resilience Monitor",
+        description=None,
+        scope_json=json.dumps({"sources": [int(src_bad.id), int(src_good.id)]}),
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=None,
+        job_filters_json=None,
+        watchlist_id=wl_id,
+    )
+
+    monkeypatch.setattr(wl_pipeline, "is_test_mode", lambda: False)
+
+    async def _fake_fetch(url, **_kwargs):
+        if "arxiv.org" in url:
+            raise EgressPolicyError("HTTPS downgrade refused", reason_code="origin_mismatch")
+        return {
+            "status": 200,
+            "items": [
+                {
+                    "title": "Clean item",
+                    "url": "https://example.com/item-1",
+                    "summary": "Hello",
+                    "content": "Full article text for offline egress resilience verification.",
+                }
+            ],
+        }
+
+    async def _fake_article(url, **_kwargs):
+        return {"title": "Clean item", "content": "Full article text", "url": url}
+
+    monkeypatch.setattr(wl_pipeline, "fetch_rss_feed_history", _fake_fetch)
+    monkeypatch.setattr(wl_pipeline, "fetch_rss_feed", _fake_fetch)
+    monkeypatch.setattr(wl_pipeline, "fetch_site_article", _fake_article)
+    monkeypatch.setattr(wl_pipeline, "fetch_site_article_async", _fake_article)
+
+    resp = client.post(f"/api/v1/watchlists/jobs/{int(job.id)}/run")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "partial"
+    statuses = {int(s["source_id"]): s for s in body["stats"]["source_statuses"]}
+    assert statuses[int(src_bad.id)]["status"] == "error"
+    assert "HTTPS downgrade refused" in str(statuses[int(src_bad.id)].get("error") or "")
+    assert statuses[int(src_good.id)]["items_ingested"] == 1
+
+
+def test_h1_items_include_noise_and_today_since_contract(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    wl_id = _create_watchlist(wdb, "Reader Noise Watchlist")
+    src = wdb.create_source(
+        name="Feed",
+        url="https://example.com/noise.xml",
+        source_type="rss",
+        active=True,
+        settings_json=None,
+        tags=[],
+        group_ids=[],
+        watchlist_id=wl_id,
+    )
+    job = wdb.create_job(
+        name="Reader Monitor",
+        description=None,
+        scope_json=json.dumps({"sources": [int(src.id)]}),
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=None,
+        job_filters_json=None,
+        watchlist_id=wl_id,
+    )
+    run = wdb.create_run(int(job.id), status="succeeded")
+    ingested = wdb.record_scraped_item(
+        run_id=int(run.id),
+        job_id=int(job.id),
+        source_id=int(src.id),
+        media_id=None,
+        media_uuid=None,
+        url="https://example.com/good",
+        title="Readable Article",
+        summary="Clean body",
+        published_at=None,
+        tags=[],
+        status="ingested",
+    )
+    wdb.record_scraped_item(
+        run_id=int(run.id),
+        job_id=int(job.id),
+        source_id=int(src.id),
+        media_id=None,
+        media_uuid=None,
+        url="https://example.com/filtered",
+        title="Filtered Noise",
+        summary="Noise",
+        published_at=None,
+        tags=[],
+        status="filtered",
+    )
+    wdb.record_scraped_item(
+        run_id=int(run.id),
+        job_id=int(job.id),
+        source_id=int(src.id),
+        media_id=None,
+        media_uuid=None,
+        url="https://example.com/dup",
+        title="Duplicate Noise",
+        summary="Dup",
+        published_at=None,
+        tags=[],
+        status="duplicate",
+    )
+
+    resp_clean = client.get(
+        "/api/v1/watchlists/items",
+        params={"watchlist_id": wl_id, "include_noise": False},
+    )
+    assert resp_clean.status_code == 200, resp_clean.text
+    assert resp_clean.json()["total"] == 1
+    assert [int(i["id"]) for i in resp_clean.json()["items"]] == [int(ingested.id)]
+
+    counts_clean = client.get(
+        "/api/v1/watchlists/items/smart-counts",
+        params={"watchlist_id": wl_id, "include_noise": False},
+    )
+    assert counts_clean.status_code == 200, counts_clean.text
+    assert counts_clean.json()["all"] == 1
+    assert counts_clean.json()["unread"] == 1
+
+    future_since = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+    counts_future = client.get(
+        "/api/v1/watchlists/items/smart-counts",
+        params={"watchlist_id": wl_id, "include_noise": False, "today_since": future_since},
+    )
+    assert counts_future.status_code == 200, counts_future.text
+    assert counts_future.json()["today"] == 0
+    assert counts_future.json()["today_unread"] == 0
+
+
+def test_h1_canonical_job_clusters_route_and_alias(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    wl_id = _create_watchlist(wdb, "Cluster Watchlist")
+    job = wdb.create_job(
+        name="Cluster Monitor",
+        description=None,
+        scope_json=json.dumps({}),
+        schedule_expr=None,
+        schedule_timezone="UTC",
+        active=True,
+        max_concurrency=None,
+        per_host_delay_ms=None,
+        retry_policy_json=None,
+        output_prefs_json=None,
+        job_filters_json=None,
+        watchlist_id=wl_id,
+    )
+
+    add_resp = client.post(f"/api/v1/watchlists/jobs/{int(job.id)}/clusters", json={"cluster_id": 77})
+    assert add_resp.status_code == 200, add_resp.text
+    assert add_resp.json()["job_id"] == int(job.id)
+    assert add_resp.json()["cluster_id"] == 77
+
+    list_resp = client.get(f"/api/v1/watchlists/jobs/{int(job.id)}/clusters")
+    assert list_resp.status_code == 200, list_resp.text
+    assert list_resp.json()["job_id"] == int(job.id)
+    assert any(int(c["cluster_id"]) == 77 for c in list_resp.json()["clusters"])
+
+    del_resp = client.delete(f"/api/v1/watchlists/jobs/{int(job.id)}/clusters/77")
+    assert del_resp.status_code == 200, del_resp.text
+    after = client.get(f"/api/v1/watchlists/jobs/{int(job.id)}/clusters")
+    assert after.json()["clusters"] == []
+
+
+def test_h1_honest_content_alerts_matching_rule_filters_batch_read_and_all_alerts(watchlists_test_ctx):
+    from tldw_Server_API.app.core.Watchlists.content_alerts import _match_rule
+    from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistContentAlertRuleRow
+
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+
+    # 1. Exact mode matches whole word/token inside article body, not only full blob equality
+    exact_rule = WatchlistContentAlertRuleRow(
+        id=1, user_id="1", watchlist_id=1, name="Exact ZeroDay", enabled=1,
+        rule_kind="keyword", match_mode="exact", pattern="ransomware", severity="high",
+        source_constraints_json=None, metadata_json=None, created_at="", updated_at="",
+    )
+    assert _match_rule(exact_rule, "Breaking: Healthcare ransomware incident reported") is not None
+    assert _match_rule(exact_rule, "Anti-ransomwarex tool released") is None
+
+    # 2. CVE & IOC rules require boundary-honest matching (CVE-2026-1234 != CVE-2026-12345; 10.0.0.1 != 10.0.0.10)
+    cve_rule = WatchlistContentAlertRuleRow(
+        id=2, user_id="1", watchlist_id=1, name="CVE Check", enabled=1,
+        rule_kind="cve", match_mode="contains", pattern="CVE-2026-1234", severity="critical",
+        source_constraints_json=None, metadata_json=None, created_at="", updated_at="",
+    )
+    assert _match_rule(cve_rule, "Patch now for cve-2026-1234 in edge router") is not None
+    assert _match_rule(cve_rule, "Unrelated CVE-2026-12345 advisory") is None
+
+    ioc_rule = WatchlistContentAlertRuleRow(
+        id=3, user_id="1", watchlist_id=1, name="IOC IP", enabled=1,
+        rule_kind="ioc", match_mode="contains", pattern="10.0.0.1", severity="high",
+        source_constraints_json=None, metadata_json=None, created_at="", updated_at="",
+    )
+    assert _match_rule(ioc_rule, "Beacon observed from 10.0.0.1:443") is not None
+    assert _match_rule(ioc_rule, "Host 10.0.0.10 and 110.0.0.1 clean") is None
+
+    # 3. Server-side rule filters + batch mark-all-read + cross-watchlist GET /alerts
+    wl1 = _create_watchlist(wdb, "Alerts WL 1")
+    wl2 = _create_watchlist(wdb, "Alerts WL 2")
+    r1 = wdb.create_content_alert_rule(
+        watchlist_id=wl1, name="CVE Rule", rule_kind="cve", match_mode="contains",
+        pattern="CVE-2026-1234", severity="critical", enabled=True,
+    )
+    wdb.create_content_alert_rule(
+        watchlist_id=wl1, name="Keyword Rule", rule_kind="keyword", match_mode="contains",
+        pattern="ai", severity="low", enabled=False,
+    )
+    filtered_rules = client.get(
+        f"/api/v1/watchlists/{wl1}/content-alert-rules",
+        params={"q": "CVE", "kind": "cve", "severity": "critical", "enabled": True},
+    )
+    assert filtered_rules.status_code == 200, filtered_rules.text
+    assert filtered_rules.json()["total"] == 1
+    assert int(filtered_rules.json()["items"][0]["id"]) == int(r1.id)
+
+    src1 = wdb.create_source(
+        name="S1", url="https://example.com/a1.xml", source_type="rss", active=True,
+        settings_json=None, tags=[], group_ids=[], watchlist_id=wl1,
+    )
+    src2 = wdb.create_source(
+        name="S2", url="https://example.com/a2.xml", source_type="rss", active=True,
+        settings_json=None, tags=[], group_ids=[], watchlist_id=wl2,
+    )
+    r2 = wdb.create_content_alert_rule(
+        watchlist_id=wl2, name="WL2 Rule", rule_kind="keyword", match_mode="contains",
+        pattern="breach", severity="high", enabled=True,
+    )
+    j1 = wdb.create_job(
+        name="J1", description=None, scope_json=json.dumps({"sources": [int(src1.id)]}),
+        schedule_expr=None, schedule_timezone="UTC", active=True, max_concurrency=None,
+        per_host_delay_ms=None, retry_policy_json=None, output_prefs_json=None,
+        job_filters_json=None, watchlist_id=wl1,
+    )
+    j2 = wdb.create_job(
+        name="J2", description=None, scope_json=json.dumps({"sources": [int(src2.id)]}),
+        schedule_expr=None, schedule_timezone="UTC", active=True, max_concurrency=None,
+        per_host_delay_ms=None, retry_policy_json=None, output_prefs_json=None,
+        job_filters_json=None, watchlist_id=wl2,
+    )
+    run1 = wdb.create_run(int(j1.id), status="succeeded")
+    run2 = wdb.create_run(int(j2.id), status="succeeded")
+    i1 = wdb.record_scraped_item(
+        run_id=int(run1.id), job_id=int(j1.id), source_id=int(src1.id), media_id=None,
+        media_uuid=None, url="https://example.com/i1", title="CVE-2026-1234", summary="s",
+        published_at=None, tags=[], status="ingested",
+    )
+    i2 = wdb.record_scraped_item(
+        run_id=int(run2.id), job_id=int(j2.id), source_id=int(src2.id), media_id=None,
+        media_uuid=None, url="https://example.com/i2", title="Major breach", summary="s",
+        published_at=None, tags=[], status="ingested",
+    )
+    wdb.create_content_alert(
+        watchlist_id=wl1, rule_id=int(r1.id), item_id=int(i1.id), run_id=int(run1.id),
+        job_id=int(j1.id), source_id=int(src1.id), severity="critical", title="A1",
+        snippet="CVE-2026-1234", matched_text="CVE-2026-1234", evidence={}, dedupe_key="d1",
+    )
+    wdb.create_content_alert(
+        watchlist_id=wl2, rule_id=int(r2.id), item_id=int(i2.id), run_id=int(run2.id),
+        job_id=int(j2.id), source_id=int(src2.id), severity="high", title="A2",
+        snippet="breach", matched_text="breach", evidence={}, dedupe_key="d2",
+    )
+
+    all_alerts = client.get("/api/v1/watchlists/alerts", params={"status": "unread"})
+    assert all_alerts.status_code == 200, all_alerts.text
+    assert all_alerts.json()["total"] == 2
+
+    mark_resp = client.post(f"/api/v1/watchlists/{wl1}/alerts/mark-all-read", json={})
+    assert mark_resp.status_code == 200, mark_resp.text
+    assert mark_resp.json()["updated"] == 1
+
+    remaining_unread = client.get("/api/v1/watchlists/alerts", params={"status": "unread"})
+    assert remaining_unread.status_code == 200
+    assert remaining_unread.json()["total"] == 1
+    assert int(remaining_unread.json()["items"][0]["watchlist_id"]) == wl2
+
+
+def test_h1_templates_expose_read_only_and_is_published(watchlists_test_ctx, monkeypatch):
+    from tldw_Server_API.app.core.Watchlists import template_store
+
+    client: TestClient = watchlists_test_ctx["client"]
+    monkeypatch.setattr(template_store, "is_single_user_mode", lambda: False)
+
+    resp = client.get("/api/v1/watchlists/templates")
+    assert resp.status_code == 200, resp.text
+    items = resp.json()["items"]
+    assert len(items) > 0
+    published = next((t for t in items if t.get("is_published")), None)
+    assert published is not None
+    assert published["read_only"] is True
+
+    detail = client.get(f"/api/v1/watchlists/templates/{published['name']}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["is_published"] is True
+    assert detail.json()["read_only"] is True
+
+
+def test_h1_sources_health_status_paused_count_and_group_source_count(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    wl_id = _create_watchlist(wdb, "Health Filter Watchlist")
+    grp = wdb.create_group(name="Security Feeds", description=None, parent_group_id=None)
+
+    s_healthy = wdb.create_source(
+        name="Healthy Feed", url="https://example.com/h.xml", source_type="rss", active=True,
+        settings_json=None, tags=[], group_ids=[int(grp.id)], watchlist_id=wl_id,
+    )
+    s_paused = wdb.create_source(
+        name="Paused Feed", url="https://example.com/p.xml", source_type="rss", active=False,
+        settings_json=None, tags=[], group_ids=[int(grp.id)], watchlist_id=wl_id,
+    )
+    wdb.update_source_scrape_meta(int(s_paused.id), status="paused:404", consec_errors=5)
+
+    s_error = wdb.create_source(
+        name="Error Feed", url="https://example.com/e.xml", source_type="rss", active=True,
+        settings_json=None, tags=[], group_ids=[], watchlist_id=wl_id,
+    )
+    wdb.update_source_scrape_meta(int(s_error.id), status="error:timeout", consec_errors=2)
+
+    s_inactive = wdb.create_source(
+        name="Inactive Feed", url="https://example.com/i.xml", source_type="rss", active=False,
+        settings_json=None, tags=[], group_ids=[], watchlist_id=wl_id,
+    )
+
+    resp_paused = client.get(
+        "/api/v1/watchlists/sources",
+        params={"watchlist_id": wl_id, "health_status": "paused"},
+    )
+    assert resp_paused.status_code == 200, resp_paused.text
+    assert resp_paused.json()["total"] == 1
+    assert resp_paused.json()["paused_count"] == 1
+    assert [int(s["id"]) for s in resp_paused.json()["items"]] == [int(s_paused.id)]
+
+    resp_healthy = client.get(
+        "/api/v1/watchlists/sources",
+        params={"watchlist_id": wl_id, "health_status": "healthy"},
+    )
+    assert resp_healthy.status_code == 200, resp_healthy.text
+    assert resp_healthy.json()["paused_count"] == 1
+    assert [int(s["id"]) for s in resp_healthy.json()["items"]] == [int(s_healthy.id)]
+
+    resp_error = client.get(
+        "/api/v1/watchlists/sources",
+        params={"watchlist_id": wl_id, "health_status": "error"},
+    )
+    assert [int(s["id"]) for s in resp_error.json()["items"]] == [int(s_error.id)]
+
+    resp_inactive = client.get(
+        "/api/v1/watchlists/sources",
+        params={"watchlist_id": wl_id, "health_status": "inactive"},
+    )
+    assert [int(s["id"]) for s in resp_inactive.json()["items"]] == [int(s_inactive.id)]
+
+    resp_groups = client.get("/api/v1/watchlists/groups", params={"watchlist_id": wl_id})
+    assert resp_groups.status_code == 200, resp_groups.text
+    grp_item = next(g for g in resp_groups.json()["items"] if int(g["id"]) == int(grp.id))
+    assert grp_item["source_count"] == 2
+
+
+def test_h2_2_output_soft_delete_origin_check_and_restore(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    cdb: CollectionsDatabase = watchlists_test_ctx["cdb"]
+
+    wl_id = _create_watchlist(wdb, "Output Delete Watchlist")
+    src_id = _create_source(wdb, name="Out Feed", url="https://example.test/out.xml", watchlist_id=wl_id)
+    job_id = _create_job(wdb, name="Out Job", source_ids=[src_id], watchlist_id=wl_id)
+    run = wdb.create_run(job_id=job_id, status="succeeded")
+
+    wl_out = cdb.create_output_artifact(
+        type_="watchlist_briefing",
+        title="Watchlist Brief",
+        format_="md",
+        storage_path="wl_brief.md",
+        metadata_json=json.dumps({"origin": "watchlists", "job_id": job_id, "run_id": int(run.id)}),
+        job_id=job_id,
+        run_id=int(run.id),
+    )
+    other_out = cdb.create_output_artifact(
+        type_="collection_digest",
+        title="Collection Digest",
+        format_="md",
+        storage_path="col_digest.md",
+        metadata_json=json.dumps({"origin": "collections"}),
+    )
+
+    # Origin check: non-watchlists outputs cannot be deleted via /watchlists/outputs/{id}
+    blocked = client.delete(f"/api/v1/watchlists/outputs/{int(other_out.id)}")
+    assert blocked.status_code == 404
+
+    # Soft-delete watchlist output
+    deleted = client.delete(f"/api/v1/watchlists/outputs/{int(wl_out.id)}")
+    assert deleted.status_code == 200, deleted.text
+    del_body = deleted.json()
+    assert del_body["success"] is True
+    assert del_body["output_id"] == int(wl_out.id)
+    assert del_body["restore_window_seconds"] > 0
+
+    # Soft-deleted output is hidden from GET and list
+    assert client.get(f"/api/v1/watchlists/outputs/{int(wl_out.id)}").status_code == 404
+    listed = client.get("/api/v1/watchlists/outputs")
+    assert all(int(o["id"]) != int(wl_out.id) for o in listed.json()["items"])
+
+    # Restore brings it back cleanly (and non-watchlists outputs cannot be restored via watchlists route)
+    assert client.post(f"/api/v1/watchlists/outputs/{int(other_out.id)}/restore").status_code == 404
+    restored = client.post(f"/api/v1/watchlists/outputs/{int(wl_out.id)}/restore")
+    assert restored.status_code == 200, restored.text
+    assert int(restored.json()["id"]) == int(wl_out.id)
+    assert client.get(f"/api/v1/watchlists/outputs/{int(wl_out.id)}").status_code == 200
+
+
+def test_h2_2_list_job_runs_supports_status_filter(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+
+    wl_id = _create_watchlist(wdb, "Job Runs Status Filter")
+    src_id = _create_source(wdb, name="Run Feed", url="https://example.test/runs.xml", watchlist_id=wl_id)
+    job_id = _create_job(wdb, name="Run Job", source_ids=[src_id], watchlist_id=wl_id)
+
+    r_ok = wdb.create_run(job_id=job_id, status="succeeded")
+    r_fail = wdb.create_run(job_id=job_id, status="failed")
+    r_part = wdb.create_run(job_id=job_id, status="partial")
+
+    resp = client.get(f"/api/v1/watchlists/jobs/{job_id}/runs", params={"status": "failed,partial"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["total"] == 2
+    assert {int(r["id"]) for r in body["items"]} == {int(r_fail.id), int(r_part.id)}
+    assert int(r_ok.id) not in {int(r["id"]) for r in body["items"]}
+
+
+def test_h2_2_sources_export_supports_watchlist_id_filter(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+
+    wl_a = _create_watchlist(wdb, "OPML Scope A")
+    wl_b = _create_watchlist(wdb, "OPML Scope B")
+    _create_source(wdb, name="Alpha Feed", url="https://alpha.example.test/rss.xml", watchlist_id=wl_a)
+    _create_source(wdb, name="Beta Feed", url="https://beta.example.test/rss.xml", watchlist_id=wl_b)
+
+    resp = client.get("/api/v1/watchlists/sources/export", params={"watchlist_id": wl_a})
+    assert resp.status_code == 200, resp.text
+    assert "alpha.example.test/rss.xml" in resp.text
+    assert "beta.example.test/rss.xml" not in resp.text
+
+
+def test_h2_2_delete_watchlist_pauses_active_monitors_and_restore_reenables_only_those(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+
+    wl_id = _create_watchlist(wdb, "Transactional Pause Watchlist")
+    src_id = _create_source(wdb, name="Pause Feed", url="https://pause.example.test/rss.xml", watchlist_id=wl_id)
+    active_job = _create_job(wdb, name="Active Monitor", source_ids=[src_id], watchlist_id=wl_id, active=True)
+    paused_job = _create_job(wdb, name="Already Paused Monitor", source_ids=[src_id], watchlist_id=wl_id, active=False)
+
+    deleted = client.delete(f"/api/v1/watchlists/{wl_id}")
+    assert deleted.status_code == 200, deleted.text
+    assert bool(wdb.get_job(active_job).active) is False
+    assert bool(wdb.get_job(paused_job).active) is False
+
+    restored = client.post(f"/api/v1/watchlists/{wl_id}/restore")
+    assert restored.status_code == 200, restored.text
+    assert bool(wdb.get_job(active_job).active) is True
+    assert bool(wdb.get_job(paused_job).active) is False
+
+
+def test_h2_1_settings_endpoint_exposes_require_include_default(watchlists_test_ctx):
+    client: TestClient = watchlists_test_ctx["client"]
+
+    resp = client.get("/api/v1/watchlists/settings")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert "require_include_default" in body
+    assert isinstance(body["require_include_default"], bool)
+
+
+def test_h2_preview_job_skips_source_on_network_error_without_500(watchlists_test_ctx, monkeypatch):
+    from tldw_Server_API.app.core.exceptions import NetworkError
+
+    client: TestClient = watchlists_test_ctx["client"]
+    wdb: WatchlistsDatabase = watchlists_test_ctx["wdb"]
+    wl_id = _create_watchlist(wdb, "Preview Network Error Watchlist")
+    src_id = _create_source(wdb, name="Unreachable Feed", url="https://unreachable.example.test/feed.xml", watchlist_id=wl_id)
+    job_id = _create_job(wdb, name="Preview Job", source_ids=[src_id], watchlist_id=wl_id)
+
+    async def _raise_network_error(*_args, **_kwargs):
+        raise NetworkError("DNSResolutionError")
+
+    monkeypatch.setattr(wl_endpoints, "_is_test_mode", lambda: False)
+    monkeypatch.setattr(wl_endpoints, "fetch_rss_feed", _raise_network_error)
+
+    resp = client.post(f"/api/v1/watchlists/jobs/{job_id}/preview", params={"limit": 20, "per_source": 5})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["items"] == []
+    assert body["total"] == 0

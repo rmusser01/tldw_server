@@ -12,6 +12,7 @@ import {
   type TemplateComposerFlowSection
 } from "@/services/watchlists"
 import { trackWatchlistsPreventionTelemetry } from "@/utils/watchlists-prevention-telemetry"
+import { mapWatchlistsError } from "../shared/watchlists-error"
 import { FlowCheckDiffPanel } from "./FlowCheckDiffPanel"
 
 export const SAMPLE_PREVIEW_RUN_ID = -1
@@ -113,23 +114,41 @@ const resolvePath = (scope: Record<string, unknown>, expr: string): unknown => {
   return current
 }
 
+const applySampleFilter = (baseVal: unknown, rawFilter: string): unknown => {
+  const filter = rawFilter.trim()
+  if (filter === "length" || filter === "count") {
+    if (Array.isArray(baseVal) || typeof baseVal === "string") return baseVal.length
+    if (baseVal && typeof baseVal === "object") return Object.keys(baseVal).length
+    return 0
+  }
+  if (filter === "upper") return baseVal == null ? "" : String(baseVal).toUpperCase()
+  if (filter === "lower") return baseVal == null ? "" : String(baseVal).toLowerCase()
+  if (filter === "trim") return baseVal == null ? "" : String(baseVal).trim()
+  if (filter === "first") return Array.isArray(baseVal) ? baseVal[0] : baseVal
+  if (filter === "last") return Array.isArray(baseVal) ? baseVal[baseVal.length - 1] : baseVal
+  const defaultMatch = /^default\(\s*(['"])(.*?)\1\s*\)$/.exec(filter)
+  if (defaultMatch) {
+    return baseVal != null && String(baseVal).trim() !== "" ? baseVal : defaultMatch[2]
+  }
+  const joinMatch = /^join\(\s*(['"])(.*?)\1\s*\)$/.exec(filter)
+  if (joinMatch) {
+    return Array.isArray(baseVal) ? baseVal.join(joinMatch[2]) : ""
+  }
+  return baseVal
+}
+
 const evaluateSampleExpression = (scope: Record<string, unknown>, rawExpr: string): unknown => {
   const expr = rawExpr.trim()
-  // Handle simple filters like `x | default('foo')` or `x | join(", ")`
+  // Handle simple chained filters like `items | length`, `x | default('foo')`, `tags | join(", ")`
   const pipeIndex = expr.indexOf("|")
   if (pipeIndex !== -1) {
     const lhs = expr.slice(0, pipeIndex).trim()
-    const filter = expr.slice(pipeIndex + 1).trim()
-    const baseVal = evaluateSampleExpression(scope, lhs)
-    const defaultMatch = /^default\(\s*(['"])(.*?)\1\s*\)$/.exec(filter)
-    if (defaultMatch) {
-      return baseVal != null && String(baseVal).trim() !== "" ? baseVal : defaultMatch[2]
+    const filterChain = expr.slice(pipeIndex + 1).split("|")
+    let current = evaluateSampleExpression(scope, lhs)
+    for (const filter of filterChain) {
+      current = applySampleFilter(current, filter)
     }
-    const joinMatch = /^join\(\s*(['"])(.*?)\1\s*\)$/.exec(filter)
-    if (joinMatch) {
-      return Array.isArray(baseVal) ? baseVal.join(joinMatch[2]) : ""
-    }
-    return baseVal
+    return current
   }
   // Handle `a or b or ''`
   if (/\s+or\s+/.test(expr)) {
@@ -241,10 +260,12 @@ export const TemplatePreviewPane: React.FC<TemplatePreviewPaneProps> = ({
   onApplyFlowSections
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
-  const [mode, setMode] = useState<"static" | "live">("static")
-  const [uncontrolledRunId, setUncontrolledRunId] = useState<number | undefined>(undefined)
-  const selectedRunId =
-    controlledRunId !== undefined || onSelectedRunIdChange ? controlledRunId : uncontrolledRunId
+  const [mode, setMode] = useState<"static" | "live">("live")
+  const [uncontrolledRunId, setUncontrolledRunId] = useState<number | undefined>(SAMPLE_PREVIEW_RUN_ID)
+  const isControlledRun = controlledRunId !== undefined || Boolean(onSelectedRunIdChange)
+  const selectedRunId = isControlledRun
+    ? (controlledRunId ?? SAMPLE_PREVIEW_RUN_ID)
+    : uncontrolledRunId
   const setSelectedRunId = useCallback(
     (nextRunId?: number) => {
       if (onSelectedRunIdChange) {
@@ -329,7 +350,13 @@ export const TemplatePreviewPane: React.FC<TemplatePreviewPaneProps> = ({
       })
     } catch (err: any) {
       if (err?.name === "AbortError") return
-      setError(err?.message || "Preview failed")
+      const mapped = mapWatchlistsError(err, {
+        t,
+        context: t("watchlists:templates.preview.context", "template preview"),
+        fallbackMessage: t("watchlists:templates.preview.error", "Preview failed"),
+        operationLabel: t("watchlists:errors.operation.load", "load")
+      })
+      setError(mapped.description || mapped.title)
       setLiveRendered("")
       setWarnings([])
       void trackWatchlistsPreventionTelemetry({
@@ -369,7 +396,7 @@ export const TemplatePreviewPane: React.FC<TemplatePreviewPaneProps> = ({
   }, [])
 
   const runFlowCheck = useCallback(async () => {
-    if (!selectedRunId) {
+    if (!selectedRunId || selectedRunId === SAMPLE_PREVIEW_RUN_ID) {
       return
     }
 
@@ -377,30 +404,6 @@ export const TemplatePreviewPane: React.FC<TemplatePreviewPaneProps> = ({
       ? sections.map((section) => ({ ...section }))
       : []
     preFlowSectionsSnapshotRef.current = currentSections
-
-    if (selectedRunId === SAMPLE_PREVIEW_RUN_ID) {
-      setFlowError(null)
-      setFlowIssues(
-        currentSections.length === 0
-          ? [
-              {
-                severity: "warning",
-                message: t(
-                  "watchlists:templates.flowCheck.sampleEmptySections",
-                  "Add at least one section to run flow-check against sample data."
-                )
-              }
-            ]
-          : []
-      )
-      setFlowDiff(
-        currentSections.length > 0
-          ? `--- sample-check (${currentSections.length} sections)\n+++ ready (no structural issues found in sample preview)`
-          : ""
-      )
-      setFlowSections(currentSections)
-      return
-    }
 
     setFlowLoading(true)
     setFlowError(null)
@@ -420,7 +423,13 @@ export const TemplatePreviewPane: React.FC<TemplatePreviewPaneProps> = ({
         onApplyFlowSections?.(result.sections)
       }
     } catch (err: any) {
-      setFlowError(String(err?.message || "Flow-check failed"))
+      const mapped = mapWatchlistsError(err, {
+        t,
+        context: t("watchlists:templates.preview.flowCheckContext", "template flow check"),
+        fallbackMessage: t("watchlists:templates.preview.flowCheckError", "Flow-check failed"),
+        operationLabel: t("watchlists:errors.operation.load", "load")
+      })
+      setFlowError(`${mapped.title} ${mapped.description}`.trim())
       setFlowIssues([])
       setFlowDiff("")
       setFlowSections([])
@@ -499,6 +508,7 @@ export const TemplatePreviewPane: React.FC<TemplatePreviewPaneProps> = ({
 
         <Select
           value={selectedRunId}
+          aria-label={t("watchlists:templates.preview.runAria", "Preview run or sample data")}
           onChange={(value) => setSelectedRunId(value != null ? Number(value) : undefined)}
           placeholder={t("watchlists:templates.preview.runPlaceholder", "Select a run or sample data…")}
           size="small"
@@ -623,7 +633,7 @@ export const TemplatePreviewPane: React.FC<TemplatePreviewPaneProps> = ({
       <div className="rounded-lg border border-border p-3 space-y-2">
         <div className="flex flex-wrap items-center gap-3">
           <div className="text-xs font-medium text-text-muted">
-            {t("watchlists:templates.flowCheck.title", "Final flow-check")}
+            {t("watchlists:templates.flowCheck.title", "Structural flow-check (heuristic)")}
           </div>
           <Radio.Group
             value={flowMode}
@@ -642,11 +652,32 @@ export const TemplatePreviewPane: React.FC<TemplatePreviewPaneProps> = ({
             size="small"
             onClick={() => void runFlowCheck()}
             loading={flowLoading}
-            disabled={!selectedRunId}
+            disabled={!selectedRunId || isSampleRun}
+            title={
+              !selectedRunId || isSampleRun
+                ? t(
+                    "watchlists:templates.flowCheck.selectCompletedRunTooltip",
+                    "Select a completed run to run structural lint"
+                  )
+                : undefined
+            }
+            data-testid="template-flow-check-run"
           >
             {t("watchlists:templates.flowCheck.run", "Run flow-check")}
           </Button>
         </div>
+
+        {(!selectedRunId || isSampleRun) && (
+          <div
+            className="text-xs text-text-muted"
+            data-testid="template-flow-check-sample-hint"
+          >
+            {t(
+              "watchlists:templates.flowCheck.selectCompletedRunTooltip",
+              "Select a completed run to run structural lint"
+            )}
+          </div>
+        )}
 
         {flowError ? <Alert variant="error" title={flowError} /> : null}
 

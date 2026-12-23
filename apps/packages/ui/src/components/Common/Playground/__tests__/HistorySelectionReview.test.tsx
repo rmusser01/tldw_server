@@ -511,6 +511,8 @@ it.each(["accepted_unsent", "generated_unsaved"] as const)(
     )
     render(<HistorySelectionReview selection={selection} />)
     fireEvent.click(screen.getByText(/Earlier messages to review \(1\)/))
+    expect(screen.getByText("Reply not confirmed")).toBeVisible()
+    expect(screen.queryByText("Reply not saved")).toBeNull()
     expect(
       screen.getByText("Your message was saved. Not known whether a reply was saved")
     ).toBeVisible()

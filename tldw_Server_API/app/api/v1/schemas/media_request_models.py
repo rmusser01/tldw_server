@@ -92,8 +92,8 @@ class VersionCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_text_or_source(self):
-        if self.content is None and self.source_sha256 is None:
-            raise ValueError("Content or the analyzed source hash is required.")
+        if (self.content is None) == (self.source_sha256 is None):
+            raise ValueError("Provide exactly one source: content or the analyzed source hash.")
         return self
 
 

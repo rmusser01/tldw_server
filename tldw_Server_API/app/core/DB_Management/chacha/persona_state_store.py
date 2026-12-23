@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
 
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
     CharactersRAGDBError,
@@ -162,7 +163,15 @@ class PersonaStateStore:
             )  # noqa: TRY003
         return status
 
-    def _ensure_persona_live_voice_session_summaries_table(self, *, connection: Any | None = None) -> None:
+    def _auxiliary_schema_ready(self) -> bool:
+        """The facade publishes a target only after its schema initialization succeeds."""
+        return self._db.backend_schema_ready()
+
+    def _ensure_persona_live_voice_session_summaries_table(
+        self, *, connection: Any | None = None, force: bool = False
+    ) -> None:
+        if connection is None and not force and self._auxiliary_schema_ready():
+            return
         if self.backend_type == BackendType.SQLITE:
             self.execute_query(
                 """
@@ -438,17 +447,29 @@ class PersonaStateStore:
         self._ensure_persona_live_voice_session_summaries_table()
         cutoff = (
             datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))
-        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        )
+        if self.backend_type == BackendType.POSTGRESQL:
+            # The fallback column and offsetless historical starts are UTC wall times.
+            # Only the time portion of an ISO start can contain a UTC offset.
+            session_time = """COALESCE(
+                CASE WHEN substring(started_at FROM 11) ~ '[-+Zz]'
+                     THEN started_at::timestamptz
+                     ELSE NULLIF(started_at, '')::timestamp AT TIME ZONE 'UTC' END,
+                created_at AT TIME ZONE 'UTC')"""
+            updated_time = "updated_at"
+        else:
+            session_time = "COALESCE(tldw_utc_timestamp(started_at), tldw_utc_timestamp(created_at))"
+            updated_time = "tldw_utc_timestamp(updated_at)"
         cursor = self.execute_query(
-            """
+            f"""
             SELECT *
             FROM persona_live_voice_session_summaries
             WHERE user_id = ? AND persona_id = ?
-              AND COALESCE(started_at, created_at) >= ?
-            ORDER BY COALESCE(started_at, created_at) DESC, updated_at DESC
+              AND {session_time} >= ?
+            ORDER BY {session_time} DESC, {updated_time} DESC, id DESC
             LIMIT ?
-            """,
-            (user_id, persona_id, cutoff, max(1, int(limit))),
+            """,  # nosec B608 - fixed timestamp expressions selected by backend
+            (user_id, persona_id, utc_iso_sort_key(cutoff), max(1, int(limit))),
         )
         return [dict(row) for row in cursor.fetchall() if row]
 
@@ -470,7 +491,9 @@ class PersonaStateStore:
         ).fetchone()
         return dict(row) if row else None
 
-    def _ensure_persona_setup_events_table(self) -> None:
+    def _ensure_persona_setup_events_table(self, *, force: bool = False) -> None:
+        if not force and self._auxiliary_schema_ready():
+            return
         if self.backend_type == BackendType.SQLITE:
             self.execute_query(
                 """
@@ -670,7 +693,7 @@ class PersonaStateStore:
                     (user_id, persona_id, event_id, run_id, event_key, event_id),
                 ).fetchall()
                 if len(matches) != 1:
-                    raise ConflictError("Conflicting persona setup event identities.")  # noqa: TRY003
+                    raise ConflictError("Conflicting persona setup event identities.")
                 row = matches[0]
             item = self._persona_setup_event_row_to_dict(row)
             item["deduped"] = deduped
@@ -1427,7 +1450,7 @@ class PersonaStateStore:
         draft also rolls back its siblings.
         """
         if len(candidates) > 10:
-            raise InputError("A transcript import accepts at most ten exemplars.")  # noqa: TRY003
+            raise InputError("A transcript import accepts at most ten exemplars.")
         owner_query = "SELECT id FROM persona_profiles WHERE id = ? AND user_id = ? AND deleted = FALSE"
         if self.backend_type == BackendType.POSTGRESQL:
             owner_query += " FOR SHARE"
@@ -1455,11 +1478,11 @@ class PersonaStateStore:
                     if exemplar is not None:
                         by_id[exemplar["id"]] = exemplar
                 if len(by_id) != len(ids):
-                    raise NotFoundError("Failed to load imported persona exemplar")  # noqa: TRY003
+                    raise NotFoundError("Failed to load imported persona exemplar")
                 ordered = [by_id[exemplar_id] for exemplar_id in ids]
                 return [project(row) for row in ordered] if project is not None else ordered
         except (sqlite3.Error, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError("Failed to import persona exemplars") from exc  # noqa: TRY003
+            raise CharactersRAGDBError("Failed to import persona exemplars") from exc
 
     def get_persona_exemplar(
         self,
@@ -1661,7 +1684,7 @@ class PersonaStateStore:
             self._require_active_persona_profile_owner(conn, persona_id=persona_id, user_id=user_id)
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def soft_delete_persona_exemplar(
         self,
@@ -1689,7 +1712,7 @@ class PersonaStateStore:
             )
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def create_persona_profile(self, profile_data: dict[str, Any]) -> str:
         user_id = str(profile_data.get("user_id") or "").strip()
@@ -2004,7 +2027,7 @@ class PersonaStateStore:
                 )
             prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def soft_delete_persona_profile(
         self,
@@ -3038,7 +3061,7 @@ class PersonaStateStore:
             )
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def update_persona_visual_pack_manifest(
         self,
@@ -3624,7 +3647,7 @@ class PersonaStateStore:
         with self.transaction() as conn:
             prepared_query, prepared_params = self._prepare_backend_statement(query, params)
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def create_persona_visual_asset(
         self,
@@ -3940,6 +3963,27 @@ class PersonaStateStore:
                 deleted_false,
                 deleted_false,
             ),
+        )
+        return self._persona_visual_candidate_row_to_dict(cursor.fetchone())
+
+    def get_generated_candidate_for_job(
+        self, *, user_id: str, persona_id: str, pack_id: str, job_id: str
+    ) -> dict[str, Any] | None:
+        """Include pre-existing random candidate IDs and candidates already reviewed."""
+        if not job_id:
+            return None
+        active = False if self.backend_type == BackendType.POSTGRESQL else 0
+        cursor = self.execute_query(
+            """
+            SELECT c.* FROM persona_visual_candidates c
+            JOIN persona_visual_packs p ON p.id = c.pack_id
+                AND p.user_id = c.user_id AND p.persona_id = c.persona_id
+            WHERE c.user_id = ? AND c.persona_id = ? AND c.pack_id = ?
+              AND c.job_id = ? AND c.deleted = ? AND p.deleted = ?
+            ORDER BY c.created_at, c.id LIMIT 1
+            """,
+            (user_id, persona_id, pack_id, job_id, active, active),
+            read_only=True,
         )
         return self._persona_visual_candidate_row_to_dict(cursor.fetchone())
 
@@ -4532,6 +4576,61 @@ class PersonaStateStore:
         cursor = self.execute_query(query, tuple(params))
         return [self._persona_session_row_to_dict(row) for row in cursor.fetchall() if row]
 
+    def find_live_session_id(
+        self,
+        *,
+        user_id: str,
+        persona_id: str,
+        activity_surface: str,
+        idempotency_key: str | None = None,
+    ) -> str | None:
+        """Select the newest eligible session ID inside the caller's owner transaction.
+
+        A digest already includes the original surface. Only legacy scalar
+        claims and unkeyed resumes are scoped by the row's current surface.
+        """
+        surface = self._normalize_persona_session_activity_surface(activity_surface)
+        params = [user_id, persona_id]
+        if idempotency_key is None:
+            match = "activity_surface = ?"
+            params.append(surface)
+        else:
+            from tldw_Server_API.app.core.Persona.live_claims import creation_key_digest
+
+            params.extend((creation_key_digest(surface, idempotency_key), surface, idempotency_key))
+            # Mirror creation_claims: an array, even an empty one, supersedes
+            # the legacy scalar. Match exact JSON strings on both backends.
+            if self.backend_type == BackendType.POSTGRESQL:
+                match = """
+                    CASE WHEN jsonb_typeof(preferences_json::jsonb #> '{persona_live_control,create_key_digests}') = 'array'
+                    THEN (preferences_json::jsonb #> '{persona_live_control,create_key_digests}')
+                         @> jsonb_build_array(CAST(? AS TEXT))
+                    ELSE activity_surface = ?
+                         AND (preferences_json::jsonb #> '{persona_live_control,create_idempotency_key}')
+                             = to_jsonb(CAST(? AS TEXT))
+                    END
+                """
+            else:
+                match = """
+                    CASE WHEN NOT json_valid(preferences_json) THEN 0
+                    WHEN json_type(preferences_json, '$.persona_live_control.create_key_digests') = 'array'
+                    THEN EXISTS (
+                        SELECT 1 FROM json_each(preferences_json, '$.persona_live_control.create_key_digests')
+                        WHERE type = 'text' AND value = ?
+                    )
+                    ELSE activity_surface = ?
+                         AND json_type(preferences_json, '$.persona_live_control.create_idempotency_key') = 'text'
+                         AND json_extract(preferences_json, '$.persona_live_control.create_idempotency_key') = ?
+                    END
+                """
+        query = (
+            "SELECT id FROM persona_sessions WHERE user_id = ? AND persona_id = ? "  # nosec B608 - static predicates
+            "AND deleted = FALSE AND status IN ('active', 'paused') "
+            f"AND ({match}) ORDER BY last_modified DESC, id ASC LIMIT 1"
+        )
+        row = self.execute_query(query, tuple(params)).fetchone()
+        return str(row["id"]) if row else None
+
     def list_focused_persona_sessions(
         self,
         *,
@@ -4677,7 +4776,7 @@ class PersonaStateStore:
                 )
             prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def get_current_persona_state_entries(
         self, *, persona_id: str, user_id: str, conn: Any = None
@@ -4709,7 +4808,7 @@ class PersonaStateStore:
                 profile = self.get_persona_profile(persona_id, user_id=user_id, conn=conn, for_update=True)
                 yield conn if profile is not None else None
         except (sqlite3.Error, BackendDatabaseError) as exc:
-            raise CharactersRAGDBError("Failed to update Persona state documents") from exc  # noqa: TRY003
+            raise CharactersRAGDBError("Failed to update Persona state documents") from exc
 
     @staticmethod
     def _archive_other_state_entries(
@@ -4726,7 +4825,7 @@ class PersonaStateStore:
             (now, *params),
         )
         if conn.execute(f"SELECT 1 FROM persona_memory_entries WHERE {where} LIMIT 1", tuple(params)).fetchone():  # nosec B608
-            raise CharactersRAGDBError("Could not archive the previous Persona state revision")  # noqa: TRY003
+            raise CharactersRAGDBError("Could not archive the previous Persona state revision")
 
     def replace_persona_state_documents(
         self, *, persona_id: str, user_id: str, updates: Mapping[str, str | None]
@@ -4741,7 +4840,7 @@ class PersonaStateStore:
             expected: dict[str, str | None] = {}
             for field, value in updates.items():
                 if field not in PERSONA_STATE_FIELD_TO_MEMORY_TYPE:
-                    raise InputError("Unknown Persona state document field")  # noqa: TRY003
+                    raise InputError("Unknown Persona state document field")
                 memory_type = PERSONA_STATE_FIELD_TO_MEMORY_TYPE[field]
                 self._archive_other_state_entries(
                     conn, persona_id=persona_id, user_id=user_id, memory_type=memory_type, now=archived_at
@@ -4761,7 +4860,7 @@ class PersonaStateStore:
             rows = self.get_current_persona_state_entries(persona_id=persona_id, user_id=user_id, conn=conn)
             active = {row["memory_type"]: row["id"] for row in rows}
             if any(active.get(memory_type) != entry_id for memory_type, entry_id in expected.items()):
-                raise CharactersRAGDBError("Could not publish the requested Persona state revision")  # noqa: TRY003
+                raise CharactersRAGDBError("Could not publish the requested Persona state revision")
             return rows
 
     def set_persona_state_revision_archived(
@@ -4781,7 +4880,7 @@ class PersonaStateStore:
                 query, (entry_id, persona_id, user_id, *PERSONA_STATE_FIELD_TO_MEMORY_TYPE.values())
             ).fetchone()
             if target is None:
-                raise NotFoundError("State history entry not found")  # noqa: TRY003
+                raise NotFoundError("State history entry not found")
             now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
             if not archived:
                 self._archive_other_state_entries(
@@ -4799,7 +4898,7 @@ class PersonaStateStore:
                     (archived, now, entry_id, persona_id, user_id),
                 )
                 if changed.rowcount != 1:
-                    raise CharactersRAGDBError("Could not change the requested Persona state revision")  # noqa: TRY003
+                    raise CharactersRAGDBError("Could not change the requested Persona state revision")
             return self.get_current_persona_state_entries(persona_id=persona_id, user_id=user_id, conn=conn)
 
     def add_persona_memory_entries(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -4966,10 +5065,10 @@ class PersonaStateStore:
             include_archived=include_archived,
             include_deleted=include_deleted,
         )
-        query = f"SELECT COUNT(*) FROM persona_memory_entries WHERE {where_sql}"  # nosec B608
+        query = f"SELECT COUNT(*) AS cnt FROM persona_memory_entries WHERE {where_sql}"  # nosec B608
         cursor = self.execute_query(query, tuple(params))
         row = cursor.fetchone()
-        return (row["count"] if self.backend_type == BackendType.POSTGRESQL else row[0]) if row else 0
+        return int(row["cnt"]) if row is not None else 0
 
     def set_persona_memory_archived(
         self,
@@ -5091,7 +5190,7 @@ class PersonaStateStore:
             params.extend(where_params)
             prepared_query, prepared_params = self._prepare_backend_statement(query, tuple(params))
             cursor = conn.execute(prepared_query, prepared_params or ())
-            return cursor.rowcount > 0
+            return int(cursor.rowcount) > 0
 
     def backfill_persona_memory_scope_namespace(
         self,

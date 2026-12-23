@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any
@@ -10,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from apscheduler.triggers.cron import CronTrigger
 
+from tldw_Server_API.app.core.config_sections.calendar import reminders_scheduler_timezone
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     CollectionsDatabase,
     ReminderTaskRow,
@@ -32,7 +32,7 @@ def _utc_time(value: str, zone: str = "UTC") -> datetime:
 
 
 def _matches_slot(task: ReminderTaskRow, slot: datetime) -> bool:
-    zone = task.timezone or os.getenv("REMINDERS_SCHEDULER_TZ", "UTC")
+    zone = task.timezone or reminders_scheduler_timezone()
     try:
         if task.schedule_kind == "one_time":
             return bool(task.run_at and _utc_time(task.run_at, zone) == slot)
