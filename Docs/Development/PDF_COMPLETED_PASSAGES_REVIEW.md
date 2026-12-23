@@ -4,7 +4,7 @@
 
 **Mandate is back to 77 out of 90, and 82 after rewrites. The [last trial](PDF_SEARCH_POOL_REVIEW.md) scored 72 and 77.** The gain comes from the short summary, which was the question with a cut passage. The other 14 questions did not move. Five new PDFs scored 45 of 60, then 44.
 
-**The main problem is now the outline step for short summaries.** It dropped every claim that began with "you" or "your", so two guides written to the reader lost most of their rules before the writer saw them. Both summaries failed all six times. This is [fixed](#the-outline-step-dropped-you), but only after the trial, so its effect on answers is not measured.
+**The main problem is now the outline step for short summaries.** It dropped every claim that began with "you" or "your", so two guides written to the reader lost most of their rules before the writer saw them. Both summaries failed all six times. This is [fixed](#the-outline-step-dropped-you), but only after the trial, so this trial does not measure its effect on answers. The [next trial](PDF_OUTLINE_AND_SEARCH_FIXES_REVIEW.md) does.
 
 ## Results
 
@@ -131,7 +131,7 @@ The checker completed 149 of 150 first answers and 49 of 50 revisions.
 
 ## What to try next
 
-- Run a paid trial of the outline and search fixes, with new held-out documents.
+- Run a paid trial of the outline and search fixes, with new held-out documents. This is [done](PDF_OUTLINE_AND_SEARCH_FIXES_REVIEW.md).
 - Clean highlight tags and joined words out of PDF text.
 - Do not use sentence rewriting in the app yet. Over three trials it has repaired 20 Mandate answers and damaged six. It has repaired none on new PDFs.
 

@@ -4,6 +4,8 @@ Run one source-scoped question set per document. Use a macOS or Linux checkout w
 
 ## Choose a panel
 
+To repeat the [outline and search fixes trial](PDF_OUTLINE_AND_SEARCH_FIXES_REVIEW.md), set `BANK=Helper_Scripts/Evals/configs/pdf_outline_search_fixes_10.v1.json` and save the [five PDFs](../../Helper_Scripts/Evals/configs/pdf_outline_search_fixes_10.v1.json) as `ash.pdf`, `copyright.pdf`, `mold.pdf`, `hospice.pdf` and `hydro.pdf`. Run no more than two passes at once, and count refused requests separately from wrong answers. This panel is now for regression checks. Freeze new documents for a held-out test.
+
 To repeat the [completed passages trial](PDF_COMPLETED_PASSAGES_REVIEW.md), set `BANK=Helper_Scripts/Evals/configs/pdf_completed_passages_10.v1.json` and save the [five PDFs](../../Helper_Scripts/Evals/configs/pdf_completed_passages_10.v1.json) as `sinkholes.pdf`, `leave.pdf`, `loan.pdf`, `sleep.pdf` and `vehicles.pdf`. For each summary, compare the claims proposed for the outline with the claims kept. This panel is now for regression checks. Freeze new documents for a held-out test.
 
 To repeat the [wider search trial](PDF_SEARCH_POOL_REVIEW.md), set `BANK=Helper_Scripts/Evals/configs/pdf_search_pool_10.v1.json` and save the [five PDFs](../../Helper_Scripts/Evals/configs/pdf_search_pool_10.v1.json) as `radon.pdf`, `storms.pdf`, `terms.pdf`, `yellowstone.pdf` and `cyber.pdf`. Check whether each supplied passage ends in the middle of a sentence or list. This panel is now for regression checks. Freeze new documents for a held-out test.

@@ -1,5 +1,7 @@
 # Repeat the 15-question PDF comparison
 
+The [outline and search fixes trial](PDF_OUTLINE_AND_SEARCH_FIXES_REVIEW.md) reports three passes per writer on the same passages as the trial before it for 14 of the 15 questions. First answers scored 71/90, with four refused by an overloaded server, and reached 78/90 after adopted rewrites.
+
 The [completed passages trial](PDF_COMPLETED_PASSAGES_REVIEW.md) reports three passes per writer with passages finished to whole sentences. First answers scored 77/90 and reached 82/90 after adopted rewrites.
 
 The [wider search trial](PDF_SEARCH_POOL_REVIEW.md) reports three passes per writer with 12 search results instead of eight. First answers scored 72/90 and reached 77/90 after adopted rewrites.
