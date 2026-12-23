@@ -47,8 +47,10 @@ Agent_Orchestration coordinates ACP-backed workspaces, projects, tasks, runs, re
 
 - `models.py` is the state-machine source of truth. The service and DB layer should reject transitions that do not match the `todo -> inprogress -> review/triage/complete` rules.
 - Task start checks dependency readiness before creating an ACP run. A dependent task is ready only when its dependency is complete or the dependency has been removed.
+- Dispatch checks the workspace working directory and available ACP capacity before claiming a task. A blocked dependency returns 409, an invalid workspace path returns 403, and exhausted session capacity returns 429. Correct the path or free a session slot before retrying the same task.
+- If another dispatch takes the last slot while the runner opens, registration rechecks the owner’s limit inside the ACP SQLite write transaction. The rejected runner session is closed and the provisional claim is released without starting a prompt or adding a failed run. An existing run or review history survives the retry.
 - ACP completion markers are parsed in `completion_signals.py`; reviewer markers are parsed separately so completion and review decisions cannot be conflated.
-- Artifact promotion is a post-review step. `artifact_promotion.py` only promotes accepted ACP work products into ChaChaNotes workspace artifacts, preserving run, review, and source lineage.
+- Artifact promotion is a post-review step. `artifact_promotion.py` only promotes accepted ACP work products into ChaChaNotes workspace artifacts, preserving run, review, and source lineage. A later run of the same task can revise its own artifact in the linked workspace. An ID already used by an unrelated producer or a manual artifact yields `artifact_id_collision` and leaves that artifact intact. A competing write to the same task artifact yields `version_conflict`. Other candidates continue in order.
 
 ### State And Data
 

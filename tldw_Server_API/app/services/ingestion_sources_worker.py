@@ -56,6 +56,7 @@ from tldw_Server_API.app.core.Ingestion_Sources.service import (
     pending_archive_uploads,
     record_ingestion_item_event,
     record_source_result,
+    shared_source_media_ids,
     source_sink_acks,
     start_source_sync_job,
     update_source_artifact,
@@ -133,17 +134,24 @@ class _AccountTokenPool(Protocol):
         ...
 
 
-def _previous_snapshot_map(rows: list[dict[str, Any]]) -> dict[str, dict[str, str | None]]:
+def _index_source_history(
+    rows: list[dict[str, Any]],
+) -> tuple[dict[str, dict[str, str | None]], dict[str, dict[str, Any]]]:
+    """Diff only active paths, but retain absent bindings for returning files."""
+    history: dict[str, dict[str, Any]] = {}
     previous: dict[str, dict[str, str | None]] = {}
     for row in rows:
         relative_path = str(row.get("normalized_relative_path") or "").strip()
         if not relative_path:
             continue
+        history[relative_path] = row
+        if not row["present_in_source"]:
+            continue
         previous[relative_path] = {
             "relative_path": relative_path,
             "content_hash": row.get("content_hash"),
         }
-    return previous
+    return previous, history
 
 
 def _iter_changes(diff_result: dict[str, list[dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
@@ -158,7 +166,7 @@ def _build_media_binding(result: dict[str, Any], previous_binding: dict[str, Any
     action = str(result.get("action") or "").strip().lower()
     if action in {"created", "version_created"} and result.get("media_id") is not None:
         return {"media_id": int(result["media_id"])}
-    if action == "archived":
+    if action in {"archived", "detached_shared"}:
         return {}
     return dict(previous_binding)
 
@@ -204,6 +212,8 @@ def _sync_status_for_result(
         if action in {"created", "version_created"}:
             return "active"
 
+    if action == "detached_shared":
+        return "missing_upstream"
     if action == "archived":
         return "archived_upstream_removed"
     if event_type == "deleted":
@@ -409,16 +419,11 @@ async def _apply_snapshot_changes(
         await _publish_item_receipt(db, source_id, receipt)
         if receipt["job_uuid"] == attempt.job_uuid:
             recovered.append(receipt)
-    previous_rows = await list_source_items(db, source_id=source_id, include_absent=False)
-    all_rows = await list_source_items(db, source_id=source_id, include_absent=True)
-    previous_map = _previous_snapshot_map(previous_rows)
-    all_rows_map = {
-        str(row.get("normalized_relative_path") or ""): row
-        for row in all_rows
-        if row.get("normalized_relative_path")
-    }
-
+    previous_map, all_rows = _index_source_history(
+        await list_source_items(db, source_id=source_id, include_absent=True)
+    )
     diff_result = diff_snapshots(previous=previous_map, current=current_items)
+    del previous_map
     failed_paths = set(extraction_failures)
     if failed_paths:
         diff_result["deleted"] = [
@@ -451,18 +456,26 @@ async def _apply_snapshot_changes(
         if receipt["status"] == "conflict_detached":
             result_summary["detached_conflicts"] += 1
 
-    for event_type, raw_change in _iter_changes(diff_result):
+    # Snapshot legacy aliases once before moving any bindings in this attempt.
+    # Two paths in the same batch must not both act as the last owner.
+    changes = _iter_changes(diff_result)
+    shared_ids = (
+        await shared_source_media_ids(db, source_id) if sink_type == "media" and changes and all_rows else set()
+    )
+    for event_type, raw_change in changes:
         change = dict(raw_change)
         change["event_type"] = event_type
         change["source_id"] = source_id
         relative_path = str(change.get("relative_path") or "").strip()
-        existing_row = all_rows_map.get(relative_path)
+        existing_row = all_rows.get(relative_path)
         existing_binding = (
             dict(existing_row.get("binding") or {})
             if existing_row
             else {}
         )
         try:
+            if shared_ids and existing_binding.get("media_id") is not None:
+                change["shared_media_binding"] = int(existing_binding["media_id"]) in shared_ids
             if isinstance(change.get("text"), ArchiveTextFile):
                 with change["text"].path.open(encoding="utf-8", newline="") as handle:
                     change["text"] = handle.read()
@@ -486,7 +499,7 @@ async def _apply_snapshot_changes(
                 binding=existing_binding,
                 present_in_source=preserved_present_in_source,
             )
-            all_rows_map[relative_path] = updated_row
+            all_rows[relative_path] = updated_row
             await record_ingestion_item_event(
                 db,
                 source_id=source_id,
@@ -505,14 +518,14 @@ async def _apply_snapshot_changes(
             result_summary["sink_failed_items"] += 1
             continue
 
-        all_rows_map[relative_path] = await _publish_item_receipt(db, source_id, receipt)
+        all_rows[relative_path] = await _publish_item_receipt(db, source_id, receipt)
         result_summary["processed"] += 1
         if receipt["status"] == "conflict_detached":
             result_summary["detached_conflicts"] += 1
 
     for relative_path in sorted(failed_paths):
         failure = extraction_failures[relative_path]
-        existing_row = all_rows_map.get(relative_path)
+        existing_row = all_rows.get(relative_path)
         existing_binding = dict(existing_row.get("binding") or {}) if existing_row else {}
         preserved_content_hash = None if existing_row is None else existing_row.get("content_hash")
         updated_row = await upsert_source_item(
@@ -524,7 +537,7 @@ async def _apply_snapshot_changes(
             binding=existing_binding,
             present_in_source=True,
         )
-        all_rows_map[relative_path] = updated_row
+        all_rows[relative_path] = updated_row
         await record_ingestion_item_event(
             db,
             source_id=source_id,
