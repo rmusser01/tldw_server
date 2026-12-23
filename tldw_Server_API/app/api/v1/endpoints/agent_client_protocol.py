@@ -4690,6 +4690,8 @@ async def acp_list_sessions(
         )
         info["runtime_available"] = runtime_available
         info["workspace_context"] = _build_acp_workspace_context(rec)
+        if not info.get("has_macro_origin"):
+            info["has_macro_origin"] = await _is_macro_origin_session(store, rec.session_id)
         sessions.append(ACPSessionInfo(**info))
     return ACPSessionListResponse(
         sessions=sessions,
@@ -4756,9 +4758,13 @@ async def acp_session_detail(
     if is_linked_expired:
         detail["messages"] = []
         detail["linked_history_status"] = "expired"
-    elif redacted:
-        detail["messages"] = _redact_acp_messages(detail.get("messages") or [])
-        detail["cwd"] = _ACP_REDACTED_VALUE if detail.get("cwd") else detail.get("cwd")
+        detail["has_macro_origin"] = True
+    else:
+        if not detail.get("has_macro_origin"):
+            detail["has_macro_origin"] = await _is_macro_origin_session(store, session_id)
+        if redacted:
+            detail["messages"] = _redact_acp_messages(detail.get("messages") or [])
+            detail["cwd"] = _ACP_REDACTED_VALUE if detail.get("cwd") else detail.get("cwd")
     return ACPSessionDetailResponse(**detail)
 
 

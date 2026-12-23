@@ -29,6 +29,7 @@ vi.mock("react-i18next", () => ({
 describe("ACPChatPanel", () => {
   beforeEach(() => {
     useACPSessionsStore.getState().reset()
+    Element.prototype.scrollIntoView = vi.fn()
   })
 
   it("shows empty state when no session is active", () => {
@@ -90,5 +91,58 @@ describe("ACPChatPanel", () => {
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", code: "Enter" })
 
     expect(sendPrompt).toHaveBeenCalledWith([{ role: "user", content: "Hello ACP" }])
+  })
+
+  it("shows history-only banner for linked sessions and disables input with cleared updates when expired", () => {
+    const state = useACPSessionsStore.getState()
+    state.applySessionDetail({
+      session_id: "linked-active",
+      user_id: 1,
+      agent_type: "custom",
+      name: "Linked Active",
+      status: "active",
+      created_at: "2026-09-27T00:00:00.000Z",
+      message_count: 1,
+      usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 },
+      tags: [],
+      has_websocket: true,
+      has_macro_origin: true,
+      linked_generation: 2,
+      linked_history_status: "saved",
+      fork_lineage: [],
+      messages: [{ role: "assistant", content: "Saved answer" }],
+      cwd: "/tmp/project",
+    })
+    state.setActiveSession("linked-active")
+
+    const { rerender } = render(
+      <ACPChatPanel
+        state="connected"
+        isConnected={true}
+        updates={useACPSessionsStore.getState().getSession("linked-active")!.updates}
+        connect={vi.fn().mockResolvedValue(undefined)}
+        sendPrompt={vi.fn()}
+        cancel={vi.fn()}
+        pendingPromptState="recovery_required"
+      />
+    )
+    expect(screen.getByText(/history and lineage only/i)).toBeInTheDocument()
+    expect(screen.getByText(/recovery required/i)).toBeInTheDocument()
+
+    state.invalidateExpiredSessionCache("linked-active")
+    rerender(
+      <ACPChatPanel
+        state="disconnected"
+        isConnected={false}
+        updates={[{ timestamp: new Date(), type: "assistant_text", data: { text: "Stale leak" } }]}
+        connect={vi.fn().mockResolvedValue(undefined)}
+        sendPrompt={vi.fn()}
+        cancel={vi.fn()}
+      />
+    )
+    expect(screen.getByRole("alert")).toHaveTextContent(/history has expired/i)
+    expect(screen.queryByText("Stale leak")).toBeNull()
+    expect(screen.getByRole("textbox")).toBeDisabled()
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull()
   })
 })

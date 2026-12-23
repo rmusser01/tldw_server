@@ -7,9 +7,11 @@
 
 import React from "react"
 import { useCanonicalConnectionConfig } from "@/hooks/useCanonicalConnectionConfig"
-import { buildACPAuthParams, resolveACPServerUrl } from "@/services/acp/connection"
+import { ACPRestClient } from "@/services/acp/client"
+import { buildACPAuthParams, buildACPClientConfig, resolveACPServerUrl } from "@/services/acp/connection"
 import { resolveCookieSessionWebSocketBase } from "@/services/tldw/browser-websocket"
 import type {
+  ACPPromptOperationStatusResponse,
   ACPSessionState,
   ACPWSServerMessage,
   ACPWSUpdateMessage,
@@ -23,6 +25,18 @@ import type {
 } from "@/services/acp/types"
 import { WS_CONFIG, SESSION_CONFIG, shouldRetryACPWebSocketClose } from "@/services/acp/constants"
 
+const LINKED_PROMPT_POLL_INTERVAL_MS = 1000
+const LINKED_PROMPT_MAX_POLLS = 60
+
+const mintPromptIdempotencyKey = (): string => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID()
+  }
+  return `prompt-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+export type PendingPromptState = "idle" | "sent" | "pending" | "recovery_required"
+
 // -----------------------------------------------------------------------------
 // Types
 // -----------------------------------------------------------------------------
@@ -32,6 +46,12 @@ export interface UseACPSessionOptions {
   sessionId?: string
   /** Auto-connect when sessionId is provided */
   autoConnect?: boolean
+  /** True when the session originates from a macro branch and requires stable prompt keys */
+  isLinkedSession?: boolean
+  /** Current server generation for a macro-linked ACP session */
+  linkedGeneration?: number | null
+  /** Optional REST client override for polling linked prompt operation receipts */
+  restClient?: Pick<ACPRestClient, "getPromptOperationStatus"> | null
   /** Callbacks */
   onStateChange?: (state: ACPSessionState) => void
   onUpdate?: (update: ACPWSUpdateMessage) => void
@@ -40,6 +60,8 @@ export interface UseACPSessionOptions {
   onError?: (error: ACPWSErrorMessage) => void
   onConnected?: (message: ACPWSConnectedMessage) => void
   onDisconnected?: () => void
+  onHistoryExpired?: (sessionId: string) => void
+  onPromptRecovered?: (receipt: ACPPromptOperationStatusResponse) => void
 }
 
 export interface ReconnectInfo {
@@ -63,12 +85,18 @@ export interface UseACPSessionReturn {
   error: string | null
   /** Auto-reconnection progress (null when not reconnecting) */
   reconnectInfo: ReconnectInfo | null
+  /** Stable idempotency key for an unresolved linked prompt turn */
+  pendingPromptKey: string | null
+  /** Status of the unresolved linked prompt turn */
+  pendingPromptState: PendingPromptState
   /** Connect to the session */
   connect: () => Promise<void>
   /** Disconnect from the session */
   disconnect: () => void
   /** Send a prompt to the session */
   sendPrompt: (messages: Array<{ role: "system" | "user" | "assistant"; content: string }>) => void
+  /** Poll receipt status for an unresolved linked prompt turn without re-dispatching */
+  retryPendingPrompt: () => Promise<ACPPromptOperationStatusResponse | null>
   /** Approve a permission request */
   approvePermission: (requestId: string, batchApproveTier?: ACPPermissionTier) => void
   /** Deny a permission request */
@@ -87,6 +115,9 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
   const {
     sessionId,
     autoConnect = true,
+    isLinkedSession = false,
+    linkedGeneration = null,
+    restClient: providedRestClient,
     onStateChange,
     onUpdate,
     onPermissionRequest,
@@ -94,9 +125,15 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
     onError,
     onConnected,
     onDisconnected,
+    onHistoryExpired,
+    onPromptRecovered,
   } = options
 
   const { config: connectionConfig } = useCanonicalConnectionConfig()
+  const restClient = React.useMemo<Pick<ACPRestClient, "getPromptOperationStatus"> | null>(() => {
+    if (providedRestClient !== undefined) return providedRestClient
+    return connectionConfig ? new ACPRestClient(buildACPClientConfig(connectionConfig)) : null
+  }, [connectionConfig, providedRestClient])
 
   // State
   const [state, setState] = React.useState<ACPSessionState>("disconnected")
@@ -105,6 +142,8 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
   const [pendingPermissions, setPendingPermissions] = React.useState<ACPPendingPermission[]>([])
   const [error, setError] = React.useState<string | null>(null)
   const [reconnectInfo, setReconnectInfo] = React.useState<ReconnectInfo | null>(null)
+  const [pendingPromptKey, setPendingPromptKey] = React.useState<string | null>(null)
+  const [pendingPromptState, setPendingPromptState] = React.useState<PendingPromptState>("idle")
 
   // Refs
   const stateRef = React.useRef<ACPSessionState>("disconnected")
@@ -113,6 +152,14 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
   const reconnectAttemptsRef = React.useRef(0)
   const isClosingRef = React.useRef(false)
   const sessionIdRef = React.useRef(sessionId)
+  const isLinkedSessionRef = React.useRef(isLinkedSession)
+  const linkedGenerationRef = React.useRef(linkedGeneration)
+  const pendingPromptKeyRef = React.useRef<string | null>(null)
+  const pendingPromptStateRef = React.useRef<PendingPromptState>("idle")
+  const promptPollTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  const promptPollAttemptsRef = React.useRef(0)
+  const restClientRef = React.useRef(restClient)
+  const promptEpochRef = React.useRef(0)
 
   // Callback refs (to avoid stale closures)
   const callbacksRef = React.useRef({
@@ -123,6 +170,8 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
     onError,
     onConnected,
     onDisconnected,
+    onHistoryExpired,
+    onPromptRecovered,
   })
 
   // Update refs when dependencies change
@@ -135,12 +184,56 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
       onError,
       onConnected,
       onDisconnected,
+      onHistoryExpired,
+      onPromptRecovered,
     }
-  }, [onStateChange, onUpdate, onPermissionRequest, onPromptComplete, onError, onConnected, onDisconnected])
+  }, [
+    onStateChange,
+    onUpdate,
+    onPermissionRequest,
+    onPromptComplete,
+    onError,
+    onConnected,
+    onDisconnected,
+    onHistoryExpired,
+    onPromptRecovered,
+  ])
 
   React.useEffect(() => {
     sessionIdRef.current = sessionId
-  }, [sessionId])
+    isLinkedSessionRef.current = isLinkedSession
+    linkedGenerationRef.current = linkedGeneration
+    restClientRef.current = restClient
+  }, [sessionId, isLinkedSession, linkedGeneration, restClient])
+
+  const clearPromptPollTimer = React.useCallback(() => {
+    if (promptPollTimeoutRef.current) {
+      clearTimeout(promptPollTimeoutRef.current)
+      promptPollTimeoutRef.current = null
+    }
+  }, [])
+
+  const setPendingPrompt = React.useCallback(
+    (key: string | null, nextState: PendingPromptState) => {
+      pendingPromptKeyRef.current = key
+      pendingPromptStateRef.current = nextState
+      setPendingPromptKey(key)
+      setPendingPromptState(nextState)
+    },
+    []
+  )
+
+  const clearPendingPrompt = React.useCallback(() => {
+    clearPromptPollTimer()
+    promptPollAttemptsRef.current = 0
+    promptEpochRef.current += 1
+    setPendingPrompt(null, "idle")
+  }, [clearPromptPollTimer, setPendingPrompt])
+
+  // Clear pending linked prompt tracking whenever session or generation changes.
+  React.useEffect(() => {
+    clearPendingPrompt()
+  }, [sessionId, linkedGeneration, clearPendingPrompt])
 
   // State change handler
   const updateState = React.useCallback((newState: ACPSessionState) => {
@@ -171,6 +264,74 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
     return `${wsUrl}/api/v1/acp/sessions/${sessionId}/stream${query ? `?${query}` : ""}`
   }, [sessionId, connectionConfig])
 
+  // Poll linked prompt receipt without re-dispatching a duplicate turn.
+  const pollPendingPromptRef = React.useRef<(() => Promise<ACPPromptOperationStatusResponse | null>) | null>(null)
+
+  const retryPendingPrompt = React.useCallback(async (): Promise<ACPPromptOperationStatusResponse | null> => {
+    const activeSessionId = sessionIdRef.current
+    const activeKey = pendingPromptKeyRef.current
+    const activeGeneration = linkedGenerationRef.current
+    const client = restClientRef.current
+    if (!activeSessionId || !activeKey || !isLinkedSessionRef.current || !activeGeneration || activeGeneration < 1 || !client) {
+      return null
+    }
+    clearPromptPollTimer()
+    const epoch = promptEpochRef.current
+    try {
+      const receipt = await client.getPromptOperationStatus(activeSessionId, activeKey, activeGeneration)
+      if (epoch !== promptEpochRef.current || sessionIdRef.current !== activeSessionId || pendingPromptKeyRef.current !== activeKey) {
+        return null
+      }
+      if (receipt.state === "completed") {
+        clearPendingPrompt()
+        setError(null)
+        if (stateRef.current === "running" || stateRef.current === "waiting_permission" || stateRef.current === "reconciling") {
+          updateState("connected")
+        }
+        callbacksRef.current.onPromptRecovered?.(receipt)
+        return receipt
+      }
+      if (receipt.state === "recovery_required") {
+        clearPromptPollTimer()
+        setPendingPrompt(activeKey, "recovery_required")
+        setError("Prompt outcome requires recovery before sending another turn (recovery_required).")
+        updateState("error")
+        return receipt
+      }
+      setPendingPrompt(activeKey, "pending")
+      if (promptPollAttemptsRef.current < LINKED_PROMPT_MAX_POLLS) {
+        promptPollAttemptsRef.current += 1
+        promptPollTimeoutRef.current = setTimeout(() => {
+          void pollPendingPromptRef.current?.()
+        }, LINKED_PROMPT_POLL_INTERVAL_MS)
+      }
+      return receipt
+    } catch (err) {
+      if (epoch !== promptEpochRef.current || sessionIdRef.current !== activeSessionId) {
+        return null
+      }
+      const typedErr = err as { status?: number; code?: string; errorCode?: string; message?: string }
+      const errCode = typedErr.errorCode || typedErr.code
+      if (errCode === "history_expired") {
+        clearPendingPrompt()
+        setError("Macro branch history has expired.")
+        updateState("error")
+        callbacksRef.current.onHistoryExpired?.(activeSessionId)
+        return null
+      }
+      if (typedErr.status === 404) {
+        setError("Unable to confirm prompt status (operation not found).")
+        return null
+      }
+      setError(typedErr.message || "Unable to verify pending prompt status.")
+      return null
+    }
+  }, [clearPendingPrompt, clearPromptPollTimer, setPendingPrompt, updateState])
+
+  React.useEffect(() => {
+    pollPendingPromptRef.current = retryPendingPrompt
+  }, [retryPendingPrompt])
+
   // Handle incoming messages
   const handleMessage = React.useCallback((event: MessageEvent) => {
     try {
@@ -181,6 +342,9 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
           setAgentCapabilities(message.agent_capabilities ?? null)
           updateState("connected")
           callbacksRef.current.onConnected?.(message)
+          if (isLinkedSessionRef.current && pendingPromptKeyRef.current) {
+            void pollPendingPromptRef.current?.()
+          }
           break
 
         case "update": {
@@ -239,6 +403,13 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
         case "prompt_complete":
           // Clear pending permissions when prompt completes
           setPendingPermissions([])
+          if (
+            isLinkedSessionRef.current
+            && pendingPromptKeyRef.current
+            && (message.generation === undefined || message.generation === linkedGenerationRef.current)
+          ) {
+            clearPendingPrompt()
+          }
           updateState("connected")
           callbacksRef.current.onPromptComplete?.(message)
           break
@@ -253,6 +424,20 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
           break
 
         case "error":
+          if (message.code === "history_expired") {
+            clearPendingPrompt()
+            setError("Macro branch history has expired.")
+            updateState("error")
+            callbacksRef.current.onHistoryExpired?.(message.session_id ?? sessionIdRef.current ?? "")
+            callbacksRef.current.onError?.(message)
+            break
+          }
+          if (message.code === "recovery_required" && isLinkedSessionRef.current) {
+            clearPromptPollTimer()
+            if (pendingPromptKeyRef.current) {
+              setPendingPrompt(pendingPromptKeyRef.current, "recovery_required")
+            }
+          }
           setError(message.message)
           updateState("error")
           callbacksRef.current.onError?.(message)
@@ -265,7 +450,7 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
     } catch (e) {
       console.error("Failed to parse ACP WebSocket message:", e)
     }
-  }, [updateState])
+  }, [clearPendingPrompt, clearPromptPollTimer, setPendingPrompt, updateState])
 
   // Connect to WebSocket
   const connect = React.useCallback(async () => {
@@ -350,6 +535,7 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
       clearTimeout(reconnectTimeoutRef.current)
       reconnectTimeoutRef.current = null
     }
+    clearPromptPollTimer()
 
     if (wsRef.current) {
       wsRef.current.close()
@@ -359,7 +545,7 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
     setReconnectInfo(null)
     updateState("disconnected")
     setPendingPermissions([])
-  }, [updateState])
+  }, [clearPromptPollTimer, updateState])
 
   // Send a message via WebSocket
   const sendMessage = React.useCallback((message: Record<string, unknown>) => {
@@ -376,13 +562,30 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
     if (!sessionIdRef.current) {
       throw new Error("No session ID")
     }
+    if (isLinkedSessionRef.current && linkedGenerationRef.current && linkedGenerationRef.current >= 1) {
+      if (pendingPromptKeyRef.current) {
+        return
+      }
+      const key = mintPromptIdempotencyKey()
+      promptPollAttemptsRef.current = 0
+      setPendingPrompt(key, "sent")
+      sendMessage({
+        type: "prompt",
+        session_id: sessionIdRef.current,
+        idempotency_key: key,
+        generation: linkedGenerationRef.current,
+        prompt: messages,
+      })
+      updateState("running")
+      return
+    }
     sendMessage({
       type: "prompt",
       session_id: sessionIdRef.current,
       prompt: messages,
     })
     updateState("running")
-  }, [sendMessage, updateState])
+  }, [sendMessage, setPendingPrompt, updateState])
 
   // Approve a permission request
   const approvePermission = React.useCallback((
@@ -467,9 +670,12 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
     pendingPermissions,
     error,
     reconnectInfo,
+    pendingPromptKey,
+    pendingPromptState,
     connect,
     disconnect,
     sendPrompt,
+    retryPendingPrompt,
     approvePermission,
     denyPermission,
     cancel,

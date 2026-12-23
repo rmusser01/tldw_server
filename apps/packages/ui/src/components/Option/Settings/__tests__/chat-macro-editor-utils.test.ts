@@ -17,6 +17,7 @@ const draft: GuidedMacroDraft = {
   maxBranches: 4,
   maxConcurrency: 2,
   timeoutSeconds: 90,
+  retainScratchBranches: false,
   branches: [
     {
       id: "summary",
@@ -196,7 +197,20 @@ permissions:
       outputProfile: "default",
       maxBranches: 6,
       maxConcurrency: 3,
-      timeoutSeconds: 180
+      timeoutSeconds: 180,
+      retainScratchBranches: false
     })
+  })
+
+  it("round-trips retain_scratch_branches true and false in guided mode", () => {
+    const retainedDraft: GuidedMacroDraft = { ...draft, retainScratchBranches: true }
+    const rawTrue = serializeGuidedMacro(retainedDraft)
+    expect(rawTrue).toContain("retain_scratch_branches: true")
+    expect(parseMacroSource(rawTrue)).toEqual({ mode: "guided", draft: retainedDraft })
+
+    const tempDraft: GuidedMacroDraft = { ...draft, retainScratchBranches: false }
+    const rawFalse = serializeGuidedMacro(tempDraft)
+    expect(rawFalse).toContain("retain_scratch_branches: false")
+    expect(parseMacroSource(rawFalse)).toEqual({ mode: "guided", draft: tempDraft })
   })
 })

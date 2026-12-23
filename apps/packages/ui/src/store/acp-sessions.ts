@@ -22,6 +22,8 @@ import type {
 import { SESSION_CONFIG } from "@/services/acp/constants"
 import { ACP_MESSAGE_UPDATE_TYPES, countACPUpdateMessages } from "@/services/acp/update-projection"
 
+export { getLinkedForkDisabledReason } from "@/services/acp/types"
+
 // -----------------------------------------------------------------------------
 // Storage Configuration
 // -----------------------------------------------------------------------------
@@ -240,6 +242,8 @@ interface SessionsActions {
   closeSession: (sessionId: string) => void
   /** Clear updates for a session */
   clearSessionUpdates: (sessionId: string) => void
+  /** Discard cached transcript and mark a macro-linked session expired */
+  invalidateExpiredSessionCache: (sessionId: string) => void
   /** Set creating state */
   setIsCreating: (isCreating: boolean) => void
   /** Set global error */
@@ -328,6 +332,16 @@ export const createACPSessionsStore = (
               messageCount: serverSession.message_count,
               usage: serverSession.usage ?? null,
               lastActivityAt: toIsoDate(serverSession.last_activity_at),
+              linkedRunId: serverSession.linked_run_id ?? null,
+              linkedBranchId: serverSession.linked_branch_id ?? null,
+              linkedGeneration: serverSession.linked_generation ?? null,
+              linkedRootSessionId: serverSession.linked_root_session_id ?? null,
+              linkedHistoryStatus: serverSession.linked_history_status ?? null,
+              hasMacroOrigin: Boolean(
+                serverSession.has_macro_origin
+                || serverSession.linked_run_id
+                || serverSession.linked_root_session_id
+              ),
               updates: [],
               pendingPermissions: [],
               createdAt: toIsoDate(serverSession.created_at) ?? new Date(),
@@ -342,6 +356,9 @@ export const createACPSessionsStore = (
             const nextUpdatedAt = toIsoDate(serverSession.last_activity_at) ?? baseSession.updatedAt
             const mergedUsage = mergeUsage(existing?.usage, serverSession.usage)
 
+            const nextHistoryStatus =
+              serverSession.linked_history_status ?? baseSession.linkedHistoryStatus ?? null
+            const isExpiredLinked = nextHistoryStatus === "expired"
             mergedSessions[serverSessionId] = {
               ...baseSession,
               id: serverSessionId,
@@ -368,15 +385,33 @@ export const createACPSessionsStore = (
                 ?? null,
               policyRefreshError:
                 serverSession.policy_refresh_error ?? baseSession.policyRefreshError ?? null,
-              backendStatus,
-              runtimeAvailable: serverSession.runtime_available,
-              pendingPermissions: serverSession.runtime_available === false ? [] : baseSession.pendingPermissions,
-              messageCount: Math.max(baseSession.messageCount ?? 0, serverSession.message_count),
+              backendStatus: isExpiredLinked && backendStatus !== "error" ? "closed" : backendStatus,
+              runtimeAvailable: isExpiredLinked ? false : serverSession.runtime_available,
+              pendingPermissions:
+                isExpiredLinked || serverSession.runtime_available === false
+                  ? []
+                  : baseSession.pendingPermissions,
+              messageCount: isExpiredLinked
+                ? 0
+                : Math.max(baseSession.messageCount ?? 0, serverSession.message_count),
               usage: mergedUsage,
               lastActivityAt: toIsoDate(serverSession.last_activity_at),
+              linkedRunId: serverSession.linked_run_id ?? baseSession.linkedRunId ?? null,
+              linkedBranchId: serverSession.linked_branch_id ?? baseSession.linkedBranchId ?? null,
+              linkedGeneration: serverSession.linked_generation ?? baseSession.linkedGeneration ?? null,
+              linkedRootSessionId:
+                serverSession.linked_root_session_id ?? baseSession.linkedRootSessionId ?? null,
+              linkedHistoryStatus: nextHistoryStatus,
+              hasMacroOrigin: Boolean(
+                serverSession.has_macro_origin
+                || serverSession.linked_run_id
+                || serverSession.linked_root_session_id
+                || baseSession.hasMacroOrigin
+              ),
+              updates: isExpiredLinked ? [] : baseSession.updates,
               createdAt: toIsoDate(serverSession.created_at) ?? baseSession.createdAt,
               updatedAt: nextUpdatedAt,
-              state: nextState,
+              state: isExpiredLinked && backendStatus !== "error" ? "disconnected" : nextState,
             }
           }
 
@@ -435,7 +470,9 @@ export const createACPSessionsStore = (
             updatedAt: toIsoDate(detail.last_activity_at) ?? new Date(),
           }
 
-          const hydrateHistory = existing?.state !== "running" && existing?.state !== "waiting_permission"
+          const isExpiredLinked = detail.linked_history_status === "expired"
+          const hydrateHistory = !isExpiredLinked
+            && existing?.state !== "running" && existing?.state !== "waiting_permission"
             && Array.isArray(detail.messages)
           const historyUpdates: ACPUpdate[] = hydrateHistory ? detail.messages.flatMap((message) => {
             const timestamp = toIsoDate(typeof message.timestamp === "string" ? message.timestamp : null) ?? baseSession.createdAt
@@ -462,7 +499,7 @@ export const createACPSessionsStore = (
               ...state.sessions,
               [sessionId]: {
                 ...baseSession,
-                updates: hydrateHistory ? [...historyUpdates, ...retainedEvents] : baseSession.updates,
+                updates: isExpiredLinked ? [] : hydrateHistory ? [...historyUpdates, ...retainedEvents] : baseSession.updates,
                 name: detail.name || baseSession.name,
                 cwd: detail.cwd || baseSession.cwd,
                 forkParentSessionId: detail.forked_from ?? baseSession.forkParentSessionId ?? null,
@@ -487,15 +524,30 @@ export const createACPSessionsStore = (
                   ?? null,
                 policyRefreshError:
                   detail.policy_refresh_error ?? baseSession.policyRefreshError ?? null,
-                backendStatus,
-                runtimeAvailable: detail.runtime_available,
-                pendingPermissions: detail.runtime_available === false ? [] : baseSession.pendingPermissions,
-                messageCount: hydrateHistory ? detail.message_count : Math.max(baseSession.messageCount ?? 0, detail.message_count),
+                backendStatus: isExpiredLinked && backendStatus !== "error" ? "closed" : backendStatus,
+                runtimeAvailable: isExpiredLinked ? false : detail.runtime_available,
+                pendingPermissions: isExpiredLinked || detail.runtime_available === false ? [] : baseSession.pendingPermissions,
+                messageCount: isExpiredLinked
+                  ? 0
+                  : hydrateHistory
+                    ? detail.message_count
+                    : Math.max(baseSession.messageCount ?? 0, detail.message_count),
                 usage: mergeUsage(baseSession.usage, detail.usage),
                 lastActivityAt: toIsoDate(detail.last_activity_at),
+                linkedRunId: detail.linked_run_id ?? baseSession.linkedRunId ?? null,
+                linkedBranchId: detail.linked_branch_id ?? baseSession.linkedBranchId ?? null,
+                linkedGeneration: detail.linked_generation ?? baseSession.linkedGeneration ?? null,
+                linkedRootSessionId: detail.linked_root_session_id ?? baseSession.linkedRootSessionId ?? null,
+                linkedHistoryStatus: detail.linked_history_status ?? baseSession.linkedHistoryStatus ?? null,
+                hasMacroOrigin: Boolean(
+                  detail.has_macro_origin
+                  || detail.linked_run_id
+                  || detail.linked_root_session_id
+                  || baseSession.hasMacroOrigin
+                ),
                 createdAt: toIsoDate(detail.created_at) ?? baseSession.createdAt,
                 updatedAt: toIsoDate(detail.last_activity_at) ?? baseSession.updatedAt,
-                state: nextState,
+                state: isExpiredLinked && backendStatus !== "error" ? "disconnected" : nextState,
               },
             },
           }
@@ -841,6 +893,30 @@ export const createACPSessionsStore = (
         })
       },
 
+      invalidateExpiredSessionCache: (sessionId: string) => {
+        set((state) => {
+          const session = state.sessions[sessionId]
+          if (!session) return state
+
+          return {
+            sessions: {
+              ...state.sessions,
+              [sessionId]: {
+                ...session,
+                updates: [],
+                pendingPermissions: [],
+                messageCount: 0,
+                linkedHistoryStatus: "expired",
+                backendStatus: "closed",
+                runtimeAvailable: false,
+                state: "disconnected",
+                updatedAt: new Date(),
+              },
+            },
+          }
+        })
+      },
+
       setIsCreating: (isCreating: boolean) => {
         set({ isCreating })
       },
@@ -899,8 +975,8 @@ export const createACPSessionsStore = (
             id,
             {
               ...session,
-              // Keep the most recent 50 updates for context after refresh
-              updates: session.updates.slice(-50),
+              // Never persist raw transcript updates for expired macro-linked sessions.
+              updates: session.linkedHistoryStatus === "expired" ? [] : session.updates.slice(-50),
               // Don't persist pending permissions (they expire)
               pendingPermissions: [],
               // Reset state to disconnected (connection needs re-establishment)
@@ -935,11 +1011,13 @@ export const createACPSessionsStore = (
                 typeof session.lastActivityAt === "string"
                   ? new Date(session.lastActivityAt)
                   : session.lastActivityAt ?? null,
-              updates: session.updates.map((u) => ({
-                ...u,
-                timestamp:
-                  typeof u.timestamp === "string" ? new Date(u.timestamp) : u.timestamp,
-              })),
+              updates: session.linkedHistoryStatus === "expired"
+                ? []
+                : session.updates.map((u) => ({
+                  ...u,
+                  timestamp:
+                    typeof u.timestamp === "string" ? new Date(u.timestamp) : u.timestamp,
+                })),
               pendingPermissions: session.pendingPermissions.map((p) => ({
                 ...p,
                 requestedAt:

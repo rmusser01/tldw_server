@@ -26,6 +26,7 @@ export interface GuidedMacroDraft {
   maxBranches: number
   maxConcurrency: number
   timeoutSeconds: number
+  retainScratchBranches?: boolean
   branches: GuidedBranch[]
   merge: { id: string; output: string; prompt: string }
 }
@@ -130,7 +131,7 @@ const guidedDraftFromDefinition = (
     || execution.retries_per_branch !== 1
     || execution.merge_retries !== 1
     || execution.partial_failure !== "best_effort"
-    || execution.retain_scratch_branches !== false
+    || typeof execution.retain_scratch_branches !== "boolean"
   ) {
     return null
   }
@@ -205,6 +206,7 @@ const guidedDraftFromDefinition = (
     maxBranches: execution.max_branches,
     maxConcurrency: execution.max_concurrency,
     timeoutSeconds: execution.timeout_seconds,
+    retainScratchBranches: execution.retain_scratch_branches,
     branches,
     merge: { id: merge.id, output: merge.output, prompt: merge.prompt }
   }
@@ -218,6 +220,7 @@ export const createBlankMacroDraft = (): GuidedMacroDraft => ({
   maxBranches: 6,
   maxConcurrency: 3,
   timeoutSeconds: 180,
+  retainScratchBranches: false,
   branches: [{ id: "branch_1", label: "Branch 1", output: "branch_1", prompt: "" }],
   merge: { id: "merge", output: "final", prompt: "" }
 })
@@ -257,7 +260,7 @@ export const serializeGuidedMacro = (draft: GuidedMacroDraft): string => {
       retries_per_branch: 1,
       merge_retries: 1,
       partial_failure: "best_effort",
-      retain_scratch_branches: false
+      retain_scratch_branches: draft.retainScratchBranches === true
     },
     steps: [
       ...draft.branches.map<ChatMacroStep>((branch) => ({

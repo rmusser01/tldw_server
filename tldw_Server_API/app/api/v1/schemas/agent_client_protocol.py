@@ -839,6 +839,30 @@ class ACPSessionInfo(BaseModel):
     auto_terminate_at_budget: bool = Field(default=False, description="Whether the session auto-terminates when budget is exceeded")
     budget_exhausted: bool = Field(default=False, description="Whether the session was terminated due to budget exhaustion")
     budget_remaining: int | None = Field(default=None, description="Tokens remaining before budget is hit (NULL if no budget set)")
+    linked_run_id: str | None = Field(
+        default=None,
+        description="Sanitized linked chat macro run identifier, if any",
+    )
+    linked_branch_id: str | None = Field(
+        default=None,
+        description="Sanitized linked chat macro branch identifier, if any",
+    )
+    linked_generation: int | None = Field(
+        default=None,
+        description="Current linked ACP session generation, if any",
+    )
+    linked_root_session_id: str | None = Field(
+        default=None,
+        description="Root linked ACP session identifier, if any",
+    )
+    linked_history_status: str | None = Field(
+        default=None,
+        description="Sanitized lifecycle status for macro-linked history (e.g. saved, none, expired, unavailable)",
+    )
+    has_macro_origin: bool = Field(
+        default=False,
+        description="Whether this session or its lineage originates from a chat macro run",
+    )
 
 
 class ACPSessionListResponse(BaseModel):
@@ -859,10 +883,6 @@ class ACPSessionDetailResponse(ACPSessionInfo):
     messages: list[dict[str, Any]] = Field(default_factory=list, description="Message history (if available)")
     cwd: str | None = Field(default=None, description="Working directory for this session")
     fork_lineage: list[str] = Field(default_factory=list, description="Ancestor session IDs from oldest to most recent parent")
-    linked_history_status: str | None = Field(
-        default=None,
-        description="Sanitized lifecycle status for macro-linked history (e.g. saved, none, expired, unavailable)",
-    )
 
 
 class ACPSessionForkRequest(BaseModel):

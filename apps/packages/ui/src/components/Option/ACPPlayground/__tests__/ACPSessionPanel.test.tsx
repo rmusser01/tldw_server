@@ -424,4 +424,56 @@ describe("ACPSessionPanel filters and sorting", () => {
     expect(useACPSessionsStore.getState().getSessions()).toHaveLength(1)
     expect(screen.queryByText("Alpha Session (fork)")).toBeNull()
   })
+
+  it("disables generic fork for macro-linked sessions with typed reason and leaves ordinary fork enabled", async () => {
+    const store = useACPSessionsStore.getState()
+    store.upsertSessionsFromServerList([
+      {
+        session_id: "linked-s1",
+        user_id: 1,
+        agent_type: "custom",
+        name: "Linked Branch Session",
+        status: "active",
+        created_at: "2026-09-27T00:00:00.000Z",
+        last_activity_at: "2026-09-27T00:01:00.000Z",
+        message_count: 2,
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        tags: [],
+        has_websocket: false,
+        linked_run_id: "run-1",
+        linked_branch_id: "b1",
+        linked_generation: 2,
+        linked_root_session_id: "linked-s1",
+        linked_history_status: "saved",
+        has_macro_origin: true,
+      },
+      {
+        session_id: "ordinary-s1",
+        user_id: 1,
+        agent_type: "custom",
+        name: "Ordinary Session",
+        status: "active",
+        created_at: "2026-09-27T00:00:00.000Z",
+        last_activity_at: "2026-09-27T00:02:00.000Z",
+        message_count: 1,
+        usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 },
+        tags: [],
+        has_websocket: false,
+        has_macro_origin: false,
+      },
+    ])
+
+    render(<ACPSessionPanel />)
+
+    const linkedFork = screen.getByTestId("acp-session-fork-linked-s1")
+    const ordinaryFork = screen.getByTestId("acp-session-fork-ordinary-s1")
+    expect(linkedFork).toBeDisabled()
+    expect(linkedFork.getAttribute("title") || linkedFork.getAttribute("aria-label") || "").toContain(
+      "linked_session_fork_unsupported"
+    )
+    expect(ordinaryFork).not.toBeDisabled()
+    expect(screen.getByText("Macro branch")).toBeInTheDocument()
+    expect(screen.getByText("Gen 2")).toBeInTheDocument()
+    expect(screen.getByText("Saved")).toBeInTheDocument()
+  })
 })

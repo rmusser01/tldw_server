@@ -89,7 +89,7 @@ class SessionRecord:
     token_budget: int | None = None
     auto_terminate_at_budget: bool = False
     budget_exhausted: bool = False
-    # Linked macro execution metadata (omitted from to_info_dict for compatibility)
+    # Sanitized linked macro execution metadata (internal stop/activity fields stay private)
     linked_run_id: str | None = None
     linked_branch_id: str | None = None
     linked_generation: int | None = None
@@ -98,6 +98,7 @@ class SessionRecord:
     linked_history_status: str | None = None
     linked_stop_intent_at: str | None = None
     linked_stop_reason: str | None = None
+    has_macro_origin: bool = False
 
     def to_info_dict(self, *, has_websocket: bool = False) -> dict[str, Any]:
         return {
@@ -139,6 +140,14 @@ class SessionRecord:
                 max(0, self.token_budget - self.usage.total_tokens)
                 if self.token_budget is not None
                 else None
+            ),
+            "linked_run_id": self.linked_run_id,
+            "linked_branch_id": self.linked_branch_id,
+            "linked_generation": self.linked_generation,
+            "linked_root_session_id": self.linked_root_session_id,
+            "linked_history_status": self.linked_history_status,
+            "has_macro_origin": bool(
+                self.has_macro_origin or self.linked_run_id or self.linked_root_session_id
             ),
         }
 
@@ -508,6 +517,9 @@ class ACPSessionStore:
             linked_history_status=d.get("linked_history_status"),
             linked_stop_intent_at=d.get("linked_stop_intent_at"),
             linked_stop_reason=d.get("linked_stop_reason"),
+            has_macro_origin=bool(
+                d.get("has_macro_origin") or d.get("linked_run_id") or d.get("linked_root_session_id")
+            ),
         )
 
     # ------------------------------------------------------------------

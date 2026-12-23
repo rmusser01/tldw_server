@@ -13,9 +13,11 @@ import {
   cloneChatMacro,
   createChatMacro,
   deleteChatMacro,
+  extractChatMacroErrorCode,
   getChatMacro,
   getChatMacroRun,
   listChatMacros,
+  openChatMacroACPBranch,
   setChatMacroEnabled,
   updateChatMacro,
   updateChatMacroOutputProfiles,
@@ -181,5 +183,57 @@ describe("chat macros service", () => {
       method: "PUT",
       body: { output_profiles: profiles }
     })
+  })
+
+  it("opens a retained macro branch in ACP with encoded path and idempotency payload", async () => {
+    const response = {
+      ok: true,
+      status: 200,
+      data: {
+        status: "ready" as const,
+        operation_id: "op-1",
+        run_id: "run/1",
+        branch_id: "branch 1",
+        session_id: "acp-sess-1",
+        generation: 2,
+        history_revision: 3,
+        poll_url: "/api/v1/chat/macros/runs/run%2F1",
+        restore_boundary: "history_only" as const
+      }
+    }
+    mocks.apiSend.mockResolvedValueOnce(response)
+
+    await expect(
+      openChatMacroACPBranch("run/1", "branch 1", {
+        idempotency_key: "key-1",
+        expected_generation: 1,
+        expected_history_revision: 3
+      })
+    ).resolves.toEqual(response)
+
+    expect(mocks.apiSend).toHaveBeenCalledExactlyOnceWith({
+      path: "/api/v1/chat/macros/runs/run%2F1/branches/branch%201/open-acp",
+      method: "POST",
+      body: {
+        idempotency_key: "key-1",
+        expected_generation: 1,
+        expected_history_revision: 3
+      }
+    })
+  })
+
+  it("extracts typed error codes from FastAPI detail, top-level code, or error_code", () => {
+    expect(
+      extractChatMacroErrorCode({
+        data: { detail: { code: "stale_branch_generation", message: "stale" } }
+      })
+    ).toBe("stale_branch_generation")
+    expect(extractChatMacroErrorCode({ code: "history_expired" })).toBe("history_expired")
+    expect(
+      extractChatMacroErrorCode({ data: { error_code: "recovery_required" } })
+    ).toBe("recovery_required")
+    expect(extractChatMacroErrorCode({ data: { code: "cleanup_pending" } })).toBe("cleanup_pending")
+    expect(extractChatMacroErrorCode({ data: { detail: "plain error message" } })).toBeNull()
+    expect(extractChatMacroErrorCode(null)).toBeNull()
   })
 })
