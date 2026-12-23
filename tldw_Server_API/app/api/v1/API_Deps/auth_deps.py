@@ -1382,7 +1382,7 @@ async def _load_org_policy(db: Any, org_id: int) -> dict[str, Any]:
     else:
         if not pol:
             pol = get_default_policy_from_env(org_id)
-        return pol
+        return {**pol, "org_id": org_id}
 
 
 async def get_org_policy_from_principal(

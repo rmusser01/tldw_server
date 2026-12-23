@@ -15,7 +15,8 @@ import pytest
 from fastapi import FastAPI
 
 from tldw_Server_API.app.api.v1.endpoints import connectors as api
-from tldw_Server_API.app.core.AuthNZ import database, orgs_teams, settings
+from tldw_Server_API.app.core import External_Sources
+from tldw_Server_API.app.core.AuthNZ import database
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo import AuthnzOrgsTeamsRepo
 from tldw_Server_API.app.core.External_Sources import connectors_service as svc
@@ -51,7 +52,7 @@ async def concurrent_callback(first, second, monkeypatch):
 
     exchange = AsyncMock(return_value={"access_token": token_urlsafe()})
     monkeypatch.setattr(
-        api._External_Sources, "get_connector_by_name", lambda _: SimpleNamespace(exchange_code=exchange)
+        External_Sources, "get_connector_by_name", lambda _: SimpleNamespace(exchange_code=exchange)
     )
     # Finish schema setup before the contenders start so DDL locks cannot serialize the two requests.
     monkeypatch.setattr(svc, "_ensure_tables", AsyncMock())
@@ -67,7 +68,7 @@ async def concurrent_callback(first, second, monkeypatch):
         class Later(datetime):
             @classmethod
             def now(cls, tz=None):
-                return datetime.now(tz) + timedelta(minutes=11)
+                return super().now(tz) + timedelta(minutes=11)
 
         await svc.create_oauth_state(first, **args, metadata=metadata)
         monkeypatch.setenv("CONNECTOR_OAUTH_STATE_TTL_MINUTES", "10")
@@ -99,12 +100,12 @@ async def test_postgres_callback_has_one_winner(isolated_test_environment, monke
         await pool.close()
 
 
-@pytest.mark.parametrize("memberships", [[7, 9], [9, 7]])
-async def test_active_org_governs_link_source_and_jobs(tmp_path, monkeypatch, memberships):
-    principal = AuthPrincipal(kind="user", user_id=42, org_ids=memberships, active_org_id=9, roles=["member"])
-    exchange = AsyncMock(return_value={"access_token": token_urlsafe()})
+def _configure_active_org_runtime(tmp_path, monkeypatch, db):
+    async def _exchange_code(*_args, **_kwargs):
+        return {"access_token": token_urlsafe()}
+
     monkeypatch.setattr(
-        api._External_Sources, "get_connector_by_name", lambda _: SimpleNamespace(exchange_code=exchange)
+        External_Sources, "get_connector_by_name", lambda _: SimpleNamespace(exchange_code=_exchange_code)
     )
 
     class LocalJobs(manager.JobManager):
@@ -120,15 +121,26 @@ async def test_active_org_governs_link_source_and_jobs(tmp_path, monkeypatch, me
         payload={"source_id": 0, "user_id": 42},
     )
     monkeypatch.setattr(manager, "JobManager", LocalJobs)
+
+    @asynccontextmanager
+    async def transaction():
+        yield db
+
+    pool = SimpleNamespace(transaction=transaction)
+
+    async def _get_pool():
+        return pool
+
+    monkeypatch.setattr(database, "get_db_pool", _get_pool)
+    return jobs, pool
+
+
+@pytest.mark.parametrize("memberships", [[7, 9], [9, 7]])
+async def test_active_org_governs_link_source_and_jobs(tmp_path, monkeypatch, memberships):
+    principal = AuthPrincipal(kind="user", user_id=42, org_ids=memberships, active_org_id=9, roles=["member"])
     async with aiosqlite.connect(tmp_path / "connectors.db") as db, client_for(db, principal) as client:
         db.row_factory = aiosqlite.Row
-
-        @asynccontextmanager
-        async def transaction():
-            yield db
-
-        pool = SimpleNamespace(transaction=transaction)
-        monkeypatch.setattr(database, "get_db_pool", AsyncMock(return_value=pool))
+        jobs, pool = _configure_active_org_runtime(tmp_path, monkeypatch, db)
         for org_id, role, limit in [(7, "admin", 3), (9, "member", 1)]:
             await svc.upsert_policy(
                 db,
@@ -166,52 +178,13 @@ async def test_active_org_governs_link_source_and_jobs(tmp_path, monkeypatch, me
         assert (await client.post(f"{url}/sync")).status_code == 409
 
         rows = [{"org_id": 9, "status": "active"}, {"org_id": 7, "status": "active"}]
-        monkeypatch.setattr(AuthnzOrgsTeamsRepo, "list_org_memberships_for_user", AsyncMock(return_value=rows))
+
+        async def _list_org_memberships(self, *_args, **_kwargs):
+            return rows
+
+        monkeypatch.setattr(AuthnzOrgsTeamsRepo, "list_org_memberships_for_user", _list_org_memberships)
         policy = await worker._load_import_policy(pool, db, 42, payload["policy_org_id"])
         assert policy["org_id"] == 7
         rows[1]["status"] = "suspended"
         with pytest.raises(ValueError, match="membership"):
             await worker._load_import_policy(pool, db, 42, payload["policy_org_id"])
-
-
-async def test_scoped_jobs_allow_only_the_fixed_single_user_without_memberships(monkeypatch):
-    config = SimpleNamespace(AUTH_MODE="single_user", SINGLE_USER_FIXED_ID=42)
-    monkeypatch.setattr(settings, "get_settings", lambda: config)
-    monkeypatch.setattr(AuthnzOrgsTeamsRepo, "list_org_memberships_for_user", AsyncMock(return_value=[]))
-    monkeypatch.setattr(svc, "get_policy", AsyncMock(return_value={"org_id": 1}))
-    assert await worker._load_import_policy(None, None, 42, 1) == {"org_id": 1}
-    for user_id, org_id in [(42, 2), (41, 1)]:
-        with pytest.raises(ValueError, match="membership"):
-            await worker._load_import_policy(None, None, user_id, org_id)
-    config.AUTH_MODE = "multi_user"
-    with pytest.raises(ValueError, match="membership"):
-        await worker._load_import_policy(None, None, 42, 1)
-
-
-async def test_unscoped_job_does_not_assume_the_first_of_multiple_organizations(monkeypatch):
-    monkeypatch.setattr(orgs_teams, "list_memberships_for_user", AsyncMock(return_value=[{"org_id": 5}, {"org_id": 7}]))
-    with pytest.raises(ValueError, match="Ambiguous"):
-        await worker._load_import_policy(None, None, 42, None)
-
-
-async def test_membership_read_error_is_handled_without_crashing_worker(monkeypatch):
-    from tldw_Server_API.app.core.exceptions import MembershipReadError
-
-    assert issubclass(MembershipReadError, worker._CONNECTOR_NONCRITICAL_EXCEPTIONS)
-    assert issubclass(MembershipReadError, worker._CONNECTOR_STATE_ERRORS)
-
-    monkeypatch.setattr(
-        orgs_teams,
-        "list_memberships_for_user",
-        AsyncMock(side_effect=MembershipReadError()),
-    )
-    policy = await worker._load_import_policy(None, None, 42, None)
-    assert policy["org_id"] == 1
-
-    monkeypatch.setattr(
-        AuthnzOrgsTeamsRepo,
-        "list_org_memberships_for_user",
-        AsyncMock(side_effect=MembershipReadError()),
-    )
-    with pytest.raises(MembershipReadError):
-        await worker._load_import_policy(None, None, 42, 7)

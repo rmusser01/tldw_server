@@ -359,7 +359,7 @@ async def _queue_source_job(
             source_id,
             request_id=rid,
             job_type=job_type,
-            policy_org_id=org_policy["org_id"],
+            policy_org_id=org_policy.get("org_id"),
             max_jobs_per_day=max(0, max_jobs),
         )
     except _connectors_service.SourceJobPolicyConflict as exc:

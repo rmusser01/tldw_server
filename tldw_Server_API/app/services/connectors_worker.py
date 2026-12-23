@@ -85,6 +85,10 @@ _GMAIL_MANAGED_RUN_CONTEXT: contextvars.ContextVar[_GmailManagedRunContext | Non
     "connectors_worker_gmail_managed_run_context",
     default=None,
 )
+_CONNECTOR_POLICY_ORG_ID: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "connectors_worker_policy_org_id",
+    default=None,
+)
 
 
 @dataclass(frozen=True)
@@ -1673,8 +1677,20 @@ async def _load_import_policy(
     if policy_org_id is None:
         # Keep the legacy best-effort fallback only for jobs with no request scope.
         try:
-            memberships = await list_memberships_for_user(user_id)
-            org_ids = {int(m["org_id"]) for m in memberships}
+            org_ids: set[int] = set()
+            if pool is not None:
+                try:
+                    org_rows = await AuthnzOrgsTeamsRepo(pool).list_org_memberships_for_user(user_id, conn=db)
+                    org_ids = {
+                        int(row["org_id"])
+                        for row in org_rows
+                        if row.get("status") is None or str(row.get("status")).strip().lower() == "active"
+                    }
+                except _CONNECTOR_NONCRITICAL_EXCEPTIONS:
+                    org_ids = set()
+            if not org_ids:
+                memberships = await list_memberships_for_user(user_id)
+                org_ids = {int(m["org_id"]) for m in memberships}
             if len(org_ids) <= 1:
                 org_id = next(iter(org_ids), 1)
                 return await get_policy(db, org_id) or get_default_policy_from_env(org_id)
@@ -1682,11 +1698,17 @@ async def _load_import_policy(
             return get_default_policy_from_env(1)
         raise ValueError("Ambiguous connector organization membership")
 
-    rows = await AuthnzOrgsTeamsRepo(pool).list_org_memberships_for_user(user_id, conn=db)
+    repo = AuthnzOrgsTeamsRepo(pool)
+    rows = await repo.list_org_memberships_for_user(user_id, conn=db)
     active = any(
-        row["org_id"] == policy_org_id and str(row.get("status")).strip().lower() == "active"
+        row["org_id"] == policy_org_id
+        and (row.get("status") is None or str(row.get("status")).strip().lower() == "active")
+        and row.get("org_is_active", True) is not False
         for row in rows
     )
+    if active and pool is not None and hasattr(pool, "fetchall"):
+        active_scope_rows = await repo.list_active_scope_memberships_for_user(user_id)
+        active = any(int(row["org_id"]) == policy_org_id for row in active_scope_rows)
     if not active:
         settings = get_settings()
         if rows or policy_org_id != 1 or settings.AUTH_MODE != "single_user" or user_id != settings.SINGLE_USER_FIXED_ID:
@@ -1706,11 +1728,15 @@ async def _process_import_job(
     policy_org_id: int | None = None,
 ) -> bool | None:
     """Own the media handle for the complete attempt, including cancellation and acknowledgement."""
-    with contextlib.ExitStack() as resources:
-        return await _import_connector_source(
-            jm, jid, lease_id, worker_id, source_id, user_id,
-            job_type=job_type, resources=resources, policy_org_id=policy_org_id,
-        )
+    policy_token = _CONNECTOR_POLICY_ORG_ID.set(policy_org_id)
+    try:
+        with contextlib.ExitStack() as resources:
+            return await _import_connector_source(
+                jm, jid, lease_id, worker_id, source_id, user_id,
+                job_type=job_type, resources=resources,
+            )
+    finally:
+        _CONNECTOR_POLICY_ORG_ID.reset(policy_token)
 
 
 async def _import_connector_source(
@@ -1723,9 +1749,9 @@ async def _import_connector_source(
     *,
     job_type: str,
     resources: contextlib.ExitStack,
-    policy_org_id: int | None,
 ) -> bool | None:
     """Ingest a source and report whether Gmail acknowledged its own source reservation."""
+    policy_org_id = _CONNECTOR_POLICY_ORG_ID.get()
     managed_gmail_ctx = _GMAIL_MANAGED_RUN_CONTEXT.get()
     manage_gmail_source = managed_gmail_ctx is not None
     previous_source = managed_gmail_ctx.previous_source if managed_gmail_ctx is not None else None
