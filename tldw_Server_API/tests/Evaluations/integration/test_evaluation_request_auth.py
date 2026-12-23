@@ -50,7 +50,7 @@ def signed(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(AuthnzUsersRepo, "from_pool", AsyncMock(return_value=SimpleNamespace(get_user_by_id=lookup)))
     roles = Mock(return_value=(["user"], ["evals.read"], False))
     monkeypatch.setattr(users, "_enrich_user_with_rbac", roles)
-    monkeypatch.setattr(users, "list_memberships_for_user", AsyncMock(return_value=[]))
+    monkeypatch.setattr(users, "list_active_scope_memberships_for_user", AsyncMock(return_value=[]))
     permissions = AsyncMock(
         side_effect=lambda **kwargs: SimpleNamespace(
             permissions=kwargs["base_permissions"], active_org_id=None, active_team_id=None

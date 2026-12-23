@@ -188,9 +188,13 @@ def test_failed_repair_rolls_back_both_indexes_and_next_open_retries(file_db, al
     assert _keyword_hits(file_db, "activekeyword") == [kid]
 
 
-def test_optional_bootstrap_failure_cannot_bypass_required_index_repair(file_db, aliases, monkeypatch):
+def test_claims_bootstrap_failure_cannot_bypass_required_index_repair(file_db, aliases, monkeypatch):
     mid, _ = _legacy_store(file_db)
-    monkeypatch.setattr(file_db, "_CLAIMS_TABLE_SQL", "invalid sql")
+    with monkeypatch.context() as broken:
+        broken.setattr(file_db, "_CLAIMS_TABLE_SQL", "invalid sql")
+        with pytest.raises(DatabaseError):
+            file_db._initialize_schema()
+    # The failed open is not remembered as verified, so the next one still repairs the index.
     file_db._initialize_schema()
     assert _media_hits(file_db, "original AND firstalias") == [mid]
     assert _media_hits(file_db, "obsolete") == []

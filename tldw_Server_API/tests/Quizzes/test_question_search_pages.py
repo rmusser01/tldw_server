@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from tldw_Server_API.app.api.v1.endpoints import quizzes
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.MCP_unified.modules.base import ModuleConfig
 from tldw_Server_API.app.core.MCP_unified.modules.implementations.quizzes_module import QuizzesModule
@@ -18,6 +19,7 @@ from tldw_Server_API.app.core.MCP_unified.modules.implementations.quizzes_module
 @contextmanager
 def search_clients(open_db, monkeypatch):
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
     app.include_router(quizzes.router, prefix="/api/v1")
 
     def provide_db():

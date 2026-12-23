@@ -104,7 +104,7 @@ def test_counter_failures_do_not_replace_real_chunks() -> None:
     assert context._cache.value == ["strategy text"]
 
 
-def test_grouped_counter_failure_retains_baseline_error() -> None:
+def test_grouped_counter_failure_does_not_stop_chunking() -> None:
     context = FakeExecutionContext()
     service = make_service(context)
 
@@ -113,9 +113,8 @@ def test_grouped_counter_failure_retains_baseline_error() -> None:
 
     models = importlib.import_module(f"{PACKAGE}.models")
     service.hooks = models.ExecutionHooks(get_logger=service.hooks.get_logger, increment_counter=fail)
-    with pytest.raises(TypeError):
-        service.chunk_text("source")
-    assert context.strategy.calls == []
+    assert service.chunk_text("source") is context.strategy.text_result
+    assert len(context.strategy.calls) == 1
 
 
 @pytest.mark.parametrize("alignment", [None, False, True])

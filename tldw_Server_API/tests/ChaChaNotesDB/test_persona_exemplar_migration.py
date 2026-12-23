@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, QueryResult
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema, schema_bootstrap, sqlite_schema
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
@@ -122,7 +122,7 @@ class _FakeBackend:
 
     def execute(self, statement, *_args, **_kwargs):
         self.executed_statements.append(str(statement))
-        return None
+        return QueryResult(rows=[], rowcount=0)
 
 
 def test_postgres_initializer_uses_postgres_safe_v33_migration(monkeypatch):
@@ -169,4 +169,9 @@ def test_postgres_initializer_uses_postgres_safe_v33_migration(monkeypatch):
     assert CharactersRAGDB._MIGRATION_SQL_V34_TO_V35 in applied_scripts
     assert "PRAGMA foreign_keys" not in CharactersRAGDB._MIGRATION_SQL_V32_TO_V33_POSTGRES
     assert coordinator_calls == [(db._backend, db._NOTES_MOODBOARD_STUDIO_V61_POSTGRES_STATEMENT_TIMEOUT)]
-    assert version_reads[:3] == [(db._backend, False), (migration_connection, False), (migration_connection, True)]
+    assert version_reads[:4] == [
+        (db._backend, False),
+        (migration_connection, False),
+        (migration_connection, False),  # the predecessor check reads the version it verifies
+        (migration_connection, True),
+    ]
