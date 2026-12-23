@@ -14,7 +14,7 @@ from tldw_Server_API.app.core.Web_Scraping.jobs.models import JobPriority, JobSt
 from tldw_Server_API.app.core.Web_Scraping.jobs.queue import ProcessLocalJobQueue
 from tldw_Server_API.app.core.Web_Scraping.orchestration.crawl_context import CrawlContext
 from tldw_Server_API.app.core.Web_Scraping.runtime.controls import ParentStop, WorkHandle
-from tldw_Server_API.tests.Web_Scraping.phase5_queue_fakes import Executor, job, page, settle, turn
+from tldw_Server_API.tests.Web_Scraping.phase5_queue_fakes import Executor, job, page, settle, timed_out_page, turn
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -106,6 +106,58 @@ async def test_draining_job_holds_live_payload_and_execution_capacity(action):
     assert (await q.stop()).state == "stopped"
 
 
+@pytest.mark.parametrize(
+    "failure, category",
+    [
+        ({"error": "Egress denied: private", "policy_reason": "private"}, "source_access_denied"),
+        ({"error": "Duplicate content", "is_duplicate": True}, "duplicate_content"),
+        ({"error": "Request timed out"}, "source_extraction_failed"),
+        ({"error": "Refused", "error_code": "source_access_denied"}, "source_access_denied"),
+        ({"error": "Refused", "policy_reason": "private", "error_code": "extraction_timeout"}, "source_access_denied"),
+        ({"error": "Duplicate", "is_duplicate": True, "error_code": "extraction_timeout"}, "duplicate_content"),
+    ],
+)
+async def test_terminal_failure_preserves_live_reason_and_safe_history(failure, category):
+    executor = Executor()
+
+    def execute(payload, controls):
+        handle = executor(payload, controls)
+        executor.attempts[-1].finish(page(extraction_successful=False, **failure))
+        return handle
+
+    q = ProcessLocalJobQueue(execute=execute)
+    await q.start()
+    future = await q.add_job(job())
+    with pytest.raises(Exception) as caught:
+        await future
+    await settle(q)
+    await q.stop()
+    retained = q.get_job("job")
+    assert len(executor.attempts) == 1 and retained.retries == 0
+    assert str(caught.value) == failure["error"]
+    assert retained.status is JobStatus.FAILED
+    assert retained.error == retained.result["error"] == category
+
+
+async def test_cancellation_during_timeout_drain_prevents_retry():
+    executor = Executor()
+    q = ProcessLocalJobQueue(execute=executor)
+    await q.start()
+    future = await q.add_job(job())
+    attempt = await executor.started.get()
+    attempt.result.set_result(timed_out_page())
+    await turn()
+    assert not future.done()
+    await q.cancel_job("job")
+    attempt.drained.set_result(None)
+    with pytest.raises(Exception, match="Job cancelled"):
+        await future
+    await settle(q)
+    await q.stop()
+    assert q.get_job("job").status is JobStatus.CANCELLED
+    assert len(executor.attempts) == 1
+
+
 async def test_full_queue_retry_stop_interleaving():
     executor = Executor()
     q = ProcessLocalJobQueue(execute=executor, max_concurrent=2, limits=QueueLimits(max_pending=2, max_live=3))
@@ -116,8 +168,9 @@ async def test_full_queue_retry_stop_interleaving():
     for i, future in enumerate(futures):
         future.add_done_callback(lambda _f, i=i: counts.__setitem__(i, counts[i] + 1))
     for attempt in attempts:
-        attempt.result.set_result(page(error="retry me", extraction_successful=False))
+        attempt.result.set_result(timed_out_page())
     await turn()
+    assert not any(future.done() for future in futures)
     with pytest.raises(QueueRejected, match="queue_overloaded"):
         await q.add_job(job("competing"))
     report = await q.stop()
@@ -139,7 +192,7 @@ async def test_retry_only_after_drain_reuses_payload_and_reservation():
     future = await q.add_job(job())
     first = await executor.started.get()
     original_size = q.get_status()["payload_bytes"]
-    first.result.set_result(page(error="failed", extraction_successful=False))
+    first.result.set_result(timed_out_page())
     await turn()
     assert executor.started.empty() and not future.done()
     with pytest.raises(QueueRejected):
@@ -160,7 +213,7 @@ async def test_default_retry_count_and_failed_result_convention():
     q = ProcessLocalJobQueue(execute=executor)
     await q.start()
     future = await q.add_job(job())
-    failed = page(extraction_successful=False)
+    failed = timed_out_page()
     for _ in range(4):
         attempt = await executor.started.get()
         attempt.finish(failed)
@@ -169,7 +222,8 @@ async def test_default_retry_count_and_failed_result_convention():
     await settle(q)
     retained = q.get_job("job")
     assert retained.status is JobStatus.FAILED and retained.retries == 3
-    assert retained.result == failed.article
+    assert retained.error == "extraction_timeout"
+    assert retained.result["extraction_successful"] is False
     await q.stop()
 
 
@@ -179,7 +233,7 @@ async def test_internal_page_subscription_preserves_failed_payload_after_retries
     controls = CrawlContext(CrawlLimits(), clock=lambda: 0)
     await q.start()
     handle = await q.submit_page(job(max_retries=1), controls=controls)
-    failed = page(error="fixture failure", extraction_successful=False, metadata={"nested": {"rank": 7}})
+    failed = timed_out_page("fixture failure", metadata={"nested": {"rank": 7}})
     for _ in range(2):
         attempt = await executor.started.get()
         attempt.finish(failed)
@@ -287,7 +341,7 @@ async def test_retry_checks_parent_and_charges_every_attempt():
     await q.start()
     handle = await q.submit_page(job(), controls=controls)
     attempt = await executor.started.get()
-    attempt.finish(page(error="failure"))
+    attempt.finish(timed_out_page())
     with pytest.raises(ParentStop, match="budget_exhausted"):
         await handle.result
     await handle.drained
@@ -303,7 +357,7 @@ async def test_canonical_executor_is_the_only_attempt_accounting_owner(attempt_l
 
     def start_page(payload, parent):
         handle = executor(payload, parent)
-        value = page(error="retry") if len(executor.attempts) < attempt_limit else page()
+        value = timed_out_page() if len(executor.attempts) < attempt_limit else page()
         executor.attempts[-1].finish(value)
         return handle
 

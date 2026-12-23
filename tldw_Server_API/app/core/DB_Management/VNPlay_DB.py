@@ -11,6 +11,7 @@ from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.schema_once import ensure_once
 from tldw_Server_API.app.core.VN_Platform.choices import unique_choice
 
 STORY_BRANCH_LABEL_MAX_LENGTH = 160
@@ -268,8 +269,6 @@ CREATE INDEX IF NOT EXISTS idx_vn_play_sessions_owner_status
     ON vn_play_sessions(owner_user_id, status);
 CREATE INDEX IF NOT EXISTS idx_vn_play_sessions_pack_id
     ON vn_play_sessions(vn_asset_pack_id);
-CREATE INDEX IF NOT EXISTS idx_vn_play_events_session_sequence
-    ON vn_play_events(session_id, sequence_number);
 CREATE INDEX IF NOT EXISTS idx_vn_play_events_session_branch_sequence
     ON vn_play_events(session_id, branch_node_id, sequence_number);
 CREATE INDEX IF NOT EXISTS idx_vn_play_events_owner_user_id
@@ -302,8 +301,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_vn_play_generation_actions_request_key_uni
         generation_request_id,
         idempotency_key
     );
-CREATE INDEX IF NOT EXISTS idx_vn_play_generation_actions_session
-    ON vn_play_generation_actions(owner_user_id, session_id, idempotency_key);
 CREATE INDEX IF NOT EXISTS idx_vn_play_generation_actions_request
     ON vn_play_generation_actions(owner_user_id, session_id, generation_request_id);
 CREATE INDEX IF NOT EXISTS idx_vn_play_generation_revisions_history
@@ -361,8 +358,45 @@ class VNPlayRepository:
         return repo
 
     def initialize_schema(self) -> None:
-        ensure_vn_play_tables(self.db)
+        """Serialize schema setup per physical file and verify upgrades on warm opens."""
+        ensure_once(
+            "vn_play:1",
+            getattr(self.db, "db_path_str", None),
+            lambda: ensure_vn_play_tables(self.db),
+            verify=self._schema_current,
+        )
         self._schema_initialized = True
+
+    def _schema_current(self) -> bool:
+        """Resolve tables and migrated columns without reading rows, even after an in-place restore."""
+        self.db.get_connection().execute(
+            """
+            SELECT s.active_session_action_id, s.script_id, s.script_version_id, s.script_manifest_snapshot_id,
+                   s.script_policy_snapshot_id, s.script_generation_profile_snapshot_id, s.script_position_json,
+                   g.script_id, g.script_version_id, g.generation_point_key, g.opcode_id, g.opcode_label,
+                   g.opcode_index, g.output_schema, g.generation_profile_key, g.generation_profile_snapshot_id,
+                   g.active_revision_id, g.latest_request_id, g.status, g.created_at, g.updated_at,
+                   q.script_id, q.script_version_id, q.generation_point_key, q.generation_profile_key,
+                   q.generation_profile_snapshot_id, q.request_kind, q.status, q.create_action_id,
+                   q.execute_action_id, q.cancel_action_id, q.client_scene_version, q.opcode_snapshot_json,
+                   q.prompt_fingerprint, q.checkpoint_id_before, q.provider_call_started_at,
+                   q.provider_call_completed_at, q.lease_expires_at, q.public_error_code, q.created_at, q.updated_at,
+                   a.generation_id, a.generation_request_id, a.generation_revision_id, a.action_kind,
+                   a.idempotency_key, a.request_payload_hash, a.status, a.completed_action_response_json,
+                   a.public_error_code, a.created_at, a.updated_at,
+                   r.generation_point_key, r.generation_profile_key, r.generation_profile_snapshot_id,
+                   r.revision_number, r.status, r.output_schema, r.public_output_json, r.applied_visuals_json,
+                   r.rejected_visuals_json, r.public_error_code, r.raw_output_debug_json, r.parser_diagnostics_json,
+                   r.moderation_diagnostics_json, r.model_metadata_json, r.usage_metadata_json, r.source, r.created_at
+            FROM vn_play_sessions AS s, vn_play_generations AS g INDEXED BY idx_vn_play_generations_owner_session_point_unique,
+                 vn_play_generation_requests AS q,
+                 vn_play_generation_actions AS a INDEXED BY idx_vn_play_generation_actions_owner_session_key_unique,
+                 vn_play_generation_revisions AS r, vn_play_events, vn_play_turn_requests,
+                 vn_play_session_actions, vn_play_scene_state, vn_play_branches, vn_play_checkpoints, vn_play_save_slots
+            LIMIT 0
+            """
+        )
+        return True
 
     def create_session(
         self,
