@@ -1076,7 +1076,7 @@ def test_media_db_api_no_longer_mentions_media_db_v2_in_source() -> None:
 
 
 def test_media_versions_imports_rich_details_from_media_db_api() -> None:
-    assert media_versions.get_full_media_details_rich is media_db_api.get_full_media_details_rich
+    assert media_versions._api.get_full_media_details_rich is media_db_api.get_full_media_details_rich
     assert not hasattr(media_versions, "get_full_media_details_rich2")
     source = (
         REPO_ROOT
@@ -1629,7 +1629,7 @@ def test_media_versions_imports_errors_and_state_helpers_outside_media_db_v2(mon
     assert module.ConflictError is media_db_errors.ConflictError
     assert module.DatabaseError is media_db_errors.DatabaseError
     assert module.InputError is media_db_errors.InputError
-    assert module.check_media_exists is media_db_api.check_media_exists
+    assert module._api.check_media_exists is media_db_api.check_media_exists
     assert module.get_document_version is media_db_api.get_document_version
     assert "MediaDatabase" not in module.__dict__
 

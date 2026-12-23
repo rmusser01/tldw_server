@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { createStore } from "zustand/vanilla"
 import commonEn from "@/assets/locale/en/common.json"
 import { SourcesPane } from "../SourcesPane"
 import { SourceFolderTree } from "../SourcesPane/SourceFolderTree"
@@ -24,6 +25,7 @@ const mockCreateSourceFolder = vi.fn()
 const mockRenameSourceFolder = vi.fn()
 
 const workspaceStoreState = {
+  workspaceId: "workspace-1",
   sources: [
     {
       id: "s1",
@@ -89,6 +91,8 @@ const workspaceStoreState = {
   getEffectiveSelectedMediaIds: mockGetEffectiveSelectedMediaIds
 }
 
+const fixtureWorkspaceStore = createStore(() => workspaceStoreState)
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (
@@ -123,9 +127,32 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("@/store/workspace", () => ({
-  useWorkspaceStore: (
-    selector: (state: typeof workspaceStoreState) => unknown
-  ) => selector(workspaceStoreState)
+  useWorkspaceStore: Object.assign(
+    (selector: (state: typeof workspaceStoreState) => unknown) => selector(workspaceStoreState),
+    {
+      getState: () => fixtureWorkspaceStore.getState(),
+      subscribe: (listener: Parameters<typeof fixtureWorkspaceStore.subscribe>[0]) =>
+        fixtureWorkspaceStore.subscribe(listener)
+    }
+  )
+}))
+
+vi.mock("@/services/service-prompts", () => ({
+  resolveServicePromptScope: async () => ({ scopeKey: "workspace-owner-7", userId: 7 })
+}))
+
+vi.mock("@/services/tldw/TldwApiClient", () => ({
+  tldwClient: {
+    getWorkspaceSourcePreview: vi.fn().mockResolvedValue({
+      workspace_id: "workspace-1",
+      source_id: "s1",
+      media_id: 101,
+      title: "Source One",
+      source_type: "pdf",
+      content_available: false,
+      snippets: []
+    })
+  }
 }))
 
 vi.mock("../SourcesPane/AddSourceModal", () => ({
@@ -170,6 +197,7 @@ describe("SourcesPane Stage 3 source folders", () => {
 
   it("renders nested folders with separate focus and selection controls", () => {
     render(<SourcesPane />)
+    fireEvent.click(screen.getByRole("button", { name: "Organize sources" }))
 
     expect(screen.getByText("Evidence")).toBeInTheDocument()
     expect(screen.getByText("Quotes")).toBeInTheDocument()
@@ -196,13 +224,14 @@ describe("SourcesPane Stage 3 source folders", () => {
 
   it("adds a source to multiple folders from the membership menu", () => {
     render(<SourcesPane />)
+    fireEvent.click(screen.getByTestId("preview-source-s1"))
 
     fireEvent.click(
       screen.getByRole("button", { name: "Add Source One to folders" })
     )
 
     const menu = screen.getByRole("menu", { name: "Folders for Source One" })
-    fireEvent.click(within(menu).getByRole("checkbox", { name: "Folder Quotes" }))
+    fireEvent.click(within(menu).getByRole("menuitemcheckbox", { name: "Quotes" }))
 
     expect(mockAssignSourceToFolders).toHaveBeenCalledWith("s1", [
       "folder-evidence",
@@ -219,6 +248,7 @@ describe("SourcesPane Stage 3 source folders", () => {
     mockGetEffectiveSelectedMediaIds.mockReturnValue([])
 
     render(<SourcesPane />)
+    fireEvent.click(screen.getByRole("button", { name: "Organize sources" }))
 
     expect(screen.getByText("No folders yet")).toBeInTheDocument()
 
@@ -248,6 +278,7 @@ describe("SourcesPane Stage 3 source folders", () => {
     })
 
     const { rerender } = render(<SourcesPane />)
+    fireEvent.click(screen.getByRole("button", { name: "Organize sources" }))
 
     fireEvent.click(screen.getByRole("button", { name: "New folder" }))
     rerender(<SourcesPane />)
@@ -308,6 +339,7 @@ describe("SourcesPane Stage 3 source folders", () => {
     workspaceStoreState.activeFolderId = "folder-evidence"
 
     render(<SourcesPane />)
+    fireEvent.click(screen.getByRole("button", { name: "Organize sources" }))
 
     fireEvent.click(screen.getByRole("button", { name: "All sources" }))
 
@@ -323,6 +355,7 @@ describe("SourcesPane Stage 3 source folders", () => {
     ])
 
     render(<SourcesPane />)
+    fireEvent.click(screen.getByRole("button", { name: "Organize sources" }))
 
     expect(screen.getByText("2 selected")).toBeInTheDocument()
     expect(screen.getByTestId("sources-selected-actions")).toBeInTheDocument()
@@ -345,6 +378,7 @@ describe("SourcesPane Stage 3 source folders", () => {
     mockGetEffectiveSelectedSources.mockReturnValue([workspaceStoreState.sources[1]])
 
     render(<SourcesPane />)
+    fireEvent.click(screen.getByRole("button", { name: "Organize sources" }))
 
     expect(
       screen.getByRole("button", { name: "Preview selected" })
@@ -354,6 +388,7 @@ describe("SourcesPane Stage 3 source folders", () => {
 
   it("applies selected-source batch removal and restores folders through undo", async () => {
     render(<SourcesPane />)
+    fireEvent.click(screen.getByRole("button", { name: "Organize sources" }))
 
     fireEvent.click(screen.getByTestId("batch-remove-sources"))
 
@@ -389,15 +424,20 @@ describe("SourcesPane Stage 3 source folders", () => {
     ])
   })
 
-  it("names removed sources in the undo feedback", async () => {
+  it("names a removed source and restores its folder and direct selection on undo", async () => {
     render(<SourcesPane />)
+    fireEvent.click(screen.getByTestId("preview-source-s1"))
 
     fireEvent.click(screen.getByTestId("remove-source-s1"))
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }))
 
     expect(
       await screen.findByText("Source One removed. You can undo this for a few seconds.")
     ).toBeInTheDocument()
     expect(mockRemoveSource).toHaveBeenCalledWith("s1")
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }))
+    expect(mockRestoreSource).toHaveBeenCalledWith(workspaceStoreState.sources[0], { index: 0, select: true })
+    expect(mockAssignSourceToFolders).toHaveBeenCalledWith("s1", ["folder-evidence"])
   })
 
   it("does not add direct selection when clicking a folder-derived source checkbox", () => {

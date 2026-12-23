@@ -639,24 +639,66 @@ describe("StandaloneHtmlSourceEditor with the installed real Monaco", () => {
   let actualMonaco: Record<string, any>
 
   beforeEach(async () => {
-    if (typeof document.queryCommandSupported !== "function") {
+    const needsClipboardProbe = typeof document.queryCommandSupported !== "function"
+    const originalProbe = Object.getOwnPropertyDescriptor(document, "queryCommandSupported")
+    if (needsClipboardProbe) {
       Object.defineProperty(document, "queryCommandSupported", {
         configurable: true,
         value: () => false
       })
     }
     // Each initialization order needs fresh Monaco services. Cold-loading the editor is fixture setup.
-    vi.resetModules()
-    // monaco-editor is only a peer of the React wrapper, so resolve it from there.
-    const wrapper = realpathSync(createRequire(import.meta.url).resolve("@monaco-editor/react"))
-    actualMonaco = await vi.importActual<typeof actualMonaco>(
-      resolve(dirname(wrapper), "../../../monaco-editor/esm/vs/editor/editor.main.js")
-    )
+    try {
+      vi.resetModules()
+      // monaco-editor is only a peer of the React wrapper, so resolve it from there.
+      const wrapper = realpathSync(createRequire(import.meta.url).resolve("@monaco-editor/react"))
+      actualMonaco = await vi.importActual<typeof actualMonaco>(
+        resolve(dirname(wrapper), "../../../monaco-editor/esm/vs/editor/editor.main.js")
+      )
+    } finally {
+      if (needsClipboardProbe) {
+        if (originalProbe) {
+          Object.defineProperty(document, "queryCommandSupported", originalProbe)
+        } else {
+          Reflect.deleteProperty(document, "queryCommandSupported")
+        }
+      }
+    }
   }, 180_000)
 
-  it.each(["control first", "standalone first"])(
+  it.for(["control first", "standalone first"])(
     "keeps opener behavior and options editor-scoped when initialized %s",
-    async (order) => {
+    async (order, { onTestFinished }) => {
+      const originalGetContext = HTMLCanvasElement.prototype.getContext
+      // jsdom has no 2D canvas; Monaco still runs its pixel-ratio and view rendering code.
+      const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+        .mockImplementation(function (this: HTMLCanvasElement, contextId, options) {
+          if (contextId !== "2d") {
+            return Reflect.apply(originalGetContext, this, [contextId, options])
+          }
+          return {
+            canvas: this,
+            save: () => undefined,
+            restore: () => undefined,
+            scale: () => undefined,
+            rect: () => undefined,
+            clip: () => undefined,
+            clearRect: () => undefined,
+            fillRect: () => undefined,
+            beginPath: () => undefined,
+            moveTo: () => undefined,
+            lineTo: () => undefined,
+            stroke: () => undefined,
+            createImageData: (width: number, height: number) => ({
+              width,
+              height,
+              data: new Uint8ClampedArray(width * height * 4)
+            }),
+            putImageData: () => undefined
+          } as unknown as CanvasRenderingContext2D
+        })
+      onTestFinished(() => getContext.mockRestore())
+
       const { installStandaloneHtmlMonacoGuards } = await loadEditor()
       expect(typeof installStandaloneHtmlMonacoGuards).toBe("function")
       const standaloneRoot = document.createElement("div")
@@ -664,6 +706,10 @@ describe("StandaloneHtmlSourceEditor with the installed real Monaco", () => {
       standaloneRoot.style.cssText = "width:640px;height:320px"
       controlRoot.style.cssText = "width:640px;height:320px"
       document.body.append(standaloneRoot, controlRoot)
+      onTestFinished(() => {
+        standaloneRoot.remove()
+        controlRoot.remove()
+      })
       const makeStandalone = () => {
         const editor = actualMonaco.editor.create(standaloneRoot, {
           value: "https://standalone.invalid",
@@ -673,11 +719,13 @@ describe("StandaloneHtmlSourceEditor with the installed real Monaco", () => {
           occurrencesHighlight: "off",
           selectionHighlight: false
         })
+        onTestFinished(() => editor.dispose())
         const guard = installStandaloneHtmlMonacoGuards(editor)
+        onTestFinished(() => guard.dispose())
         return { editor, guard }
       }
-      const makeControl = () =>
-        actualMonaco.editor.create(controlRoot, {
+      const makeControl = () => {
+        const editor = actualMonaco.editor.create(controlRoot, {
           value: "https://control.invalid",
           language: "plaintext",
           links: true,
@@ -685,6 +733,9 @@ describe("StandaloneHtmlSourceEditor with the installed real Monaco", () => {
           occurrencesHighlight: "off",
           selectionHighlight: false
         })
+        onTestFinished(() => editor.dispose())
+        return editor
+      }
       const first = order === "standalone first" ? makeStandalone() : makeControl()
       const second = order === "standalone first" ? makeControl() : makeStandalone()
       const standalone = (order === "standalone first" ? first : second) as {
@@ -728,6 +779,7 @@ describe("StandaloneHtmlSourceEditor with the installed real Monaco", () => {
 
       const open = vi.fn(async () => true)
       const opener = actualMonaco.editor.registerLinkOpener({ open })
+      onTestFinished(() => opener.dispose())
       const provider = actualMonaco.languages.registerLinkProvider("plaintext", {
         provideLinks: (model) => ({
           links: [
@@ -738,6 +790,7 @@ describe("StandaloneHtmlSourceEditor with the installed real Monaco", () => {
           ]
         })
       })
+      onTestFinished(() => provider.dispose())
       control.setPosition({ lineNumber: 1, column: 5 })
       await waitFor(
         async () => {
@@ -782,14 +835,6 @@ describe("StandaloneHtmlSourceEditor with the installed real Monaco", () => {
       await standalone.editor.getAction("editor.action.openLink")?.run()
       expect(open).not.toHaveBeenCalled()
       await new Promise((resolve) => setTimeout(resolve, 400))
-
-      provider.dispose()
-      opener.dispose()
-      standalone.guard.dispose()
-      standalone.editor.dispose()
-      control.dispose()
-      standaloneRoot.remove()
-      controlRoot.remove()
     }
   )
 })

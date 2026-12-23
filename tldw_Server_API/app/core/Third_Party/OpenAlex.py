@@ -5,12 +5,12 @@ standardized return signatures expected by the API layer.
 """
 from __future__ import annotations
 
-import contextlib
 import math
 import os
 from typing import Any
 
-from tldw_Server_API.app.core.http_client import fetch, fetch_json
+from tldw_Server_API.app.core.exceptions import ThirdPartyHTTPStatusError
+from tldw_Server_API.app.core.Third_Party._http_helpers import fetch_json_checked
 
 BASE_URL = "https://api.openalex.org"
 
@@ -103,11 +103,13 @@ def search_openalex(
             params["mailto"] = mailto
 
         headers = {"Accept": "application/json", "User-Agent": "tldw_server/0.1 (+https://github.com/openai/tldw_server)"}
-        data = fetch_json(method="GET", url=url, params=params, headers=headers, timeout=20)
+        data = fetch_json_checked(method="GET", url=url, params=params, headers=headers, timeout=20)
         results = data.get("results") or []
         total = (data.get("meta") or {}).get("count") or 0
         items = [_normalize_openalex_work(it) for it in results]
         return items, int(total), None
+    except ThirdPartyHTTPStatusError as exc:
+        return None, 0, f"OpenAlex HTTP Error: {exc.status_code}"
     except TimeoutError:
         return None, 0, "OpenAlex request timed out."
     except Exception:
@@ -118,13 +120,21 @@ def get_openalex_by_doi(doi: str) -> tuple[dict | None, str | None]:
     try:
         doi_clean = doi.strip()
         url = f"{BASE_URL}/works/doi:{doi_clean}"
-        r = fetch(method="GET", url=url, timeout=20, headers={"Accept": "application/json", "User-Agent": "tldw_server/0.1 (+https://github.com/openai/tldw_server)"})
-        if r.status_code == 404:
-            with contextlib.suppress(Exception):
-                r.close()
-            return None, None
-        data = r.json()
+        data = fetch_json_checked(
+            method="GET",
+            url=url,
+            timeout=20,
+            require_json_ct=False,
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "tldw_server/0.1 (+https://github.com/openai/tldw_server)",
+            },
+        )
         return _normalize_openalex_work(data), None
+    except ThirdPartyHTTPStatusError as exc:
+        if exc.status_code == 404:
+            return None, None
+        return None, f"OpenAlex HTTP Error: {exc.status_code}"
     except TimeoutError:
         return None, "OpenAlex request timed out."
     except Exception:

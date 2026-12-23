@@ -284,7 +284,7 @@ async def test_navigation_falls_back_to_transcript_segments(mock_user, mock_db):
     app.dependency_overrides[get_request_user] = lambda: mock_user
     app.dependency_overrides[get_media_db_for_user] = lambda: mock_db
 
-    with patch.object(navigation_mod, "get_media_transcripts", return_value=[{"transcription": json.dumps(transcript_payload)}]), patch(
+    with patch.object(navigation_mod, "get_latest_transcript_row", return_value={"transcription": json.dumps(transcript_payload)}), patch(
         "tldw_Server_API.app.api.v1.utils.cache.get_cached_response",
         return_value=None,
     ), patch(
@@ -343,7 +343,7 @@ async def test_navigation_generated_fallback_is_opt_in(mock_user, mock_db):
         "Second chapter body."
     )
 
-    with patch.object(navigation_mod, "get_media_transcripts", return_value=[]), patch.object(
+    with patch.object(navigation_mod, "get_latest_transcript_row", return_value=None), patch.object(
         navigation_mod,
         "get_document_version",
         return_value={"content": generated_source_text},

@@ -13,7 +13,7 @@ vi.mock("@/utils/route-alias-telemetry", () => ({ trackRouteAliasRedirect: vi.fn
 vi.mock("next/dynamic", () => ({
   default: (_load: unknown, options: { ssr?: boolean }) => {
     if (options.ssr !== false) throw new Error("Shared routes require browser-only loading")
-    return () => <main>Shared route</main>
+    return ({ to }: { to?: string }) => <main data-redirect-to={to}>Shared route</main>
   }
 }))
 
@@ -37,12 +37,17 @@ afterEach(() => {
 })
 
 describe("core route title ownership", () => {
+  it("sends the legacy multi-item route to the compare view", () => {
+    const { getByRole } = render(<MediaMultiRedirect />)
+    expect(getByRole("main").getAttribute("data-redirect-to")).toBe("/media?view=compare")
+  })
+
   it.each([
     [Home, "Home | tldw"],
     [Setup, "Setup | tldw"],
     [Media, "Media | tldw"],
     [MediaTrash, "Trash | tldw"],
-    [MediaMultiRedirect, "Redirecting | tldw"],
+    [MediaMultiRedirect, "Media | tldw"],
     [Knowledge, "Knowledge | tldw"],
     [Flashcards, "Flashcards | tldw"],
     [ServerSettings, "Server Settings | tldw"],

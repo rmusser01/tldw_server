@@ -81,12 +81,12 @@ async function readSourceData<T>(
 
 export const useIngestionSourcesQuery = (
   api?: IngestionSourcesApiClient,
-  options?: { enabled?: boolean }
+  options?: { enabled?: boolean; cursor?: string }
 ): UseQueryResult<IngestionSourceListResponse, Error> => {
   const client = useResolvedApiClient(api)
   return useQuery({
-    queryKey: ingestionSourceKeys.list(),
-    queryFn: () => client.listIngestionSources(),
+    queryKey: [...ingestionSourceKeys.list(), options?.cursor ?? null],
+    queryFn: () => client.listIngestionSources(options?.cursor),
     enabled: options?.enabled ?? true
   })
 }

@@ -3,7 +3,7 @@ replacement keeps the provider's usage (TASK-13950.13)."""
 
 import pytest
 
-from tldw_Server_API.app.core.Chat import chat_service
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.LLM_Calls import gateway
 
@@ -51,7 +51,7 @@ def recorded_usage(monkeypatch):
     async def log_llm_usage(**kwargs):
         rows.append((kwargs["prompt_tokens"], kwargs["completion_tokens"]))
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", log_llm_usage)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", log_llm_usage)
     return rows
 
 

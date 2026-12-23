@@ -94,9 +94,11 @@ async def test_blank_key_does_not_create_a_global_unique_value(queue):
 
 @pytest.mark.asyncio
 async def test_legacy_buffer_conflict_never_returns_another_owner(queue):
+    # Model an old pending task that still holds the same raw key for "b".
+    foreign = Task(payload={}, **submission("b"))
+    await queue.write_buffer.add(foreign)
     task_id = await queue.submit(**submission("a"))
-    buffered = next(task for task in queue.write_buffer.buffer if task.id == task_id)
-    # Model an old pending task whose raw key matches a new scoped key.
-    buffered.metadata = {"user_id": "b"}
-    with pytest.raises(PermissionError):
-        await queue.submit(**submission("a"))
+    assert task_id != foreign.id
+    await queue.write_buffer.flush()
+    assert await queue.submit(**submission("a")) == task_id
+    assert await queue.submit(**submission("b")) == foreign.id

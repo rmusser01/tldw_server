@@ -103,7 +103,7 @@ def _token_to_dict(token: Any) -> dict[str, Any]:
         "start": start,
         "end": end,
         "duration": duration,
-        "confidence": float(_safe_float(getattr(token, "confidence", None), 1.0) or 1.0),
+        "confidence": _safe_float(getattr(token, "confidence", None), 1.0),
     }
 
 
@@ -133,7 +133,7 @@ def _sentence_to_dict(sentence: Any) -> dict[str, Any]:
         "start": float(start),
         "end": float(end),
         "duration": float(duration),
-        "confidence": float(_safe_float(getattr(sentence, "confidence", None), 1.0) or 1.0),
+        "confidence": _safe_float(getattr(sentence, "confidence", None), 1.0),
         "tokens": token_dicts,
     }
 
@@ -360,9 +360,10 @@ def load_parakeet_mlx_model(
     # An entry assigned straight to _mlx_model_cache carries no key; honour it as
     # before. A keyed entry is checked further down, once the requested model
     # identity is known — checking here cannot distinguish which model was asked for.
-    if _mlx_model_cache is not None and _mlx_model_cache_key is None and not force_reload:
-        logger.debug("Using cached Parakeet MLX model")
-        return _mlx_model_cache
+    if not force_reload:
+        with _mlx_model_cache_lock:
+            if _mlx_model_cache is not None and _mlx_model_cache_key is None:
+                return _mlx_model_cache
 
     # Check MLX availability (tests may monkeypatch this to True)
     if not check_mlx_available():
@@ -849,27 +850,25 @@ def unload_parakeet_mlx_model():
     """Unload the cached Parakeet MLX model to free memory."""
     global _mlx_model_cache, _mlx_model_cache_key
 
-    # Invalidate the key first, and under the lock, so a concurrent reader can never
-    # match a key whose model is mid-teardown.
-    with _mlx_model_cache_lock:
-        _mlx_model_cache_key = None
-    if _mlx_model_cache is not None:
-        try:
-            # MLX models can be deleted directly
-            del _mlx_model_cache
+    # Serialize allocator cleanup with model installation. Existing sessions own
+    # their model references independently of this cache.
+    with _mlx_model_load_lock:
+        with _mlx_model_cache_lock:
+            retired_model = _mlx_model_cache
             _mlx_model_cache = None
-
-            # MLX specific cleanup
+            _mlx_model_cache_key = None
+        if retired_model is None:
+            return
+        try:
+            del retired_model
             try:
                 import mlx.core as mx
                 mx.metal.clear_cache()
             except Exception as cache_err:
                 logger.debug(f"Failed to clear MLX cache: error={cache_err}")
 
-            # Force garbage collection
             import gc
             gc.collect()
-
             logger.info("Unloaded Parakeet MLX model from memory")
         except Exception as e:
             logger.exception(f"Error unloading model: {e}")

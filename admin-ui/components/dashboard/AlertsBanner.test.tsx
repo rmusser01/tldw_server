@@ -92,6 +92,8 @@ describe('AlertsBanner', () => {
       />
     );
 
+    expect(screen.getByText(/Database connection pool exhausted/)).toBeInTheDocument();
+    expect(screen.queryByText(/Low priority/)).toBeNull();
     expect(screen.getByRole('alert').textContent).toContain('Database connection pool exhausted');
     expect(screen.getByRole('alert').textContent).not.toContain('Low priority');
   });
@@ -105,7 +107,7 @@ describe('AlertsBanner', () => {
       />
     );
 
-    const btn = screen.getByTestId('acknowledge-alerts-btn');
+    const btn = screen.getByRole('button', { name: 'Acknowledge All' });
     expect(btn).toBeInTheDocument();
     fireEvent.click(btn);
     expect(handleAck).toHaveBeenCalledTimes(1);
@@ -116,6 +118,6 @@ describe('AlertsBanner', () => {
       <AlertsBanner alerts={[{ severity: 'warning' }]} />
     );
 
-    expect(screen.queryByTestId('acknowledge-alerts-btn')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Acknowledge All' })).toBeNull();
   });
 });

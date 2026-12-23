@@ -349,6 +349,7 @@ providers:
         supertonic_m1: "M1.json"
         supertonic_f1: "F1.json"
       default_total_step: 5
+      max_total_step: 20  # Integer step limit (1-20), at least default_total_step
       default_speed: 1.05
       n_test: 1
 
@@ -365,6 +366,7 @@ providers:
         supertonic2_m1: "M1.json"
         supertonic2_f1: "F1.json"
       default_total_step: 5
+      max_total_step: 20  # Integer step limit (1-20), at least default_total_step
       default_speed: 1.05
       n_test: 1
 
@@ -390,6 +392,9 @@ providers:
     #  - "neuphonic/neutts-*-q4-gguf" or "neuphonic/neutts-*-q8-gguf" (llama-cpp; enables streaming)
     backbone_repo: "neuphonic/neutts-nano"
     backbone_device: "cpu"  # or "gpu" if using llama-cpp with GPU layers
+    # backbone_repo also accepts a local Transformers directory, a GGUF file, or a directory with one GGUF.
+    # codec_repo accepts one local .onnx decoder or pytorch_model.bin checkpoint (or its directory).
+    # Native codecs also need cached facebook/w2v-bert-2.0 or ntu-spml/distilhubert semantic weights.
     # Codec options: "neuphonic/neucodec", "neuphonic/distill-neucodec", or "neuphonic/neucodec-onnx-decoder"
     codec_repo: "neuphonic/neucodec"
     codec_device: "cpu"
@@ -503,6 +508,14 @@ gateways:
         default_voice: "narrator"
         voices: ["narrator", "guide"]
         formats: ["mp3", "pcm"]
+    # Illustrative operator tariff, not a discovered rate. Quote the decimal;
+    # use null to suppress discovery for an otherwise admitted OpenRouter model.
+    model_prices:
+      "Vendor/Expressive-TTS":
+        currency: "USD"
+        basis: "input_character"
+        rate: "0.016"
+        per: 1000
 
     capability_defaults:
       formats: ["mp3", "pcm"]

@@ -1,5 +1,5 @@
 import React from "react"
-import { screen, waitFor, within } from "@testing-library/react"
+import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { render } from "@/components/Option/Watchlists/shared/__tests__/render-with-watchlists-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SettingsTab } from "../SettingsTab"
@@ -46,7 +46,8 @@ const mocks = vi.hoisted(() => ({
   fetchJobClaimClustersMock: vi.fn(),
   subscribeJobToClusterMock: vi.fn(),
   unsubscribeJobFromClusterMock: vi.fn(),
-  messageErrorMock: vi.fn()
+  messageErrorMock: vi.fn(),
+  selectedWatchlistId: 42 as number | null
 }))
 
 vi.mock("react-i18next", () => {
@@ -67,8 +68,8 @@ vi.mock("antd", () => {
       {children}
     </button>
   )
-  const Card = ({ title, children }: any) => (
-    <section>
+  const Card = ({ title, children, ...rest }: any) => (
+    <section data-testid={rest["data-testid"]}>
       <h2>{title}</h2>
       {children}
     </section>
@@ -81,8 +82,11 @@ vi.mock("antd", () => {
     </div>
   )
   const Input = {
-    Search: ({ value, onChange, onSearch }: any) => (
+    Search: ({ value, onChange, onSearch, ...rest }: any) => (
       <input
+        data-testid={rest["data-testid"]}
+        aria-label={rest["aria-label"]}
+        placeholder={rest.placeholder}
         value={value || ""}
         onChange={(event) => onChange?.(event)}
         onKeyDown={(event) => {
@@ -150,6 +154,13 @@ vi.mock("antd", () => {
       {title}
     </div>
   )
+  const Popover = ({ title, content, children }: any) => (
+    <div>
+      {children}
+      {title}
+      {content}
+    </div>
+  )
 
   return {
     Button,
@@ -157,6 +168,7 @@ vi.mock("antd", () => {
     Descriptions: DescriptionsComponent,
     Empty: ({ description }: any) => <div>{description}</div>,
     Input,
+    Popover,
     Select,
     Skeleton,
     Switch,
@@ -173,6 +185,7 @@ vi.mock("antd", () => {
 vi.mock("@/store/watchlists", () => ({
   useWatchlistsStore: (selector: (state: Record<string, any>) => unknown) =>
     selector({
+      selectedWatchlistId: mocks.selectedWatchlistId,
       settings: {
         default_output_ttl_seconds: 86400,
         temporary_output_ttl_seconds: 3600
@@ -201,6 +214,7 @@ describe("SettingsTab contextual help", () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.selectedWatchlistId = 42
     ensureLocalStorage()
     localStorage.clear()
     setViewport(1024)
@@ -217,6 +231,7 @@ describe("SettingsTab contextual help", () => {
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     if (originalDiagnosticsFlag == null) {
       delete process.env.NEXT_PUBLIC_WATCHLISTS_SHOW_INTERNAL_DIAGNOSTICS
       return
@@ -229,7 +244,7 @@ describe("SettingsTab contextual help", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Related topics")
+        screen.getByText("Tracked topics")
       ).toBeInTheDocument()
     })
 
@@ -238,6 +253,7 @@ describe("SettingsTab contextual help", () => {
     expect(
       links.some((link) => link.getAttribute("href") === WATCHLISTS_HELP_DOCS.claimClusters)
     ).toBe(true)
+    expect(screen.getByTestId("settings-notifications-link")).toHaveAttribute("href", "#/notifications")
   })
 
   it("renders settings guidance with design-system Alert primitives", async () => {
@@ -252,18 +268,11 @@ describe("SettingsTab contextual help", () => {
     const alerts = Array.from(
       container.querySelectorAll('[data-ds-component="Alert"]')
     )
-    expect(alerts).toHaveLength(2)
+    expect(alerts).toHaveLength(1)
     expect(
       alerts.some((alert) =>
         within(alert as HTMLElement).queryByText(
           "Set on the server by an administrator."
-        )
-      )
-    ).toBe(true)
-    expect(
-      alerts.some((alert) =>
-        within(alert as HTMLElement).queryByText(
-          "Choose a monitor to turn topics on or off."
         )
       )
     ).toBe(true)
@@ -274,7 +283,7 @@ describe("SettingsTab contextual help", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Related topics")
+        screen.getByText("Tracked topics")
       ).toBeInTheDocument()
     })
 
@@ -304,34 +313,21 @@ describe("SettingsTab contextual help", () => {
     expect(screen.queryByText("Advanced (direct forms)")).not.toBeInTheDocument()
   })
 
-  it("renders related-topic subscriptions as constrained cards instead of a table", async () => {
-    setViewport(420)
-    mocks.fetchWatchlistJobsMock.mockResolvedValue({
-      items: [{ id: 17, name: "CVE monitor" }],
-      total: 1,
-      has_more: false
-    })
-    mocks.fetchClaimClustersMock.mockResolvedValue([
-      {
-        id: 44,
-        summary: "OpenSSL vulnerability cluster",
-        canonical_claim_text: "OpenSSL advisory",
-        member_count: 7,
-        updated_at: "2026-02-24T12:00:00Z"
-      }
-    ])
-    mocks.fetchJobClaimClustersMock.mockResolvedValue([{ cluster_id: 44 }])
+  it("links to Alerts Tracked topics instead of duplicating the cluster subscription table", async () => {
+    render(<SettingsTab />)
+
+    expect(await screen.findByTestId("settings-tracked-topics-link-card")).toBeInTheDocument()
+    expect(screen.queryByTestId("settings-tracked-topics-card")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("settings-clusters-table")).not.toBeInTheDocument()
+    expect(screen.getByTestId("settings-open-tracked-topics")).toBeInTheDocument()
+  })
+
+  it("renders Tracked topics link card even when getWatchlistSettings fails", async () => {
+    mocks.getWatchlistSettingsMock.mockRejectedValue(new Error("settings offline"))
 
     render(<SettingsTab />)
 
-    await waitFor(() => {
-      expect(screen.getByTestId("settings-clusters-constrained-list")).toBeInTheDocument()
-    })
-
-    expect(screen.queryByTestId("settings-clusters-table")).not.toBeInTheDocument()
-    expect(screen.getByText("OpenSSL vulnerability cluster")).toBeInTheDocument()
-    expect(
-      screen.getByRole("switch", { name: /Toggle subscription for OpenSSL vulnerability cluster/i })
-    ).toBeInTheDocument()
+    expect(await screen.findByText("Settings unavailable")).toBeInTheDocument()
+    expect(await screen.findByTestId("settings-tracked-topics-link-card")).toBeInTheDocument()
   })
 })

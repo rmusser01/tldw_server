@@ -1,5 +1,3 @@
-import type { ChatScope } from '@/types/chat-scope';
-import type { HistoryAdmissionV1 } from "@/types/history-selection";
 import {
   tldwClient,
   ChatMessage,
@@ -9,6 +7,8 @@ import {
   type ChatResearchContext
 } from "./TldwApiClient"
 import { extractTokenFromChunk } from "@/utils/extract-token-from-chunk"
+import { chatProviderFailureKind } from "@/utils/chat-model-readiness"
+import { extractStreamingChunkError } from "@/utils/streaming-chunks"
 import {
   captureChatRequestDebugSnapshot,
   getLastChatCompletionDebugSnapshot,
@@ -17,6 +17,7 @@ import {
 } from "./chat-request-debug"
 import { normalizeChatToolsForRequest } from "@/utils/chat-tools"
 import type { ServicePromptRequestScope } from "./domains/service-prompts"
+import type { ChatScope } from "@/types/chat-scope"
 import { isRequestConfigScopeChangedError } from "./service-prompt-scope-error"
 import { CHAT_STARTUP_TIMEOUT_DEFAULT_MS, ChatStreamTimeoutError } from "./chat-timeouts"
 
@@ -64,18 +65,39 @@ const coercePositiveTimeout = (
   return fallback
 }
 
+const hasNonEmptyStringField = (
+  record: Record<string, unknown> | null | undefined,
+  keys: readonly string[]
+): boolean => {
+  if (!record) return false
+  return keys.some((key) => {
+    const val = record[key]
+    return typeof val === "string" && val.length > 0
+  })
+}
+
 const hasReasoningProgress = (chunk: unknown): boolean => {
   if (!chunk || typeof chunk !== "object") return false
   const record = chunk as Record<string, unknown>
-  const reasoningDelta =
-    (record.choices as Array<Record<string, unknown>> | undefined)?.[0]?.delta &&
-    typeof (record.choices as Array<Record<string, unknown>>)[0]?.delta === "object"
-      ? (
-          (record.choices as Array<Record<string, unknown>>)[0]
-            ?.delta as Record<string, unknown>
-        )?.reasoning_content
-      : undefined
-  if (typeof reasoningDelta === "string" && reasoningDelta.length > 0) {
+  const firstChoice = Array.isArray(record.choices)
+    ? (record.choices[0] as Record<string, unknown> | undefined)
+    : undefined
+  const delta =
+    firstChoice?.delta && typeof firstChoice.delta === "object"
+      ? (firstChoice.delta as Record<string, unknown>)
+      : null
+  if (
+    hasNonEmptyStringField(delta, [
+      "reasoning_content",
+      "thinking",
+      "reasoning",
+      "thinking_signature",
+      "signature"
+    ])
+  ) {
+    return true
+  }
+  if (Array.isArray(delta?.reasoning_details) && delta.reasoning_details.length > 0) {
     return true
   }
   const additionalKwargs =
@@ -83,15 +105,49 @@ const hasReasoningProgress = (chunk: unknown): boolean => {
     record.additional_kwargs !== null
       ? (record.additional_kwargs as Record<string, unknown>)
       : null
-  return Boolean(
-    typeof additionalKwargs?.reasoning_content === "string" &&
-      additionalKwargs.reasoning_content.length > 0
-  )
+  if (
+    hasNonEmptyStringField(additionalKwargs, [
+      "reasoning_content",
+      "thinking",
+      "reasoning",
+      "thinking_signature",
+      "signature"
+    ])
+  ) {
+    return true
+  }
+  if (
+    Array.isArray(additionalKwargs?.reasoning_details) &&
+    additionalKwargs.reasoning_details.length > 0
+  ) {
+    return true
+  }
+  if (
+    record.provider_continuation_v1 &&
+    typeof record.provider_continuation_v1 === "object" &&
+    !Array.isArray(record.provider_continuation_v1)
+  ) {
+    return true
+  }
+  if (
+    hasNonEmptyStringField(record, [
+      "response_id",
+      "previous_response_id",
+      "thread_id",
+      "state_token"
+    ])
+  ) {
+    return true
+  }
+  if (typeof record.id === "string" && record.id.startsWith("resp_")) {
+    return true
+  }
+  return false
 }
 
 // The native Chat display withholds typed reasoning; only answer text is visible.
 const hasVisibleAssistantProgress = (chunk: unknown): boolean =>
-  extractTokenFromChunk(chunk).length > 0;
+  extractTokenFromChunk(chunk).length > 0
 
 export const hasToolCallProgress = (chunk: unknown): boolean => {
   if (!chunk || typeof chunk !== "object" || Array.isArray(chunk)) return false
@@ -250,10 +306,15 @@ const sanitizeMessages = (messages: ChatMessage[], preserveTextWhitespace = fals
         const hasFunctionCall =
           typeof message.function_call?.name === "string" &&
           message.function_call.name.trim().length > 0
+        const hasReasoning =
+          (typeof message.reasoning_content === "string" &&
+            message.reasoning_content.length > 0) ||
+          (Array.isArray(message.reasoning_details) &&
+            message.reasoning_details.length > 0)
         if (typeof content === "string" && content.length > 0) {
           return { ...message, content }
         }
-        if (hasToolCalls || hasFunctionCall) {
+        if (hasToolCalls || hasFunctionCall || hasReasoning) {
           return { ...message, content: null }
         }
         return null
@@ -275,7 +336,8 @@ const buildRequestMessages = (
   messages: ChatMessage[],
   options: TldwChatOptions
 ): ChatMessage[] => {
-  const savedReplyAction = Boolean(options.regenerateFromMessageId || options.continueFromMessageId)
+  const savedReplyAction = !options.tldwTurn &&
+    Boolean(options.regenerateFromMessageId || options.continueFromMessageId)
   const sanitizedMessages = sanitizeMessages(messages, savedReplyAction)
   const systemPrompt = normalizeSystemPrompt(options.systemPrompt)
   let withSystemPrompt: ChatMessage[]
@@ -315,10 +377,14 @@ const buildRequestMessages = (
   )
 }
 
-/** Pure final wire projection shared by preparation and legacy streaming. */
+/** Pure final wire projection shared by preparation and completion dispatch. */
 export const prepareChatCompletionRequest = (
   messages: ChatMessage[], options: TldwChatOptions, stream = true
 ): ChatCompletionRequest => {
+      // Durable identity cannot be combined with legacy saved-reply actions.
+      const retryFailedTurn = !options.tldwTurn && options.retryFailedTurn
+      const regenerateFromMessageId = options.tldwTurn ? undefined : options.regenerateFromMessageId
+      const continueFromMessageId = options.tldwTurn ? undefined : options.continueFromMessageId
       const normalizedTools =
         options.toolChoice === "none"
           ? undefined
@@ -365,14 +431,15 @@ export const prepareChatCompletionRequest = (
           ? { max_tool_calls: Math.trunc(options.maxToolCalls) }
           : {}),
         save_to_db: options.saveToDb,
-        ...(options.retryFailedTurn || options.clientMessageId || options.regenerateFromMessageId ||
-          options.continueFromMessageId ? { metadata: {
-          ...(options.retryFailedTurn ? { tldw_retry_failed_turn: true } : {}),
+        ...(retryFailedTurn || options.clientMessageId || regenerateFromMessageId ||
+          continueFromMessageId ? { metadata: {
+          ...(retryFailedTurn ? { tldw_retry_failed_turn: true } : {}),
           ...(options.clientMessageId ? { tldw_client_message_id: options.clientMessageId } : {}),
-          ...(options.regenerateFromMessageId ? { tldw_regenerate_from_message_id: options.regenerateFromMessageId } : {}),
-          ...(options.continueFromMessageId ? { tldw_continue_from_message_id: options.continueFromMessageId } : {})
+          ...(regenerateFromMessageId ? { tldw_regenerate_from_message_id: regenerateFromMessageId } : {}),
+          ...(continueFromMessageId ? { tldw_continue_from_message_id: continueFromMessageId } : {})
         } } : {}),
         conversation_id: options.conversationId,
+        ...(options.tldwTurn ? { tldw_turn: options.tldwTurn } : {}),
         history_message_limit: options.historyMessageLimit,
         history_message_order: options.historyMessageOrder,
         slash_command_injection_mode: options.slashCommandInjectionMode,
@@ -392,7 +459,7 @@ export const prepareChatCompletionRequest = (
 
 export interface TldwChatOptions {
   onDispatch?: () => void
-  preparedRequest?: ChatCompletionRequest
+  preparedRequest?: Readonly<ChatCompletionRequest>
   model: string
   routing?: ChatCompletionRequest["routing"]
   temperature?: number
@@ -418,6 +485,7 @@ export interface TldwChatOptions {
   /** Native Continue (CM-01): extend this saved reply as a new server-settled alternative. */
   continueFromMessageId?: string
   conversationId?: string
+  tldwTurn?: ChatCompletionRequest["tldw_turn"]
   historyMessageLimit?: number
   historyMessageOrder?: string
   slashCommandInjectionMode?: string
@@ -434,15 +502,16 @@ export interface TldwChatOptions {
   chatDebugMetadata?: ChatRequestDebugMetadata
   // Caller-owned AbortSignal (e.g. the UI Stop signal). When it fires, the
   // internal per-call controller is aborted so the underlying request stops.
-  signal?: AbortSignal;
-  requestScope?: ServicePromptRequestScope;
-  scope?: ChatScope;
+  signal?: AbortSignal
+  requestScope?: ServicePromptRequestScope
+  scope?: ChatScope
 }
 export { getLastChatCompletionDebugSnapshot }
 export type { ChatCompletionDebugSnapshot }
 
 export interface ChatStreamChunk {
-  tldw_history_admission_v1?: HistoryAdmissionV1
+  tldw_history_admission_v1?: unknown
+  tldw_history_result_v1?: unknown
   tldw_conversation_id?: string
   tldw_user_message_id?: string
   tldw_message_id?: string
@@ -504,72 +573,7 @@ export class TldwChatService {
   ): Promise<string> {
     try {
       await tldwClient.initialize()
-      const normalizedTools =
-        options.toolChoice === "none"
-          ? undefined
-          : normalizeChatToolsForRequest(options.tools)
-      const toolChoice =
-        normalizedTools &&
-        (options.toolChoice === "auto" || options.toolChoice === "required")
-          ? options.toolChoice
-          : undefined
-      const requestMessages = buildRequestMessages(messages, options)
-      if (requestMessages.length === 0) {
-        throw new Error(
-          "Cannot send chat request without any messages. Add a user message or a system prompt."
-        )
-      }
-
-      const request: ChatCompletionRequest = {
-        messages: requestMessages,
-        model: options.model,
-        routing: options.routing,
-        stream: false,
-        temperature: options.temperature,
-        logprobs: options.logprobs,
-        top_logprobs:
-          options.logprobs && Number.isFinite(options.topLogprobs)
-            ? options.topLogprobs
-            : undefined,
-        max_tokens: options.maxTokens,
-        top_p: options.topP,
-        frequency_penalty: options.frequencyPenalty,
-        presence_penalty: options.presencePenalty,
-        topk: options.topK,
-        minp: options.minP,
-        reasoning_effort: options.reasoningEffort,
-        ...(normalizedTools
-          ? {
-              ...(toolChoice ? { tool_choice: toolChoice } : {}),
-              tools: normalizedTools
-            }
-          : {}),
-        ...(typeof options.maxToolCalls === "number" &&
-        Number.isFinite(options.maxToolCalls) &&
-        options.maxToolCalls >= 1
-          ? { max_tool_calls: Math.trunc(options.maxToolCalls) }
-          : {}),
-        save_to_db: options.saveToDb,
-        ...(options.retryFailedTurn || options.clientMessageId || options.regenerateFromMessageId ? { metadata: {
-          ...(options.retryFailedTurn ? { tldw_retry_failed_turn: true } : {}),
-          ...(options.clientMessageId ? { tldw_client_message_id: options.clientMessageId } : {}),
-          ...(options.regenerateFromMessageId ? { tldw_regenerate_from_message_id: options.regenerateFromMessageId } : {})
-        } } : {}),
-        conversation_id: options.conversationId,
-        history_message_limit: options.historyMessageLimit,
-        history_message_order: options.historyMessageOrder,
-        slash_command_injection_mode: options.slashCommandInjectionMode,
-        api_provider: options.apiProvider,
-        extra_headers: options.extraHeaders,
-        extra_body: options.extraBody,
-        thinking_budget_tokens: options.thinkingBudgetTokens,
-        grammar_mode: options.grammarMode,
-        grammar_id: options.grammarId,
-        grammar_inline: options.grammarInline,
-        grammar_override: options.grammarOverride,
-        response_format: options.jsonMode ? { type: "json_object" } : undefined,
-        research_context: options.researchContext
-      }
+      const request = prepareChatCompletionRequest(messages, options, false)
       captureChatRequestDebugSnapshot({
         endpoint: "/api/v1/chat/completions",
         method: "POST",
@@ -582,9 +586,9 @@ export class TldwChatService {
         debugMetadata: options.chatDebugMetadata,
         signal: options.signal,
         requestScope: options.requestScope,
-        scope: options.scope,
-      });
-      const data = await response.json().catch(() => null);
+        scope: options.scope
+      })
+      const data = await response.json().catch(() => null)
       if (onResponse) {
         onResponse(data)
       }
@@ -607,14 +611,14 @@ export class TldwChatService {
    */
   streamMessage(
     messages: ChatMessage[],
-    options: TldwChatOptions,
+    options: TldwChatOptions & { preparedRequest?: undefined; tldwTurn?: undefined },
     onChunk?: (chunk: ChatStreamChunk) => void | Promise<void>
   ): AsyncGenerator<string, void, unknown>
   streamMessage(
     messages: ChatMessage[],
     options: TldwChatOptions,
-    onChunk: ((chunk: ChatStreamChunk) => void | Promise<void>) | undefined,
-    includeReasoning: true
+    onChunk?: (chunk: ChatStreamChunk) => void | Promise<void>,
+    includeReasoning?: boolean
   ): AsyncGenerator<string | ChatStreamChunk, void, unknown>
   async *streamMessage(
     messages: ChatMessage[],
@@ -655,6 +659,7 @@ export class TldwChatService {
       const request =
         options.preparedRequest ??
         prepareChatCompletionRequest(messages, options)
+      const selectedDurable = request.tldw_turn?.history_v1 !== undefined
       captureChatRequestDebugSnapshot({
         endpoint: "/api/v1/chat/completions",
         method: "POST",
@@ -684,8 +689,8 @@ export class TldwChatService {
         streamIdleTimeoutMs: transportIdleTimeoutMs,
         debugMetadata: options.chatDebugMetadata,
         requestScope: options.requestScope,
-        scope: options.scope,
-      });
+        scope: options.scope
+      })
 
       let idleTimer: ReturnType<typeof setTimeout> | null = null
       let startupTimer: ReturnType<typeof setTimeout> | null = null
@@ -742,14 +747,30 @@ export class TldwChatService {
 
             // Call the onChunk callback if provided
             if (onChunk) {
-              await onChunk(chunk);
+              await onChunk(chunk)
             }
 
+            const errorFrame = selectedDurable || chunk?.error
+              ? extractStreamingChunkError(chunk)
+              : null
+            // Durable consumers handle refusal frames together with their observed receipts.
+            if (selectedDurable && errorFrame) {
+              yield chunk
+              continue
+            }
+            if (errorFrame?.code && chatProviderFailureKind({ code: errorFrame.code })) {
+              throw Object.assign(new Error("Chat provider request failed."), { code: errorFrame.code })
+            }
             if (includeReasoning && hasReasoningProgress(chunk)) {
               yield chunk
-            } else {
-              const token = extractTokenFromChunk(chunk)
-              if (token) yield token
+              continue
+            }
+            const token = extractTokenFromChunk(chunk)
+            if (token) {
+              yield token
+            } else if (selectedDurable &&
+                (chunk?.tldw_history_admission_v1 !== undefined || chunk?.tldw_history_result_v1 !== undefined)) {
+              yield chunk
             }
           }
         } catch (error) {
@@ -784,7 +805,7 @@ export class TldwChatService {
         clearStartupTimer()
       }
     } catch (error) {
-      console.warn('Stream completion failed:', readErrorMessage(error))
+      console.warn('Stream completion failed:', chatProviderFailureKind(error, options.apiProvider) || readErrorMessage(error))
       if (isRequestConfigScopeChangedError(error)) throw error
       if (error instanceof ChatStreamTimeoutError) throw error
       if (isAbortLikeError(error)) {

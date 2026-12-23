@@ -17,6 +17,7 @@ from loguru import logger
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep, User
 
 from tldw_Server_API.app.api.v1.API_Deps.v1_endpoint_deps import oauth2_scheme
+from tldw_Server_API.app.api.v1.utils.evaluation_errors import create_error_response as create_error_response
 from tldw_Server_API.app.core.AuthNZ.exceptions import InvalidTokenError, TokenExpiredError
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
     is_single_user_ip_allowed,
@@ -24,14 +25,18 @@ from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
 )
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.config_sections.auth import single_user_api_key_env
-from tldw_Server_API.app.core.exceptions import InactiveUserError
+from tldw_Server_API.app.core.exceptions import (
+    InactiveUserError,
+    RecipeLaunchConfigError,
+    RecipeScoringConfigError,
+)
 from tldw_Server_API.app.core.Evaluations.identity import (
     EvaluationIdentity,
     evaluations_identity_from_user,
 )
 from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS
+from tldw_Server_API.app.core.exceptions import RecipeGenerationConfigError
 import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.AuthNZ.jwt_service as _jwt_service
 import tldw_Server_API.app.core.AuthNZ.settings as _settings
 
 security = HTTPBearer(auto_error=False)
@@ -51,6 +56,8 @@ def sanitize_error_message(error: Exception, context: str = "") -> str:
     """Return a safe error string while logging details."""
     with contextlib.suppress(Exception):
         logger.error("Error in {}: {}", context, type(error).__name__)
+    if isinstance(error, RecipeScoringConfigError):
+        return str(error)
     mapping = {
         "FileNotFoundError": "The requested resource was not found",
         "PermissionError": "Permission denied for this operation",
@@ -63,30 +70,14 @@ def sanitize_error_message(error: Exception, context: str = "") -> str:
         "NotFoundError": "The requested resource was not found",
         "ValidationError": "Validation failed for the provided data",
     }
+    if isinstance(error, RecipeGenerationConfigError):
+        return RecipeGenerationConfigError.message
+    if isinstance(error, RecipeLaunchConfigError):
+        return str(error)
     name = type(error).__name__
     if name in mapping:
         return mapping[name]
     return f"An error occurred during {context}" if context else "An internal error occurred. Please try again later"
-
-
-def create_error_response(
-    message: str,
-    error_type: str = "invalid_request_error",
-    param: Optional[str] = None,
-    code: Optional[str] = None,
-    status_code: int = status.HTTP_400_BAD_REQUEST,
-) -> HTTPException:
-    return HTTPException(
-        status_code=status_code,
-        detail={
-            "error": {
-                "message": message,
-                "type": error_type,
-                "param": param,
-                "code": code,
-            }
-        },
-    )
 
 
 async def verify_api_key(
@@ -120,7 +111,7 @@ async def verify_api_key(
             }},
         )
 
-    if isinstance(token, str) and token.startswith("Bearer "):
+    if settings.AUTH_MODE == "single_user" and isinstance(token, str) and token.startswith("Bearer "):
         token = token[7:]
 
     client_ip = resolve_client_ip(request, settings)
@@ -136,13 +127,13 @@ async def verify_api_key(
         )
 
     if cookie_candidate:
-        user = await _auth_deps.get_request_user(
+        cookie_user = await _auth_deps.get_request_user(
             request=request,
             api_key=None,
             token=None,
             legacy_token_header=None,
         )
-        return f"user_{user.id_str}"
+        return f"user_{cookie_user.id_str}"
 
     if settings.AUTH_MODE == "single_user":
         expected_token = (
@@ -164,41 +155,29 @@ async def verify_api_key(
             return token
     elif settings.AUTH_MODE == "multi_user":
         try:
-            jwt_service = _jwt_service.get_jwt_service()
-            # Decode early to surface token-specific errors before user lookup.
-            jwt_service.decode_access_token(token)
-        except TokenExpiredError:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail={"error": {
-                    "message": "Token has expired",
-                    "type": "authentication_error",
-                    "code": "token_expired",
-                }},
-            ) from None
-        except InvalidTokenError as e:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail={"error": {
-                    "message": sanitize_error_message(e, "authentication"),
-                    "type": "authentication_error",
-                    "code": "invalid_token",
-                }},
-            ) from e
-        except Exception as exc:
-            logger.error("Unexpected error decoding JWT for evaluations auth")
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail={"error": {
-                    "message": "Invalid API key or token",
-                    "type": "authentication_error",
-                    "code": "invalid_token",
-                }},
-            ) from exc
-        try:
-            user = await _auth_deps.verify_jwt_and_fetch_user(request, token)
+            # Multi-user evaluations accept access JWTs only. The generic user
+            # resolver can also accept API keys, so validate the bearer here first.
+            user = _auth_deps.verified_access_user(request, token)
+            if user is None:
+                user = await _auth_deps.verify_jwt_and_fetch_user(request, token)
+            request.state._auth_user = user
             user_id = getattr(user, "id_str", None) or str(getattr(user, "id", ""))
             return f"user_{user_id}"
+        except _auth_deps.AccessTokenDecodeError as exc:
+            cause = exc.__cause__
+            code = "invalid_token"
+            if isinstance(cause, TokenExpiredError):
+                code = "token_expired"
+                message = "Token has expired"
+            elif isinstance(cause, InvalidTokenError):
+                message = sanitize_error_message(cause, "authentication")
+            else:
+                logger.error("Unexpected error decoding JWT for evaluations auth")
+                message = "Invalid API key or token"
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"error": {"message": message, "type": "authentication_error", "code": code}},
+            ) from exc
         except InactiveUserError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -322,6 +301,12 @@ async def check_evaluation_rate_limit(
 
 
 async def _apply_rate_limit_headers(limiter, user_id: str, response: Response, meta: Optional[dict[str, Any]] = None) -> None:
+    if meta:
+        source = meta.get("rate_limit_source")
+        if source in ("resource_governor", "legacy_local"):
+            response.headers["X-RateLimit-Source"] = source
+        if source == "legacy_local" and meta.get("fallback_reason") == "rg_decision_unavailable":
+            response.headers["X-RateLimit-Fallback-Reason"] = "rg_decision_unavailable"
     try:
         summary = await limiter.get_usage_summary(user_id)
         limits = summary.get("limits", {})

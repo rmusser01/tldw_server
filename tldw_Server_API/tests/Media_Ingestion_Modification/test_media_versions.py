@@ -727,7 +727,7 @@ class TestMediaVersionEndpoints:
 
         monkeypatch.setattr(
             media_versions_endpoint,
-            "get_document_version",
+            "_apply_version_metadata",
             _raise_leaky_failure,
             raising=True,
         )
@@ -755,7 +755,7 @@ class TestMediaVersionEndpoints:
 
         monkeypatch.setattr(
             media_versions_endpoint,
-            "get_document_version",
+            "_apply_version_metadata",
             _raise_leaky_failure,
             raising=True,
         )

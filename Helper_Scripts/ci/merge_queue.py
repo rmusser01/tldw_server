@@ -52,16 +52,15 @@ UNKNOWN_SLEEP_S = 10
 # updatePullRequestBranch returns the PRE-rebase head; the branch moves about 1 s later.
 REBASE_POLLS = 10
 REBASE_POLL_S = 3
-# Every list read follows pages to the end. A list longer than this fails the run rather than
-# deciding on a partial view (an armed PR or a live run on a later page would be invisible).
+# REST lists fail the run at the page limit to avoid deciding on a partial view.
 PER_PAGE = 100
 MAX_PAGES = 10
 # The line is read through GraphQL, which works out `mergeStateStatus` for every PR on the page
 # while the request waits. At 100 a page that took 7 s on 2026-11-30 (171 open PRs into dev),
 # close to GitHub's GraphQL time limit, and every queue run that night died on `HTTP 502` before
-# deciding anything. 25 a page took 2 s. The cap stays at 1000 open PRs.
+# deciding anything. 25 a page took 2 s. Drafts count too: on 2026-12-16,
+# 1,024 open PRs into dev exhausted 40 pages. Follow the cursor to the end at the same page size.
 LINE_PAGE_SIZE = 25
-LINE_MAX_PAGES = 40
 # A transient error (an outage, a 5xx, throttling; see `_transient`) on one page of the line is
 # retried this many times in all, waiting LINE_RETRY_S[i] seconds before retry i + 1.
 LINE_READ_ATTEMPTS = 3
@@ -107,6 +106,7 @@ STRIKE_GAP = timedelta(minutes=10)
 # ("refusing to allow a GitHub App to create or update workflow ... without `workflows`
 # permission"), and GITHUB_TOKEN can never hold that permission.
 WORKFLOW_REFUSAL = ("workflow", "permission")
+REBASE_CONFLICT = "PullRequest::RebaseConflictError"
 
 MISSING, RUNNING, PASSED, FAILED, FAILED_TWICE = "missing", "running", "passed", "failed", "failed twice"
 
@@ -450,10 +450,12 @@ COMMENTS_QUERY = (
     " pullRequest(number: $number) { comments(last: 100) { nodes { databaseId body createdAt"
     " author { login __typename } } } } } }"
 )
-REBASE_MUTATION = (
+_BRANCH_UPDATE_MUTATION = (
     "mutation($id: ID!, $oid: GitObjectID!) { updatePullRequestBranch(input: "
-    "{pullRequestId: $id, expectedHeadOid: $oid, updateMethod: REBASE}) { pullRequest { headRefOid } } }"
+    "{pullRequestId: $id, expectedHeadOid: $oid, updateMethod: %s}) { pullRequest { headRefOid } } }"
 )
+REBASE_MUTATION = _BRANCH_UPDATE_MUTATION % "REBASE"
+MERGE_UPDATE_MUTATION = _BRANCH_UPDATE_MUTATION % "MERGE"
 DISARM_MUTATION = (
     "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }"
 )
@@ -524,24 +526,32 @@ def read_prs(gh: GhApi, sleep: Callable[[float], None] = time.sleep) -> list[PrS
         Every open PR into dev, in API order.
 
     Raises:
-        GhError: A call failed (a transient error after LINE_READ_ATTEMPTS tries), or there are
-            more than LINE_MAX_PAGES pages of open PRs.
+        GhError: A page could not be read or pagination stopped making progress.
     """
     owner, name = _owner_name()
     prs: list[PrState] = []
-    cursor = None
-    for _ in range(LINE_MAX_PAGES):
-        variables = {"owner": owner, "name": name}
-        if cursor:
-            variables["after"] = cursor
+    variables = {"owner": owner, "name": name}
+    seen_cursors: set[str] = set()
+    while True:
         page = _read_line_page(gh, variables, sleep)
-        prs += [_parse_pr(n) for n in page["nodes"]]
-        if not page["pageInfo"]["hasNextPage"]:
+        prs.extend(_parse_pr(n) for n in page["nodes"])
+        info = page.get("pageInfo") or {}
+        has_next = info.get("hasNextPage")
+        if has_next is False:
             return prs
-        cursor = page["pageInfo"]["endCursor"]
-    raise GhError(
-        f"more than {LINE_MAX_PAGES * LINE_PAGE_SIZE} open PRs into {BASE}; refusing to decide on a partial line"
-    )
+        cursor = info.get("endCursor")
+        if (
+            has_next is not True
+            or not page["nodes"]
+            or not isinstance(cursor, str)
+            or not cursor.strip()
+            or cursor in seen_cursors
+        ):
+            raise GhError(
+                f"invalid pagination after {len(prs)} open PRs into {BASE}; refusing to decide on a partial line"
+            )
+        seen_cursors.add(cursor)
+        variables["after"] = cursor
 
 
 def read_pr(gh: GhApi, number: int) -> PrState:
@@ -964,6 +974,67 @@ def _comment_if_allowed(gh: GhApi, number: int, kind: str, sha: str, log: Callab
         log(f"  cannot comment on #{number} ({exc}); skipped")
 
 
+# The comments `_rebase` leaves on the head it made: each records that the queue brought that head up to
+# date with dev while the PR was the front.
+UPDATED_KINDS = ("rebased", "merged-dev")
+OUTSIDE_MOVE_KIND = "dev-moved"
+HEADLINE_MAX = 100
+
+
+def _headline(message: object) -> str:
+    """A commit message's first line, fit for a code span: no backticks, at most HEADLINE_MAX characters."""
+    lines = str(message or "").strip().splitlines()
+    first = lines[0].strip().replace("`", "'") if lines else ""
+    return first if len(first) <= HEADLINE_MAX else f"{first[:HEADLINE_MAX - 3]}..."
+
+
+def notice_outside_move(gh: GhApi, pr: PrState, log: Callable[[str], None]) -> None:
+    """Tell the front PR, once per dev commit, that dev moved under it by a merge the queue didn't make (#3705).
+
+    The queue lands only the PR at the front of the line: GitHub's auto-merge on that armed PR, or a batch
+    whose first member it is. So once the queue has brought the front's head up to date with dev (its
+    `rebased` or `merged-dev` comment for that head) and the PR has stayed armed since, nothing the queue
+    does moves dev until that PR leaves the line. dev moving past that head is a hand or admin merge, a
+    direct push, or an armed PR behind the front that GitHub merged out of turn. A front the queue has not
+    updated on this head (it reached the front already behind, its author pushed, or it was re-armed) gets
+    no notice: what it is behind may be the queue's own landing of the PR ahead of it.
+
+    Informational only: it never changes what the queue decides or does. Any failure, a GitHub error or
+    an unexpected payload, is logged and skipped.
+
+    Args:
+        gh: The GitHub client.
+        pr: The front PR, about to be rebased because dev moved past its head.
+        log: Receives one line per notable step.
+    """
+    try:
+        updated_at = [
+            _ts(n.get("createdAt")) for n in _queue_comments(gh, pr.number)
+            if any((n.get("body") or "").startswith(f"<!-- merge-queue:{kind}:{pr.head_sha} -->\n")
+                   for kind in UPDATED_KINDS)
+        ]
+        if pr.armed_at is None or not any(at is not None and at >= pr.armed_at for at in updated_at):
+            return
+        tip = gh.rest("GET", f"repos/{REPO}/commits/{BASE}")
+        tip = tip if isinstance(tip, dict) else {}
+        sha = str(tip.get("sha") or "")
+        if not sha:
+            return
+        headline = _headline((tip.get("commit") or {}).get("message"))
+        named = f"`{sha[:10]}`" + (f" (`{headline}`)" if headline else "")
+        posted = comment_once(
+            gh, pr.number, OUTSIDE_MOVE_KIND, sha,
+            f"Merge queue: `{BASE}` changed outside the queue while this PR was at the front. It moved to {named}, "
+            f"which the queue didn't land. The queue will update this PR from `{BASE}` and re-test it against that "
+            "commit. Check that change for conflicts git can't see, such as moved code or a tightened size ceiling.",
+            log,
+        )
+        if posted:
+            log(f"  #{pr.number}: {BASE} moved to {sha[:10]} outside the queue; told the PR")
+    except Exception as exc:  # noqa: BLE001 - informational only; nothing here may stop the queue
+        log(f"  best-effort notice of an outside merge on #{pr.number} failed: {exc!r}")
+
+
 def _disarm(gh: GhApi, pr: PrState, log: Callable[[str], None]) -> None:
     try:
         gh.graphql(DISARM_MUTATION, id=pr.node_id)
@@ -982,10 +1053,17 @@ def _evict(gh: GhApi, pr: PrState, action: Action, log: Callable[[str], None]) -
     # Comment first: if the job dies between the two calls the PR stays armed and the next run
     # evicts it again (the comment is deduplicated), instead of being disarmed with no reason given.
     links = "".join(f"\n- {u}" for u in action.links)
+    recovery = ""
+    if action.slug in ("conflict", "rebase", "merge-update"):
+        recovery = (
+            " For conflicts in generated files, regenerate the OpenAPI fingerprint and paths during a local "
+            f"rebase onto dev. See the [recovery steps](https://github.com/{REPO}/blob/{BASE}/"
+            "Docs/Development/CI_REQUIRED_GATES.md#generated-openapi-conflicts)."
+        )
     comment_once(
         gh, pr.number, f"evict-{action.slug}", pr.head_sha,
-        f"Merge queue: removed from the line ({action.reason}). Auto-merge is now off. Fix the cause, then "
-        f"re-arm with `gh pr merge {pr.number} --auto --merge` to rejoin at the back.{links}",
+        f"Merge queue: removed from the line ({action.reason}). Auto-merge will be disabled.{recovery} "
+        f"Fix the cause, then use GitHub's Enable auto-merge action to rejoin at the back.{links}",
         log,
     )
     _disarm(gh, pr, log)
@@ -1264,7 +1342,7 @@ def _approve_gates(gh: GhApi, sha: str, log: Callable[[str], None], sleep: Calla
 
 def _rebase(gh: GhApi, pr: PrState, log: Callable[[str], None], sleep: Callable[[float], None],
             now: Callable[[], datetime]) -> bool:
-    """Rebase the front PR onto dev with its head pinned, then get its contexts going (spec section 6).
+    """Update the front PR from dev with its head pinned, then start its required contexts.
 
     Returns:
         True if the PR was evicted, False otherwise.
@@ -1272,83 +1350,99 @@ def _rebase(gh: GhApi, pr: PrState, log: Callable[[str], None], sleep: Callable[
     Raises:
         GhError: A transient error with the head unmoved, or the license dispatch failed.
     """
-    try:
-        gh.graphql(REBASE_MUTATION, id=pr.node_id, oid=pr.head_sha)
-    except GhError as exc:
-        if _transient(exc):
-            # Each merge wakes two queue runs, and the one that loses the rebase race is answered
-            # with a generic error; a lost response looks the same. With the head moved, nothing
-            # failed: stand down. With it unmoved it is GitHub's error: fail the run so the next
-            # event retries; it never counts toward an eviction.
-            try:
-                moved = _wake_if_moved(gh, pr, sleep)
-            except GhError as read_exc:
-                log(f"  re-read or wake after a failed rebase failed: {read_exc}")
-                moved = False
-            if moved:
-                log(f"  rebase of #{pr.number} was answered with an error, but its head moved; standing down")
-                return False
-            raise
-        fresh = read_pr(gh, pr.number)
-        if fresh.head_sha == pr.head_sha and fresh.merge_state != "DIRTY":
-            # A racing run's rebase may have been accepted with its ref update still landing.
-            sleep(REBASE_POLL_S)
+    for method, mutation in (("rebase", REBASE_MUTATION), ("merge-update", MERGE_UPDATE_MUTATION)):
+        try:
+            gh.graphql(mutation, id=pr.node_id, oid=pr.head_sha)
+        except GhError as exc:
+            if _transient(exc):
+                # A racing update or a lost response can show up as a generic API error.
+                # Let the next event retry an unmoved head without counting an eviction strike.
+                try:
+                    moved = _wake_if_moved(gh, pr, sleep)
+                except GhError as read_exc:
+                    log(f"  re-read or wake after a failed branch update failed: {read_exc}")
+                    moved = False
+                if moved:
+                    log(f"  update of #{pr.number} returned an error after its head moved. Standing down.")
+                    return False
+                raise
             fresh = read_pr(gh, pr.number)
-        if fresh.head_sha != pr.head_sha:
-            log(f"  rebase skipped: head moved to {fresh.head_sha[:10]}")
-            return False
-        if fresh.merge_state == "DIRTY":
-            return _evict(gh, fresh, Action("evict", "conflicts with dev (rebase refused)", slug="conflict"), log)
-        if all(word in str(exc).lower() for word in WORKFLOW_REFUSAL):
-            reason = (
-                "dev changed workflow files since this branch was cut, and the queue's token is not allowed to "
-                "rebase across them; rebase onto dev by hand (`git fetch origin dev && git rebase origin/dev`, "
-                "then force-push with lease)"
+            if fresh.head_sha == pr.head_sha and fresh.merge_state != "DIRTY":
+                # A racing update may have been accepted with its ref change still landing.
+                sleep(REBASE_POLL_S)
+                fresh = read_pr(gh, pr.number)
+            rebase_conflict = method == "rebase" and REBASE_CONFLICT in str(exc)
+            if rebase_conflict:
+                fresh = settle_unknown(gh, fresh, sleep)
+            if fresh.head_sha != pr.head_sha or fresh.armed_at != pr.armed_at or fresh.is_draft:
+                log(f"  update skipped on #{pr.number}: its head or queue enrollment changed")
+                return False
+            if fresh.merge_state == "DIRTY":
+                return _evict(gh, fresh, Action("evict", "conflicts with dev (branch update refused)", slug="conflict"), log)
+            if all(word in str(exc).lower() for word in WORKFLOW_REFUSAL):
+                reason = (
+                    "dev changed workflow files since this branch was cut, and the queue's token cannot update "
+                    "across them. Rebase onto dev by hand (`git fetch origin dev && git rebase origin/dev`, "
+                    "then force-push with lease)"
+                )
+                return _evict(gh, fresh, Action("evict", reason, slug="workflows"), log)
+            if rebase_conflict:
+                if fresh.merge_state == "UNKNOWN":
+                    log(f"  update deferred on #{pr.number}: GitHub has not determined its merge state")
+                    return False
+                # Replaying commits can discard an earlier conflict resolution. A merge update keeps it.
+                log(f"  rebase of #{pr.number} hit a conflict. Trying a pinned merge update from dev.")
+                continue
+            error = str(exc)[:200]
+            operation = "rebasing onto dev" if method == "rebase" else "merging dev into this branch"
+            log(f"  {operation} failed: {exc}")
+            return _strike(
+                gh, fresh, f"{method}-failed",
+                f"Merge queue: {operation} failed ({error}); will retry, and remove it from the line if "
+                f"{operation} still fails 10 minutes from now.",
+                Action("evict", f"{operation} keeps failing: {error}", slug=method), False, log, now,
             )
-            return _evict(gh, fresh, Action("evict", reason, slug="workflows"), log)
-        error = str(exc)[:200]
-        log(f"  rebase failed: {exc}")
-        return _strike(
-            gh, fresh, "rebase-failed",
-            f"Merge queue: rebasing onto dev failed ({error}); will retry, and remove it from the line if "
-            "rebasing still fails 10 minutes from now.",
-            Action("evict", f"rebase onto dev keeps failing: {error}", slug="rebase"), False, log, now,
-        )
-    # The mutation returns the PRE-rebase headRefOid and the branch moves about 1 s later.
-    rebased = None
+        else:
+            break
+    # The mutation can return before the branch update is visible.
+    updated = None
     for _ in range(REBASE_POLLS):
         sleep(REBASE_POLL_S)
         fresh = read_pr(gh, pr.number)
+        if fresh.armed_at != pr.armed_at or fresh.is_draft:
+            log(f"  update of #{pr.number} accepted, but its queue enrollment changed. Standing down.")
+            return False
         if fresh.head_sha != pr.head_sha:
-            rebased = fresh
+            updated = fresh
             break
-    if rebased is None:
-        log(f"  rebase of #{pr.number} accepted but the head never moved")
+    if updated is None:
+        log(f"  {method} of #{pr.number} accepted but the head never moved")
         # If the branch moves later its held runs need a queue run to approve them: the warning
-        # wakes a kick. A later unmoved rebase evicts, or every event would rebase again.
+        # wakes a kick. A later unmoved update evicts, or every event would update again.
+        operation = "rebase onto dev" if method == "rebase" else "merge update from dev"
         return _strike(
-            gh, pr, "rebase-unmoved",
-            "Merge queue: the rebase onto dev was accepted, but the branch has not moved yet; a queue run will "
+            gh, pr, f"{method}-unmoved",
+            f"Merge queue: the {operation} was accepted, but the branch has not moved yet; a queue run will "
             "look again shortly, and remove it from the line if the branch still does not move 10 minutes from now.",
-            Action("evict", "rebase onto dev was accepted but the branch never moved, twice at least 10 minutes apart",
-                   slug="rebase-unmoved"), True, log, now,
+            Action("evict", f"{operation} was accepted but the branch never moved, twice at least 10 minutes apart",
+                   slug=f"{method}-unmoved"), True, log, now,
         )
     try:
         old_runs = runs_on(gh, pr.head_sha)
         # Spec 4.4: the license status first, so each gate's license wait finds it (when
         # LICENSE_FIRST_CI_ENABLED is true). Then the gates: approving their held runs is what makes
         # their checks count (S4). Then the other held runs go (D1), then the old head's live runs.
-        dispatch_license(gh, rebased, log)
-        approved = _approve_gates(gh, rebased.head_sha, log, sleep)
+        dispatch_license(gh, updated, log)
+        approved = _approve_gates(gh, updated.head_sha, log, sleep)
     except GhError:
         # The branch has moved and its gate runs are held: nothing else would wake the queue to
         # approve them. The kick finds an up-to-date head and approves, so this cannot chain.
         _wake_best_effort(gh, log)
         raise
-    cleanup_approval_runs(gh, rebased, log)
+    cleanup_approval_runs(gh, updated, log)
     # GitHub may list a non-gate held run a moment after the gates' (D1): look once more.
     sleep(HELD_RUN_POLL_S)
-    cleanup_approval_runs(gh, rebased, log)
+    cleanup_approval_runs(gh, updated, log)
     for run in old_runs:
         if run.get("status") not in LIVE_RUN_STATUSES:
             continue
@@ -1363,12 +1457,13 @@ def _rebase(gh: GhApi, pr: PrState, log: Callable[[str], None], sleep: Callable[
         started = f"approved {len(approved)} of its {total} required gate runs; a woken queue run approves the rest"
     else:
         started = f"approved its {total} required gate run{'s' if total != 1 else ''}"
+    result = f"Rebased onto `{BASE}`" if method == "rebase" else f"Merged `{BASE}` into this branch"
     _comment_if_allowed(
-        gh, pr.number, "rebased", rebased.head_sha, log,
-        f"Merge queue: this PR is next. Rebased onto `{BASE}` (head `{rebased.head_sha[:10]}`); dispatched the "
+        gh, pr.number, "rebased" if method == "rebase" else "merged-dev", updated.head_sha, log,
+        f"Merge queue: this PR is next. {result} (head `{updated.head_sha[:10]}`). The queue dispatched the "
         f"license gate and {started}.",
     )
-    log(f"  rebased #{pr.number} {pr.head_sha[:10]} -> {rebased.head_sha[:10]}")
+    log(f"  {method} updated #{pr.number} {pr.head_sha[:10]} -> {updated.head_sha[:10]}")
     return False
 
 
@@ -1937,6 +2032,8 @@ def run(
                 log(f"#{pr.number}: no longer the armed front PR on this head; nothing done, the next wake decides")
                 break
             cleanup_approval_runs(gh, pr, log)
+            if action.kind == "rebase":
+                notice_outside_move(gh, pr, log)
             left_line = apply(gh, pr, action, log, sleep, now)
         if not left_line:
             break

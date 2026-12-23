@@ -3,6 +3,7 @@ import { Button, Input, Spin, Typography } from "antd"
 import { Paperclip, RotateCcw, Trash2, Pencil } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useUndoNotification } from "@/hooks/useUndoNotification"
 import {
   deleteCanonicalNoteAttachment,
   listCanonicalNoteAttachments,
@@ -33,12 +34,23 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
   onUploadAttachment,
 }) => {
   const { t } = useTranslation(["option", "common"])
+  const { showUndoNotification } = useUndoNotification()
   const queryClient = useQueryClient()
   const [stateFilter, setStateFilter] = React.useState<CanonicalAttachmentState>("live")
   const [renamingId, setRenamingId] = React.useState<string | null>(null)
   const [renameDraft, setRenameDraft] = React.useState("")
   const [busyId, setBusyId] = React.useState<string | null>(null)
   const [actionError, setActionError] = React.useState<string | null>(null)
+  const [extraItems, setExtraItems] = React.useState<CanonicalNoteAttachment[]>([])
+  const [extraCursor, setExtraCursor] = React.useState<string | null>(null)
+  const [extraHasMore, setExtraHasMore] = React.useState<boolean | null>(null)
+  const [loadingMore, setLoadingMore] = React.useState(false)
+
+  React.useEffect(() => {
+    setExtraItems([])
+    setExtraCursor(null)
+    setExtraHasMore(null)
+  }, [noteId, stateFilter])
 
   const queryKey = ["notes-canonical-attachments", noteId, stateFilter]
   const { data, isLoading, error, refetch } = useQuery({
@@ -67,10 +79,11 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
   ]
     .filter(Boolean)
     .join(" ")
+  const permissionDenied = Boolean(error && errorStatus === 403)
   const syncUnavailable = Boolean(
     error &&
+      !permissionDenied &&
       (errorStatus === 404 ||
-        errorStatus === 403 ||
         errorStatus === 409 ||
         errorStatus === 501 ||
         errorStatus === 503 ||
@@ -108,8 +121,19 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
     setBusyId(item.attachment_id)
     setActionError(null)
     try {
-      await deleteCanonicalNoteAttachment(noteId, item.attachment_id, item.etag)
+      const deleted = await deleteCanonicalNoteAttachment(noteId, item.attachment_id, item.etag)
       await invalidate()
+      // Undo here, not only through the Deleted filter (R2-SAF-05).
+      showUndoNotification({
+        title: t("option:notesSearch.attachmentDeletedUndoTitle", {
+          defaultValue: "Deleted {{name}}",
+          name: item.file_name,
+        }),
+        onUndo: async () => {
+          await restoreCanonicalNoteAttachment(noteId, item.attachment_id, deleted?.etag ?? deleted?.item?.etag)
+          await invalidate()
+        },
+      })
     } catch (err: any) {
       setActionError(
         err?.message ||
@@ -141,9 +165,46 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
     }
   }
 
+  const firstPageItems = React.useMemo(
+    () => (Array.isArray(data?.items) ? data.items : []),
+    [data?.items]
+  )
+  const items = React.useMemo(() => {
+    if (extraItems.length === 0) return firstPageItems
+    const seen = new Set(firstPageItems.map((entry) => entry.attachment_id))
+    return [...firstPageItems, ...extraItems.filter((entry) => !seen.has(entry.attachment_id))]
+  }, [extraItems, firstPageItems])
+
   if (noteId == null) return null
 
-  const items = Array.isArray(data?.items) ? data.items : []
+  const nextCursor = extraHasMore === null ? (data?.next_cursor ?? null) : extraCursor
+  const hasMore = extraHasMore === null ? Boolean(data?.has_more && data?.next_cursor) : extraHasMore
+
+  const handleLoadMore = async () => {
+    if (!noteId || !nextCursor || loadingMore) return
+    setLoadingMore(true)
+    setActionError(null)
+    try {
+      const nextPage = await listCanonicalNoteAttachments(noteId, {
+        state: stateFilter,
+        limit: 50,
+        cursor: nextCursor,
+      })
+      const nextRows = Array.isArray(nextPage?.items) ? nextPage.items : []
+      setExtraItems((prev) => [...prev, ...nextRows])
+      setExtraCursor(nextPage?.next_cursor ?? null)
+      setExtraHasMore(Boolean(nextPage?.has_more && nextPage?.next_cursor))
+    } catch (err: any) {
+      setActionError(
+        err?.message ||
+          t("option:notesSearch.attachmentsLoadError", {
+            defaultValue: "Could not load more attachments.",
+          })
+      )
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   return (
     <div
@@ -172,10 +233,11 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
           <button
             key={filter}
             type="button"
+            aria-pressed={stateFilter === filter}
             onClick={() => setStateFilter(filter)}
             className={`rounded px-2 py-0.5 text-[11px] font-medium ${
               stateFilter === filter
-                ? "bg-primary text-white"
+                ? "bg-primary text-primary-foreground"
                 : "bg-surface text-text-muted hover:text-text"
             }`}
             data-testid={`notes-attachments-filter-${filter}`}
@@ -211,9 +273,17 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
         <Typography.Text type="secondary" className="block text-xs text-text-muted" data-testid="notes-attachments-sync-readonly">
           {t("option:notesSearch.attachmentsSyncUnavailable", {
             defaultValue:
-              "Canonical attachment registry requires Sync-backed attachment storage. Inline file uploads still work from the editor toolbar.",
+              "This list needs Sync file storage, which isn't set up on this server. You can still add files from the editor toolbar.",
           })}
         </Typography.Text>
+      ) : permissionDenied ? (
+        <div className="text-xs text-danger" role="alert" data-testid="notes-attachments-permission-denied">
+          <span>
+            {t("option:notesSearch.attachmentsPermissionDenied", {
+              defaultValue: "You do not have permission to view attachments for this note.",
+            })}
+          </span>
+        </div>
       ) : error ? (
         <div className="text-xs text-danger">
           <span>
@@ -236,12 +306,30 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
               })}
         </Typography.Text>
       ) : (
+        <>
         <ul className="space-y-2" data-testid="notes-attachments-list">
           {items.map((item) => {
-            const isTombstoned = Boolean(item.deleted || stateFilter === "tombstoned")
-            const blobPending =
-              item.blob_available === false ||
-              (item.blob_status != null && item.blob_status !== "available")
+            const isTombstoned = Boolean(
+              item.deleted || item.state === "tombstoned" || stateFilter === "tombstoned"
+            )
+            const availability = item.availability ?? (
+              item.blob_available === false
+                ? "metadata_only"
+                : item.blob_status != null && item.blob_status !== "available"
+                  ? item.blob_status
+                  : "available"
+            )
+            const blobUnavailable = !isTombstoned && availability !== "available"
+            const availabilityLabel =
+              availability === "missing"
+                ? t("option:notesSearch.attachmentBlobMissing", { defaultValue: "File missing" })
+                : availability === "failed"
+                  ? t("option:notesSearch.attachmentBlobFailed", { defaultValue: "Upload failed" })
+                  : availability === "quarantined"
+                    ? t("option:notesSearch.attachmentBlobQuarantined", { defaultValue: "Quarantined" })
+                    : t("option:notesSearch.attachmentBlobPending", {
+                        defaultValue: "Metadata only (blob pending)",
+                      })
             const isRenaming = renamingId === item.attachment_id
             const isBusy = busyId === item.attachment_id
             return (
@@ -278,14 +366,12 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-text-muted">
                         {item.size_bytes != null && <span>{formatBytes(item.size_bytes)}</span>}
                         {item.content_type && <span>{item.content_type}</span>}
-                        {blobPending && (
+                        {blobUnavailable && (
                           <span
                             className="rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-[10px] text-warn"
                             data-testid="notes-attachment-blob-pending"
                           >
-                            {t("option:notesSearch.attachmentBlobPending", {
-                              defaultValue: "Metadata only (blob pending)",
-                            })}
+                            {availabilityLabel}
                           </span>
                         )}
                       </div>
@@ -336,6 +422,20 @@ export const NotesAttachmentsPanel: React.FC<NotesAttachmentsPanelProps> = ({
             )
           })}
         </ul>
+        {hasMore && (
+          <div className="pt-1">
+            <Button
+              size="small"
+              block
+              loading={loadingMore}
+              onClick={() => void handleLoadMore()}
+              data-testid="notes-attachments-load-more"
+            >
+              {t("option:notesSearch.attachmentsLoadMore", { defaultValue: "Load more attachments" })}
+            </Button>
+          </div>
+        )}
+        </>
       )}
     </div>
   )

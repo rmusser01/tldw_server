@@ -322,7 +322,7 @@ def apply_notes_change(
                     note_id=note_id,
                     expected_version=expected_version,
                     source="notes-ingestion",
-                    key=_source_folder_request_key(
+                    key=change.get("source_receipt_id") or _source_folder_request_key(
                         "note-delete", note_id, expected_version
                     ),
                 )
@@ -360,7 +360,7 @@ def apply_notes_change(
                 note_id=note_id,
                 title=title,
                 content=body,
-                request_key=_source_folder_request_key(
+                request_key=change.get("source_receipt_id") or _source_folder_request_key(
                     "note",
                     source_id,
                     note_id,
@@ -399,7 +399,7 @@ def apply_notes_change(
             note_id=note_id,
             title=title,
             content=body,
-            request_key=_source_folder_request_key(
+            request_key=change.get("source_receipt_id") or _source_folder_request_key(
                 "note",
                 source_id,
                 note_id,

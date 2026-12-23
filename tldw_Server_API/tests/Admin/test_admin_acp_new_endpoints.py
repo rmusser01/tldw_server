@@ -127,10 +127,141 @@ class TestACPAdminSessionsList:
         assert body["has_more"] is True
         assert body["next_offset"] == 3
 
+    def test_session_pages_have_a_stable_order_for_identical_creation_times(self, monkeypatch, tmp_path):
+        """Filtering and offset paging must handle ties without merging distinct records."""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from tldw_Server_API.app.api.v1.endpoints.admin import admin_acp_agents
+
+        store = _make_store(tmp_path)
+        monkeypatch.setattr(
+            "tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB._utcnow_iso",
+            lambda: "2026-03-01T00:00:00+00:00",
+        )
+        for number in range(100, -1, -1):
+            store._db.register_session(f"session-{number:03}", user_id=201)
+        monkeypatch.setattr(
+            "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
+            mock.AsyncMock(return_value=store),
+        )
+        app = FastAPI()
+        app.include_router(admin_acp_agents.router)
+        client = TestClient(app)
+        ids = []
+        for offset in range(0, 101, 20):
+            response = client.get("/acp/sessions", params={"user_id": 201, "offset": offset, "limit": 20})
+            assert response.status_code == 200
+            page = response.json()
+            assert page["total"] == 101
+            ids.extend(record["session_id"] for record in page["sessions"])
+        assert ids == [f"session-{number:03}" for number in range(101)]
+
 
 # ===========================================================================
 # 2. GET /admin/acp/agents/metrics
 # ===========================================================================
+
+
+@pytest.mark.parametrize(
+    ("resource", "fields"),
+    [
+        ("agents", {
+            "type": "reviewer", "allowed_tools": ["read"], "denied_tools": ["write"],
+            "parameters": {"top_p": 0.34}, "default_token_budget": 235,
+            "default_auto_terminate_at_budget": False, "max_token_budget": 420,
+        }),
+        ("permission-policies", {
+            "rules": [{"tool_pattern": "read*", "tier": "individual"}], "priority": 4,
+        }),
+    ],
+)
+def test_scoped_admin_edits_round_trip(monkeypatch, tmp_path, resource, fields):
+    """Renaming and toggling leave unrelated persisted configuration intact."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from tldw_Server_API.app.api.v1.endpoints.admin import admin_acp_agents
+
+    store = _make_store(tmp_path)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
+        mock.AsyncMock(return_value=store),
+    )
+    app = FastAPI()
+    app.include_router(admin_acp_agents.router, prefix="/api/v1/admin")
+    client = TestClient(app)
+    url = f"/api/v1/admin/acp/{resource}"
+    expected = {"org_id": 5, "team_id": 19, "name": "Before", **fields}
+    created = client.post(url, json=expected)
+    assert created.status_code == 201, created.text
+    item_url = f"{url}/{created.json()['id']}"
+    changes = [{"name": "After"}]
+    if resource == "agents":
+        changes.extend([{"enabled": False}, {"enabled": True}])
+    for patch in changes:
+        written = client.patch(item_url, json=patch)
+        assert written.status_code == 200, written.text
+        expected.update(patch)
+        if resource == "agents":
+            row = client.get(item_url).json()
+        else:
+            row = client.get(url).json()["policies"][0]
+        assert {field: row[field] for field in expected} == expected
+
+    # Historical PUT clients send the full replacement with required fields.
+    assert client.put(item_url, json={"description": "incomplete"}).status_code == 422
+    required = {"name": "Replacement"}
+    if resource == "agents":
+        required["type"] = "reviewer"
+    replaced = client.put(item_url, json=required)
+    assert replaced.status_code == 200, replaced.text
+    record = replaced.json()
+    assert record["org_id"] is None and record["team_id"] is None
+    if resource == "agents":
+        assert record["parameters"] == {} and record["allowed_tools"] is None
+        assert record["denied_tools"] is None and record["default_token_budget"] is None
+    else:
+        assert record["rules"] == [] and record["priority"] == 0
+
+
+@pytest.mark.asyncio
+async def test_windowed_agent_cost_uses_all_models_and_preserves_unpriced_and_free(monkeypatch, tmp_path):
+    """The seven-day window covers all priced models and ignores older sessions."""
+    from tldw_Server_API.app.core.Usage import pricing_catalog
+
+    store = _make_store(tmp_path)
+    monkeypatch.setattr(pricing_catalog.get_pricing_catalog(), "_catalog", {
+        "test": {
+            "high": {"prompt": 1.0, "completion": 2.0},
+            "cheap": {"prompt": 0.01, "completion": 0.02},
+            "free": {"prompt": 0.0, "completion": 0.0},
+        },
+    })
+    old = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
+    with monkeypatch.context() as past:
+        past.setattr("tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB._utcnow_iso", lambda: old)
+        await _register_session(store, "old", agent_type="expensive", model="high")
+        store._db.update_token_usage("old", 10000, 0)
+    rows = [
+        ("expensive", "high", 20, 4), ("expensive", "cheap", 100, 0),
+        ("bulk", "cheap", 1000, 0), ("freebie", "free", 50, 10),
+        ("unknown", "absent", 7, 1), ("mixed", "high", 9, 0), ("mixed", "absent", 5, 1),
+        ("idle", None, 0, 0), ("partial", "high", 4, 2),
+    ]
+    for index, (agent, model, prompt, completion) in enumerate(rows):
+        session_id = str(index)
+        await _register_session(store, session_id, agent_type=agent, model=model)
+        store._db.update_token_usage(session_id, prompt, completion)
+    await _register_session(store, "partial-total-only", agent_type="partial", model="high")
+    store._db.record_prompt("partial-total-only", [], {"usage": {"total_tokens": 3}})
+    result = {row["agent_type"]: row for row in await store.get_agent_usage_stats(range_days=7)}
+    assert result["expensive"]["estimated_cost_usd"] == pytest.approx(0.029)
+    assert result["expensive"]["total_tokens"] == 124
+    assert result["expensive"]["invocation_count"] == 2
+    assert result["bulk"]["estimated_cost_usd"] == pytest.approx(0.01)
+    assert result["unknown"]["estimated_cost_usd"] is None
+    assert result["mixed"]["estimated_cost_usd"] is None
+    assert result["partial"]["estimated_cost_usd"] is None
+    assert result["freebie"]["estimated_cost_usd"] == result["idle"]["estimated_cost_usd"] == 0
 
 
 class TestACPAgentMetrics:

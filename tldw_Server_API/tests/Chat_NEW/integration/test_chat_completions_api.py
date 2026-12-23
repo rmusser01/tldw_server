@@ -21,6 +21,7 @@ from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
 from tldw_Server_API.app.core.Chat_Macros.branch_runner import ChatMacroLLMBranchRunner
 from tldw_Server_API.app.core.Chat_Macros.context_snapshot import snapshot_from_mapping
 from tldw_Server_API.app.core.Chat_Macros.repository import ChatMacroRepository
+from tldw_Server_API.app.core.Chat_Macros.service import ChatMacrosService
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.tests.chat_macros_test_helpers import FakeJobManager
 
@@ -53,6 +54,47 @@ def _message_text(message: dict) -> str:
 # ========================================================================
 # Basic Endpoint Tests
 # ========================================================================
+
+@pytest.fixture
+def chat_commands_env(monkeypatch):
+    """Chat slash commands on, injected as a system message, with a dummy OpenAI key."""
+    monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
+    monkeypatch.setenv("CHAT_COMMAND_INJECTION_MODE", "system")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+
+@pytest.fixture
+def implicit_model_selection(monkeypatch):
+    """Provider fallback on and strict model selection off, so a request may omit its model."""
+    monkeypatch.setenv("CHAT_ENABLE_PROVIDER_FALLBACK", "1")
+    monkeypatch.setenv("CHAT_ENFORCE_STRICT_MODEL_SELECTION", "0")
+
+
+@pytest.fixture
+def saved_media_seams(monkeypatch):
+    """Seams shared by the saved-media analysis tests, patched on their home modules.
+
+    Returns ``install(text, window, provider)`` which sets the saved text, the model
+    context window and the provider call.
+    """
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+
+    async def media_db(_request, current_user):
+        assert current_user.id == 1
+        yield object()
+
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.API_Deps.DB_Deps.get_media_db_for_user", media_db)
+
+    def install(*, text, window, provider):
+        monkeypatch.setattr(
+            "tldw_Server_API.app.api.v1.utils.media_analysis.read_saved_media_text",
+            lambda _db, media_id, **_kwargs: text if media_id == 42 else "",
+        )
+        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.resolve_model_context_window", window)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
+
+    return install
+
 
 class TestChatCompletionsEndpoint:
     """Test the /v1/chat/completions endpoint."""
@@ -148,11 +190,9 @@ class TestChatCompletionsEndpoint:
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
     @pytest.mark.integration
-    def test_time_slash_command_still_injects_and_calls_provider(self, monkeypatch, test_client, auth_headers):
-        monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
-        monkeypatch.setenv("CHAT_COMMAND_INJECTION_MODE", "system")
-        monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-
+    def test_time_slash_command_still_injects_and_calls_provider(
+        self, monkeypatch, test_client, auth_headers, chat_commands_env
+    ):
         from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 
         captured = {"messages": None, "kwargs": None}
@@ -162,7 +202,7 @@ class TestChatCompletionsEndpoint:
             captured["messages"] = kwargs.get("messages_payload")
             return {"choices": [{"message": {"role": "assistant", "content": "provider ok"}}]}
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fake_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fake_call)
 
         response = test_client.post(
             "/api/v1/chat/completions",
@@ -190,7 +230,7 @@ class TestChatCompletionsEndpoint:
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not be called for chat macros")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fail_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fail_call)
 
         try:
             response = test_client.post(
@@ -376,7 +416,7 @@ class TestChatCompletionsEndpoint:
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not be called for streaming chat macros")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fail_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fail_call)
 
         try:
             response = test_client.post(
@@ -427,7 +467,7 @@ class TestChatCompletionsEndpoint:
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not receive failed macro invocations")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fail_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fail_call)
 
         try:
             response = test_client.post(
@@ -463,8 +503,6 @@ class TestChatCompletionsEndpoint:
         monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
         db = _install_isolated_chat_db(test_client, tmp_path, monkeypatch)
 
-        from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-
         calls = []
 
         def fake_call(**kwargs):
@@ -474,8 +512,8 @@ class TestChatCompletionsEndpoint:
         def fail_list(_service):
             raise RuntimeError("api_key=secret should not leak")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fake_call)
-        monkeypatch.setattr(chat_endpoint.ChatMacrosService, "list_macros", fail_list)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fake_call)
+        monkeypatch.setattr(ChatMacrosService, "list_macros", fail_list)
 
         try:
             response = test_client.post(
@@ -519,7 +557,7 @@ class TestChatCompletionsEndpoint:
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not be called when macro start is rate-limited")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fail_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fail_call)
         monkeypatch.setattr("tldw_Server_API.app.core.Chat.rate_limiter.get_rate_limiter", lambda: DenyLimiter())
 
         try:
@@ -557,7 +595,7 @@ class TestChatCompletionsEndpoint:
         def fail_call(**_kwargs):
             raise AssertionError("provider path should not be called for invalid chat macros")
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fail_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fail_call)
 
         try:
             response = test_client.post(
@@ -594,7 +632,7 @@ class TestChatCompletionsEndpoint:
             calls.append(kwargs)
             return {"choices": [{"message": {"role": "assistant", "content": "provider fallback"}}]}
 
-        monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", fake_call)
+        monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', fake_call)
 
         response = test_client.post(
             "/api/v1/chat/completions",
@@ -791,7 +829,7 @@ class TestErrorHandling:
         from tldw_Server_API.app.core.Chat.Chat_Deps import ChatAuthenticationError
         def raise_auth(*args, **kwargs):
             raise ChatAuthenticationError("Invalid API key", provider="openai")
-        with patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", new=raise_auth):
+        with patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', new=raise_auth):
             response = credentialed_test_client.post(
                 "/api/v1/chat/completions",
                 json={
@@ -812,7 +850,7 @@ class TestErrorHandling:
         from unittest.mock import patch
         def boom(*args, **kwargs):
             raise Exception("Unexpected error")
-        with patch("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", new=boom):
+        with patch('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', new=boom):
             response = credentialed_test_client.post(
                 "/api/v1/chat/completions",
                 json={
@@ -1060,8 +1098,13 @@ class TestParameterValidation:
 
 @pytest.mark.integration
 @pytest.mark.parametrize("window, stream, source_length, prompt, completion_cap, expected_status, error_code", [
-    (1_000_000, False, 1_405_967, "", None, 200, None),
-    (1_000_000, True, 1_405_967, "", None, 200, None),
+    # A model's context may be larger than the moderation worker's input ceiling.
+    (1_000_000, False, 1_000_000, "", None, 200, None),
+    (1_000_000, True, 1_000_000, "", None, 200, None),
+    (1_000_000, False, 1_000_001, "", None, 503, "moderation_unavailable"),
+    (1_000_000, True, 1_000_001, "", None, 503, "moderation_unavailable"),
+    (1_000_000, False, 1_405_967, "", None, 503, "moderation_unavailable"),
+    (1_000_000, True, 1_405_967, "", None, 503, "moderation_unavailable"),
     (16_384, True, 1_405_967, "", None, 413, "media_analysis_context_too_large"),
     (1_000_000, True, 0, "", None, 422, "media_analysis_no_content"),
     (1_000_000, False, 100, "/time", None, 200, None),
@@ -1069,10 +1112,11 @@ class TestParameterValidation:
     (2_048, False, 100, "", 32, 200, None),
 ])
 def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
-    monkeypatch, test_client, auth_headers, window, stream, source_length, prompt, completion_cap, expected_status, error_code
+    monkeypatch, test_client, auth_headers, saved_media_seams, chat_commands_env, implicit_model_selection,
+    window, stream, source_length, prompt, completion_cap, expected_status, error_code
 ):
     from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-    from tldw_Server_API.app.core.Chat import chat_service, completion_execution, rate_limiter
+    from tldw_Server_API.app.core.Chat import completion_execution, rate_limiter
 
     token_cap = 1 if error_code == "media_analysis_context_too_large" else 1_000_000
     monkeypatch.setattr(rate_limiter.get_rate_limiter().config, "per_user_tokens_per_minute", token_cap)
@@ -1084,10 +1128,6 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
         assert not state.allow_provider_fallback_for_request
         return await execute_completion(state, *args, **kwargs)
 
-    async def media_db(_request, current_user):
-        assert current_user.id == 1
-        yield object()
-
     def call_provider(**kwargs):
         dispatched.extend(kwargs["messages_payload"])
         if stream:
@@ -1097,17 +1137,8 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
             ])
         return {"choices": [{"message": {"role": "assistant", "content": "book analyzed"}}]}
 
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-    monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
-    monkeypatch.setenv("CHAT_COMMAND_INJECTION_MODE", "system")
-    monkeypatch.setattr(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", True)
-    monkeypatch.setattr(chat_endpoint, "_should_enforce_strict_model_selection", lambda: False)
     monkeypatch.setattr(completion_execution, "execute_chat_completion", execute_without_fallback)
-    monkeypatch.setattr(chat_endpoint, "get_media_db_for_user", media_db)
-    monkeypatch.setattr(chat_endpoint, "read_saved_media_text", lambda _db, media_id, **_kwargs: text if media_id == 42 else "")
-    monkeypatch.setattr(chat_endpoint, "resolve_model_context_window", lambda *_args: window)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", call_provider)
-    monkeypatch.setattr(chat_endpoint, "perform_chat_api_call", call_provider)
+    saved_media_seams(text=text, window=lambda *_args: window, provider=call_provider)
 
     response = test_client.post(
         "/api/v1/chat/completions/media/42",
@@ -1127,23 +1158,20 @@ def test_saved_media_analysis_dispatches_the_whole_book_only_when_it_fits(
         )
         assert metadata["tldw_media_source_sha256"] == chat_endpoint.media_source_sha256(text)
     else:
-        assert response.json()["detail"]["code"] == error_code
+        error_field = "error_code" if expected_status == 503 else "code"
+        assert response.json()["detail"][error_field] == error_code
         assert dispatched == []
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("store_unavailable", [False, True])
 def test_saved_media_analysis_resolves_the_default_model_once(
-    monkeypatch, test_client, auth_headers, store_unavailable
+    monkeypatch, test_client, auth_headers, saved_media_seams, store_unavailable
 ):
     from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
-    from tldw_Server_API.app.core.Chat import chat_service
 
     lookups = []
     checked_models = []
-
-    async def media_db(_request, _user):
-        yield object()
 
     def default_model(provider):
         lookups.append(provider)
@@ -1159,13 +1187,10 @@ def test_saved_media_analysis_resolves_the_default_model_once(
         assert kwargs["model"] == "gpt-4o-mini"
         return {"choices": [{"message": {"role": "assistant", "content": "analysis"}}]}
 
-    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
-    monkeypatch.setattr(chat_endpoint, "get_media_db_for_user", media_db)
-    monkeypatch.setattr(chat_endpoint, "read_saved_media_text", lambda *_args, **_kwargs: "saved text")
-    monkeypatch.setattr(chat_endpoint, "_get_default_model_for_provider_name", default_model)
-    monkeypatch.setattr(chat_endpoint, "resolve_model_context_window", context_window)
-    monkeypatch.setattr(chat_endpoint, "perform_chat_api_call", call_provider)
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", call_provider)
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.get_override_default_model", default_model
+    )
+    saved_media_seams(text="saved text", window=context_window, provider=call_provider)
 
     response = test_client.post(
         "/api/v1/chat/completions/media/42",

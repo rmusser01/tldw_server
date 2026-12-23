@@ -58,10 +58,6 @@ const OptionImageGenerationSettings = createSettingsRoute(
   () => import("~/components/Option/Settings/ImageGenerationSettings"),
   "ImageGenerationSettings"
 )
-const OptionSettingsPromptStudio = createSettingsRoute(
-  () => import("~/components/Option/Settings/prompt-studio"),
-  "PromptStudioSettings"
-)
 const OptionSettingsMcpHub = lazy(() => import("./option-settings-mcp-hub"))
 const OptionProviderKeysSettings = createSettingsRoute(
   () => import("~/components/Option/Settings/ProviderKeysSettings"),
@@ -220,7 +216,7 @@ export const optionSettingsRoutes: RouteDefinition[] = [
   {
     kind: "options",
     path: "/settings/prompt-studio",
-    element: <OptionSettingsPromptStudio />,
+    element: <Navigate to="/prompts?tab=studio&settings=1" replace />,
   },
   {
     kind: "options",

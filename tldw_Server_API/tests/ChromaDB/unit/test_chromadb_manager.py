@@ -512,7 +512,7 @@ class TestSearchOperations:
             "distances": [[0.1, 0.2]],
             "metadatas": [[{"key": "value1"}, {"key": "value2"}]]
         }
-        mock_chroma_client.get_or_create_collection.return_value = mock_collection
+        mock_chroma_client.get_collection.return_value = mock_collection
 
         # Mock embedding creation
         with patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embedding', return_value=[0.1, 0.2, 0.3]):
@@ -526,6 +526,22 @@ class TestSearchOperations:
         assert isinstance(results, list)
         assert [r["id"] for r in results] == ["id1", "id2"]
         mock_collection.query.assert_called_once()
+
+    def test_vector_search_uses_one_shared_embedding_with_deadline(self, chromadb_manager, mock_chroma_client):
+        """Use the same model and deadline handling as precomputed Kanban searches."""
+        collection = mock_chroma_client.get_collection.return_value
+        collection.query.return_value = {"ids": [[]]}
+        with (
+            patch("tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embedding", return_value=[0.2, 0.4]),
+            patch.object(chromadb_manager, "embed_search_query", wraps=chromadb_manager.embed_search_query) as embed,
+        ):
+            chromadb_manager.vector_search(
+                "query", "notes", embedding_model_id_override="manual", embedding_timeout=2.5
+            )
+
+        embed.assert_called_once_with("query", "manual", 2.5)
+        collection.query.assert_called_once()
+        assert collection.query.call_args.kwargs["query_embeddings"] == [[0.2, 0.4]]
 
     def test_vector_search_with_filter(self, chromadb_manager, mock_chroma_client):
 
@@ -541,7 +557,7 @@ class TestSearchOperations:
             "distances": [[0.1]],
             "metadatas": [[{"category": "test"}]]
         }
-        mock_chroma_client.get_or_create_collection.return_value = mock_collection
+        mock_chroma_client.get_collection.return_value = mock_collection
 
         with patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embedding', return_value=[0.1, 0.2, 0.3]):
             results = chromadb_manager.vector_search(
@@ -567,7 +583,7 @@ class TestSearchOperations:
             "metadatas": None,
             "distances": [[0.1]]
         }
-        mock_chroma_client.get_or_create_collection.return_value = mock_collection
+        mock_chroma_client.get_collection.return_value = mock_collection
 
         with patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embedding', return_value=[0.1, 0.2, 0.3]):
             results = chromadb_manager.vector_search(
@@ -618,7 +634,7 @@ class TestSearchOperations:
             "distances": [[]],
             "metadatas": [[]]
         }
-        mock_chroma_client.get_or_create_collection.return_value = mock_collection
+        mock_chroma_client.get_collection.return_value = mock_collection
 
         with patch('tldw_Server_API.app.core.Embeddings.ChromaDB_Library.create_embedding', return_value=[0.1, 0.2, 0.3]):
             results = chromadb_manager.vector_search("test", "test", k=5, embedding_model_id_override="text-embedding-ada-002")
@@ -860,7 +876,9 @@ class TestAuditingAndLogging:
         assert "Successfully upserted 1" in str(log.info.call_args_list)
         assert "private-text" not in str(log.mock_calls)
 
-    def test_search(self, chromadb_manager):
+    def test_search(self, chromadb_manager, mock_chroma_client):
+        # Searches open an existing collection. They never create one.
+        mock_chroma_client.get_collection.return_value = mock_chroma_client.get_or_create_collection.return_value
         with patch.object(cdl, "logger") as log, patch.object(cdl, "create_embedding", return_value=[0.1, 0.2]):
             results = chromadb_manager.vector_search("private-query", "owned")
         assert len(results) == 2

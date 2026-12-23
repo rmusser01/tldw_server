@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from tldw_Server_API.app.core.VN_Assets.constants import (
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     ITEM_REVIEW_STATUS_DRAFT,
     PACK_STATUS_DRAFT,
     SLOT_STATUS_PLANNED,
@@ -20,6 +20,7 @@ class VNAssetPack:
     owner_user_id: int
     title: str
     primary_character_id: int
+    cast: dict[str, int] | None = None
     description: str | None = None
     status: str = PACK_STATUS_DRAFT
     content_rating: str = "general"

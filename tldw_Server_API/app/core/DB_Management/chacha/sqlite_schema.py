@@ -23,7 +23,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     TransactionContextManager,
 )
 from tldw_Server_API.app.core.Flashcards.scheduler_sm2 import scheduler_settings_to_json
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     SYNC_ENVELOPE_MAX_BYTES,
     NotesMoodboardStudioContractError,
     notes_moodboard_note_object_hash,
@@ -35,10 +35,10 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract imp
     placement_object_id,
     studio_result_hash,
 )
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     canonical_json_bytes as canonical_moodboard_studio_json_bytes,
 )
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     legacy_source_diagnostic as moodboard_studio_legacy_source_diagnostic,
 )
 
@@ -68,7 +68,7 @@ def _get_db_version(ctx, conn: sqlite3.Connection) -> int:
         if "no such table" in str(e).lower() and "db_schema_version" in str(e).lower():
             return 0
         logger.error(f"Could not determine database schema version for '{ctx.schema_name}': {e}", exc_info=True)
-        raise SchemaError(f"Could not determine schema version for '{ctx.schema_name}': {e}") from e  # noqa: TRY003
+        raise SchemaError(f"Could not determine schema version for '{ctx.schema_name}': {e}") from e
     except BackendDatabaseError as e:
         if "does not exist" in str(e).lower():
             return 0
@@ -79,7 +79,7 @@ def _get_db_version(ctx, conn: sqlite3.Connection) -> int:
             e,
             exc_info=True,
         )
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             f"Could not determine schema version for '{ctx.schema_name}': {e}"
         ) from e
 
@@ -132,7 +132,7 @@ def _apply_schema_v4(ctx, conn: sqlite3.Connection):
 
         final_version = _get_db_version(ctx, conn)
         if final_version != 4:
-            raise SchemaError(  # noqa: TRY003, TRY301
+            raise SchemaError(
                 f"[{ctx.schema_name} V4] Schema version update check failed. Expected 4, got: {final_version}")
         logger.info(f"[{ctx.schema_name} V4] Schema 4 applied and version confirmed for DB: {ctx.db_path_str}.")
     except sqlite3.OperationalError as e:
@@ -156,25 +156,25 @@ def _apply_schema_v4(ctx, conn: sqlite3.Connection):
                 conn.executescript(schema_sql._FULL_SCHEMA_SQL_V4)
                 final_version = _get_db_version(ctx, conn)
                 if final_version != 4:
-                    raise SchemaError(  # noqa: TRY003
+                    raise SchemaError(
                         f"[{ctx.schema_name} V4] Post-repair version check failed. Expected 4, got: {final_version}")
                 logger.info(f"[{ctx.schema_name} V4] Schema 4 applied after legacy sync_log repair for DB: {ctx.db_path_str}.")
-                return  # noqa: TRY300
-            except _CHACHA_NONCRITICAL_EXCEPTIONS as repair_err:  # noqa: BLE001
+                return
+            except _CHACHA_NONCRITICAL_EXCEPTIONS as repair_err:
                 logger.error(
                     f"[{ctx.schema_name} V4] Repair attempt after 'entity_id' error failed: {repair_err}",
                     exc_info=True,
                 )
-                raise SchemaError(  # noqa: TRY003
+                raise SchemaError(
                     f"DB schema V4 setup failed for '{ctx.schema_name}': {e}") from e
         # Any other sqlite operational error: re-raise as SchemaError
         logger.error(f"[{ctx.schema_name} V4] Schema application failed: {e}", exc_info=True)
-        raise SchemaError(f"DB schema V4 setup failed for '{ctx.schema_name}': {e}") from e  # noqa: TRY003
+        raise SchemaError(f"DB schema V4 setup failed for '{ctx.schema_name}': {e}") from e
     except SchemaError:
         raise
     except _CHACHA_NONCRITICAL_EXCEPTIONS as e:
         logger.error(f"[{ctx.schema_name} V4] Unexpected error during schema V4 application: {e}", exc_info=True)
-        raise SchemaError(f"Unexpected error applying schema V4 for '{ctx.schema_name}': {e}") from e  # noqa: TRY003
+        raise SchemaError(f"Unexpected error applying schema V4 for '{ctx.schema_name}': {e}") from e
 
 
 def _quoted_sqlite_identifier(value: str) -> str:
@@ -619,7 +619,7 @@ def _copy_note_task_graph_v60_sqlite(ctx, conn: sqlite3.Connection) -> None:
         note = conn.execute("SELECT client_id FROM notes WHERE id=?", (row["note_id"],)).fetchone()
         owner = str(note[0]).strip() if note is not None else ""
         if not owner:
-            raise SchemaError("Notes task v60 migration could not prove a task owner.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 migration could not prove a task owner.")
         canonical_hash, diagnostic_code, diagnostic_hash = ctx.canonicalize_legacy_task_v60(
             row, owner_user_id=owner
         )
@@ -646,7 +646,7 @@ def _copy_note_task_graph_v60_sqlite(ctx, conn: sqlite3.Connection) -> None:
     for row in projection_rows:
         scope = task_owners.get(str(row["task_id"]))
         if scope is None or scope[1] != str(row["note_id"]):
-            raise SchemaError("Notes task v60 migration could not prove projection parents.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 migration could not prove projection parents.")
         conn.execute(
             "INSERT INTO task_note_projections_v60 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (scope[0], dataset_id, *tuple(row.values())),
@@ -667,9 +667,9 @@ def _copy_note_task_graph_v60_sqlite(ctx, conn: sqlite3.Connection) -> None:
         note_owner = str(note_row[0]).strip() if note_row is not None else None
         event_owner = task_scope[0] if task_scope is not None else note_owner
         if not event_owner or not derived_note_id or note_owner != event_owner:
-            raise SchemaError("Notes task v60 migration could not prove event parents.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 migration could not prove event parents.")
         if task_scope is not None and task_scope[1] != derived_note_id:
-            raise SchemaError("Notes task v60 migration found mismatched event parents.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 migration found mismatched event parents.")
         source_hash = ctx.note_task_v60_hash({"source": row, "version": 1})
         event_owners[str(row["id"])] = event_owner
         migrated_row = {**row, "note_id": derived_note_id}
@@ -689,7 +689,7 @@ def _copy_note_task_graph_v60_sqlite(ctx, conn: sqlite3.Connection) -> None:
     for row in read_rows:
         read_owner = event_owners.get(str(row["event_id"]))
         if read_owner is None or str(row["user_id"]) != read_owner:
-            raise SchemaError("Notes task v60 migration could not prove read-state ownership.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 migration could not prove read-state ownership.")
         conn.execute(
             "INSERT INTO task_event_read_state_v60 VALUES (?,?,?,?,?,?)",
             (read_owner, dataset_id, *tuple(row.values())),
@@ -702,7 +702,7 @@ def _copy_note_task_graph_v60_sqlite(ctx, conn: sqlite3.Connection) -> None:
         note = conn.execute("SELECT client_id FROM notes WHERE id=?", (row["note_id"],)).fetchone()
         reconciliation_owner = str(note[0]).strip() if note is not None else ""
         if not reconciliation_owner:
-            raise SchemaError("Notes task v60 migration could not prove reconciliation ownership.")  # noqa: TRY003
+            raise SchemaError("Notes task v60 migration could not prove reconciliation ownership.")
         conn.execute(
             "INSERT INTO note_task_reconciliation_state_v60 VALUES (?,?,?,?,?,?,?,?,?)",
             (reconciliation_owner, dataset_id, *tuple(row.values())),
@@ -725,7 +725,7 @@ def _copy_note_task_graph_v60_sqlite(ctx, conn: sqlite3.Connection) -> None:
             f"SELECT {','.join(columns)} FROM {table}_v60 ORDER BY {ordering[table]}"  # nosec B608
         )]
         if len(source_rows) != len(target_rows) or ctx.note_task_v60_hash(source_rows) != ctx.note_task_v60_hash(target_rows):
-            raise SchemaError(f"Notes task v60 source verification failed for {table}.")  # noqa: TRY003
+            raise SchemaError(f"Notes task v60 source verification failed for {table}.")
 
 
 def _normalize_sqlite_catalog_sql(sql: str | None) -> str | None:
@@ -907,7 +907,7 @@ def _verify_note_task_v59_catalog_sqlite(ctx, conn: sqlite3.Connection) -> None:
     if _note_task_v59_catalog_snapshot_sqlite(ctx,
         conn
     ) != _expected_note_task_v59_catalog_sqlite(ctx):
-        raise SchemaError("Notes task v59 SQLite source catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v59 SQLite source catalog drifted.")
 
 
 def _verify_note_task_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -923,7 +923,7 @@ def _verify_note_task_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
             for key in ("xinfo", "foreign_keys")
         )
     ):
-        raise SchemaError("Notes task v60 SQLite table catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 SQLite table catalog drifted.")
     if (
         actual["explicit_index_sql"] != expected["explicit_index_sql"]
         or actual["note_index"] != expected["note_index"]
@@ -933,11 +933,11 @@ def _verify_note_task_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
             for table in schema_sql._NOTE_TASK_V60_RELATIONS
         )
     ):
-        raise SchemaError("Notes task v60 SQLite index catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 SQLite index catalog drifted.")
     if actual["related_objects"] != expected["related_objects"]:
-        raise SchemaError("Notes task v60 SQLite related catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 SQLite related catalog drifted.")
     if conn.execute("PRAGMA foreign_key_check").fetchall():
-        raise SchemaError("Notes task v60 SQLite foreign-key catalog is invalid.")  # noqa: TRY003
+        raise SchemaError("Notes task v60 SQLite foreign-key catalog is invalid.")
 
 
 def _notes_moodboard_studio_v61_migration_checkpoint(_stage: str) -> None:
@@ -1112,7 +1112,7 @@ def _validate_notes_moodboard_studio_v60_source_sqlite(
     ctx, conn: sqlite3.Connection
 ) -> None:
     if _get_db_version(ctx, conn) != 62:
-        raise SchemaError("Notes moodboard/Studio v63 migration requires exact schema version 62.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v63 migration requires exact schema version 62.")
     _verify_note_task_schema_sqlite(ctx, conn)
     expected_columns = {
         "moodboards": (
@@ -1124,7 +1124,7 @@ def _validate_notes_moodboard_studio_v60_source_sqlite(
     for table, columns in expected_columns.items():
         actual = tuple(str(row[1]) for row in conn.execute(f"PRAGMA table_xinfo({table})"))  # nosec B608
         if actual != columns:
-            raise SchemaError(f"Notes moodboard v60 SQLite source catalog drifted for {table}.")  # noqa: TRY003
+            raise SchemaError(f"Notes moodboard v60 SQLite source catalog drifted for {table}.")
     if "note_studio_documents" in _sqlite_table_names(conn):
         studio_columns = tuple(
             str(row[1]) for row in conn.execute("PRAGMA table_xinfo(note_studio_documents)")
@@ -1136,7 +1136,7 @@ def _validate_notes_moodboard_studio_v60_source_sqlite(
             "created_at", "last_modified",
         )
         if studio_columns != expected_studio:
-            raise SchemaError("Notes Studio v60 SQLite source catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes Studio v60 SQLite source catalog drifted.")
 
     authorities: dict[str, str] = {}
     for authority in conn.execute(
@@ -1145,7 +1145,7 @@ def _validate_notes_moodboard_studio_v60_source_sqlite(
         owner = str(authority[0]).strip()
         dataset = str(authority[1]).strip()
         if not owner or not dataset or dataset == schema_sql._LOCAL_UNBOUND_TASK_DATASET_ID:
-            raise SchemaError("Notes v61 scope authority is malformed.")  # noqa: TRY003
+            raise SchemaError("Notes v61 scope authority is malformed.")
         authorities[owner] = dataset
 
     graph_scopes: dict[str, set[str]] = {}
@@ -1156,7 +1156,7 @@ def _validate_notes_moodboard_studio_v60_source_sqlite(
             owner = str(row[0]).strip()
             dataset = str(row[1]).strip()
             if not owner or not dataset:
-                raise SchemaError("Notes task graph scope is malformed.")  # noqa: TRY003
+                raise SchemaError("Notes task graph scope is malformed.")
             graph_scopes.setdefault(owner, set()).add(dataset)
     for owner, datasets in graph_scopes.items():
         authority_dataset = authorities.get(owner)
@@ -1168,7 +1168,7 @@ def _validate_notes_moodboard_studio_v60_source_sqlite(
         if datasets - allowed:
             raise SchemaError(
                 "Notes task graph does not match existing scope authority."
-            )  # noqa: TRY003
+            )
 
 
 def _notes_moodboard_studio_v61_streaming_rows_sqlite(
@@ -1303,20 +1303,20 @@ def _verify_notes_moodboard_studio_v61_copy_sqlite(
     if _notes_moodboard_studio_v61_data_proof_sqlite(ctx,
         conn, target=False
     ) != source_proof:
-        raise SchemaError("Notes v61 source changed during copy verification.")  # noqa: TRY003
+        raise SchemaError("Notes v61 source changed during copy verification.")
     if _notes_moodboard_studio_v61_data_proof_sqlite(ctx,
         conn, target=True
     ) != target_proof:
-        raise SchemaError("Notes v61 target failed copy verification.")  # noqa: TRY003
+        raise SchemaError("Notes v61 target failed copy verification.")
     for table in source_proof:
         if source_proof[table][0] != target_proof[table][0]:
-            raise SchemaError("Notes v61 source/target count copy verification failed.")  # noqa: TRY003
+            raise SchemaError("Notes v61 source/target count copy verification failed.")
     if _notes_moodboard_studio_v61_semantic_proof_sqlite(ctx,
         conn, target=True
     ) != source_semantic_proof:
         raise SchemaError(
             "Notes v61 source/target semantic fingerprint copy verification failed."
-        )  # noqa: TRY003
+        )
 
     relationship_queries = [
         (
@@ -1363,7 +1363,7 @@ def _verify_notes_moodboard_studio_v61_copy_sqlite(
             f"SELECT 1 FROM ({target_query} EXCEPT {source_query}) LIMIT 1"  # nosec B608 - fixed migration queries.
         ).fetchone()
         if source_only is not None or target_only is not None:
-            raise SchemaError("Notes v61 relationship copy verification failed.")  # noqa: TRY003
+            raise SchemaError("Notes v61 relationship copy verification failed.")
 
 
 def _copy_notes_moodboard_studio_graph_v61_sqlite(
@@ -1402,11 +1402,11 @@ def _copy_notes_moodboard_studio_graph_v61_sqlite(
     ):
         owner = str(row.get("client_id") or "").strip()
         if not owner:
-            raise SchemaError("Notes moodboard v61 migration could not prove board ownership.")  # noqa: TRY003
+            raise SchemaError("Notes moodboard v61 migration could not prove board ownership.")
         sync_id = str(uuid.uuid4())
         sync_key = (owner, local, sync_id)
         if sync_key in seen_sync_ids:
-            raise SchemaError("Notes moodboard v61 migration produced duplicate portable moodboard identity.")  # noqa: TRY003
+            raise SchemaError("Notes moodboard v61 migration produced duplicate portable moodboard identity.")
         seen_sync_ids.add(sync_key)
         board_id = int(row["id"])
         board_scopes[board_id] = (owner, local)
@@ -1480,7 +1480,7 @@ def _copy_notes_moodboard_studio_graph_v61_sqlite(
         if board_scope is None or not note_owner or board_scope[0] != note_owner:
             raise SchemaError(
                 "Notes moodboard v61 migration could not prove placement owner consistency."
-            )  # noqa: TRY003
+            )
         order_index = board_order[board_id]
         board_order[board_id] += 1
         placement_payload_source = {
@@ -1545,7 +1545,7 @@ def _copy_notes_moodboard_studio_graph_v61_sqlite(
         note = conn.execute("SELECT * FROM notes WHERE id=?", (row["note_id"],)).fetchone()
         owner = str(note["client_id"]).strip() if note is not None else ""
         if not owner:
-            raise SchemaError("Notes Studio v61 migration could not prove sidecar ownership.")  # noqa: TRY003
+            raise SchemaError("Notes Studio v61 migration could not prove sidecar ownership.")
         note_row = dict(note)
         accepted_at = migration_support._legacy_sync_timestamp_v61(row["last_modified"])
         accepted_time = datetime.fromisoformat(accepted_at.replace("Z", "+00:00"))
@@ -1810,7 +1810,7 @@ def _copy_notes_moodboard_studio_graph_v61_sqlite(
     for table, expected_count in source_counts.items():
         actual_count = int(conn.execute(f"SELECT COUNT(*) FROM {table}_v61").fetchone()[0])  # nosec B608
         if actual_count != expected_count:
-            raise SchemaError(f"Notes v61 source verification failed for {table}.")  # noqa: TRY003
+            raise SchemaError(f"Notes v61 source verification failed for {table}.")
     return _notes_moodboard_studio_v61_data_proof_sqlite(ctx, conn, target=True)
 
 
@@ -1887,12 +1887,12 @@ def _verify_note_task_tables_v61_sqlite(ctx, conn: sqlite3.Connection) -> None:
     actual = _note_task_catalog_snapshot_sqlite(ctx, conn)
     for table in schema_sql._NOTE_TASK_V60_TABLES:
         if actual["table_sql"].get(table) != expected["table_sql"].get(table):
-            raise SchemaError("Notes task v61 SQLite table catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes task v61 SQLite table catalog drifted.")
         for key in ("xinfo", "foreign_keys"):
             if actual["table_details"][table][key] != expected["table_details"][table][key]:
-                raise SchemaError("Notes task v61 SQLite table catalog drifted.")  # noqa: TRY003
+                raise SchemaError("Notes task v61 SQLite table catalog drifted.")
         if actual["table_details"][table]["indexes"] != expected["table_details"][table]["indexes"]:
-            raise SchemaError("Notes task v61 SQLite index catalog drifted.")  # noqa: TRY003
+            raise SchemaError("Notes task v61 SQLite index catalog drifted.")
     expected_indexes = {
         name: value
         for name, value in expected["explicit_index_sql"].items()
@@ -1904,9 +1904,9 @@ def _verify_note_task_tables_v61_sqlite(ctx, conn: sqlite3.Connection) -> None:
         if value[0] in schema_sql._NOTE_TASK_V60_TABLES
     }
     if expected_indexes != actual_indexes or actual["note_index"] != expected["note_index"]:
-        raise SchemaError("Notes task v61 SQLite index catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v61 SQLite index catalog drifted.")
     if actual["related_objects"] != expected["related_objects"]:
-        raise SchemaError("Notes task v61 SQLite related catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes task v61 SQLite related catalog drifted.")
 
 
 def _verify_notes_moodboard_studio_schema_sqlite(
@@ -1915,10 +1915,10 @@ def _verify_notes_moodboard_studio_schema_sqlite(
     expected = _expected_notes_moodboard_studio_catalog_sqlite(ctx)
     actual = _notes_moodboard_studio_catalog_snapshot_sqlite(ctx, conn)
     if actual != expected:
-        raise SchemaError("Notes moodboard/Studio v61 SQLite catalog drifted.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 SQLite catalog drifted.")
     _verify_note_task_tables_v61_sqlite(ctx, conn)
     if conn.execute("PRAGMA foreign_key_check").fetchall():
-        raise SchemaError("Notes moodboard/Studio v61 SQLite foreign keys are invalid.")  # noqa: TRY003
+        raise SchemaError("Notes moodboard/Studio v61 SQLite foreign keys are invalid.")
 
 
 def _ensure_persona_persistence_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -1970,7 +1970,7 @@ def _ensure_persona_persistence_schema_sqlite(ctx, conn: sqlite3.Connection) -> 
                 "ALTER TABLE persona_sessions ADD COLUMN preferences_json TEXT NOT NULL DEFAULT '{}'"
             )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite persona persistence schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite persona persistence schema: {exc}") from exc
 
 
 def _ensure_recent_persona_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -2000,7 +2000,6 @@ def _ensure_recent_persona_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
             "ALTER TABLE conversations ADD COLUMN persona_memory_mode TEXT CHECK(persona_memory_mode IN ('read_only','read_write'))"
         )
     _ensure_conversations_fts_triggers_sqlite(ctx, conn)
-    _rebuild_conversations_fts_sqlite(ctx, conn)
     if "assistant_startup_json" in conversation_cols:
         with TransactionContextManager(ctx.db):
             ctx.db.repair_conversation_assistant_identity(conn)
@@ -2333,7 +2332,7 @@ def _ensure_web_clipper_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
             "CREATE INDEX IF NOT EXISTS idx_note_clipper_workspace_placements_source_note ON note_clipper_workspace_placements(source_note_id)"
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite web clipper schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite web clipper schema: {exc}") from exc
 
 
 def _ensure_workspace_source_saved_view_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -2364,7 +2363,7 @@ def _ensure_workspace_source_saved_view_schema_sqlite(ctx, conn: sqlite3.Connect
             "ON workspace_source_saved_views(owner_user_id, workspace_id, updated_at DESC, name_key, id)"
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite workspace source saved-view schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite workspace source saved-view schema: {exc}") from exc
 
 
 def _ensure_workspace_subresource_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -2671,7 +2670,7 @@ def _ensure_workspace_subresource_schema_sqlite(ctx, conn: sqlite3.Connection) -
         )
         _ensure_workspace_activity_events_schema_sqlite(ctx, conn)
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite workspace sub-resource schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite workspace sub-resource schema: {exc}") from exc
 
 
 def _ensure_workspace_activity_events_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -2709,7 +2708,7 @@ def _ensure_manuscript_annotations_schema_sqlite(ctx, conn: sqlite3.Connection) 
         ddl, _, _version_update = schema_sql._MIGRATION_SQL_V50_TO_V51.partition("UPDATE db_schema_version")
         conn.executescript(ddl)
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite manuscript annotations schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite manuscript annotations schema: {exc}") from exc
 
 
 def _ensure_source_review_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -2718,7 +2717,7 @@ def _ensure_source_review_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
         ddl, _, _version_update = schema_sql._MIGRATION_SQL_V51_TO_V52.partition("UPDATE db_schema_version")
         conn.executescript(ddl)
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite source review schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite source review schema: {exc}") from exc
 
 
 def _ensure_chat_macros_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -2726,7 +2725,7 @@ def _ensure_chat_macros_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
     try:
         conn.executescript(schema_sql._CHAT_MACROS_SCHEMA_SQL)
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite chat macro schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite chat macro schema: {exc}") from exc
 
 
 def _ensure_workspace_assistant_defaults_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -2736,7 +2735,7 @@ def _ensure_workspace_assistant_defaults_schema_sqlite(ctx, conn: sqlite3.Connec
         if "assistant_defaults_json" not in ws_cols:
             conn.execute("ALTER TABLE workspaces ADD COLUMN assistant_defaults_json TEXT")
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite workspace assistant defaults schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite workspace assistant defaults schema: {exc}") from exc
 
 
 def _ensure_workspace_migration_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -2788,7 +2787,7 @@ def _ensure_workspace_migration_schema_sqlite(ctx, conn: sqlite3.Connection) -> 
             "ON workspace_migration_chunks(migration_id)"
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite workspace migration schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite workspace migration schema: {exc}") from exc
 
 
 def _ensure_workspace_file_inventory_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -2859,7 +2858,7 @@ def _ensure_workspace_file_inventory_schema_sqlite(ctx, conn: sqlite3.Connection
             "ON workspace_file_inventory_items(scan_id)"
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite workspace file inventory schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite workspace file inventory schema: {exc}") from exc
 
 
 def _ensure_workspace_study_material_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -2896,7 +2895,7 @@ def _ensure_workspace_study_material_schema_sqlite(ctx, conn: sqlite3.Connection
                 )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_decks_workspace_id ON decks(workspace_id)")
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite workspace study-material schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite workspace study-material schema: {exc}") from exc
 
 
 def _missing_current_schema_core_tables_sqlite(ctx, conn: sqlite3.Connection) -> set[str]:
@@ -2907,7 +2906,7 @@ def _missing_current_schema_core_tables_sqlite(ctx, conn: sqlite3.Connection) ->
             "SELECT name FROM sqlite_master WHERE type = 'table'"
         ).fetchall()
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed checking current SQLite schema tables: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed checking current SQLite schema tables: {exc}") from exc
     existing = {row[0] for row in rows} & required
     return required - existing
 
@@ -2935,11 +2934,11 @@ def _reset_empty_partial_current_schema_marker_sqlite(
                 """
         ).fetchall()
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed checking partial SQLite schema tables: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed checking partial SQLite schema tables: {exc}") from exc
 
     user_tables = {row[0] for row in rows}
     if user_tables - {"db_schema_version"}:
-        raise SchemaError(  # noqa: TRY003
+        raise SchemaError(
             "Current SQLite schema marker is present but required tables are missing "
             f"({', '.join(sorted(missing_tables))}); existing user tables: "
             f"{', '.join(sorted(user_tables))}. Manual repair is required."
@@ -2977,11 +2976,11 @@ def _verify_required_fts_tables_sqlite(ctx, conn: sqlite3.Connection) -> None:
         existing = {row[0] for row in cur.fetchall()}
         missing = required - existing
         if missing:
-            raise SchemaError(  # noqa: TRY003
+            raise SchemaError(
                 f"Missing required FTS tables for '{ctx.schema_name}': {', '.join(sorted(missing))}"
             )
     except sqlite3.Error as e:
-        raise SchemaError(f"Failed verifying FTS tables for '{ctx.schema_name}': {e}") from e  # noqa: TRY003
+        raise SchemaError(f"Failed verifying FTS tables for '{ctx.schema_name}': {e}") from e
 
 
 def _ensure_prompt_presets_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -3005,7 +3004,7 @@ def _ensure_prompt_presets_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
                 """
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring prompt_presets schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring prompt_presets schema: {exc}") from exc
 
 
 def _ensure_character_cards_fts_columns_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -3020,7 +3019,7 @@ def _ensure_character_cards_fts_columns_sqlite(ctx, conn: sqlite3.Connection) ->
     try:
         rows = conn.execute("PRAGMA table_info('character_cards')").fetchall()
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed reading character_cards schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed reading character_cards schema: {exc}") from exc
 
     existing_columns = {str(row[1]) for row in rows} if rows else set()
     if not existing_columns:
@@ -3033,7 +3032,7 @@ def _ensure_character_cards_fts_columns_sqlite(ctx, conn: sqlite3.Connection) ->
         except sqlite3.Error as exc:
             raise SchemaError(
                 f"Failed adding character_cards.{column_name} required for FTS rebuild: {exc}"
-            ) from exc  # noqa: TRY003
+            ) from exc
     if missing_columns:
         logger.warning(
             "Added missing character_cards columns required for FTS rebuild: {}",
@@ -3087,13 +3086,31 @@ def _ensure_character_cards_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -
                 """
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring character_cards FTS triggers: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring character_cards FTS triggers: {exc}") from exc
+
+
+def _fts_table_stems(conn: sqlite3.Connection, table: str) -> bool:
+    """Whether the FTS5 ``table`` exists and uses the porter (stemming) tokenizer."""
+    row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()
+    return row is not None and "porter" in str(row[0]).lower()
 
 
 def _ensure_messages_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Normalize message triggers so only indexed live rows relinquish FTS terms."""
+    """Normalize message triggers so only indexed live rows relinquish FTS terms.
+
+        An index from before stemming is recreated and refilled from live
+        messages only, as the triggers keep it, in the same transaction.
+        """
     try:
         with TransactionContextManager(ctx.db):
+            if not _fts_table_stems(conn, "messages_fts"):
+                logger.info("Rebuilding messages_fts to the current definition (stemmed chat search).")
+                conn.execute("DROP TABLE IF EXISTS messages_fts")
+                conn.execute(
+                    "CREATE VIRTUAL TABLE messages_fts USING fts5(content, content='messages', "
+                    "content_rowid='rowid', tokenize='porter unicode61')"
+                )
+                conn.execute("INSERT INTO messages_fts(rowid,content) SELECT rowid,content FROM messages WHERE deleted = 0")
             conn.execute("DROP TRIGGER IF EXISTS messages_ai")
             conn.execute("DROP TRIGGER IF EXISTS messages_au")
             conn.execute("DROP TRIGGER IF EXISTS messages_ad")
@@ -3112,7 +3129,7 @@ def _ensure_messages_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None:
                     SELECT 'delete',old.rowid,old.content WHERE old.deleted = 0;
                     END""")
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring messages FTS triggers: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring messages FTS triggers: {exc}") from exc
 
 
 def _ensure_conversations_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -3126,15 +3143,20 @@ def _ensure_conversations_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> 
         """
 
     try:
-        conn.executescript(
+        # FTS5's rebuild command would index soft-deleted rows too. Replace
+        # the table and refill it atomically, only when upgrading the schema.
+        script = "BEGIN;\n"
+        if not _fts_table_stems(conn, "conversations_fts"):
+            logger.info("Rebuilding conversations_fts for stemmed title search.")
+            script += """
+                DROP TABLE IF EXISTS conversations_fts;
+                CREATE VIRTUAL TABLE conversations_fts
+                USING fts5(title, content='conversations', content_rowid='rowid', tokenize='porter unicode61');
+                INSERT INTO conversations_fts(rowid, title)
+                SELECT rowid, title FROM conversations WHERE deleted = 0 AND title IS NOT NULL;
             """
-                CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts
-                USING fts5(
-                  title,
-                  content='conversations',
-                  content_rowid='rowid'
-                );
-
+        conn.executescript(
+            script + """
                 DROP TRIGGER IF EXISTS conversations_ai;
                 DROP TRIGGER IF EXISTS conversations_au;
                 DROP TRIGGER IF EXISTS conversations_ad;
@@ -3167,20 +3189,13 @@ def _ensure_conversations_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> 
                   SELECT 'delete',old.rowid,old.title
                   WHERE old.deleted = 0 AND old.title IS NOT NULL;
                 END;
+                COMMIT;
                 """
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring conversations FTS triggers: {exc}") from exc  # noqa: TRY003
-
-
-def _rebuild_conversations_fts_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Rebuild the SQLite conversations FTS index for legacy databases."""
-
-    try:
-        conn.execute("INSERT INTO conversations_fts(conversations_fts) VALUES('rebuild')")
-    except sqlite3.Error as exc:
-        logger.error("Failed rebuilding conversations_fts: {}", exc)
-        raise SchemaError(f"Failed rebuilding conversations_fts: {exc}") from exc  # noqa: TRY003
+        if conn.in_transaction:
+            conn.rollback()
+        raise SchemaError(f"Failed ensuring conversations FTS triggers: {exc}") from exc
 
 
 def _notes_fts_sqlite_contract() -> tuple[str, tuple[str, ...]]:
@@ -3192,7 +3207,8 @@ def _notes_fts_sqlite_contract() -> tuple[str, tuple[str, ...]]:
             USING fts5(
               title,content,
               content='notes',
-              content_rowid='rowid'
+              content_rowid='rowid',
+              tokenize='porter unicode61'
             )
             """,
         (
@@ -3228,29 +3244,37 @@ def _notes_fts_sqlite_contract() -> tuple[str, tuple[str, ...]]:
     )
 
 
-def _ensure_notes_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Normalize notes FTS triggers to avoid invalid delete operations.
+def _ensure_notes_fts_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Bring the notes FTS table and triggers to ``_notes_fts_sqlite_contract``.
 
-        When restoring a soft-deleted note (`deleted: 1 -> 0`), the old trigger
-        shape always issued an FTS `delete` against the previous row snapshot.
-        If the row was already absent from FTS because of the earlier soft-delete,
-        SQLite could surface `database disk image is malformed` from FTS internals.
-        We guard this by deleting from FTS only when `old.deleted = 0`.
+        A table defined otherwise (before stemming, notes search used the
+        default tokenizer) is recreated and refilled from live notes only, as
+        the triggers keep it: a soft-deleted note is never in the index.
+
+        The triggers delete from FTS only when `old.deleted = 0`. When restoring
+        a soft-deleted note (`deleted: 1 -> 0`) the row is already absent from
+        FTS, and deleting it again could surface `database disk image is
+        malformed` from FTS internals.
         """
 
     try:
-        _, trigger_definitions = _notes_fts_sqlite_contract()
-        conn.executescript(
-            """\
-                DROP TRIGGER IF EXISTS notes_ai;
-                DROP TRIGGER IF EXISTS notes_au;
-                DROP TRIGGER IF EXISTS notes_ad;
-                """
-            + ";\n".join(trigger_definitions)
-            + ";"
-        )
+        table_definition, trigger_definitions = _notes_fts_sqlite_contract()
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notes_fts'").fetchone()
+        rebuild = row is None or " ".join(str(row[0]).split()) != " ".join(table_definition.split())
+        # One transaction: a crash mid-rebuild must not leave an empty table that matches the contract.
+        script = "BEGIN;\nDROP TRIGGER IF EXISTS notes_ai; DROP TRIGGER IF EXISTS notes_au; DROP TRIGGER IF EXISTS notes_ad;\n"
+        if rebuild:
+            logger.info("Rebuilding notes_fts to the current definition (stemmed notes search).")
+            script += "DROP TABLE IF EXISTS notes_fts;\n" + table_definition + ";\n"
+            script += (
+                "INSERT INTO notes_fts(rowid,title,content) "
+                "SELECT rowid,title,content FROM notes WHERE deleted = 0;\n"
+            )
+        conn.executescript(script + ";\n".join(trigger_definitions) + ";\nCOMMIT;")
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring notes FTS triggers: {exc}") from exc  # noqa: TRY003
+        if conn.in_transaction:
+            conn.rollback()
+        raise SchemaError(f"Failed ensuring notes FTS table and triggers: {exc}") from exc
 
 
 def _ensure_flashcard_asset_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -3284,14 +3308,14 @@ def _ensure_flashcard_asset_schema_sqlite(ctx, conn: sqlite3.Connection) -> None
             "CREATE INDEX IF NOT EXISTS idx_flashcard_assets_card_deleted ON flashcard_assets(card_id, deleted)"
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring flashcard_assets table: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring flashcard_assets table: {exc}") from exc
 
     try:
         flashcard_cols = {
             str(row[1]): row for row in conn.execute("PRAGMA table_info('flashcards')").fetchall()
         }
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed reading flashcards schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed reading flashcards schema: {exc}") from exc
 
     if not flashcard_cols:
         return
@@ -3303,7 +3327,7 @@ def _ensure_flashcard_asset_schema_sqlite(ctx, conn: sqlite3.Connection) -> None
         try:
             conn.execute(f"ALTER TABLE flashcards ADD COLUMN {column_name} TEXT")
         except sqlite3.Error as exc:
-            raise SchemaError(f"Failed adding flashcards.{column_name}: {exc}") from exc  # noqa: TRY003
+            raise SchemaError(f"Failed adding flashcards.{column_name}: {exc}") from exc
         missing_shadow_cols.append(column_name)
 
     _ensure_flashcard_fts_triggers_sqlite(ctx, conn)
@@ -3319,7 +3343,7 @@ def _ensure_flashcard_asset_schema_sqlite(ctx, conn: sqlite3.Connection) -> None
                     """
             ).fetchone()
         except sqlite3.Error as exc:
-            raise SchemaError(f"Failed checking flashcard search shadow backfill: {exc}") from exc  # noqa: TRY003
+            raise SchemaError(f"Failed checking flashcard search shadow backfill: {exc}") from exc
         needs_backfill = bool(count_row and int(count_row[0]) > 0)
 
     if not needs_backfill:
@@ -3345,7 +3369,7 @@ def _ensure_flashcard_asset_schema_sqlite(ctx, conn: sqlite3.Connection) -> None
                 params,
             )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed backfilling flashcard search shadow columns: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed backfilling flashcard search shadow columns: {exc}") from exc
 
 
 def _ensure_flashcard_template_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -3381,7 +3405,7 @@ def _ensure_flashcard_template_schema_sqlite(ctx, conn: sqlite3.Connection) -> N
             "CREATE INDEX IF NOT EXISTS idx_flashcard_templates_last_modified ON flashcard_templates(last_modified)"
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring flashcard_templates table: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring flashcard_templates table: {exc}") from exc
 
 
 def _infer_queue_state_for_row(ctx, row: Mapping[str, Any]) -> str:
@@ -3657,7 +3681,7 @@ def _ensure_flashcard_scheduler_sync_triggers_sqlite(
                 """
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring flashcard scheduler sync triggers: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring flashcard scheduler sync triggers: {exc}") from exc
 
 
 def _ensure_flashcard_scheduler_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -3671,7 +3695,7 @@ def _ensure_flashcard_scheduler_schema_sqlite(ctx, conn: sqlite3.Connection) -> 
             ).fetchall()
         }
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed reading flashcard scheduler table inventory: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed reading flashcard scheduler table inventory: {exc}") from exc
 
     decks_exists = "decks" in existing_tables
     flashcards_exists = "flashcards" in existing_tables
@@ -3731,7 +3755,7 @@ def _ensure_flashcard_scheduler_schema_sqlite(ctx, conn: sqlite3.Connection) -> 
             conn.execute("CREATE INDEX IF NOT EXISTS idx_decks_visibility ON decks(visibility)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_decks_parent_deck_id ON decks(parent_deck_id)")
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring decks review-orientation schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring decks review-orientation schema: {exc}") from exc
 
     try:
         if flashcards_exists:
@@ -3822,15 +3846,16 @@ def _ensure_flashcard_scheduler_schema_sqlite(ctx, conn: sqlite3.Connection) -> 
                     "interval_days": row["interval_days"],
                     "due_at": row["due_at"],
                 }
-                scheduler_params.append((_infer_queue_state_for_row(ctx, record), int(row["id"])))
+                queue_state = _infer_queue_state_for_row(ctx, record)
+                if queue_state != row["queue_state"]:
+                    scheduler_params.append((queue_state, int(row["id"])))
                 if not row["due_at"]:
                     due_params.append((str(row["created_at"] or now_iso), int(row["id"])))
             if scheduler_params:
                 conn.executemany(
                     """
                         UPDATE flashcards
-                           SET queue_state = ?,
-                               suspended_reason = NULL
+                           SET queue_state = ?
                          WHERE id = ?
                         """,
                     scheduler_params,
@@ -3838,7 +3863,7 @@ def _ensure_flashcard_scheduler_schema_sqlite(ctx, conn: sqlite3.Connection) -> 
             if due_params:
                 conn.executemany("UPDATE flashcards SET due_at = ? WHERE id = ?", due_params)
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring flashcard scheduler columns: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring flashcard scheduler columns: {exc}") from exc
 
     try:
         if flashcard_reviews_exists:
@@ -3857,8 +3882,12 @@ def _ensure_flashcard_scheduler_schema_sqlite(ctx, conn: sqlite3.Connection) -> 
                 conn.execute("ALTER TABLE flashcard_reviews ADD COLUMN next_due_at DATETIME")
             if "review_session_id" not in review_cols:
                 conn.execute("ALTER TABLE flashcard_reviews ADD COLUMN review_session_id INTEGER")
+            if "pre_review_state_json" not in review_cols:
+                conn.execute("ALTER TABLE flashcard_reviews ADD COLUMN pre_review_state_json TEXT")
+            if "deleted" not in review_cols:
+                conn.execute("ALTER TABLE flashcard_reviews ADD COLUMN deleted BOOLEAN NOT NULL DEFAULT 0")
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring flashcard review scheduler columns: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring flashcard review scheduler columns: {exc}") from exc
 
     try:
         conn.execute(
@@ -3900,7 +3929,7 @@ def _ensure_flashcard_scheduler_schema_sqlite(ctx, conn: sqlite3.Connection) -> 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_flashcard_review_sessions_deck ON flashcard_review_sessions(deck_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_flashcard_review_sessions_activity ON flashcard_review_sessions(last_activity_at)")
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring flashcard review session schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring flashcard review session schema: {exc}") from exc
 
     _ensure_flashcard_scheduler_sync_triggers_sqlite(ctx,
         conn,
@@ -3939,33 +3968,32 @@ def _ensure_flashcard_deck_sharing_schema_sqlite(ctx, conn: sqlite3.Connection) 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_deck_shares_role ON deck_shares(role)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_deck_shares_shared_by ON deck_shares(shared_by)")
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring flashcard deck sharing schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring flashcard deck sharing schema: {exc}") from exc
 
 
 def _ensure_flashcard_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None:
-    """Rebuild flashcard FTS around sanitized search shadow columns."""
-    try:
-        conn.executescript(
-            """
-                DROP TRIGGER IF EXISTS flashcards_ai;
-                DROP TRIGGER IF EXISTS flashcards_au;
-                DROP TRIGGER IF EXISTS flashcards_ad;
-                DROP TABLE IF EXISTS flashcards_fts;
-
+    """Upgrade flashcard FTS once, using only live, sanitized shadow columns."""
+    # A missing or replaced trigger can leave even a stemmed table incomplete.
+    # Compare the definitions before deciding whether to refill from live rows.
+    table = """
                 CREATE VIRTUAL TABLE flashcards_fts
                 USING fts5(
                   front_search, back_search, notes_search,
                   content='flashcards',
-                  content_rowid='id'
+                  content_rowid='id',
+                  tokenize='porter unicode61'
                 );
-
+    """
+    triggers = (
+        """
                 CREATE TRIGGER flashcards_ai
                 AFTER INSERT ON flashcards BEGIN
                   INSERT INTO flashcards_fts(rowid, front_search, back_search, notes_search)
                   SELECT new.id, new.front_search, new.back_search, new.notes_search
                   WHERE new.deleted = 0;
                 END;
-
+        """,
+        """
                 CREATE TRIGGER flashcards_au
                 AFTER UPDATE ON flashcards BEGIN
                   INSERT INTO flashcards_fts(flashcards_fts, rowid, front_search, back_search, notes_search)
@@ -3976,16 +4004,44 @@ def _ensure_flashcard_fts_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None
                   SELECT new.id, new.front_search, new.back_search, new.notes_search
                   WHERE new.deleted = 0;
                 END;
-
+        """,
+        """
                 CREATE TRIGGER flashcards_ad
                 AFTER DELETE ON flashcards BEGIN
                   INSERT INTO flashcards_fts(flashcards_fts, rowid, front_search, back_search, notes_search)
                   SELECT 'delete', old.id, old.front_search, old.back_search, old.notes_search
                   WHERE old.deleted = 0;
                 END;
-                """
+        """,
+    )
+    try:
+        installed = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name IN "
+            "('flashcards_fts','flashcards_ai','flashcards_au','flashcards_ad')"
         )
-        conn.execute("INSERT INTO flashcards_fts(flashcards_fts) VALUES('rebuild')")
+        expected = {" ".join(sql.strip().rstrip(";").split()) for sql in (table, *triggers)}
+        if {" ".join(row[0].split()) for row in installed} == expected:
+            return
+
+        logger.info("Rebuilding flashcards_fts for stemmed flashcard search.")
+        conn.execute("SAVEPOINT repair_flashcard_fts")
+        try:
+            conn.execute("DROP TRIGGER IF EXISTS flashcards_ai")
+            conn.execute("DROP TRIGGER IF EXISTS flashcards_au")
+            conn.execute("DROP TRIGGER IF EXISTS flashcards_ad")
+            conn.execute("DROP TABLE IF EXISTS flashcards_fts")
+            conn.execute(table)
+            conn.execute(
+                "INSERT INTO flashcards_fts(rowid, front_search, back_search, notes_search) "
+                "SELECT id, front_search, back_search, notes_search FROM flashcards WHERE deleted = 0"
+            )
+            for trigger in triggers:
+                conn.execute(trigger)
+        except sqlite3.Error:
+            conn.execute("ROLLBACK TO repair_flashcard_fts")
+            raise
+        finally:
+            conn.execute("RELEASE repair_flashcard_fts")
     except sqlite3.Error as exc:
         raise SchemaError(f"Failed ensuring flashcards FTS triggers: {exc}") from exc  # noqa: TRY003
 
@@ -4054,7 +4110,7 @@ def _ensure_study_assistant_schema_sqlite(ctx, conn: sqlite3.Connection) -> None
             "CREATE INDEX IF NOT EXISTS idx_study_assistant_messages_thread_id ON study_assistant_messages(thread_id, id)"
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite study assistant schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite study assistant schema: {exc}") from exc
 
 
 def _ensure_study_pack_sync_triggers_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -4064,7 +4120,7 @@ def _ensure_study_pack_sync_triggers_sqlite(ctx, conn: sqlite3.Connection) -> No
             str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
         }
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed reading SQLite table inventory for study pack triggers: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed reading SQLite table inventory for study pack triggers: {exc}") from exc
 
     if "sync_log" not in table_names:
         return
@@ -4391,7 +4447,7 @@ def _ensure_study_pack_sync_triggers_sqlite(ctx, conn: sqlite3.Connection) -> No
                 """
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite study pack sync triggers: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite study pack sync triggers: {exc}") from exc
 
 
 def _dedupe_suggestion_generation_links_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -4529,6 +4585,10 @@ def _ensure_study_pack_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_suggestion_snapshots_anchor ON suggestion_snapshots(anchor_type, anchor_id)"
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_suggestion_latest_active "
+            "ON suggestion_snapshots(anchor_type, anchor_id, status, id DESC) WHERE deleted = 0"
+        )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_suggestion_snapshots_status ON suggestion_snapshots(status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_suggestion_snapshots_deleted ON suggestion_snapshots(deleted)")
         conn.execute(
@@ -4547,7 +4607,7 @@ def _ensure_study_pack_schema_sqlite(ctx, conn: sqlite3.Connection) -> None:
             "CREATE INDEX IF NOT EXISTS idx_suggestion_generation_links_deleted ON suggestion_generation_links(deleted)"
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite study pack schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite study pack schema: {exc}") from exc
 
     _ensure_study_pack_sync_triggers_sqlite(ctx, conn)
 
@@ -4592,7 +4652,7 @@ def _ensure_quiz_remediation_conversion_schema_sqlite(ctx, conn: sqlite3.Connect
                 """
         )
     except sqlite3.Error as exc:
-        raise SchemaError(f"Failed ensuring SQLite remediation conversion schema: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed ensuring SQLite remediation conversion schema: {exc}") from exc
 
 
 def _self_heal_character_cards_fts_sqlite(ctx, conn: sqlite3.Connection) -> None:
@@ -4643,4 +4703,4 @@ def _self_heal_character_cards_fts_sqlite(ctx, conn: sqlite3.Connection) -> None
         conn.execute("INSERT INTO character_cards_fts(character_cards_fts) VALUES('rebuild')")
     except sqlite3.Error as exc:
         logger.error("Failed rebuilding character_cards_fts: {}", exc)
-        raise SchemaError(f"Failed rebuilding character_cards_fts: {exc}") from exc  # noqa: TRY003
+        raise SchemaError(f"Failed rebuilding character_cards_fts: {exc}") from exc

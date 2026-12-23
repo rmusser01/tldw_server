@@ -277,11 +277,11 @@ def test_workflow_research_wait_db_claims_links_for_resume_once(tmp_path):
             research_run_id="research-session-11",
             checkpoint_id="checkpoint-5",
             tenant_id=tenant,
-            user_id=user,
+            owner_user_id=user,
         )
 
     claimed = db.claim_research_waits_for_resume(
-        tenant_id="tenant", user_id="user",
+        tenant_id="tenant", owner_user_id="user",
         research_run_id="research-session-11",
         checkpoint_id="checkpoint-5",
     )
@@ -290,7 +290,7 @@ def test_workflow_research_wait_db_claims_links_for_resume_once(tmp_path):
     assert claimed[0]["step_id"] == "wait"
 
     claimed_again = db.claim_research_waits_for_resume(
-        tenant_id="tenant", user_id="user",
+        tenant_id="tenant", owner_user_id="user",
         research_run_id="research-session-11",
         checkpoint_id="checkpoint-5",
     )

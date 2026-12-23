@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Button, Input, Tag } from "antd"
+import { Button, Input } from "antd"
 import { Check, ExternalLink, Plus, Rss } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Badge, type BadgeVariant } from "@/components/ui/primitives/Badge"
 import type { SourceType } from "@/types/watchlists"
 import type { VerifiedFeedCandidate } from "./types"
 import {
@@ -9,10 +10,10 @@ import {
   sanitizeHttpUrl
 } from "./verified-feed-extractor"
 
-const SOURCE_TYPE_COLORS: Record<SourceType, string> = {
-  rss: "blue",
-  site: "green",
-  forum: "purple"
+const SOURCE_TYPE_VARIANTS: Record<SourceType, BadgeVariant> = {
+  rss: "info",
+  site: "success",
+  forum: "primary"
 }
 
 export interface VerifiedFeedCardProps {
@@ -86,24 +87,24 @@ export const VerifiedFeedCard: React.FC<VerifiedFeedCardProps> = ({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-          <Tag
-            color={SOURCE_TYPE_COLORS[candidate.sourceType] ?? "blue"}
-            className="m-0 inline-flex items-center gap-1"
+          <Badge
+            variant={SOURCE_TYPE_VARIANTS[candidate.sourceType] ?? "info"}
+            size="sm"
           >
             <Rss className="h-3 w-3" aria-hidden />
             <span>{sourceTypeLabel}</span>
-          </Tag>
+          </Badge>
           {isAdded ? (
-            <Tag color="success" className="m-0">
+            <Badge variant="success">
               {t("watchlists:discoveryChat.added", "Added")}
-            </Tag>
+            </Badge>
           ) : candidate.alreadyTracked ? (
-            <Tag color="default" className="m-0">
+            <Badge variant="secondary">
               {t(
                 "watchlists:discoveryChat.alreadyInWatchlist",
                 "Already in watchlist"
               )}
-            </Tag>
+            </Badge>
           ) : null}
           <span className="text-xs text-text-muted">
             {t("watchlists:discoveryChat.itemCount", "{{count}} recent updates", {
@@ -168,7 +169,7 @@ export const VerifiedFeedCard: React.FC<VerifiedFeedCardProps> = ({
 
       {headlines.length > 0 && (
         <div className="border-t border-border/70 pt-2 space-y-1">
-          <div className="text-[11px] font-medium uppercase tracking-wide text-text-subtle">
+          <div className="text-xs font-medium uppercase tracking-wide text-text-subtle">
             {t("watchlists:discoveryChat.headlinesHeading", "Sample updates")}
           </div>
           <ul className="m-0 list-none p-0 space-y-1">
@@ -194,7 +195,7 @@ export const VerifiedFeedCard: React.FC<VerifiedFeedCardProps> = ({
                     )}
                   </span>
                   {headline.published && (
-                    <span className="shrink-0 text-[11px] text-text-subtle">
+                    <span className="shrink-0 text-xs text-text-subtle">
                       {headline.published}
                     </span>
                   )}

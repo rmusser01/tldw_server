@@ -30,7 +30,6 @@ def test_decoded_search_terms(query, author, year, expected):
 @pytest.mark.parametrize(("batch", "fail_second"), [(False, False), (True, False), (True, True)])
 async def test_paper_ingest_fetches_each_atom_entry_once_off_loop(monkeypatch, paper_search_app, batch, fail_second):
     from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-    from tldw_Server_API.app.api.v1.endpoints import paper_search
     from tldw_Server_API.app.core.DB_Management.media_db import api as media_api
     from tldw_Server_API.app.core.Ingestion_Media_Processing.PDF import PDF_Processing_Lib
 
@@ -62,11 +61,14 @@ async def test_paper_ingest_fetches_each_atom_entry_once_off_loop(monkeypatch, p
             f"<author><name>Case Author</name></author>{link}</entry></feed>",
         )
 
-    async def download(url, **_kwargs):
+    async def preflight(**_kwargs):
+        return SimpleNamespace(headers={"content-type": "application/pdf"}, aclose=lambda: asyncio.sleep(0))
+
+    async def download(*, url, dest, **_kwargs):
         downloads.append(url)
         if fail_second and ids[1] in url:
             raise OSError("synthetic PDF transfer failure")
-        return b"%PDF-test"
+        dest.write_bytes(b"%PDF-test")
 
     async def process(**_kwargs):
         return {"status": "Success", "content": "extracted", "metadata": {}}
@@ -78,7 +80,8 @@ async def test_paper_ingest_fetches_each_atom_entry_once_off_loop(monkeypatch, p
     repo = SimpleNamespace(add_media_with_keywords=persist)
     paper_search_app.dependency_overrides[get_media_db_for_user] = lambda: repo
     monkeypatch.setattr(media_api, "get_media_repository", lambda _db: repo)
-    monkeypatch.setattr(paper_search, "_download_pdf_bytes", download)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.afetch", preflight)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.adownload", download)
     monkeypatch.setattr(PDF_Processing_Lib, "process_pdf_task", process)
     monkeypatch.setattr(Arxiv, "fetch", transport)
     monkeypatch.setattr(Arxiv, "parse_arxiv_feed", parse_feed)
@@ -188,6 +191,9 @@ def test_export_feed_retries_reenter_provider_slot(monkeypatch):
 
     monkeypatch.setattr(Arxiv, "_arxiv_request_slot", slot)
     monkeypatch.setattr(http_client, "_httpx_request_io", respond)
+    # CI sets WORKFLOWS_EGRESS_ALLOWLIST job-wide; this test is about slot re-entry, not egress policy.
+    for name in ("EGRESS_ALLOWLIST", "WORKFLOWS_EGRESS_ALLOWLIST", "EGRESS_DENYLIST", "WORKFLOWS_EGRESS_DENYLIST", "WORKFLOWS_EGRESS_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
@@ -216,7 +222,7 @@ def test_failed_attempt_still_paces_the_next_start(tmp_path, monkeypatch):
 async def test_unusable_atom_entry_keeps_pdf_fallback(monkeypatch):
     from tldw_Server_API.app.api.v1.endpoints import paper_search
 
-    monkeypatch.setattr(Arxiv, "fetch_arxiv_xml", lambda _paper: "<feed/>")
+    monkeypatch.setattr(Arxiv, "_fetch_arxiv_xml", lambda _paper, **_: "<feed/>")
 
     def malformed(_xml):
         raise KeyError("missing entry field")

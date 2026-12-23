@@ -72,6 +72,14 @@ What to back up
 
 `USER_DB_BASE_DIR` is defined in `tldw_Server_API.app.core.config` (defaults to `Databases/user_databases/` under the project root). Override via environment variable or `Config_Files/config.txt` as needed.
 
+### Admin configuration profiles
+
+The admin configuration API keeps named rollback snapshots in `Databases/config_profiles.json`. Set `TLDW_CONFIG_PROFILES_FILE` to choose another path. All workers editing the same configuration must share the profile store and its lock file on a filesystem that supports file locks and atomic renames. Back up this store with the same confidentiality controls as the INI file. It contains the original values of file-backed credentials needed for rollback.
+
+The service publishes snapshots with owner-only permissions on POSIX and a protected owner and Local System ACL on Windows. On first access it tightens existing store permissions. Unreadable, malformed or unprotectable stores block administrative changes until repaired. Profile listings contain metadata. Explicit privileged profile detail and configuration export can include secret values.
+
+Restoring a named profile replaces the INI sections and options with the captured settings. It also creates `pre_restore_<name>` from the configuration being replaced. Section updates and JSON imports merge settings after publishing the previous state in `pre_edit_<section>` and `pre_import`, respectively. The names always refer to the latest operation of that kind. External environment overrides remain in effect. The serving worker clears its configuration cache after publication. Restart other long-running workers when their loaded settings must take effect immediately.
+
 PostgreSQL (example)
 ```bash
 # Backup

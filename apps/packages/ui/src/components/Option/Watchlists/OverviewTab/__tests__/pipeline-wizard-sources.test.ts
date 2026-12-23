@@ -9,7 +9,8 @@ import {
 
 const api = vi.hoisted(() => ({
   testWatchlistSourceDraft: vi.fn(),
-  deleteWatchlistSource: vi.fn()
+  deleteWatchlistSource: vi.fn(),
+  detachWatchlistSource: vi.fn()
 }))
 vi.mock("@/services/watchlists", () => api)
 
@@ -110,6 +111,119 @@ describe("syncPipelineWizardSources", () => {
 
     expect((await sync(newDraft("a.example\nb.example"), binding)).ids).toEqual([100, 101])
     expect(create).toHaveBeenCalledTimes(1)
+  })
+
+  it("reuses sources saved before a rejection and removes those dropped on retry", async () => {
+    const savePartial = vi.fn()
+    create.mockImplementationOnce(async (
+      _payloads: unknown[],
+      recordCreated: (index: number, id: number) => void
+    ) => {
+      recordCreated(1, 101)
+      recordCreated(2, 102)
+      throw new Error("A webpage cannot be saved as RSS")
+    })
+    await expect(syncPipelineWizardSources({
+      draft: newDraft("bad.example\nb.example\nc.example"),
+      watchlistId: 9,
+      sessionKey: "s",
+      binding: null,
+      create,
+      update,
+      savePartial
+    })).rejects.toThrow("A webpage cannot be saved as RSS")
+    const partial = savePartial.mock.calls[0]?.[0]
+    expect(partial?.ids).toEqual([101, 102])
+
+    const binding = await sync(newDraft("c.example\nfixed.example"), partial)
+    expect(create.mock.calls[1][0]).toMatchObject([{ url: "https://fixed.example" }])
+    expect(binding.ids).toEqual([102, 100])
+    expect(api.deleteWatchlistSource.mock.calls).toEqual([[101]])
+  })
+
+  it("detaches dropped reused sources after a partial save and preserves existing memberships", async () => {
+    const savePartial = vi.fn()
+    create.mockImplementationOnce(async (_payloads, recordCreated) => {
+      recordCreated(1, 101, "attached")
+      recordCreated(2, 102, "existing")
+      recordCreated(3, 103, "attached")
+      throw new Error("A webpage cannot be saved as RSS")
+    })
+    await expect(syncPipelineWizardSources({
+      draft: newDraft("bad.example\ndropped.example\nexisting.example\nkept.example"),
+      watchlistId: 9,
+      sessionKey: "s",
+      binding: null,
+      create,
+      update,
+      savePartial
+    })).rejects.toThrow("A webpage cannot be saved as RSS")
+
+    const binding = await sync(newDraft("kept.example\nfixed.example"), savePartial.mock.calls[0][0])
+    expect(create.mock.calls[1][0]).toMatchObject([{ url: "https://fixed.example" }])
+    expect(binding.ids).toEqual([103, 100])
+    expect(api.detachWatchlistSource.mock.calls).toEqual([[9, 101]])
+    expect(api.deleteWatchlistSource).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
+
+    await sync(newDraft("fixed.example"), binding)
+    expect(api.detachWatchlistSource.mock.calls).toEqual([[9, 101], [9, 103]])
+  })
+
+  it("forgets an old URL after repurposing a wizard-owned record before a failed save", async () => {
+    const saved = await sync(newDraft("a.example"), null)
+    const savePartial = vi.fn()
+    create.mockRejectedValueOnce(new Error("Rejected feed"))
+    await expect(syncPipelineWizardSources({
+      draft: newDraft("c.example\nbad.example"),
+      watchlistId: 9,
+      sessionKey: "s",
+      binding: saved,
+      create,
+      update,
+      savePartial
+    })).rejects.toThrow("Rejected feed")
+
+    create.mockResolvedValueOnce([104])
+    const retried = await sync(newDraft("a.example\nc.example"), savePartial.mock.calls[0][0])
+    expect(retried.ids).toEqual([104, 100])
+    expect(create.mock.lastCall?.[0]).toMatchObject([{ url: "https://a.example" }])
+  })
+
+  it("remembers a wizard-added membership across edits in existing-source mode", async () => {
+    create.mockImplementationOnce(async (_payloads, recordCreated) => {
+      recordCreated(0, 101, "attached")
+      return [101]
+    })
+    const created = await sync(newDraft("a.example"), null)
+    const existing = { ...newDraft(""), sourceMode: "existing" as const, sourceIds: [101, 102] }
+    const kept = await sync(existing, created)
+    expect(api.detachWatchlistSource).not.toHaveBeenCalled()
+    await sync({ ...existing, sourceIds: [102] }, kept)
+    expect(api.detachWatchlistSource.mock.calls).toEqual([[9, 101]])
+    expect(api.deleteWatchlistSource).not.toHaveBeenCalled()
+  })
+
+  it("forgets a successful detach when another detach fails", async () => {
+    create.mockImplementationOnce(async (_payloads, recordCreated) => {
+      recordCreated(0, 101, "attached")
+      recordCreated(1, 102, "attached")
+      return [101, 102]
+    })
+    const created = await sync(newDraft("a.example\nb.example"), null)
+    const savePartial = vi.fn()
+    api.detachWatchlistSource.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Connection lost"))
+    await expect(syncPipelineWizardSources({
+      draft: { ...newDraft(""), sourceMode: "existing", sourceIds: [103] },
+      watchlistId: 9,
+      sessionKey: "s",
+      binding: created,
+      create,
+      update,
+      savePartial
+    })).rejects.toThrow("Connection lost")
+    expect(savePartial.mock.calls[0]?.[0].sourceLinks.has(101)).toBe(false)
+    expect(savePartial.mock.calls[0]?.[0].sourceLinks.has(102)).toBe(true)
   })
 
   it("updates, adds and removes the sources it created as the list changes", async () => {

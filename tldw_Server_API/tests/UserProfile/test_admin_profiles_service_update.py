@@ -252,7 +252,7 @@ def test_bulk_membership_update_locks_actor_and_target_canonically(
             return False
 
     class _Pool:
-        def transaction(self, *, acquire_timeout_seconds=None):
+        def transaction(self, *, acquire_timeout_seconds=None, read_only=False):
             transaction_acquire_timeouts.append(acquire_timeout_seconds)
             return _Transaction()
 
@@ -284,6 +284,7 @@ def test_bulk_membership_update_locks_actor_and_target_canonically(
             events.append(("apply", kwargs["db_conn"]))
             return SimpleNamespace(
                 applied=["memberships.orgs.role"],
+                entries=[],
                 skipped=[],
             )
 
@@ -307,7 +308,7 @@ def test_bulk_membership_update_locks_actor_and_target_canonically(
         return object()
 
     async def _before_values(**_kwargs):
-        return {}
+        return admin_profiles_service.BulkProfileSnapshot()
 
     monkeypatch.setattr(admin_profiles_service, "_load_bulk_user_candidates", _candidates)
     monkeypatch.setattr(
@@ -377,7 +378,7 @@ def test_bulk_nonmembership_update_preserves_target_only_authoritative_lock(
             return False
 
     class _Pool:
-        def transaction(self, *, acquire_timeout_seconds=None):
+        def transaction(self, *, acquire_timeout_seconds=None, read_only=False):
             return _Transaction()
 
     class _ProfileService:
@@ -406,7 +407,8 @@ def test_bulk_nonmembership_update_preserves_target_only_authoritative_lock(
 
         async def apply_updates(self, **kwargs):
             events.append(("apply", kwargs["db_conn"]))
-            return SimpleNamespace(applied=["preferences.ui.theme"], skipped=[])
+            return SimpleNamespace(applied=["preferences.ui.theme"],
+                entries=[], skipped=[])
 
     class _BulkCommandService:
         def requires_confirmation(self, **_kwargs):
@@ -428,7 +430,7 @@ def test_bulk_nonmembership_update_preserves_target_only_authoritative_lock(
         return object()
 
     async def _before_values(**_kwargs):
-        return {}
+        return admin_profiles_service.BulkProfileSnapshot()
 
     monkeypatch.setattr(admin_profiles_service, "_load_bulk_user_candidates", _candidates)
     monkeypatch.setattr(
@@ -473,3 +475,23 @@ def test_bulk_nonmembership_update_preserves_target_only_authoritative_lock(
         ("version", target_user_id, transaction_conn, True),
         ("apply", transaction_conn),
     ]
+
+
+def test_profile_scope_uses_org_admin_and_team_lead_thresholds(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def orgs(user_id: int):
+        return [{"org_id": 11, "role": "ADMIN"}, {"org_id": 12, "role": "lead"}]
+
+    async def teams(user_id: int):
+        return [
+            {"team_id": 21, "org_id": 12, "role": "Lead"},
+            {"team_id": 22, "org_id": 12, "role": "member"},
+        ]
+
+    monkeypatch.setattr(admin_profiles_service.admin_scope_service, "is_platform_admin", lambda principal: False)
+    monkeypatch.setattr(admin_profiles_service, "list_org_memberships_for_user", orgs)
+    monkeypatch.setattr(admin_profiles_service, "list_memberships_for_user", teams)
+
+    scope = _run_async(admin_profiles_service._get_profile_admin_scope(_admin_principal()))
+    assert scope.org_admin_ids == {11}
+    assert scope.team_admin_ids == {21}
+    assert scope.team_admin_org_map == {21: 12}

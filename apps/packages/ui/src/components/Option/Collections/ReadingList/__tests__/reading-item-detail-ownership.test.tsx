@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
 }))
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: api.t }) }))
+vi.mock("@/services/notes-workspace", () => ({ searchNotesByTitle: async () => [] }))
 vi.mock("@/hooks/useTldwApiClient", () => ({ useTldwApiClient: () => api }))
 
 function deferred<T>() {

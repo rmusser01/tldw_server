@@ -14,25 +14,37 @@ from typing import Any
 import asyncpg
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.admin_storage import ensure_admin_storage_pg
 from tldw_Server_API.app.core.DB_Management.authnz_session_schema import (
     ensure_postgres_session_last_activity,
 )
+from tldw_Server_API.app.core.DB_Management.authnz_usage_rollup_schema import USAGE_ROLLUP_RETENTION_DDL
 from tldw_Server_API.app.core.DB_Management.backends.pg_sharing_schema import (
     apply_postgres_sharing_schema,
     postgres_sharing_schema_issues,
 )
+from tldw_Server_API.app.core.DB_Management.calendar_permission_schema import (
+    postgres_calendar_rbac_tables_exist,
+)
+from tldw_Server_API.app.core.DB_Management.media_original_usage import ensure_media_original_usage
+from tldw_Server_API.app.core.DB_Management.postgres_auth_catalog import (
+    POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL,
+)
 from tldw_Server_API.app.core.DB_Management.provider_credential_scope import ensure_provider_policy
 from tldw_Server_API.app.core.exceptions import (
     PGUsageSchemaError,
+    SchemaReadinessError,
     raise_detached_error,
 )
 
 from .database import DatabasePool, get_db_pool
 from .exceptions import DatabaseError as AuthNZDatabaseError
 from .exceptions import TransactionError
+from .pg_setup_scope import current_pg_setup
 from .postgres_profile_version_schema import (
     ensure_postgres_profile_version_on_connection,
     ensure_postgres_user_timestamp_timezones_on_connection,
+    lock_postgres_profile_version_migration,
 )
 from .profile_candidate_schema import (
     repair_postgres_profile_candidate_timestamps,
@@ -1063,6 +1075,17 @@ _CREATE_AUTHNZ_CORE_TABLES = [
     ("CREATE INDEX IF NOT EXISTS idx_audit_logs_user_id ON audit_logs(user_id)", ()),
     ("CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action)", ()),
     ("CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at)", ()),
+    # Match the serialized setting values and ISO timestamps in SQLite migration 082.
+    (
+        """
+        CREATE TABLE IF NOT EXISTS admin_settings (
+            setting_key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        (),
+    ),
     # retention policy overrides
     (
         """
@@ -1914,6 +1937,7 @@ _CREATE_LLM_PROVIDER_OVERRIDES = [
 
 
 _CREATE_USAGE_TABLES = [
+    (USAGE_ROLLUP_RETENTION_DDL, ()),
     # usage_log + usage_daily
     (
         """
@@ -2344,17 +2368,17 @@ _CREATE_ORG_STT_SETTINGS = [
 _CREATE_DATA_SUBJECT_REQUESTS_TABLES = [
     (
         """
-        CREATE TABLE IF NOT EXISTS data_subject_requests (
+        CREATE TABLE IF NOT EXISTS public.data_subject_requests (
             id SERIAL PRIMARY KEY,
             client_request_id TEXT NOT NULL UNIQUE,
             requester_identifier TEXT NOT NULL,
-            resolved_user_id INTEGER NULL REFERENCES users(id) ON DELETE SET NULL,
+            resolved_user_id INTEGER NULL REFERENCES public.users(id) ON DELETE SET NULL,
             request_type TEXT NOT NULL,
             status TEXT NOT NULL,
             selected_categories JSONB NOT NULL DEFAULT '[]'::jsonb,
             preview_summary JSONB NOT NULL DEFAULT '[]'::jsonb,
             coverage_metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-            requested_by_user_id INTEGER NULL REFERENCES users(id) ON DELETE SET NULL,
+            requested_by_user_id INTEGER NULL REFERENCES public.users(id) ON DELETE SET NULL,
             requested_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
             notes TEXT NULL
         )
@@ -2363,27 +2387,27 @@ _CREATE_DATA_SUBJECT_REQUESTS_TABLES = [
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_requester "
-        "ON data_subject_requests(requester_identifier)",
+        "ON public.data_subject_requests(requester_identifier)",
         (),
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_resolved_user "
-        "ON data_subject_requests(resolved_user_id)",
+        "ON public.data_subject_requests(resolved_user_id)",
         (),
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_type "
-        "ON data_subject_requests(request_type)",
+        "ON public.data_subject_requests(request_type)",
         (),
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_status "
-        "ON data_subject_requests(status)",
+        "ON public.data_subject_requests(status)",
         (),
     ),
     (
         "CREATE INDEX IF NOT EXISTS idx_data_subject_requests_requested_at "
-        "ON data_subject_requests(requested_at)",
+        "ON public.data_subject_requests(requested_at)",
         (),
     ),
 ]
@@ -3497,6 +3521,111 @@ async def ensure_admin_webhook_canonical_tables_pg(
         return False
 
 
+async def ensure_mcp_permission_profile_revisions_pg(conn: asyncpg.Connection, *, hub_schema: str) -> None:
+    """Install Hub revision evidence in ``public`` on an explicit migration-role connection.
+
+    Run after the ordinary Hub ensure on the Hub's AuthNZ database. The caller
+    must name ``public`` and resolve the Hub table there. The guarded serving
+    pool intentionally cannot install triggers.
+    """
+    if hub_schema != "public":
+        raise SchemaReadinessError("MCP Hub revision migration only supports the public schema")
+    # tgtype 23 is a row-level BEFORE INSERT OR UPDATE trigger.
+    trigger_ready = """
+        SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_trigger AS t
+            WHERE t.tgrelid = pg_catalog.to_regclass('public.mcp_permission_profiles')
+              AND t.tgname = 'mcp_permission_profiles_revision_guard'
+              AND t.tgfoid = pg_catalog.to_regprocedure('public.mcp_permission_profiles_advance_revisions()')
+              AND t.tgenabled IN ('O', 'A') AND t.tgtype = 23 AND NOT t.tgisinternal
+              AND t.tgqual IS NULL AND t.tgnargs = 0
+              AND 6 = (
+                  SELECT count(*) FROM pg_catalog.pg_attribute AS a
+                  WHERE a.attrelid = t.tgrelid AND NOT a.attisdropped
+                    AND a.attnum = ANY(t.tgattr::pg_catalog.int2[])
+                    AND a.attname IN ('is_active', 'owner_scope_type', 'owner_scope_id', 'path_scope_object_id',
+                                      'mode', 'policy_document_json')
+              )
+              AND 2 = (
+                  SELECT count(*) FROM pg_catalog.pg_attribute AS a
+                  WHERE a.attrelid = t.tgrelid AND NOT a.attisdropped AND a.attnotnull
+                    AND ((a.attname = 'eligibility_epoch' AND a.atttypid = 'pg_catalog.text'::pg_catalog.regtype)
+                      OR (a.attname = 'review_revision' AND a.atttypid = 'pg_catalog.int8'::pg_catalog.regtype))
+              )
+        )
+        """
+    async with conn.transaction():
+        target = await conn.fetchrow("""
+            SELECT pg_catalog.current_schema() AS selected_schema,
+                   pg_catalog.to_regclass('mcp_permission_profiles')::pg_catalog.oid AS visible_profile_oid,
+                   c.oid AS public_profile_oid,
+                   pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE')
+                       AND pg_catalog.has_schema_privilege(current_user, c.relnamespace, 'CREATE') AS can_migrate,
+                   COALESCE((
+                       SELECT pg_catalog.pg_has_role(current_user, p.proowner, 'USAGE')
+                       FROM pg_catalog.pg_proc AS p
+                       WHERE p.oid = pg_catalog.to_regprocedure('public.mcp_permission_profiles_advance_revisions()')
+                   ), TRUE) AS can_repair_function
+            FROM pg_catalog.pg_class AS c
+            WHERE c.oid = pg_catalog.to_regclass('public.mcp_permission_profiles') AND c.relkind = 'r'
+            """)
+        if (
+            target is None
+            or target["selected_schema"] != hub_schema
+            or target["public_profile_oid"] is None
+            or target["visible_profile_oid"] != target["public_profile_oid"]
+        ):
+            raise SchemaReadinessError(
+                "MCP Hub revision migration requires current schema and visible profile table in public"
+            )
+        if not target["can_migrate"]:
+            raise SchemaReadinessError("MCP Hub revision migration requires migration authority on the public profile table")
+        if await conn.fetchval(trigger_ready):
+            return
+        if not target["can_repair_function"]:
+            raise SchemaReadinessError("MCP Hub revision migration requires authority on the existing revision function")
+        await conn.execute("LOCK TABLE public.mcp_permission_profiles IN ACCESS EXCLUSIVE MODE")
+        if await conn.fetchval(trigger_ready):
+            return
+        # Backfill and install the guard under one lock. Without a guard, existing epochs are not trusted.
+        await conn.execute("""
+            DROP TRIGGER IF EXISTS mcp_permission_profiles_revision_guard ON public.mcp_permission_profiles;
+            ALTER TABLE public.mcp_permission_profiles
+                ADD COLUMN IF NOT EXISTS eligibility_epoch TEXT,
+                ADD COLUMN IF NOT EXISTS review_revision BIGINT NOT NULL DEFAULT 1 CHECK (review_revision > 0);
+            UPDATE public.mcp_permission_profiles
+                SET eligibility_epoch = pg_catalog.replace(pg_catalog.gen_random_uuid()::text, '-', '');
+            ALTER TABLE public.mcp_permission_profiles ALTER COLUMN eligibility_epoch SET NOT NULL;
+
+            CREATE OR REPLACE FUNCTION public.mcp_permission_profiles_advance_revisions() RETURNS trigger
+            LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+            BEGIN
+                IF TG_OP = 'INSERT' THEN
+                    NEW.eligibility_epoch := replace(gen_random_uuid()::text, '-', '');
+                    NEW.review_revision := 1;
+                ELSE
+                    IF (OLD.is_active, OLD.owner_scope_type, OLD.owner_scope_id, OLD.path_scope_object_id)
+                      IS DISTINCT FROM (NEW.is_active, NEW.owner_scope_type, NEW.owner_scope_id, NEW.path_scope_object_id)
+                    THEN
+                        NEW.eligibility_epoch := replace(gen_random_uuid()::text, '-', '');
+                    END IF;
+                    IF (OLD.mode, OLD.policy_document_json) IS DISTINCT FROM (NEW.mode, NEW.policy_document_json) THEN
+                        NEW.review_revision := OLD.review_revision + 1;
+                    END IF;
+                END IF;
+                RETURN NEW;
+            END;
+            $$;
+
+            CREATE TRIGGER mcp_permission_profiles_revision_guard
+            BEFORE INSERT OR UPDATE OF is_active, owner_scope_type, owner_scope_id, path_scope_object_id,
+                mode, policy_document_json ON public.mcp_permission_profiles
+            FOR EACH ROW EXECUTE FUNCTION public.mcp_permission_profiles_advance_revisions();
+            """)
+        if not await conn.fetchval(trigger_ready):
+            raise SchemaReadinessError("MCP Hub revision migration did not establish the expected columns and trigger")
+
+
 async def ensure_mcp_hub_tables_pg(pool: DatabasePool | None = None) -> bool:
     """Ensure MCP Hub management tables exist on PostgreSQL backends."""
     try:
@@ -3589,6 +3718,25 @@ async def ensure_mcp_prompt_read_permission_pg(pool: DatabasePool | None = None)
             "Failed to ensure PostgreSQL MCP prompts.read permission"
         )
         return False
+
+
+async def ensure_calendar_permissions_pg(pool: DatabasePool | None = None) -> bool:
+    """Backfill Calendar grants in one PostgreSQL transaction.
+
+    Return False for non-PostgreSQL pools or incomplete RBAC schemas, and True
+    after the baseline seed succeeds. Lookup and seed failures propagate.
+    """
+    db_pool = pool or await get_db_pool()
+    if getattr(db_pool, "pool", None) is None:
+        return False
+
+    async with db_pool.transaction() as conn:
+        if not await postgres_calendar_rbac_tables_exist(conn):
+            return False
+        from tldw_Server_API.app.core.AuthNZ.rbac_seed import ensure_baseline_rbac_seed
+
+        await ensure_baseline_rbac_seed(conn, include_mcp_permissions=True, is_postgres=True)
+    return True
 
 
 async def ensure_notification_permissions_pg(pool: DatabasePool | None = None) -> bool:
@@ -3727,24 +3875,48 @@ async def _ensure_account_lock_columns(conn: Any) -> None:
             await conn.execute(f"ALTER TABLE public.{table} ADD COLUMN IF NOT EXISTS {column} TIMESTAMPTZ")
 
 
+async def _ensure_users_previous_email_index(conn: Any) -> None:
+    """Index ``LOWER(users.previous_email)`` for the previous-address lookups.
+
+    Only when missing, so a normal start never locks users; called under the profile-version advisory lock, so
+    concurrent owner starts build it once (TASK-15685).
+    """
+    if await conn.fetchval("SELECT to_regclass('public.idx_users_previous_email_lower')") is None:
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_users_previous_email_lower ON public.users (LOWER(previous_email))"
+        )
+
+
 async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool:
     """Ensure core AuthNZ tables exist for PostgreSQL backends.
 
     This covers audit_logs, sessions, registration_codes, RBAC tables,
     role/user rate-limits, and the organizations/teams hierarchy. It is
     intended as a bootstrap guardrail for Postgres deployments that have
-    not yet run dedicated migrations for these tables.
+    not yet run dedicated migrations for these tables. A serving role without
+    migration authority does not run or wait for owner migrations.
     """
     db_pool = pool or await get_db_pool()
-    if getattr(db_pool, "pool", None) is None:
+    physical_pool = getattr(db_pool, "pool", None)
+    if physical_pool is None:
         return False
+    setup = current_pg_setup()
+    if setup is not None:
+        if setup.ready_pool is physical_pool:
+            return True
+        setup.ready_pool = None
+
     try:
         async with db_pool.transaction() as conn:
+            if not await conn.fetchval(POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL):
+                return False
+            await lock_postgres_profile_version_migration(conn)
             for sql, params in _CREATE_AUTHNZ_CORE_TABLES:
                 await conn.execute(sql, *params)
             from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
                 native_quota_schema_statements,
             )
+            await ensure_media_original_usage(conn, postgres=True)
             for statement in native_quota_schema_statements(postgres=True):
                 await conn.execute(statement)
             await ensure_postgres_session_last_activity(conn)
@@ -3765,6 +3937,7 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
                     "WHERE times_used IS NULL OR times_used = 0"
                 )
             await ensure_postgres_profile_version_on_connection(conn)
+            await _ensure_users_previous_email_index(conn)
             await repair_postgres_profile_candidate_timestamps(conn)
             await validate_postgres_profile_candidate_schema(conn)
     except TransactionError as exc:
@@ -3779,6 +3952,9 @@ async def ensure_authnz_core_tables_pg(pool: DatabasePool | None = None) -> bool
 
     if not await ensure_mcp_prompt_read_permission_pg(db_pool):
         return False
+
+    if setup is not None and db_pool.pool is physical_pool:
+        setup.ready_pool = physical_pool
 
     logger.info(
         "Ensured PostgreSQL AuthNZ core tables "
@@ -4420,25 +4596,43 @@ async def ensure_generated_files_table_pg(pool: DatabasePool | None = None) -> b
 
 
 async def ensure_data_subject_requests_table_pg(pool: DatabasePool | None = None) -> bool:
-    """Ensure data_subject_requests table exists for PostgreSQL backends."""
-    try:
-        db_pool = pool or await get_db_pool()
-        if getattr(db_pool, "pool", None) is None:
-            return False
-        try:
-            await ensure_authnz_core_tables_pg(db_pool)
-        except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug(f"PG ensure authnz core tables before data_subject_requests failed: {exc}")
-        for sql, params in _CREATE_DATA_SUBJECT_REQUESTS_TABLES:
-            try:
-                await db_pool.execute(sql, *params)
-            except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.debug(f"PG ensure data_subject_requests DDL failed: {exc}")
-        logger.info("Ensured PostgreSQL data_subject_requests table (idempotent)")
-        return True
-    except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
-        logger.warning(f"Failed to ensure PostgreSQL data_subject_requests table: {exc}")
+    """Provision DSR storage atomically as owner, or check it without DDL as a serving role."""
+    from tldw_Server_API.app.core.AuthNZ.postgres_runtime_schema import POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL
+
+    db_pool = pool or await get_db_pool()
+    if db_pool.pool is None:
         return False
+    try:
+        async with db_pool.transaction() as conn:
+            authority = await conn.fetchval(POSTGRES_AUTH_MIGRATION_AUTHORITY_SQL)
+            if authority is True:
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('data_subject_requests', 0))")
+                for sql, params in _CREATE_DATA_SUBJECT_REQUESTS_TABLES:
+                    await conn.execute(sql, *params)
+            elif authority is not False:
+                raise SchemaReadinessError("PostgreSQL data_subject_requests migration authority is unavailable")
+
+            await conn.fetch(
+                """SELECT id, client_request_id, requester_identifier, resolved_user_id,
+                          request_type, status, selected_categories, preview_summary,
+                          coverage_metadata, requested_by_user_id, requested_at, notes
+                   FROM public.data_subject_requests LIMIT 0"""
+            )
+            unique = await conn.fetchval(
+                """SELECT EXISTS (
+                       SELECT 1 FROM pg_index i
+                       JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+                       WHERE i.indrelid = 'public.data_subject_requests'::regclass
+                         AND i.indisunique AND i.indisvalid AND i.indimmediate
+                         AND i.indpred IS NULL AND i.indnkeyatts = 1 AND a.attname = 'client_request_id'
+                   )"""
+            )
+            if not unique:
+                raise SchemaReadinessError("PostgreSQL data_subject_requests requires a unique client_request_id")
+    except (AuthNZDatabaseError, asyncpg.PostgresError, asyncpg.InterfaceError, SchemaReadinessError) as exc:
+        logger.bind(exception_type=type(exc).__name__).warning("PostgreSQL data_subject_requests setup failed")
+        return False
+    return True
 
 
 async def ensure_admin_monitoring_tables_pg(pool: DatabasePool | None = None) -> bool:
@@ -4451,6 +4645,8 @@ async def ensure_admin_monitoring_tables_pg(pool: DatabasePool | None = None) ->
             await ensure_authnz_core_tables_pg(db_pool)
         except _PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug(f"PG ensure authnz core tables before admin monitoring failed: {exc}")
+        if not await ensure_admin_storage_pg(db_pool):
+            return False
         for sql, params in _CREATE_ADMIN_MONITORING_TABLES:
             try:
                 await db_pool.execute(sql, *params)

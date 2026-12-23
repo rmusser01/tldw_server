@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from configparser import ConfigParser
 from contextlib import contextmanager, suppress
 from datetime import datetime
@@ -44,19 +44,22 @@ from .backends.query_utils import (
     replace_insert_or_ignore,
 )
 from .prompt_studio_db.prompt_fields import _prepare_prompt_record_fields  # noqa: F401 - re-exported for endpoints
+from .prompt_studio_db.repositories.bootstrap import BootstrapRepository, ensure_bootstrap_columns
 from .prompt_studio_db.repositories.evaluations import EvaluationsRepository
 from .prompt_studio_db.repositories.jobs import JobsRepository
+from .prompt_studio_db.repositories.lineage import backfill_lineage, ensure_lineage_columns
 from .prompt_studio_db.repositories.optimizations import OptimizationsRepository
 from .prompt_studio_db.repositories.projects import ProjectsRepository
 from .prompt_studio_db.repositories.prompt_versions import PromptVersionsRepository
 from .prompt_studio_db.repositories.prompts import PromptsRepository
 from .prompt_studio_db.repositories.signatures import SignaturesRepository
-from .prompt_studio_db.repositories.test_cases import TestCasesRepository
+from .prompt_studio_db.repositories.test_cases import TestCasesRepository, ensure_review_columns
 from .prompt_studio_db.repositories.test_runs import TestRunsRepository
 from .prompt_studio_db.session import PromptStudioSessionOps
 
 # Local imports
 from .Prompts_DB import ConflictError, DatabaseError, InputError, PromptsDatabase, SchemaError
+from .sql_utils import execute_sqlite_script
 
 _PROMPT_STUDIO_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -94,7 +97,7 @@ def _read_prompt_studio_migrations(filenames: Iterable[str]) -> dict[str, str]:
         try:
             scripts[filename] = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
-            raise SchemaError(f"Cannot read required Prompt Studio migration {path}: {exc}") from exc  # noqa: TRY003
+            raise SchemaError(f"Cannot read required Prompt Studio migration {path}: {exc}") from exc
     return scripts
 
 
@@ -543,7 +546,7 @@ class BackendPromptStudioDatabaseBase:
         return writers.get(_current_write_task()) if writers else None
 
     @contextmanager
-    def transaction(self) -> Iterable[PromptStudioBackendConnectionWrapper]:
+    def transaction(self) -> Iterator[PromptStudioBackendConnectionWrapper]:
         owner = self._active_write_connection
         if owner is not None:
             with _nested_transaction(owner) as conn:
@@ -615,6 +618,7 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
     """PostgreSQL-backed Prompt Studio database implementation."""
 
     _SCHEMA_VERSION = 1
+    _STRUCTURED_MIGRATION = "006_prompt_studio_structured_prompts.sql"
     _MIGRATION_FILES_SQL = [
         "001_prompt_studio_schema.sql",
         "003_prompt_studio_iterations.sql",
@@ -622,7 +626,7 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
         # 003 triggers file intentionally omitted (no-op placeholder)
         # 004 FTS handled via backend abstraction
         "005_add_chunking_templates.sql",
-        "006_prompt_studio_structured_prompts.sql",
+        _STRUCTURED_MIGRATION,
     ]
 
     _FTS_CONFIG = (
@@ -710,6 +714,31 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
             self._ensure_extensions(conn)
             if not self.backend.table_exists('prompt_studio_projects', connection=conn):
                 self._apply_postgres_migrations(conn, scripts)
+            else:
+                structured_columns = self.backend.execute(
+                    "SELECT attname FROM pg_attribute WHERE attrelid = 'prompt_studio_prompts'::regclass "
+                    "AND attname IN ('prompt_format', 'prompt_schema_version', 'prompt_definition') "
+                    "AND NOT attisdropped",
+                    connection=conn,
+                )
+                if len(structured_columns.rows) < 3:
+                    self._apply_postgres_migrations(
+                        conn, {self._STRUCTURED_MIGRATION: scripts[self._STRUCTURED_MIGRATION]}
+                    )
+            tag_column = self.backend.execute(
+                "SELECT 1 FROM pg_attribute WHERE attrelid = 'prompt_studio_test_cases'::regclass "
+                "AND attname = 'tag_list_json' AND NOT attisdropped",
+                connection=conn,
+            )
+            if not tag_column.rows:
+                self.backend.execute(
+                    "ALTER TABLE prompt_studio_test_cases ADD COLUMN IF NOT EXISTS tag_list_json TEXT",
+                    connection=conn,
+                )
+            migration_conn = PromptStudioBackendConnectionWrapper(self, conn)
+            ensure_lineage_columns(migration_conn, postgres=True)
+            ensure_review_columns(migration_conn, postgres=True)
+            ensure_bootstrap_columns(migration_conn, postgres=True)
             # Ensure auxiliary tables exist even on existing DBs (idempotency mapping)
             try:
                 self.backend.execute(
@@ -752,69 +781,8 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
                     "ALTER TABLE prompt_studio_optimizations ADD COLUMN IF NOT EXISTS test_case_ids JSONB",
                     connection=conn,
                 )
-            except BackendDatabaseError:
-                # Older Postgres versions may not support IF NOT EXISTS on ADD COLUMN; fall back
-                try:
-                    # Probe column existence; if missing, add without IF NOT EXISTS
-                    self.backend.execute(
-                        "SELECT leased_until FROM prompt_studio_job_queue LIMIT 1",
-                        connection=conn,
-                    )
-                except BackendDatabaseError:
-                    self.backend.execute(
-                        "ALTER TABLE prompt_studio_job_queue ADD COLUMN leased_until TIMESTAMPTZ",
-                        connection=conn,
-                    )
-                try:
-                    self.backend.execute(
-                        "SELECT lease_owner FROM prompt_studio_job_queue LIMIT 1",
-                        connection=conn,
-                    )
-                except BackendDatabaseError:
-                    self.backend.execute(
-                        "ALTER TABLE prompt_studio_job_queue ADD COLUMN lease_owner TEXT",
-                        connection=conn,
-                    )
-                try:
-                    self.backend.execute(
-                        "SELECT test_case_ids FROM prompt_studio_optimizations LIMIT 1",
-                        connection=conn,
-                    )
-                except BackendDatabaseError:
-                    self.backend.execute(
-                        "ALTER TABLE prompt_studio_optimizations ADD COLUMN test_case_ids JSONB",
-                        connection=conn,
-                    )
-                try:
-                    self.backend.execute(
-                        "SELECT prompt_format FROM prompt_studio_prompts LIMIT 1",
-                        connection=conn,
-                    )
-                except BackendDatabaseError:
-                    self.backend.execute(
-                        "ALTER TABLE prompt_studio_prompts ADD COLUMN prompt_format TEXT NOT NULL DEFAULT 'legacy'",
-                        connection=conn,
-                    )
-                try:
-                    self.backend.execute(
-                        "SELECT prompt_schema_version FROM prompt_studio_prompts LIMIT 1",
-                        connection=conn,
-                    )
-                except BackendDatabaseError:
-                    self.backend.execute(
-                        "ALTER TABLE prompt_studio_prompts ADD COLUMN prompt_schema_version INTEGER",
-                        connection=conn,
-                    )
-                try:
-                    self.backend.execute(
-                        "SELECT prompt_definition FROM prompt_studio_prompts LIMIT 1",
-                        connection=conn,
-                    )
-                except BackendDatabaseError:
-                    self.backend.execute(
-                        "ALTER TABLE prompt_studio_prompts ADD COLUMN prompt_definition JSONB",
-                        connection=conn,
-                    )
+            except BackendDatabaseError as exc:
+                raise SchemaError(f"Failed to ensure Prompt Studio job and optimization columns: {exc}") from exc
         self._ensure_postgres_fts()
 
     def _ensure_extensions(self, conn) -> None:
@@ -914,6 +882,11 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
         # Normalize whitespace for easier regex handling
         stmt = re.sub(r'\s+', ' ', stmt)
 
+        # PostgreSQL can replay additive migrations on a partially upgraded table.
+        stmt = re.sub(
+            r"^(ALTER TABLE \w+ ADD COLUMN )(?!IF NOT EXISTS )", r"\1IF NOT EXISTS ", stmt, flags=re.IGNORECASE
+        )
+
         # Column conversions
         stmt = re.sub(
             r'INTEGER PRIMARY KEY AUTOINCREMENT',
@@ -955,7 +928,7 @@ class _BackendPromptStudioDatabase(PromptStudioSessionOps, BackendPromptStudioDa
         stmt = re.sub(r'BOOLEAN\s+DEFAULT\s+0', 'BOOLEAN DEFAULT FALSE', stmt, flags=re.IGNORECASE)
         stmt = re.sub(r'BOOLEAN\s+DEFAULT\s+1', 'BOOLEAN DEFAULT TRUE', stmt, flags=re.IGNORECASE)
 
-        stmt = re.sub(r'JSON\b', 'JSONB', stmt, flags=re.IGNORECASE)
+        stmt = re.sub(r'\bJSON\b', 'JSONB', stmt, flags=re.IGNORECASE)
         stmt = re.sub(r'DATETIME', 'TIMESTAMPTZ', stmt, flags=re.IGNORECASE)
 
         stmt = replace_collate_nocase(stmt)
@@ -1060,15 +1033,15 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         "006_prompt_studio_structured_prompts.sql",
     )
 
-    def get_connection(self) -> sqlite3.Connection:
+    def _get_thread_connection(self) -> sqlite3.Connection:
         """Keep another async task from observing or joining the current writer."""
-        conn = super().get_connection()
+        conn = super()._get_thread_connection()
         if (
             conn.in_transaction
             and hasattr(self._local, "write_task")
             and self._local.write_task is not _current_write_task()
         ):
-            raise ConflictError("Another operation owns this SQLite write transaction")  # noqa: TRY003
+            raise ConflictError("Another operation owns this SQLite write transaction")
         return conn
 
     @property
@@ -1077,7 +1050,7 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         return conn if conn.in_transaction else None
 
     @contextmanager
-    def transaction(self) -> Iterable[sqlite3.Connection]:
+    def transaction(self) -> Iterator[sqlite3.Connection]:
         owner = self._active_write_connection
         if owner is not None:
             with _nested_transaction(owner) as conn:
@@ -1126,15 +1099,17 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
             conn = self.get_connection()
             cursor = conn.cursor()
 
-            # Check if prompt studio tables exist
-            cursor.execute("""
-                SELECT name FROM sqlite_master
-                WHERE type='table' AND name='prompt_studio_projects'
-            """)
-
-            if not cursor.fetchone():
-                logger.info("Initializing Prompt Studio schema...")
-                self._apply_prompt_studio_migrations(conn, scripts)
+            self._apply_prompt_studio_migrations(conn, scripts)
+            tag_column = "SELECT 1 FROM pragma_table_info('prompt_studio_test_cases') WHERE name = 'tag_list_json'"
+            if not conn.execute(tag_column).fetchone():
+                # Recheck after obtaining the migration write lock: another opener may have upgraded it.
+                with self.transaction() as upgrade:
+                    if not upgrade.execute(tag_column).fetchone():
+                        upgrade.execute("ALTER TABLE prompt_studio_test_cases ADD COLUMN tag_list_json TEXT")
+            with self.transaction() as upgrade:
+                ensure_lineage_columns(upgrade, postgres=False)
+                ensure_review_columns(upgrade, postgres=False)
+                ensure_bootstrap_columns(upgrade, postgres=False)
             # Ensure auxiliary tables exist even on existing DBs
             try:
                 cursor.execute(
@@ -1253,14 +1228,32 @@ class _SQLitePromptStudioDatabase(PromptStudioSessionOps, PromptsDatabase):
         return cursor
 
     def _apply_prompt_studio_migrations(self, conn: sqlite3.Connection, scripts: dict[str, str]) -> None:
-        """Apply the validated SQLite scripts in dependency order."""
-        for filename, sql in scripts.items():
-            logger.info("Applying migration: {}", filename)
-            try:
-                conn.executescript(sql)
-                conn.commit()
-            except sqlite3.Error as exc:
-                raise SchemaError(f"Migration {filename} failed: {exc}") from exc  # noqa: TRY003
+        """Bootstrap the schema or repair legacy search indexes in one transaction."""
+        fts = "004_prompt_studio_fts.sql"
+
+        def pending() -> dict[str, str]:
+            rows = conn.execute(
+                """SELECT name FROM sqlite_master
+                   WHERE (type='table' AND name='prompt_studio_projects')
+                      OR (type='view' AND name='prompt_studio_test_cases_fts_content')"""
+            )
+            objects = {row[0] for row in rows}
+            if "prompt_studio_projects" not in objects:
+                return scripts
+            if fts in scripts and "prompt_studio_test_cases_fts_content" not in objects:
+                return {fts: scripts[fts]}
+            return {}
+
+        if not pending():
+            return
+        with self.transaction():
+            # Another opener may have upgraded the database while we waited for the write lock.
+            for filename, sql in pending().items():
+                logger.info("Applying migration: {}", filename)
+                try:
+                    execute_sqlite_script(conn, sql)
+                except sqlite3.Error as exc:
+                    raise SchemaError(f"Migration {filename} failed: {exc}") from exc
 
     # --- Idempotency helpers (SQLite) ---
     ####################################################################################################################
@@ -1366,6 +1359,7 @@ class PromptStudioDatabase:
             self.tenant_user_id = str(tenant_user_id)
             self._impl.tenant_user_id = str(tenant_user_id)
         PromptsRepository(self._impl).repair_generated_uuids()
+        backfill_lineage(self._impl)
 
     def __getattr__(self, item):
         return getattr(self._impl, item)
@@ -1418,6 +1412,10 @@ class PromptStudioDatabase:
     def get_project(self, project_id: int, include_deleted: bool = False) -> Optional[dict[str, Any]]:
         return ProjectsRepository(self._impl).get(project_id, include_deleted)
 
+    def get_project_stats(self, project_id: int) -> dict[str, Any]:
+        """Read the project totals from a single database snapshot."""
+        return ProjectsRepository(self._impl).stats(project_id)
+
     def list_projects(
         self,
         user_id: Optional[str] = None,
@@ -1447,6 +1445,9 @@ class PromptStudioDatabase:
         return PromptsRepository(self._impl).list(
             project_id, page=page, per_page=per_page, include_deleted=include_deleted
         )
+
+    def delete_prompt(self, prompt_id: int, *, hard_delete: bool = False) -> bool:
+        return PromptsRepository(self._impl).delete(prompt_id, hard_delete=hard_delete)
 
     # Signature delegation ------------------------------------------------
 
@@ -1651,8 +1652,23 @@ class PromptStudioDatabase:
             client_id=client_id,
         )
 
+    def create_reviewed_case(self, project_id: int, case: dict[str, Any], capture: dict[str, Any],
+                            *, creator: str, limit: int) -> dict[str, Any]:
+        """Save one confirmed case and its evidence in a transaction."""
+        return TestCasesRepository(self._impl).create_reviewed(project_id, case, capture, creator=creator, limit=limit)
+
+    def get_reviewed_case_detail(self, test_case_id: int) -> Optional[dict[str, Any]]:
+        """Read evidence after the caller authorizes the project."""
+        return TestCasesRepository(self._impl).reviewed_detail(test_case_id)
+
     def get_test_case(self, test_case_id: int, *, include_deleted: bool = False) -> Optional[dict[str, Any]]:
         return TestCasesRepository(self._impl).get(test_case_id, include_deleted=include_deleted)
+
+    def list_test_cases_for_export(
+        self, project_id: int, *, is_golden: Optional[bool] = None, tags: Optional[list[str]] = None,
+    ) -> list[dict[str, Any]]:
+        """Read the matching export fields from one database snapshot."""
+        return TestCasesRepository(self._impl).for_export(project_id, is_golden=is_golden, tags=tags)
 
     def list_test_cases(
         self,
@@ -1666,6 +1682,7 @@ class PromptStudioDatabase:
         page: int = 1,
         per_page: int = 20,
         return_pagination: bool = False,
+        family_uuid: str | None = None,
     ) -> Union[dict[str, Any], list[dict[str, Any]]]:
         return TestCasesRepository(self._impl).list(
             project_id,
@@ -1677,6 +1694,7 @@ class PromptStudioDatabase:
             page=page,
             per_page=per_page,
             return_pagination=return_pagination,
+            family_uuid=family_uuid,
         )
 
     def update_test_case(self, test_case_id: int, updates: dict[str, Any]) -> dict[str, Any]:
@@ -1714,6 +1732,10 @@ class PromptStudioDatabase:
     def get_test_run(self, run_id: int) -> Optional[dict[str, Any]]:
         """Read a saved execution snapshot with its original prompt version."""
         return TestRunsRepository(self._impl).get(run_id)
+
+    def get_report_runs(self, project_id: int, run_ids: list[int]) -> list[dict[str, Any]]:
+        """Read the stored runs referenced by an evaluation in this project."""
+        return TestRunsRepository(self._impl).for_report(project_id, run_ids)
 
     def list_test_runs(self, project_id: int, *, page: int = 1, per_page: int = 20) -> dict[str, Any]:
         """Read a bounded, stable project history page without executing tests."""
@@ -1754,6 +1776,10 @@ class PromptStudioDatabase:
             client_id=client_id,
         )
 
+    def inherited_training(self, source: dict[str, Any]) -> list[dict[str, Any]]:
+        """Collect training fingerprints from the authorized source's live parent chain."""
+        return PromptVersionsRepository(self._impl).inherited_training(source)
+
     def get_prompt_version_snapshot(self, prompt_id: int) -> dict[str, Any]:
         """Return the live source row for detached editing."""
         return PromptVersionsRepository(self._impl).source_snapshot(prompt_id)
@@ -1774,6 +1800,7 @@ class PromptStudioDatabase:
         modules_config: Optional[Any] = None,
         client_id: Optional[str] = None,
         allow_historical_parent: bool = False,
+        frozen_signature: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         return PromptVersionsRepository(self._impl).create(
             prompt_id,
@@ -1789,12 +1816,19 @@ class PromptStudioDatabase:
             modules_config=modules_config,
             client_id=client_id,
             allow_historical_parent=allow_historical_parent,
+            frozen_signature=frozen_signature,
         )
 
     def revert_prompt_to_version(
         self, prompt_id: int, target_version: int, *, client_id: Optional[str] = None
     ) -> dict[str, Any]:
         return PromptVersionsRepository(self._impl).revert(prompt_id, target_version, client_id=client_id)
+
+    def list_prompt_family(
+        self, project_id: int, family_uuid: str, *, page: int = 1, per_page: int = 20
+    ) -> tuple[list[dict[str, Any]], int]:
+        """List live summaries of an authorized project and family in stable ID order."""
+        return PromptsRepository(self._impl).list_family(project_id, family_uuid, page=page, per_page=per_page)
 
     def list_prompt_versions(
         self, project_id: int, prompt_name: str, *, include_deleted: bool = False
@@ -1859,6 +1893,36 @@ class PromptStudioDatabase:
         )
 
     # Optimization delegation --------------------------------------------
+
+    @property
+    def bootstrap(self) -> BootstrapRepository:
+        """Repository for private bootstrap admissions and fenced worker operations."""
+        return BootstrapRepository(self)
+
+    def get_bootstrap_state(self, optimization_id: int) -> dict | None:
+        return self.bootstrap.state(optimization_id)
+
+    def claim_bootstrap_attempt(
+        self, optimization_id: int, *, attempt: int, lease: str, validate_lease: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Fence a new worker attempt against the authoritative Jobs lease."""
+        return self.bootstrap.claim(optimization_id, attempt=attempt, lease=lease, validate_lease=validate_lease)
+
+    def ensure_bootstrap_candidate(
+        self, optimization_id: int, *, attempt: int, lease: str, demonstrations: list, create: Callable[[], dict],
+        validate_lease: Callable[[], bool] | None = None,
+    ) -> int:
+        """Create or recover the one measured candidate for this optimization."""
+        return self.bootstrap.candidate(optimization_id, attempt=attempt, lease=lease, demonstrations=demonstrations,
+                                        create=create, validate_lease=validate_lease)
+
+    def checkpoint_bootstrap_side(
+        self, optimization_id: int, *, attempt: int, lease: str, case_id: int, side: str, outcome: dict,
+        validate_lease: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Persist a side and its partial report under the active lease."""
+        return self.bootstrap.checkpoint(optimization_id, attempt=attempt, lease=lease, case_id=case_id, side=side,
+                                         outcome=outcome, validate_lease=validate_lease)
 
     def create_optimization(
         self,

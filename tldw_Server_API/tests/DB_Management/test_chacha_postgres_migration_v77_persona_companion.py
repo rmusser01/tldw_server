@@ -51,7 +51,7 @@ def test_postgres_companion_upgrade_finishes_fast_path_and_installs_rls(
     monkeypatch.setattr(
         schema_bootstrap,
         "_postgres_schema_is_current",
-        lambda _ctx, _conn, *, repair_owner_schema=False: state.update(
+        lambda _ctx, _conn, *, repair_owner_schema=False, **_kwargs: state.update(
             is_current_calls=state.get("is_current_calls", 0) + 1,
             owner_check=repair_owner_schema,
         ) or state["version"] == 77,
@@ -59,6 +59,9 @@ def test_postgres_companion_upgrade_finishes_fast_path_and_installs_rls(
     monkeypatch.setattr(postgres_schema, "_get_schema_version_postgres", lambda _ctx, _conn, **_kwargs: state["version"])
     monkeypatch.setattr(postgres_schema, "_set_schema_version_postgres", lambda _ctx, _conn, version: state.update(version=version))
     monkeypatch.setattr(db, "repair_conversation_assistant_identity", lambda _conn: None)
+    # These run after version dispatch and need a real catalog, which this backend does not have.
+    monkeypatch.setattr(schema_bootstrap, "ensure_chat_auxiliary_tables_postgres", lambda _ctx: None)
+    monkeypatch.setattr(db, "ensure_chat_grammars_table", lambda **_kwargs: None)
     for version in range(72, 76):
         monkeypatch.setattr(
             postgres_steps, f"_migrate_from_v{version}_to_v{version + 1}_postgres",

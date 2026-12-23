@@ -19,11 +19,12 @@ from contextlib import suppress
 from datetime import datetime
 from enum import Enum
 from functools import partial
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
+from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
+from tldw_Server_API.app.core.exceptions import ChatAPIError, LLMPolicyRefusal
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
 )
@@ -275,6 +276,23 @@ class UnifiedEvaluationService:
 
     # ============= Evaluation Management =============
 
+    @staticmethod
+    def normalize_definition(eval_type: str, eval_spec: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Normalize stored core types and their OpenAI-compatible aliases."""
+        eval_type_value = getattr(eval_type, "value", eval_type)
+        eval_type_value = str(eval_type_value)
+        eval_spec_payload = dict(eval_spec or {})
+        if eval_type_value in {"geval", "rag", "response_quality"}:
+            sub_type_map = {
+                "geval": "summarization",
+                "rag": "rag",
+                "response_quality": "response_quality",
+            }
+            if eval_spec_payload.get("sub_type") is None:
+                eval_spec_payload["sub_type"] = sub_type_map[eval_type_value]
+            eval_type_value = "model_graded"
+        return eval_type_value, eval_spec_payload
+
     async def create_evaluation(
         self,
         name: str,
@@ -305,19 +323,7 @@ class UnifiedEvaluationService:
             Created evaluation object
         """
         try:
-            # Normalize eval type for CRUD-created evals
-            eval_type_value = getattr(eval_type, "value", eval_type)
-            eval_type_value = str(eval_type_value)
-            eval_spec_payload = dict(eval_spec or {})
-            if eval_type_value in {"geval", "rag", "response_quality"}:
-                sub_type_map = {
-                    "geval": "summarization",
-                    "rag": "rag",
-                    "response_quality": "response_quality",
-                }
-                if eval_spec_payload.get("sub_type") is None:
-                    eval_spec_payload["sub_type"] = sub_type_map[eval_type_value]
-                eval_type_value = "model_graded"
+            eval_type_value, eval_spec_payload = self.normalize_definition(eval_type, eval_spec)
 
             # If inline dataset provided, create it first
             if dataset and not dataset_id:
@@ -366,7 +372,8 @@ class UnifiedEvaluationService:
         limit: int = 20,
         after: Optional[str] = None,
         eval_type: Optional[str] = None,
-        created_by: Optional[str] = None
+        created_by: Optional[str] = None,
+        order: Literal["asc", "desc"] = "desc",
     ) -> tuple[list[dict], bool]:
         """
         List evaluations with pagination and filtering.
@@ -376,6 +383,7 @@ class UnifiedEvaluationService:
             after: Cursor for pagination
             eval_type: Filter by evaluation type
             created_by: Filter by creator
+            order: Creation time and ID sort direction
 
         Returns:
             Tuple of (evaluations list, has_more flag)
@@ -385,7 +393,8 @@ class UnifiedEvaluationService:
                 limit=limit,
                 after=after,
                 eval_type=eval_type,
-                created_by=created_by
+                created_by=created_by,
+                order=order,
             )
         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to list evaluations: {e}")
@@ -450,6 +459,24 @@ class UnifiedEvaluationService:
 
     # ============= Run Management =============
 
+    async def notify_run_started(
+        self, run_id: str, eval_id: str, evaluation: dict[str, Any], target_model: str | None,
+        webhook_url: str | None, webhook_user_id: str | None, created_by: str,
+    ) -> None:
+        """Publish the configured start notification for a committed core run."""
+        if webhook_url and self.enable_webhooks and self.webhook_manager:
+            effective_webhook_user = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(created_by) or created_by
+            await self.webhook_manager.send_webhook(
+                user_id=effective_webhook_user,
+                event=WebhookEvent.EVALUATION_STARTED,
+                evaluation_id=run_id,
+                data={
+                    "eval_id": eval_id,
+                    "target_model": target_model,
+                    "eval_type": evaluation["eval_type"]
+                }
+            )
+
     async def create_run(
         self,
         eval_id: str,
@@ -503,19 +530,7 @@ class UnifiedEvaluationService:
                 run_id=run_id,
             )
 
-            # Send webhook for run started after the durable run row exists
-            if webhook_url and self.enable_webhooks and self.webhook_manager:
-                effective_webhook_user = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(created_by) or created_by
-                await self.webhook_manager.send_webhook(
-                    user_id=effective_webhook_user,
-                    event=WebhookEvent.EVALUATION_STARTED,
-                    evaluation_id=run_id,
-                    data={
-                        "eval_id": eval_id,
-                        "target_model": target_model,
-                        "eval_type": evaluation["eval_type"]
-                    }
-                )
+            await self.notify_run_started(run_id, eval_id, evaluation, target_model, webhook_url, webhook_user_id, created_by)
 
             # Prepare evaluation config
             eval_config = {
@@ -575,6 +590,8 @@ class UnifiedEvaluationService:
             if eval_config.get("webhook_url") and self.enable_webhooks and getattr(self, "webhook_manager", None):
                 effective_webhook_user = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(created_by) or created_by
                 run = self.db.get_run(run_id)
+                if not run or run.get("status") != "completed":
+                    return
                 await self.webhook_manager.send_webhook(
                     user_id=effective_webhook_user,
                     event=WebhookEvent.EVALUATION_COMPLETED,
@@ -592,7 +609,7 @@ class UnifiedEvaluationService:
             current_status = normalize_run_status(run.get("status") if run else None)
             transitioned_to_cancelled = can_transition_run_status(current_status, "cancelled")
             if transitioned_to_cancelled and current_status != "cancelled":
-                self.db.update_run_status(run_id, "cancelled")
+                transitioned_to_cancelled = self.db.update_run_status(run_id, "cancelled")
             if (
                 transitioned_to_cancelled
                 and eval_config.get("webhook_url")
@@ -608,14 +625,21 @@ class UnifiedEvaluationService:
                 )
             raise
 
-        except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
-            logger.error(f"Evaluation run {run_id} failed: {e}")
+        except (*_UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS, HTTPException) as e:
+            # The runner raises an HTTPException for an embeddings refusal: report its bounded <code>: <message>.
+            if isinstance(e, HTTPException):
+                from tldw_Server_API.app.core.Evaluations.eval_runner import _http_failure_message
+
+                error_message = _http_failure_message(e)
+            else:
+                error_message = str(e)
+            logger.error(f"Evaluation run {run_id} failed: {error_message}")
 
             run = self.db.get_run(run_id, created_by=created_by)
             current_status = normalize_run_status(run.get("status") if run else None)
             transitioned_to_failed = can_transition_run_status(current_status, "failed")
             if transitioned_to_failed and current_status != "failed":
-                self.db.update_run_status(run_id, "failed", error_message=str(e))
+                transitioned_to_failed = self.db.update_run_status(run_id, "failed", error_message=error_message)
 
             # Send failure webhook
             if transitioned_to_failed and eval_config.get("webhook_url") and self.enable_webhooks and getattr(self, "webhook_manager", None):
@@ -624,7 +648,7 @@ class UnifiedEvaluationService:
                     user_id=effective_webhook_user,
                     event=WebhookEvent.EVALUATION_FAILED,
                     evaluation_id=run_id,
-                    data={"error": str(e)}
+                    data={"error": error_message}
                 )
         finally:
             # Ensure the task registry is cleaned up
@@ -675,14 +699,16 @@ class UnifiedEvaluationService:
             success = self.runner.cancel_run(run_id)
             task_cleaned_up = task_was_registered and run_id not in getattr(self.runner, "running_tasks", {})
 
-            if task_cleaned_up and not success:
-                return True
-
             if not success:
                 if not can_transition_run_status(current_status, "cancelled"):
-                    return False
-                # Update status directly if not in runner
-                self.db.update_run_status(run_id, "cancelled")
+                    # Cleaning up a registered task already known to be terminal succeeded.
+                    return task_cleaned_up
+                if current_status == "cancelled":
+                    return True
+                # An independent worker can finish after the owner-scoped read.
+                if task_cleaned_up or not self.db.update_run_status(run_id, "cancelled"):
+                    winner = self.db.get_run(run_id, created_by=created_by)
+                    return bool(winner and normalize_run_status(winner.get("status")) == "cancelled")
 
             await log_run_cancelled_async(user_id=cancelled_by, run_id=run_id)
 
@@ -733,6 +759,7 @@ class UnifiedEvaluationService:
                 run_geval,
                 transcript=source_text,
                 summary=summary,
+                metrics=metrics,
                 api_key=api_key,
                 api_name=api_name,
                 model=model,
@@ -758,6 +785,9 @@ class UnifiedEvaluationService:
                         exhaustion_message="G-Eval adapter capacity is exhausted",
                     )
                 )
+
+            if result.get("status") == "error":
+                raise ChatAPIError(message="G-Eval could not score this input.", status_code=502)
 
             # Parse and structure results
             evaluation_time = time.time() - start_time
@@ -860,31 +890,24 @@ class UnifiedEvaluationService:
 
             # Run evaluation
             provider_norm = canonical_provider_name(api_name)
-            # LLM credentials are not embedding credentials, even when both
-            # deployments identify as OpenAI. Until embeddings have their own
-            # authoritatively resolved runtime handle, resolved LLM secrets
-            # must use the existing LLM answer-similarity fallback.
-            runtime_credentials = (
-                provider_credentials is not None
-                or credentials_resolved
+            # Keep the original OpenAI defaults only for callers with no judge
+            # deployment or handle. A separate deployment may use the same provider.
+            legacy_openai = (
+                provider_norm == "openai" and app_config is None
+                and not credentials_resolved and provider_credentials is None
             )
-            embedding_kwargs = (
-                {"embedding_provider": None, "embedding_model": None}
-                if runtime_credentials or provider_norm != "openai"
-                else {}
-            )
-            if runtime_credentials:
-                evaluator = RAGEvaluator(
-                    api_key=api_key,
-                    app_config=app_config,
-                    credentials_resolved=True,
-                    provider_credentials=provider_credentials,
-                    **embedding_kwargs,
-                )
-            elif not api_key and provider_norm == "openai":
+            if legacy_openai and not api_key:
                 evaluator = self.get_rag_evaluator()
             else:
-                evaluator = RAGEvaluator(api_key=api_key, **embedding_kwargs)
+                evaluator = RAGEvaluator(
+                    api_key=api_key,
+                    judge_provider=provider_norm,
+                    app_config=app_config,
+                    credentials_resolved=credentials_resolved,
+                    provider_credentials=provider_credentials,
+                    embedding_api_key=api_key if legacy_openai else None,
+                    **({} if legacy_openai else {"embedding_provider": None, "embedding_model": None}),
+                )
             results = await await_owned_worker(
                 evaluator.evaluate(
                     query=query,
@@ -933,7 +956,7 @@ class UnifiedEvaluationService:
                             evaluation_id=eval_id,
                             data={
                                 "evaluation_type": "rag",
-                                "overall_score": results.get("overall_score", 0.0),
+                                "overall_score": results.get("overall_score"),
                                 "processing_time": evaluation_time
                             }
                         )
@@ -944,7 +967,7 @@ class UnifiedEvaluationService:
                             evaluation_id=eval_id,
                             data={
                                 "evaluation_type": "rag",
-                                "overall_score": results.get("overall_score", 0.0),
+                                "overall_score": results.get("overall_score"),
                                 "processing_time": evaluation_time
                             }
                         ))
@@ -1287,9 +1310,9 @@ class UnifiedEvaluationService:
     ) -> dict[str, Any]:
         """Evaluate proposition extraction against a reference set."""
         try:
-            from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions as eval_props
+            from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions_async
             start = time.time()
-            result = eval_props(extracted=extracted, reference=reference, method=method, threshold=threshold)
+            result = await evaluate_propositions_async(extracted, reference, method, threshold)
             evaluation_time = time.time() - start
 
             # Structure results as a dict
@@ -1519,27 +1542,6 @@ class UnifiedEvaluationService:
             # Generate evaluation ID
             eval_id = f"eval_{evaluation_type}_{uuid.uuid4().hex[:12]}"
 
-            # Store using unified method if available (best-effort)
-            if hasattr(self.db, 'store_unified_evaluation'):
-                try:
-                    success = self.db.store_unified_evaluation(
-                        evaluation_id=eval_id,
-                        name=f"{evaluation_type}_{int(time.time())}",
-                        evaluation_type=evaluation_type,
-                        input_data=input_data,
-                        results=results if isinstance(results, dict) else {"result": results},
-                        status="completed",
-                        user_id=metadata.get("user_id", "system"),
-                        metadata=metadata,
-                        embedding_provider=metadata.get("embedding_provider"),
-                        embedding_model=metadata.get("embedding_model")
-                    )
-                    if success:
-                        logger.info(f"Stored evaluation {eval_id} in unified table")
-                except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS:
-                    pass
-
-            # Fallback to standard approach (ensure evals are runnable via CRUD)
             eval_type_value = evaluation_type
             eval_spec_payload = {"type": evaluation_type, "input": input_data}
             if metadata.get("api_name"):
@@ -1572,11 +1574,33 @@ class UnifiedEvaluationService:
             )
 
             # Update run with results (atomically sets status and completed_at)
-            self.db.store_run_results(
+            stored = self.db.store_run_results(
                 run_id,
                 results if isinstance(results, dict) else {"result": results},
                 usage=metadata.get("usage"),
             )
+            if not stored:
+                raise RuntimeError("Evaluation run retired before synchronous results were stored")
+
+            # Publish the optional unified view only after the run owns completion.
+            if hasattr(self.db, 'store_unified_evaluation'):
+                try:
+                    success = self.db.store_unified_evaluation(
+                        evaluation_id=eval_id,
+                        name=f"{evaluation_type}_{int(time.time())}",
+                        evaluation_type=evaluation_type,
+                        input_data=input_data,
+                        results=results if isinstance(results, dict) else {"result": results},
+                        status="completed",
+                        user_id=metadata.get("user_id", "system"),
+                        metadata=metadata,
+                        embedding_provider=metadata.get("embedding_provider"),
+                        embedding_model=metadata.get("embedding_model")
+                    )
+                    if success:
+                        logger.info(f"Stored evaluation {eval_id} in unified table")
+                except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as exc:
+                    logger.warning(f"Could not publish unified view for evaluation {eval_id}: {type(exc).__name__}")
 
             return eval_id
 

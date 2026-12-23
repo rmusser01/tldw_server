@@ -1,7 +1,7 @@
 import type { ChatMessageView } from "@/services/settings/ui-settings"
 import React from "react"
 import { scheduleFocusFirstVisibleElement } from "@/utils/focus-return"
-import { moveMenuFocus } from "@/utils/menu-keyboard"
+import { dismissMenuOnKeyDown, moveMenuFocus } from "@/utils/menu-keyboard"
 import type { TFunction } from "i18next"
 import { Popover, Tooltip } from "antd"
 import {
@@ -113,7 +113,7 @@ const OverflowMenuItem: React.FC<{
           id={reasonId}
           // Read as the item's description, not as a child of the menu.
           role="none"
-          className="-mt-1 max-w-[240px] px-3 pb-2 pl-9 text-[11px] leading-snug text-text-muted"
+          className="-mt-1 max-w-[240px] px-3 pb-2 pl-9 text-caption leading-snug text-text-muted"
         >
           {reason}
         </p>
@@ -602,7 +602,7 @@ export function MessageActionsBar({
             </button>
             <span
               data-testid="variant-count-label"
-              className="tabular-nums text-[11px]"
+              className="tabular-nums text-caption"
             >
               {`${resolvedVariantIndex + 1} of ${variantCount}`}
             </span>
@@ -735,10 +735,7 @@ export function MessageActionsBar({
                     event.preventDefault()
                     return
                   }
-                  if (event.key !== "Escape" && event.key !== "Tab") return
-                  event.preventDefault()
-                  event.stopPropagation()
-                  changeActionMenu(false)
+                  dismissMenuOnKeyDown(event, () => changeActionMenu(false))
                 }}>
                 {overflowItems}
               </div>

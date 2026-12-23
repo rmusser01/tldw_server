@@ -6,10 +6,13 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 const testDir = dirname(fileURLToPath(import.meta.url))
-const pageSource = readFileSync(
-  resolve(testDir, "../WatchlistsPlaygroundPage.tsx"),
-  "utf8"
-)
+const pageSource = [
+  "../WatchlistsHeader.tsx",
+  "../WatchlistsPlaygroundPage.tsx",
+  "../WatchlistsModalsHost.tsx"
+]
+  .map((relativePath) => readFileSync(resolve(testDir, relativePath), "utf8"))
+  .join("\n")
 
 describe("WatchlistsPlaygroundPage accessibility hardening", () => {
   it("keeps layout controls named and consequence-linked", () => {
@@ -32,8 +35,10 @@ describe("WatchlistsPlaygroundPage accessibility hardening", () => {
     }
   })
 
-  it("uses the existing caption scale for attention badges", () => {
+  it("uses the existing caption scale and semantic tokens for attention badges", () => {
     expect(pageSource).not.toContain("text-[10px]")
-    expect(pageSource).toContain("rounded-full bg-red-500 px-1.5 text-xs")
+    expect(pageSource).not.toContain("bg-red-500")
+    expect(pageSource).toContain("bg-danger")
+    expect(pageSource).toContain("px-1.5 text-xs")
   })
 })

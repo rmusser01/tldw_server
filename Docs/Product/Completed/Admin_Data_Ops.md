@@ -23,7 +23,7 @@
 ### Backups
 
 #### GET `/api/v1/admin/backups`
-List backup artifacts.
+List completed backup artifacts. Each new snapshot has a unique filename, including when two snapshots of the same dataset finish in the same second. Clients should pass the returned ID to the restore endpoint. Existing snapshot IDs remain valid.
 
 Query params:
 - `dataset` (optional, one of dataset keys)
@@ -35,7 +35,7 @@ Response:
 {
   "items": [
     {
-      "id": "media_backup_20250228_101530.db",
+      "id": "media_backup_20250228_101530_u2z7eq4k.db",
       "dataset": "media",
       "user_id": 1,
       "status": "ready",
@@ -50,7 +50,7 @@ Response:
 ```
 
 #### POST `/api/v1/admin/backups`
-Create a backup snapshot.
+Create a backup snapshot. The response waits for the completed file. For PostgreSQL, the backup and restore clients honor the configured connection identity, `sslmode`, `sslrootcert`, and `connect_timeout`.
 
 Request:
 ```json
@@ -66,7 +66,7 @@ Response:
 ```json
 {
   "item": {
-    "id": "media_backup_20250228_101530.db",
+    "id": "media_backup_20250228_101530_u2z7eq4k.db",
     "dataset": "media",
     "user_id": 1,
     "status": "ready",
@@ -92,7 +92,7 @@ Response:
 ```json
 {
   "status": "restored",
-  "message": "Database restored from media_backup_20250228_101530.db"
+  "message": "Database restored from media_backup_20250228_101530_u2z7eq4k.db"
 }
 ```
 

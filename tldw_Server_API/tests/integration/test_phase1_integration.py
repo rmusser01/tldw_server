@@ -32,6 +32,15 @@ def test_db():
     return db
 
 
+def _seed_conversation(db, messages) -> str:
+    """Write a conversation and its messages to the real test database; return its id."""
+    character_id = db.add_character_card({"name": "Phase 1 narrator", "description": "Integration test character"})
+    conversation_id = db.add_conversation({"character_id": character_id, "title": "Fantasy Adventure Discussion"})
+    for message in messages:
+        db.add_message({**message, "conversation_id": conversation_id})
+    return conversation_id
+
+
 @pytest.fixture
 def chat_dict_service(test_db):
     """Create ChatDictionaryService with test database."""
@@ -180,89 +189,56 @@ class TestDocumentGenerationIntegration:
 
     def test_generate_multiple_document_types(self, doc_gen_service, test_db, sample_conversation_data):
         """Test generating different document types from same conversation."""
-        # Mock conversation retrieval
-        with patch.object(test_db, 'get_conversation_by_id', return_value=sample_conversation_data):
-            with patch.object(test_db, 'get_messages_for_conversation', return_value=sample_conversation_data["messages"]):
-                # Mock LLM calls with appropriate responses
-                with patch.object(doc_gen_service, '_call_llm') as mock_llm:
-                    mock_llm.side_effect = [
-                        "Timeline:\n- User asks about dragons\n- Assistant explains dragon lore\n- Discussion of wizards\n- Quest description",
-                        "Study Guide:\n1. Dragons - Ancient magical creatures\n2. Wizards - Magic practitioners\n3. Quests - Hero's journey pattern",
-                        "Executive Briefing:\nKey Topics: Fantasy worldbuilding elements\nMain Points: Dragons, magic system, quest structure"
-                    ]
+        conversation_id = _seed_conversation(test_db, sample_conversation_data["messages"])
+        with patch.object(doc_gen_service, '_call_llm') as mock_llm:
+            mock_llm.side_effect = [
+                "Timeline:\n- User asks about dragons\n- Assistant explains dragon lore\n- Discussion of wizards\n- Quest description",
+                "Study Guide:\n1. Dragons - Ancient magical creatures\n2. Wizards - Magic practitioners\n3. Quests - Hero's journey pattern",
+                "Executive Briefing:\nKey Topics: Fantasy worldbuilding elements\nMain Points: Dragons, magic system, quest structure"
+            ]
+            documents = [
+                doc_gen_service.generate_document(
+                    conversation_id=conversation_id,
+                    document_type=document_type,
+                    provider="openai",
+                    model="gpt-3.5-turbo",
+                    api_key="test_key"
+                )
+                for document_type in (DocumentType.TIMELINE, DocumentType.STUDY_GUIDE, DocumentType.BRIEFING)
+            ]
 
-                    # Generate different document types
-                    timeline = doc_gen_service.generate_document(
-                        conversation_id="test_conv_1",
-                        document_type=DocumentType.TIMELINE,
-                        provider="openai",
-                        model="gpt-3.5-turbo",
-                        api_key="test_key"
-                    )
-                    study_guide = doc_gen_service.generate_document(
-                        conversation_id="test_conv_1",
-                        document_type=DocumentType.STUDY_GUIDE,
-                        provider="openai",
-                        model="gpt-3.5-turbo",
-                        api_key="test_key"
-                    )
-                    briefing = doc_gen_service.generate_document(
-                        conversation_id="test_conv_1",
-                        document_type=DocumentType.BRIEFING,
-                        provider="openai",
-                        model="gpt-3.5-turbo",
-                        api_key="test_key"
-                    )
-
-        # Verify all succeeded (returns strings, not dicts)
-        assert isinstance(timeline, str)
-        assert isinstance(study_guide, str)
-        assert isinstance(briefing, str)
-
-        # Verify appropriate content
+        timeline, study_guide, briefing = documents
         assert "Timeline" in timeline
         assert "Study Guide" in study_guide
         assert "Executive Briefing" in briefing
+        # Each prompt carries the stored conversation.
+        assert all("mountain castles" in call.kwargs["user_prompt"] for call in mock_llm.call_args_list)
 
     def test_document_generation_with_processed_text(self, doc_gen_service, chat_dict_service, test_db, sample_conversation_data):
         """Test generating documents after dictionary processing."""
-        # Setup dictionary
         dict_id = chat_dict_service.create_dictionary("Terms", "Replacements")
-        chat_dict_service.add_entry(dict_id, "dragon", "wyrm", False)
+        chat_dict_service.add_entry(dictionary_id=dict_id, key="dragon", content="wyrm")
 
-        # Process conversation messages through dictionary
-        processed_messages = []
-        for msg in sample_conversation_data["messages"]:
-            result = chat_dict_service.process_text(msg["content"], 1000)
-            processed_msg = msg.copy()
-            processed_msg["content"] = result["processed_text"]
-            processed_messages.append(processed_msg)
+        processed_messages = [
+            {**msg, "content": chat_dict_service.process_text(msg["content"], dictionary_id=dict_id)["processed_text"]}
+            for msg in sample_conversation_data["messages"]
+        ]
+        conversation_id = _seed_conversation(test_db, processed_messages)
 
-        # Mock processed conversation
-        processed_conv = sample_conversation_data.copy()
-        processed_conv["messages"] = processed_messages
+        with patch.object(doc_gen_service, '_call_llm') as mock_llm:
+            mock_llm.return_value = "Summary with wyrm instead of dragon"
+            result = doc_gen_service.generate_document(
+                conversation_id=conversation_id,
+                document_type=DocumentType.SUMMARY,
+                provider="openai",
+                model="gpt-3.5-turbo",
+                api_key="test_key"
+            )
 
-        with patch.object(test_db, 'get_conversation_by_id', return_value=processed_conv):
-            with patch.object(test_db, 'get_messages_for_conversation', return_value=processed_messages):
-                with patch.object(doc_gen_service, '_call_llm') as mock_llm:
-                    mock_llm.return_value = "Summary with wyrm instead of dragon"
-
-                    result = doc_gen_service.generate_document(
-                        conversation_id="test_conv_1",
-                        document_type=DocumentType.SUMMARY,
-                        provider="openai",
-                        model="gpt-3.5-turbo",
-                        api_key="test_key"
-                    )
-
-        # Result is a string, not a dict
-        assert isinstance(result, str)
-        # Verify dictionary replacements were included
-        assert mock_llm.called
-        # Check if mock was called with args, handle case where it might not be
-        if mock_llm.call_args and len(mock_llm.call_args[0]) > 0:
-            call_args = mock_llm.call_args[0][0]
-            assert "wyrm" in call_args or "dragon" in call_args
+        assert result == "Summary with wyrm instead of dragon"
+        user_prompt = mock_llm.call_args.kwargs["user_prompt"]
+        assert any("wyrm" in msg["content"] for msg in processed_messages)
+        assert all(msg["content"] in user_prompt for msg in processed_messages)
 
 
 class TestCompleteWorkflow:

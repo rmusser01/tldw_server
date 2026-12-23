@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, status
 from loguru import logger
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, rbac_rate_limit, RequirePermission, User
 
+import tldw_Server_API.app.api.v1.utils.rag_cache as _rag_cache
+import tldw_Server_API.app.core.Chunking as _Chunking
+import tldw_Server_API.app.core.DB_Management.DB_Manager as _DB_Manager
+import tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options as _chunking_options
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission, User, get_request_user, rbac_rate_limit
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
-from tldw_Server_API.app.core.Embeddings import ChromaDB_Library, media_embeddings as _media_embeddings
-from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.api.v1.schemas.media_request_models import ReprocessMediaRequest
 from tldw_Server_API.app.api.v1.schemas.media_response_models import ReprocessMediaResponse
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
@@ -18,19 +20,20 @@ from tldw_Server_API.app.core.AuthNZ.permissions import MEDIA_UPDATE
 from tldw_Server_API.app.core.Chunking.chunker import Chunker
 from tldw_Server_API.app.core.Chunking.templates import TemplateClassifier
 from tldw_Server_API.app.core.config import settings
-from tldw_Server_API.app.core.DB_Management.DB_Manager import mark_media_as_processed
 from tldw_Server_API.app.core.DB_Management.media_db.errors import (
     ConflictError,
     DatabaseError,
     InputError,
 )
+from tldw_Server_API.app.core.DB_Management.media_vector_publication import (
+    media_status_current,
+    reserve_media_generation,
+)
+from tldw_Server_API.app.core.Embeddings import media_embeddings as _media_embeddings
+from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options import (
     prepare_chunking_options_dict,
 )
-import tldw_Server_API.app.api.v1.utils.rag_cache as _rag_cache
-import tldw_Server_API.app.core.Chunking as _Chunking
-import tldw_Server_API.app.core.DB_Management.DB_Manager as _DB_Manager
-import tldw_Server_API.app.core.Ingestion_Media_Processing.chunking_options as _chunking_options
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -53,8 +56,8 @@ def _normalize_chunks(raw_chunks: list[Any]) -> list[dict[str, Any]]:
         elif isinstance(chunk, dict):
             text = chunk.get("text") or chunk.get("chunk_text")
             meta = chunk.get("metadata") if isinstance(chunk.get("metadata"), dict) else None
-            start_char = chunk.get("start_char") or chunk.get("start")
-            end_char = chunk.get("end_char") or chunk.get("end")
+            start_char = chunk.get("start_char") if chunk.get("start_char") is not None else chunk.get("start")
+            end_char = chunk.get("end_char") if chunk.get("end_char") is not None else chunk.get("end")
             chunk_type = chunk.get("chunk_type") or (meta or {}).get("chunk_type")
             raw_index = chunk.get("chunk_index")
             if raw_index is None:
@@ -117,30 +120,6 @@ async def _mark_embeddings_complete_with_retry(*, db: MediaDatabase, media_id: i
     return False
 
 
-def _delete_embeddings_for_media(media_id: int, user_id: str) -> None:
-    manager = ChromaDB_Library.ChromaDBManager(
-        user_id=user_id,
-        user_embedding_config=_media_embeddings._user_embedding_config(),
-    )
-    collection_name = f"user_{user_id}_media_embeddings"
-    collection = manager.get_or_create_collection(collection_name)
-    try:
-        collection.delete(where={"media_id": str(media_id)})
-    except Exception:
-        logger.warning("Where-delete failed for media embeddings, falling back to id delete")
-        data = collection.get(where={"media_id": str(media_id)}, include=["metadatas"], limit=100000)
-        ids = (data or {}).get("ids") or []
-        if ids:
-            collection.delete(ids=ids)
-    try:
-        remaining = collection.get(where={"media_id": str(media_id)}, include=["metadatas"], limit=1)
-        remaining_ids = (remaining or {}).get("ids") or []
-        if remaining_ids:
-            collection.delete(ids=remaining_ids)
-    except Exception:
-        logger.warning("Failed to verify embeddings delete")
-
-
 def _embedding_model_and_provider(request: ReprocessMediaRequest) -> tuple[Any, Any]:
     embedding_model = request.embedding_model or settings.get(
         "embedding_model",
@@ -161,6 +140,7 @@ async def _generate_embeddings(
     user_id: str,
     db: Any,
     cache_namespaces: list[str] | None = None,
+    media_generation: int | None = None,
 ) -> None:
     try:
         embedding_model, embedding_provider = _embedding_model_and_provider(request)
@@ -172,7 +152,10 @@ async def _generate_embeddings(
             chunk_size=request.chunk_size,
             chunk_overlap=request.chunk_overlap,
             user_id=user_id,
+            media_generation=media_generation,
         )
+        if result.get("superseded"):
+            return
         allow_zero = bool(result.get("allow_zero_embeddings"))
         if result.get("status") == "success" or allow_zero:
             await _mark_embeddings_complete_with_retry(
@@ -187,7 +170,13 @@ async def _generate_embeddings(
     except Exception:
         logger.error("Embeddings regeneration failed")
         try:
-            db.mark_embeddings_error(media_id, "Embeddings regeneration failed")
+            if media_generation is None:
+                db.mark_embeddings_error(media_id, "Embeddings regeneration failed")
+            else:
+                with media_status_current(user_id, _media_embeddings._user_embedding_config(),
+                                         media_id, media_generation) as superseded:
+                    if superseded is None:
+                        db.mark_embeddings_error(media_id, "Embeddings regeneration failed")
         except Exception:
             logger.error("Failed to mark embeddings error")
         raise
@@ -219,6 +208,11 @@ async def reprocess_media_item(
         payload.perform_chunking,
         payload.generate_embeddings,
     )
+    raw_user_id = getattr(current_user, "id", None)
+    media_generation = None
+    if payload.generate_embeddings and raw_user_id is not None and raw_user_id != "":
+        # Pin admission order before reading the source for the background task.
+        media_generation = reserve_media_generation(str(raw_user_id), _media_embeddings._user_embedding_config())
     media_item = db.get_media_by_id(media_id)
     if not media_item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Media item not found.")
@@ -322,19 +316,12 @@ async def reprocess_media_item(
 
     embeddings_started = False
     if payload.generate_embeddings:
-        raw_user_id = getattr(current_user, "id", None)
         if raw_user_id is None or raw_user_id == "":
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Authenticated user id missing.",
             )
         user_id = str(raw_user_id)
-        if payload.force_regenerate_embeddings:
-            try:
-                await asyncio.to_thread(_delete_embeddings_for_media, media_id, user_id)
-            except Exception:
-                logger.warning("Failed to delete embeddings before regeneration")
-
         embeddings_started = True
         media_payload = {"media_item": media_item, "content": media_item}
         background_tasks.add_task(
@@ -345,6 +332,7 @@ async def reprocess_media_item(
             user_id=user_id,
             db=db,
             cache_namespaces=cache_namespaces,
+            media_generation=media_generation,
         )
 
     message = "Reprocess completed."

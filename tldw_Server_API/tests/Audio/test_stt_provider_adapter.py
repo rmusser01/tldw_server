@@ -1743,10 +1743,8 @@ def test_transcribe_batch_qwen3_asr_converts_compressed_input(
 ) -> None:
     """Qwen3-ASR adapter passes a freshly converted WAV path to the provider."""
     spa = _import_module()
-
-    import sys
-
     import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib as atlib
+    import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Qwen3ASR as qwen
 
     compressed_file = tmp_path / "sample_qwen3.webm"
     compressed_file.write_bytes(b"not really webm")
@@ -1757,42 +1755,18 @@ def test_transcribe_batch_qwen3_asr_converts_compressed_input(
     def fake_convert_to_wav(path: str, *args: object, **kwargs: object) -> str:
         captured["convert_input"] = str(path)
         captured["overwrite"] = kwargs.get("overwrite")
+        captured["base_dir"] = kwargs.get("base_dir")
         return str(converted_wav)
 
     monkeypatch.setattr(atlib, "convert_to_wav", fake_convert_to_wav)
 
-    fake_qwen3_mod = types.ModuleType(
-        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Qwen3ASR"
-    )
-
-    def fake_transcribe_with_qwen3_asr(
-        audio_path: str,
-        *,
-        model_path: str | None = None,
-        language: str | None = None,
-        word_timestamps: bool = False,
-        base_dir: Path | None = None,
-        cancel_check: object = None,
-    ) -> dict[str, Any]:
+    def fake_load(audio_path, *, target_sample_rate):
         captured["audio_path"] = str(audio_path)
-        captured["base_dir"] = base_dir
-        return {
-            "text": "qwen3 transcript",
-            "language": language or "en",
-            "segments": [
-                {"start_seconds": 0.0, "end_seconds": 1.0, "Text": "qwen3 transcript"}
-            ],
-            "diarization": {"enabled": False, "speakers": None},
-            "usage": {"duration_ms": 1000, "tokens": None},
-            "metadata": {"provider": "qwen3-asr", "model": model_path or "model"},
-        }
+        return [], target_sample_rate, 1.0
 
-    fake_qwen3_mod.transcribe_with_qwen3_asr = fake_transcribe_with_qwen3_asr
-    monkeypatch.setitem(
-        sys.modules,
-        "tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Qwen3ASR",
-        fake_qwen3_mod,
-    )
+    monkeypatch.setattr(qwen, "get_stt_config", lambda: {"qwen3_asr_enabled": True})
+    monkeypatch.setattr(qwen, "_load_audio", fake_load)
+    monkeypatch.setattr(qwen, "_transcribe_local", lambda **kw: {"text": "qwen3 transcript", "model": kw["settings"]["model_path"]})
 
     adapter = spa.Qwen3ASRAdapter()
     artifact = adapter.transcribe_batch(
@@ -1807,6 +1781,7 @@ def test_transcribe_batch_qwen3_asr_converts_compressed_input(
     assert captured["overwrite"] is True
     assert captured["audio_path"] == str(converted_wav)
     assert captured["base_dir"] == tmp_path
+    assert artifact["model"] == "./models/qwen3_asr/1.7B"
 
 
 @pytest.mark.unit

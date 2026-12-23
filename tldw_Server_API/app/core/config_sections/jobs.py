@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Mapping
+
+from tldw_Server_API.app.core.testing import is_truthy
 
 from .precedence import resolve
 from .types import ConfigParserLike
@@ -76,6 +78,11 @@ def _parse_csv(raw: object) -> list[str]:
     if not text:
         return []
     return [item.strip() for item in text.split(",") if item.strip()]
+
+
+def data_tables_jobs_queue() -> str:
+    """Resolve the queue shared by Data Tables admission and the worker."""
+    return (resolve(("DATA_TABLES_JOBS_QUEUE",)).value or "default").strip()
 
 
 def load_jobs_config(
@@ -185,3 +192,33 @@ def load_jobs_config(
         retention_days_cancelled=retention_days_cancelled,
         retention_days_quarantined=retention_days_quarantined,
     )
+
+
+def jobs_db_url_env() -> str | None:
+    return resolve(("JOBS_DB_URL",), blank_env=True).value
+
+
+def jobs_lease_max_seconds() -> int:
+    """Parse the live lease cap with the same fallback for an empty value."""
+    return int(resolve(("JOBS_LEASE_MAX_SECONDS",), blank_env=True).value or "3600")
+
+
+def jobs_counters_enabled() -> bool:
+    return is_truthy(resolve(("JOBS_COUNTERS_ENABLED",)).value)
+
+
+def jobs_events_outbox_enabled() -> bool:
+    return is_truthy(resolve(("JOBS_EVENTS_OUTBOX",)).value)
+
+
+def jobs_payload_read_keys() -> tuple[str, str]:
+    """Read both keys on demand, without keeping secrets in the settings snapshot."""
+    return (
+        resolve(("WORKFLOWS_ARTIFACT_ENC_KEY",), blank_env=True).value or "",
+        resolve(("JOBS_CRYPTO_SECONDARY_KEY",), blank_env=True).value or "",
+    )
+
+
+def persona_visual_portability_worker_enabled() -> bool:
+    raw = resolve(("PERSONA_VISUAL_PORTABILITY_WORKER_ENABLED",)).value
+    return (raw or "").strip().lower() in {"1", "true", "yes", "on"}

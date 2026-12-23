@@ -78,6 +78,22 @@ describe("Media search mount cost (WP-43)", () => {
     expect(callPaths().some((path) => path === DISCOVERY_PATH)).toBe(false)
   })
 
+  it("still loads results under StrictMode, whose remount retires the first request's lifetime", async () => {
+    vi.mocked(bgRequest).mockResolvedValue({
+      items: [{ id: 1, title: "Rowan", type: "pdf" }],
+      pagination: { total_items: 1, total_pages: 1 }
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { result } = renderHook(() => useMediaSearch({ t, message: { error: () => {}, warning: () => {} } }), {
+      wrapper: ({ children }: React.PropsWithChildren) => (
+        <React.StrictMode>
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        </React.StrictMode>
+      )
+    })
+    await waitFor(() => expect(result.current.results).toHaveLength(1))
+  })
+
   it("derives media-type facets from the first search response instead of discovery pages", async () => {
     vi.mocked(bgRequest).mockImplementation(async (request) => {
       const path = String((request as { path?: string })?.path || "")

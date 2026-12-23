@@ -191,6 +191,7 @@ export type ForkRequestV1 = {
   readonly owner_key: string
   readonly destination_owner_key: string
   readonly request_digest: string
+  readonly atomic_native_capture?: import("@/services/native-fork-client").NativeForkCaptureV1
   readonly input:
     | { readonly kind: "normal"; readonly selection: HistorySelectionV1 }
     | { readonly kind: "comparison"; readonly selection: CompareHistorySelectionV1 }

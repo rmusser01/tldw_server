@@ -43,6 +43,12 @@ Knowledge-save accepts `conversation_id`, an optional `message_id`, and a nonemp
 any note or card is created. Notes and cards retain the conversation/message
 backlinks. The Chat UI opens a question/answer editor before saving a flashcard.
 
+Omitting `export_to` or sending `"none"` returns `export_status="not_requested"`.
+For `"notion"` and `"wiki"`, the status is `"skipped_disabled"` when chat
+connectors are off and `"unavailable"` when they are on. Both targets currently
+lack an outbound exporter. A successful save still returns the local note and
+optional flashcard IDs, with `export_job_id` set to null.
+
 ## Auth + Rate Limits
 - Single-user: `X-API-KEY: <key>`
 - Multi-user: `Authorization: Bearer <JWT>`
@@ -118,6 +124,8 @@ Provider-specific extensions:
 Saved grammar resource notes:
 - Grammars are user-scoped and stored in the chat domain.
 - Grammar records expose `validation_status` as `unchecked | valid | invalid`.
+- PATCH accepts `is_archived`, `validation_error`, and `last_validated_at`. Send `null` to clear a description, error, or validation timestamp. List archived grammars with `include_archived=true`.
+- To protect an edit against concurrent changes, include the version returned by GET. A stale edit receives HTTP 409. Fetch the current record before retrying.
 - `DELETE /api/v1/chat/grammars/{grammar_id}` soft-deletes unless `hard_delete=true` is sent.
 
 Minimal example (non-streaming):
@@ -237,12 +245,26 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/chat/completions \
 ## Provider Selection
 - If `model` includes a provider prefix (`provider/model`), that provider is used unless `api_provider` is explicitly set.
 - If no provider is specified, the server uses `DEFAULT_LLM_PROVIDER`.
+- For local MLX, set `MLX_MODEL_PATH` or `mlx_model_path` in `[MLX]`. With the runtime installed and the model loaded, select its name from `GET /api/v1/llm/models/metadata` and send it as `model` with `"api_provider": "mlx"`.
 - API key loading (precedence high → low):
   - Environment variables (e.g., `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`).
   - Dotenv files in project root or `Config_Files`: `.env` and `.ENV` (both names supported, non-overriding by default).
   - `tldw_Server_API/Config_Files/config.txt` under `[API]` (e.g., `openai_api_key=...`).
 - Optional failover: when enabled via server config, the Chat module may fallback to a healthy provider on upstream errors (disabled by default for stability).
   - Config key: `[Chat-Module] enable_provider_fallback = True` (default: `False`)
+
+### Sticky automatic routing
+
+With `"model": "auto"`, routing normally runs on every turn. To reuse a choice, set
+`"routing": {"mode": "sticky_session"}` and supply a `conversation_id` for chat
+completions. Character chat uses the chat ID from the `complete-v2` path.
+
+Each turn still checks the current provider boundary, available models and required
+capabilities. When the saved provider and model remain eligible and the routing
+constraints match, the server skips the separate router call and its usage record.
+The requested completion still runs and is accounted for normally. A new scope,
+an expired or evicted decision, or an ineligible choice triggers fresh selection.
+The cache is local to the server process. Reading a decision does not extend its lifetime.
 
 ## Streaming Behavior
 - Media type: `text/event-stream`.
@@ -322,9 +344,10 @@ A stream's usage (the provider's token counts for the whole request) arrives on 
 - Images: Accepts `image/png`, `image/jpeg`, `image/webp`. Images must be supplied as base64 `data:image/...;base64,...`
   URIs; external HTTP/HTTPS image URLs are not supported for chat messages. Default max base64 payload ≈ 3MB.
 - Messages: Default max messages per request: 1000.
-- Text: Default per-message text limit: 400,000 characters.
+- Each message can contain up to 100,000 Unicode characters. For multipart user messages, all text parts count together. Image data does not count toward the text limit.
+- The server also checks `[Chat-Module] max_text_length_per_message` (default 400,000). A lower setting can tighten the 100,000-character schema limit. A higher setting cannot raise it.
 - Images per request: Default max: 10.
-- Oversized or invalid payloads return `400`/`413` with details.
+- Schema violations return `422` with the field location. Additional payload checks return `400` or `413` with details.
 
 Image message example:
 ```json
@@ -340,18 +363,21 @@ Image message example:
 ## Errors
 
 ### Non-streaming (`stream = false`)
-- `400` Invalid request (schema, limits, bad params)
+- `400` Invalid request parameters
 - `401` Missing/invalid authentication
 - `404` Resource not found (e.g., invalid character reference, continuation anchor not found, or anchor not in the requested conversation)
 - `409` Conflict while persisting or continuation constraint conflict (for example `append` anchor is not latest message)
 - `413` Request payload too large (e.g., too many messages/images, text too long)
+- `422` Request validation failed (for example, malformed messages, invalid tool parameters or text over the schema limit)
 - `429` Rate limit exceeded (endpoint or upstream)
 - `500` Internal server error (unexpected failure)
 - `502`/`504` Upstream provider error/timeout
 - `503` Service/configuration issue (e.g., missing API key, busy queue)
 
 ### Streaming (`stream = true`)
+
 - HTTP status is usually `200` for successful connection establishment.
+- If the provider rate-limits the request before the stream opens, the endpoint returns HTTP `429` with `detail.error_code` set to `provider_rate_limited`. Once the stream is open, the same code appears in an SSE `error.code` before the final `[DONE]`. The code also covers an exhausted provider quota.
 - Provider or validation errors are surfaced as SSE frames:
   - `data: {"error": {"message": "...", "type": "<ErrorClass>"}}`
   - followed by `data: [DONE]`
@@ -374,7 +400,8 @@ Prompt cost guardrails (optional):
 Queued execution (optional):
 - Enable job-queue processing for chat calls to smooth bursts.
 - Env: `CHAT_QUEUED_EXECUTION=1` or config `[Chat-Module] queued_execution = True`
-- Related settings when enabled: `max_queue_size`, `max_concurrent_requests`
+- `max_queue_size` bounds the waiting backlog. Requests with the same priority are dequeued in admission order.
+- `max_concurrent_requests` sets the number of queue workers per process. It defaults to 10. Startup adjusts values outside 1–256 to the nearest bound and logs a warning. Shared adapter and streaming pools still limit provider calls independently.
 
 ## Observability
 - Metrics: Tracks request size, LLM latency, streaming chunks/heartbeats, DB transactions, and image processing.

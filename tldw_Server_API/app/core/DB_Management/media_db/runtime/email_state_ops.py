@@ -283,6 +283,25 @@ def mark_email_sync_run_succeeded(
         return state
 
 
+def restore_unacknowledged_email_checkpoint(
+    db: Any, *, previous: dict[str, Any], written: dict[str, Any],
+) -> None:
+    """Undo an unacknowledged cursor only while the exact successful checkpoint remains current."""
+    with db.transaction() as conn:
+        db._execute_with_connection(
+            conn,
+            """UPDATE email_sync_state
+               SET cursor=?, last_run_at=?, last_success_at=?, error_state=?, retry_backoff_count=?,
+                   updated_at=CURRENT_TIMESTAMP
+               WHERE id=? AND tenant_id=? AND source_id=? AND last_run_at=? AND last_success_at=?
+                 AND COALESCE(cursor, '')=COALESCE(?, '') AND error_state IS NULL AND retry_backoff_count=0""",
+            (previous.get("cursor"), previous.get("last_run_at"), previous.get("last_success_at"),
+             previous.get("error_state"), int(previous.get("retry_backoff_count") or 0),
+             written["id"], written["tenant_id"], written["source_id"], written["last_run_at"],
+             written["last_success_at"], written.get("cursor")),
+        )
+
+
 def mark_email_sync_run_failed(
     self,
     *,

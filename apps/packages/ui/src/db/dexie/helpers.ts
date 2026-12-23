@@ -1,7 +1,9 @@
+import { generateID } from "@/utils/generate-id"
 import type { HistoryOperationOptions, LocalHistoryOwnerV1 } from "./history-selection"
 import { isPromptOwnedBy, resolvePromptOwnerId } from "@/services/prompt-local-owner"
 import type { CapturedPromptOwnerScope } from "@/services/prompt-local-owner"
 import { ensureLocalProfileId } from "./history-selection"
+import { historyResultV1ToMessageSources } from "@/utils/history-durable-sources"
 import { excludeLocalRagDiagnostics } from "@/utils/local-rag-diagnostic"
 import { isLocalHistoryOwnerKey } from "@/utils/history-selection"
 import { WORKSPACE_RAG_SOURCES_KEY, restoreWorkspaceRagSources } from "@/utils/workspace-rag-sources"
@@ -17,6 +19,7 @@ import { isDatabaseClosedError } from "@/utils/ff-error"
 import {
   type HistoryInfo,
   type CompareState,
+  type ChatToolStateRecord,
   type MessageHistory,
   type Message,
   type Prompts,
@@ -45,13 +48,7 @@ import { ModelNickname } from "./nickname"
 import { ModelDb } from "./models"
 import { clearRecipePersistenceScoped, resolveRecipePersistenceOwnerView } from "@/services/recipe-persistence-uncertainty"
 
-// Helper function to generate IDs (keeping the same format)
-export const generateID = () => {
-  return "pa_xxxx-xxxx-xxx-xxxx".replace(/[x]/g, () => {
-    const r = Math.floor(Math.random() * 16)
-    return r.toString(16)
-  })
-}
+export { generateID }
 
 // Chat History Functions
 export const saveHistory = async (
@@ -247,6 +244,25 @@ export const saveCompareState = async (state: CompareState) => {
   return state
 }
 
+export const getChatToolState = async (
+  historyId: string
+): Promise<ChatToolStateRecord | undefined> => {
+  const db = new PageAssistDatabase()
+  return await db.getChatToolState(historyId)
+}
+
+export const saveChatToolState = async (record: ChatToolStateRecord) => {
+  const db = new PageAssistDatabase()
+  await db.setChatToolState(record)
+}
+
+/** A branch or fork starts with its source chat's values; the source's record is left alone. */
+export const copyChatToolState = async (fromHistoryId: string, toHistoryId: string) => {
+  const source = await getChatToolState(fromHistoryId)
+  if (!source) return
+  await saveChatToolState({ ...structuredClone(source), history_id: toHistoryId, updatedAt: Date.now() })
+}
+
 export const deleteCompareState = async (history_id: string) => {
   const db = new PageAssistDatabase()
   await db.deleteCompareState(history_id)
@@ -428,19 +444,29 @@ export const formatSelectedHistory = (capture: import("@/types/history-selection
   const ids = capture.rows.map(row => row.id)
   const messages = formatToMessage(rows.map(row => ({ ...row, role: displayRoles.get(row.id)! })), ids)
   const nodesById = new Map(capture.rows.map(row => [row.id, row]))
-  const alternativesByParent = new Map<string, typeof capture.snapshot.nodes[number][]>()
+  const alternativesByParentAndRole = new Map<
+    string,
+    (typeof capture.snapshot.nodes)[number][]
+  >()
   for (const node of capture.snapshot.nodes) {
-    if (displayRoles.get(node.id) !== "assistant" || !node.parent_id) continue
-    const group = alternativesByParent.get(node.parent_id) || []
+    const displayRole = displayRoles.get(node.id)
+    if (displayRole !== "assistant" && displayRole !== "user") continue
+    const groupKey = `${node.parent_id ?? "__root__"}::${displayRole}`
+    const group = alternativesByParentAndRole.get(groupKey) || []
     group.push(node)
-    alternativesByParent.set(node.parent_id, group)
+    alternativesByParentAndRole.set(groupKey, group)
   }
   for (const message of messages) {
     delete message.variants
     delete message.activeVariantIndex
     const node = nodesById.get(message.id!)!
-    if (displayRoles.get(node.id) !== "assistant" || !node.parent_id) continue
-    const alternatives = alternativesByParent.get(node.parent_id) || []
+    const resultMetadata = content.get(node.id)?.extra_metadata?.history_result_v1
+    if (node.role === "assistant" && resultMetadata !== undefined)
+      message.sources = [...historyResultV1ToMessageSources(resultMetadata)]
+    const displayRole = displayRoles.get(node.id)
+    if (displayRole !== "assistant" && displayRole !== "user") continue
+    const groupKey = `${node.parent_id ?? "__root__"}::${displayRole}`
+    const alternatives = alternativesByParentAndRole.get(groupKey) || []
     if (alternatives.length < 2) continue
     message.variants = alternatives.map(row => ({ id: row.id,
       message: content.get(row.id)?.message ?? row.preview ?? "",
@@ -497,9 +523,8 @@ export const restoreChat = async (data: {
   return data.historyInfo.id
 }
 
-export const updateHistory = async (id: string, title: string) => {
-  await chatDB.chatHistories.update(id, { title })
-}
+export const updateHistory = (id: string, title: string) =>
+  chatDB.chatHistories.update(id, { title })
 
 export const pinHistory = async (id: string, is_pinned: boolean) => {
   await chatDB.chatHistories.update(id, { is_pinned })
@@ -977,6 +1002,9 @@ export type ServerLibraryPromptCopySource = {
   details?: string | null
   system_prompt?: string | null
   user_prompt?: string | null
+  prompt_format?: "legacy" | "structured"
+  prompt_schema_version?: number | null
+  prompt_definition?: Record<string, unknown> | null
   keywords?: string[]
 }
 
@@ -1002,6 +1030,9 @@ export const upsertServerLibraryPromptCopy = async (
     is_system: isSystem,
     system_prompt: systemPrompt,
     user_prompt: userPrompt,
+    promptFormat: source.prompt_format === "structured" ? ("structured" as const) : ("legacy" as const),
+    promptSchemaVersion: source.prompt_schema_version ?? undefined,
+    structuredPromptDefinition: (source.prompt_definition as any) ?? undefined,
     author: source.author ?? undefined,
     details: source.details ?? undefined,
     keywords: source.keywords ?? []

@@ -67,6 +67,41 @@ Notes:
 - Use `content` in the request body to supply inline text (offline/testing).
 - Non-HTML URLs (PDF, EPUB, etc.) are routed into the document ingestion pipeline.
 
+## Manual bookmark sync with Chatbook
+
+A registered Chatbook device can select bookmarks for its authenticated default personal dataset when the home advertises `reading_bookmarks_v1`. The ordinary Reading List API remains the native reader and editor for the home’s copy.
+
+| Method | Endpoint under `/api/v1/sync/reading` | Purpose |
+| --- | --- | --- |
+| GET | `/readiness` | Inspect the device selection and Collections store epoch for the supplied dataset and device. |
+| POST | `/enable` | Select bookmarks for this registered device using the owner epoch returned by readiness. |
+| POST | `/scan` | Read a bounded page of native bookmarks using an opaque continuation. A retired identity has a null record. |
+| PUT | `/items/{portable_uuid}` | Conditionally create or edit a bookmark with the observed head, owner epoch and retryable mutation UUID. |
+
+For a first link, a registered Chatbook can request a bookmark-only personal home using an empty domain list and the explicit `reading_bookmarks_v1` client-instance flag on profile bootstrap. The server preserves the device’s existing registration. A later general sync enrollment can add its own domains.
+
+Bookmark exchange preserves submitted and canonical URLs, title, summary, freeform note, reading status, favorite, tags and creation, publication and read dates. The server checks the device and owner on every request. Writes commit the native change with its receipt. A stale head or independent URL collision returns 409 and retains both authors’ work. An owner epoch mismatch returns 412. A received URL does not trigger ingestion or extraction.
+
+## Manual Reading List content sync with Chatbook
+
+After bookmark enrollment, a device can explicitly select `reading_content_v1` in Chatbook Settings. The home advertises the feature when native saved searches, Note links and archive controls are enabled. The authenticated content surface uses the same personal dataset, device and Collections owner epoch. Its independently revisioned records cover highlights and their annotations, scoped Note and Media references, saved searches and explicitly kept archive files.
+
+| Method | Endpoint under `/api/v1/sync/reading/content` | Behavior |
+| --- | --- | --- |
+| GET | `/readiness` | Check the scope and the device's content selection. |
+| POST | `/enable` | Record the content choice after bookmark enrollment. |
+| POST | `/scan` | Page through child records and return their current heads, held count and continuation. Include `dataset_id`, `device_id` and `owner_epoch`. |
+| PUT | `/items/{id}` | Submit one complete versioned record with an expected head and a mutation UUID. A stale write returns 409. |
+| PUT / GET | `/items/{id}/bytes` | Upload or download the kept file for this exact head and scope. The descriptor contains the media type, length and SHA-256. |
+
+A missing Note or Media target stays pending until the same dataset maps it. Unknown search clauses and highlight anchors remain available in their original form. Uploaded files become readable through the ordinary outputs endpoint after length and digest verification. The previous output remains readable during an interrupted replacement. Ordinary Reading List retirement preserves other devices' existing records. The companion guide is `tldw_chatbook/Docs/Development/Reading-List-sync.md`. [Content ownership and recovery](../ADR/318-reading-list-content-sync.md)
+
+## Highlights
+
+`POST /api/v1/reading/items/{id}/highlight` accepts a required `quote` and an optional body `item_id`. A supplied ID must match the URL or the endpoint returns 422. An item outside the reader’s Reading List returns 404. An existing item with no captured text can still receive a quote.
+
+With `anchor_strategy: "exact_offset"`, supply a zero-based `start_offset`. The optional `end_offset` is exclusive. A span that disagrees with known text returns 422. The default `fuzzy_quote` strategy can relocate the quote. If the quote is absent from known text, the response reports `state: "stale"` with null offsets. Hard-deleting an item removes its highlights.
+
 ## List
 
 `GET /api/v1/reading/items`
@@ -104,6 +139,12 @@ Response (ReadingItemDetail) includes:
 ## Update
 
 `PATCH /api/v1/reading/items/{id}`
+
+A supplied `tags` array replaces the item’s tags. An empty array clears them, and omitting `tags` preserves the current set. The item fields, tag links and search update commit together. Item detail reads return fields and tags from the same committed version. A storage failure returns HTTP 500 and preserves the previous item.
+
+`POST /api/v1/items/bulk` and its `/api/v1/reading/items/bulk` alias also support `add_tags`, `remove_tags` and `replace_tags`. Each item gets its own result. A failed item leaves its previous tags intact, while successful items in the same request keep their edits.
+
+On the first Collections startup after this upgrade, a SQLite database with a search index rebuilds it from the stored items and tag links. This one-time repair also restores older missing or stale search entries. An interruption rolls back the repair, and the next startup retries it.
 
 Request:
 ```
@@ -227,6 +268,10 @@ Import normalization behavior:
 
 ## Reading Digests
 
+At startup and on each rescan, the scheduler restores enabled schedules across every owner's tenants. If a storage read fails, it keeps that owner's existing timers and retries on the next scan. The list endpoint shows schedules for the signed-in user and current tenant.
+
+If you disable a schedule before the scheduler claims a run, the scheduler leaves the next run time and run history unchanged. Disabling a schedule does not cancel a job already queued.
+
 ### Create schedule
 
 `POST /api/v1/reading/digests/schedules`
@@ -333,6 +378,8 @@ Sample template snippet:
 
 Each archive and digest has its own output ID and file, including revisions created in the same second. Use the returned download URL for that revision. If an active output already has the requested title and format, the new output title includes a short suffix. Downloads by the original title continue to serve the first output.
 
+When a worker receives the same digest job again, it returns the original active output ID and item count. Changes to the Reading List or schedule apply to the next job. If two workers render the same job concurrently, both use the first committed output and the other worker discards its candidate file.
+
 `GET /api/v1/reading/digests/outputs`
 
 Response:
@@ -362,7 +409,9 @@ Notes:
 
 Digest files use the shared Outputs API. `POST /api/v1/outputs/purge` applies to all outputs belonging to the signed-in user. An output is eligible when its retention deadline has passed or its soft deletion has reached `soft_deleted_grace_days` (default 30). Both boundaries are inclusive. Explicit UTC offsets are honored, and timestamps without an offset use UTC.
 
-Set `include_retention` to `false` to purge only aged soft deletions. Set `delete_files` to `true` to remove the associated files as well. To enable automatic purging, set `OUTPUTS_PURGE_ENABLED=true`. The scheduler uses `OUTPUTS_PURGE_GRACE_DAYS` (default 30) and keeps files unless `OUTPUTS_PURGE_DELETE_FILES=true`.
+For newly admitted outputs, set `include_retention` to `false` to purge only aged soft deletions. Set `delete_files` to `true` to remove the associated files as well. To enable automatic purging, set `OUTPUTS_PURGE_ENABLED=true`. The scheduler uses `OUTPUTS_PURGE_GRACE_DAYS` (default 30) and keeps files unless `OUTPUTS_PURGE_DELETE_FILES=true`.
+
+A purge rechecks each deadline before starting work. An accepted retention extension protects an output until its new deadline. An admitted cleanup disappears from normal output reads. Both manual and scheduled purges clear links from the affected owner’s live TTS history entries. If Media is unavailable, a later purge retries using the original file policy. An owner who has never stored history can purge without creating a Media database. The response counts rows removed and files actually unlinked during that call. A missing file already satisfies removal. A keep-files request preserves the same file generation for other outputs that share it. After a temporary failure to identify a file, its live retention can still be renewed. Historical paths outside the owner’s output directory stay protected.
 
 ## Import Jobs
 
@@ -428,6 +477,8 @@ JSONL line example:
 ```
 
 ## Archive
+
+`POST /api/v1/reading/items/{id}/archive/select` selects an existing Reading archive for the article. Supply the numeric `output_id` and the article's exact `expected_item_created_at` from the ordinary item reader. The action verifies the file and its relationship to the item and returns the existing output ID, download URL, media type, size and SHA-256. This also lets an owner deliberately select a standalone archive saved by an older server. The file and its retention period are preserved.
 
 `POST /api/v1/reading/items/{id}/archive`
 

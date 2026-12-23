@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
-// A browser that never connected to a server opens a mailed link. The real
-// TldwAuth and tldwClient run on real storage; only the network is stubbed.
+// The real TldwAuth and tldwClient use browser storage with a stubbed network.
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const routerMock = vi.hoisted(() => ({
@@ -41,19 +40,22 @@ const pressSignIn = async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
 }
 
-describe("a mailed link in a browser that never connected", () => {
-  beforeEach(() => {
+describe("mailed links and browser connection state", () => {
+  beforeEach(async () => {
     vi.clearAllMocks()
     // A fresh tldwClient each time: it caches the config it last read.
     vi.resetModules()
     localStorage.clear()
     sessionStorage.clear()
     delete process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE
+    routerMock.replace.mockResolvedValue(true)
     routerMock.query = { token: jwt({ email: "alice@example.com", user_id: 7 }) }
     network.bgRequest.mockImplementation(async ({ path }: { path: string }) =>
       path.endsWith("/magic-link/verify")
         ? { access_token: ACCESS, refresh_token: "refresh-1", token_type: "bearer" }
         : { message: "If the account exists, a sign-in link has been sent" })
+    // Finish loading the real auth client before starting the DOM assertion timer.
+    await import("@/services/tldw/TldwAuth")
   })
 
   afterEach(() => {
@@ -82,6 +84,52 @@ describe("a mailed link in a browser that never connected", () => {
     expect(JSON.parse(sessionStorage.getItem("tldw:unlock-landing")!)).toMatchObject({ kind: "unlocked" })
     expect(await storedConfig()).toMatchObject({ authMode: "multi-user", accessToken: ACCESS })
   })
+
+  it.each(["multi-user", "single-user"])(
+    "finishes the previous sign-in before opening a replacement link on a configured %s browser",
+    async (authMode) => {
+      await storage.set("tldwConfig", { serverUrl: BUILD_TIME_URL, authMode })
+      const firstLink = jwt({ email: "alice@example.com", user_id: 7, purpose: "account_unlock" })
+      const secondLink = jwt({ email: "bob@example.com", user_id: 8 })
+      const secondAccess = jwt({ sub: "8", username: "bob" })
+      routerMock.query = { token: firstLink }
+      let finishFirst!: () => void
+      const firstReply = new Promise((resolve) => {
+        finishFirst = () => resolve({ access_token: ACCESS, token_type: "bearer" })
+      })
+      network.bgRequest.mockImplementation(async ({ path, body }) => {
+        if (path.endsWith("/magic-link/verify")) {
+          return body.token === firstLink
+            ? firstReply
+            : { access_token: secondAccess, token_type: "bearer" }
+        }
+        return { id: 7, username: "alice", is_active: true }
+      })
+      const submittedLinks = () => network.bgRequest.mock.calls
+        .map(([request]) => request)
+        .filter((request) => request.path.endsWith("/magic-link/verify"))
+        .map((request) => request.body.token)
+      const view = render(<MagicLinkPage />)
+      fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
+      await waitFor(() => expect(submittedLinks()).toEqual([firstLink]))
+      routerMock.query = { token: secondLink }
+      try {
+        view.rerender(<MagicLinkPage />)
+        expect(screen.queryByRole("status")).toHaveTextContent("Finishing the previous sign-in")
+        expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+      } finally {
+        await act(async () => finishFirst())
+        await waitFor(async () => expect(await storedConfig()).toMatchObject({ accessToken: ACCESS }))
+      }
+      expect(await screen.findByText(/^This link signs in to bob@example\.com\./)).toBeInTheDocument()
+      expect(routerMock.replace).not.toHaveBeenCalledWith("/settings/sessions")
+      expect(sessionStorage.getItem("tldw:unlock-landing")).toBeNull()
+      fireEvent.click(screen.getByRole("button", { name: "Sign in" }))
+      await waitFor(() => expect(routerMock.replace).toHaveBeenLastCalledWith("/"))
+      expect(submittedLinks()).toEqual([firstLink, secondLink])
+      expect(await storedConfig()).toMatchObject({ authMode: "multi-user", accessToken: secondAccess })
+    }
+  )
 
   it("signs in through the app's own origin in quickstart mode", async () => {
     process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "quickstart"
@@ -116,6 +164,42 @@ describe("a mailed link in a browser that never connected", () => {
     await waitFor(() => expect(routerMock.replace).toHaveBeenLastCalledWith("/login?password_reset=done"))
     expect(requestPaths()).toEqual([`${BUILD_TIME_URL}/api/v1/auth/reset-password`])
     expect(await storedConfig()).toMatchObject({ serverUrl: BUILD_TIME_URL, authMode: "multi-user" })
+  })
+
+  it("finishes a password reset before opening a replacement link for the same account", async () => {
+    await storage.set("tldwConfig", { serverUrl: BUILD_TIME_URL, authMode: "multi-user" })
+    const firstLink = jwt({ email: "alice@example.com", link: 1 })
+    const secondLink = jwt({ email: "alice@example.com", link: 2 })
+    routerMock.query = { token: firstLink }
+    let finishFirst!: () => void
+    const firstReply = new Promise<void>((resolve) => { finishFirst = resolve })
+    const appliedLinks: string[] = []
+    network.bgRequest.mockImplementation(async ({ body }) => {
+      if (body.token === firstLink) await firstReply
+      appliedLinks.push(body.token)
+      return { message: "Password has been reset successfully" }
+    })
+    const enterPassword = async (password: string) => {
+      fireEvent.change(await screen.findByLabelText("New password"), { target: { value: password } })
+      fireEvent.change(screen.getByLabelText("Confirm new password"), { target: { value: password } })
+      fireEvent.click(screen.getByRole("button", { name: "Set password" }))
+    }
+    const view = render(<ResetPasswordPage />)
+    await enterPassword("N3w-Str0ng-Pass!2026")
+    await waitFor(() => expect(network.bgRequest).toHaveBeenCalledTimes(1))
+    routerMock.query = { token: secondLink }
+    try {
+      view.rerender(<ResetPasswordPage />)
+      expect(screen.queryByRole("status")).toHaveTextContent("Finishing the previous password reset")
+      expect(screen.queryByLabelText("New password")).toBeNull()
+    } finally {
+      await act(async () => finishFirst())
+    }
+    expect(appliedLinks).toEqual([firstLink])
+    expect(routerMock.replace).not.toHaveBeenCalledWith("/login?password_reset=done")
+    await enterPassword("N3w-Str0ng-Pass!2027")
+    await waitFor(() => expect(routerMock.replace).toHaveBeenLastCalledWith("/login?password_reset=done"))
+    expect(appliedLinks).toEqual([firstLink, secondLink])
   })
 
   it("sends the reset page's new-link form to the build-time server", async () => {

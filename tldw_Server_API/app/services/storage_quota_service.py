@@ -5,7 +5,8 @@
 import asyncio
 import contextlib
 import copy
-from collections.abc import AsyncIterator
+import inspect
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
@@ -19,7 +20,9 @@ from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, StorageError, UserNotFoundError
 from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
 from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
+    FILE_CATEGORY_TTS_AUDIO,
     FILE_CATEGORY_VOICE_CLONE,
+    RETENTION_POLICY_PURGE_PENDING,
     SOURCE_FEATURE_VN_ASSETS,
     AuthnzGeneratedFilesRepo,
     _TransactionBoundPool,
@@ -29,6 +32,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.storage_quotas_repo import (
     DEFAULT_HARD_LIMIT_PCT,
     DEFAULT_SOFT_LIMIT_PCT,
     AuthnzStorageQuotasRepo,
+    evaluate_storage_allocation,
 )
 
 #
@@ -36,6 +40,7 @@ from tldw_Server_API.app.core.AuthNZ.repos.storage_quotas_repo import (
 from tldw_Server_API.app.core.AuthNZ.settings import Settings, get_settings
 from tldw_Server_API.app.core.config import usage_quotas_enabled
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.media_original_usage import original_usage, set_original_usage
 from tldw_Server_API.app.core.DB_Management.storage_quota_reservation_store import (
     NativeQuotaConflictError,
     NativeQuotaOwner,
@@ -48,6 +53,21 @@ from tldw_Server_API.app.core.Usage import quota_checks, quota_resolver
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
 
 STORAGE_QUOTA_KEY = "limits.storage_quota_mb"
+_NATIVE_STORAGE_DIRECTORIES = {"chat_assets", DatabasePaths.SECTION_AUDIO_SUBDIR}
+
+
+async def _run_blocking_with_lock(func: Callable[[], None]) -> None:
+    """Drain a blocking filesystem call before cancellation releases the caller's lock."""
+    running = asyncio.create_task(asyncio.to_thread(func))
+    cancelled = False
+    while not running.done():
+        try:
+            await asyncio.shield(running)
+        except asyncio.CancelledError:
+            cancelled = True
+    await running
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 def quota_view(used_mb: float, quota_mb: Optional[int]) -> dict[str, Any]:
@@ -76,17 +96,29 @@ async def resolved_storage_quota_mb(
     return None if value is None else int(value)
 
 
-async def with_resolved_storage_quota(user: dict[str, Any]) -> dict[str, Any]:
+async def with_resolved_storage_quotas(users: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep export order and per-user quota resolution while reading the native ledger in batches."""
+    ids = [uid for user in users if (uid := quota_checks.as_quota_user_id(user.get("id"))) is not None]
+    usage = await (await get_storage_service()).native_usage_by_user(ids) if ids else {}
+    return [await with_resolved_storage_quota(user, native_by_user=usage) for user in users]
+
+
+async def with_resolved_storage_quota(
+    user: dict[str, Any], *, native_by_user: dict[int, dict[str, int]] | None = None
+) -> dict[str, Any]:
     """A copy of a users row whose storage_quota_mb is the enforced value, not the legacy column."""
     row = dict(user)
     row["storage_quota_mb"] = await resolved_storage_quota_mb(row.get("id"))
-    uid = quota_checks.as_quota_user_id(row.get('id'))
+    uid = quota_checks.as_quota_user_id(row.get("id"))
     if uid is not None:
-        native = await (await get_storage_service()).native_usage(uid)
-        legacy = float(row.get('legacy_storage_used_mb', row.get('storage_used_mb', 0.0)) or 0.0)
-        row['legacy_storage_used_mb'] = legacy
-        row['native_storage_used_mb'] = native['bytes'] / 1048576
-        row['storage_used_mb'] = legacy + row['native_storage_used_mb']
+        if native_by_user is None:
+            native = await (await get_storage_service()).native_usage(uid)
+        else:
+            native = native_by_user[uid]
+        legacy = float(row.get("legacy_storage_used_mb", row.get("storage_used_mb", 0.0)) or 0.0)
+        row["legacy_storage_used_mb"] = legacy
+        row["native_storage_used_mb"] = native["bytes"] / 1048576
+        row["storage_used_mb"] = legacy + row["native_storage_used_mb"]
     return row
 
 
@@ -149,11 +181,81 @@ class StorageQuotaService:
         for record in unlinks:
             self._unlink_voice_clone_file(record)
 
+    async def register_media_original(
+        self, user_id: int, media_db: Any, *, media_id: int, file_size: int, **metadata: Any,
+    ) -> None:
+        """Charge and publish one staged original while serializing competing owner writes."""
+        if not self._initialized:
+            await self.initialize()
+        if isinstance(self.db_pool, _TransactionBoundPool):
+            raise StorageError("Original registration requires an independent accounting transaction")
+        if file_size < 0:
+            raise ValueError("Negative original file size")
+        async with self._accounting_transaction() as bound:
+            denied = await bound._account_original(user_id, media_db, media_id, file_size)
+            if denied is None:
+                # Keep the file copy outside the lock. A failed registration
+                # rolls back the pending charge.
+                media_db.insert_media_file(
+                    media_id=media_id, file_type="original", file_size=file_size,
+                    replace_original=True, **metadata,
+                )
+        # Preserve any repair of a prior interrupted admission before refusing this one.
+        if denied is not None:
+            raise denied
+
+    async def reconcile_media_originals(self, user_id: int, media_db: Any) -> None:
+        """Repair an interrupted accounting commit from the owner's active MediaFiles."""
+        if not self._initialized:
+            await self.initialize()
+        async with self._accounting_transaction() as bound:
+            await bound._account_original(user_id, media_db, 0, None)
+
+    async def _account_original(
+        self, user_id: int, media_db: Any, media_id: int, file_size: int | None,
+    ) -> QuotaExceededError | None:
+        """Rebuild this component without replacing unrelated usage or counting old versions."""
+        from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_files_repository import (
+            MediaFilesRepository,
+        )
+
+        if self.db_pool is None:
+            raise StorageError("Original accounting requires an initialized database pool")
+        repo = await self.get_generated_files_repo()
+        await repo.lock_quota_scopes(user_id=user_id, org_id=None, team_id=None)
+        recorded = await original_usage(self.db_pool, user_id)
+        if recorded is None:
+            raise UserNotFoundError(str(user_id))
+        total, charged = recorded
+        active, previous = MediaFilesRepository.from_legacy_db(media_db).original_usage_bytes(user_id, media_id)
+        retained = active if file_size is None else active - previous + file_size
+        unrelated = max(0, total - charged)
+        denied = None
+        if file_size is not None:
+            native = await self.native_usage(user_id)
+            limit = await quota_resolver.uncached_user_quota(user_id, STORAGE_QUOTA_KEY, db_pool=self.db_pool)
+            projected = (unrelated + retained + native["bytes"]) / 1048576
+            if limit is not None and projected > limit:
+                denied = QuotaExceededError(projected, limit)
+                retained = active
+        if retained != charged or total < charged:
+            gateway = VersionedUserWriteGateway("postgres" if self.db_pool.pool is not None else "sqlite")
+            await set_original_usage(
+                self.db_pool, user_id, gateway=gateway, total_bytes=unrelated + retained, original_bytes=retained,
+            )
+        return denied
+
     async def native_usage(self, user_id: int) -> dict[str, int]:
         """Read the native ledger fresh even when legacy usage is cached."""
         if not self._initialized:
             await self.initialize()
         return await NativeQuotaReservationStore(self.db_pool).usage(user_id=user_id)
+
+    async def native_usage_by_user(self, user_ids: list[int]) -> dict[int, dict[str, int]]:
+        """Read fresh native usage for an export without populating the legacy usage cache."""
+        if not self._initialized:
+            await self.initialize()
+        return await NativeQuotaReservationStore(self.db_pool).usage_by_user(user_ids)
 
     async def reserve_native_bytes(
         self, owner: NativeQuotaOwner, candidate_key: str, bytes_count: int,
@@ -224,9 +326,14 @@ class StorageQuotaService:
     async def _with_native_usage(self, user_id: int, legacy: dict[str, Any]) -> dict[str, Any]:
         """Combine cached/scanned legacy bytes with current retained reservations once."""
         native = await self.native_usage(user_id)
-        total_bytes = legacy['total_bytes'] + native['bytes']
+        user = await self._get_user_storage_info(user_id)
+        if not user:
+            raise UserNotFoundError(str(user_id))
+        originals = int(user.get("retained_media_bytes") or 0)
+        legacy_bytes = legacy["total_bytes"] + originals
+        total_bytes = legacy_bytes + native["bytes"]
         total_mb = total_bytes / 1048576
-        return {**legacy, 'legacy_bytes': legacy['total_bytes'], 'legacy_mb': legacy['total_bytes'] / 1048576,
+        return {**legacy, 'legacy_bytes': legacy_bytes, 'legacy_mb': legacy_bytes / 1048576,
                 'native_bytes': native['bytes'], 'native_mb': native['bytes'] / 1048576,
                 'total_bytes': total_bytes, 'total_mb': round(total_mb, 2),
                 **quota_view(total_mb, await resolved_storage_quota_mb(user_id, db_pool=self._quota_db_pool))}
@@ -290,12 +397,8 @@ class StorageQuotaService:
         total_bytes = size_bytes + chroma_bytes
         total_mb = total_bytes / (1024 * 1024)
 
-        # Existence check only; the quota itself comes from the resolver, not this column.
-        user_info = await self._get_user_storage_info(user_id)
-        if not user_info:
-            raise UserNotFoundError(f"User {user_id}")
-
-        # Update database if requested
+        # The scan excludes the retained tree. Add its authoritative component
+        # in the update itself so a concurrent admission cannot be overwritten.
         if update_database:
             async with self.db_pool.transaction() as conn:
                 gateway = VersionedUserWriteGateway(
@@ -306,7 +409,7 @@ class StorageQuotaService:
                         conn,
                         user_id=user_id,
                         profile_visible_fields=("storage_used_mb",),
-                        statement="UPDATE users SET storage_used_mb = $1 WHERE id = $2",
+                        statement="UPDATE users SET storage_used_mb = $1 + retained_media_bytes / 1048576.0 WHERE id = $2",
                         parameters=(total_mb, user_id),
                     )
                 else:
@@ -314,7 +417,7 @@ class StorageQuotaService:
                         conn,
                         user_id=user_id,
                         profile_visible_fields=("storage_used_mb",),
-                        statement="UPDATE users SET storage_used_mb = ? WHERE id = ?",
+                        statement="UPDATE users SET storage_used_mb = ? + retained_media_bytes / 1048576.0 WHERE id = ?",
                         parameters=(total_mb, user_id),
                     )
 
@@ -364,15 +467,12 @@ class StorageQuotaService:
         if not self._initialized:
             await self.initialize()
 
-        # Check cache first (usage only; the quota is resolved fresh on every call)
-        cache_key = f"quota:{user_id}"
-        current_mb = self.quota_cache.get(cache_key)
-        if current_mb is None:
-            user_info = await self._get_user_storage_info(user_id)
-            if not user_info:
-                raise UserNotFoundError(f"User {user_id}")
-            current_mb = float(user_info["storage_used_mb"])
-            self.quota_cache[cache_key] = current_mb
+        # Other processes can replace retained files during the cache lifetime.
+        user_info = await self._get_user_storage_info(user_id)
+        if not user_info:
+            raise UserNotFoundError(f"User {user_id}")
+        current_mb = float(user_info["storage_used_mb"])
+        self.quota_cache[f"quota:{user_id}"] = current_mb
         legacy_mb = current_mb
         native_mb = (await self.native_usage(user_id))['bytes'] / 1048576
         current_mb += native_mb
@@ -552,12 +652,17 @@ class StorageQuotaService:
     def _calculate_directory_size(self, path: str, exclude_native: bool = False) -> int:
         """Calculate directory size (runs in thread pool)."""
         total = 0
-        path_obj = Path(path)
+        path_obj = Path(path).expanduser().resolve()
         if not path_obj.exists():
             return 0
+        from tldw_Server_API.app.core.Storage import media_storage_root
+
+        managed = media_storage_root() / path_obj.name / "media"
         try:
             for entry in path_obj.rglob('*'):
-                if exclude_native and entry.relative_to(path_obj).parts[0] == 'chat_assets':
+                if entry.parent.parent == managed and entry.name.startswith("original"):
+                    continue
+                if exclude_native and entry.relative_to(path_obj).parts[0] in _NATIVE_STORAGE_DIRECTORIES:
                     continue
                 if entry.is_file():
                     try:
@@ -632,7 +737,7 @@ class StorageQuotaService:
             return breakdown
         try:
             for entry in path_obj.rglob('*'):
-                if entry.relative_to(path_obj).parts[0] == 'chat_assets':
+                if entry.relative_to(path_obj).parts[0] in _NATIVE_STORAGE_DIRECTORIES:
                     continue
                 if entry.is_file():
                     try:
@@ -793,7 +898,7 @@ class StorageQuotaService:
     async def _get_user_storage_info(self, user_id: int) -> Optional[dict[str, Any]]:
         """Get user storage info from the database."""
         return await self.db_pool.fetchone(
-            "SELECT storage_used_mb FROM users WHERE id = ?",
+            "SELECT storage_used_mb, retained_media_bytes FROM users WHERE id = ?",
             user_id
         )
 
@@ -914,11 +1019,8 @@ class StorageQuotaService:
         has_team_quota = True
         if team_id:
             repo = await self.get_storage_quotas_repo()
-            can_allocate, reason = await repo.can_allocate(
-                new_bytes, team_id=team_id
-            )
-            has_team_quota = can_allocate
             team_info = await repo.check_quota_status(team_id=team_id)
+            has_team_quota, reason = evaluate_storage_allocation(team_info, new_bytes)
             team_info["reason"] = reason
 
         # Check org quota if applicable
@@ -926,11 +1028,8 @@ class StorageQuotaService:
         has_org_quota = True
         if org_id:
             repo = await self.get_storage_quotas_repo()
-            can_allocate, reason = await repo.can_allocate(
-                new_bytes, org_id=org_id
-            )
-            has_org_quota = can_allocate
             org_info = await repo.check_quota_status(org_id=org_id)
+            has_org_quota, reason = evaluate_storage_allocation(org_info, new_bytes)
             org_info["reason"] = reason
 
         # Combined check
@@ -958,13 +1057,14 @@ class StorageQuotaService:
             if raise_on_exceed:
                 level = combined_info["blocking_level"]
                 if level == "user":
-                    used_mb = user_info.get("projected_usage_mb") or 0
-                    quota_mb = user_info.get("quota_mb") or 0
+                    # Summary values are rounded for display; the exception carries actual usage.
+                    used_mb = user_info["legacy_usage_mb"] + user_info["native_usage_mb"]
+                    quota_mb = user_info["quota_mb"]
                 else:
                     pool = team_info if level == "team" else org_info
-                    used_mb = (pool.get("used_mb") or 0) + new_bytes / (1024 * 1024)
+                    used_mb = pool.get("used_mb") or 0
                     quota_mb = pool.get("quota_mb") or 0
-                raise QuotaExceededError(used_mb, quota_mb)
+                raise QuotaExceededError(used_mb + new_bytes / (1024 * 1024), quota_mb)
 
         return has_quota, combined_info
 
@@ -1006,6 +1106,16 @@ class StorageQuotaService:
     # Generated Files Integration
     # =========================================================================
 
+    @contextlib.asynccontextmanager
+    async def file_export_transaction(self, user_id: int):
+        """Serialize a Files registration and its quota charge under the existing owner lock."""
+        if not self._initialized:
+            await self.initialize()
+        async with self._accounting_transaction() as bound:
+            repo = await bound.get_generated_files_repo()
+            await repo.lock_quota_scopes(user_id=user_id, org_id=None, team_id=None)
+            yield bound, repo
+
     async def get_vn_generated_file(
         self, *, user_id: int, source_ref: str,
     ) -> dict[str, Any] | None:
@@ -1037,32 +1147,88 @@ class StorageQuotaService:
             raise StorageError(f"Registered VN file {record['id']} has missing or invalid bytes")
         return record
 
-    async def _register_vn_generated_file(
-        self, file_values: dict[str, Any], *, check_quota: bool,
-    ) -> dict[str, Any]:
-        """Commit a VN file and all applicable usage deltas together."""
+    @contextlib.asynccontextmanager
+    async def _vn_item_storage_transaction(
+        self, *, user_id: int, source_ref: str,
+    ) -> AsyncIterator[tuple["StorageQuotaService", AuthnzGeneratedFilesRepo]]:
+        """Serialize publication and cleanup of one owner's VN item files."""
         repo = await self.get_generated_files_repo()
-        user_id = file_values["user_id"]
         try:
-            async with repo.vn_item_transaction(user_id=user_id, source_ref=file_values["source_ref"]) as bound_repo:
-                # A separate service view keeps concurrent requests on this instance
-                # from sharing the transaction connection or uncommitted quota cache.
+            async with repo.vn_item_transaction(user_id=user_id, source_ref=source_ref) as bound_repo:
+                # Keep this transaction's quota and connection state isolated.
                 bound_service = copy.copy(self)
                 bound_service.db_pool = bound_repo.db_pool
                 bound_service._quota_db_pool = bound_repo.db_pool
                 bound_service.quota_cache = TTLCache(maxsize=1000, ttl=300)
                 bound_service.storage_cache = TTLCache(maxsize=1000, ttl=600)
-                existing = await bound_service.get_vn_generated_file(
-                    user_id=user_id, source_ref=file_values["source_ref"],
-                )
-                if existing is not None:
-                    return existing
-                await bound_repo.lock_quota_scopes(
-                    user_id=user_id, org_id=file_values["org_id"], team_id=file_values["team_id"],
-                )
-                return await bound_service._register_and_account_generated_file(file_values, check_quota=check_quota)
+                yield bound_service, bound_repo
         finally:
             self.invalidate_user_cache(user_id)
+
+    async def _register_vn_generated_file(
+        self, file_values: dict[str, Any], *, check_quota: bool,
+        publication_guard: Callable[[], object] | None = None,
+        prepare_vn_import_bytes: Callable[[], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
+        """Commit a VN file and all applicable usage deltas together."""
+        user_id, source_ref = file_values["user_id"], file_values["source_ref"]
+        async with self._vn_item_storage_transaction(user_id=user_id, source_ref=source_ref) as (bound, repo):
+            existing = await bound.get_vn_generated_file(user_id=user_id, source_ref=source_ref)
+            if existing is not None:
+                return existing
+            await repo.lock_quota_scopes(user_id=user_id, org_id=file_values["org_id"], team_id=file_values["team_id"])
+            if check_quota:
+                await bound.check_combined_quota(
+                    user_id,
+                    file_values["file_size_bytes"],
+                    org_id=file_values["org_id"],
+                    team_id=file_values["team_id"],
+                    raise_on_exceed=True,
+                )
+            if publication_guard is not None:
+                publication_guard()
+            if prepare_vn_import_bytes is not None:
+                await prepare_vn_import_bytes()
+                if publication_guard is not None:
+                    publication_guard()
+            return await bound._register_and_account_generated_file(file_values, check_quota=False)
+
+    async def discard_vn_import_file(
+        self, *, user_id: int, source_ref: str, storage_path: str,
+        require_owned_file: Callable[[dict[str, Any]], Awaitable[None] | None],
+        remove_bytes: Callable[[], None],
+        require_delivery: Callable[[], None] | None = None,
+    ) -> int | None:
+        """Resolve and remove an interrupted registration under its publication lock."""
+        if not is_vn_item_source_ref(SOURCE_FEATURE_VN_ASSETS, source_ref):
+            raise StorageError("Invalid VN import file source")
+        async with self._vn_item_storage_transaction(user_id=user_id, source_ref=source_ref) as (bound, repo):
+            record = await repo.get_file_by_source_ref(
+                user_id=user_id, source_feature=SOURCE_FEATURE_VN_ASSETS, source_ref=source_ref,
+            )
+            if require_delivery is not None:
+                require_delivery()
+            if record is not None:
+                if record["storage_path"] != storage_path:
+                    raise StorageError("VN import file registration changed")
+                locked = await bound._locked_generated_file_records(repo, [record])
+                if locked:
+                    record = locked[0]
+                    if record["storage_path"] != storage_path:
+                        raise StorageError("VN import file registration changed")
+                    verified = require_owned_file(record)
+                    if inspect.isawaitable(verified):
+                        await verified
+                    if not await bound._unregister_generated_file_record(repo, record, hard_delete=True):
+                        raise StorageError("VN import file registration could not be removed")
+                else:
+                    record = None
+            if await repo.get_live_file_by_storage_path(user_id=user_id, storage_path=storage_path) is not None:
+                raise StorageError("VN import file storage is still referenced")
+            if require_delivery is not None:
+                require_delivery()
+            await _run_blocking_with_lock(remove_bytes)
+            return int(record["id"]) if record else None
 
     async def register_generated_file(
         self,
@@ -1085,6 +1251,9 @@ class StorageQuotaService:
         expires_at: Optional[datetime] = None,
         retention_policy: str = "user_default",
         check_quota: bool = True,
+        file_uuid: str | None = None,
+        publication_guard: Callable[[], object] | None = None,
+        prepare_vn_import_bytes: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """
         Register a generated file and update storage usage.
@@ -1146,8 +1315,13 @@ class StorageQuotaService:
             "retention_policy": retention_policy,
         }
 
+        if file_uuid is not None:
+            file_values["file_uuid"] = file_uuid
         if is_vn_item_source_ref(source_feature, source_ref):
-            return await self._register_vn_generated_file(file_values, check_quota=check_quota)
+            return await self._register_vn_generated_file(
+                file_values, check_quota=check_quota, publication_guard=publication_guard,
+                prepare_vn_import_bytes=prepare_vn_import_bytes,
+            )
         async with self._accounting_transaction() as bound:
             repo = await bound.get_generated_files_repo()
             await repo.lock_quota_scopes(user_id=user_id, org_id=org_id, team_id=team_id)
@@ -1250,14 +1424,18 @@ class StorageQuotaService:
     ) -> list[dict[str, Any]]:
         """Reread the same authorized IDs after locking all quota owners in stable order."""
         selected = {int(record["id"]): record for record in file_records if record.get("id")}
-        current = {}
-        for file_id, selected_record in sorted(selected.items()):
-            record = await files_repo.get_file_by_id(file_id)
-            if record is None:
-                continue
-            if record["user_id"] != selected_record["user_id"]:
+
+        async def read_records(ids: list[int]) -> dict[int, dict[str, Any]]:
+            """Fetch each snapshot in one query, including the single-record paths."""
+            if len(ids) == 1:
+                record = await files_repo.get_file_by_id(ids[0])
+                return {ids[0]: record} if record is not None else {}
+            return {row["id"]: row for row in await files_repo.get_files_by_ids(ids)}
+
+        current = await read_records(sorted(selected))
+        for file_id, record in current.items():
+            if record["user_id"] != selected[file_id]["user_id"]:
                 raise StorageError("generated_file_owner_changed")
-            current[file_id] = record
         if not current:
             return []
         users = sorted({int(record["user_id"]) for record in current.values()})
@@ -1270,14 +1448,73 @@ class StorageQuotaService:
         for team_id in teams:
             await files_repo.lock_quota_scopes(user_id=users[0], org_id=None, team_id=team_id)
         locked = []
-        for file_id, previous in current.items():
-            record = await files_repo.get_file_by_id(file_id)
-            if record is None:
-                continue
+        refreshed = await read_records(sorted(current))
+        for file_id, record in sorted(refreshed.items()):
+            previous = current[file_id]
             if any(record.get(field) != previous.get(field) for field in ("user_id", "org_id", "team_id")):
                 raise StorageError("generated_file_quota_scope_changed")
             locked.append(record)
         return locked
+
+    @contextlib.asynccontextmanager
+    async def _purge_transaction(
+        self, selected: dict[str, Any],
+    ) -> AsyncIterator[tuple["StorageQuotaService", AuthnzGeneratedFilesRepo, dict[str, Any] | None]]:
+        """Reread the selected registration under the publication and quota owner locks."""
+        user_id = selected["user_id"]
+        ref = selected.get("source_ref")
+        if isinstance(ref, str) and is_vn_item_source_ref(selected.get("source_feature") or "", ref):
+            transaction = self._vn_item_storage_transaction(user_id=user_id, source_ref=ref)
+        else:
+            transaction = self.file_export_transaction(user_id)
+        async with transaction as (bound, repo):
+            current = await bound._locked_generated_file_records(repo, [selected])
+            if current and current[0]["uuid"] != selected["uuid"]:
+                raise StorageError("Generated file changed during deletion")
+            yield bound, repo, current[0] if current else None
+
+    async def purge_generated_files(
+        self, records: list[dict[str, Any]], *, trash_only: bool = False,
+    ) -> int:
+        """Retire each authorized file independently so a bulk request can safely retry."""
+        from tldw_Server_API.app.services.storage_cleanup_service import (
+            _mark_tts_history_artifact_deleted,
+            remove_unshared_file_bytes,
+        )
+
+        if isinstance(self.db_pool, _TransactionBoundPool):
+            raise StorageError("Permanent deletion requires an independent commit")
+        deleted = 0
+        for selected in sorted(records, key=lambda row: row["id"]):
+            file_id = selected["id"]
+            # Commit a non-restorable trash entry BEFORE any filesystem operation.
+            async with self._purge_transaction(selected) as (bound, repo, current):
+                if not current:
+                    continue
+                if not current["is_deleted"]:
+                    if trash_only:
+                        raise StorageError("File is no longer in trash")
+                    if not await bound._unregister_generated_file_record(repo, current, hard_delete=False):
+                        raise StorageError("Could not move generated file to trash")
+                if current.get("retention_policy") != RETENTION_POLICY_PURGE_PENDING:
+                    await repo.update_file(
+                        file_id, user_id=current["user_id"], retention_policy=RETENTION_POLICY_PURGE_PENDING,
+                    )
+
+            # If unlink or the final commit fails, the entry remains available for retry.
+            async with self._purge_transaction(selected) as (_, repo, pending):
+                if not pending:
+                    continue
+                if not pending["is_deleted"] or pending["retention_policy"] != RETENTION_POLICY_PURGE_PENDING:
+                    raise StorageError("File is no longer pending removal")
+                await remove_unshared_file_bytes(repo, pending)
+                if not await repo.hard_delete_file(file_id):
+                    raise StorageError("Could not finalize generated file removal")
+
+            deleted += 1
+            if pending["file_category"] == FILE_CATEGORY_TTS_AUDIO:
+                await asyncio.to_thread(_mark_tts_history_artifact_deleted, pending["user_id"], file_id)
+        return deleted
 
     async def unregister_generated_file(
         self,
@@ -1306,7 +1543,7 @@ class StorageQuotaService:
 
         user_id = file_record.get("user_id")
         source_ref = file_record.get("source_ref")
-        if is_vn_item_source_ref(file_record.get("source_feature"), source_ref):
+        if source_ref is not None and is_vn_item_source_ref(file_record.get("source_feature") or "", source_ref):
             try:
                 async with files_repo.vn_item_transaction(user_id=user_id, source_ref=source_ref) as bound_repo:
                     current = await self._locked_generated_file_records(bound_repo, [file_record])

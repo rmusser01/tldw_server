@@ -318,6 +318,7 @@ def test_character_image_reads_leave_event_loop_and_release_operation(
     corrupt: bool,
 ) -> None:
     """Image work moves to a worker and retains request-owned cleanup, including errors."""
+    from tldw_Server_API.app.api.v1.utils import chat_message_images
     from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
     from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import current_connection_state
 
@@ -332,7 +333,7 @@ def test_character_image_reads_leave_event_loop_and_release_operation(
     returned = []
     republished = []
     original_verify = character_chat_sessions._verify_chat_ownership
-    original_read = character_chat_sessions.read_messages_with_images
+    original_read = chat_message_images.read_messages_with_images
 
     def verify(*args: Any, **kwargs: Any) -> None:
         original_verify(*args, **kwargs)

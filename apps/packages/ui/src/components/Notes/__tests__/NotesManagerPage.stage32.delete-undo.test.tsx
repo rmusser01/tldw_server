@@ -1,6 +1,6 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
@@ -201,7 +201,12 @@ describe("NotesManagerPage stage 32 delete undo", () => {
     mockClearSetting.mockResolvedValue(undefined)
   })
 
-  it("moves a note to Trash without asking and restores it from the inline Undo", async () => {
+  it.each([
+    { offerState: "stays open", dismiss: false },
+    { offerState: "is dismissed before the restore returns", dismiss: true }
+  ])("reports one restore when the inline Undo offer $offerState", async ({ dismiss }) => {
+    let finishRestore!: () => void
+    const pendingRestore = new Promise<void>((resolve) => { finishRestore = resolve })
     mockBgRequest.mockImplementation(async (request: { path?: string; method?: string }) => {
       const path = String(request.path || "")
       const method = String(request.method || "GET").toUpperCase()
@@ -250,6 +255,7 @@ describe("NotesManagerPage stage 32 delete undo", () => {
         }
       }
       if (path.startsWith("/api/v1/notes/note-undo/restore?expected_version=2") && method === "POST") {
+        await pendingRestore
         return {
           id: "note-undo",
           title: "Undo note",
@@ -275,9 +281,12 @@ describe("NotesManagerPage stage 32 delete undo", () => {
       )
       expect(restoreCalled).toBe(true)
     })
-    expect(mockMessageSuccess).toHaveBeenCalledWith("Note restored")
+    if (dismiss) fireEvent.click(screen.getByTestId("notes-undo-dismiss"))
+    finishRestore()
+    await waitFor(() => expect(mockMessageSuccess).toHaveBeenCalledWith("Note restored"))
     expect(mockConfirmDanger).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByTestId("notes-undo-undo")).not.toBeInTheDocument())
+    expect(within(screen.getByTestId("notes-undo")).getByRole("status")).toBeEmptyDOMElement()
   })
 
   it("looks up deleted versions across paginated trash results", async () => {

@@ -1,8 +1,13 @@
 import React from "react"
 import { CopyOutlined, ExportOutlined } from "@ant-design/icons"
-import { Button, Card, Empty, Space, Spin, Tag, Typography, message } from "antd"
+import { Button, Card, Space, Tag, Typography, message } from "antd"
+import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
 
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
+import { EmptyState } from "@/components/ui/feedback/EmptyState"
+import { LoadingState } from "@/components/ui/feedback/LoadingState"
+import { Alert } from "@/components/ui/primitives/Alert"
 import { useCloneWorkspace, useSharedWithMe } from "@/hooks/useSharing"
 import {
   ACCESS_LEVEL_COLORS,
@@ -10,18 +15,25 @@ import {
   type AccessLevel
 } from "@/types/sharing"
 
-const { Paragraph, Text } = Typography
+const { Text } = Typography
 
 const isValidAccessLevel = (accessLevel: string): accessLevel is AccessLevel =>
   Object.prototype.hasOwnProperty.call(ACCESS_LEVEL_LABELS, accessLevel) &&
   Object.prototype.hasOwnProperty.call(ACCESS_LEVEL_COLORS, accessLevel)
 
 export const SharedWithMe: React.FC = () => {
+  const { t } = useTranslation("common")
+  const announce = useAnnounce()
   const { data, isLoading, error } = useSharedWithMe()
   const cloneWorkspace = useCloneWorkspace()
   const navigate = useNavigate()
   const shares = data?.items ?? []
   const [messageApi, messageContext] = message.useMessage()
+  const loadingLabel = t("loading.title", "Loading...")
+
+  React.useEffect(() => {
+    if (isLoading) announce(loadingLabel)
+  }, [announce, isLoading, loadingLabel])
 
   const _cloneWorkspace = (shareId: number, workspaceName: string) => {
     cloneWorkspace.mutate(
@@ -43,7 +55,7 @@ export const SharedWithMe: React.FC = () => {
   if (isLoading) {
     return (
       <div className="flex min-h-[240px] items-center justify-center">
-        <Spin size="large" />
+        <LoadingState mode="spinner" size="lg" label={loadingLabel} />
       </div>
     )
   }
@@ -51,9 +63,9 @@ export const SharedWithMe: React.FC = () => {
   if (error) {
     return (
       <Card>
-        <Paragraph type="danger">
+        <Alert variant="error" className="break-words">
           {error.message || "Failed to load workspaces shared with you."}
-        </Paragraph>
+        </Alert>
       </Card>
     )
   }
@@ -61,7 +73,10 @@ export const SharedWithMe: React.FC = () => {
   if (!shares.length) {
     return (
       <Card>
-        <Empty description="No shared workspaces available yet." />
+        <EmptyState
+          variant="inline"
+          title="No shared workspaces available yet."
+        />
       </Card>
     )
   }

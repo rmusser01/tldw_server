@@ -5,6 +5,7 @@ import base64
 import contextlib
 import inspect
 import json
+import sqlite3
 import time
 from collections.abc import Mapping
 from typing import Any, Optional
@@ -14,6 +15,11 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from loguru import logger
 from starlette import status
 
+import tldw_Server_API.app.core.Audio.tts_service as _tts_service
+import tldw_Server_API.app.core.Storage.generated_file_helpers as _generated_file_helpers
+import tldw_Server_API.app.core.TTS.gateway_preflight as _gateway_preflight
+import tldw_Server_API.app.core.TTS.tts_config as _tts_config
+import tldw_Server_API.app.core.TTS.utils as _utils
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequireRole,
     TokenScopeGuard,
@@ -35,11 +41,13 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, Stora
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Provider_Credentials.byok_helpers import derive_trusted_credential_scope
 from tldw_Server_API.app.core.Provider_Credentials.byok_runtime import ByokResolutionError
+from tldw_Server_API.app.core.TTS import kokoro_starter_mixes
 from tldw_Server_API.app.core.TTS.adapter_registry import canonicalize_tts_backend
 from tldw_Server_API.app.core.TTS.gateway_preflight import (
     gateway_route_provenance,
@@ -68,11 +76,6 @@ from tldw_Server_API.app.core.TTS.utils import (
     tts_jobs_queue,
 )
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
-import tldw_Server_API.app.core.Audio.tts_service as _tts_service
-import tldw_Server_API.app.core.Storage.generated_file_helpers as _generated_file_helpers
-import tldw_Server_API.app.core.TTS.gateway_preflight as _gateway_preflight
-import tldw_Server_API.app.core.TTS.tts_config as _tts_config
-import tldw_Server_API.app.core.TTS.utils as _utils
 
 _AUDIO_TTS_NONCRITICAL_EXCEPTIONS = (
     OSError,
@@ -229,6 +232,21 @@ def _tts_catalog_user_id(principal: AuthPrincipal | None) -> int | None:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authenticated user identity is invalid",
         ) from exc
+
+
+async def _with_kokoro_mixes(
+    voices: dict[str, list[dict[str, Any]]], user_id: int | None
+) -> dict[str, list[dict[str, Any]]]:
+    """Return ``voices`` with starter and the caller's saved Kokoro mixes appended (input not mutated)."""
+    if "kokoro" not in voices:
+        return voices
+    ids = {v["id"] for v in voices["kokoro"]}
+    try:
+        mixes = await asyncio.to_thread(kokoro_starter_mixes.mix_catalog_entries, user_id, ids)
+    except (DatabaseError, sqlite3.Error, OSError, ValueError):
+        logger.warning("Saved voice mix lookup failed; listing starter mixes only")
+        mixes = await asyncio.to_thread(kokoro_starter_mixes.mix_catalog_entries, None, ids)
+    return {**voices, "kokoro": [*voices["kokoro"], *mixes]}
 
 
 _AUDIO_CONTENT_TYPE_MAP = {
@@ -640,7 +658,7 @@ async def create_speech_job(
             voice=resolved.voice,
             allow_fallback=resolved.allow_fallback,
         )
-        payload = {
+        payload: dict[str, object] = {
             "speech_request": speech_request_payload,
         }
     else:
@@ -662,7 +680,7 @@ async def create_speech_job(
             "credential_scope": credential_scope,
         }
     # Force non-streaming in jobs worker.
-    payload["speech_request"]["stream"] = False
+    speech_request_payload["stream"] = False
 
     job = jm.create_job(
         domain="audio",
@@ -1231,8 +1249,7 @@ async def create_speech(
     finally:
         await _close_speech_iterator(speech_iter)
 
-    # Drop any internal boundary markers if present
-    audio_bytes = bytes(all_audio_bytes).replace(b"--final_boundary_for_non_streamed--", b"")
+    audio_bytes = bytes(all_audio_bytes)
 
     if not audio_bytes:
         logger.error("Non-streaming generation resulted in empty audio data.")
@@ -1529,7 +1546,13 @@ async def list_tts_providers(
 
     try:
         capabilities = await tts_service.get_capabilities()
-        voices = await tts_service.list_voices()
+        project_voices = getattr(tts_service, "voices_from_capabilities", None)
+        # Legacy services provide a separate catalog and omit voices from capabilities.
+        if callable(project_voices):
+            voices = project_voices(capabilities)
+        else:
+            voices = await tts_service.list_voices()
+        voices = await _with_kokoro_mixes(voices, _tts_catalog_user_id(principal))
         gateway_catalog = getattr(tts_service, "get_gateway_provider_catalog", None)
         if callable(gateway_catalog):
             dynamic = await gateway_catalog(user_id=_tts_catalog_user_id(principal))
@@ -1711,7 +1734,9 @@ async def list_tts_voices(
                     if (catalog_format or "").strip().lower() == "openai":
                         return _build_openai_voice_catalog(result)
                     return result
-        all_voices = await tts_service.list_voices()
+        all_voices = await _with_kokoro_mixes(
+            await tts_service.list_voices(), _tts_catalog_user_id(principal)
+        )
         if provider:
             key = provider.lower()
             if key in all_voices:

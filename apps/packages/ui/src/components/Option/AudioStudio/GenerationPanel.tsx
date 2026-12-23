@@ -6,6 +6,8 @@ import { useAudioStudioStore } from '@/store/audio-studio';
 import { getAudioStudioSpeechProviders, getAudioStudioVoices } from '@/services/audio-studio';
 import { useAudioStudioGenerationActions } from './useAudioStudioGenerationActions';
 import { useAudioStudioSession } from './AudioStudioSession';
+import { READY_EXPORT_JOB_TYPE } from './audioStudioAdmission';
+import { ReadyExportJobStatus } from './ReadyExportPanel';
 import {
   isAudioStudioJobActive,
   useAudioStudioJobs,
@@ -20,6 +22,7 @@ export const GenerationPanel: React.FC = () => {
   const generation = useAudioStudioGenerationActions();
   const jobs = useAudioStudioJobs(project?.project_id ?? null);
   const retry = useRetryAudioStudioAdmission(project?.project_id ?? null);
+  const legacyIntent = retry.intent?.kind === 'ready_export' ? undefined : retry.intent;
   const cancel = useCancelAudioStudioJob(project?.project_id ?? null);
   const speech = (project?.settings.speech ?? {}) as Record<string, string>;
   const providers = useQuery({
@@ -123,7 +126,7 @@ export const GenerationPanel: React.FC = () => {
           Boolean(generation.speechDisabledReason) ||
           generation.isPending ||
           jobs.isLoading ||
-          (jobs.data ?? []).some((job) => isAudioStudioJobActive(job.status))
+          (jobs.data ?? []).some((job) => job.job_type !== READY_EXPORT_JOB_TYPE && isAudioStudioJobActive(job.status))
         }
         title={
           project?.workflow === 'music'
@@ -150,17 +153,17 @@ export const GenerationPanel: React.FC = () => {
           retained.
         </p>
       ) : null}
-      {retry.intent ? (
+      {legacyIntent ? (
         <div role="status" className="text-xs">
           <p>
-            Pending {retry.intent.kind} admission for {retry.intent.body.target_resource_id}. Its
+            Pending {legacyIntent.kind} admission for {legacyIntent.body.target_resource_id}. Its
             identity is retained across reloads.
           </p>
-          {!retry.intent.job_id ? (
+          {!legacyIntent.job_id ? (
             <Button
               disabled={retry.isPending}
               onClick={() => {
-                if (retry.intent) void retry.mutateAsync(retry.intent.body).catch(() => {});
+                void retry.mutateAsync(legacyIntent.body).catch(() => {});
               }}
             >
               Retry pending admission
@@ -176,36 +179,26 @@ export const GenerationPanel: React.FC = () => {
           Jobs could not load. <Button onClick={() => void jobs.refetch()}>Reload jobs</Button>
         </p>
       ) : null}
-      {(jobs.data ?? []).map((job) => (
-        <div key={job.job_id} className="rounded border border-border p-2 text-xs">
-          <p>
-            {job.job_type}: {job.status} — {job.target_resource_id}
-          </p>
-          <p className="break-all">{job.job_id}</p>
-          {job.error ? (
-            <p role="alert">
-              {job.error} Your text and earlier audio are retained. Correct the settings and
-              generate the section again.
-            </p>
-          ) : null}
-          {job.status === 'skipped' ? (
-            <p>
-              The project changed before this job ran. Save and generate the intended section again.
-            </p>
-          ) : null}
-          {job.status === 'queued' ? (
-            <Button
-              size="small"
-              disabled={cancel.isPending}
-              onClick={() => {
-                void cancel.mutateAsync(job.job_id).catch(() => {});
-              }}
-            >
+      {(jobs.data ?? []).map((job) => {
+        return (
+          <div key={job.job_id} className="rounded border border-border p-2 text-xs">
+            {job.job_type === READY_EXPORT_JOB_TYPE ? <ReadyExportJobStatus job={job} sections={project?.sections} /> : <>
+              <p>{job.job_type}: {job.status} — {job.target_resource_id}</p>
+              <p className="break-all">{job.job_id}</p>
+              {job.error && <p role="alert">
+                {job.error} Your text and earlier audio are retained. Correct the settings and generate the section again.
+              </p>}
+              {job.status === 'skipped' && <p>
+                The project changed before this job ran. Save and generate the intended section again.
+              </p>}
+            </>}
+            {job.status === 'queued' && <Button size="small" disabled={cancel.isPending}
+              onClick={() => { void cancel.mutateAsync(job.job_id).catch(() => {}); }}>
               Cancel queued job
-            </Button>
-          ) : null}
-        </div>
-      ))}
+            </Button>}
+          </div>
+        );
+      })}
       {cancel.isError ? (
         <p role="alert">
           Cancellation was not applied; the job may already have started. Reload its status.

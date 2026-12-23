@@ -239,6 +239,7 @@ describe("NotesGraphWorkspace NL-11 review", () => {
       centredOnDrawnNode.push(lastCanvasProps().graph.nodes.some((node) => node.id === nodeId))
     })
     renderWorkspace()
+    fireEvent.click(screen.getByRole("button", { name: /^Filters/ }))
     fireEvent.click(screen.getByRole("checkbox", { name: "Linked notes only" }))
     expect(lastCanvasProps().graph.nodes.map((node) => node.id)).not.toContain("note:c")
 

@@ -9,9 +9,12 @@ import { EditMessageForm } from "./EditMessageForm"
 import { Popover, Tooltip } from "antd"
 import {
   CheckIcon,
+  ChevronLeft,
+  ChevronRight,
   CopyIcon,
   Pen,
   PlayIcon,
+  RotateCcw,
   Square,
   CornerUpLeft,
   Trash2,
@@ -25,6 +28,7 @@ import { DocumentProcessingTurn } from "./DocumentProcessingTurn"
 import { buildChatTextClass } from "@/utils/chat-style"
 import { IconButton } from "../IconButton"
 import { useUiModeStore } from "@/store/ui-mode"
+import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
 import { useStoreMessageOption } from "@/store/option"
 import type { MessageMetadataExtra } from "@/store/option/types"
 import { EDIT_MESSAGE_EVENT } from "@/utils/timeline-actions"
@@ -66,6 +70,7 @@ const formatMessageTypeFallback = (messageType?: string): string => {
 }
 
 type Props = {
+  savedOriginals?: React.ReactNode
   messageView?: ChatMessageView
   message: string
   message_type?: string
@@ -75,6 +80,7 @@ type Props = {
   isBot: boolean
   name: string
   role?: "user" | "assistant" | "system"
+  ariaLabel: string
   images?: string[]
   currentMessageIndex: number
   totalMessages: number
@@ -102,10 +108,18 @@ type Props = {
   messageId?: string
   serverMessageId?: string | null
   createdAt?: number | string
+  transcriptHeading?: string
   metadataExtra?: MessageMetadataExtra
   onDelete?: () => void
   editMode?: boolean
   onEditModeChange?: (editing: boolean) => void
+  saveDisabledReason?: string | null
+  saveAndSubmitDisabledReason?: string | null
+  variants?: Array<{ id?: string; message?: string; images?: string[] }>
+  activeVariantIndex?: number
+  onSwipePrev?: () => void
+  onSwipeNext?: () => void
+  onRewindToHere?: () => void
 }
 
 export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
@@ -126,7 +140,9 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
   const { t } = useTranslation(["common", "playground"])
   const { cancel, isSpeaking, speak } = useTTS()
   const uiMode = useUiModeStore((state) => state.mode)
-  const isProMode = uiMode === "pro"
+  const [developerToolsEnabled] = useChatDeveloperTools()
+  const isWebChat = props.messageView !== undefined
+  const isProMode = isWebChat ? developerToolsEnabled : uiMode === "pro"
   const bubbleShapeClass = isAlignedView
     ? "rounded-xl border border-border px-4 py-3 w-full"
     : "shadow-sm rounded-3xl border max-w-[calc(100%-1.75rem)] px-4 py-3 rounded-br-lg"
@@ -134,7 +150,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
   // (userBubbleWidthClass); the edit form keeps the full width.
   const readBubbleShapeClass = isAlignedView
     ? bubbleShapeClass
-    : `shadow-sm rounded-3xl border ${userBubbleWidthClass(isProMode)} px-4 py-3 rounded-br-lg`
+    : `shadow-sm rounded-3xl border ${userBubbleWidthClass(isWebChat ? false : isProMode)} px-4 py-3 rounded-br-lg`
   const setReplyTarget = useStoreMessageOption((state) => state.setReplyTarget)
   const [actionsOpen, setActionsOpen] = React.useState(false)
   const actionTriggerRef = React.useRef<HTMLButtonElement>(null)
@@ -160,7 +176,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
   }, [showInlineActions])
   const replyId = props.messageId ?? props.serverMessageId ?? null
   const canReply =
-    isProMode && Boolean(replyId) && !props.message_type?.startsWith("compare")
+    (isWebChat || isProMode) && Boolean(replyId) && !props.message_type?.startsWith("compare")
   const resolvedRole = props.role ?? (props.isBot ? "assistant" : "user")
   const isSystemMessage = resolvedRole === "system"
   const systemLabel = t("playground:systemPrompt", "System prompt")
@@ -316,6 +332,18 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
           </IconButton>
         </Tooltip>
       )}
+      {props.onRewindToHere && (
+        <Tooltip
+          title={t("playground:rewindToHere", "Rewind to here")}>
+          <IconButton
+            data-testid="user-message-rewind-button"
+            onClick={props.onRewindToHere}
+            ariaLabel={t("playground:rewindToHere", "Rewind to here") as string}
+            className={`${actionButtonClass} h-11 w-11`}>
+            <RotateCcw className="w-3 h-3 text-text-subtle group-hover:text-text" />
+          </IconButton>
+        </Tooltip>
+      )}
       {props.onDelete && (
         <Tooltip title={t("delete", "Delete")}>
           <IconButton
@@ -331,6 +359,9 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
 
   return (
     <div
+      role="article"
+      aria-label={props.ariaLabel}
+      tabIndex={-1}
       data-testid="chat-message"
       data-message-view={props.messageView}
       data-role={isSystemMessage ? "system" : "user"}
@@ -338,6 +369,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
       data-message-id={props.messageId}
       data-server-message-id={props.serverMessageId}
       className={`group gap-2 relative flex w-full max-w-5xl flex-col ${isAlignedView ? "items-start" : "items-end"} justify-center ${props.messageView ? "pb-4" : "pb-2"} md:px-4 text-text ${checkWideMode ? "max-w-none" : props.messageView === "transcript" ? "max-w-[72ch]" : ""}`}>
+      {props.transcriptHeading && <h2 className="sr-only">{props.transcriptHeading}</h2>}
       <div className={`flex w-full flex-wrap items-center ${isAlignedView ? "justify-start" : "justify-end"} gap-2`}>
         <div className="flex flex-wrap items-center gap-2">
           {isSystemMessage ? (
@@ -375,6 +407,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
         </div>
       </div>
 
+      {props.savedOriginals}
       {props?.documents &&
         props?.documents.length > 0 &&
         props.documents.filter((d) => d.type === "file").length > 0 && (
@@ -416,11 +449,14 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
         <div
           dir="auto"
           data-is-not-editable={!editMode}
+          data-message-body="true"
+          data-message-id={props.messageId}
+          data-message-role={isSystemMessage ? "system" : "user"}
           className={`message-bubble ${bubbleToneClass} ${readBubbleShapeClass} prose max-w-none dark:prose-invert break-words min-h-7 prose-p:opacity-95 prose-strong:opacity-100 ${userTextClass} ${
             props.message_type && !editMode ? "italic" : ""
           }`}
           style={messageBubbleStyle}>
-          <HumanMessage message={props.message} />
+          <HumanMessage message={props.message} nestHeadings={Boolean(props.transcriptHeading)} />
         </div>
       )}
 
@@ -444,6 +480,8 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
               onSumbit={props.onEditFormSubmit}
               onClose={() => setEditMode(false)}
               isBot={props.isBot}
+              saveDisabledReason={props.saveDisabledReason}
+              saveAndSubmitDisabledReason={props.saveAndSubmitDisabledReason}
             />
           </div>
         </div>
@@ -464,9 +502,47 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
           </div>
         )}
 
-      {showInlineActions && (
-        <div className={`flex w-full ${isAlignedView ? "justify-start" : "justify-end"}`}>
-          {isProMode || props.messageView === "research" ? actionControls : (
+      {(showInlineActions || (props.variants?.length ?? 0) > 1) && (
+        <div className={`flex w-full flex-wrap items-center gap-2 ${isAlignedView ? "justify-start" : "justify-end"}`}>
+          {(props.variants?.length ?? 0) > 1 && (
+            <div
+              data-testid="user-message-variant-pager"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-1 py-0.5 text-xs text-text-muted tabular-nums"
+            >
+              <button
+                type="button"
+                data-testid="user-message-variant-prev"
+                disabled={
+                  !props.onSwipePrev ||
+                  (props.activeVariantIndex ?? (props.variants!.length - 1)) <= 0
+                }
+                onClick={props.onSwipePrev}
+                aria-label={t("playground:branch.previousVariant", "Previous branch") as string}
+                className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <ChevronLeft className="size-3.5" aria-hidden="true" />
+              </button>
+              <span className="px-1 text-[11px] font-medium">
+                {(props.activeVariantIndex ?? props.variants!.length - 1) + 1} /{" "}
+                {props.variants!.length}
+              </span>
+              <button
+                type="button"
+                data-testid="user-message-variant-next"
+                disabled={
+                  !props.onSwipeNext ||
+                  (props.activeVariantIndex ?? (props.variants!.length - 1)) >=
+                    props.variants!.length - 1
+                }
+                onClick={props.onSwipeNext}
+                aria-label={t("playground:branch.nextVariant", "Next branch") as string}
+                className="inline-flex h-7 w-7 items-center justify-center rounded hover:bg-surface2 hover:text-text disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+              >
+                <ChevronRight className="size-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+          {showInlineActions && (isProMode || props.messageView === "research" ? actionControls : (
             <Popover
               open={actionsOpen}
               afterOpenChange={focusFirstAction}
@@ -496,7 +572,7 @@ export const PlaygroundUserMessageBubble: React.FC<Props> = (props) => {
                 <MoreHorizontal className="h-3 w-3" />
               </IconButton>
             </Popover>
-          )}
+          ))}
         </div>
       )}
 

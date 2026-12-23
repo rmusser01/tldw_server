@@ -1,18 +1,94 @@
-import { App, message as staticMessage } from "antd"
-import type { MessageInstance } from "antd/es/message/interface"
+import * as antd from "antd"
+import type { ArgsProps, MessageInstance, MessageType, NoticeType, TypeOpen } from "antd/es/message/interface"
+import { useMemo, type ReactNode } from "react"
+import { useAnnounce } from "./useAnnounce"
 
-export const useAntdMessage = (): MessageInstance => {
-  const app = App.useApp()
+export type AnnouncedMessageOptions = ArgsProps & {
+  /** Spoken text for rich content. Use an empty string when inline status announces the result. */
+  announcement?: string
+}
+
+type Outcome = Exclude<NoticeType, "loading">
+type OutcomeOpen = (content: ReactNode | AnnouncedMessageOptions, ...args: [
+  duration?: Parameters<TypeOpen>[1], onClose?: Parameters<TypeOpen>[2]
+]) => MessageType
+type AnnouncingMessageInstance = Omit<MessageInstance, Outcome | "open"> &
+  Record<Outcome, OutcomeOpen> & { open(options: AnnouncedMessageOptions): MessageType }
+
+const separateAnnouncement = ({ announcement, ...options }: AnnouncedMessageOptions) => ({
+  options,
+  spoken: announcement ?? options.content
+})
+
+export const useAnnouncingMessage = (base: MessageInstance): AnnouncingMessageInstance => {
+  const announce = useAnnounce()
+
+  return useMemo(() => {
+    const speak = (kind: NoticeType | undefined, content: unknown) => {
+      if (kind !== "loading" && typeof content === "string" && content.trim()) {
+        announce(content, kind === "error" ? "assertive" : "polite")
+      }
+    }
+
+    const outcome = (kind: Outcome): OutcomeOpen => (content, ...args) => {
+      const { options, spoken } = content && typeof content === "object" && "content" in content
+        ? separateAnnouncement(content)
+        : { options: content, spoken: content }
+      const handle = base[kind](options, ...args)
+      speak(kind, spoken)
+      return handle
+    }
+
+    return {
+      info: outcome("info"),
+      success: outcome("success"),
+      warning: outcome("warning"),
+      error: outcome("error"),
+      open(config) {
+        const { options, spoken } = separateAnnouncement(config)
+        const handle = base.open(options)
+        speak(options.type, spoken)
+        return handle
+      },
+      loading: (...args) => base.loading(...args),
+      destroy: (key) => base.destroy(key)
+    }
+  }, [announce, base])
+}
+
+const resolveAntdApp = (): typeof antd.App | undefined => {
+  try {
+    return Object.prototype.hasOwnProperty.call(antd, "App") ? antd.App : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const resolveStaticMessage = (): MessageInstance => {
+  try {
+    return Object.prototype.hasOwnProperty.call(antd, "message")
+      ? antd.message
+      : ({} as MessageInstance)
+  } catch {
+    return {} as MessageInstance
+  }
+}
+
+const antdApp = resolveAntdApp()
+const useAntdAppSafe: () => Partial<ReturnType<typeof antd.App.useApp>> =
+  typeof antdApp?.useApp === "function"
+    ? antdApp.useApp
+    : () => ({})
+
+export const useAntdMessage = (): AnnouncingMessageInstance => {
+  const app = useAntdAppSafe()
   const appMessage = app?.message as Partial<MessageInstance> | undefined
-
-  if (
+  const base = (
     appMessage &&
     typeof appMessage.open === "function" &&
     typeof appMessage.success === "function" &&
     typeof appMessage.error === "function"
-  ) {
-    return appMessage as MessageInstance
-  }
+  ) ? appMessage as MessageInstance : resolveStaticMessage()
 
-  return staticMessage as MessageInstance
+  return useAnnouncingMessage(base)
 }

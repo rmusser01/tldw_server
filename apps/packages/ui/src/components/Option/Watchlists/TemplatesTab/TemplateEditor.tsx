@@ -9,9 +9,10 @@ import {
   Radio,
   Select,
   Space,
-  Tabs,
-  message
+  Tabs
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { useAntdModal } from "@/hooks/useAntdModal"
 import { useTranslation } from "react-i18next"
 import { useFetchWatchlistsQuery, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
 import { Alert } from "@/components/ui/primitives"
@@ -19,6 +20,7 @@ import { useWatchlistsStore } from "@/store/watchlists"
 import {
   composeWatchlistTemplateSection,
   createWatchlistTemplate,
+  fetchWatchlistJobs,
   fetchWatchlistRuns,
   getWatchlistTemplate,
   getWatchlistTemplateVersions,
@@ -29,12 +31,13 @@ import type {
   WatchlistTemplate,
   WatchlistTemplateCreate
 } from "@/types/watchlists"
-import { toBackendRunStatus } from "../shared/runStatus"
+import { formatRelativeTime } from "@/utils/dateFormatters"
 import {
   buildWatchlistsModalChrome,
   useWatchlistsViewport,
   WatchlistsHelpTooltip
 } from "../shared"
+import { mapWatchlistsError } from "../shared/watchlists-error"
 import { TemplateCodeEditor, type TemplateCodeEditorHandle } from "./TemplateCodeEditor"
 import { TemplateVariablesPanel } from "./TemplateVariablesPanel"
 import { TemplateSnippetPalette } from "./TemplateSnippetPalette"
@@ -54,7 +57,9 @@ import {
   type TemplateRecipeOptions
 } from "./template-recipes"
 import {
+  COMPOSER_SCHEMA_VERSION,
   createEmptyComposerAst,
+  getDefaultBlockSource,
   type ComposerAst
 } from "./composer-types"
 import {
@@ -68,6 +73,35 @@ import {
   restoreFocusToElement
 } from "../shared/focus-management"
 
+const createDefaultComposerAst = (format: "md" | "html"): ComposerAst => ({
+  schema_version: COMPOSER_SCHEMA_VERSION,
+  nodes: [
+    {
+      id: "header-1",
+      type: "HeaderBlock",
+      source: getDefaultBlockSource("HeaderBlock", format),
+      enabled: true
+    },
+    {
+      id: "intro-summary-1",
+      type: "IntroSummaryBlock",
+      source: getDefaultBlockSource("IntroSummaryBlock", format),
+      enabled: true
+    },
+    {
+      id: "item-loop-1",
+      type: "ItemLoopBlock",
+      source: getDefaultBlockSource("ItemLoopBlock", format),
+      enabled: true
+    }
+  ]
+})
+
+const isPublishedReadOnlyError = (error: unknown): boolean => {
+  const text = (error instanceof Error ? error.message : String(error || "")).toLowerCase()
+  return text.includes("published_template_read_only")
+}
+
 interface TemplateEditorProps {
   template: WatchlistTemplate | null
   open: boolean
@@ -80,32 +114,62 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
   onClose
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
+  const modal = useAntdModal()
   const selectedWatchlistId = useWatchlistsStore((s) => s.selectedWatchlistId)
   const [form] = Form.useForm()
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loadingVersion, setLoadingVersion] = useState(false)
-  const [activeTab, setActiveTab] = useState<"visual" | "editor" | "preview" | "docs">("visual")
+  const [activeTab, setActiveTab] = useState<"visual" | "editor" | "preview">("visual")
   const [authoringMode, setAuthoringMode] = useState<TemplateAuthoringMode>("basic")
+  const [showReferencePanel, setShowReferencePanel] = useState(true)
+  const [referencePanelTab, setReferencePanelTab] = useState<"variables" | "snippets">("variables")
   const [selectedVersion, setSelectedVersion] = useState<number | undefined>(undefined)
   const [loadedVersion, setLoadedVersion] = useState<number | null>(null)
   const [loadedContentBaseline, setLoadedContentBaseline] = useState("")
+  const [loadedReadOnly, setLoadedReadOnly] = useState(false)
+  const [saveAsCopyMode, setSaveAsCopyMode] = useState(false)
   const [composerAst, setComposerAst] = useState<ComposerAst>(createEmptyComposerAst())
   const [composerNeedsRepair, setComposerNeedsRepair] = useState(false)
-  const [selectedComposeRunId, setSelectedComposeRunId] = useState<number | undefined>(undefined)
+  const [selectedRunId, setSelectedRunId] = useState<number | undefined>(undefined)
   const editorRef = useRef<TemplateCodeEditorHandle>(null)
   const [validationErrors, setValidationErrors] = useState<Array<{ line?: number | null; column?: number | null; message: string }>>([])
+  const [validationServiceWarning, setValidationServiceWarning] = useState<string | null>(null)
   const fetchQuery = useFetchWatchlistsQuery()
   const templateName = template?.name
   const versionsQuery = useWatchlistsQuery("template-versions", templateName,
     ({ signal }) => getWatchlistTemplateVersions(templateName!, signal), { enabled: open && Boolean(templateName) })
   const templateVersions = versionsQuery.data?.items ?? []
-  const runParams = { watchlist_id: selectedWatchlistId ?? undefined, q: toBackendRunStatus("completed"), size: 20 }
+  const runParams = { watchlist_id: selectedWatchlistId ?? undefined, status: "succeeded,partial", size: 20 }
   const runsQuery = useWatchlistsQuery("runs", runParams,
     ({ signal }) => fetchWatchlistRuns(runParams, signal), { enabled: open })
-  const availableRuns = (runsQuery.data?.items ?? []).map((run) => ({
-    id: run.id,
-    label: `Run #${run.id}${run.started_at ? ` - ${run.started_at}` : ""}`
-  }))
+  const jobsQuery = useWatchlistsQuery(
+    "jobs",
+    { watchlist_id: selectedWatchlistId ?? undefined, page: 1, size: 100 },
+    ({ signal }) =>
+      typeof fetchWatchlistJobs === "function"
+        ? fetchWatchlistJobs({ watchlist_id: selectedWatchlistId ?? undefined, page: 1, size: 100 }, signal)
+        : Promise.resolve({ items: [], total: 0 }),
+    { enabled: open }
+  )
+  const jobNameById = useMemo(
+    () => new Map((jobsQuery.data?.items ?? []).map((job) => [job.id, job.name])),
+    [jobsQuery.data?.items]
+  )
+  const availableRuns = (runsQuery.data?.items ?? []).map((run) => {
+    const monitorName = run.job_id != null ? jobNameById.get(run.job_id) : undefined
+    const relativeTime = run.started_at ? formatRelativeTime(run.started_at, t, { compact: true }) : null
+    const parts = [
+      monitorName || t("watchlists:templates.preview.runLabel", "Monitor"),
+      `#${run.id}`,
+      ...(relativeTime ? [relativeTime] : [])
+    ]
+    return {
+      id: run.id,
+      label: parts.join(" · ")
+    }
+  })
   const [selectedRecipeId, setSelectedRecipeId] = useState<TemplateRecipeId>("briefing_md")
   const [recipeOptions, setRecipeOptions] = useState<TemplateRecipeOptions>(
     createDefaultTemplateRecipeOptions()
@@ -114,14 +178,16 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
   const wasOpenRef = useRef(false)
   const { isConstrained } = useWatchlistsViewport()
   const modalChrome = buildWatchlistsModalChrome(isConstrained, 1200, {
-    maxHeight: "72vh",
+    maxHeight: "72dvh",
     overflowY: "auto"
   })
 
-  const isEditing = !!template
+  const isEditing = !!template && !saveAsCopyMode
+  const isReadOnlyTemplate = Boolean((loadedReadOnly || template?.read_only) && !saveAsCopyMode)
   const authoringContext = isEditing ? "edit" : "create"
   const formatValue = Form.useWatch("format", form)
   const contentValue = Form.useWatch("content", form)
+  const resolvedFormat: "md" | "html" = formatValue === "md" ? "md" : "html"
   const selectedRecipeDefinition = useMemo(
     () =>
       TEMPLATE_RECIPE_DEFINITIONS.find((definition) => definition.id === selectedRecipeId) ||
@@ -162,6 +228,10 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
 
   const applyLoadedTemplate = useCallback((result: WatchlistTemplate) => {
     const resolvedContent = result.content || ""
+    const hasExplicitComposer = Boolean(
+      (result.composer_ast && typeof result.composer_ast === "object") ||
+      resolvedContent.includes("{# tldw:block")
+    )
     const resolvedComposerAst =
       result.composer_ast && typeof result.composer_ast === "object"
         ? (result.composer_ast as unknown as ComposerAst)
@@ -174,9 +244,11 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
     })
     setLoadedVersion(typeof result.version === "number" ? result.version : null)
     setLoadedContentBaseline(resolvedContent)
+    setLoadedReadOnly(Boolean(result.read_only ?? template?.read_only))
     setComposerAst(resolvedComposerAst)
     setComposerNeedsRepair(result.composer_sync_status === "needs_repair")
-  }, [form])
+    return hasExplicitComposer
+  }, [form, template?.read_only])
 
   const loadTemplate = async (name: string, version?: number) => {
     setLoadingVersion(true)
@@ -189,8 +261,14 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
 
   useEffect(() => {
     let active = true
+    if (open) {
+      setHasUnsavedChanges(false)
+    }
     if (open && templateName) {
-      setSelectedComposeRunId(undefined)
+      setSelectedRunId(undefined)
+      setSaveAsCopyMode(false)
+      setValidationServiceWarning(null)
+      setLoadedReadOnly(Boolean(template?.read_only))
       void trackWatchlistsPreventionTelemetry({
         type: "watchlists_authoring_started",
         surface: "template_editor",
@@ -200,10 +278,11 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
       fetchTemplate(templateName)
         .then((result) => {
           if (!active) return
-          applyLoadedTemplate(result)
+          const hasExplicitComposer = applyLoadedTemplate(result)
           setSelectedVersion(undefined)
           setAuthoringMode("advanced")
-          setActiveTab("visual")
+          // Hand-written Jinja templates open directly on Editor instead of triggering Visual out-of-sync
+          setActiveTab(hasExplicitComposer ? "visual" : "editor")
           setSelectedRecipeId("briefing_md")
           setRecipeOptions(createDefaultTemplateRecipeOptions())
         })
@@ -217,12 +296,15 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
           setComposerAst(createEmptyComposerAst())
           setComposerNeedsRepair(false)
           setAuthoringMode("advanced")
-          setActiveTab("visual")
+          setActiveTab("editor")
           setSelectedRecipeId("briefing_md")
           setRecipeOptions(createDefaultTemplateRecipeOptions())
         })
     } else if (open) {
-      setSelectedComposeRunId(undefined)
+      setSelectedRunId(undefined)
+      setSaveAsCopyMode(false)
+      setLoadedReadOnly(false)
+      setValidationServiceWarning(null)
       void trackWatchlistsPreventionTelemetry({
         type: "watchlists_authoring_started",
         surface: "template_editor",
@@ -230,11 +312,13 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
         context: "create"
       })
       form.resetFields()
-      form.setFieldsValue({ format: "html", content: DEFAULT_HTML_TEMPLATE })
+      const initialAst = createDefaultComposerAst("html")
+      const initialContent = compileComposerAstToTemplate(initialAst)
+      form.setFieldsValue({ format: "html", content: initialContent })
       setSelectedVersion(undefined)
       setLoadedVersion(null)
-      setLoadedContentBaseline(DEFAULT_HTML_TEMPLATE)
-      setComposerAst(parseTemplateToComposerAst(DEFAULT_HTML_TEMPLATE))
+      setLoadedContentBaseline(initialContent)
+      setComposerAst(initialAst)
       setComposerNeedsRepair(false)
       setAuthoringMode("basic")
       setActiveTab("visual")
@@ -246,12 +330,20 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
 
   useEffect(() => {
     if (!open || activeTab !== "visual") return
+    const currentContent = String(form.getFieldValue("content") || "").trim()
     const compiled = compileComposerAstToTemplate(composerAst).trim()
-    const content = String(contentValue || "").trim()
-    if (compiled !== content) {
-      setComposerNeedsRepair(true)
+    if (compiled !== currentContent) {
+      const reparsed = parseTemplateToComposerAst(currentContent)
+      setComposerAst(reparsed)
+      const recompiled = compileComposerAstToTemplate(reparsed).trim()
+      // Only flag repair when content had no tldw:block markers and differs from compiled output
+      if (recompiled !== currentContent) {
+        setComposerNeedsRepair(true)
+      } else {
+        setComposerNeedsRepair(false)
+      }
     }
-  }, [activeTab, composerAst, contentValue, open])
+  }, [activeTab, contentValue, form, open])
 
   const handleLoadSelectedVersion = async () => {
     if (!template || !selectedVersion) return
@@ -278,10 +370,29 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
     }
   }
 
+  const handleStartSaveAsCopy = () => {
+    const currentName = String(form.getFieldValue("name") || template?.name || "template").trim()
+    const copyName = currentName.endsWith("-copy") ? `${currentName}-2` : `${currentName}-copy`
+    setSaveAsCopyMode(true)
+    form.setFieldsValue({ name: copyName })
+    message.info(
+      t(
+        "watchlists:templates.saveAsCopyNotice",
+        "Saving as a new editable copy ({{name}}). You can customize the name before saving.",
+        { name: copyName }
+      )
+    )
+  }
+
   const handleSave = async () => {
+    if (isReadOnlyTemplate) {
+      handleStartSaveAsCopy()
+      return
+    }
     try {
       const values = await form.validateFields()
       // Server-side validation
+      setValidationServiceWarning(null)
       try {
         const validation = await validateWatchlistTemplate(values.content, values.format)
         if (!validation.valid) {
@@ -296,9 +407,23 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
         }
         setValidationErrors([])
       } catch (validationErr) {
-        // Validation endpoint unavailable — clear stale markers and proceed
-        console.warn("Template validation endpoint unavailable:", validationErr)
+        const mappedValidationError = mapWatchlistsError(validationErr, {
+          t,
+          context: t("watchlists:templates.validationContext", "template syntax"),
+          fallbackMessage: t(
+            "watchlists:templates.validationUnavailable",
+            "Template syntax check could not reach the server."
+          ),
+          operationLabel: t("watchlists:errors.operation.validate", "validate")
+        })
+        setValidationServiceWarning(mappedValidationError.description)
         setValidationErrors([])
+        message.warning(
+          t(
+            "watchlists:templates.validationUnavailableWarning",
+            "Server syntax check was unavailable; proceeding to save."
+          )
+        )
       }
       setSaving(true)
       const content = String(values.content || "")
@@ -332,11 +457,28 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
           ? t("watchlists:templates.updated", "Template updated")
           : t("watchlists:templates.created", "Template created")
       )
+      setHasUnsavedChanges(false)
       onClose(true)
     } catch (err: any) {
       if (err.errorFields) return
       console.error("Failed to save template:", err)
-      message.error(t("watchlists:templates.saveError", "Failed to save template"))
+      if (isPublishedReadOnlyError(err)) {
+        setLoadedReadOnly(true)
+        message.error(
+          t(
+            "watchlists:templates.readOnlySaveError",
+            "Published default templates are read-only. Click \"Save as copy\" to save your changes under a new name."
+          )
+        )
+        return
+      }
+      const mapped = mapWatchlistsError(err, {
+        t,
+        context: t("watchlists:templates.context", "template"),
+        fallbackMessage: t("watchlists:templates.saveError", "Failed to save template"),
+        operationLabel: t("watchlists:errors.operation.save", "save")
+      })
+      message.error(mapped.description || t("watchlists:templates.saveError", "Failed to save template"))
     } finally {
       setSaving(false)
     }
@@ -346,17 +488,14 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
     if (!open || isEditing) return
     const touched = form.isFieldTouched("content")
     if (touched) return
-    if (formatValue === "md") {
-      form.setFieldsValue({ content: DEFAULT_MARKDOWN_TEMPLATE })
-    } else if (formatValue === "html") {
-      form.setFieldsValue({ content: DEFAULT_HTML_TEMPLATE })
+    if (formatValue === "md" || formatValue === "html") {
+      const nextAst = createDefaultComposerAst(formatValue)
+      const compiled = compileComposerAstToTemplate(nextAst)
+      form.setFieldsValue({ content: compiled })
+      setComposerAst(nextAst)
+      setComposerNeedsRepair(false)
     }
   }, [formatValue, form, isEditing, open])
-
-  useEffect(() => {
-    if (!open || activeTab !== "visual") return
-    syncComposerFromContent(String(form.getFieldValue("content") || ""))
-  }, [activeTab, form, open])
 
   const hasVersionDrift = useMemo(() => {
     if (!isEditing || typeof loadedVersion !== "number") return false
@@ -390,7 +529,9 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
 
   const handleRepairVisualLayout = () => {
     const currentContent = String(form.getFieldValue("content") || "")
-    setComposerAst(parseTemplateToComposerAst(currentContent))
+    const reparsed = parseTemplateToComposerAst(currentContent)
+    setComposerAst(reparsed)
+    form.setFieldsValue({ content: compileComposerAstToTemplate(reparsed) })
     setComposerNeedsRepair(false)
     message.success(
       t(
@@ -400,13 +541,14 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
     )
   }
 
-  const hasAdvancedTemplateContext = hasTemplateAdvancedContext({
-    isEditing,
-    selectedVersion,
-    activeTab,
-    hasVersionDrift,
-    validationErrorCount: validationErrors.length
-  })
+  const hasAdvancedTemplateContext =
+    hasTemplateAdvancedContext({
+      isEditing,
+      selectedVersion,
+      activeTab,
+      hasVersionDrift,
+      validationErrorCount: validationErrors.length
+    }) || (isEditing && activeTab === "editor" && showReferencePanel)
 
   const handleAuthoringModeChange = (nextMode: TemplateAuthoringMode) => {
     if (shouldWarnOnTemplateModeChange({
@@ -420,9 +562,6 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
           "Advanced template tools are hidden in Basic mode. Your content and version context are preserved."
         )
       )
-    }
-    if (authoringMode !== nextMode && nextMode === "basic" && activeTab === "docs") {
-      setActiveTab("editor")
     }
     void trackWatchlistsPreventionTelemetry({
       type: "watchlists_authoring_mode_changed",
@@ -438,7 +577,6 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
     let newContent = ""
     if (editorRef.current) {
       editorRef.current.insertSnippet(snippet)
-      // Sync form value from editor
       const newVal = editorRef.current.getValue()
       newContent = String(newVal || "")
       form.setFieldsValue({ content: newContent })
@@ -465,10 +603,10 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
   const handleApplyRecipe = () => {
     const generated = buildTemplateFromRecipe(selectedRecipeId, recipeOptions)
     const valuesToSet: Record<string, string> = {
-      format: generated.format,
       content: generated.content
     }
     if (!isEditing) {
+      valuesToSet.format = generated.format
       const currentName = String(form.getFieldValue("name") || "").trim()
       const currentDescription = String(form.getFieldValue("description") || "").trim()
       if (!currentName) {
@@ -481,7 +619,7 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
     form.setFieldsValue(valuesToSet)
     form.setFields([
       { name: "content", touched: true },
-      { name: "format", touched: true }
+      ...(!isEditing ? [{ name: "format", touched: true }] : [])
     ])
     syncComposerFromContent(generated.content)
     void trackWatchlistsPreventionTelemetry({
@@ -503,13 +641,59 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
     length_target: "short" | "medium" | "long"
   }) => composeWatchlistTemplateSection(input)
 
-  const QUICK_SNIPPETS = [
-    { label: t("watchlists:templates.snippetLoop", "Items loop"), snippet: "{% for item in items %}\n{{ item.title }}\n{% endfor %}" },
-    { label: t("watchlists:templates.snippetGroupsLoop", "Groups loop"), snippet: "{% for group in groups %}\n## {{ group.name }}\n{% for item in group.items %}\n- {{ item.title }}\n{% endfor %}\n{% endfor %}" },
-    { label: t("watchlists:templates.snippetBriefingSummary", "Briefing summary"), snippet: "{% if has_briefing_summary %}\n{{ briefing_summary }}\n{% endif %}" },
-    { label: t("watchlists:templates.snippetSummary", "Summary block"), snippet: "{% if item.summary %}\n{{ item.summary }}\n{% endif %}" },
-    { label: t("watchlists:templates.snippetGeneratedAt", "Generated timestamp"), snippet: "{{ generated_at }}" },
-  ]
+  const QUICK_SNIPPETS = useMemo(
+    () =>
+      resolvedFormat === "html"
+        ? [
+            {
+              label: t("watchlists:templates.snippetLoop", "Items loop"),
+              snippet:
+                "{% for item in items %}\n<article class=\"item\">\n  <h2><a href=\"{{ item.url }}\">{{ item.title }}</a></h2>\n  <p>{{ item.summary }}</p>\n</article>\n{% endfor %}"
+            },
+            {
+              label: t("watchlists:templates.snippetGroupsLoop", "Groups loop"),
+              snippet:
+                "{% for group in groups %}\n<section>\n  <h2>{{ group.name }}</h2>\n  <ul>{% for item in group.items %}<li><a href=\"{{ item.url }}\">{{ item.title }}</a></li>{% endfor %}</ul>\n</section>\n{% endfor %}"
+            },
+            {
+              label: t("watchlists:templates.snippetBriefingSummary", "Briefing summary"),
+              snippet:
+                "{% if has_briefing_summary %}\n<section class=\"summary\"><p>{{ briefing_summary }}</p></section>\n{% endif %}"
+            },
+            {
+              label: t("watchlists:templates.snippetSummary", "Summary block"),
+              snippet: "{% if item.summary %}\n<p>{{ item.summary }}</p>\n{% endif %}"
+            },
+            {
+              label: t("watchlists:templates.snippetGeneratedAt", "Generated timestamp"),
+              snippet: "<time>{{ generated_at }}</time>"
+            }
+          ]
+        : [
+            {
+              label: t("watchlists:templates.snippetLoop", "Items loop"),
+              snippet: "{% for item in items %}\n## {{ item.title }}\n{{ item.summary }}\n{% endfor %}"
+            },
+            {
+              label: t("watchlists:templates.snippetGroupsLoop", "Groups loop"),
+              snippet:
+                "{% for group in groups %}\n## {{ group.name }}\n{% for item in group.items %}\n- {{ item.title }}\n{% endfor %}\n{% endfor %}"
+            },
+            {
+              label: t("watchlists:templates.snippetBriefingSummary", "Briefing summary"),
+              snippet: "{% if has_briefing_summary %}\n{{ briefing_summary }}\n{% endif %}"
+            },
+            {
+              label: t("watchlists:templates.snippetSummary", "Summary block"),
+              snippet: "{% if item.summary %}\n{{ item.summary }}\n{% endif %}"
+            },
+            {
+              label: t("watchlists:templates.snippetGeneratedAt", "Generated timestamp"),
+              snippet: "{{ generated_at }}"
+            }
+          ],
+    [resolvedFormat, t]
+  )
 
   const tabItems = [
     {
@@ -519,9 +703,10 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
         <VisualComposerPane
           ast={composerAst}
           onChange={applyComposerAst}
+          format={resolvedFormat}
           runs={availableRuns}
-          selectedRunId={selectedComposeRunId}
-          onSelectedRunIdChange={setSelectedComposeRunId}
+          selectedRunId={selectedRunId}
+          onSelectedRunIdChange={setSelectedRunId}
           onGenerateSection={handleGenerateComposerSection}
         />
       )
@@ -533,13 +718,21 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
         authoringMode === "advanced" ? (
           <div className="space-y-3">
             <div className="rounded-lg border border-border p-3">
-              <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1 text-xs font-medium text-text-muted">
                   {t("watchlists:templates.quickInsert", "Quick insert snippets")}
                   <WatchlistsHelpTooltip topic="jinja2" />
                 </div>
-                <Button size="small" type="link" onClick={() => setActiveTab("docs")}>
-                  {t("watchlists:templates.openDocs", "Open variables & sample context")}
+                <Button
+                  size="small"
+                  type="link"
+                  aria-expanded={showReferencePanel}
+                  data-testid="template-editor-toggle-reference"
+                  onClick={() => setShowReferencePanel((prev) => !prev)}
+                >
+                  {showReferencePanel
+                    ? t("watchlists:templates.hideReferencePanel", "Hide variables & snippets")
+                    : t("watchlists:templates.showReferencePanel", "Show variables & snippets")}
                 </Button>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -550,20 +743,63 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
                 ))}
               </div>
             </div>
-            <Form.Item
-              name="content"
-              rules={[{ required: true, message: t("watchlists:templates.contentRequired", "Template content is required") }]}
-              className="mb-0"
+            <div
+              className={
+                showReferencePanel && !isConstrained
+                  ? "grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_320px]"
+                  : "space-y-4"
+              }
             >
-              <TemplateCodeEditor
-                ref={editorRef}
-                value={contentValue || ""}
-                onChange={(v) => form.setFieldsValue({ content: v })}
-                format={formatValue === "md" ? "md" : "html"}
-                height={400}
-                validationErrors={validationErrors}
-              />
-            </Form.Item>
+              <Form.Item
+                name="content"
+                rules={[{ required: true, message: t("watchlists:templates.contentRequired", "Template content is required") }]}
+                className="mb-0 min-w-0"
+              >
+                <TemplateCodeEditor
+                  ref={editorRef}
+                  value={contentValue || ""}
+                  onChange={(v) => form.setFieldsValue({ content: v })}
+                  format={resolvedFormat}
+                  height={400}
+                  validationErrors={validationErrors}
+                />
+              </Form.Item>
+
+              {showReferencePanel && (
+                <aside
+                  className="rounded-lg border border-border bg-surface p-3 space-y-3"
+                  data-testid="template-editor-reference-sidebar"
+                  aria-label={t("watchlists:templates.docs.tab", "Variables & Snippets")}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-text-muted">
+                      {t("watchlists:templates.docs.tab", "Variables & Snippets")}
+                    </span>
+                    <Radio.Group
+                      size="small"
+                      optionType="button"
+                      value={referencePanelTab}
+                      onChange={(e) => setReferencePanelTab(e.target.value as "variables" | "snippets")}
+                    >
+                      <Radio.Button value="variables">
+                        {t("watchlists:templates.docs.variables", "Variables")}
+                      </Radio.Button>
+                      <Radio.Button value="snippets">
+                        {t("watchlists:templates.docs.snippets", "Snippets")}
+                      </Radio.Button>
+                    </Radio.Group>
+                  </div>
+                  {referencePanelTab === "variables" ? (
+                    <TemplateVariablesPanel onInsert={insertSnippet} />
+                  ) : (
+                    <TemplateSnippetPalette
+                      format={resolvedFormat}
+                      onInsert={insertSnippet}
+                    />
+                  )}
+                </aside>
+              )}
+            </div>
           </div>
         ) : (
           <div className="space-y-2">
@@ -587,6 +823,7 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
                   </div>
                   <Select
                     size="small"
+                    aria-label={t("watchlists:templates.recipe.recipeType", "Template recipe")}
                     value={selectedRecipeId}
                     onChange={(value) => setSelectedRecipeId(value as TemplateRecipeId)}
                     options={TEMPLATE_RECIPE_DEFINITIONS.map((definition) => ({
@@ -676,43 +913,56 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
       children: (
         <TemplatePreviewPane
           content={contentValue || ""}
-          format={formatValue === "md" ? "md" : "html"}
+          format={resolvedFormat}
           runs={availableRuns}
+          selectedRunId={selectedRunId}
+          onSelectedRunIdChange={setSelectedRunId}
           sections={composerSections}
           onApplyFlowSections={applyFlowSectionsToComposer}
         />
       )
-    },
-    {
-      key: "docs",
-      label: t("watchlists:templates.docs.tab", "Variables & Snippets"),
-      children: (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2" style={{ minHeight: 300 }}>
-          <div>
-            <div className="text-xs font-semibold text-text-muted mb-2">{t("watchlists:templates.docs.variables", "Variables")}</div>
-            <TemplateVariablesPanel onInsert={insertSnippet} />
-          </div>
-          <div>
-            <div className="text-xs font-semibold text-text-muted mb-2">{t("watchlists:templates.docs.snippets", "Snippets")}</div>
-            <TemplateSnippetPalette
-              format={formatValue === "md" ? "md" : "html"}
-              onInsert={insertSnippet}
-            />
-          </div>
-        </div>
-      )
     }
-  ].filter((item) => authoringMode === "advanced" || item.key !== "docs")
+  ]
+
+  const handleRequestClose = useCallback(() => {
+    const isContentDirty =
+      !isReadOnlyTemplate &&
+      (hasUnsavedChanges ||
+        (loadedContentBaseline.length > 0 &&
+          typeof contentValue === "string" &&
+          contentValue !== loadedContentBaseline))
+    if (isContentDirty && typeof modal?.confirm === "function") {
+      modal.confirm({
+        rootClassName: "watchlists-portal",
+        title: t("watchlists:forms.discardTitle", "Discard unsaved changes?"),
+        content: t(
+          "watchlists:forms.discardBody",
+          "You have unsaved edits in this form. Closing now will discard them."
+        ),
+        okText: t("watchlists:forms.discardAction", "Discard changes"),
+        okButtonProps: { danger: true },
+        cancelText: t("watchlists:forms.keepEditing", "Keep editing"),
+        onOk: () => {
+          setHasUnsavedChanges(false)
+          onClose()
+        }
+      })
+      return
+    }
+    setHasUnsavedChanges(false)
+    onClose()
+  }, [contentValue, hasUnsavedChanges, isReadOnlyTemplate, loadedContentBaseline, modal, onClose, t])
 
   return (
     <Modal
+      rootClassName="watchlists-portal"
       title={
         isEditing
           ? t("watchlists:templates.editTitle", "Edit Template")
           : t("watchlists:templates.createTitle", "Create Template")
       }
       open={open}
-      onCancel={() => onClose()}
+      onCancel={handleRequestClose}
       data-testid="template-editor-modal"
       width={modalChrome.width}
       style={modalChrome.style}
@@ -722,16 +972,60 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
           wrap
           className={isConstrained ? "w-full justify-end" : undefined}
         >
-          <Button onClick={() => onClose()}>
+          <Button onClick={handleRequestClose}>
             {t("common:cancel", "Cancel")}
           </Button>
-          <Button type="primary" onClick={handleSave} loading={saving}>
-            {t("common:save", "Save")}
-          </Button>
+          {isReadOnlyTemplate ? (
+            <Button
+              type="primary"
+              data-testid="template-editor-save-as-copy"
+              onClick={handleStartSaveAsCopy}
+            >
+              {t("watchlists:templates.saveAsCopy", "Save as copy")}
+            </Button>
+          ) : (
+            <Button type="primary" onClick={handleSave} loading={saving}>
+              {saveAsCopyMode
+                ? t("watchlists:templates.saveCopyAction", "Save copy")
+                : t("common:save", "Save")}
+            </Button>
+          )}
         </Space>
       }
     >
-      <Form form={form} layout="vertical" className="mt-4">
+      <Form
+        form={form}
+        layout="vertical"
+        className="mt-4"
+        onValuesChange={() => setHasUnsavedChanges(true)}
+      >
+        {isReadOnlyTemplate && (
+          <Alert
+            className="mb-4"
+            variant="info"
+            data-testid="template-editor-readonly-banner"
+            title={t("watchlists:templates.readOnlyDefaultBadge", "Read-only default — Save as copy")}
+            action={{
+              label: t("watchlists:templates.saveAsCopy", "Save as copy"),
+              onClick: handleStartSaveAsCopy
+            }}
+          >
+            {t(
+              "watchlists:templates.readOnlyDefaultDescription",
+              "Published default templates cannot be overwritten in place. Save a copy to customize this template."
+            )}
+          </Alert>
+        )}
+        {validationServiceWarning && (
+          <Alert
+            className="mb-4"
+            variant="warning"
+            data-testid="template-editor-validation-warning"
+            title={t("watchlists:templates.validationWarningTitle", "Syntax verification unavailable")}
+          >
+            {validationServiceWarning}
+          </Alert>
+        )}
         <div className="mb-4 rounded-lg border border-border bg-surface p-3">
           <div className="mb-2 text-sm font-medium">
             {t("watchlists:templates.modeLabel", "Editing mode")}
@@ -788,8 +1082,16 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
           <Form.Item
             name="format"
             label={t("watchlists:templates.fields.format", "Output Format")}
+            extra={
+              isEditing
+                ? t(
+                    "watchlists:templates.formatLockedHint",
+                    "Format is locked after creation to keep template keys consistent."
+                  )
+                : undefined
+            }
           >
-            <Radio.Group>
+            <Radio.Group disabled={isEditing}>
               <Radio value="html">HTML</Radio>
               <Radio value="md">Markdown</Radio>
             </Radio.Group>
@@ -813,6 +1115,7 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
               <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_auto_auto]">
                 <Select
                   allowClear
+                  aria-label={t("watchlists:templates.selectVersion", "Select a historical version")}
                   value={selectedVersion}
                   onChange={(value) => setSelectedVersion(value)}
                   placeholder={t("watchlists:templates.selectVersion", "Select a historical version")}
@@ -878,85 +1181,10 @@ export const TemplateEditor: React.FC<TemplateEditorProps> = ({
 
         <Tabs
           activeKey={activeTab}
-          onChange={(key) => setActiveTab(key as "visual" | "editor" | "preview" | "docs")}
+          onChange={(key) => setActiveTab(key as "visual" | "editor" | "preview")}
           items={tabItems}
         />
       </Form>
     </Modal>
   )
 }
-
-const DEFAULT_HTML_TEMPLATE = `<!DOCTYPE html>
-<html>
-<head>
-  <title>{{ title }} - {{ generated_at }}</title>
-  <style>
-    body { font-family: system-ui, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; }
-    .header { border-bottom: 2px solid #333; padding-bottom: 10px; margin-bottom: 20px; }
-    .item { margin-bottom: 24px; padding: 16px; background: rgb(249 249 249); border-radius: 8px; }
-    .item-title { font-size: 1.1em; font-weight: 600; margin-bottom: 8px; }
-    .item-title a { color: rgb(37 99 235); text-decoration: none; }
-    .item-meta { font-size: 0.85em; color: #666; margin-bottom: 8px; }
-    .item-summary { line-height: 1.6; }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <h1>{{ title }}</h1>
-    <p>Generated: {{ generated_at }} | Items: {{ item_count }}</p>
-  </div>
-
-  {% if has_briefing_summary %}
-  <div style="background: #f0f7ff; padding: 16px; border-radius: 8px; margin-bottom: 24px;">
-    <h2>Executive Summary</h2>
-    <p>{{ briefing_summary }}</p>
-  </div>
-  {% endif %}
-
-  {% for item in items %}
-  <div class="item">
-    <div class="item-title">
-      <a href="{{ item.url }}" target="_blank">{{ item.title }}</a>
-    </div>
-    <div class="item-meta">
-      {{ item.published_at | default('Unknown date') }}
-    </div>
-    {% if item.llm_summary %}
-    <div class="item-summary">{{ item.llm_summary }}</div>
-    {% elif item.summary %}
-    <div class="item-summary">{{ item.summary }}</div>
-    {% endif %}
-  </div>
-  {% endfor %}
-</body>
-</html>`
-
-const DEFAULT_MARKDOWN_TEMPLATE = `# {{ title }}
-
-Generated: {{ generated_at }}
-Items: {{ item_count }}
-
-{% if has_briefing_summary %}
-## Executive Summary
-
-{{ briefing_summary }}
-
----
-{% endif %}
-
-{% for item in items %}
-## {{ item.title }}
-{{ item.url }}
-
-{% if item.llm_summary %}
-{{ item.llm_summary }}
-{% elif item.summary %}
-{{ item.summary }}
-{% endif %}
-
-{% if item.published_at %}- Published: {{ item.published_at }}{% endif %}
-{% if item.tags %}- Tags: {{ item.tags | join(", ") }}{% endif %}
-
----
-{% endfor %}
-`

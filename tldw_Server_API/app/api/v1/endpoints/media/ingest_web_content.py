@@ -132,14 +132,6 @@ async def ingest_web_content(
             **crawl_fields,
         }
 
-    # Optional translation stub (kept for behavioural parity with legacy).
-    if request.perform_translation:
-        logger.info(
-            "Translating to {} (placeholder).",
-            request.translation_language,
-        )
-        # Real translation logic would go here.
-
     # Optional chunking stub (kept for behavioural parity with legacy).
     if request.perform_chunking:
         logger.info("Performing chunking on each article (placeholder).")

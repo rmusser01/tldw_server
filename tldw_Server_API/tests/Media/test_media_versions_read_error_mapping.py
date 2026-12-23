@@ -69,8 +69,7 @@ def _assert_sanitized_error_log(
 async def test_list_versions_maps_database_error(monkeypatch):
     logger_stub = _patch_endpoint_logger(monkeypatch)
     monkeypatch.setattr(
-        media_versions_endpoint,
-        "check_media_exists",
+        "tldw_Server_API.app.core.DB_Management.media_db.api.check_media_exists",
         lambda _db, media_id: media_id,
         raising=True,
     )
@@ -135,8 +134,7 @@ async def test_get_version_maps_database_error(monkeypatch):
 async def test_list_versions_sanitizes_unexpected_error_log(monkeypatch):
     logger_stub = _patch_endpoint_logger(monkeypatch)
     monkeypatch.setattr(
-        media_versions_endpoint,
-        "check_media_exists",
+        "tldw_Server_API.app.core.DB_Management.media_db.api.check_media_exists",
         lambda _db, media_id: media_id,
         raising=True,
     )

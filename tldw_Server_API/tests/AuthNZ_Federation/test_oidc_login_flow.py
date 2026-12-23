@@ -720,7 +720,7 @@ def test_federation_callback_whose_account_read_was_followed_by_a_take_back_gets
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """TASK-15681: the take-back completes right after the callback read the account, before its lock check: the
-    callback's time must be taken before that read, not after it. The link it writes afterwards is a known limit."""
+    callback's time must be taken before that read, not after it."""
     from tldw_Server_API.app.core.AuthNZ.account_lock import clear_lock
     from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
 
@@ -738,7 +738,32 @@ def test_federation_callback_whose_account_read_was_followed_by_a_take_back_gets
     response = federation_client.get(callback)
     assert took_back[0] is not None
     assert response.status_code == 401 and response.json() == _SIGN_IN_EXPIRED
-    assert _sessions_and_links(user_id)[0] == []
+    assert _sessions_and_links(user_id) == ([], [])
+
+
+def test_federation_callback_whose_account_read_was_followed_by_a_lock_gets_423_and_no_link(
+    federation_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TASK-15685 #12: the owner locks the account right after the callback read it: the link write sees the lock."""
+    from tldw_Server_API.app.core.AuthNZ.account_lock import set_lock
+    from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
+    from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import assert_locked
+
+    user_id, callback = _sso_sign_in_of_a_user_who_changed_address(federation_client, monkeypatch)
+    real_resolve = FederationProvisioningService.resolve_user_for_login
+    locked: list = []
+
+    async def _lock_after_the_read(self, **kwargs: Any) -> dict | None:
+        user = await real_resolve(self, **kwargs)  # the row has no lock yet
+        if not locked:
+            locked.append(await set_lock(user_id))
+        return user
+
+    monkeypatch.setattr(FederationProvisioningService, "resolve_user_for_login", _lock_after_the_read)
+    assert_locked(federation_client.get(callback))
+    assert locked[0] is not None
+    assert _sessions_and_links(user_id) == ([], [])
 
 
 def test_federation_callback_jit_creates_user_when_policy_allows(
@@ -1218,3 +1243,36 @@ def test_federation_callback_revokes_only_provider_managed_grants_in_safe_revoke
     assert any(int(row["org_id"]) == manual_org_id for row in org_memberships)
     assert any(int(row["team_id"]) == manual_team_id for row in team_memberships)
     assert "admin" not in role_names
+
+
+def test_federation_callback_losing_the_subject_returns_conflict_without_a_session(
+    federation_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another sign-in bound the subject after this callback resolved an email."""
+    from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
+    from tldw_Server_API.tests.helpers.authnz_seed import ensure_test_user
+
+    losing_user, callback = _sso_sign_in_of_a_user_who_changed_address(federation_client, monkeypatch)
+    resolve = FederationProvisioningService.resolve_user_for_login
+    winner = []
+
+    async def resolve_then_link_elsewhere(self, *, provider, mapped_claims):
+        user = await resolve(self, provider=provider, mapped_claims=mapped_claims)
+        owner = await ensure_test_user(self.db_pool, "other-owner")
+        winner.append(
+            await self.upsert_identity_link(
+                provider=provider,
+                mapped_claims={"subject": mapped_claims["subject"]},
+                raw_claims={},
+                user_id=owner,
+            )
+        )
+        return user
+
+    monkeypatch.setattr(FederationProvisioningService, "resolve_user_for_login", resolve_then_link_elsewhere)
+    response = federation_client.get(callback)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Federated account link conflict"}
+    assert _sessions_and_links(losing_user) == ([], [])
+    assert _sessions_and_links(winner[0]["user_id"]) == ([], winner)

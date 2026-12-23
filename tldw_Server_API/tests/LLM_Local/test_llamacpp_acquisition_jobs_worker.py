@@ -52,6 +52,12 @@ class _RecordingJobManager:
         )
         return True
 
+    def owns_live_lease(self, job_id, lease_id):
+        return self.status == "processing"
+
+    def replace_job_payload(self, job_id, *, payload, **guards):
+        return self.status == "processing"
+
     def get_job(self, job_id: int) -> dict[str, Any]:
         return {"id": job_id, "status": self.status}
 
@@ -442,7 +448,7 @@ async def test_worker_model_storage_failure_is_terminal_and_preserves_existing_a
     models_dir.mkdir()
     final_path = models_dir / "model.gguf"
     final_path.write_bytes(b"retained model")
-    partial = worker.acquisition_service.partial_download_path(final_path, "41")
+    partial = worker.acquisition_service.partial_download_path(final_path, worker.publication.attempt_token(_job_for(final_path)))
     _allow_destination(monkeypatch, worker, models_dir)
     _allow_example_dot_com_dns(monkeypatch, worker)
     registered = []
@@ -535,3 +541,68 @@ async def test_worker_preserves_non_storage_error_retry_behavior(
         assert (caught.value.retryable, caught.value.failure_code) == (True, "download_failed")  # nosec B101 -- retain ordinary download retries.
     else:
         assert caught.value is original  # nosec B101 -- unrelated raw errors keep their existing SDK behavior.
+
+
+@pytest.mark.asyncio
+async def test_checksum_allows_lease_renewal_before_publication(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Require a live event loop while the worker verifies a staged model."""
+    import asyncio
+    import threading
+
+    from tldw_Server_API.app.services import llamacpp_acquisition_jobs_worker as worker
+
+    final = tmp_path / "model.gguf"
+    _allow_destination(monkeypatch, worker, tmp_path)
+    _allow_example_dot_com_dns(monkeypatch, worker)
+    content = b"abc" * 400_000
+    job = _job_for(
+        final,
+        payload_overrides={
+            "expected_sha256": hashlib.sha256(content).hexdigest(),
+            "expected_size_bytes": len(content),
+            "register_asset": False,
+        },
+    )
+    loop = asyncio.get_running_loop()
+    hashing = asyncio.Event()
+    renewed = threading.Event()
+    verified = []
+    checksum = worker.acquisition_service.download_sha256
+
+    def stalled_checksum(path: Path) -> str:
+        loop.call_soon_threadsafe(hashing.set)
+        assert renewed.wait(timeout=5), "the lease could not renew while hashing"
+        verified.append(path)
+        return checksum(path)
+
+    class Manager(_RecordingJobManager):
+        def renew_job_lease(self, **kwargs: Any) -> bool:
+            assert asyncio.get_running_loop() is loop
+            assert kwargs["lease_id"] == job["lease_id"]
+            assert not final.exists()
+            renewed.set()
+            return True
+
+    async def wait_for_hash(_delay: float) -> None:
+        await hashing.wait()
+
+    monkeypatch.setattr(worker.acquisition_service, "download_sha256", stalled_checksum)
+    manager = Manager()
+    sdk = worker.WorkerSDK(manager, worker._build_worker_config(worker_id=job["worker_id"], queue="default"))
+    sdk._max_iters = 1
+    sdk._sleep = wait_for_hash
+    heartbeat = asyncio.create_task(sdk._auto_renew(job))
+    try:
+        await worker.process_llamacpp_acquisition_job(
+            job,
+            job_manager=manager,
+            stream_factory=lambda *_args, **_kwargs: _FakeDownloadStream([content]),
+        )
+        await asyncio.wait_for(heartbeat, timeout=5)
+    finally:
+        heartbeat.cancel()
+        await asyncio.gather(heartbeat, return_exceptions=True)
+    assert len(verified) == 1
+    assert final.read_bytes() == content

@@ -11,6 +11,7 @@ import re
 import secrets
 import sqlite3
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from typing import Any, Optional
@@ -19,30 +20,32 @@ from urllib.parse import urlsplit, urlunsplit
 #
 # 3rd-party imports
 import asyncpg
+import jinja2
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from loguru import logger
 from pydantic import BaseModel, EmailStr, Field, SecretStr
 
+import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
+import tldw_Server_API.app.core.AuthNZ.auth_governor as _auth_governor
+import tldw_Server_API.app.core.AuthNZ.identity_write_limits as _identity_write_limits
+import tldw_Server_API.app.core.AuthNZ.jwt_service as _jwt_service
+import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
+import tldw_Server_API.app.core.AuthNZ.password_service as _password_service
+import tldw_Server_API.app.core.AuthNZ.settings as __settings
+import tldw_Server_API.app.core.AuthNZ.single_user_session as _single_user_session
+import tldw_Server_API.app.core.AuthNZ.token_blacklist as _token_blacklist
+import tldw_Server_API.app.core.testing as _testing
+import tldw_Server_API.app.services.auth_service as _auth_service
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
     get_or_create_audit_service_for_user_id,
-)
-from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import (
-    get_current_session_id,
-    require_interactive_session,
-)
-from tldw_Server_API.app.core.AuthNZ.device_label import device_label
-from tldw_Server_API.app.core.AuthNZ.interactive_session import (
-    InteractiveSession,
-    install_id_or_none,
-    interactive_required_http_exception,
-    resolve_current_session_id,
 )
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RateLimiter,
     _authnz_busy_http_exception,
     check_auth_rate_limit,
+    credential_checked_at,
     get_auth_principal,
     get_db_transaction,
     get_jwt_service_dep,
@@ -58,13 +61,17 @@ from tldw_Server_API.app.api.v1.API_Deps.federation_deps import (
     get_oidc_federation_service_dep,
     require_enterprise_federation,
 )
+from tldw_Server_API.app.api.v1.API_Deps.interactive_session_deps import (
+    get_current_session_id,
+    require_interactive_session,
+)
 
 #
 # Local imports
 from tldw_Server_API.app.api.v1.schemas.auth_schemas import (
     AccountLockResponse,
-    LockAvailabilityResponse,
     DeprecatedUserResponse,
+    LockAvailabilityResponse,
     MagicLinkRequest,
     MagicLinkVerifyRequest,
     MessageResponse,
@@ -78,7 +85,6 @@ from tldw_Server_API.app.api.v1.schemas.auth_schemas import (
     TokenResponse,
 )
 from tldw_Server_API.app.api.v1.utils.deprecation import build_deprecation_headers
-from tldw_Server_API.app.core.config_sections.auth import api_key_env, single_user_api_key_env
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditContext,
     AuditEventType,
@@ -87,14 +93,14 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
 from tldw_Server_API.app.core.AuthNZ.account_lock import (
     UNLOCK_PURPOSE,
     AccountSecurityLockedError,
-    lock_account,
-    lock_availability_for_user,
     StaleCredentialError,
     TakeBackUnavailableError,
     assert_account_not_locked,
     assert_identity_write_allowed,
     find_locked_user_by_previous_address,
     is_security_locked,
+    lock_account,
+    lock_availability_for_user,
     magic_link_email_allowed,
     magic_link_email_current,
     redeem_unlock,
@@ -106,6 +112,7 @@ from tldw_Server_API.app.core.AuthNZ.csrf_protection import (
     resolve_effective_csrf_enabled,
 )
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool, get_db_pool, is_postgres_backend
+from tldw_Server_API.app.core.AuthNZ.device_label import device_label
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
     ConnectionPoolExhaustedError,
     DatabaseConcurrencyConflict,
@@ -125,9 +132,14 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import (
 )
 from tldw_Server_API.app.core.AuthNZ.federation.claim_mapping import preview_claim_mapping
 from tldw_Server_API.app.core.AuthNZ.federation.provisioning_service import FederationProvisioningService
-from tldw_Server_API.app.core.AuthNZ.repos.federated_identity_repo import FederatedIdentityConflict
 from tldw_Server_API.app.core.AuthNZ.federation.state_repo import FederationStateRepo
 from tldw_Server_API.app.core.AuthNZ.input_validation import get_input_validator
+from tldw_Server_API.app.core.AuthNZ.interactive_session import (
+    InteractiveSession,
+    install_id_or_none,
+    interactive_required_http_exception,
+    resolve_current_session_id,
+)
 from tldw_Server_API.app.core.AuthNZ.ip_allowlist import (
     is_single_user_ip_allowed,
     resolve_client_ip,
@@ -155,6 +167,8 @@ from tldw_Server_API.app.core.AuthNZ.single_user_session import (
 )
 from tldw_Server_API.app.core.AuthNZ.transaction_hooks import defer_until_after_commit
 from tldw_Server_API.app.core.AuthNZ.transaction_policy import get_authnz_transaction_policy
+from tldw_Server_API.app.core.config_sections.auth import api_key_env, single_user_api_key_env
+from tldw_Server_API.app.core.exceptions import FederatedIdentityConflict
 from tldw_Server_API.app.core.Metrics.metrics_logger import log_counter, log_histogram
 from tldw_Server_API.app.core.Resource_Governance.governor import MemoryResourceGovernor, RGRequest
 from tldw_Server_API.app.core.Resource_Governance.policy_loader import default_policy_loader
@@ -172,10 +186,6 @@ from tldw_Server_API.app.services.auth_service import (
     apply_password_reset as _svc_apply_password_reset,
 )
 from tldw_Server_API.app.services.auth_service import (
-    consume_magic_link,
-    update_user_password_hash,
-)
-from tldw_Server_API.app.services.auth_service import (
     fetch_password_reset_token_record as _svc_fetch_password_reset_token_record,
 )
 from tldw_Server_API.app.services.auth_service import (
@@ -185,26 +195,16 @@ from tldw_Server_API.app.services.auth_service import (
     fetch_user_by_email_for_verification as _svc_fetch_user_by_email_for_verification,
 )
 from tldw_Server_API.app.services.auth_service import (
-    mark_user_verified as _svc_mark_user_verified,
+    store_password_reset_token as _svc_store_password_reset_token,
 )
 from tldw_Server_API.app.services.auth_service import (
-    store_password_reset_token as _svc_store_password_reset_token,
+    update_user_password_hash,
 )
 from tldw_Server_API.app.services.auth_service import (
     verify_user_email_once as _svc_verify_user_email_once,
 )
 from tldw_Server_API.app.services.registration_service import RegistrationService
 from tldw_Server_API.app.services.storage_quota_service import resolved_storage_quota_mb
-import tldw_Server_API.app.core.AuthNZ.api_key_manager as _api_key_manager
-import tldw_Server_API.app.core.AuthNZ.auth_governor as _auth_governor
-import tldw_Server_API.app.core.AuthNZ.jwt_service as _jwt_service
-import tldw_Server_API.app.core.AuthNZ.orgs_teams as _orgs_teams
-import tldw_Server_API.app.core.AuthNZ.password_service as _password_service
-import tldw_Server_API.app.core.AuthNZ.settings as __settings
-import tldw_Server_API.app.core.AuthNZ.single_user_session as _single_user_session
-import tldw_Server_API.app.core.AuthNZ.token_blacklist as _token_blacklist
-import tldw_Server_API.app.core.testing as _testing
-import tldw_Server_API.app.services.auth_service as _auth_service
 
 _AUTH_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -337,6 +337,23 @@ def _get_email_service():
     """Resolve the email service lazily to honor monkeypatched modules in tests."""
     module = import_module("tldw_Server_API.app.core.AuthNZ.email_service")
     return module.get_email_service()
+
+
+async def _forgot_password_mail_after_commit(send: Callable[[], Awaitable[Any]], *, user_id: Any) -> None:
+    """Run ``send`` once the request transaction commits (now, without one).
+
+    A non-critical failure (``_AUTH_NONCRITICAL_EXCEPTIONS`` or a template error) is logged, never raised:
+    forgot-password answers the same message whether the mail went out or not.
+    """
+
+    async def _send() -> None:
+        try:
+            await send()
+        except (*_AUTH_NONCRITICAL_EXCEPTIONS, jinja2.TemplateError) as exc:
+            logger.error("Forgot-password mail not sent for user {}: {}", user_id, type(exc).__name__)
+
+    if not defer_until_after_commit(_send):
+        await _send()
 
 
 def _get_mfa_service():
@@ -728,25 +745,25 @@ async def federation_callback(
         )
     assert_account_not_locked(user)
 
+    # The link write and the session insert each refuse an account read before an unlock or take-back (401)
+    # and one locked since that read (AccountSecurityLockedError, 423).
     try:
         await provisioning_service.upsert_identity_link(
             provider=provider,
             user_id=int(user["id"]),
             mapped_claims=mapped_claims,
             raw_claims=claims,
+            credential_checked_at=credential_checked_at,
         )
-    except FederatedIdentityConflict:
-        raise HTTPException(status_code=403, detail="Federated account unavailable") from None
-    await provisioning_service.apply_mapped_grants(
-        provider=provider,
-        user_id=int(user["id"]),
-        mapped_claims=mapped_claims,
-    )
-    db_pool = await get_db_pool()
-    # Autocommit, like get_login_db_connection: the session manager writes on
-    # its own connection, which a SQLite BEGIN IMMEDIATE here would block.
-    async with db_pool.acquire_statement_autocommit() as db:
-        try:
+        await provisioning_service.apply_mapped_grants(
+            provider=provider,
+            user_id=int(user["id"]),
+            mapped_claims=mapped_claims,
+        )
+        db_pool = await get_db_pool()
+        # Autocommit, like get_login_db_connection: the session manager writes on
+        # its own connection, which a SQLite BEGIN IMMEDIATE here would block.
+        async with db_pool.acquire_statement_autocommit() as db:
             return await _issue_multi_user_tokens(
                 request=request,
                 db=db,
@@ -756,11 +773,16 @@ async def federation_callback(
                 settings=settings,
                 credential_checked_at=credential_checked_at,
             )
-        except StaleCredentialError:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Sign-in expired. Please sign in again.",
-            ) from None
+    except FederatedIdentityConflict:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Federated account link conflict",
+        ) from None
+    except StaleCredentialError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sign-in expired. Please sign in again.",
+        ) from None
 
 
 def _current_user_value(user: Any, key: str, default: Any = None) -> Any:
@@ -862,8 +884,9 @@ async def _apply_password_reset(
     new_password_hash: str,
     token_record_id: int,
     now_utc: datetime,
-) -> None:
-    await _svc_apply_password_reset(
+) -> bool:
+    """Spend the token, set the password and sign out sessions. Return False for an already spent token."""
+    return await _svc_apply_password_reset(
         db,
         user_id=user_id,
         new_password_hash=new_password_hash,
@@ -894,10 +917,9 @@ async def _fetch_user_by_email_for_verification(db: Any, email: str) -> dict[str
 async def _mark_user_verified(user_id: int, now_utc: datetime) -> None:
     """Mark the user verified in its own short, committed transaction.
 
-    The versioned users gateway locks the user row ``FOR UPDATE``. Doing that
-    inside the request-scoped transaction and then creating the session / org
-    membership on other pool connections (whose FKs need ``KEY SHARE`` on the
-    same row) self-deadlocks on PostgreSQL until the pool times out.
+    The versioned users gateway locks the row ``FOR NO KEY UPDATE`` (TASK-16076). The short, committed
+    transaction is still required: ``create_session`` then reads the row ``FOR SHARE`` and the membership
+    writer locks it ``FOR UPDATE`` on other connections, and both conflict with it.
     """
     pool = await get_db_pool()
     async with pool.transaction() as conn:
@@ -1024,16 +1046,9 @@ async def _provision_federated_user(
 async def _ensure_user_org_membership(user_id: int, username: Optional[str] = None) -> None:
     """Ensure a user has at least one org membership; create a personal org if not."""
     try:
-        memberships = await _orgs_teams.list_memberships_for_user(int(user_id))
-    except _AUTH_NONCRITICAL_EXCEPTIONS:
-        memberships = []
-    if memberships:
-        return
-
-    base_name = f"{username or 'Personal'} Workspace"
-    base_name = base_name.strip() or "Personal Workspace"
-
-    try:
+        if await _orgs_teams.list_active_scope_memberships_for_user(int(user_id)):
+            return
+        base_name = f"{username or 'Personal'} Workspace".strip() or "Personal Workspace"
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
         from tldw_Server_API.app.core.AuthNZ.membership_writer import (
             TrustedMembershipReason,
@@ -1046,21 +1061,15 @@ async def _ensure_user_org_membership(user_id: int, username: Optional[str] = No
         context = TrustedMembershipWriteContext(
             trusted_reason=TrustedMembershipReason.BOOTSTRAP,
         )
-        org = None
         for attempt in range(3):
             name = base_name if attempt == 0 else f"{base_name}-{secrets.token_hex(2)}"
             try:
-                org = await repo.create_organization_with_owner_membership(
-                    name=name,
-                    owner_user_id=int(user_id),
-                    context=context,
+                await repo.create_personal_organization_if_needed(
+                    name=name, owner_user_id=int(user_id), context=context,
                 )
-                break
+                return
             except DuplicateOrganizationError:
                 continue
-
-        if not org:
-            return
     except Exception as exc:
         # Best-effort bootstrap: org creation failures must not block login flows.
         logger.bind(error_type=type(exc).__name__).warning(
@@ -1267,6 +1276,27 @@ async def _reserve_auth_rg_requests(
         return unavailable("rg_reserve_failed")
 
 
+def _auth_rg_before_transaction(
+    policy_id: str, endpoint: str
+) -> Callable[[Request], Awaitable[tuple[bool, Optional[int]]]]:
+    """Dependency that reserves the per-IP rate limit before ``get_db_transaction`` opens.
+
+    On SQLite the daily ledger writes on its own connection, and the request transaction
+    would refuse those writes (TASK-16127). FastAPI resolves a route's dependencies in
+    declaration order, so declare this one before ``db``.
+    """
+
+    async def _reserve(request: Request) -> tuple[bool, Optional[int]]:
+        return await _reserve_auth_rg_requests(
+            request,
+            policy_id=policy_id,
+            entity=f"ip:{_auth_request_client_ip(request)}",
+            tags={"auth_endpoint": endpoint},
+        )
+
+    return _reserve
+
+
 async def _ensure_mfa_cache_available(session_manager: SessionManager, settings: Settings) -> None:
     """Ensure MFA ephemeral storage is backed by Redis (mandatory for MFA flows)."""
     test_context = is_test_context()
@@ -1470,7 +1500,7 @@ async def delete_single_user_cookie_session(
 
 async def _build_scope_claims(user_id: int) -> dict[str, Any]:
     try:
-        memberships = await _orgs_teams.list_memberships_for_user(int(user_id))
+        memberships = await _orgs_teams.list_active_scope_memberships_for_user(int(user_id))
     except asyncio.CancelledError:
         raise
     except _AUTH_NONCRITICAL_EXCEPTIONS:
@@ -1577,6 +1607,7 @@ class SelfVirtualKeyRequest(BaseModel):
 @router.post("/virtual-key")
 async def mint_self_virtual_key(
     body: SelfVirtualKeyRequest,
+    request: Request,
     current_user: AuthPrincipal = Depends(get_auth_principal),
     settings: Settings = Depends(get_settings),
 ):
@@ -1617,11 +1648,12 @@ async def mint_self_virtual_key(
         if body.not_before:
             # Store as standard JWT 'nbf' if parseable; otherwise ignore
             try:
-                from datetime import datetime
                 nbf_dt = datetime.fromisoformat(str(body.not_before).replace("Z", "+00:00"))
                 add_claims["nbf"] = int(nbf_dt.timestamp())
             except _AUTH_NONCRITICAL_EXCEPTIONS:
                 pass
+        # iat is when this request's credential was checked: a take-back completed since refuses the token.
+        issued_at = credential_checked_at(request) or datetime.now(timezone.utc)
         token = svc.create_virtual_access_token(
             user_id=user_id,
             username=username,
@@ -1630,9 +1662,9 @@ async def mint_self_virtual_key(
             ttl_minutes=int(body.ttl_minutes),
             schedule_id=(str(body.schedule_id) if body.schedule_id else None),
             additional_claims=add_claims or None,
+            issued_at=issued_at,
         )
-        from datetime import datetime, timedelta
-        exp = datetime.utcnow() + timedelta(minutes=int(body.ttl_minutes))
+        exp = issued_at.replace(tzinfo=None) + timedelta(minutes=int(body.ttl_minutes))  # naive UTC, as before
         return {
             "token": token,
             "expires_at": exp.isoformat(),
@@ -2715,6 +2747,7 @@ async def refresh_token(
 async def forgot_password(
     request: Request,
     data: ForgotPasswordRequest,
+    rg: tuple[bool, Optional[int]] = Depends(_auth_rg_before_transaction("authnz.forgot_password", "forgot_password")),
     db=Depends(get_db_transaction),
     jwt_service: JWTService = Depends(get_jwt_service_dep),
 ) -> dict[str, str]:
@@ -2727,12 +2760,7 @@ async def forgot_password(
     try:
         # Get client info
         client_ip = _auth_request_client_ip(request)
-        allowed, _retry_after = await _reserve_auth_rg_requests(
-            request,
-            policy_id="authnz.forgot_password",
-            entity=f"ip:{client_ip}",
-            tags={"auth_endpoint": "forgot_password"},
-        )
+        allowed, _retry_after = rg
         if not allowed:
             return {"message": "If the email exists, a reset link has been sent"}
 
@@ -2748,8 +2776,11 @@ async def forgot_password(
 
         if user and user["is_active"] and is_security_locked(user):
             # A locked account gets its unlock link, to the typed address, never a reset link.
-            await resend_unlock_link(
-                user, data.email, ip_address=client_ip, user_agent=request.headers.get("User-Agent")
+            user_agent = request.headers.get("User-Agent")
+            # pattern 3: the mail after the commit, its failure logged
+            await _forgot_password_mail_after_commit(
+                lambda: resend_unlock_link(user, data.email, ip_address=client_ip, user_agent=user_agent),
+                user_id=user["id"],
             )
         elif user and user["is_active"]:
             # Generate reset token
@@ -2774,13 +2805,15 @@ async def forgot_password(
                 logger.error("Password reset token not stored for user {}: {}", user["id"], type(exc).__name__)
                 return {"message": "If the email exists, a reset link has been sent"}
 
-            # Send email
-            email_service = _get_email_service()
-            await email_service.send_password_reset_email(
-                to_email=user["email"],
-                username=user["username"],
-                reset_token=reset_token,
-                ip_address=client_ip,
+            # pattern 3: the mail after the commit, its failure logged
+            await _forgot_password_mail_after_commit(
+                lambda: _get_email_service().send_password_reset_email(
+                    to_email=user["email"],
+                    username=user["username"],
+                    reset_token=reset_token,
+                    ip_address=client_ip,
+                ),
+                user_id=user["id"],
             )
 
             logger.info(f"Password reset requested for user {user['id']} from IP {client_ip}")
@@ -2798,6 +2831,7 @@ async def forgot_password(
 async def reset_password(
     data: ResetPasswordRequest,
     request: Request,
+    rg: tuple[bool, Optional[int]] = Depends(_auth_rg_before_transaction("authnz.reset_password", "reset_password")),
     db=Depends(get_db_transaction),
     jwt_service: JWTService = Depends(get_jwt_service_dep),
     password_service: PasswordService = Depends(get_password_service_dep),
@@ -2808,13 +2842,7 @@ async def reset_password(
     Validates the reset token and updates the user's password.
     """
     try:
-        ip_addr = _auth_request_client_ip(request)
-        allowed, retry_after = await _reserve_auth_rg_requests(
-            request,
-            policy_id="authnz.reset_password",
-            entity=f"ip:{ip_addr}",
-            tags={"auth_endpoint": "reset_password"},
-        )
+        allowed, retry_after = rg
         if not allowed:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -2897,21 +2925,18 @@ async def reset_password(
         new_password_hash = password_service.hash_password(data.new_password)
 
         now_utc = datetime.utcnow()
-        await _apply_password_reset(
+        # A concurrent redemption that also read the token unused may have spent it since: refuse as reused.
+        if not await _apply_password_reset(
             db,
             user_id=user_id,
             new_password_hash=new_password_hash,
             token_record_id=int(token_record_id),
             now_utc=now_utc,
-        )
-
-        # Sign every session out: on PostgreSQL inside the request (an error it raises rolls the reset back),
-        # on SQLite once the reset commits (this request holds the write lock until then).
-        async def _revoke_sessions() -> None:
-            await _token_blacklist.get_token_blacklist().revoke_all_user_tokens(user_id, "Password reset")
-
-        if is_pg or not defer_until_after_commit(_revoke_sessions):
-            await _revoke_sessions()
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This reset token has already been used",
+            )
 
         if __settings.get_settings().PII_REDACT_LOGS:
             logger.info("Password reset completed for authenticated user (details redacted)")
@@ -2924,7 +2949,7 @@ async def reset_password(
     except _auth_service.InvalidPasswordReset:
         raise HTTPException(status_code=400, detail="Invalid or expired reset token") from None
     except _AUTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error("Password reset failed")
+        logger.bind(error_type=type(e).__name__).error("Password reset failed")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to reset password",
@@ -3000,7 +3025,7 @@ async def verify_email(
 async def resend_verification(
     data: ResendVerificationRequest,
     request: Request,
-    db=Depends(get_db_transaction),
+    db=Depends(get_login_db_connection),  # pattern 1: one read; no lock across the send
     jwt_service: JWTService = Depends(get_jwt_service_dep),
 ) -> dict[str, str]:
     """
@@ -3067,7 +3092,7 @@ async def resend_verification(
 async def request_magic_link(
     data: MagicLinkRequest,
     request: Request,
-    db=Depends(get_db_transaction),
+    db=Depends(get_login_db_connection),  # pattern 1: one read; no lock across the send
     jwt_service: JWTService = Depends(get_jwt_service_dep),
 ) -> MessageResponse:
     """
@@ -3158,7 +3183,7 @@ async def request_magic_link(
 async def request_admin_reauth(
     request: Request,
     current_user: AuthPrincipal = Depends(get_auth_principal),
-    db=Depends(get_db_transaction),
+    db=Depends(get_login_db_connection),  # pattern 1: one read; no lock across the send
     jwt_service: JWTService = Depends(get_jwt_service_dep),
 ) -> MessageResponse:
     """Email a purpose-scoped admin reauthentication link to the acting admin."""
@@ -3672,40 +3697,60 @@ async def verify_mfa_setup(
         # as the lock (423) or as the new password hash.
         async with db_pool.transaction() as conn:
             await assert_identity_write_allowed(conn, user_id, is_postgres=is_pg)
+            if password and password.strip():
+                # Five wrong passwords in 15 minutes stop the check for this user (TASK-15641).
+                wait = await _identity_write_limits.seconds_until_allowed(
+                    conn, user_id, _identity_write_limits.WRONG_PASSWORD
+                )
+                if wait is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail={
+                            "code": "current_password_rate_limited",
+                            "message": "Too many wrong passwords. Try again later.",
+                        },
+                        headers={"Retry-After": str(wait)},
+                    )
             refusal = await _password_service.current_password_refusal(conn, user_id, password, is_postgres=is_pg)
-            if refusal is not None:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail={"code": refusal, "message": _MFA_PASSWORD_REFUSALS[refusal]},
-                )
-            # Verify TOTP token
-            if not mfa_service.verify_totp(secret, data.token):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Invalid TOTP token",
+            if refusal == "current_password_invalid":
+                # Counted in this transaction. The 403 is raised after the block: a raise in here rolls it back.
+                await _identity_write_limits.count(conn, user_id, _identity_write_limits.WRONG_PASSWORD)
+            if refusal is None:
+                # Verify TOTP token
+                if not mfa_service.verify_totp(secret, data.token):
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Invalid TOTP token",
+                    )
+
+                # Generate final backup codes if none were staged during setup
+                if not isinstance(backup_codes, list) or not backup_codes:
+                    backup_codes = mfa_service.generate_backup_codes()
+
+                # Enable MFA
+                success = await mfa_service.enable_mfa(
+                    user_id=user_id,
+                    secret=secret,
+                    backup_codes=backup_codes,
+                    conn=conn,
                 )
 
-            # Generate final backup codes if none were staged during setup
-            if not isinstance(backup_codes, list) or not backup_codes:
-                backup_codes = mfa_service.generate_backup_codes()
+                if not success:
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail="Failed to enable MFA",
+                    )
 
-            # Enable MFA
-            success = await mfa_service.enable_mfa(
-                user_id=user_id,
-                secret=secret,
-                backup_codes=backup_codes,
-                conn=conn,
+        if refusal is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={"code": refusal, "message": _MFA_PASSWORD_REFUSALS[refusal]},
             )
-
-            if not success:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Failed to enable MFA",
-                )
 
         await session_manager.delete_ephemeral_value(_mfa_setup_cache_key(user_id))
 
-        # Send email with backup codes (best effort; MFA enablement already committed).
+        # Send the notice (best effort; MFA enablement already committed). The backup codes are in this route's
+        # response only, never in the mail.
         email = _current_user_value(current_user, "email")
         if email:
             email_service = _get_email_service()
@@ -3714,7 +3759,6 @@ async def verify_mfa_setup(
                 await email_service.send_mfa_enabled_email(
                     to_email=str(email),
                     username=username,
-                    backup_codes=backup_codes,
                     ip_address=client_ip,
                 )
             except _AUTH_NONCRITICAL_EXCEPTIONS as email_exc:
@@ -3735,13 +3779,13 @@ async def verify_mfa_setup(
         ) from e
 
 
-@router.post("/mfa/disable", status_code=status.HTTP_200_OK)
+@router.post("/mfa/disable", status_code=status.HTTP_200_OK, response_model=dict[str, str])
 async def disable_mfa(
     current_user: AuthPrincipal = Depends(get_auth_principal),
     password: str = Form(..., description="Current password for verification"),
     db=Depends(get_db_transaction),
     password_service: PasswordService = Depends(get_password_service_dep),
-) -> dict[str, str]:
+) -> dict[str, str] | JSONResponse:
     """
     Disable MFA for current user.
 
@@ -3752,6 +3796,9 @@ async def disable_mfa(
         user_id = _current_user_id(current_user)
         if user_id is None:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+
+        # A lock or take-back that starts now waits for this transaction; one that committed is seen (423).
+        await assert_identity_write_allowed(db, int(user_id), is_postgres=await is_postgres_backend())
 
         user_record = await _auth_service.fetch_active_user_by_id(db, int(user_id))
         if not isinstance(user_record, dict):
@@ -3766,16 +3813,26 @@ async def disable_mfa(
         if not isinstance(password_hash, str) or not password_hash:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
 
-        try:
-            password_service.hasher.verify(password_hash, password)
-        except _AUTH_NONCRITICAL_EXCEPTIONS:
+        # Five wrong passwords in 15 minutes stop the check for this user (TASK-15641).
+        wait = await _identity_write_limits.seconds_until_allowed(
+            db, int(user_id), _identity_write_limits.WRONG_PASSWORD
+        )
+        if wait is not None:
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid credentials",
-            ) from None
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many wrong passwords. Try again later.",
+                headers={"Retry-After": str(wait)},
+            )
+
+        # verify_password answers a mismatch with False; hasher.verify raised an error no handler here caught.
+        if not password_service.verify_password(password, password_hash)[0]:
+            await _identity_write_limits.count(db, int(user_id), _identity_write_limits.WRONG_PASSWORD)
+            # Returned, not raised: a raise rolls the request transaction back and the count with it.
+            return JSONResponse(status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": "Invalid credentials"})
 
         mfa_service = _get_mfa_service()
-        success = await mfa_service.disable_mfa(int(user_id))
+        # On the request's connection: a second one cannot write while this transaction holds the user's row.
+        success = await mfa_service.disable_mfa(int(user_id), conn=db)
 
         if not success:
             raise HTTPException(

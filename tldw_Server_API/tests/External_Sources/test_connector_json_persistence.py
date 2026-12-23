@@ -52,6 +52,7 @@ async def source_api(db):
     app = FastAPI()
     app.include_router(api.router)
     app.dependency_overrides[api.get_db_transaction] = lambda: db
+    app.dependency_overrides[api.get_login_db_connection] = lambda: db
     app.dependency_overrides[api.get_auth_principal] = lambda: SimpleNamespace(user_id=OWNER)
     app.dependency_overrides[api.get_org_policy_from_principal] = lambda: policy
     options = {"recursive": False, "include_types": ["note", "text"], "export_format_overrides": {"note": "md"}}

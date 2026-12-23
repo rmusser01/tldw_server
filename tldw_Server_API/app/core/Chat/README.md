@@ -41,7 +41,7 @@ The Chat module powers the `/api/v1/chat/completions` endpoint, orchestrating re
 ---
 
 ## Completion Pipeline Ownership
-`chat_service.py` remains the compatibility facade for existing imports and endpoint wiring. New behavior should be added behind `completion_pipeline.run_non_stream_call`, `streaming_pipeline.run_streaming_call` or one of the focused services:
+`chat_service.py` remains the compatibility facade for existing imports and endpoint wiring. The executor stages read dependencies from their defining modules, and tests patch those owners. New behavior should be added behind `completion_pipeline.run_non_stream_call`, `streaming_pipeline.run_streaming_call` or one of the focused services:
 
 - `response_processor.py`: non-streaming choice extraction, response content mutation, structured validation, response usage estimates, and assistant-name injection.
 - `moderation_pipeline.py`: output self-monitoring, moderation, topic-monitoring scheduling, and moderation audit/review records.
@@ -101,6 +101,12 @@ FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases
 
 ---
 
+## Streaming response storage
+
+The client receives all indexed choices. Only choice zero supplies the saved assistant message, reasoning and tool calls. If a provider omits indexes, the first choice in the frame is primary. Moderation holds pending text separately for each choice.
+
+`streaming_max_response_size_bytes` counts UTF-8 text and tool or legacy function payloads, including repeated names, IDs, types and retained signatures. Exceeding that budget or the per-call argument limit ends the stream with an error. The server does not save or run an incomplete call.
+
 ## Provider & Resiliency Layer
 - Handlers live in `tldw_Server_API.app.core.LLM_Calls.*`; adapter registry is the primary entry point.
 - Parameter translation/validation is enforced by the adapter capability registry.
@@ -121,9 +127,9 @@ FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases
 ---
 
 ## Prompt Templates
-- Templates reside under `prompt_templates/*.json` and are loaded via `load_template`. The path is sandboxed to prevent traversal.
+- Place custom templates under `prompt_templates/*.json`. The directory is optional and the server reads it without creating it at startup. The loader restricts reads to that directory.
 - Models: `PromptTemplate`, `PromptTemplatePlaceholders` (Pydantic). Sandboxed Jinja environment (`safe_render`) prevents template injection.
-- Defaults: `DEFAULT_RAW_PASSTHROUGH_TEMPLATE` ensures there is always a no-op template when none is selected.
+- The built-in `raw_passthrough` sends literal prompt text to the model, including punctuation and line breaks. A custom template that omits a role's expression passes that role's text through. Explicit Jinja expressions retain their configured escaping.
 - `apply_template_to_string` is used when constructing final system/user messages just before sending to providers.
 
 ---
@@ -131,7 +137,8 @@ FastAPI endpoint (app/api/v1/endpoints/chat.py: a shell that calls the use cases
 ## Streaming & Moderation
 - `streaming_utils.StreamingResponseHandler` wraps provider streams, tracks heartbeats, enforces idle timeout, enforces max response size, and handles provider-specific SSE normalization (`_extract_text_from_upstream_sse`).
 - Moderation and topic monitoring services (`Moderation.moderation_service`, `Monitoring.topic_monitoring_service`) are invoked from `chat_service.moderate_input_messages` and post-response redaction hooks.
-- Streaming responses integrate with FastAPI via `create_streaming_response_with_timeout`.
+- Streaming responses integrate with FastAPI via `create_streaming_response_with_timeout`. It measures inactivity with a monotonic clock even when heartbeats are disabled. A timeout ends the stream as a provider failure. Eligible partial replies retain their interrupted status.
+- On disconnect the synchronous iterator bridge cancels pending queue writes. A bounded cleanup worker can close a blocked provider off the event loop. Running Python generators must return control before their owning worker can close them.
 
 ---
 

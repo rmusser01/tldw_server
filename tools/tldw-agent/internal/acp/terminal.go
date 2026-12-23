@@ -3,7 +3,6 @@ package acp
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"runtime"
@@ -40,6 +39,7 @@ type cappedBuffer struct {
 	mu        sync.Mutex
 	buf       []byte
 	limit     int
+	head      int // Index of the oldest byte once the buffer fills.
 	truncated bool
 }
 
@@ -47,20 +47,36 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	b.buf = append(b.buf, p...)
-	if b.limit > 0 && len(b.buf) > b.limit {
-		over := len(b.buf) - b.limit
-		b.buf = append([]byte{}, b.buf[over:]...)
-		b.truncated = true
+	n := len(p)
+	if n >= b.limit {
+		b.truncated = b.truncated || len(b.buf) > 0 || n > b.limit
+		b.buf = append(b.buf[:0], p[n-b.limit:]...)
+		b.head = 0
+		return n, nil
 	}
 
-	return len(p), nil
+	// Grow on demand until the cap, then overwrite just the displaced bytes.
+	fill := min(n, b.limit-len(b.buf))
+	b.buf = append(b.buf, p[:fill]...)
+	p = p[fill:]
+	if len(p) > 0 {
+		b.truncated = true
+		written := copy(b.buf[b.head:], p)
+		copy(b.buf, p[written:])
+		b.head = (b.head + len(p)) % b.limit
+	}
+	return n, nil
 }
 
-func (b *cappedBuffer) Snapshot() ([]byte, bool) {
+func (b *cappedBuffer) Snapshot() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return append([]byte{}, b.buf...), b.truncated
+	var tail strings.Builder
+	tail.Grow(len(b.buf))
+	tail.Write(b.buf[b.head:])
+	tail.Write(b.buf[:b.head])
+	// Decode after joining both segments. A rune can straddle the wrap point.
+	return strings.ToValidUTF8(tail.String(), ""), b.truncated
 }
 
 func NewTerminalManager(cfg *config.Config, session *workspace.Session) *TerminalManager {
@@ -110,11 +126,11 @@ func (m *TerminalManager) Create(command string, args []string, cwd string, outp
 	}
 
 	limit := m.config.Execution.MaxOutputBytes
-	if outputLimit > 0 && outputLimit < limit {
-		limit = outputLimit
-	}
 	if limit <= 0 {
 		limit = 1024 * 1024
+	}
+	if outputLimit > 0 && outputLimit < limit {
+		limit = outputLimit
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -122,24 +138,15 @@ func (m *TerminalManager) Create(command string, args []string, cwd string, outp
 	cmd.Dir = absCwd
 	cmd.Env = append(os.Environ(), cmdDef.Env...)
 
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		return "", fmt.Errorf("stdout pipe: %w", err)
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		cancel()
-		return "", fmt.Errorf("stderr pipe: %w", err)
-	}
-
+	// Let os/exec drain the combined stream before Wait publishes exit status.
+	buffer := &cappedBuffer{limit: limit}
+	cmd.Stdout, cmd.Stderr = buffer, buffer
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return "", fmt.Errorf("start command: %w", err)
 	}
 
 	termID := fmt.Sprintf("term_%d", atomic.AddInt64(&m.nextID, 1))
-	buffer := &cappedBuffer{limit: limit}
 	proc := &terminalProcess{
 		id:     termID,
 		cmd:    cmd,
@@ -147,9 +154,6 @@ func (m *TerminalManager) Create(command string, args []string, cwd string, outp
 		output: buffer,
 		done:   make(chan struct{}),
 	}
-
-	go streamOutput(buffer, stdout)
-	go streamOutput(buffer, stderr)
 
 	go func() {
 		err := cmd.Wait()
@@ -178,7 +182,6 @@ func (m *TerminalManager) Output(terminalID string) (string, bool, *TerminalExit
 		return "", false, nil, fmt.Errorf("terminal not found")
 	}
 
-	data, truncated := proc.output.Snapshot()
 	var exitStatus *TerminalExitStatus
 	select {
 	case <-proc.done:
@@ -186,17 +189,26 @@ func (m *TerminalManager) Output(terminalID string) (string, bool, *TerminalExit
 	default:
 	}
 
-	return string(data), truncated, exitStatus, nil
+	data, truncated := proc.output.Snapshot()
+	return data, truncated, exitStatus, nil
 }
 
 func (m *TerminalManager) WaitForExit(terminalID string) (*TerminalExitStatus, error) {
+	return m.WaitForExitContext(context.Background(), terminalID)
+}
+
+func (m *TerminalManager) WaitForExitContext(ctx context.Context, terminalID string) (*TerminalExitStatus, error) {
 	proc := m.get(terminalID)
 	if proc == nil {
 		return nil, fmt.Errorf("terminal not found")
 	}
 
-	<-proc.done
-	return &TerminalExitStatus{ExitCode: proc.exitCode, Signal: proc.signal}, nil
+	select {
+	case <-proc.done:
+		return &TerminalExitStatus{ExitCode: proc.exitCode, Signal: proc.signal}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (m *TerminalManager) Kill(terminalID string) error {
@@ -291,10 +303,6 @@ func buildShellCommand(ctx context.Context, shell, command string) *exec.Cmd {
 		shell = "sh"
 	}
 	return exec.CommandContext(ctx, shell, "-c", command)
-}
-
-func streamOutput(buffer *cappedBuffer, r io.Reader) {
-	_, _ = io.Copy(buffer, r)
 }
 
 func containsShellMeta(s string) bool {

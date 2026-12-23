@@ -11,6 +11,7 @@ from urllib.robotparser import RobotFileParser
 from loguru import logger
 
 from tldw_Server_API.app.core.exceptions import EgressPolicyError
+from tldw_Server_API.app.core.Web_Scraping.url_utils import url_path_extension, without_default_port
 
 try:
     # Local HTTP client used across the project; enforces egress policy internally
@@ -67,7 +68,8 @@ class DomainFilter(URLFilter):
 
     def _host(self, url: str) -> str:
         try:
-            return urlparse(url).netloc.lower()
+            parsed = urlparse(url)
+            return without_default_port(parsed.scheme, parsed.netloc.lower())
         except (TypeError, ValueError):
             return ""
 
@@ -114,28 +116,8 @@ class ContentTypeFilter(URLFilter):
     # Extensions commonly used for HTML-like dynamic pages that we allow
     _ALLOW_EXT = {"", "html", "htm", "xhtml", "php", "asp", "aspx", "phtml"}
 
-    @staticmethod
-    def _ext(url: str) -> str:
-        try:
-            path = urlparse(url).path
-            if not path:
-                return ""
-            dot = path.rfind(".")
-            if dot == -1:
-                return ""
-            # stop at non-alnum chars
-            end = len(path)
-            for i in range(dot + 1, len(path)):
-                c = path[i]
-                if not c.isalnum():
-                    end = i
-                    break
-            return path[dot + 1:end].lower()
-        except (TypeError, ValueError):
-            return ""
-
     def apply(self, url: str) -> bool:
-        ext = self._ext(url)
+        ext = url_path_extension(url)
         if ext in self._REJECT_EXT:
             return False
         # Allow empty/no extension and known HTML-like extensions
@@ -165,6 +147,76 @@ class URLPatternFilter(URLFilter):
         if self.include_patterns:
             return any(p and p.lower() in s for p in self.include_patterns)
         return True
+
+
+def is_content_page(url: str) -> bool:
+    """
+    Determine if a URL is likely to be a content page.
+    This is a basic implementation and may need to be adjusted based on the specific website structure.
+
+    :param url: The URL to check
+    :return: True if the URL is likely a content page, False otherwise
+    """
+    # Exclude common non-content pages
+    exclude_patterns = [
+        "/tag/",
+        "/category/",
+        "/author/",
+        "/search/",
+        "/page/",
+        "wp-content",
+        "wp-includes",
+        "wp-json",
+        "wp-admin",
+        "login",
+        "register",
+        "cart",
+        "checkout",
+        "account",
+        ".jpg",
+        ".png",
+        ".gif",
+        ".pdf",
+        ".zip",
+    ]
+    chain = FilterChain(
+        [ContentTypeFilter(), URLPatternFilter(include_patterns=None, exclude_patterns=exclude_patterns)]
+    )
+    return chain.apply(url)
+
+
+def should_scrape_url(url: str) -> bool:
+    """Deprecated: use FilterChain externally where possible.
+
+    Kept for backward compatibility and implemented via FilterChain
+    using include/exclude substring patterns and content type check.
+    """
+    exclude_patterns = [
+        "/tag/",
+        "/category/",
+        "/author/",
+        "/search/",
+        "/page/",
+        "wp-content",
+        "wp-includes",
+        "wp-json",
+        "wp-admin",
+        "login",
+        "register",
+        "cart",
+        "checkout",
+        "account",
+        ".jpg",
+        ".png",
+        ".gif",
+        ".pdf",
+        ".zip",
+    ]
+    include_patterns = ["/article/", "/post/", "/blog/"]
+    chain = FilterChain(
+        [ContentTypeFilter(), URLPatternFilter(include_patterns=include_patterns, exclude_patterns=exclude_patterns)]
+    )
+    return chain.apply(url)
 
 
 _RobotsStatus = Literal["allowed", "disallowed", "egress_denied", "egress_error", "unreachable"]

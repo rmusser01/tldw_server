@@ -55,33 +55,13 @@ USER_TABLES = (
     "voice_commands",
     "voice_sessions",
 )
-# Like workspace_sources, these rows belong to the workspace. Actor IDs
-# are audit metadata and must never confer access by themselves.
+# These rows belong to the workspace. Actor IDs are audit metadata and must
+# never confer access by themselves.
 WORKSPACE_TABLES = ("workspace_operations", "workspace_runtime_bindings", "workspace_activity_events")
+# pg_rls_policies.build_workspace_execution_rls_sql also publishes these two and
+# requires the actor as well. Permissive policies are ORed, so there must be one.
+_WORKSPACE_ACTORS = {"workspace_operations": "user_id", "workspace_runtime_bindings": "client_id"}
 PRIVATE_TABLES = CLIENT_TABLES + USER_TABLES + WORKSPACE_TABLES + ("flashcard_keywords",)
-
-MANUSCRIPT_VERSION_DDL = (
-    """
-    CREATE TABLE IF NOT EXISTS manuscript_versions (
-        id TEXT PRIMARY KEY,
-        entity_type TEXT NOT NULL CHECK(entity_type IN ('manuscript','chapter','scene')),
-        entity_id TEXT NOT NULL,
-        project_id TEXT NOT NULL REFERENCES manuscript_projects(id) ON DELETE CASCADE,
-        version_number INTEGER NOT NULL,
-        label TEXT,
-        payload_json TEXT NOT NULL,
-        created_at TIMESTAMP NOT NULL,
-        client_id TEXT NOT NULL DEFAULT 'unknown',
-        UNIQUE(entity_type, entity_id, version_number)
-    )
-    """,
-    """
-    CREATE INDEX IF NOT EXISTS idx_manuscript_versions_entity ON manuscript_versions(entity_type, entity_id, version_number DESC)
-    """,
-    """
-    CREATE INDEX IF NOT EXISTS idx_manuscript_versions_project ON manuscript_versions(project_id, created_at DESC)
-    """,
-)
 
 _PERSONA_SETUP_DDL = (
     """
@@ -112,28 +92,6 @@ _PERSONA_SETUP_DDL = (
     """,
 )
 
-_GRAMMAR_DDL = (
-    """
-    CREATE TABLE IF NOT EXISTS chat_grammars(
-      id                TEXT PRIMARY KEY NOT NULL,
-      name              TEXT NOT NULL,
-      description       TEXT,
-      grammar_text      TEXT NOT NULL,
-      validation_status TEXT NOT NULL DEFAULT 'unchecked',
-      is_archived       BOOLEAN NOT NULL DEFAULT FALSE,
-      created_at        TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      last_modified     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      deleted           BOOLEAN NOT NULL DEFAULT FALSE,
-      client_id         TEXT NOT NULL DEFAULT 'unknown',
-      version           INTEGER NOT NULL DEFAULT 1
-    )
-    """,
-    """
-    CREATE INDEX IF NOT EXISTS idx_chat_grammars_client_active_updated
-      ON chat_grammars(client_id, deleted, is_archived, last_modified DESC)
-    """,
-)
-
 _OWNER = "NULLIF(current_setting('app.current_user_id', true), '')"
 _PARENTS = {
     **dict.fromkeys(WORKSPACE_TABLES, (("workspaces", "workspace_id"),)),
@@ -151,8 +109,21 @@ _PARENTS = {
 }
 
 
+def _policy(table: str) -> str:
+    """Name the sole policy allowed on a private table."""
+    return f"{table}_tenant_isolation" if table in _WORKSPACE_ACTORS else "private_owner"
+
+
 def _predicate(table: str) -> str:
     """Constrain both the row and its required parents."""
+    if table in _WORKSPACE_ACTORS:
+        # Must stay equal to build_workspace_execution_rls_sql, which migrations replay.
+        owner = "current_setting('app.current_user_id', true)"
+        return (
+            f"{_WORKSPACE_ACTORS[table]} = {owner} AND EXISTS ("  # nosec B608
+            f"SELECT 1 FROM public.workspaces AS workspace WHERE workspace.id = {table}.workspace_id "
+            f"AND workspace.client_id = {owner})"
+        )
     clauses = []
     if table in CLIENT_TABLES:
         clauses.append(f"client_id = {_OWNER}")
@@ -189,7 +160,7 @@ def _ready(ctx: Any, conn: Any) -> bool:
         if not (
             row["relrowsecurity"]
             and row["relforcerowsecurity"]
-            and row["polname"] == "private_owner"
+            and row["polname"] == _policy(row["relname"])
             and row["polcmd"] == "*"
             and row["polpermissive"]
             and row["public_role"]
@@ -205,11 +176,13 @@ def _install(ctx: Any, conn: Any, table: str) -> None:
     rule = _predicate(table)
     ctx.backend.execute(f"ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY", connection=conn)
     ctx.backend.execute(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY", connection=conn)
-    ctx.backend.execute(f"DROP POLICY IF EXISTS private_owner ON public.{table}", connection=conn)
-    ctx.backend.execute(
-        f"CREATE POLICY private_owner ON public.{table} USING ({rule}) WITH CHECK ({rule})",
-        connection=conn,
-    )
+    ctx.backend.execute(f"DROP POLICY IF EXISTS {_policy(table)} ON public.{table}", connection=conn)
+    if table in _WORKSPACE_ACTORS:
+        ddl = f"CREATE POLICY {_policy(table)} ON public.{table} USING ({rule}) WITH CHECK ({rule})"
+    else:
+        # A literal name lets rls_coverage_ratchet.py see these policies.
+        ddl = f"CREATE POLICY private_owner ON public.{table} USING ({rule}) WITH CHECK ({rule})"
+    ctx.backend.execute(ddl, connection=conn)
 
 
 def ensure_private_scope(ctx: Any, conn: Any, *, migrate: bool) -> bool:
@@ -218,7 +191,13 @@ def ensure_private_scope(ctx: Any, conn: Any, *, migrate: bool) -> bool:
         return True
     if not migrate:
         return False
-    for statement in MANUSCRIPT_VERSION_DDL + _PERSONA_SETUP_DDL + _GRAMMAR_DDL:
+    from .manuscript_version_schema import install_manuscript_versions
+
+    # These normally follow the versioned schema. Create them first so that
+    # they are never visible without a policy.
+    install_manuscript_versions(lambda statement: ctx.backend.execute(statement, connection=conn), postgres=True)
+    ctx.db.ensure_chat_grammars_table(connection=conn)
+    for statement in _PERSONA_SETUP_DDL:
         ctx.backend.execute(statement, connection=conn)
     for table in CLIENT_TABLES:
         _install(ctx, conn, table)

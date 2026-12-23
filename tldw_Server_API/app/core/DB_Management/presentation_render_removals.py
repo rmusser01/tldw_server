@@ -3,13 +3,15 @@
 from typing import Any
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseError
+from .backends.pg_rls_policies import COLLECTIONS_LEDGER_OWNER
 
-_OWNER = "(user_id = NULLIF(current_setting('app.current_user_id'::text, true), ''::text))"
+# Collections startup requires this to be the table's only policy, under this name.
+_OWNER = f"({COLLECTIONS_LEDGER_OWNER})"
 _PG_ISOLATION = (
     "ALTER TABLE public.removed_presentation_renders ENABLE ROW LEVEL SECURITY",
     "ALTER TABLE public.removed_presentation_renders FORCE ROW LEVEL SECURITY",
-    "DROP POLICY IF EXISTS render_removal_owner ON public.removed_presentation_renders",
-    "CREATE POLICY render_removal_owner ON public.removed_presentation_renders "
+    "DROP POLICY IF EXISTS collections_owner ON public.removed_presentation_renders",
+    "CREATE POLICY collections_owner ON public.removed_presentation_renders "
     f"USING {_OWNER} WITH CHECK {_OWNER}",
 )
 
@@ -108,7 +110,7 @@ def render_removals_ready(backend: DatabaseBackend, connection: Any | None = Non
               AND c.relrowsecurity AND c.relforcerowsecurity
             GROUP BY c.oid
             HAVING count(*) = 1 AND bool_and(
-                p.polname = 'render_removal_owner' AND p.polcmd = '*' AND p.polpermissive
+                p.polname = 'collections_owner' AND p.polcmd = '*' AND p.polpermissive
                 AND p.polroles = ARRAY[0::oid]
                 AND pg_get_expr(p.polqual, c.oid) = ?
                 AND pg_get_expr(p.polwithcheck, c.oid) = ?
@@ -126,7 +128,8 @@ def render_removals_ready(backend: DatabaseBackend, connection: Any | None = Non
            OR (type = 'trigger' AND tbl_name = 'outputs' AND name = 'record_removed_presentation_render')
         """
     params = (_OWNER, _OWNER) if backend.backend_type == BackendType.POSTGRESQL else ()
-    return bool(backend.execute(query, params, connection=connection).first["ready"])
+    row = backend.execute(query, params, connection=connection).first
+    return row is not None and bool(row["ready"])
 
 
 def ensure_render_removals(backend: DatabaseBackend) -> None:

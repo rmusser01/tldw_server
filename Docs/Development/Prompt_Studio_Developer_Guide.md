@@ -30,6 +30,8 @@ Core tables (simplified; see migrations/DDL in `PromptStudioDatabase`):
 
 Common columns: `id`, `uuid`, timestamps, soft-delete flags, `client_id` for audit trail.
 
+SQLite full-text search indexes active projects, prompts, and test cases. The first open of a legacy database with FTS enabled rebuilds all three indexes from the stored records in one write transaction. Allow time for this on large stores. Setting `SKIP_PROMPT_STUDIO_FTS=true` defers installation or repair until a subsequent open with FTS enabled.
+
 ### DDL Snippets
 
 Prompts table (versioned):
@@ -92,9 +94,11 @@ For a legacy prompt, only populated system and user fields go to the provider. F
 
 ## Job Orchestration
 
-- Queue: `prompt_studio_job_queue` stores jobs with `job_type`, `entity_id`, `payload`, `priority`.
-- Manager: `JobManager` enqueues, cancels, tracks status.
-- Background execution: FastAPI BackgroundTasks for light async; workers can be added for scalability.
+Core Jobs dispatches queued work in the `prompt_studio` domain. The ordinary REST evaluation path can also execute through `EvaluationManager` in a FastAPI background task.
+
+The evaluation worker validates the saved case and model lists before calling `TestRunner.run_single_test` for each pair. It stores the run IDs in execution order. A provider error fails the evaluation and preserves the IDs of earlier successful runs. Replaying a completed or cancelled evaluation leaves the record untouched.
+
+Iterative optimization measures both refinement and test calls. For iterative jobs and queued evaluations, a missing provider token count or USD cost leaves that total null. A reported zero stays zero. The worker never fills gaps in historical results.
 
 ## Security & Rate Limiting
 

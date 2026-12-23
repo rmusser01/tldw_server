@@ -15,6 +15,7 @@ import {
 } from "@/types/chat-settings"
 import { BetaTag } from "@/components/Common/Beta"
 import { SettingRow } from "@/components/Common/SettingRow"
+import { NewChatDefaultsSettings } from "./NewChatDefaultsSettings"
 import { useChatSettings } from "@/hooks/useChatSettings"
 import { useSetting } from "@/hooks/useSetting"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
@@ -25,6 +26,7 @@ import {
   CHAT_BACKGROUND_IMAGE_MAX_SIZE_MB,
   CHAT_BACKGROUND_IMAGE_SETTING,
   CHAT_CHARACTER_IMAGE_OPACITY_SETTING,
+  CHAT_DEVELOPER_TOOLS_SETTING,
   CHAT_MESSAGE_OPACITY_SETTING,
   CHAT_MESSAGE_VIEW_SETTING,
   CHAT_WINDOW_OPACITY_SETTING
@@ -48,6 +50,9 @@ const SELECT_CLASSNAME = "w-[200px]"
 const OPACITY_RANGE_CLASSNAME = "w-40 accent-primary"
 export const ChatSettings = () => {
   const [messageView, setMessageView] = useSetting(CHAT_MESSAGE_VIEW_SETTING)
+  const [developerToolsEnabled, setDeveloperToolsEnabled] = useSetting(
+    CHAT_DEVELOPER_TOOLS_SETTING
+  )
   const { t } = useTranslation("settings")
   const notification = useAntdNotification()
   const [chatBackgroundImage, setChatBackgroundImage] = useSetting(
@@ -544,6 +549,8 @@ export const ChatSettings = () => {
       <ComposerStyleSettings />
 
       <div className="border-b border-border" />
+
+      <NewChatDefaultsSettings />
 
       <SettingRow
         label={t("generalSettings.settings.copilotResumeLastChat.label")}
@@ -1417,6 +1424,29 @@ export const ChatSettings = () => {
         description={t("playground:messageViews.preferenceHelp", "Choose a reading layout for this device.")}
         {...getResetProps(messageView, CHAT_MESSAGE_VIEW_SETTING.defaultValue, setMessageView)}
         control={<MessageViewSelect value={messageView} onChange={setMessageView} />}
+      />
+
+      <SettingRow
+        label={t("chatAppearance.developerTools.label", "Chat developer tools")}
+        description={t(
+          "chatAppearance.developerTools.description",
+          "Show developer controls on /chat such as cost estimation, parameter presets, startup templates, and auto-opened code artifacts."
+        )}
+        {...getResetProps(
+          developerToolsEnabled,
+          CHAT_DEVELOPER_TOOLS_SETTING.defaultValue,
+          setDeveloperToolsEnabled
+        )}
+        control={
+          <Switch
+            checked={developerToolsEnabled}
+            onChange={(checked) => void setDeveloperToolsEnabled(checked)}
+            aria-label={t(
+              "chatAppearance.developerTools.label",
+              "Chat developer tools"
+            )}
+          />
+        }
       />
 
       <SettingRow

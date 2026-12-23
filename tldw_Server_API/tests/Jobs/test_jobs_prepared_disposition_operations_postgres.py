@@ -753,7 +753,7 @@ def test_postgres_identity_lookup_is_read_only_and_fails_closed_on_ambiguity(
         ("owner_user_id", "owner-1"),
         ("project_id", 1),
         ("batch_group", "batch-1"),
-        ("idempotency_key", "admin-webhook-delivery:abcdef12-3456-4789-8abc-def012345678:suffix"),
+        pytest.param("idempotency_key", f"admin-webhook-delivery:{uuid4()}:suffix", id="idempotency_key"),
         ("priority", 4),
         ("max_retries", 2),
         ("expired_lease_policy", "consume_retry"),
@@ -779,6 +779,8 @@ def test_postgres_locked_disposition_rejects_each_persisted_canonical_mismatch(
             (persisted_value, job["id"]),
         )
 
+    before = manager.get_job(int(job["id"]))
+    assert before["status"] == "processing"
     result = _apply(
         manager,
         job,
@@ -791,7 +793,7 @@ def test_postgres_locked_disposition_rejects_each_persisted_canonical_mismatch(
     )
 
     assert result.outcome is OperationOutcome.BACKEND_CONFLICT
-    assert manager.get_job(int(job["id"]))["status"] == "processing"
+    assert manager.get_job(int(job["id"])) == before
 
 
 @pytest.mark.parametrize(

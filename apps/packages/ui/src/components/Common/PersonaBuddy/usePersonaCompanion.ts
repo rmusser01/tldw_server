@@ -8,6 +8,7 @@ import {
   type PersonaCompanionRuntime,
   type PersonaCompanionSnapshot
 } from "./personaCompanionEngine"
+import type { PersonaVisualVideoPresentation } from "./personaVisualTypes"
 
 export type UsePersonaCompanionInput = PersonaCompanionInput & {
   runtime?: PersonaCompanionRuntime
@@ -17,6 +18,9 @@ export type PersonaCompanionController = {
   snapshot: PersonaCompanionSnapshot
   react: (trigger: PersonaCompanionReactionTrigger) => boolean
   completeAction: (actionToken: number, succeeded: boolean) => void
+  videoActionPresented: PersonaCompanionEngine["videoActionPresented"]
+  videoActionRetrying: PersonaCompanionEngine["videoActionRetrying"]
+  videoActionUsingFallback: PersonaCompanionEngine["videoActionUsingFallback"]
 }
 
 const INITIAL_SNAPSHOT: PersonaCompanionSnapshot = Object.freeze({
@@ -61,6 +65,12 @@ const createHookStore = () => {
       engine?.react(trigger) ?? false,
     completeAction: (actionToken: number, succeeded: boolean) =>
       engine?.completeAction(actionToken, succeeded),
+    videoActionPresented: (generation: number, actionToken: number, presentation: PersonaVisualVideoPresentation) =>
+      engine?.videoActionPresented(generation, actionToken, presentation),
+    videoActionRetrying: (generation: number, actionToken: number) =>
+      engine?.videoActionRetrying(generation, actionToken),
+    videoActionUsingFallback: (generation: number, actionToken: number) =>
+      engine?.videoActionUsingFallback(generation, actionToken),
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -96,7 +106,10 @@ export const usePersonaCompanion = ({
     () => ({
       snapshot,
       react: store.react,
-      completeAction: store.completeAction
+      completeAction: store.completeAction,
+      videoActionPresented: store.videoActionPresented,
+      videoActionRetrying: store.videoActionRetrying,
+      videoActionUsingFallback: store.videoActionUsingFallback
     }),
     [snapshot, store]
   )

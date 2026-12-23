@@ -467,13 +467,15 @@ class TestUpdateConversationWithRollback:
         """Test exception handling and logging."""
         db = MockDatabase()
 
-        with patch.object(db, "update_conversation", side_effect=Exception("Unexpected error")):
+        private_diagnostic = "private conversation text from the driver"
+        with patch.object(db, "update_conversation", side_effect=Exception(private_diagnostic)):
             with patch("tldw_Server_API.app.core.DB_Management.transaction_utils.logger") as mock_logger:
                 result = await update_conversation_with_rollback(db, "conv_123", {"title": "test"})
 
         assert result is False
         # The function logs twice: once in db_transaction and once in update_conversation_with_rollback
         assert mock_logger.error.call_count == 2
+        assert private_diagnostic not in str(mock_logger.error.call_args_list)
 
 
 @pytest.mark.asyncio

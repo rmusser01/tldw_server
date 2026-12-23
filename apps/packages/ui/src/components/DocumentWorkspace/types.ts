@@ -5,11 +5,15 @@
 
 export type DocumentType = "pdf" | "epub"
 
-export type SidebarTab = "insights" | "pages" | "toc" | "info" | "references"
+export type SidebarTab = "insights" | "pages" | "toc" | "info" | "references" | "figures"
 
-export type RightPanelTab = "chat" | "annotations" | "citations" | "quiz"
+export type RightPanelTab = "chat" | "annotations" | "insights" | "citations" | "quiz"
 
 export type ViewMode = "single" | "continuous" | "thumbnails"
+
+export type PdfZoomMode = "custom" | "fit-width" | "fit-page"
+
+export type PdfAppearance = "original" | "dark" | "sepia"
 
 export type EpubTheme = "light" | "dark" | "sepia"
 
@@ -55,8 +59,21 @@ export interface OpenDocument {
   title: string
   type: DocumentType
   url?: string
+  /** Optional auth headers for Range-capable authenticated stream URLs (in-memory only) */
+  streamHttpHeaders?: Record<string, string>
+  /** Whether Range stream requests should include session cookies */
+  streamWithCredentials?: boolean
+  /** Epoch ms when a signed stream URL token expires */
+  streamExpiresAt?: number
   /** Per-document viewer state, saved when switching away */
   viewerState?: DocumentViewerState
+}
+
+export interface AnnotationRect {
+  x: number
+  y: number
+  width: number
+  height: number
 }
 
 export interface Annotation {
@@ -73,6 +90,12 @@ export interface Annotation {
   chapterTitle?: string
   /** For EPUB: reading percentage (0-100) when annotation was made */
   percentage?: number
+  /** For PDF: optional normalized (0..1) page rectangles for visual overlays & native PDF export */
+  rects?: AnnotationRect[]
+  /** Optional text immediately preceding the highlighted quote */
+  quotePrefix?: string
+  /** Optional text immediately following the highlighted quote */
+  quoteSuffix?: string
   createdAt: Date
   updatedAt: Date
   /** Server's last updated timestamp for conflict detection */
@@ -126,6 +149,7 @@ export interface Figure {
   page: number
   imageUrl: string
   caption?: string
+  bbox?: number[]
 }
 
 export interface DocumentMetadata {
@@ -142,6 +166,10 @@ export interface DocumentMetadata {
   createdDate?: Date
   modifiedDate?: Date
   fileSize?: number
+  url?: string
+  doi?: string
+  venue?: string
+  publisher?: string
   type: DocumentType
 }
 
@@ -169,20 +197,27 @@ export interface DocumentWorkspaceState {
   // Layout
   leftSidebarCollapsed: boolean
   rightPanelCollapsed: boolean
+  zenMode: boolean
   activeSidebarTab: SidebarTab
   activeRightTab: RightPanelTab
   pendingSelectionPrompt: { documentId: number; prompt: string } | null
+  focusedAnnotationId: string | null
+  annotationsSearchPrefill: string
 
   // Viewer (PDF uses page numbers, EPUB uses CFI + percentage)
   currentPage: number
   totalPages: number
   zoomLevel: number
+  pdfZoomMode: PdfZoomMode
+  pdfAppearance: PdfAppearance
   viewMode: ViewMode
 
   // EPUB-specific state
   currentCfi: string | null
   currentPercentage: number
   currentChapterTitle: string | null
+  currentChapterHref: string | null
+  epubTocByDocument: Record<number, TocItem[]>
   epubTheme: EpubTheme
   epubScrollMode: EpubScrollMode
   epubSpreadMode: EpubSpreadMode
@@ -225,14 +260,20 @@ export interface DocumentWorkspaceActions {
   // Layout
   setLeftSidebarCollapsed: (collapsed: boolean) => void
   setRightPanelCollapsed: (collapsed: boolean) => void
+  setZenMode: (zen: boolean) => void
+  toggleZenMode: () => void
   setActiveSidebarTab: (tab: SidebarTab) => void
   setActiveRightTab: (tab: RightPanelTab) => void
+  setFocusedAnnotationId: (id: string | null) => void
+  setAnnotationsSearchPrefill: (query: string) => void
   queueSelectionPrompt: (documentId: number, workspaceAuthority: string | null, prompt: string) => boolean
 
   // Viewer
   setCurrentPage: (page: number) => void
   setTotalPages: (total: number) => void
   setZoomLevel: (zoom: number) => void
+  setPdfZoomMode: (mode: PdfZoomMode) => void
+  setPdfAppearance: (appearance: PdfAppearance) => void
   setViewMode: (mode: ViewMode) => void
   goToNextPage: () => void
   goToPreviousPage: () => void
@@ -241,6 +282,8 @@ export interface DocumentWorkspaceActions {
   setCurrentCfi: (cfi: string | null) => void
   setCurrentPercentage: (percentage: number) => void
   setCurrentChapterTitle: (title: string | null) => void
+  setCurrentChapterHref: (href: string | null) => void
+  setEpubTocForDocument: (documentId: number, items: TocItem[]) => void
   setEpubTheme: (theme: EpubTheme) => void
   setEpubScrollMode: (mode: EpubScrollMode) => void
   setEpubSpreadMode: (mode: EpubSpreadMode) => void
@@ -288,16 +331,23 @@ export const DEFAULT_DOCUMENT_WORKSPACE_STATE: DocumentWorkspaceState = {
   recentlyClosed: [],
   leftSidebarCollapsed: false,
   rightPanelCollapsed: false,
-  activeSidebarTab: "insights",
+  zenMode: false,
+  activeSidebarTab: "toc",
   activeRightTab: "chat",
   pendingSelectionPrompt: null,
+  focusedAnnotationId: null,
+  annotationsSearchPrefill: "",
   currentPage: 1,
   totalPages: 0,
   zoomLevel: DEFAULT_ZOOM_LEVEL,
+  pdfZoomMode: "custom",
+  pdfAppearance: "original",
   viewMode: "single",
   currentCfi: null,
   currentPercentage: 0,
   currentChapterTitle: null,
+  currentChapterHref: null,
+  epubTocByDocument: {},
   epubTheme: "light",
   epubScrollMode: "paginated",
   epubSpreadMode: "none",

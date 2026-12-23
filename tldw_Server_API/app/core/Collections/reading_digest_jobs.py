@@ -7,7 +7,6 @@ import re
 import sqlite3
 from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
-from functools import partial
 from html import escape
 from typing import Any
 
@@ -16,6 +15,7 @@ from loguru import logger
 from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, publish_output_text
 from tldw_Server_API.app.core.Collections.reading_service import ReadingService
 from tldw_Server_API.app.core.Collections.utils import is_supported_reading_url
+from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.exceptions import ReadingDigestJobError
 from tldw_Server_API.app.core.Jobs.worker_owner import resolve_worker_owner
@@ -421,6 +421,25 @@ def _build_reading_items_context(rows: list[Any]) -> list[dict[str, Any]]:
     return items
 
 
+def _digest_result(
+    db: CollectionsDatabase,
+    row: CollectionsDatabase.OutputArtifactRow,
+    *,
+    started_at: str | None = None,
+) -> dict[str, Any]:
+    """Return the committed counts even when a competing render used different inputs."""
+    metadata = json.loads(row.metadata_json or "{}")
+    # The scheduler blocks new claims while a run is marked running. A replay
+    # can finish an interrupted publication, but must not close a newer run.
+    run_start = started_at or metadata.get("run_started_at")
+    if run_start:
+        try:
+            db.finish_reading_digest_run(metadata["schedule_id"], run_start, "succeeded")
+        except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
+            logger.exception("reading_digest: failed to record success for output {}", row.id)
+    return {"status": "succeeded", "output_id": row.id, "item_count": metadata["item_count"]}
+
+
 async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
     payload = _parse_payload(job.get("payload"))
     user_id = _resolve_user_id(job, payload)
@@ -429,6 +448,12 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
         raise ReadingDigestJobError("reading_digest_missing_schedule", retryable=False)
 
     collections_db = CollectionsDatabase.for_user(user_id)
+    job_id = int(job["id"]) if job.get("id") is not None else None
+    if job_id is not None:
+        existing = await asyncio.to_thread(collections_db.find_reading_digest_output, job_id)
+        if existing is not None:
+            return await asyncio.to_thread(_digest_result, collections_db, existing)
+
     try:
         schedule = collections_db.get_reading_digest_schedule(str(schedule_id))
     except KeyError as exc:
@@ -438,10 +463,11 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
         collections_db.set_reading_digest_history(schedule.id, last_status="skipped_disabled")
         return {"status": "skipped", "reason": "disabled"}
 
+    started_at = datetime.now(timezone.utc).isoformat()
     try:
         collections_db.set_reading_digest_history(
             schedule.id,
-            last_run_at=datetime.now(timezone.utc).isoformat(),
+            last_run_at=started_at,
             last_status="running",
         )
     except _READING_DIGEST_NONCRITICAL_EXCEPTIONS as exc:
@@ -590,6 +616,7 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
         metadata = {
             "schedule_id": schedule.id,
             "schedule_name": schedule.name,
+            "run_started_at": started_at,
             "item_count": len(items_context),
             "item_ids": item_ids,
             "filters": filters,
@@ -621,39 +648,40 @@ async def handle_reading_digest_job(job: dict[str, Any]) -> dict[str, Any]:
             if output_template.description:
                 metadata["template_description"] = output_template.description
 
-        register = partial(
-            collections_db.create_output_artifact,
-            disambiguate_title=True,
-            type_="reading_digest",
-            title=title,
-            format_=output_format,
-            metadata_json=json.dumps(metadata),
-            job_id=job.get("id"),
-            retention_until=retention_until,
-        )
+        def register(*, storage_path: str) -> CollectionsDatabase.OutputArtifactRow:
+            """Resolve a lost commit reply before the file helper discards the candidate."""
+            try:
+                return collections_db.create_output_artifact(
+                    storage_path=storage_path,
+                    disambiguate_title=True,
+                    type_="reading_digest",
+                    title=title,
+                    format_=output_format,
+                    metadata_json=json.dumps(metadata),
+                    job_id=job_id,
+                    idempotency_key=f"reading_digest:job:{job_id}" if job_id is not None else None,
+                    retention_until=retention_until,
+                )
+            except DatabaseError:
+                if job_id is None:
+                    raise
+                committed = collections_db.find_reading_digest_output(job_id)
+                if committed is None:
+                    raise
+                logger.warning("reading_digest: recovered committed output {} after insert error", committed.id)
+                return committed
+
         try:
-            row = await asyncio.to_thread(publish_output_text, path, content or "", register)
+            row = await asyncio.to_thread(publish_output_text, path, content or "", register, idempotent=True)
         except OutputFileWriteError as exc:
             raise ReadingDigestJobError("reading_digest_write_failed", retryable=False) from exc
         except Exception as exc:
             raise ReadingDigestJobError("reading_digest_db_insert_failed", retryable=False) from exc
 
-        try:
-            collections_db.set_reading_digest_history(schedule.id, last_status="succeeded")
-        except _READING_DIGEST_NONCRITICAL_EXCEPTIONS:
-            logger.exception(
-                "reading_digest: failed to call set_reading_digest_history for schedule {}",
-                schedule.id,
-            )
-
-        return {
-            "status": "succeeded",
-            "output_id": row.id,
-            "item_count": len(items_context),
-        }
+        return await asyncio.to_thread(_digest_result, collections_db, row, started_at=started_at)
     except Exception:
         try:
-            collections_db.set_reading_digest_history(schedule.id, last_status="error")
+            collections_db.finish_reading_digest_run(schedule.id, started_at, "error")
         except _READING_DIGEST_NONCRITICAL_EXCEPTIONS as inner_exc:
             logger.debug(
                 "reading_digest: failed to mark schedule error (schedule_id={}, user_id={}): {}",

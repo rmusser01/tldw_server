@@ -113,6 +113,7 @@ vi.mock("antd", async () => {
       Button: RadioButton
     },
     Select,
+    Space: ({ children }: any) => <div>{children}</div>,
     Spin
   }
 })
@@ -148,7 +149,7 @@ describe("TemplatePreviewPane preview clarity", () => {
     vi.useRealTimers()
   })
 
-  it("shows clear static vs live mode guidance", () => {
+  it("defaults to sample data preview and switches cleanly to static markup or a real run", () => {
     render(
       <TemplatePreviewPane
         content="# Heading"
@@ -158,10 +159,23 @@ describe("TemplatePreviewPane preview clarity", () => {
     )
 
     expect(screen.getByTestId("template-preview-mode-note")).toHaveTextContent(
+      "Live preview is rendering locally with built-in sample briefing data."
+    )
+    // Flow-check must be disabled on built-in sample preview (no fake pass!)
+    expect(screen.getByTestId("template-flow-check-run")).toBeDisabled()
+    expect(screen.getByTestId("template-flow-check-sample-hint")).toHaveTextContent(
+      "Select a completed run to run structural lint"
+    )
+
+    fireEvent.click(screen.getByRole("radio", { name: "Static markup" }))
+    expect(screen.getByTestId("template-preview-mode-note")).toHaveTextContent(
       "Static preview renders markdown/html locally and does not evaluate Jinja2 control flow."
     )
 
     fireEvent.click(screen.getByRole("radio", { name: "Live (render with run data)" }))
+    fireEvent.change(screen.getByTestId("template-preview-run-select"), {
+      target: { value: "" }
+    })
 
     expect(telemetryMock.trackWatchlistsPreventionTelemetry).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -227,10 +241,12 @@ describe("TemplatePreviewPane preview clarity", () => {
     )
   })
 
-  it("shows no-runs guidance when live mode is selected without completed runs", () => {
+  it("shows no-runs guidance when sample selection is cleared without completed runs", () => {
     render(<TemplatePreviewPane content="# Heading" format="md" runs={[]} />)
 
-    fireEvent.click(screen.getByRole("radio", { name: "Live (render with run data)" }))
+    fireEvent.change(screen.getByTestId("template-preview-run-select"), {
+      target: { value: "" }
+    })
 
     expect(screen.getByText("No completed runs available for live preview.")).toBeInTheDocument()
     expect(
@@ -275,7 +291,7 @@ describe("TemplatePreviewPane preview clarity", () => {
     expect(
       screen.getByText("Check template syntax or choose another run, then try live preview again.")
     ).toBeInTheDocument()
-    expect(screen.getByText("Template renderer unavailable")).toBeInTheDocument()
+    expect(screen.getByText(/Template renderer unavailable/)).toBeInTheDocument()
     expect(
       screen.getByText("No preview content yet. The template will render after a short delay.")
     ).toBeInTheDocument()
@@ -311,13 +327,72 @@ describe("TemplatePreviewPane preview clarity", () => {
     fireEvent.click(screen.getByRole("button", { name: "Run flow-check" }))
 
     await waitFor(() => {
-      expect(screen.getByText("Flow-check service unavailable")).toBeInTheDocument()
+      expect(screen.getByText(/Flow-check service unavailable/)).toBeInTheDocument()
     })
 
     expect(
       screen
-        .getByText("Flow-check service unavailable")
+        .getByText(/Flow-check service unavailable/)
         .closest('[data-ds-component="Alert"]')
     ).not.toBeNull()
+  })
+
+  it("snapshots prior sections before auto_apply and restores them when Revert is clicked", async () => {
+    const onApplyFlowSections = vi.fn()
+    const originalSections = [
+      { id: "intro-1", content: "Original intro text." },
+      { id: "body-1", content: "Original body text." }
+    ]
+    const autoAppliedSections = [
+      { id: "intro-1", content: "Rewritten intro text." },
+      { id: "body-1", content: "Rewritten body text." }
+    ]
+    serviceMocks.flowCheckWatchlistTemplateSections.mockResolvedValueOnce({
+      issues: [{ severity: "warning", message: "Smoothed transition" }],
+      diff: "--- original\n+++ rewritten\n-Original intro text.\n+Rewritten intro text.",
+      sections: autoAppliedSections,
+      mode: "auto_apply"
+    })
+
+    render(
+      <TemplatePreviewPane
+        content="# Heading"
+        format="md"
+        runs={[{ id: 44, label: "Run #44" }]}
+        sections={originalSections}
+        onApplyFlowSections={onApplyFlowSections}
+      />
+    )
+
+    fireEvent.change(screen.getByTestId("template-preview-run-select"), {
+      target: { value: "44" }
+    })
+    fireEvent.click(screen.getByRole("radio", { name: "Auto apply" }))
+    fireEvent.click(screen.getByRole("button", { name: "Run flow-check" }))
+
+    await waitFor(() => {
+      expect(onApplyFlowSections).toHaveBeenCalledWith(autoAppliedSections)
+    })
+
+    // Ensure no duplicate Structural flow-check header is rendered
+    expect(screen.getAllByText("Structural flow-check (heuristic)")).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole("button", { name: "Revert" }))
+    expect(onApplyFlowSections).toHaveBeenLastCalledWith(originalSections)
+  })
+
+  it("renders built-in sample data preview immediately when no completed runs exist", async () => {
+    render(
+      <TemplatePreviewPane
+        content={"# {{ title }}\n{% for item in items %}- {{ item.title }}\n{% endfor %}"}
+        format="md"
+        runs={[]}
+      />
+    )
+
+    expect(await screen.findByText("Weekly AI & Security Briefing")).toBeInTheDocument()
+    expect(screen.getByText("Open-Weight Reasoning Model v2 Released")).toBeInTheDocument()
+    expect(serviceMocks.previewWatchlistTemplate).not.toHaveBeenCalled()
+    expect(screen.getByTestId("template-flow-check-run")).toBeDisabled()
   })
 })

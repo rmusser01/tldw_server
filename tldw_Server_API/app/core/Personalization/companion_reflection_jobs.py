@@ -234,7 +234,7 @@ def _build_reflection_payload(
     goals: list[dict[str, Any]],
     activity_rows: list[dict[str, Any]],
     now: datetime,
-) -> tuple[str, dict[str, Any], dict[str, Any], list[str]]:
+) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
     focus_tags = _collect_focus_tags(activity_rows)
     lead_card = cards[0] if cards else None
     lead_goal = next((goal for goal in goals if str(goal.get("status") or "").lower() == "active"), None)
@@ -342,7 +342,7 @@ def _build_reflection_payload(
         "goal_count": len(goals),
         "activity_count": len(activity_rows),
     }
-    return title, metadata, provenance, focus_tags[:3]
+    return metadata, provenance, focus_tags[:3]
 
 
 def _recent_reflection_summaries(
@@ -369,17 +369,69 @@ def _recent_reflection_summaries(
     return recent
 
 
-def _lookup_existing_reflection_id(
+def _get_or_create_reflection_id(
     *,
     db: PersonalizationDB,
     user_id: str,
+    cadence: str,
+    slot_key: str,
     dedupe_key: str,
+    current_time: datetime,
 ) -> str | None:
-    """Resolve the existing reflection id directly from the dedupe key."""
-    return db.get_companion_activity_event_id_by_dedupe_key(
-        user_id=user_id,
-        dedupe_key=dedupe_key,
+    """Recover existing slots even when the original activity has left the recent window."""
+    existing = db.get_companion_activity_event_id_by_dedupe_key(user_id=user_id, dedupe_key=dedupe_key)
+    if existing is not None:
+        return existing
+
+    recent_rows, _total = db.list_companion_activity_events(user_id, limit=100, offset=0)
+    recent_reflections = _recent_reflection_summaries(rows=recent_rows, current_slot_key=slot_key)
+    activity_rows = [row for row in recent_rows if row["source_type"] != "companion_reflection"]
+    if not activity_rows:
+        return None
+
+    cards = db.list_companion_knowledge_cards(user_id, status="active")
+    goals = [
+        goal
+        for goal in db.list_companion_goals(user_id)
+        if str(goal.get("status") or "").lower() in {"active", "paused"}
+    ]
+    metadata, provenance, tags = _build_reflection_payload(
+        cadence=cadence,
+        cards=cards,
+        goals=goals,
+        activity_rows=activity_rows,
+        now=current_time,
     )
+    delivery = classify_companion_reflection_delivery(
+        cadence=cadence,
+        activity_count=len(activity_rows),
+        theme_key=str(metadata.get("theme_key") or ""),
+        signal_strength=float(metadata.get("signal_strength") or 0.0),
+        recent_reflections=recent_reflections,
+    )
+    metadata["delivery_decision"] = delivery["delivery_decision"]
+    metadata["delivery_reason"] = delivery["delivery_reason"]
+
+    try:
+        return db.insert_companion_activity_event(
+            user_id=user_id,
+            event_type="companion_reflection_generated",
+            source_type="companion_reflection",
+            source_id=slot_key,
+            surface="jobs.companion",
+            dedupe_key=dedupe_key,
+            tags=tags,
+            provenance=provenance,
+            metadata=metadata,
+        )
+    except sqlite3.IntegrityError:
+        reflection_id = db.get_companion_activity_event_id_by_dedupe_key(
+            user_id=user_id,
+            dedupe_key=dedupe_key,
+        )
+        if reflection_id is None:
+            raise
+        return reflection_id
 
 
 def run_companion_reflection_job(
@@ -411,75 +463,44 @@ def run_companion_reflection_job(
 
     slot_key = _reflection_slot_key(normalized_cadence, current_time)
     dedupe_key = f"companion.reflection:{normalized_cadence}:{slot_key}"
-    recent_rows, _total = db.list_companion_activity_events(normalized_user_id, limit=100, offset=0)
-    recent_reflections = _recent_reflection_summaries(rows=recent_rows, current_slot_key=slot_key)
-    activity_rows = [row for row in recent_rows if row["source_type"] != "companion_reflection"]
-    if not activity_rows:
+    reflection_id = _get_or_create_reflection_id(
+        db=db,
+        user_id=normalized_user_id,
+        cadence=normalized_cadence,
+        slot_key=slot_key,
+        dedupe_key=dedupe_key,
+        current_time=current_time,
+    )
+    if reflection_id is None:
         return {"status": "skipped", "reason": "no_activity"}
 
-    cards = db.list_companion_knowledge_cards(normalized_user_id, status="active")
-    goals = [
-        goal
-        for goal in db.list_companion_goals(normalized_user_id)
-        if str(goal.get("status") or "").lower() in {"active", "paused"}
-    ]
-    title, metadata, provenance, tags = _build_reflection_payload(
-        cadence=normalized_cadence,
-        cards=cards,
-        goals=goals,
-        activity_rows=activity_rows,
-        now=current_time,
-    )
-    delivery = classify_companion_reflection_delivery(
-        cadence=normalized_cadence,
-        activity_count=len(activity_rows),
-        theme_key=str(metadata.get("theme_key") or ""),
-        signal_strength=float(metadata.get("signal_strength") or 0.0),
-        recent_reflections=recent_reflections,
-    )
-    metadata["delivery_decision"] = delivery["delivery_decision"]
-    metadata["delivery_reason"] = delivery["delivery_reason"]
-
-    try:
-        reflection_id = db.insert_companion_activity_event(
-            user_id=normalized_user_id,
-            event_type="companion_reflection_generated",
-            source_type="companion_reflection",
-            source_id=slot_key,
-            surface="jobs.companion",
-            dedupe_key=dedupe_key,
-            tags=tags,
-            provenance=provenance,
-            metadata=metadata,
-        )
-    except sqlite3.IntegrityError:
-        reflection_id = _lookup_existing_reflection_id(
-            db=db,
-            user_id=normalized_user_id,
-            dedupe_key=dedupe_key,
-        )
-        if reflection_id is None:
-            raise
-
-    notification = None
-    if metadata.get("delivery_decision") != "suppressed":
-        notification = cdb.create_user_notification(
-            kind="companion_reflection",
-            title=title,
-            message=metadata["summary"],
-            severity="info",
-            source_job_id=None if job_id is None else str(job_id),
-            source_domain=COMPANION_REFLECTION_DOMAIN,
-            source_job_type=COMPANION_REFLECTION_JOB_TYPE,
-            link_type="companion_reflection",
-            link_id=reflection_id,
-            dedupe_key=f"companion_reflection:{normalized_cadence}:{slot_key}",
-        )
+    # The insert commits first so a failed notification can retry. Serialize
+    # only the final slot check and delivery with reflection purge.
+    with db.transaction(immediate=True) as conn:
+        stored = db.get_companion_reflection_metadata(conn, normalized_user_id, reflection_id)
+        if stored is None:
+            return {"status": "skipped", "reason": "reflection_unavailable"}
+        # Legacy slots predate suppression and were delivered by default.
+        decision = str(stored.get("delivery_decision") or "").strip().lower() or "delivered"
+        notification = None
+        if decision != "suppressed":
+            notification = cdb.create_user_notification(
+                kind="companion_reflection",
+                title=str(stored.get("title") or "Reflection"),
+                message=str(stored.get("summary") or ""),
+                severity="info",
+                source_job_id=None if job_id is None else str(job_id),
+                source_domain=COMPANION_REFLECTION_DOMAIN,
+                source_job_type=COMPANION_REFLECTION_JOB_TYPE,
+                link_type="companion_reflection",
+                link_id=reflection_id,
+                dedupe_key=f"companion_reflection:{normalized_cadence}:{slot_key}",
+            )
     return {
         "status": "completed",
         "reflection_id": reflection_id,
         "notification_id": None if notification is None else notification.id,
-        "delivery_decision": metadata.get("delivery_decision"),
+        "delivery_decision": decision,
     }
 
 

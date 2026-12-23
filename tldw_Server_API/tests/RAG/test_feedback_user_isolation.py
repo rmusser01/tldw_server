@@ -23,6 +23,7 @@ def test_shared_feedback_reads_scores_and_writes_are_scoped(tmp_path):
     assert not b.store.add_feedback(entry)
     assert not b.store.get_feedback_for_query("private")
     assert not b.store.get_document_feedback("doc")
+    assert a.store.get_document_feedback_batch(["doc"]) and not b.store.get_document_feedback_batch(["doc"])
     assert not b.analyzer.identify_poor_performers(threshold=2, min_feedback=1)
     assert b.get_statistics()["overall"]["total_feedback"] == 0
     assert a.get_statistics()["top_queries"][0]["query"] == "private"

@@ -418,6 +418,12 @@ async def test_authnz_orgs_teams_repo_membership_sqlite(tmp_path, monkeypatch, f
                 (owner_status, inactive_owner_org_id, outsider_id),
                 backend="sqlite",
             )
+            # The uncommitted change is visible only through the given connection.
+            assert inactive_owner_org_id not in await scope.get_admin_org_ids(delegated, conn=conn)
+            with pytest.raises(HTTPException):
+                await scope.enforce_admin_user_scope(
+                    delegated, owner_id, require_hierarchy=True, conn=conn,
+                )
 
         touch_calls.clear()
         assert inactive_owner_org_id not in await scope.get_admin_org_ids(delegated)

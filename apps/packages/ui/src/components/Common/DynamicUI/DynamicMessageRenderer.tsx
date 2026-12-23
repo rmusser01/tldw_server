@@ -1,5 +1,7 @@
 import React from "react"
+import { PanelRightOpen } from "lucide-react"
 import type { DynamicUIEnvelope, DynamicUISurface } from "@/types/dynamic-ui"
+import { useArtifactsStore } from "@/store/artifacts"
 import { DynamicUIErrorBoundary } from "./DynamicUIErrorBoundary"
 import { DynamicUISourceFallback } from "./DynamicUISourceFallback"
 import {
@@ -86,13 +88,36 @@ export const DynamicMessageRenderer = ({
   }
 
   return (
-    <DynamicUIErrorBoundary source={fallbackSource} surface={surface}>
-      <Renderer
-        envelope={envelope}
-        sourceMessageId={sourceMessageId}
-        source={envelope.source}
-        onAction={handleAction}
-      />
-    </DynamicUIErrorBoundary>
+    <div className="space-y-1.5">
+      {surface === "web-chat" ? (
+        <div className="flex justify-end">
+          <button
+            type="button"
+            data-testid="openui-open-in-canvas"
+            onClick={() =>
+              useArtifactsStore.getState().openArtifact({
+                id: `openui-${sourceMessageId}`,
+                title: `OpenUI (${envelope.renderer})`,
+                content: envelope.source,
+                language: "json",
+                kind: "openui"
+              })
+            }
+            className="inline-flex min-h-7 items-center gap-1 rounded border border-border bg-surface2 px-2 py-0.5 text-[11px] font-medium text-text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+          >
+            <PanelRightOpen className="h-3 w-3" aria-hidden="true" />
+            <span>Open in Canvas</span>
+          </button>
+        </div>
+      ) : null}
+      <DynamicUIErrorBoundary source={fallbackSource} surface={surface}>
+        <Renderer
+          envelope={envelope}
+          sourceMessageId={sourceMessageId}
+          source={envelope.source}
+          onAction={handleAction}
+        />
+      </DynamicUIErrorBoundary>
+    </div>
   )
 }

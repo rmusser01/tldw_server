@@ -14,6 +14,8 @@ from tldw_Server_API.app.core.DB_Management.jobs_transaction_helpers import pg_m
 from tldw_Server_API.app.core.testing import is_truthy as _is_truthy
 
 from .migrations import (
+    SEED_PRIOR_CLAIMS_SQL,
+    SEED_WORKFLOW_CLAIMS_SQL,
     SLIDES_ARCHIVE_COMPRESSED_FIELDS,
     SLIDES_ARCHIVE_EXACT_FIELDS,
     SLIDES_ARCHIVE_PAYLOAD_PRESENT,
@@ -270,6 +272,7 @@ CREATE TABLE IF NOT EXISTS jobs (
       no_attempt_recovery_fingerprint IS NULL OR
       no_attempt_recovery_fingerprint ~ '^[0-9a-f]{64}$'
     ),
+  claim_count INTEGER NOT NULL DEFAULT 0,
   retry_count INTEGER DEFAULT 0,
   available_at TIMESTAMPTZ,
   started_at TIMESTAMPTZ,
@@ -301,6 +304,9 @@ CREATE TABLE IF NOT EXISTS jobs (
   completed_at TIMESTAMPTZ
 );
 
+-- Existing tables retain their old columns when CREATE TABLE IF NOT EXISTS is replayed.
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS batch_group TEXT;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS study_anchor_key TEXT;
 CREATE INDEX IF NOT EXISTS idx_jobs_lookup
   ON jobs(domain, queue, status, available_at, priority, created_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
@@ -321,6 +327,24 @@ DROP TRIGGER IF EXISTS trg_jobs_updated_at ON jobs;
 CREATE TRIGGER trg_jobs_updated_at
 BEFORE UPDATE ON jobs
 FOR EACH ROW EXECUTE FUNCTION set_jobs_updated_at();
+
+-- PostgreSQL runs BEFORE triggers alphabetically. Keep derived metadata updates
+-- independent of the activity hook that older Jobs installers still recreate.
+CREATE OR REPLACE FUNCTION preserve_study_anchor_job_activity()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF (to_jsonb(NEW) - ARRAY['study_anchor_key', 'updated_at']) =
+     (to_jsonb(OLD) - ARRAY['study_anchor_key', 'updated_at']) THEN
+    NEW.updated_at := OLD.updated_at;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS zzz_jobs_study_anchor_activity ON jobs;
+CREATE TRIGGER zzz_jobs_study_anchor_activity
+BEFORE UPDATE OF study_anchor_key ON jobs
+FOR EACH ROW WHEN (OLD.study_anchor_key IS DISTINCT FROM NEW.study_anchor_key)
+EXECUTE FUNCTION preserve_study_anchor_job_activity();
 
 -- Append-only outbox for job events (CDC)
 CREATE TABLE IF NOT EXISTS job_events (
@@ -383,6 +407,8 @@ CREATE TABLE IF NOT EXISTS jobs_archive (
   acquired_at TIMESTAMPTZ,
   error_message TEXT,
   error_code TEXT,
+  error_class TEXT,
+  error_stack JSONB,
   last_error TEXT,
   cancel_requested_at TIMESTAMPTZ,
   cancelled_at TIMESTAMPTZ,
@@ -404,6 +430,7 @@ CREATE TABLE IF NOT EXISTS jobs_archive (
   completed_at TIMESTAMPTZ,
   archived_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS batch_group TEXT;
 CREATE INDEX IF NOT EXISTS idx_jobs_archive_migration
   ON jobs_archive(
     domain,
@@ -1525,13 +1552,65 @@ def _ensure_pg_job_attachments_schema(cur: Any) -> None:
                     CREATE TABLE IF NOT EXISTS job_attachments (
                       id SERIAL PRIMARY KEY,
                       job_id INTEGER NOT NULL,
+                      job_uuid TEXT,
                       kind TEXT NOT NULL,
                       content_text TEXT,
                       url TEXT,
                       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                     );
                     """)
+    cur.execute("ALTER TABLE job_attachments ADD COLUMN IF NOT EXISTS job_uuid TEXT")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_job_attachments_job ON job_attachments(job_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_job_attachments_identity ON job_attachments(job_id, job_uuid, id)")
+
+
+def _ensure_pg_job_idempotency_indexes(cur: Any) -> None:
+    """Install both replay scopes and retire the previous global key in the caller's transaction."""
+    cur.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idempotent_owner
+        ON jobs(domain, queue, job_type, idempotency_key, owner_user_id)
+        WHERE owner_user_id IS NOT NULL AND idempotency_key IS NOT NULL;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idempotent_system
+        ON jobs(domain, queue, job_type, idempotency_key)
+        WHERE owner_user_id IS NULL AND idempotency_key IS NOT NULL;
+
+        DO $verify$
+        DECLARE
+            expected RECORD;
+            scope_columns TEXT[] := ARRAY['domain','queue','job_type','idempotency_key'];
+        BEGIN
+            FOR expected IN
+                SELECT * FROM (VALUES
+                    ('idx_jobs_idempotent_owner', scope_columns || ARRAY['owner_user_id'],
+                     'owner_user_id IS NOT NULL AND idempotency_key IS NOT NULL'),
+                    ('idx_jobs_idempotent_system', scope_columns,
+                     'owner_user_id IS NULL AND idempotency_key IS NOT NULL'),
+                    ('idx_jobs_idempotent_unique', scope_columns, NULL)
+                ) AS specs(name, columns, predicate)
+            LOOP
+                IF expected.name = 'idx_jobs_idempotent_unique' AND to_regclass(expected.name) IS NULL THEN
+                    CONTINUE;
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_index i
+                    WHERE i.indexrelid = to_regclass(expected.name)
+                      AND i.indrelid = 'jobs'::regclass
+                      AND i.indisvalid AND i.indisready AND i.indisunique AND i.indimmediate
+                      AND i.indnatts = cardinality(expected.columns)
+                      AND ARRAY(
+                          SELECT pg_get_indexdef(i.indexrelid, n, TRUE)
+                          FROM generate_series(1, i.indnkeyatts) n ORDER BY n
+                      ) = expected.columns
+                      AND pg_get_expr(i.indpred, i.indrelid, TRUE) IS NOT DISTINCT FROM expected.predicate
+                ) THEN
+                    RAISE EXCEPTION 'Unexpected Jobs idempotency index definition: %', expected.name;
+                END IF;
+            END LOOP;
+        END $verify$;
+
+        DROP INDEX IF EXISTS idx_jobs_idempotent_unique;
+    """)
 
 
 def ensure_jobs_tables_pg(db_url: str) -> str:
@@ -1575,7 +1654,11 @@ def _install_jobs_schema_pg(dsn: str) -> None:
     with _jobs_schema_session(dsn) as conn:
         with conn.transaction(), conn.cursor() as cur:
             _configure_pg_archive_migration_session(cur)
+            from .study_anchors import CANDIDATE_INDEX_SQL, INDEX_SQL
+
             cur.execute(JOBS_POSTGRES_DDL)
+            cur.execute(INDEX_SQL)
+            cur.execute(CANDIDATE_INDEX_SQL)
             # Additional objects: queue controls, attachments, SLA policies
             cur.execute(
                 """
@@ -1614,10 +1697,31 @@ def _install_jobs_schema_pg(dsn: str) -> None:
         try:
             with conn.transaction(), conn.cursor() as required_cur:
                 _configure_pg_archive_migration_session(required_cur)
+                _ensure_pg_job_idempotency_indexes(required_cur)
                 _ensure_pg_execution_control_columns(required_cur)
+                required_cur.execute(
+                    "SELECT attname FROM pg_attribute WHERE attrelid='jobs'::regclass "
+                    "AND attname IN ('claim_count','failure_timeline') AND NOT attisdropped"
+                )
+                historical_columns = {row[0] for row in required_cur.fetchall()}
+                if "claim_count" not in historical_columns:
+                    required_cur.execute("ALTER TABLE jobs ADD COLUMN claim_count INTEGER NOT NULL DEFAULT 0")
+                    timeline = "failure_timeline" if "failure_timeline" in historical_columns else "NULL"
+                    required_cur.execute(SEED_PRIOR_CLAIMS_SQL.format(timestamp="", timeline=timeline))
+                    required_cur.execute("SELECT to_regclass('job_workflow_roots')")
+                    if required_cur.fetchone()[0] is not None:
+                        required_cur.execute(SEED_WORKFLOW_CLAIMS_SQL)
                 from .operations.postgres.resource import ensure_resource_schema
 
                 ensure_resource_schema(required_cur)
+                required_cur.execute(
+                    "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_class TEXT, "
+                    "ADD COLUMN IF NOT EXISTS error_stack JSONB"
+                )
+                required_cur.execute(
+                    "ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS error_class TEXT, "
+                    "ADD COLUMN IF NOT EXISTS error_stack JSONB"
+                )
         except required_migration_exceptions as exc:
             raise RuntimeError(
                 "PostgreSQL Jobs required schema migration failed"
@@ -1641,9 +1745,6 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                 f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS trace_id TEXT")
                 f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS failure_timeline JSONB")
                 f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_code TEXT")
-                f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_class TEXT")
-                f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS error_stack JSONB")
-                f.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS batch_group TEXT")
                 f.execute(
                     """
                     DO $$
@@ -1668,7 +1769,6 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                 try:
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS payload_compressed BYTEA")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS result_compressed BYTEA")
-                    f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS batch_group TEXT")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS owner_user_id TEXT")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS completion_token TEXT")
                     f.execute("ALTER TABLE jobs_archive ADD COLUMN IF NOT EXISTS failure_streak_code TEXT")
@@ -1725,9 +1825,10 @@ def _install_jobs_schema_pg(dsn: str) -> None:
                 k.execute(
                     "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_status_available_at ON jobs(status, available_at)"
                 )
-                # Composite unique for idempotency (NULLs are allowed and do not conflict)
                 k.execute(
-                    "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_idempotent_unique ON jobs(domain, queue, job_type, idempotency_key)"
+                    "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_jobs_completed_slo_groups "
+                    "ON jobs(domain, queue, job_type, COALESCE(owner_user_id, ''), completed_at) "
+                    "WHERE status = 'completed'"
                 )
                 # Optional partial index to speed common hot-path queries
                 with contextlib.suppress(_JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS):
@@ -1966,7 +2067,8 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
     try:
         with _jobs_schema_session(_dsn, _connection) as conn, conn.cursor() as cur:
             role = str(os.getenv("JOBS_PG_RLS_ROLE", "")).strip()
-            if role and _re.match(r"^[A-Za-z0-9_]+$", role):
+            role_identifier = _sql.Identifier(role) if _re.fullmatch(r"[A-Za-z0-9_]+", role) else None
+            if role_identifier is not None:
                 try:
                     cur.execute("SELECT current_schema()")
                     schema_row = cur.fetchone()
@@ -2034,6 +2136,16 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
                         )
                     )
                     cur.execute(
+                        _sql.SQL("GRANT INSERT ON {}.job_attachments TO {}").format(
+                            _sql.Identifier(schema_name), _sql.Identifier(role),
+                        )
+                    )
+                    cur.execute(
+                        _sql.SQL("GRANT USAGE ON SEQUENCE {}.job_attachments_id_seq TO {}").format(
+                            _sql.Identifier(schema_name), _sql.Identifier(role),
+                        )
+                    )
+                    cur.execute(
                         psycopg.sql.SQL("GRANT INSERT ON {}.job_events TO {}").format(
                             psycopg.sql.Identifier(schema_name),
                             psycopg.sql.Identifier(role),
@@ -2085,12 +2197,12 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
             # Enable and enforce RLS on all Jobs tables
             for _table in (
                 "jobs",
+                "jobs_archive",
                 "job_events",
                 "job_counters",
                 "job_queue_controls",
                 "job_sla_policies",
                 "job_attachments",
-                "job_dependencies",
                 "job_idempotency_receipts",
                 "job_resource_heads",
                 "job_resource_request_receipts",
@@ -2211,78 +2323,51 @@ def ensure_jobs_rls_policies_pg(db_url: str, *, _connection: Any | None = None) 
                 )
             except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
                 pass
-            # job_attachments policies (join to jobs for domain/owner)
-            try:
+            # Attachments inherit the owning job's tenant and domain scope.
+            attachment_scope = _sql.SQL("""(
+                {} OR EXISTS (
+                    SELECT 1 FROM jobs j WHERE j.id = job_attachments.job_id
+                    AND {} AND {}
+                )
+            )""").format(_sql.SQL(admin_expr), _sql.SQL(domain_filter), _sql.SQL(owner_filter))
+            with conn.transaction():
                 cur.execute("DROP POLICY IF EXISTS job_attachments_select ON job_attachments")
-                job_attachments_select_policy_template = """
-                        CREATE POLICY job_attachments_select ON job_attachments FOR SELECT
-                        USING (
-                          {admin_expr} OR EXISTS (
-                            SELECT 1 FROM jobs j
-                            WHERE j.id = job_attachments.job_id
-                              AND ({domain_expr} IS NULL OR j.domain = ANY(string_to_array({domain_expr}, ',')))
-                              AND ({owner_expr} IS NULL OR j.owner_user_id = {owner_expr})
-                          )
-                        )
-                        """
-                job_attachments_select_policy_sql = job_attachments_select_policy_template.format_map(locals())  # nosec B608
-                cur.execute(
-                    job_attachments_select_policy_sql
-                )
+                cur.execute(_sql.SQL(
+                    "CREATE POLICY job_attachments_select ON job_attachments FOR SELECT USING {}"
+                ).format(attachment_scope))
                 cur.execute("DROP POLICY IF EXISTS job_attachments_modify ON job_attachments")
-                job_attachments_modify_policy_template = """
-                        CREATE POLICY job_attachments_modify ON job_attachments FOR ALL
-                        USING (
-                          {admin_expr} OR EXISTS (
-                            SELECT 1 FROM jobs j
-                            WHERE j.id = job_attachments.job_id
-                              AND ({domain_expr} IS NULL OR j.domain = ANY(string_to_array({domain_expr}, ',')))
-                              AND ({owner_expr} IS NULL OR j.owner_user_id = {owner_expr})
-                          )
-                        )
-                        """
-                job_attachments_modify_policy_sql = job_attachments_modify_policy_template.format_map(locals())  # nosec B608
-                cur.execute(
-                    job_attachments_modify_policy_sql
-                )
-            except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
-                pass
+                cur.execute(_sql.SQL(
+                    "CREATE POLICY job_attachments_modify ON job_attachments FOR ALL USING {}"
+                ).format(attachment_scope))
             # job_dependencies policies (join to jobs for domain/owner)
-            try:
+            # Edges belong to their child. Its terminal prerequisite snapshot survives pruning.
+            child_filter = _sql.SQL("child.uuid = job_dependencies.job_uuid AND {} AND {}").format(
+                _sql.SQL(domain_filter), _sql.SQL(owner_filter)
+            )
+            dependency_read = _sql.SQL("({} OR EXISTS (SELECT 1 FROM jobs child WHERE {}))").format(
+                _sql.SQL(admin_expr), child_filter
+            )
+            dependency_write = _sql.SQL("""({} OR EXISTS (
+                SELECT 1 FROM jobs child WHERE {} AND EXISTS (
+                    SELECT 1 FROM jobs prerequisite
+                    WHERE prerequisite.uuid = job_dependencies.depends_on_job_uuid
+                      AND prerequisite.owner_user_id = child.owner_user_id
+                      AND prerequisite.domain = child.domain
+                )
+            ))""").format(_sql.SQL(admin_expr), child_filter)
+            with conn.transaction():
+                cur.execute("ALTER TABLE job_dependencies ENABLE ROW LEVEL SECURITY")
+                cur.execute("ALTER TABLE job_dependencies FORCE ROW LEVEL SECURITY")
                 cur.execute("DROP POLICY IF EXISTS job_dependencies_select ON job_dependencies")
-                job_dependencies_select_policy_template = """
-                        CREATE POLICY job_dependencies_select ON job_dependencies FOR SELECT
-                        USING (
-                          {admin_expr} OR EXISTS (
-                            SELECT 1 FROM jobs j
-                            WHERE j.uuid = job_dependencies.job_uuid
-                              AND ({domain_expr} IS NULL OR j.domain = ANY(string_to_array({domain_expr}, ',')))
-                              AND ({owner_expr} IS NULL OR j.owner_user_id = {owner_expr})
-                          )
-                        )
-                        """
-                job_dependencies_select_policy_sql = job_dependencies_select_policy_template.format_map(locals())  # nosec B608
-                cur.execute(
-                    job_dependencies_select_policy_sql
-                )
+                cur.execute(_sql.SQL(
+                    "CREATE POLICY job_dependencies_select ON job_dependencies FOR SELECT USING {}"
+                ).format(dependency_read))
                 cur.execute("DROP POLICY IF EXISTS job_dependencies_modify ON job_dependencies")
-                job_dependencies_modify_policy_template = """
-                        CREATE POLICY job_dependencies_modify ON job_dependencies FOR ALL
-                        USING (
-                          {admin_expr} OR EXISTS (
-                            SELECT 1 FROM jobs j
-                            WHERE j.uuid = job_dependencies.job_uuid
-                              AND ({domain_expr} IS NULL OR j.domain = ANY(string_to_array({domain_expr}, ',')))
-                              AND ({owner_expr} IS NULL OR j.owner_user_id = {owner_expr})
-                          )
-                        )
-                        """
-                job_dependencies_modify_policy_sql = job_dependencies_modify_policy_template.format_map(locals())  # nosec B608
-                cur.execute(
-                    job_dependencies_modify_policy_sql
-                )
-            except _JOBS_PG_MIGRATIONS_NONCRITICAL_EXCEPTIONS:
-                pass
+                cur.execute(_sql.SQL(
+                    "CREATE POLICY job_dependencies_modify ON job_dependencies FOR ALL USING {} WITH CHECK {}"
+                ).format(dependency_write, dependency_write))
+                if role_identifier is not None:
+                    cur.execute(_sql.SQL("GRANT INSERT ON TABLE job_dependencies TO {}").format(role_identifier))
             # job_sla_policies policies (domain only)
             try:
                 cur.execute("DROP POLICY IF EXISTS job_sla_policies_select ON job_sla_policies")

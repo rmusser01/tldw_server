@@ -380,6 +380,99 @@ describe("ReportBuilderDrawer", () => {
     expect(await screen.findByTestId("report-builder-layout")).toHaveAttribute("data-layout", "stacked")
   })
 
+  it("shows explicit error alert with retry when queued items fetch fails", async () => {
+    serviceMocks.fetchScrapedItems.mockRejectedValueOnce(new Error("queue fetch failed"))
+
+    render(
+      <ReportBuilderDrawer
+        open
+        selectedWatchlist={ctiWatchlist}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByTestId("report-builder-queue-error")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Generate report" })).toBeDisabled()
+
+    setupQueueMocks()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(await screen.findByText("1 queued update")).toBeInTheDocument()
+  })
+
+  it("renders more than 8 queued items and allows toggling items and readiness checkboxes", async () => {
+    const manyItems: ScrapedItem[] = Array.from({ length: 10 }, (_, idx) => ({
+      ...queuedItem,
+      id: 200 + idx,
+      source_id: 11 + idx,
+      reviewed: true,
+      published_at: new Date().toISOString(),
+      title: `Queued update #${idx + 1}`
+    }))
+    setupQueueMocks(manyItems, manyItems)
+
+    render(
+      <ReportBuilderDrawer
+        open
+        selectedWatchlist={newsWatchlist}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />
+    )
+
+    fireEvent.click(await screen.findByRole("button", { name: "Show all updates" }))
+    expect(await screen.findByText("Queued update #10")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Queued update #10" }))
+    expect(screen.getByTestId("report-submit-scope")).toHaveTextContent("9 selected updates")
+    fireEvent.click(screen.getByTestId("report-builder-require-reviewed"))
+    fireEvent.click(screen.getByTestId("report-builder-allow-weak-evidence"))
+
+    fireEvent.click(screen.getByRole("button", { name: "Generate report" }))
+    await waitFor(() => expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledTimes(1))
+    expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        item_ids: manyItems.slice(0, 9).map((i) => i.id),
+        require_reviewed_items: true,
+        allow_weak_evidence: false
+      })
+    )
+  })
+  it("keeps the primary run and provenance aligned after deselection", async () => {
+    const combined = [queuedItem, { ...excludedItem, run_id: 82 }, { ...queuedItem, id: 103, run_id: 83 }]
+    render(<ReportBuilderDrawer open selectedWatchlist={newsWatchlist} defaultRunId={81}
+      combinedItems={combined} fixedItemIds={[101, 102, 103]} onClose={vi.fn()} onCreated={vi.fn()} />)
+    fireEvent.click(await screen.findByTestId("report-builder-checkbox-101"))
+    expect(screen.getByText(/2 runs.*#82.*#83.*under run #82/)).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Proceed with warnings" }))
+    await waitFor(() => expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(
+      expect.objectContaining({ selection_watchlist_id: 43, run_id: 82, item_ids: [102, 103] })
+    ))
+  })
+
+  it("sends a single-run selection if all other runs are deselected", async () => {
+    render(<ReportBuilderDrawer open selectedWatchlist={newsWatchlist} defaultRunId={81}
+      combinedItems={[queuedItem, { ...excludedItem, run_id: 82 }]} fixedItemIds={[101, 102]}
+      onClose={vi.fn()} onCreated={vi.fn()} />)
+    fireEvent.click(await screen.findByTestId("report-builder-checkbox-101"))
+    expect(screen.getByTestId("report-submit-scope")).toHaveTextContent(/1 selected/)
+    fireEvent.click(screen.getByRole("button", { name: "Proceed with warnings" }))
+    await waitFor(() => expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(
+      expect.objectContaining({
+        run_id: 82, item_ids: [102], selection_watchlist_id: undefined,
+        deliveries: { email: { enabled: false }, chatbook: { enabled: false } }
+      })
+    ))
+  })
+
+  it("requires a Watchlist when selecting mixed runs in Reports", async () => {
+    render(<ReportBuilderDrawer open selectedWatchlist={null}
+      checkedItems={[queuedItem, { ...excludedItem, run_id: 82 }]} onClose={vi.fn()} onCreated={vi.fn()} />)
+    fireEvent.click(await screen.findByRole("radio", { name: /2 selected/ }))
+    expect(screen.getByText(/Choose a Watchlist before combining/)).toBeVisible()
+    expect(screen.getByRole("button", { name: "Generate report" })).toBeDisabled()
+  })
+
   it("warns about stale news and missing origin and lets readers inspect every input", async () => {
     const items = Array.from({ length: 9 }, (_, i) => ({
       ...queuedItem, id: i + 1, title: `Update ${i + 1}`, published_at: "2001-01-01T00:00:00Z",
@@ -444,6 +537,7 @@ it("recovers report options for the same IDs without storing article bodies", as
     fixedItemIds={ids} defaultRunId={queuedItem.run_id} onClose={vi.fn()} onCreated={vi.fn()} />
   const first = render(drawer([queuedItem.id]))
   fireEvent.change(screen.getByTestId("report-builder-title"), { target: { value: "First edition" } })
+  fireEvent.click(screen.getByTestId("report-builder-require-reviewed"))
   fireEvent.click(await screen.findByText("Save draft in this tab"))
   expect(JSON.stringify(sessionStorage)).not.toContain("Vendor advisory")
   first.unmount()
@@ -454,6 +548,7 @@ it("recovers report options for the same IDs without storing article bodies", as
   render(drawer([queuedItem.id]))
   fireEvent.click(await screen.findByText("Resume draft"))
   expect(screen.getByTestId("report-builder-title")).toHaveValue("First edition")
+  expect(screen.getByTestId("report-builder-require-reviewed")).toBeChecked()
   fireEvent.click(screen.getByText("Discard draft"))
 })
 
@@ -470,5 +565,23 @@ it.each(["selected", "queued"])("requires a source choice before generating from
   fireEvent.click(generate())
   await waitFor(() => expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(
     expect.objectContaining({ item_ids: [source === "selected" ? 102 : 101] })
+  ))
+})
+
+it("keeps exclusions separate when comparing checked and queued updates", async () => {
+  setupQueueMocks()
+  render(<ReportBuilderDrawer open selectedWatchlist={newsWatchlist}
+    checkedItems={[queuedItem, excludedItem]} onClose={vi.fn()} onCreated={vi.fn()} />)
+  const queue = await screen.findByRole("radio", { name: /1 queued/ })
+  const checked = screen.getByRole("radio", { name: /2 selected/ })
+  fireEvent.click(checked)
+  fireEvent.click(await screen.findByTestId("report-builder-checkbox-101"))
+  fireEvent.click(queue)
+  expect(await screen.findByTestId("report-builder-checkbox-101")).toBeChecked()
+  fireEvent.click(checked)
+  await waitFor(() => expect(screen.getByTestId("report-submit-scope")).toHaveTextContent("1 selected"))
+  fireEvent.click(screen.getByRole("button", { name: /Proceed with warnings|Generate report/ }))
+  await waitFor(() => expect(serviceMocks.createWatchlistOutput).toHaveBeenCalledWith(
+    expect.objectContaining({ item_ids: [102] })
   ))
 })

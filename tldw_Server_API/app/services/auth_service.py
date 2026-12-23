@@ -9,7 +9,7 @@ from typing import Any
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
-from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService
+from tldw_Server_API.app.core.AuthNZ.password_service import PasswordService, replace_password_and_revoke_sessions
 from tldw_Server_API.app.core.AuthNZ.profile_user_write_guard import (
     _profile_user_backend,
 )
@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.AuthNZ.profile_version import (
     ProfileVersionNotFound,
     VersionedUserWriteGateway,
 )
+from tldw_Server_API.app.core.exceptions import TransactionPassthroughError
 
 _USER_ROW_FALLBACK_COLUMNS = (
     "id",
@@ -314,8 +315,8 @@ async def fetch_password_reset_token_record(
         raise
 
 
-class InvalidPasswordReset(ValueError):
-    """The reset claim is stale or does not belong to the target user."""
+class InvalidPasswordReset(ValueError, TransactionPassthroughError):
+    """The account cannot take a reset any more, so its claimed token must be rolled back."""
 
 
 async def apply_password_reset(
@@ -325,33 +326,49 @@ async def apply_password_reset(
     new_password_hash: str,
     token_record_id: int,
     now_utc: datetime,
-) -> None:
-    """Claim the live, owned token before changing credentials on the same transaction."""
-    backend = _versioned_user_gateway(db).backend
-    now_utc = _normalize_datetime_for_backend(now_utc, backend=backend)
-    async with _managed_profile_write_transaction(db, backend=backend) as conn:
-        claim = await conn.execute(
-            (
-                "UPDATE password_reset_tokens SET used_at = $1 WHERE id = $2 AND user_id = $3 "
-                "AND used_at IS NULL AND expires_at > clock_timestamp()"
-                if backend == "postgres" else
-                "UPDATE password_reset_tokens SET used_at = $1 WHERE id = $2 AND user_id = $3 "
-                "AND used_at IS NULL AND julianday(expires_at) > julianday('now')"
-            ),
-            now_utc, token_record_id, user_id,
-        )
-        if _extract_update_count(claim) != 1:
-            raise InvalidPasswordReset()
-        changed = await conn.execute(
-            "UPDATE users SET password_hash = $1, updated_at = $2, password_changed_at = CURRENT_TIMESTAMP "
-            "WHERE id = $3 AND is_active = TRUE",
-            new_password_hash, now_utc, user_id,
-        )
-        if _extract_update_count(changed) != 1:
-            raise InvalidPasswordReset()
-        await PasswordService().add_to_password_history(
-            user_id, new_password_hash, conn, is_postgres=backend == "postgres"
-        )
+) -> bool:
+    """Spend the live, owned token, replace the password and sign out sessions in one transaction.
+
+    Return False without writing if the token is spent, expired or another account's.
+    Raise ``InvalidPasswordReset``, rolling the claim back, if the account is no longer active.
+    """
+    try:
+        backend = _versioned_user_gateway(db).backend
+        now_utc = _normalize_datetime_for_backend(now_utc, backend=backend)
+        async with _managed_profile_write_transaction(db, backend=backend) as conn:
+            claimed = await conn.execute(
+                (
+                    "UPDATE password_reset_tokens SET used_at = $1 WHERE id = $2 AND user_id = $3 "
+                    "AND used_at IS NULL AND expires_at > clock_timestamp()"
+                    if backend == "postgres" else
+                    "UPDATE password_reset_tokens SET used_at = $1 WHERE id = $2 AND user_id = $3 "
+                    "AND used_at IS NULL AND julianday(expires_at) > julianday('now')"
+                ),
+                now_utc,
+                token_record_id,
+                user_id,
+            )
+            if _extract_update_count(claimed) != 1:
+                return False
+            active = await conn.execute(
+                "UPDATE users SET password_changed_at = CURRENT_TIMESTAMP WHERE id = $1 AND is_active = TRUE",
+                user_id,
+            )
+            if _extract_update_count(active) != 1:
+                raise InvalidPasswordReset()
+            await replace_password_and_revoke_sessions(
+                conn, user_id=user_id, new_password_hash=new_password_hash, now_utc=now_utc,
+            )
+            await PasswordService().add_to_password_history(
+                user_id, new_password_hash, conn, is_postgres=backend == "postgres"
+            )
+        await _maybe_commit(db)
+        return True
+    except InvalidPasswordReset:
+        raise
+    except Exception as exc:
+        logger.bind(error_type=type(exc).__name__).error("auth_service.apply_password_reset failed")
+        raise
 
 
 async def consume_magic_link(

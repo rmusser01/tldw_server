@@ -9,7 +9,7 @@ import {
   within
 } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ResearchWorkspace } from "../index"
 
 // Match the router context provided by both deployed shells.
@@ -110,7 +110,6 @@ const mockMessageApi = {
 const testState = {
   migrated: false,
   updateArtifactStatus: vi.fn(),
-  isMobile: false,
   storeHydrated: true,
   leftPaneCollapsed: false,
   rightPaneCollapsed: false,
@@ -175,14 +174,27 @@ vi.mock("react-i18next", () => ({
   })
 }))
 
-vi.mock("@/hooks/useMediaQuery", () => ({
-  useMobile: () => testState.isMobile
-}))
+const setViewportWidth = (width: number) => {
+  vi.stubGlobal("innerWidth", width)
+  vi.stubGlobal("matchMedia", (query: string) => {
+    const minimum = query.match(/min-width:\s*(\d+)px/)
+    const maximum = query.match(/max-width:\s*(\d+)px/)
+    return {
+      matches: Boolean(minimum || maximum) &&
+        (!minimum || width >= Number(minimum[1])) &&
+        (!maximum || width <= Number(maximum[1])),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    }
+  })
+}
 
 vi.mock("@/store/workspace", () => {
   const useWorkspaceStore = (selector: (state: typeof testState) => unknown) =>
     selector(testState)
   useWorkspaceStore.getState = () => testState
+  useWorkspaceStore.subscribe = vi.fn(() => () => {})
 
   return {
     useWorkspaceStore,
@@ -320,6 +332,8 @@ vi.mock("antd", () => ({
 }))
 
 describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
   beforeEach(() => {
     vi.clearAllMocks()
     testState.migrated = false
@@ -327,7 +341,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
       testState.generatedArtifacts = testState.generatedArtifacts.map(artifact => artifact.id === id ? { ...artifact, ...updates } : artifact)
     })
     onboardingStorageState.value = "1"
-    testState.isMobile = false
+    setViewportWidth(1024)
     testState.storeHydrated = true
     testState.leftPaneCollapsed = false
     testState.rightPaneCollapsed = false
@@ -399,16 +413,20 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
     source_trust: [{ source_id: "src_1", snapshot_policy: "full_artifact" }]
   })
 
-  it("uses non-masked tablet drawers so chat remains visible", () => {
+  it.each([768, 1023])("uses masked tablet drawers at %ipx (ADR-145)", (width) => {
+    setViewportWidth(width)
     render(<ResearchWorkspace />)
 
+    expect(screen.queryByTestId("workspace-mobile-tabs")).not.toBeInTheDocument()
+    act(() => mockWorkspaceHeaderProps.at(-1)?.onToggleLeftPane())
+    expect(screen.getByTestId("workspace-drawer-left")).toHaveAttribute("data-open", "true")
     expect(screen.getByTestId("workspace-drawer-left")).toHaveAttribute(
       "data-mask",
-      "false"
+      "true"
     )
     expect(screen.getByTestId("workspace-drawer-right")).toHaveAttribute(
       "data-mask",
-      "false"
+      "true"
     )
   })
 
@@ -496,7 +514,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
   })
 
   it("renders mobile tab count badges with AA-safe token classes", () => {
-    testState.isMobile = true
+    setViewportWidth(767)
     testState.selectedSourceIds = ["source-1", "source-2"]
     testState.generatedArtifacts = [
       { id: "artifact-1" },
@@ -521,17 +539,17 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
     expect(studioCountBadge).toHaveClass("bg-surface2", "text-text")
   })
 
-  it("uses compact status density on mobile while keeping status discoverable", () => {
-    testState.isMobile = true
+  it("omits bottom WorkspaceStatusBar on mobile in favor of the sticky 48px bottom tab bar (ADR-145)", () => {
+    setViewportWidth(767)
 
     render(<ResearchWorkspace />)
 
-    const statusBar = screen.getByTestId("workspace-status-bar")
-    expect(statusBar).toHaveAttribute("data-compact", "true")
+    expect(screen.queryByTestId("workspace-status-bar")).not.toBeInTheDocument()
+    expect(screen.getByTestId("workspace-mobile-tabs")).toHaveAttribute("role", "tablist")
   })
 
   it("opens Studio from the mobile ?tab=studio route state", () => {
-    testState.isMobile = true
+    setViewportWidth(767)
     window.history.replaceState(null, "", "/research-workspace?tab=studio")
 
     render(<ResearchWorkspace />)
@@ -544,8 +562,50 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
     expect(screen.queryByTestId("workspace-chat-pane")).not.toBeInTheDocument()
   })
 
+  const discussion = {
+    artifactId: "artifact-1",
+    artifactType: "summary",
+    title: "Research summary",
+    content: "Workspace one findings"
+  }
+
+  it.each([
+    { ...discussion, content: "  " },
+    { ...discussion, content: null },
+    { ...discussion, artifactType: null },
+    { ...discussion, title: null }
+  ])("keeps Studio open for an invalid discussion %j", (detail) => {
+    setViewportWidth(767)
+    window.history.replaceState(null, "", "/research-workspace?tab=studio")
+    render(<ResearchWorkspace />)
+
+    fireEvent(window, new CustomEvent("research-workspace:discuss-artifact", { detail }))
+
+    expect(screen.getByTestId("workspace-mobile-tabs")).toHaveAttribute("data-active-key", "studio")
+    expect(screen.queryByTestId("workspace-chat-pane")).not.toBeInTheDocument()
+  })
+
+  it("discards a pending Studio discussion when switching workspaces", () => {
+    setViewportWidth(767)
+    window.history.replaceState(null, "", "/research-workspace?tab=studio")
+    const { rerender } = render(<ResearchWorkspace />)
+
+    fireEvent(window, new CustomEvent("research-workspace:discuss-artifact", { detail: discussion }))
+    expect(screen.getByTestId("workspace-mobile-tabs")).toHaveAttribute("data-active-key", "chat")
+    expect(mockChatPaneProps.at(-1)?.discussion).toEqual(discussion)
+
+    // Chat has mounted but has not acknowledged the discussion yet.
+    for (const workspaceId of ["workspace-2", "workspace-1"]) {
+      mockChatPaneProps.length = 0
+      testState.workspaceId = workspaceId
+      rerender(<ResearchWorkspace />)
+      expect(mockChatPaneProps.length).toBeGreaterThan(0)
+      for (const props of mockChatPaneProps) expect(props.discussion).toBeNull()
+    }
+  })
+
   it("opens Studio from HashRouter mobile ?tab=studio route state", () => {
-    testState.isMobile = true
+    setViewportWidth(767)
     window.history.replaceState(
       null,
       "",
@@ -563,7 +623,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
   })
 
   it("falls back to Chat for invalid mobile tab route state", () => {
-    testState.isMobile = true
+    setViewportWidth(767)
     window.history.replaceState(null, "", "/research-workspace?tab=banana")
 
     render(<ResearchWorkspace />)
@@ -577,7 +637,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
   })
 
   it("opens the persisted mobile tab when no URL tab is present", () => {
-    testState.isMobile = true
+    setViewportWidth(767)
     window.localStorage.setItem(
       RESEARCH_WORKSPACE_LAST_MOBILE_TAB_STORAGE_KEY,
       "studio"
@@ -593,7 +653,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
   })
 
   it("lets URL tab state override the persisted mobile tab", () => {
-    testState.isMobile = true
+    setViewportWidth(767)
     window.localStorage.setItem(
       RESEARCH_WORKSPACE_LAST_MOBILE_TAB_STORAGE_KEY,
       "sources"
@@ -610,7 +670,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
   })
 
   it("falls back to Chat when persisted mobile tab state is invalid", () => {
-    testState.isMobile = true
+    setViewportWidth(767)
     window.localStorage.setItem(
       RESEARCH_WORKSPACE_LAST_MOBILE_TAB_STORAGE_KEY,
       "banana"
@@ -626,7 +686,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
   })
 
   it("persists mobile tab changes", () => {
-    testState.isMobile = true
+    setViewportWidth(767)
 
     render(<ResearchWorkspace />)
 
@@ -641,7 +701,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
   })
 
   it("persists later mobile tab changes after initial URL tab state", () => {
-    testState.isMobile = true
+    setViewportWidth(767)
     window.localStorage.setItem(
       RESEARCH_WORKSPACE_LAST_MOBILE_TAB_STORAGE_KEY,
       "sources"
@@ -661,7 +721,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
   })
 
   it("keeps shared params while opening the requested mobile tab", () => {
-    testState.isMobile = true
+    setViewportWidth(767)
     window.history.replaceState(
       null,
       "",
@@ -1175,7 +1235,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
   })
 
   it("opens Sources from the mobile Studio source-readiness CTA", async () => {
-    testState.isMobile = true
+    setViewportWidth(767)
     window.history.replaceState(null, "", "/research-workspace?tab=studio")
 
     render(<ResearchWorkspace />)
@@ -1189,7 +1249,7 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
       "sources"
     )
     expect(screen.getByTestId("workspace-sources-pane")).toBeInTheDocument()
-    expect(screen.queryByTestId("workspace-studio-pane")).not.toBeInTheDocument()
+    expect(screen.getByTestId("workspace-studio-pane")).not.toBeVisible()
   })
 
   it("focuses the requested Studio pane on desktop without switching layouts", async () => {
@@ -1200,10 +1260,9 @@ describe("ResearchWorkspace Stage 2 drawer responsiveness", () => {
     await waitFor(() => {
       expect(testState.setRightPaneCollapsed).toHaveBeenCalledWith(false)
     })
-    expect(screen.getByRole("main")).toHaveAttribute(
-      "id",
-      "workspace-main-content"
-    )
+    expect(
+      screen.getByRole("region", { name: "Research chat" })
+    ).toHaveAttribute("id", "workspace-main-content")
     expect(
       screen.getByRole("complementary", { name: "Studio panel" })
     ).toBeInTheDocument()

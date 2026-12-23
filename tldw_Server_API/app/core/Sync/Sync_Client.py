@@ -1,4 +1,13 @@
-# sync_client.py
+"""Legacy media sync library for servers that still implement the v1 protocol."""
+
+# Application imports can initialize local storage. Stop both launch modes first.
+if __name__ == "__main__":
+    raise SystemExit(
+        "The Sync v1 demo is retired. Current servers return HTTP 410 for /send and /get. "
+        "Use Sync v2 (device registration, dataset enrollment, push and pull). "
+        "See Docs/API/sync-v2.md. ClientSyncEngine remains importable for older servers."
+    )
+
 import json
 import os
 import sqlite3  # For specific error types
@@ -12,8 +21,8 @@ from loguru import logger
 #
 # Local Imports
 try:
-    from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
     from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+    from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database as create_media_database
     from tldw_Server_API.app.core.DB_Management.media_db.errors import (
         ConflictError,
         DatabaseError,
@@ -21,6 +30,9 @@ try:
     )
 except ImportError:
     logger.error("Could not import the 'Media_DB' library. Make sure Media_DB.py is accessible.")
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write_ops import (
+    index_replayed_version_metadata,
+)
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, NetworkError, RetryExhaustedError
 from tldw_Server_API.app.core.http_client import fetch
 from tldw_Server_API.app.core.Sync.sync_contract import (
@@ -90,6 +102,14 @@ def _extract_http_status_error(exc: Exception) -> Optional[tuple[int, str]]:
     return status_int, str(text)
 
 
+def _decode_sync_payload(raw: str | dict) -> dict:
+    """Accept both the cursor's decoded object and the serialized wire representation."""
+    value = raw if isinstance(raw, dict) else json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("Sync payload must be an object.")
+    return value
+
+
 def _validate_sync_entity_operation(entity: str, operation: str) -> Optional[str]:
     if entity not in ALLOWED_SYNC_ENTITIES:
         return f"Unsupported sync entity '{entity}'"
@@ -123,10 +143,21 @@ def _max_change_id(changes: list[dict]) -> int:
     return max_change_id
 
 
+def _normalize_sync_timestamp(value: Any) -> Any:
+    """Normalize datetime timestamps from DB cursors to canonical UTC ISO-8601 Z strings."""
+    if isinstance(value, datetime):
+        parsed = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return value
+
+
 def _parse_sync_timestamp(value: object) -> datetime:
     """Parse sync timestamps into timezone-aware UTC datetimes."""
     if value is None:
         return _SYNC_EPOCH
+    if isinstance(value, datetime):
+        parsed = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
     raw = str(value).strip()
     if not raw:
         return _SYNC_EPOCH
@@ -541,13 +572,13 @@ class ClientSyncEngine:
         operation = str(change['operation'])
         remote_version = change['version']
         remote_client_id = change['client_id']
-        # Use server's timestamp; fall back to original if missing (shouldn't happen ideally)
-        authoritative_timestamp = change.get('server_timestamp', change['timestamp'])
-        payload_str = change.get('payload')
+        # SyncLogEntry may serialize its optional server timestamp as null.
+        authoritative_timestamp = _normalize_sync_timestamp(change.get('server_timestamp') or change['timestamp'])
+        raw_payload = change.get('payload')
         validation_error = _validate_sync_entity_operation(entity, operation)
         if validation_error:
             raise ValueError(validation_error)
-        if not payload_str:
+        if not raw_payload:
              # Handle link/unlink which might not have payload in simple cases
              if entity == "MediaKeywords" and operation in ['link', 'unlink']:
                   payload = {} # Or handle based on uuids if needed
@@ -555,7 +586,7 @@ class ClientSyncEngine:
                   logger.error(f"Missing payload for change ID {change['change_id']} ({entity} {operation})")
                   raise ValueError("Change record missing payload")
         else:
-            payload = json.loads(payload_str)
+            payload = _decode_sync_payload(raw_payload)
 
         # MediaKeywords is non-versioned and idempotent (`link` is INSERT OR IGNORE,
         # `unlink` is DELETE). Apply directly and skip generic uuid/version checks.
@@ -636,9 +667,9 @@ class ClientSyncEngine:
         operation = str(change['operation'])
         remote_version = change['version']
         remote_client_id = change['client_id']
-        authoritative_timestamp = change.get('server_timestamp', change['timestamp'])
-        payload_str = change.get('payload')
-        payload = json.loads(payload_str) if payload_str else {}
+        authoritative_timestamp = _normalize_sync_timestamp(change.get('server_timestamp') or change['timestamp'])
+        raw_payload = change.get('payload')
+        payload = _decode_sync_payload(raw_payload) if raw_payload else {}
 
         validation_error = _validate_sync_entity_operation(entity, operation)
         if validation_error:
@@ -851,67 +882,8 @@ class ClientSyncEngine:
         else:  # Invalid Operation
             raise ValueError(f"Unsupported operation '{operation}' received for entity '{entity}'")
 
-        # --- Determine Manual FTS Operations Needed ---
-        fts_update_sql = None
-        fts_update_params = ()
-        fts_delete_sql = None
-        fts_delete_params = ()
-        fts_insert_sql = None
-        fts_insert_params = ()
-
-        if entity == 'Media':
-            if operation == 'create' and ('title' in payload or 'content' in payload):
-                fts_title = payload.get('title', '')
-                fts_content = payload.get('content', '')
-                fts_insert_sql = "INSERT INTO media_fts (rowid, title, content) SELECT id, ?, ? FROM Media WHERE uuid = ?"
-                fts_insert_params = (fts_title, fts_content, uuid)
-            elif operation == 'update' and ('title' in payload or 'content' in payload):
-                # Prepare FTS update; actual values fetched later if needed
-                fts_update_sql = "UPDATE media_fts SET title = ?, content = ? WHERE rowid = (SELECT id FROM Media WHERE uuid = ?)"
-                # Params will be set after fetching current state if needed
-            elif operation == 'delete':
-                # Optional: Delete from FTS on soft delete
-                # fts_delete_sql = "DELETE FROM media_fts WHERE rowid = (SELECT id FROM Media WHERE uuid = ?)"
-                # fts_delete_params = (uuid,)
-                pass  # Currently not deleting FTS on soft delete
-
-        elif entity == 'Keywords':
-            if operation == 'create' and 'keyword' in payload:
-                fts_keyword = payload.get('keyword', '')
-                fts_insert_sql = "INSERT INTO keyword_fts (rowid, keyword) SELECT id, ? FROM Keywords WHERE uuid = ?"
-                fts_insert_params = (fts_keyword, uuid)
-            elif operation == 'update' and 'keyword' in payload:
-                fts_keyword = payload.get('keyword', '')
-                fts_update_sql = "UPDATE keyword_fts SET keyword = ? WHERE rowid = (SELECT id FROM Keywords WHERE uuid = ?)"
-                fts_update_params = (fts_keyword, uuid)  # Params are known here
-            elif operation == 'delete':
-                fts_delete_sql = "DELETE FROM keyword_fts WHERE rowid = (SELECT id FROM Keywords WHERE uuid = ?)"
-                fts_delete_params = (uuid,)
-
-        # --- Execute SQL Statements ---
         if execute_main_sql and main_sql:
             try:
-                # --- Execute FTS Update/Delete BEFORE Main Operation ---
-                fts_cursor = cursor.connection.cursor()  # Use same transaction
-                if fts_update_sql and entity == 'Keywords':  # Keyword FTS params are known
-                    logger.debug(f"Executing FTS Update SQL FIRST: {fts_update_sql} | Params: {fts_update_params}")
-                    fts_cursor.execute(fts_update_sql, fts_update_params)
-                    logger.debug(f"{entity} FTS UPDATE rowcount: {fts_cursor.rowcount}")
-                elif fts_update_sql and entity == 'Media':  # Media FTS needs values potentially from DB
-                    current_media_values = self._get_current_media_for_fts(cursor, uuid)
-                    final_title = payload.get('title', current_media_values.get('title', ''))
-                    final_content = payload.get('content', current_media_values.get('content', ''))
-                    fts_media_update_params = (final_title, final_content, uuid)
-                    logger.debug(
-                        f"Executing FTS Update SQL FIRST: {fts_update_sql} | Params: {fts_media_update_params}")
-                    fts_cursor.execute(fts_update_sql, fts_media_update_params)
-                    logger.debug(f"{entity} FTS UPDATE rowcount: {fts_cursor.rowcount}")
-
-                if fts_delete_sql:
-                    logger.debug(f"Executing FTS Delete SQL FIRST: {fts_delete_sql} | Params: {fts_delete_params}")
-                    fts_cursor.execute(fts_delete_sql, fts_delete_params)
-                    logger.debug(f"{entity} FTS DELETE rowcount: {fts_cursor.rowcount}")
-
                 # --- Execute Main SQL Operation ---
                 logger.debug(f"Executing Main SQL: {main_sql} | Params: {main_params_tuple}")
                 cursor.execute(main_sql, main_params_tuple)
@@ -926,13 +898,14 @@ class ClientSyncEngine:
                     logger.warning(
                         f"'Create' operation for {entity} UUID {uuid} affected 0 rows (INSERT OR IGNORE). Likely benign duplicate.")
 
-                # --- Execute FTS INSERT (AFTER main operation succeeds) ---
-                if operation == 'create' and rows_affected > 0 and fts_insert_sql:
-                    logger.debug(
-                        f"Executing FTS Insert SQL AFTER main insert: {fts_insert_sql} | Params: {fts_insert_params}")
-                    fts_cursor.execute(fts_insert_sql, fts_insert_params)
-                    logger.debug(f"{entity} FTS INSERT rowcount: {fts_cursor.rowcount}")
+                if entity == "DocumentVersions" and operation == "update" and rows_affected and "safe_metadata" in payload:
+                    index_replayed_version_metadata(self.db, uuid, payload["safe_metadata"], cursor.connection)
 
+                if rows_affected and entity in {"Media", "Keywords"}:
+                    self.db.sync_refresh_fts_for_entity(
+                        cursor.connection, entity=entity, entity_uuid=uuid,
+                        operation=operation, payload=payload,
+                    )
 
             except sqlite3.IntegrityError as ie:
                 logger.error(f"Integrity error applying change for {entity} {uuid}: {ie}", exc_info=True)
@@ -1021,92 +994,3 @@ class ClientSyncEngine:
         except ValueError as e:
             logger.error(f"Error getting columns for table {table_name}: {e}")
             return None
-
-    def _get_current_media_for_fts(self, cursor: sqlite3.Cursor, uuid: str) -> dict[str, str]:
-        """Return current Media title/content values used to refresh FTS rows."""
-
-        try:
-            return self.db.sync_get_media_fts_values(cursor.connection, entity_uuid=uuid)
-        except DatabaseError as exc:
-            raise DatabaseError(f"Could not fetch Media FTS values for {uuid}") from exc
-
-
-# --- Example Usage ---
-if __name__ == "__main__":
-    logger.info("Setting up Client Sync Engine example...")
-
-    # Ensure client directory exists
-    os.makedirs(os.path.dirname(DATABASE_PATH) or '.', exist_ok=True)
-
-    # Initialize db to None outside the try block
-    db: Optional[MediaDbLike] = None
-    engine: Optional[ClientSyncEngine] = None
-
-    try:
-        # Initialize the database (creates schema if needed)
-        db = create_media_database(client_id=CLIENT_ID, db_path=DATABASE_PATH)
-        logger.info("Database object created.")
-
-        # Initialize the sync engine
-        engine = ClientSyncEngine(
-            db_instance=db,
-            server_api_url=SERVER_API_URL,
-            client_id=CLIENT_ID,
-            state_file=STATE_FILE
-        )
-        logger.info("ClientSyncEngine object created.")
-
-        # --- Simulate a local change ---
-        try:
-            logger.info("Simulating a local change (adding a keyword)...")
-            # Use the Database instance methods directly for local changes
-            db.add_keyword("test_sync_keyword") # 'db' is guaranteed to be Database object here if no exception occurred above
-            logger.info("Local change presumably made and logged by sync_log trigger.")
-        except (DatabaseError, sqlite3.Error, ValueError, TypeError) as e:
-            logger.error(f"Error making simulated local change: {e}")
-
-
-        # --- Run a sync cycle ---
-        if engine: # Check if engine was successfully created
-            logger.info("Running a sync cycle...")
-            engine.run_sync_cycle()
-            logger.info("Sync cycle complete.")
-        else:
-            logger.warning("Sync engine not initialized, skipping sync cycle.")
-
-        # --- Simulate running periodically ---
-        # In a real app, this would be in a loop or scheduled task
-        # print(f"\nWill run next sync cycle in {SYNC_INTERVAL_SECONDS} seconds...")
-        # time.sleep(SYNC_INTERVAL_SECONDS)
-        # if engine: engine.run_sync_cycle()
-
-    except (
-        DatabaseError,
-        sqlite3.Error,
-        ValueError,
-        TypeError,
-        KeyError,
-        OSError,
-        RuntimeError,
-        json.JSONDecodeError,
-        NetworkError,
-        RetryExhaustedError,
-        EgressPolicyError,
-    ) as main_err:
-        logger.error(f"Critical error during client sync setup or execution: {main_err}", exc_info=True)
-
-    finally:
-        # Clean up DB connection if necessary
-        # Now we just check if 'db' was successfully assigned an object
-        if db:
-             try:
-                  db.close_connection() # Close the connection for this main thread
-                  logger.info("Closed main thread DB connection.")
-             except (DatabaseError, sqlite3.Error, OSError, RuntimeError, ValueError) as close_err:
-                  logger.error(f"Error closing DB connection: {close_err}")
-        else:
-            logger.warning("DB object was not successfully initialized, no connection to close.")
-
-#
-# End of Sync_Client.py
-#######################################################################################################################

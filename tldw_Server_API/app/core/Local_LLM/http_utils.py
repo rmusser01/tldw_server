@@ -206,25 +206,29 @@ async def wait_for_http_ready(
     """
     # Callers supply the owned or server-configured local runtime origin (ADR-030).
     configured_endpoint = ConfiguredEndpointScope.from_url(base_url)
-    async with create_async_client(timeout=5.0) as client:
-        deadline = asyncio.get_event_loop().time() + timeout_total
-        while asyncio.get_event_loop().time() < deadline:
-            for path in paths:
-                url = base_url.rstrip("/") + "/" + path.lstrip("/")
-                try:
-                    resp = await afetch(method="GET", url=url, client=client, configured_endpoint=configured_endpoint)
-                    # Default: only accept 2xx success codes
-                    # Legacy mode: accept any non-5xx (for backward compatibility)
-                    if accept_any_non_5xx:
-                        if resp.status_code < 500:
-                            return True
-                    else:
-                        if 200 <= resp.status_code < 300:
-                            return True
-                except Exception as healthcheck_error:
-                    # Not ready yet
-                    logger.debug("Local LLM readiness probe failed; retrying", exc_info=healthcheck_error)
-            await asyncio.sleep(interval)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_total
+    try:
+        async with asyncio.timeout_at(deadline), create_async_client(timeout=5.0) as client:
+            while loop.time() < deadline:
+                for path in paths:
+                    if loop.time() >= deadline:
+                        return False
+                    url = base_url.rstrip("/") + "/" + path.lstrip("/")
+                    try:
+                        response = await afetch(
+                            method="GET", url=url, client=client, configured_endpoint=configured_endpoint,
+                            retry=RetryPolicy(attempts=1),
+                        )
+                    except Exception as healthcheck_error:
+                        logger.debug("Local LLM readiness probe failed; retrying", exc_info=healthcheck_error)
+                        continue
+                    status = response.status_code
+                    if 200 <= status < 300 or (accept_any_non_5xx and status < 500):
+                        return loop.time() < deadline
+                await asyncio.sleep(min(interval, max(0.0, deadline - loop.time())))
+    except TimeoutError:
+        return False
     return False
 
 

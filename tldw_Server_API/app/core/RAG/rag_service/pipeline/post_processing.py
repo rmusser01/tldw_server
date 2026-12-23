@@ -72,6 +72,17 @@ async def finish_answer(rcfg: RagRunConfig, state: "PipelineState") -> None:
                     ),
                 }
 
+                if rcfg.citations.enable_citations and evidence_chain_result.chains:
+                    from ..citations import evidence_context_by_chunk
+
+                    contexts = evidence_context_by_chunk(evidence_chain_result.chains)
+                    for citation in [*state.result.metadata.get("chunk_citations", []), *state.result.citations]:
+                        key = (citation.get("source_document_id"), citation.get("chunk_id"))
+                        context = contexts.get(key)
+                        original = citation.get("usage_context") or ""
+                        if context and not original.endswith(context):
+                            citation["usage_context"] = f"{original}. {context}" if original else context
+
                 # Optionally include full chain data for debugging
                 if rcfg.observability.debug_mode:
                     state.result.metadata["evidence_chains_full"] = evidence_chain_result.to_dict()
@@ -285,11 +296,11 @@ async def store_and_observe(rcfg: RagRunConfig, state: "PipelineState") -> None:
         try:
             if up.PerformanceMonitor:
                 monitor = up.PerformanceMonitor()
-                state.analysis = await monitor.analyze(
+                performance_analysis = await monitor.analyze(
                     timings=state.result.timings, document_count=len(state.result.documents), cache_hit=state.result.cache_hit
                 )
 
-                state.result.metadata["performance_analysis"] = state.analysis
+                state.result.metadata["performance_analysis"] = performance_analysis
 
         except ImportError:
             state.result.errors.append("Performance monitor not available")

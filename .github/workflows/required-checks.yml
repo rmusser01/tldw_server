@@ -53,6 +53,7 @@ jobs:
       backend_changed: ${{ steps.plan.outputs.backend_changed }}
       frontend_changed: ${{ steps.plan.outputs.frontend_changed }}
       tldw_frontend_changed: ${{ steps.plan.outputs.tldw_frontend_changed }}
+      outbound_browser_changed: ${{ steps.plan.outputs.outbound_browser_changed }}
       family_guardrails_changed: ${{ steps.plan.outputs.family_guardrails_changed }}
       admin_ui_changed: ${{ steps.plan.outputs.admin_ui_changed }}
       e2e_changed: ${{ steps.plan.outputs.e2e_changed }}
@@ -104,6 +105,7 @@ jobs:
           FLAG_backend_changed: ${{ steps.detect.outputs.backend_changed }}
           FLAG_frontend_changed: ${{ steps.detect.outputs.frontend_changed }}
           FLAG_tldw_frontend_changed: ${{ steps.detect.outputs.tldw_frontend_changed }}
+          FLAG_outbound_browser_changed: ${{ steps.detect.outputs.outbound_browser_changed }}
           FLAG_family_guardrails_changed: ${{ steps.detect.outputs.family_guardrails_changed }}
           FLAG_admin_ui_changed: ${{ steps.detect.outputs.admin_ui_changed }}
           FLAG_e2e_changed: ${{ steps.detect.outputs.e2e_changed }}
@@ -135,6 +137,7 @@ jobs:
     with:
       frontend_changed: ${{ needs.detect.outputs.frontend_changed }}
       tldw_frontend_changed: ${{ needs.detect.outputs.tldw_frontend_changed }}
+      outbound_browser_changed: ${{ needs.detect.outputs.outbound_browser_changed }}
       family_guardrails_changed: ${{ needs.detect.outputs.family_guardrails_changed }}
       admin_ui_changed: ${{ needs.detect.outputs.admin_ui_changed }}
 

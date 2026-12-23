@@ -15,7 +15,7 @@ export const isSidebarShortcutRouteActive = (
   const current = normalizePathname(currentPathname)
 
   if (target === "/") {
-    return current === "/" || current === "/chat"
+    return current === "/"
   }
 
   if (target === "/settings") {
@@ -24,4 +24,3 @@ export const isSidebarShortcutRouteActive = (
 
   return current === target || current.startsWith(`${target}/`)
 }
-

@@ -7,7 +7,7 @@ Research implements deep research run orchestration and provider-backed collecti
 - `service.py` is the deep research session service used by `/research/runs`.
 - `jobs.py` enqueues and handles phase jobs for planning, collecting, synthesizing, and packaging.
 - `jobs_worker.py` runs the deep research Jobs worker.
-- `artifact_store.py` writes versioned artifacts and registers them in `ResearchSessionsDB`.
+- `artifact_store.py` writes versioned artifacts and registers them in `ResearchSessionsDB`. Each new version keeps its own file and checksum. Older runs may have several manifest rows pointing to the same unversioned file. Only the last bytes written to that file survive. Reading the latest version preserves those bytes, and subsequent publications use separate files.
 - `broker.py` selects local, academic, and web collection lanes and normalizes source and evidence records.
 - `synthesizer.py` builds deterministic or provider-backed synthesis outputs.
 - Related API surface: `tldw_Server_API/app/api/v1/endpoints/research_runs.py` and `tldw_Server_API/app/api/v1/endpoints/research.py`.
@@ -17,13 +17,14 @@ Research implements deep research run orchestration and provider-backed collecti
 ## Responsibilities
 
 - Create, list, read, delete, pause, resume, and cancel deep research sessions.
+- Cancelling a queued phase returns `cancelled` when Jobs confirms it stopped before claim. A claimed phase stays `cancel_requested` until the worker settles it. After an interruption, a run read or another cancellation request can finish the recorded cancellation.
 - Enqueue phase jobs with stable idempotency keys in the `research` Jobs domain.
 - Draft initial plans and optionally pause for human checkpoint review.
 - Collect sources through local corpus, academic, and web lanes according to source policy.
 - Write source registries, evidence notes, summaries, outlines, claims, reports, and bundles as versioned artifacts.
 - Synthesize claims with citation, trust, contradiction, and support metadata.
 - Stream reconnect-safe run events through persisted research run events.
-- Package final research output and optionally deliver chat handoff content.
+- Package final research output and optionally deliver chat handoff content. The bundle applies approved source removals and ordering. The source registry keeps the original collection for review.
 
 ## Module Map
 
@@ -73,6 +74,16 @@ Research implements deep research run orchestration and provider-backed collecti
 - Checkpoint approval is blocked while a run is paused, pause-requested, cancel-requested, or cancelled.
 - Provider-backed collection and synthesis fall back to test-mode simulations only when test mode is active.
 
+
+### Chat completion retries
+
+Packaging reserves a single delivery channel per run. If the original chat is missing, deleted or owned by someone else, the run owner receives a deduplicated notification. An owned chat receives one assistant message with a stable owner/run ID and completion metadata in one transaction. A retry verifies that message before recording delivery. A lost receipt cannot switch channels, even if the chat is later restored or deleted.
+
+Packaging retries a reserved delivery once immediately. A persistent storage error or a changed message leaves the handoff reserved for a later explicit retry, without changing the completed research result.
+
+### Retrying a run deletion
+
+A successful `DELETE /api/v1/research/runs/{id}` removes the run's registered reports, source inventories and bundles from its owned output directories. A 503 with `research_output_cleanup_pending` means the run has been removed from listings and its remaining files are still tracked. Retry the same DELETE as the run owner, including after a server restart. A shared output remains readable until its last referencing run is deleted. External source files keep their original lifetime.
 
 ### Local FTS without embedding models
 

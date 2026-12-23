@@ -4,7 +4,7 @@ import sqlite3
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from threading import Barrier, Event
+from threading import Barrier, Event, get_ident
 
 import pytest
 from fastapi import FastAPI
@@ -26,7 +26,7 @@ def personal_api(tmp_path, monkeypatch):
     app.include_router(personalization.router, prefix=API)
     app.dependency_overrides[get_request_user] = lambda: User(id=1, username="owner", is_active=True)
     monkeypatch.setattr(db_path_utils.DatabasePaths, "get_personalization_db_path", lambda user_id: path)
-    monkeypatch.setattr(personalization._feature_flags, "is_personalization_enabled", lambda: True)
+    monkeypatch.setattr("tldw_Server_API.app.core.feature_flags.is_personalization_enabled", lambda: True)
     with TestClient(app, raise_server_exceptions=False) as client:
         yield client, path
 
@@ -40,6 +40,103 @@ def _observe_connections(monkeypatch, configure):
         return conn
 
     monkeypatch.setattr(PersonalizationDB, "_connect", observed)
+
+
+def test_episodic_create_rejected_before_writes(personal_api):
+    client, path = personal_api
+    db = PersonalizationDB.for_path(path)
+    response = client.post(f"{API}/memories", json={"content": "unsupported", "type": "episodic"})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "type"]
+    assert db.list_profile_user_ids() == []
+    assert db.export_all_memories("1") == []
+
+
+@pytest.mark.parametrize("fields", [{}, {"type": "semantic"}])
+def test_semantic_create_round_trips_through_filtered_list(personal_api, fields):
+    client, _ = personal_api
+    payload = {"content": "A detail", "tags": ["test"], "pinned": True}
+    response = client.post(f"{API}/memories", json={**payload, **fields})
+    assert response.status_code == 201
+    memory = response.json()
+    assert memory["id"]
+    assert memory == {**payload, "id": memory["id"], "type": "semantic", "hidden": False, "timestamp": None}
+    listed = client.get(f"{API}/memories", params={"type": "semantic"}).json()["items"]
+    assert len(listed) == 1
+    assert listed[0]["timestamp"]
+    assert listed[0] == {**memory, "timestamp": listed[0]["timestamp"]}
+
+
+def test_profile_round_trips_partial_quiet_hours_and_proactive_types(personal_api):
+    client, _ = personal_api
+    # The real dependency opens the same file again for each request.
+    profile = client.get(f"{API}/profile").json()
+    assert profile["proactive_types"] is None and profile["quiet_hours"] is None
+    prefs = {"proactive_types": ["goal", "reminder"], "quiet_hours": {"start": "22:30"}}
+    saved = client.post(f"{API}/preferences", json=prefs).json()
+    assert saved["proactive_types"] == prefs["proactive_types"]
+    assert saved["quiet_hours"] == {"start": "22:30"}
+
+    updated = client.post(f"{API}/preferences", json={"quiet_hours": {"end": "07:15"}})
+    for response in (updated, client.get(f"{API}/profile"), client.post(f"{API}/opt-in", json={"enabled": True})):
+        assert response.status_code == 200
+        assert response.json()["proactive_types"] == ["goal", "reminder"]
+        assert response.json()["quiet_hours"] == {"start": "22:30", "end": "07:15"}
+
+    cleared = client.post(f"{API}/preferences", json={"proactive_types": []})
+    assert cleared.json()["proactive_types"] == []
+    assert client.get(f"{API}/profile").json()["proactive_types"] == []
+
+
+@pytest.mark.parametrize("legacy", ["invalid", '{"goal": true}', '["goal", 3]'])
+def test_invalid_legacy_types_do_not_break_profile(personal_api, legacy):
+    client, path = personal_api
+    PersonalizationDB.for_path(path).update_profile("1", proactive_types=legacy, quiet_hours_end="07:00")
+    response = client.get(f"{API}/profile")
+    assert response.status_code == 200
+    assert response.json()["proactive_types"] is None
+    assert response.json()["quiet_hours"] == {"end": "07:00"}
+
+
+@pytest.mark.parametrize(
+    ("method", "route", "payload"),
+    [
+        ("GET", "profile", None),
+        ("POST", "preferences", {"response_style": "short"}),
+        ("POST", "opt-in", {"enabled": True}),
+    ],
+)
+def test_profile_counters_share_one_worker_query(personal_api, monkeypatch, method, route, payload):
+    client, path = personal_api
+    db = PersonalizationDB.for_path(path)
+    db.bulk_add_memories("2", [{"content": "other"}])
+    db.upsert_topic("2", "other", 1.0)
+    db.insert_usage_event(UsageEvent("2", "read", "other"))
+    counters = ("topic_count", "memory_count", "session_count")
+    empty = client.get(f"{API}/profile").json()
+    assert tuple(empty[key] for key in counters) == (0, 0, 0)
+
+    db.bulk_add_memories("1", [{"content": "visible"}, {"content": "hidden", "hidden": True}])
+    db.upsert_topic("1", "only", 1.0)
+    for resource_id in ("a", "a", "b", "c", None):
+        db.insert_usage_event(UsageEvent("1", "read", resource_id))
+
+    queries = []
+
+    def observe(conn):
+        def trace(sql):
+            if "COUNT(" in sql.upper():
+                queries.append(get_ident())
+
+        conn.set_trace_callback(trace)
+
+    _observe_connections(monkeypatch, observe)
+    event_loop_thread = client.portal.call(get_ident)
+    response = client.request(method, f"{API}/{route}", json=payload)
+    assert response.status_code == 200
+    assert tuple(response.json()[key] for key in counters) == (1, 2, 3)
+    assert len(queries) == 1
+    assert queries[0] != event_loop_thread
 
 
 def test_export_all_memories_in_one_owner_snapshot(personal_api, monkeypatch):

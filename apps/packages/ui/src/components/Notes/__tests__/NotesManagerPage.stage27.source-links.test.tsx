@@ -200,6 +200,8 @@ const configureCommonRequests = (neighborsPayload: Record<string, any>) => {
 
 describe("NotesManagerPage stage 27 source link surfacing", () => {
   beforeEach(() => {
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     vi.clearAllMocks()
     authority.scope = "alice-notes"
     authority.online = true

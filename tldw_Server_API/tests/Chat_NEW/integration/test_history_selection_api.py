@@ -174,7 +174,8 @@ def test_capability_does_not_authorize_completion_after_sync_enrollment(history_
     from tldw_Server_API.app.api.v1.endpoints import character_messages
 
     client, db, cid, headers = history_api
-    monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: None)
+    active_service = None
+    monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: active_service)
     view = capture(client, cid, headers).json()["view"]
     captured = client.post(
         f"/api/v1/chat/conversations/{cid}/history/selection?include_native_completion=true",
@@ -185,7 +186,7 @@ def test_capability_does_not_authorize_completion_after_sync_enrollment(history_
     body = captured.json()
     assert body["native_completion_v1"]["supported"] is True
     selection = resolve_history_selection(body["snapshot"], body["view"], "send", "enrollment-race")["selection"]
-    monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: object())
+    active_service = object()
     response = client.post(
         "/api/v1/chat/completions",
         headers=headers,
@@ -700,7 +701,7 @@ def test_unsupported_saved_context_rejects_before_provider_or_admission(history_
         raise AssertionError("unsupported context must not reach provider or append")
 
     monkeypatch.setattr(db, "append_selected_history_inputs", forbidden)
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", forbidden)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', forbidden)
     request = {
         "model": "gpt-4o-mini",
         "conversation_id": cid,
@@ -870,7 +871,7 @@ def test_native_endpoint_strips_provider_receipts_and_only_acks_owner_save(histo
             "tldw_message_id": "forged-result", "tldw_history_admission_v1": {"input_message_id": "forged-input"}}) + "\n\n"
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     if save_fails:
         def fail_save(*_args, **_kwargs):
             raise RuntimeError("owner save failed")
@@ -1667,7 +1668,7 @@ def test_b02_server_existing_input_completion_never_readmits_question(history_ap
         yield "data: " + json.dumps({"choices": [{"delta": {"content": "B02-ANSWER"}, "finish_reason": "stop"}]}) + "\n\n"
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json={
         "model": "gpt-4o-mini", "conversation_id": cid, "save_to_db": True, "stream": True,
         "messages": [], "tldw_history_server_existing_input_v1": selection,
@@ -1713,7 +1714,7 @@ def test_b02_existing_question_retry_keeps_input_policy(history_api, monkeypatch
 
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.moderate_input_messages", input_policy)
     provider = Mock(side_effect=AssertionError("denied canonical input must not reach provider"))
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json={
         "model": "gpt-4o-mini", "conversation_id": cid, "save_to_db": True, "stream": True,
         "messages": [], "tldw_history_server_existing_input_v1": selection,
@@ -1733,16 +1734,16 @@ def test_b02_existing_question_retry_keeps_input_policy(history_api, monkeypatch
 def test_b02_existing_question_obeys_payload_text_limit(history_api, monkeypatch, text, instruction):
     from unittest.mock import Mock
 
-    from tldw_Server_API.app.api.v1.endpoints import chat
+    from tldw_Server_API.app.core.Chat import completion_settings
 
     client, db, cid, headers = history_api
     question = db.add_message({"id": "b02-sized-question", "conversation_id": cid,
                                "sender": "user", "content": text})
     captured = capture(client, cid, headers, cursor={"kind": "after_message", "message_id": question}).json()
     selection = resolve_history_selection(captured["snapshot"], captured["view"], "send", "b02-input-size")["selection"]
-    monkeypatch.setattr(chat, "MAX_TEXT_LENGTH", 4)
+    monkeypatch.setattr(completion_settings, "MAX_TEXT_LENGTH", 4)
     provider = Mock(side_effect=AssertionError("oversized canonical input must not reach provider"))
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json={
         "model": "gpt-4o-mini", "conversation_id": cid, "save_to_db": True, "stream": True,
         "messages": [{"role": "system", "content": instruction}] if instruction else [],
@@ -1774,7 +1775,7 @@ def test_b02_existing_question_rejects_changed_authority(history_api, monkeypatc
         selection["owner_key"] = "different-owner"
     count = db.count_messages_for_conversation(cid)
     provider = Mock(side_effect=AssertionError("changed authority must not reach provider"))
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json={
         "model": "gpt-4o-mini", "conversation_id": cid, "save_to_db": True, "stream": True,
         "messages": [], "tldw_history_server_existing_input_v1": selection,
@@ -1798,7 +1799,7 @@ def test_b02_existing_question_refuses_answer_saved_during_generation(history_ap
                         "content": "already answered", "parent_message_id": question})
         yield "data: " + json.dumps({"choices": [{"delta": {"content": "late answer"}, "finish_reason": "stop"}]}) + "\n\n"
         yield "data: [DONE]\n\n"
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json={
         "model": "gpt-4o-mini", "conversation_id": cid, "save_to_db": True, "stream": True,
         "messages": [], "tldw_history_server_existing_input_v1": selection,
@@ -1855,7 +1856,7 @@ def test_existing_input_carries_system_only_instructions(history_api, monkeypatc
         yield "data: " + json.dumps({"choices": [{"delta": {"content": "W8-ANSWER"}, "finish_reason": "stop"}]}) + "\n\n"
         yield "data: [DONE]\n\n"
 
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json={
         "model": "gpt-4o-mini", "conversation_id": cid, "save_to_db": True, "stream": True,
         "messages": [{"role": "system", "content": "W8-PIRATE-INSTRUCTION"}],
@@ -1891,7 +1892,7 @@ def test_existing_input_rejects_current_turns_beside_instructions(history_api, m
     client, db, cid, headers = history_api
     _question, selection = _plain_saved_question(history_api, "w8-turn-question", "saved question")
     provider = Mock(side_effect=AssertionError("a refused request must not reach the provider"))
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json={
         "model": "gpt-4o-mini", "conversation_id": cid, "save_to_db": True, "stream": True,
         "messages": current, "tldw_history_server_existing_input_v1": selection,
@@ -1929,7 +1930,7 @@ def test_existing_input_with_instructions_moderates_the_saved_question(history_a
         yield "data: [DONE]\n\n"
 
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.moderate_input_messages", input_policy)
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json={
         "model": "gpt-4o-mini", "conversation_id": cid, "save_to_db": True, "stream": True,
         "messages": [{"role": "system", "content": "W8 instruction"}],
@@ -1957,7 +1958,7 @@ def test_existing_input_refuses_instructions_in_a_character_chat(history_api, mo
     captured = capture(client, cid, headers, cursor={"kind": "after_message", "message_id": question}).json()
     selection = resolve_history_selection(captured["snapshot"], captured["view"], "send", "w8-character-instructions")["selection"]
     provider = Mock(side_effect=AssertionError("a character Retry must not take live instructions"))
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json={
         "model": "gpt-4o-mini", "conversation_id": cid, "save_to_db": True, "stream": True,
         "messages": [{"role": "system", "content": "W8 live instruction"}],
@@ -2042,7 +2043,7 @@ def test_b02_existing_question_uses_frozen_character_after_live_card_edit(histor
         calls.append(kwargs)
         yield "data: " + json.dumps({"choices": [{"delta": {"content": "answer"}, "finish_reason": "stop"}]}) + "\n\n"
         yield "data: [DONE]\n\n"
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", provider)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json={
         "model": "gpt-4o-mini", "conversation_id": cid, "save_to_db": True, "stream": True,
         "messages": [], "tldw_history_server_existing_input_v1": selection})

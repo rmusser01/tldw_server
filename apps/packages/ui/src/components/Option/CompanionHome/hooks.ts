@@ -16,7 +16,10 @@ import {
   type CompanionHomeSnapshot,
   type CompanionHomeSurface
 } from "@/services/companion-home"
-import { listNotifications } from "@/services/notifications"
+import {
+  listNotifications,
+  type NotificationItem
+} from "@/services/notifications"
 import {
   listScheduledTaskResults,
   listScheduledTasks,
@@ -25,10 +28,16 @@ import {
 } from "@/services/scheduled-tasks-control-plane"
 import {
   DEFAULT_COMPANION_HOME_LAYOUT,
+  DEFAULT_WEB_HOME_LAYOUT,
   loadCompanionHomeLayout,
+  loadWebHomeLayout,
+  resetWebHomeLayout,
   saveCompanionHomeLayout,
-  type CompanionHomeLayoutCard
+  saveWebHomeLayout,
+  type CompanionHomeLayoutCard,
+  type WebHomeZoneCard
 } from "@/store/companion-home-layout"
+import type { HomeRecentChatItem } from "./ContinueWorkingPanel"
 import {
   buildScheduledTaskAutomationHomeItems,
   buildScheduledTaskAutomationHomeItemsFromNotifications,
@@ -45,6 +54,7 @@ export const createEmptySnapshot = (
   inbox: [],
   needsAttention: [],
   resumeWork: [],
+  continueWorking: [],
   goalsFocus: [],
   recentActivity: [],
   readingQueue: [],
@@ -53,7 +63,8 @@ export const createEmptySnapshot = (
     activityCount: 0,
     inboxCount: 0,
     needsAttentionCount: 0,
-    resumeWorkCount: 0
+    resumeWorkCount: 0,
+    continueWorkingCount: 0
   }
 })
 
@@ -62,6 +73,7 @@ type UseCompanionHomeDataArgs = {
   capsLoading: boolean
   hasPersonalization: boolean
   hasCompanion: boolean
+  isConnected?: boolean
   onPersonalizationEnabled?: () => void
 }
 
@@ -81,6 +93,7 @@ export const useCompanionHomeData = ({
   capsLoading,
   hasPersonalization,
   hasCompanion,
+  isConnected = true,
   onPersonalizationEnabled
 }: UseCompanionHomeDataArgs): UseCompanionHomeDataResult => {
   const [snapshot, setSnapshot] = React.useState<CompanionHomeSnapshot | null>(null)
@@ -99,7 +112,7 @@ export const useCompanionHomeData = ({
     setError(null)
     setProfileLoaded(false)
 
-    if (!hasPersonalization) {
+    if (!isConnected) {
       setSnapshot(createEmptySnapshot(surface))
       setProfile(null)
       setProfileLoaded(true)
@@ -110,8 +123,13 @@ export const useCompanionHomeData = ({
     }
 
     const load = async () => {
+      // Decision #5 (ADR-137): Reading, Notes, and Notifications load
+      // regardless of Personalization opt-in. Companion derived features
+      // (Reflections, Derived Goals, Knowledge Cards) are gated on
+      // hasPersonalization && hasCompanion.
+      const companionAvailable = hasPersonalization && hasCompanion
       const [snapshotResult, profileResult] = await Promise.allSettled([
-        fetchCompanionHomeSnapshot(surface, { companionAvailable: hasCompanion }),
+        fetchCompanionHomeSnapshot(surface, { companionAvailable }),
         hasPersonalization ? fetchPersonalizationProfile() : Promise.resolve(null)
       ])
 
@@ -123,10 +141,13 @@ export const useCompanionHomeData = ({
         setSnapshot(snapshotResult.value)
       } else {
         setSnapshot(createEmptySnapshot(surface))
-        setError("Companion Home is partially unavailable right now.")
+        setError("Home data is partially unavailable right now.")
       }
 
-      if (profileResult.status === "fulfilled") {
+      if (!hasPersonalization) {
+        setProfile(null)
+        setProfileLoaded(true)
+      } else if (profileResult.status === "fulfilled") {
         setProfile(profileResult.value)
         setProfileLoaded(true)
       } else {
@@ -142,7 +163,7 @@ export const useCompanionHomeData = ({
     return () => {
       cancelled = true
     }
-  }, [capsLoading, hasPersonalization, hasCompanion, refreshToken, surface])
+  }, [capsLoading, hasPersonalization, hasCompanion, isConnected, refreshToken, surface])
 
   const refresh = React.useCallback(() => {
     setRefreshToken((value) => value + 1)
@@ -189,6 +210,7 @@ type UseScheduledTaskHomeSignalsArgs = {
 
 type UseScheduledTaskHomeSignalsResult = {
   items: ScheduledTaskAutomationHomeItem[]
+  notifications: NotificationItem[]
   loading: boolean
   partial: boolean
   error: string | null
@@ -232,6 +254,7 @@ export const useScheduledTaskHomeSignals = ({
   const [result, setResult] = React.useState<{
     owner: typeof owner
     items: ScheduledTaskAutomationHomeItem[]
+    notifications: NotificationItem[]
     sourceStates: AutomationHomeSourceStates
     partial: boolean
     error: string | null
@@ -279,7 +302,7 @@ export const useScheduledTaskHomeSignals = ({
       let options: ScheduledTaskReadOptions
       try {
         if (Object.values(sourceStates).every(state => state === "denied")) {
-          setResult({ owner, items: [], sourceStates, partial: true, error: null })
+          setResult({ owner, items: [], notifications: [], sourceStates, partial: true, error: null })
           return
         }
         lease = await loadServicePromptSnapshot([], { signal: controller.signal })
@@ -307,7 +330,7 @@ export const useScheduledTaskHomeSignals = ({
         for (const key of ["tasks", "results", "notifications"] as const) {
           if (sourceStates[key] !== "denied") sourceStates[key] = state
         }
-        setResult({ owner, items: [], sourceStates, partial: true,
+        setResult({ owner, items: [], notifications: [], sourceStates, partial: true,
           error: state === "error" ? "Automation signals unavailable" : null })
         return
       }
@@ -373,7 +396,19 @@ export const useScheduledTaskHomeSignals = ({
         nextError = "Some scheduled-task sources are temporarily unavailable."
       }
 
-      setResult({ owner, sourceStates, partial: nextPartial, error: nextError,
+      const rawNotifications =
+        notificationsResult.status === "fulfilled" && notificationsResult.value
+          ? (notificationsResult.value.items ?? []).filter(
+              (item) => !item.dismissed_at
+            )
+          : []
+
+      setResult({
+        owner,
+        sourceStates,
+        partial: nextPartial,
+        error: nextError,
+        notifications: rawNotifications,
         items: mergeScheduledTaskAutomationHomeItems([
           normalizedResultItems,
           projectedItems,
@@ -401,6 +436,7 @@ export const useScheduledTaskHomeSignals = ({
   const current = enabled && !caller.loading && result?.owner === owner ? result : null
   return {
     items: current?.items ?? [],
+    notifications: current?.notifications ?? [],
     loading: enabled && !current,
     partial: current?.partial ?? false,
     error: current?.error ?? null,
@@ -470,4 +506,137 @@ export const useCompanionHomeLayout = (
     layout,
     updateLayout
   }
+}
+
+type UseWebHomeLayoutResult = {
+  layout: WebHomeZoneCard[] | null
+  updateLayout: (nextLayout: WebHomeZoneCard[]) => void
+  resetLayout: () => void
+}
+
+export const useWebHomeLayout = (
+  scope?: string | null
+): UseWebHomeLayoutResult => {
+  const [layout, setLayout] = React.useState<WebHomeZoneCard[] | null>(null)
+  const requestRef = React.useRef(0)
+  const mutationVersionRef = React.useRef(0)
+
+  React.useEffect(() => {
+    let cancelled = false
+    const requestId = requestRef.current + 1
+    const versionAtRequest = mutationVersionRef.current
+    requestRef.current = requestId
+    setLayout(null)
+
+    const load = async () => {
+      try {
+        const nextLayout = await loadWebHomeLayout(scope)
+        if (
+          !cancelled &&
+          requestRef.current === requestId &&
+          mutationVersionRef.current === versionAtRequest
+        ) {
+          setLayout(nextLayout)
+        }
+      } catch {
+        if (
+          !cancelled &&
+          requestRef.current === requestId &&
+          mutationVersionRef.current === versionAtRequest
+        ) {
+          setLayout(DEFAULT_WEB_HOME_LAYOUT)
+        }
+      }
+    }
+
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [scope])
+
+  const updateLayout = React.useCallback(
+    (nextLayout: WebHomeZoneCard[]) => {
+      mutationVersionRef.current += 1
+      setLayout(nextLayout)
+      void saveWebHomeLayout(nextLayout, scope)
+    },
+    [scope]
+  )
+
+  const resetLayout = React.useCallback(() => {
+    mutationVersionRef.current += 1
+    const defaults = DEFAULT_WEB_HOME_LAYOUT.map((card) => ({ ...card }))
+    setLayout(defaults)
+    void resetWebHomeLayout(scope)
+  }, [scope])
+
+  return {
+    layout,
+    updateLayout,
+    resetLayout
+  }
+}
+
+export const useHomeRecentChats = ({
+  enabled
+}: {
+  enabled: boolean
+}): {
+  chats: HomeRecentChatItem[]
+  refresh: () => void
+} => {
+  const [chats, setChats] = React.useState<HomeRecentChatItem[]>([])
+  const [refreshToken, setRefreshToken] = React.useState(0)
+
+  React.useEffect(() => {
+    if (!enabled) {
+      setChats([])
+      return
+    }
+    if (typeof tldwClient.listChats !== "function") {
+      setChats([])
+      return
+    }
+
+    let cancelled = false
+    const controller = new AbortController()
+
+    const load = async () => {
+      try {
+        const result = await tldwClient.listChats(
+          { limit: 6 },
+          { signal: controller.signal }
+        )
+        if (cancelled) return
+        const mapped = (Array.isArray(result) ? result : [])
+          .filter((item) => item && item.id != null)
+          .slice(0, 6)
+          .map((item) => ({
+            id: String(item.id),
+            title: String(item.title || "Untitled chat"),
+            updatedAt:
+              (item as { updated_at?: string | null; last_modified?: string | null; created_at?: string | null }).updated_at ??
+              (item as { last_modified?: string | null }).last_modified ??
+              (item as { created_at?: string | null }).created_at ??
+              null
+          }))
+        setChats(mapped)
+      } catch {
+        if (!cancelled) setChats([])
+      }
+    }
+
+    void load()
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [enabled, refreshToken])
+
+  const refresh = React.useCallback(() => {
+    setRefreshToken((v) => v + 1)
+  }, [])
+
+  return { chats, refresh }
 }

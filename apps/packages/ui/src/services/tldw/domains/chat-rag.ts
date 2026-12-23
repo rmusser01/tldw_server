@@ -1,3 +1,4 @@
+import { readSavedChatFiles, verifySavedChatImages } from "@/services/saved-chat-files"
 import {
   parseRoleplayResumeAppendRequest,
   parseRoleplayResumeAppendReceipt,
@@ -44,6 +45,7 @@ import type {
   WorldBookProcessResponse,
 } from '../TldwApiClient'
 import { isRequestConfigScopeChangedError } from '../service-prompt-scope-error'
+import { getStructuredApiErrorCode } from '../api-error'
 import { trackServerChatWrite } from '@/store/server-chat-save-status'
 import {
   chatModelOutcomeTarget,
@@ -111,6 +113,7 @@ const buildSanitizedRagSearchError = (
 }
 
 const RAG_REQUEST_ONLY_OPTION_KEYS = [
+  "answer_override",
   "chat_history",
   "clarification_timeout_sec",
   "classifier_model",
@@ -470,25 +473,30 @@ export const chatRagMethods = {
     return createJsonResponseLike(data, { status: 200 })
   },
 
-  async *streamChatCompletion(this: TldwApiClientCore, request: ChatCompletionRequest, options?: ChatCompletionStreamOptions): AsyncGenerator<any, void, unknown> {
-    request = { ...request, stream: true }
+  async *streamChatCompletion(request: Readonly<ChatCompletionRequest>, options?: ChatCompletionStreamOptions): AsyncGenerator<any, void, unknown> {
+    const selectedDurable = request.tldw_turn?.history_v1 !== undefined
+    if (selectedDurable && request.stream !== true) throw new Error("invalid_history_durable_request")
+    const body = selectedDurable ? request : { ...request, stream: true }
     captureChatRequestDebugSnapshot({
       endpoint: "/api/v1/chat/completions",
       method: "POST",
       mode: "stream",
-      body: request,
+      body,
       metadata: options?.debugMetadata
     })
     const scopeFields = requestScopeFields(options?.requestScope)
     // Feeds the model chip's readiness (CC-01).
-    for await (const line of trackChatModelStreamOutcome(chatModelOutcomeTarget(request), bgStream({
+    for await (const line of trackChatModelStreamOutcome(chatModelOutcomeTarget(body), bgStream({
       path: `/api/v1/chat/completions${options?.scope ? buildQuery(toChatScopeParams(options.scope)) : ""}`,
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...scopeFields.headers
+        ...scopeFields.headers,
+        ...(body.tldw_history_selection_v1 && options?.requestScope &&
+          options.scope?.type !== "workspace" && options.visualOffer
+          ? { "X-Tldw-Visual-Offer": options.visualOffer } : {})
       },
-      body: request,
+      body,
       abortSignal: options?.signal,
       onDispatch: options?.onDispatch,
       streamIdleTimeoutMs: options?.streamIdleTimeoutMs,
@@ -498,18 +506,20 @@ export const chatRagMethods = {
         ? { servicePromptConfig: scopeFields.servicePromptConfig }
         : {})
     }))) {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed === "[DONE]" || trimmed.startsWith(":")) continue
+      let parsed: unknown
       try {
-        const parsed = JSON.parse(line)
-        yield parsed
-      } catch (e) {
-        if ((request.tldw_history_selection_v1 || request.tldw_history_server_existing_input_v1) && line.trim() && line.trim() !== "[DONE]" && !line.trim().startsWith(":"))
+        parsed = JSON.parse(trimmed)
+      } catch {
+        if (selectedDurable || body.tldw_history_selection_v1 || body.tldw_history_server_existing_input_v1)
           throw new Error("unparseable_native_completion_stream")
-        // Ignore empty/whitespace-only lines and SSE comments (": ...")
-        const trimmed = line.trim()
-        if (trimmed && !trimmed.startsWith(":")) {
-          console.warn("[tldw:stream] Unparseable SSE line:", trimmed.slice(0, 200))
-        }
+        console.warn("[tldw:stream] Unparseable SSE line:", trimmed.slice(0, 200))
+        continue
       }
+      if (selectedDurable && (!parsed || typeof parsed !== "object" || Array.isArray(parsed)))
+        throw new Error("unparseable_native_completion_stream")
+      yield parsed
     }
   },
 
@@ -677,7 +687,7 @@ export const chatRagMethods = {
       }
     }
 
-    return list.map((c) => this.normalizeChatSummary(c))
+    return list.map((c) => chatRagMethods.normalizeChatSummary(c))
   },
 
   async listChatsWithMeta(
@@ -722,7 +732,7 @@ export const chatRagMethods = {
       !(typeof row.id === "string" && row.id.trim() ||
         typeof row.id === "number" && Number.isSafeInteger(row.id) && row.id > 0)))
       throw new Error("The saved chat list response could not be verified.")
-    const chats = list.map((c) => this.normalizeChatSummary(c))
+    const chats = list.map((c) => chatRagMethods.normalizeChatSummary(c))
     return {
       chats,
       total: typeof total === "number" ? total : chats.length
@@ -769,7 +779,7 @@ export const chatRagMethods = {
       }
     }
 
-    const chats = list.map((item) => this.normalizeChatSummary(item))
+    const chats = list.map((item) => chatRagMethods.normalizeChatSummary(item))
     return {
       chats,
       total: typeof total === "number" ? total : chats.length
@@ -810,7 +820,7 @@ export const chatRagMethods = {
         ? { servicePromptConfig: scopeFields.servicePromptConfig }
         : {})
     })
-    return this.normalizeChatSummary(res)
+    return chatRagMethods.normalizeChatSummary(res)
   },
 
   async appendRoleplayResumeInput(
@@ -846,7 +856,7 @@ export const chatRagMethods = {
     this: TldwApiClientCore,
     chat_id: string | number,
     payload: Record<string, unknown>,
-    options?: ScopedRequestOptions & {onDispatch?: () => void}
+    options?: ScopedRequestOptions & { onDispatch?: () => void; onFreshCompletion?: () => void }
   ): Promise<Record<string, unknown>> {
     const cid = String(chat_id)
     const protectedResume = Object.prototype.hasOwnProperty.call(
@@ -864,6 +874,7 @@ export const chatRagMethods = {
       cid,
       async () => {
         // Feeds the model chip's readiness (CC-01).
+        let fresh = false
         const result = await trackChatModelRequestOutcome(chatModelOutcomeTarget(body), () => bgRequest<Record<string, unknown>>({
           ...fields,
           path: `/api/v1/chats/${encodeURIComponent(cid)}/complete-v2`,
@@ -871,15 +882,20 @@ export const chatRagMethods = {
           headers: { "Content-Type": "application/json", ...fields.headers },
           body,
           abortSignal: options?.signal,
-          onDispatch: options?.onDispatch
+          onDispatch: options?.onDispatch,
+          onResponseHeaders: (headers) => {
+            fresh = headers["idempotency-replayed"] === "false"
+          }
         }))
-        return protectedResume
-          ? parseRoleplayResumeCompletionReceipt(
-              cid,
-              parseRoleplayResumeCompletionRequest(body),
-              result
-            )
-          : result
+        if (!protectedResume) return result
+        const receipt = parseRoleplayResumeCompletionReceipt(
+          cid,
+          parseRoleplayResumeCompletionRequest(body),
+          result
+        )
+        // Freshness is transport evidence. Never persist it in a recovery journal.
+        if (fresh && receipt.saved) options?.onFreshCompletion?.()
+        return receipt
       },
       { isAcknowledgedResult: (result) => result?.saved === true }
     )
@@ -896,8 +912,6 @@ export const chatRagMethods = {
     options?.signal?.throwIfAborted()
     const query = buildQuery({ ...toChatScopeParams(options?.scope), ...documentChatQuery(options?.documentTarget) })
     const res = await bgRequest<any>({
-      ...scopeFields,
-      ...(options?.signal ? { abortSignal: options.signal } : {}),
       path: appendPathQuery(`/api/v1/chats/${cid}`, query),
       method: "GET",
       headers: scopeFields.headers,
@@ -931,7 +945,7 @@ export const chatRagMethods = {
         (key === "state" && !CONVERSATION_STATE_VALUES.includes(res[key])) ||
         (res[key] !== null && (key === "rating" ? !Number.isInteger(res[key]) || res[key] < 1 || res[key] > 5 : typeof res[key] !== "string")))))
       throw new Error("The conversation metadata could not be verified. Reload before saving.")
-    return this.normalizeChatSummary(res)
+    return chatRagMethods.normalizeChatSummary(res)
   },
 
   async getChatSettings(
@@ -1115,7 +1129,7 @@ export const chatRagMethods = {
       !Number.isSafeInteger(res.version) || res.version <= expectedVersion! ||
       Object.entries(patch).some(([key, value]) => !Object.prototype.hasOwnProperty.call(res, key) || res[key] !== value))
       throw new Error("The server did not confirm these conversation changes. Reload before retrying.")
-    return this.normalizeChatSummary(res)
+    return chatRagMethods.normalizeChatSummary(res)
   },
 
   async deleteChat(
@@ -1150,7 +1164,14 @@ export const chatRagMethods = {
           method: "DELETE"
         })
       } catch (error) {
-        if (hasRetried || !this.isVersionConflictError(error)) {
+        const code = getStructuredApiErrorCode(error)
+        if (
+          hasRetried ||
+          isRequestConfigScopeChangedError(error) ||
+          code === "sync_server_frontend_client_private_disabled" ||
+          code === "sync_server_origin_idempotency_conflict" ||
+          !this.isVersionConflictError(error)
+        ) {
           throw error
         }
         const latestVersion = await this.getLatestChatVersion(cid, options)
@@ -1192,9 +1213,9 @@ export const chatRagMethods = {
           path: `/api/v1/chats/${cid}/restore${query}`,
           method: "POST"
         })
-        return this.normalizeChatSummary(res)
+        return chatRagMethods.normalizeChatSummary(res)
       } catch (error) {
-        if (hasRetried || !this.isVersionConflictError(error)) {
+        if (hasRetried || isRequestConfigScopeChangedError(error) || !this.isVersionConflictError(error)) {
           throw error
         }
         const latestVersion = await this.getLatestChatVersion(cid, options)
@@ -1234,11 +1255,13 @@ export const chatRagMethods = {
   async listConversationShareLinks(
     this: TldwApiClientCore,
     chat_id: string | number,
-    options?: { scope?: ChatScope }
+    options?: { scope?: ChatScope } & ScopedRequestOptions
   ): Promise<ConversationShareLinksListResponse> {
     const cid = String(chat_id)
     const query = buildQuery(toChatScopeParams(options?.scope))
     return await bgRequest<ConversationShareLinksListResponse>({
+      ...requestScopeFields(options?.requestScope),
+      ...(options?.signal ? { abortSignal: options.signal } : {}),
       path: appendPathQuery(
         `/api/v1/chat/conversations/${encodeURIComponent(cid)}/share-links`,
         query
@@ -1417,6 +1440,7 @@ export const chatRagMethods = {
               : undefined,
           content: String(m.content ?? ""),
           parent_message_id: m.parent_message_id == null ? m.parent_message_id : String(m.parent_message_id),
+          ...(m.attachments != null ? { attachments: readSavedChatFiles(m.attachments) } : {}),
           ...(Object.prototype.hasOwnProperty.call(m, "images") ? { images: readCompleteMessageImages(m.images) } : {}),
           created_at,
           version:
@@ -1431,6 +1455,9 @@ export const chatRagMethods = {
           ...(m.has_image === true ? { has_image: true } : {})
         } as ServerChatMessage
       })
+      if ([true, "true"].includes(params?.include_images)) {
+        for (const message of normalized) await verifySavedChatImages(message)
+      }
       if (useSharedCache) {
         await this.getDomainCacheRevision()
         this.assertDomainCacheRevision(cacheRevision)

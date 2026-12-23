@@ -7,6 +7,9 @@ import { SourceSeenDrawer } from "../SourceSeenDrawer"
 const mockState = vi.hoisted(() => ({
   getSourceSeenStatsMock: vi.fn(),
   clearSourceSeenMock: vi.fn(),
+  getFeedWebSubStatusMock: vi.fn(),
+  subscribeFeedWebSubMock: vi.fn(),
+  unsubscribeFeedWebSubMock: vi.fn(),
   messageSuccessMock: vi.fn(),
   messageErrorMock: vi.fn(),
 }))
@@ -119,6 +122,9 @@ vi.mock("@/utils/dateFormatters", () => ({
 vi.mock("@/services/watchlists", () => ({
   getSourceSeenStats: (...args: any[]) => mockState.getSourceSeenStatsMock(...args),
   clearSourceSeen: (...args: any[]) => mockState.clearSourceSeenMock(...args),
+  getFeedWebSubStatus: (...args: any[]) => mockState.getFeedWebSubStatusMock(...args),
+  subscribeFeedWebSub: (...args: any[]) => mockState.subscribeFeedWebSubMock(...args),
+  unsubscribeFeedWebSub: (...args: any[]) => mockState.unsubscribeFeedWebSubMock(...args),
 }))
 
 const sampleStats = {
@@ -140,6 +146,18 @@ describe("SourceSeenDrawer", () => {
       user_id: 1,
       cleared: 15,
       cleared_backoff: true,
+    })
+    mockState.getFeedWebSubStatusMock.mockResolvedValue(null)
+    mockState.subscribeFeedWebSubMock.mockResolvedValue({
+      id: 1,
+      source_id: 42,
+      hub_url: "https://hub.example",
+      topic_url: "https://feed.example",
+      state: "active"
+    })
+    mockState.unsubscribeFeedWebSubMock.mockResolvedValue({
+      message: "Unsubscribed",
+      state: "unsubscribed"
     })
   })
 
@@ -189,13 +207,13 @@ describe("SourceSeenDrawer", () => {
       <SourceSeenDrawer open={true} onClose={vi.fn()} sourceId={42} />
     )
     await waitFor(() => {
-      const tag = screen.getByTestId("desc-value-Backoff Status").querySelector("[data-testid='tag']")
-      expect(tag).toBeInTheDocument()
-      expect(tag).toHaveAttribute("data-color", "orange")
+      const badge = screen.getByTestId("source-seen-backoff-badge")
+      expect(badge).toBeInTheDocument()
+      expect(badge).toHaveAttribute("data-ds-variant", "warning")
     })
   })
 
-  it("shows high backoff for consec >= 5", async () => {
+  it("shows calm quiet-feed badge for consec_not_modified >= 5 instead of red danger", async () => {
     mockState.getSourceSeenStatsMock.mockResolvedValue({
       ...sampleStats,
       consec_not_modified: 7,
@@ -204,8 +222,9 @@ describe("SourceSeenDrawer", () => {
       <SourceSeenDrawer open={true} onClose={vi.fn()} sourceId={42} />
     )
     await waitFor(() => {
-      const tag = screen.getByTestId("desc-value-Backoff Status").querySelector("[data-testid='tag']")
-      expect(tag).toHaveAttribute("data-color", "red")
+      const badge = screen.getByTestId("source-seen-backoff-badge")
+      expect(badge).toHaveAttribute("data-ds-variant", "info")
+      expect(badge).toHaveTextContent("Quiet feed (304 × 7)")
     })
   })
 
@@ -219,8 +238,8 @@ describe("SourceSeenDrawer", () => {
       <SourceSeenDrawer open={true} onClose={vi.fn()} sourceId={42} />
     )
     await waitFor(() => {
-      const tag = screen.getByTestId("desc-value-Backoff Status").querySelector("[data-testid='tag']")
-      expect(tag).toHaveAttribute("data-color", "green")
+      const badge = screen.getByTestId("source-seen-backoff-badge")
+      expect(badge).toHaveAttribute("data-ds-variant", "success")
     })
   })
 
@@ -344,5 +363,66 @@ describe("SourceSeenDrawer", () => {
     })
     fireEvent.click(screen.getByRole("button", { name: "Resume feed" }))
     expect(onResume).toHaveBeenCalledWith(paused)
+  })
+
+  it("distinguishes error backoff from quiet 304 backoff instead of showing Active (0)", async () => {
+    mockState.getSourceSeenStatsMock.mockResolvedValue({
+      ...sampleStats,
+      defer_until: new Date(Date.now() + 3600_000).toISOString(),
+      consec_not_modified: 0,
+      consec_errors: 3,
+    })
+    render(
+      <SourceSeenDrawer
+        open={true}
+        onClose={vi.fn()}
+        sourceId={42}
+        source={{
+          id: 42,
+          name: "Rate Limited Feed",
+          url: "https://feed.example",
+          source_type: "rss",
+          active: true,
+          tags: [],
+          status: "error:429",
+          consec_errors: 3,
+          created_at: "2026-01-01T00:00:00Z"
+        }}
+      />
+    )
+    await waitFor(() => {
+      const badge = screen.getByTestId("source-seen-backoff-badge")
+      expect(badge.textContent).not.toContain("Active (0)")
+      expect(badge.textContent?.toLowerCase()).toContain("error")
+    })
+  })
+
+  it("styles subscribe_failed WebSub status as error/warning and notes Reading List scope", async () => {
+    mockState.getFeedWebSubStatusMock.mockResolvedValue({
+      source_id: 42,
+      state: "subscribe_failed",
+      hub_url: "https://hub.example",
+    })
+    render(
+      <SourceSeenDrawer
+        open={true}
+        onClose={vi.fn()}
+        sourceId={42}
+        source={{
+          id: 42,
+          name: "WebSub Feed",
+          url: "https://feed.example",
+          source_type: "rss",
+          active: true,
+          tags: [],
+          created_at: "2026-01-01T00:00:00Z"
+        }}
+      />
+    )
+    await waitFor(() => {
+      const badge = screen.getByTestId("source-websub-state")
+      expect(["danger", "warning"]).toContain(badge.getAttribute("data-ds-variant"))
+      expect(screen.getByTestId("source-websub-section").textContent?.toLowerCase()).toContain("reading")
+    })
   })
 })

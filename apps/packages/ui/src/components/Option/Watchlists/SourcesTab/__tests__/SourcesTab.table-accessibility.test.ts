@@ -1,8 +1,12 @@
 import { readFileSync } from "node:fs"
 import path from "node:path"
+import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
-const source = readFileSync(path.join(process.cwd(), "src/components/Option/Watchlists/SourcesTab/SourcesTab.tsx"), "utf8")
+const source = readFileSync(
+  path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../SourcesTab.tsx"),
+  "utf8"
+)
 
 describe("Feeds table accessibility", () => {
   it("names every selection checkbox and filter", () => {

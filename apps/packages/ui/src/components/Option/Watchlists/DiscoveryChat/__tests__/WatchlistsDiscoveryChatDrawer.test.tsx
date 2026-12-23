@@ -411,6 +411,9 @@ describe("WatchlistsDiscoveryChatDrawer", () => {
 
     fireEvent.click(screen.getByTestId("discovery-open-in-chat"))
 
+    await waitFor(() => {
+      expect(onNavigate).toHaveBeenCalledWith("/chat")
+    })
     expect(mocks.setSetting).toHaveBeenCalledWith(
       DISCUSS_WATCHLIST_PROMPT_SETTING,
       handoffPayload
@@ -424,7 +427,6 @@ describe("WatchlistsDiscoveryChatDrawer", () => {
       )
     ).toBe(true)
     expect(onClose).toHaveBeenCalledTimes(1)
-    expect(onNavigate).toHaveBeenCalledWith("/")
 
     // Router-free hash fallback when neither onNavigate nor Router is present
     mocks.throwMissingRouter = true
@@ -438,7 +440,9 @@ describe("WatchlistsDiscoveryChatDrawer", () => {
       />
     )
     fireEvent.click(screen.getByTestId("discovery-open-in-chat"))
-    expect(window.location.hash).toBe("#/")
+    await waitFor(() => {
+      expect(window.location.hash).toBe("#/chat")
+    })
 
     // Clear chat
     fireEvent.click(screen.getByTestId("discovery-clear-chat"))
@@ -447,23 +451,29 @@ describe("WatchlistsDiscoveryChatDrawer", () => {
     dispatchSpy.mockRestore()
   })
 
-  it("renders degraded banners for offline/no-LLM (disabling composer), model lacking tools, web search off, and live preview disabled", () => {
+  it("renders shared notices and badges for degraded availability without losing actions or tooltips", async () => {
     // 1. No LLM configured -> disabled composer + Settings -> Providers alert
     resetHookState({ activeModel: null, modelReadiness: null })
+    const onClose = vi.fn()
     const { rerender } = render(
       <WatchlistsDiscoveryChatDrawer
         open
-        onClose={vi.fn()}
+        onClose={onClose}
         selectedWatchlistId={2}
         watchlists={WATCHLISTS}
         existingSources={[]}
       />
     )
 
-    expect(screen.getByTestId("discovery-unavailable-alert")).toBeInTheDocument()
-    expect(
-      screen.getByTestId("discovery-settings-model-link")
-    ).toBeInTheDocument()
+    const providersLink = screen.getByRole("link", { name: "Settings -> Providers" })
+    expect(providersLink).toHaveAttribute("href", "#/settings/model")
+    fireEvent.click(providersLink)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(mocks.navigate).toHaveBeenCalledWith("/settings/model")
+    expect(screen.getByTestId("discovery-unavailable-alert")).toHaveAttribute(
+      "data-ds-component",
+      "Alert"
+    )
     expect(screen.getByTestId("discovery-composer-input")).toBeDisabled()
     expect(screen.getByTestId("discovery-send-button")).toBeDisabled()
 
@@ -539,13 +549,20 @@ describe("WatchlistsDiscoveryChatDrawer", () => {
       screen.queryByTestId("discovery-unavailable-alert")
     ).not.toBeInTheDocument()
     expect(screen.getByTestId("discovery-composer-input")).not.toBeDisabled()
-    expect(screen.getByTestId("discovery-no-tools-banner")).toBeInTheDocument()
-    expect(
-      screen.getByTestId("discovery-capability-no-web-search")
-    ).toBeInTheDocument()
-    expect(
-      screen.getByTestId("discovery-capability-preview-off")
-    ).toBeInTheDocument()
+    const previewBadge = screen.getByTestId("discovery-capability-preview-off")
+    fireEvent.mouseEnter(previewBadge)
+    const tooltip = await screen.findByRole("tooltip")
+    expect(tooltip).toHaveTextContent("Live feed preview is disabled by server policy.")
+    expect(screen.getByTestId("discovery-no-tools-banner")).toHaveAttribute(
+      "data-ds-component",
+      "Alert"
+    )
+    expect(screen.getByTestId("discovery-capability-no-web-search")).toHaveAttribute(
+      "data-ds-variant",
+      "secondary"
+    )
+    expect(previewBadge).toHaveAttribute("data-ds-component", "Badge")
+    expect(previewBadge).toHaveAttribute("data-ds-variant", "warning")
   })
 
   it("supports Enter to send, Shift+Enter newline, Stop while streaming, and dismissible error banner", async () => {
@@ -560,9 +577,9 @@ describe("WatchlistsDiscoveryChatDrawer", () => {
       />
     )
 
-    expect(screen.getByTestId("discovery-error-banner")).toHaveTextContent(
-      "Upstream timeout"
-    )
+    const errorBanner = screen.getByTestId("discovery-error-banner")
+    expect(errorBanner).toHaveAttribute("data-ds-component", "Alert")
+    expect(errorBanner).toHaveTextContent("Upstream timeout")
     const errorCloseBtn = screen.getByRole("button", { name: "Dismiss" })
     fireEvent.click(errorCloseBtn)
     await waitFor(() => {

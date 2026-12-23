@@ -11,6 +11,12 @@ import { IngestWizardProvider, useIngestWizard } from "../IngestWizardContext";
 import { useQuickIngestSessionStore } from "@/store/quick-ingest-session";
 import { AddContentStep } from "../AddContentStep";
 import type { WizardQueueItem } from "../types";
+
+vi.mock("@/design-system", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/design-system")>()),
+  READY_STATE_LABEL: "Registry ready",
+}));
+
 const work = vi.hoisted(() => ({ normalizations: 0 }))
 vi.mock("@/entries/shared/ingest-payloads", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/entries/shared/ingest-payloads")>()
@@ -223,6 +229,7 @@ describe("one-screen source queue", () => {
     add("https://example.com/a\nhttps://example.com/a\nbad-link");
     const ids = screen.getByTestId("ids").textContent;
     expect(screen.getByRole("status", { name: "Source counts" })).toHaveTextContent("1 ready · 1 duplicate · 1 invalid");
+    expect(screen.getByText("Registry ready")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Edit link" }));
     const edit = screen.getByRole("textbox", { name: "Correct link" });
     expect(edit).toHaveValue("bad-link");

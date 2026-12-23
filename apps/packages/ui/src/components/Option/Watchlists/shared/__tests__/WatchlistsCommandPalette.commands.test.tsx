@@ -9,19 +9,27 @@ import {
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, defaultValue?: unknown) =>
-      typeof defaultValue === "string" ? defaultValue : _key
+    t: (_key: string, defaultValue?: unknown, params?: Record<string, unknown>) => {
+      const base = typeof defaultValue === "string" ? defaultValue : _key
+      if (!params) return base
+      return base.replace(/\{\{(\w+)\}\}/g, (_match, token) =>
+        params[token] != null ? String(params[token]) : `{{${token}}}`
+      )
+    }
   })
 }))
 
 vi.mock("antd", () => {
-  const Input = ({ value, onChange, placeholder, prefix: _prefix, allowClear: _allowClear, ...rest }: any) => (
-    <input
-      {...rest}
-      aria-label={placeholder}
-      value={value || ""}
-      onChange={(event) => onChange?.(event)}
-    />
+  const Input = React.forwardRef<HTMLInputElement, any>(
+    ({ value, onChange, placeholder, prefix: _prefix, allowClear: _allowClear, ...rest }, ref) => (
+      <input
+        ref={ref}
+        {...rest}
+        aria-label={placeholder}
+        value={value || ""}
+        onChange={(event) => onChange?.(event)}
+      />
+    )
   )
   const Modal = ({ open, children }: any) => (open ? <div>{children}</div> : null)
   return { Input, Modal }
@@ -127,7 +135,7 @@ describe("WatchlistsCommandPalette command coverage", () => {
       (command) => command.id === "action-browse-starter-lists"
     )
     expect(starterListsCmd).toBeDefined()
-    expect(starterListsCmd?.label).toBe("Browse starter feed lists")
+    expect(starterListsCmd?.label).toBe("Browse starter packs")
     expect(starterListsCmd?.category).toBe("action")
     expect(starterListsCmd?.keywords).toEqual(
       expect.arrayContaining([
@@ -199,5 +207,78 @@ describe("WatchlistsCommandPalette command coverage", () => {
     fireEvent.keyDown(input, { key: "Enter" })
     expect(screen.getByText("No matching commands")).toBeInTheDocument()
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it("closes the palette when pressing Escape inside the search input", () => {
+    const onClose = vi.fn()
+    render(<WatchlistsCommandPalette open onClose={onClose} commands={[command("a", "Open Feeds")]} />)
+
+    const input = screen.getByRole("combobox")
+    fireEvent.keyDown(input, { key: "Escape" })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("exposes aria-autocomplete and dynamic watchlist switch, flat-tab, and setup commands", () => {
+    const onSelectWatchlist = vi.fn()
+    const toggleShowAllViews = vi.fn()
+    const setupBriefing = vi.fn()
+    let commands: CommandPaletteCommand[] = []
+    const DynamicProbe = () => {
+      const value = useWatchlistsCommands({
+        setActiveTab: vi.fn(),
+        openSourceForm: vi.fn(),
+        openJobForm: vi.fn(),
+        openSettings: vi.fn(),
+        refreshCurrentView: vi.fn(),
+        startTour: vi.fn(),
+        createWatchlist: vi.fn(),
+        exportSources: vi.fn(),
+        exportRuns: vi.fn(),
+        watchlists: [
+          {
+            id: 10,
+            name: "AI Research",
+            domain: "general",
+            status: "active",
+            priority: "medium",
+            tags: [],
+            created_at: "2026-01-01T00:00:00Z"
+          }
+        ],
+        onSelectWatchlist,
+        toggleShowAllViews,
+        openBriefingSetup: setupBriefing
+      })
+      React.useEffect(() => {
+        commands = value
+      }, [value])
+      return null
+    }
+    render(<DynamicProbe />)
+
+    expect(commands.find((c) => c.id === "nav-all-watchlists")).toBeDefined()
+    expect(commands.find((c) => c.id === "switch-watchlist-10")?.label).toBe("Switch Watchlist: AI Research")
+    expect(commands.find((c) => c.id === "action-toggle-flat-tabs")).toBeDefined()
+    expect(commands.find((c) => c.id === "create-briefing")).toBeDefined()
+
+    commands.find((c) => c.id === "switch-watchlist-10")?.onExecute()
+    expect(onSelectWatchlist).toHaveBeenCalledWith(10)
+
+    render(<WatchlistsCommandPalette open onClose={vi.fn()} commands={commands} />)
+    expect(screen.getByRole("combobox")).toHaveAttribute("aria-autocomplete", "list")
+  })
+
+  it("re-focuses the search combobox when reopened", () => {
+    const { rerender } = render(
+      <WatchlistsCommandPalette open onClose={vi.fn()} commands={[]} />
+    )
+    rerender(<WatchlistsCommandPalette open={false} onClose={vi.fn()} commands={[]} />)
+    const otherButton = document.createElement("button")
+    document.body.appendChild(otherButton)
+    otherButton.focus()
+
+    rerender(<WatchlistsCommandPalette open onClose={vi.fn()} commands={[]} />)
+    expect(screen.getByRole("combobox")).toHaveFocus()
+    otherButton.remove()
   })
 })

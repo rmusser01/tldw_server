@@ -232,8 +232,21 @@ vi.mock("antd", async () => {
       ))}
     </select>
   )
+  const Popover = ({ open, onOpenChange, content, children }: any) => (
+    <div>
+      {React.isValidElement(children)
+        ? React.cloneElement(children as React.ReactElement<any>, {
+            onClick: (...args: any[]) => {
+              ;(children as any).props?.onClick?.(...args)
+              onOpenChange?.(!open)
+            }
+          })
+        : children}
+      {open ? <div>{content}</div> : null}
+    </div>
+  )
   const Tag = ({ children }: any) => <span>{children}</span>
-  return { ...actual, Alert, Tabs, Empty, Button, Modal, Drawer, Tooltip, Switch, Select, Tag }
+  return { ...actual, Alert, Tabs, Empty, Button, Modal, Drawer, Popover, Tooltip, Switch, Select, Tag }
 })
 
 vi.mock("@/components/Common/WorkspaceConnectionGate", () => ({
@@ -334,9 +347,6 @@ vi.mock("../SettingsTab/SettingsTab", () => ({
 vi.mock("../ItemsTab/ItemsTab", () => ({
   ItemsTab: () => <div>Items tab</div>
 }))
-vi.mock("../shared/WatchlistsHealthBar", () => ({
-  WatchlistsHealthBar: () => <div data-testid="watchlists-health-bar" />
-}))
 
 describe("WatchlistsPlaygroundPage help surfaces", () => {
   beforeEach(() => {
@@ -404,7 +414,7 @@ describe("WatchlistsPlaygroundPage help surfaces", () => {
       href: string
       label: string
     }> = [
-      { tab: "overview", href: WATCHLISTS_TAB_HELP_DOCS.overview, label: "Overview guidance" },
+      { tab: "overview", href: WATCHLISTS_TAB_HELP_DOCS.overview, label: "Briefing guidance" },
       { tab: "sources", href: WATCHLISTS_TAB_HELP_DOCS.sources, label: "Feeds setup" },
       { tab: "jobs", href: WATCHLISTS_TAB_HELP_DOCS.jobs, label: "Monitor scheduling" },
       { tab: "runs", href: WATCHLISTS_TAB_HELP_DOCS.runs, label: "Activity guidance" },
@@ -455,10 +465,10 @@ describe("WatchlistsPlaygroundPage help surfaces", () => {
     )
   })
 
-  it("starts the one page tour from Help", async () => {
+  it("starts the one page tour from workspace actions menu", async () => {
     render(<WatchlistsPlaygroundPage />)
 
-    fireEvent.click(screen.getByTestId("watchlists-help-icon"))
+    fireEvent.click(screen.getByTestId("watchlists-more-actions"))
     fireEvent.click(screen.getByTestId("watchlists-start-guide"))
 
     await waitFor(() => expect(useTutorialStore.getState().activeTutorialId).toBe("watchlists-basics"))
@@ -514,39 +524,22 @@ describe("WatchlistsPlaygroundPage help surfaces", () => {
     const controls = panel.querySelectorAll<HTMLElement>(
       'a[href], button, [role="switch"]'
     )
-    expect(controls.length).toBeGreaterThan(5)
+    expect(controls.length).toBeGreaterThanOrEqual(4)
     for (const control of controls) {
       expect(control).toBeVisible()
     }
   })
 
-  it("shows first-time teach points for jobs/templates and persists dismissal", () => {
+  it("keeps Help focused on docs, guidance, and shortcuts without layout switches or teach-point banners", () => {
     mocks.state.activeTab = "jobs"
-    const { rerender } = render(<WatchlistsPlaygroundPage />)
+    render(<WatchlistsPlaygroundPage />)
     fireEvent.click(screen.getByTestId("watchlists-help-icon"))
 
-    expect(screen.getByText("Monitor setup tip")).toBeInTheDocument()
-    expect(screen.getByText(
-      "Start with schedule presets first. Use cron and advanced filters only after your first successful Activity check."
-    )).toBeInTheDocument()
-    fireEvent.click(
-      within(screen.getByTestId("watchlists-help-panel")).getByRole("button", { name: "Dismiss" })
-    )
-
-    const persisted = JSON.parse(localStorage.getItem("watchlists:teach-points:v1") || "{}")
-    expect(persisted.jobsCronFilters).toBe(true)
-
-    rerender(<WatchlistsPlaygroundPage />)
-    expect(screen.queryByText("Monitor setup tip")).not.toBeInTheDocument()
-
-    mocks.state.activeTab = "templates"
-    rerender(<WatchlistsPlaygroundPage />)
-    expect(screen.getByText("Template setup tip")).toBeInTheDocument()
-    fireEvent.click(
-      within(screen.getByTestId("watchlists-help-panel")).getByRole("button", { name: "Dismiss" })
-    )
-    const nextPersisted = JSON.parse(localStorage.getItem("watchlists:teach-points:v1") || "{}")
-    expect(nextPersisted.templatesAuthoring).toBe(true)
+    const help = screen.getByTestId("watchlists-help-panel")
+    expect(within(help).queryByTestId("watchlists-show-all-views-toggle")).not.toBeInTheDocument()
+    expect(within(help).queryByText("Monitor setup tip")).not.toBeInTheDocument()
+    expect(within(help).getByTestId("watchlists-main-docs-link")).toBeInTheDocument()
+    expect(within(help).getByTestId("watchlists-context-docs-link")).toBeInTheDocument()
   })
 
   it("exposes attention badge labels and passes aria-name baseline checks", async () => {

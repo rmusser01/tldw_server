@@ -163,16 +163,30 @@ describe("useSidepanelOpenFullPage", () => {
     expect(openedUrl()).toBe("chrome-extension://ext/options.html#/chat?handoff=pkg-1")
   })
 
-  it("opens a new Character chat on its character route", async () => {
+  it("opens a new Character chat on its character route when there is nothing to copy", async () => {
+    mocks.selectedAssistant = { kind: "character", id: "42", name: "Ada" }
+    const { result } = renderHookWith(baseDeps())
+    await act(async () => { await result.current.open() })
+    expect(openedUrl()).toBe("chrome-extension://ext/options.html#/chat?mode=character&characterId=42")
+    expect(mocks.createSidepanelChatHandoff).not.toHaveBeenCalled()
+    expect(mocks.notification.warning).not.toHaveBeenCalled()
+  })
+
+  // W7-9a: the copy carries the character route. A link's own character
+  // parameters are retired on arrival, so the route travels inside the copy.
+  it("carries the draft into a new Character chat", async () => {
     mocks.selectedAssistant = { kind: "character", id: "42", name: "Ada" }
     const { result } = renderHookWith(baseDeps({ draftText: "Hello Ada" }))
     await act(async () => { await result.current.open() })
-    expect(openedUrl()).toContain("options.html#/chat?mode=character")
-    expect(openedUrl()).toContain("characterId=42")
-    // A copy would retire the character route on arrival, so none is made.
-    expect(openedUrl()).not.toContain("handoff=")
-    expect(mocks.createSidepanelChatHandoff).not.toHaveBeenCalled()
-    expect(mocks.notification.warning).toHaveBeenCalledOnce()
+    expect(mocks.createSidepanelChatHandoff).toHaveBeenCalledWith(
+      expect.objectContaining({
+        draftText: "Hello Ada",
+        routeIntent: { path: "/chat", mode: "character", characterId: "42" }
+      }),
+      expect.any(Function)
+    )
+    expect(openedUrl()).toBe("chrome-extension://ext/options.html#/chat?handoff=pkg-1")
+    expect(mocks.notification.warning).not.toHaveBeenCalled()
   })
 
   // Coordinator's decision: in the extension "Open in full page" always opens
@@ -231,13 +245,16 @@ describe("useSidepanelOpenFullPage", () => {
     })
   })
 
-  it("names a Persona chat as one", async () => {
+  it("carries the draft into a new Persona chat", async () => {
     mocks.selectedAssistant = { kind: "persona", id: "p1", name: "Guide" } as unknown as typeof mocks.selectedAssistant
     const { result } = renderHookWith(baseDeps({ draftText: "Hi" }))
     await act(async () => { await result.current.open() })
-    expect(mocks.notification.warning).toHaveBeenCalledWith({
-      message: "A new Persona chat opens without your draft. It stays here."
-    })
+    expect(mocks.createSidepanelChatHandoff).toHaveBeenCalledWith(
+      expect.objectContaining({ draftText: "Hi", routeIntent: { path: "/chat", mode: "character" } }),
+      expect.any(Function)
+    )
+    expect(openedUrl()).toBe("chrome-extension://ext/options.html#/chat?handoff=pkg-1")
+    expect(mocks.notification.warning).not.toHaveBeenCalled()
   })
 
   it("explains why it can't open while the draft is being checked", () => {

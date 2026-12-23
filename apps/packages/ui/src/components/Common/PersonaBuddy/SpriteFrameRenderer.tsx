@@ -12,9 +12,10 @@ import {
   type PersonaVisualAssetHandle
 } from "@/services/persona-visual-assets"
 
+import { PersonaVisualRequestContext } from "./PersonaVisualRequestContext"
 import { usePersonaVisualAssetUrls } from "./usePersonaVisualAssetUrls"
 
-import { normalizeFrames } from "./personaVisualAssets"
+import { normalizeFrames, resolveSpriteAnimationForState } from "./personaVisualAssets"
 import type {
   PersonaVisualRenderError,
   PersonaVisualRenderErrorHandler
@@ -37,37 +38,16 @@ export type SpriteFrameRendererProps = {
   onComplete?: () => void
 }
 
-type ResolvedAnimation = {
-  animation: PersonaVisualAnimation
-  animationId: string
-}
-
 export const normalizePersonaVisualFrames = normalizeFrames
+export const resolveAnimationForState = resolveSpriteAnimationForState
 
-export const resolveAnimationForState = (
-  manifest: PersonaVisualManifest,
-  state: PersonaVisualStateId
-): ResolvedAnimation | null => {
-  const stateOrder = [
-    state,
-    ...(manifest.fallbacks?.[state] || []),
-    ...(state === "idle" ? [] : ["idle" as PersonaVisualStateId])
-  ]
-  for (const candidate of stateOrder) {
-    const animationId = manifest.states?.[candidate]?.animation_id
-    if (!animationId) continue
-    const animation = manifest.animations?.[animationId]
-    if (animation) return { animation, animationId }
-  }
-  return null
-}
-
-const resolveInitialFrameIndex = (
+export const resolveInitialFrameIndex = (
   animation: PersonaVisualAnimation,
   frames: PersonaVisualFrame[]
 ): number => {
   if (
     typeof animation.preview_frame === "number" &&
+    Number.isInteger(animation.preview_frame) &&
     animation.preview_frame >= 0 &&
     animation.preview_frame < frames.length
   ) {
@@ -182,7 +162,7 @@ const renderFrame = ({
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value)
 
-const hasUnsupportedRegion = (
+export const hasUnsupportedRegion = (
   frame: PersonaVisualFrame,
   asset: PersonaVisualAsset
 ): boolean => {
@@ -224,6 +204,7 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
   onFailure,
   onComplete
 }) => {
+  const { requestScope, decodeFrames } = React.useContext(PersonaVisualRequestContext)
   const clipPathId = React.useId()
   const companionMode = requestedState !== undefined
   const visualState = requestedState ?? state ?? "idle"
@@ -256,11 +237,13 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
 
   React.useEffect(() => {
     setFrameIndex(initialFrameIndex)
-  }, [initialFrameIndex, resolved?.animationId, visualState])
+  }, [initialFrameIndex, reducedMotion, resolved?.animationId, visualState])
 
-  const frame = frames[frameIndex] ?? frames[0]
+  const frame = frames[reducedMotion ? initialFrameIndex : frameIndex] ?? frames[0]
   const asset = frame ? assets[frame.asset_id] : null
-  const resolveAssetUrl = usePersonaVisualAssetUrls(assets, companionMode ? null : asset ?? null)
+  const resolveAssetUrl = usePersonaVisualAssetUrls(
+    assets, companionMode ? null : asset ?? null, reducedMotion && !companionMode
+  )
   const assetUrl = asset ? resolveAssetUrl(asset) : null
   const structuralError: PersonaVisualRenderError | null = !resolved || !frame
     ? "missing_animation"
@@ -273,7 +256,7 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
           : null
 
   React.useEffect(() => {
-    if (companionMode || !animate || !assetUrl || !resolved || frames.length <= 1) {
+    if (companionMode || !animate || reducedMotion || !assetUrl || !resolved || frames.length <= 1) {
       return undefined
     }
     const currentFrame = frames[frameIndex] ?? frames[0]
@@ -281,7 +264,7 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
       setFrameIndex((current) => (current + 1) % frames.length)
     }, resolveFrameDuration(currentFrame, resolved.animation))
     return () => window.clearTimeout(timer)
-  }, [animate, assetUrl, companionMode, frameIndex, frames, resolved])
+  }, [animate, assetUrl, companionMode, frameIndex, frames, reducedMotion, resolved])
 
   React.useEffect(() => {
     if (!companionMode) {
@@ -307,15 +290,25 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
     const request = ++requestRef.current
     const controller = new AbortController()
     let acquired: PersonaVisualAssetHandle | null = null
-    void acquirePersonaVisualAsset(asset, { signal: controller.signal })
-      .then((handle) => {
+    void acquirePersonaVisualAsset(asset, {
+      signal: controller.signal,
+      stillPngOnly: reducedMotion && !!requestScope,
+      requestScope
+    })
+      .then(async (handle) => {
         acquired = handle
+        if (decodeFrames && !controller.signal.aborted) {
+          const image = new Image()
+          image.src = handle.url
+          await image.decode()
+        }
         if (
           controller.signal.aborted
           || request !== requestRef.current
           || generation !== generationRef.current
         ) {
-          handle.release()
+          acquired?.release()
+          acquired = null
           return
         }
         const previous = handleRef.current
@@ -329,6 +322,8 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
       })
       .catch(() => {
         if (controller.signal.aborted || request !== requestRef.current) return
+        acquired?.release()
+        acquired = null
         setLoadError("asset_load_failed")
         const failureKey = `${generation}:asset_load_failed`
         if (reportedFailureRef.current !== failureKey) {
@@ -339,8 +334,9 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
     return () => {
       controller.abort()
       acquired?.release()
+      acquired = null
     }
-  }, [asset, companionMode, frame, generation, onFailure, onReady, reducedMotion, structuralError])
+  }, [asset, companionMode, decodeFrames, frame, generation, onFailure, onReady, reducedMotion, requestScope, structuralError])
 
   React.useEffect(() => () => {
     requestRef.current += 1
@@ -375,20 +371,14 @@ export const SpriteFrameRenderer: React.FC<SpriteFrameRendererProps> = ({
     return () => window.clearTimeout(timer)
   }, [animate, companionMode, frame, frameIndex, frames, generation, initialFrameIndex, onComplete, presented, reducedMotion, resolved])
 
-  const legacyError: PersonaVisualRenderError | null = !resolved || !frame
-    ? "missing_animation"
-    : !asset || assetUrl === null
-      ? "missing_asset"
-      : hasUnsupportedRegion(frame, asset)
-        ? "unsupported_region"
-        : null
+  const legacyError: PersonaVisualRenderError | null = structuralError ?? (assetUrl === null ? "missing_asset" : null)
   const error = companionMode ? structuralError ?? loadError : legacyError
 
   React.useEffect(() => {
     onRenderError?.(error)
   }, [error, onRenderError])
 
-  if (companionMode && !presented) {
+  if (companionMode && (!presented || (reducedMotion && (presented.frame !== frame || presented.asset !== asset)))) {
     return <span>{fallbackLabel}</span>
   }
   if (!companionMode && (error || !frame || !asset || !assetUrl)) {

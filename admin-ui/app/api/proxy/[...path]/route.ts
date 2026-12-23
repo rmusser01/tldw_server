@@ -24,6 +24,7 @@ const forward = async (request: NextRequest): Promise<NextResponse> => {
   const isGet = request.method === 'GET';
 
   const attemptFetch = async (): Promise<Response> => {
+    request.signal.throwIfAborted();
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), PROXY_TIMEOUT_MS);
     try {
@@ -32,7 +33,7 @@ const forward = async (request: NextRequest): Promise<NextResponse> => {
         headers,
         body,
         cache: 'no-store',
-        signal: controller.signal,
+        signal: AbortSignal.any([request.signal, controller.signal]),
       });
     } finally {
       clearTimeout(timeoutId);
@@ -48,7 +49,7 @@ const forward = async (request: NextRequest): Promise<NextResponse> => {
     let finalError: unknown = error;
 
     // Retry once for GET requests on network errors (not timeouts)
-    if (isGet && error instanceof Error && error.name !== 'AbortError') {
+    if (isGet && !request.signal.aborted && error instanceof Error && error.name !== 'AbortError') {
       try {
         await new Promise((r) => setTimeout(r, 500));
         const response = await attemptFetch();
@@ -60,6 +61,7 @@ const forward = async (request: NextRequest): Promise<NextResponse> => {
       }
     }
 
+    if (request.signal.aborted) return new NextResponse(null, { status: 499, headers: { 'x-request-id': requestId } });
     const isTimeout = finalError instanceof Error && finalError.name === 'AbortError';
     logger.error('Proxy request failed', {
       component: 'proxy',

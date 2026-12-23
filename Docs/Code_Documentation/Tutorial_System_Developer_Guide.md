@@ -29,39 +29,56 @@ original content.
 `TutorialGuide` places a pointer at a visible target edge or embeds the
 portrait in the heading. The active avatar host can supply a decorative
 `GuideArtwork` portal. The slot carries the temporary DOM node and a
-reaction. The pack supplies the closest available pose. Bundled Pixel Migu
-frames cover tours without an active pack. Static and reduced-motion
+reaction. The pack supplies the closest available pose. Active video packs
+use their reviewed raster artwork. Bundled Pixel Migu frames cover tours
+without an active pack. Static and reduced-motion
 preferences take precedence. The idle avatar's `AvatarPat` detects mouse
 direction changes locally and leaves clicks and dragging alone.
 
 Authored tours require no language model, saved position update or new
 avatar attachment. **Narrate tour** opts the current run into `GuideSpeech`.
-It uses `useTTS` with clip saving disabled for the displayed step. Leaving
-the step cancels playback. Stopping, hiding the tab or changing accounts
-turns narration off. Generated answers never mount the speech component.
+It uses `useTTS` with clip saving disabled for the displayed step. A step
+stays silent while other browser speech is playing. Leaving the step cancels
+the guide's playback. Stopping, hiding the tab or changing accounts turns
+narration off even while the runner waits for the next target. Only the
+active speaker can cancel its browser speech during cleanup. Message
+playback and Read Along reserve their request order before loading settings.
+A late voice lookup cannot interrupt a newer request. Starting foreground
+speech stops the previous owner, including guide narration.
 
 ## Contextual questions
 
 `GuideQuestion` in Page Help uses the selected Chat model only on submit.
 `guide-answer.ts` filters the route's eligible steps with the same target
-resolver as the runner. Only request-local IDs, translated titles and help
-text accompany the question. It supplies no tools and disables saving.
-Closing the form, navigation and model or account changes cancel pending
-work. A null target displays a plain-text answer in the form.
+resolver as the runner. If a tour uses a fallback anchor, set the step's
+`pointTarget` to the specific control a contextual answer should identify.
+For example, Start Fresh can point to either New chat button. If neither
+is available, the guide omits that choice even when the composer is visible.
+Use `pointHelp` for translated instructions that apply to every matching
+control when a walkthrough describes one particular layout.
+Only request-local IDs, translated titles and help
+text accompany the question. The question uses a fixed text prefix so Chat
+treats slash-leading input as a question. The guide supplies no tools and
+disables saving. The request is bound to the current Chat account. Closing
+the form, navigation and model or account changes cancel pending work,
+including Extension Options worker requests. A null target displays a
+plain-text answer in the form.
 
-The llama.cpp adapter rejects even `tool_choice: "none"`. For that provider
-the guide omits the field and sends a llama.cpp grammar in `extra_body`.
-It uses translated titles as labels, prefixing them with request-local IDs
+Tool-free guide requests omit `tool_choice`, which some providers reject
+even when set to `none`. The llama.cpp path sends its grammar in `extra_body`
+and uses translated titles as labels, prefixing them with request-local IDs
 when titles repeat. The grammar limits the shape of a reply. It cannot
 guarantee that the model understands the question. Always check the returned
 label against the same list and verify that its element is still available.
 
 For a valid ID and expression, the launcher passes a transient `GuidePoint`
 through the existing focus handoff. It binds the answer to the original
-step and element. The runner drops stale targets, disables spotlight clicks
-and bypasses tour completion. Never treat model output as a selector,
-command or markup. To make a control available, give it a regular tutorial
-step with a stable target and descriptive localized help.
+step and element. The runner ends the pointer and restores focus and scroll
+when its target disappears or the element stops matching the selector.
+Pointer steps disable spotlight clicks and leave tour progress unchanged.
+Never treat model output as a selector, command or markup. To make a control
+available, give it a regular tutorial step with a stable target and
+descriptive localized help.
 
 ## Architecture
 

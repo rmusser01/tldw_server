@@ -31,7 +31,7 @@ vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: {
   ...mocks,
   securityUnlockAdminUser: (...args: Parameters<typeof adminMethods.securityUnlockAdminUser>) => adminMethods.securityUnlockAdminUser(...args)
 } }))
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (_key: string, fallback: string, vars?: Record<string, string>) => fallback.replace(/\{\{(\w+)\}\}/g, (_m, k) => vars?.[k] ?? "") }) }))
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (_key: string, fallback: string, vars?: Record<string, string>) => fallback.replace(/\{\{(\w+)\}\}|\{(\w+)\}/g, (_match, legacy, icu) => vars?.[legacy ?? icu] ?? "") }) }))
 vi.mock("@/components/Common/PageShell", () => ({ PageShell: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }))
 vi.mock("../AdminAudioInstallerCard", () => ({ AdminAudioInstallerCard: () => null }))
 
@@ -86,6 +86,7 @@ describe("Admin security unlock", () => {
     renderPage()
     const dialog = await openUnlock()
     expect(dialog).toHaveTextContent("Unlock: bob")
+    expect(dialog).toHaveTextContent(/may have been compromised.*existing password can be used again/i)
     fill(dialog, `  ${reason}  `)
     submit(dialog)
     await waitFor(() => expect(mocks.request).toHaveBeenCalledWith({

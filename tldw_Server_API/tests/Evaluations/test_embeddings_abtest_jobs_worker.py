@@ -12,7 +12,7 @@ from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import ABTEST_J
 async def test_handle_abtest_job_invokes_runner(monkeypatch):
     called = {}
 
-    async def _fake_run_abtest_full(db, config, test_id, user_id, media_db):
+    async def _fake_run_abtest_full(db, config, test_id, user_id, media_db, *, execution_id=None):
         called["db"] = db
         called["config"] = config
         called["test_id"] = test_id
@@ -21,8 +21,10 @@ async def test_handle_abtest_job_invokes_runner(monkeypatch):
 
     class _Svc:
         def __init__(self):
-            self.db = Mock()
-            self.db.get_abtest.return_value = {"config_json": {}}
+            self.db = SimpleNamespace(
+                get_abtest=lambda test_id, created_by: {"test_id": test_id, "created_by": created_by},
+                resolve_abtest_run_config=lambda row, requested: requested.with_default_chunking(),
+            )
 
     monkeypatch.setattr(worker, "get_unified_evaluation_service_for_user", lambda uid: _Svc())
     monkeypatch.setattr(worker, "_build_media_db", lambda user_id: object())
@@ -56,7 +58,7 @@ async def test_handle_abtest_job_invokes_runner(monkeypatch):
 async def test_handle_abtest_job_preserves_string_owner_scope_for_bindings(monkeypatch):
     captured = {}
 
-    async def _fake_run_abtest_full(db, config, test_id, user_id, media_db):
+    async def _fake_run_abtest_full(db, config, test_id, user_id, media_db, *, execution_id=None):
         captured["db"] = db
         captured["config"] = config
         captured["test_id"] = test_id
@@ -65,8 +67,10 @@ async def test_handle_abtest_job_preserves_string_owner_scope_for_bindings(monke
 
     class _Svc:
         def __init__(self):
-            self.db = Mock()
-            self.db.get_abtest.return_value = {"config_json": {}}
+            self.db = SimpleNamespace(
+                get_abtest=lambda test_id, created_by: {"test_id": test_id, "created_by": created_by},
+                resolve_abtest_run_config=lambda row, requested: requested.with_default_chunking(),
+            )
 
     def _service_for_user(user_id):
         captured["service_user_id"] = user_id

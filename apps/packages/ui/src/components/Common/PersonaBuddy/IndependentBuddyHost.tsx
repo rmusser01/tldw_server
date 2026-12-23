@@ -1,4 +1,6 @@
 import React from "react"
+import { BuddyCharacterArtwork } from "./BuddyCharacterArtwork"
+import type { TldwConfig } from "@/services/tldw/TldwApiClient"
 import { GuideArtwork } from "./GuideArtwork"
 import { AvatarPat } from "./AvatarPat"
 import { useGuideSlot } from "./guide-slot"
@@ -47,8 +49,10 @@ const emptyAttachment: BuddyAttachmentState = {
 }
 const passiveReadOptions = { suppressBackendUnavailableEvent: true }
 export const IndependentBuddySession = ({
-  root = "web"
+  root = "web",
+  connection
 }: {
+  connection?: TldwConfig
   root?: "web" | "sidepanel"
 }) => {
   const { t, i18n } = useTranslation("sidepanel")
@@ -89,6 +93,7 @@ export const IndependentBuddySession = ({
   const [attention, setAttention] = React.useState(0)
   const [visualState, setVisualState] =
     React.useState<PersonaVisualStateId>("idle")
+  const [buddyBusy, setBuddyBusy] = React.useState(false)
   const [reducedMotion, setReducedMotion] = React.useState(false)
   const [viewport, setViewport] = React.useState({ width: 1024, height: 768 })
   const bucket = root === "sidepanel" ? "sidepanel-desktop" : "web-desktop"
@@ -258,15 +263,22 @@ export const IndependentBuddySession = ({
       poll?.stop()
     }
   }, [revision, profilePages, conversationPages, setAttached])
-  React.useEffect(
-    () => () => {
-      useBuddyManagementStore.getState().setAttached(false)
-      useBuddyManagementStore.getState().close()
-    },
-    []
-  )
+  React.useEffect(() => {
+    useBuddyManagementStore.getState().setHostReady(true)
+    return () => {
+      const store = useBuddyManagementStore.getState()
+      store.setAttached(false)
+      store.setHostReady(false)
+      store.setCurrentName(null)
+      store.close()
+    }
+  }, [])
   const binding = attachment.attachment
   const profile = profiles.find((p) => p.id === binding?.buddy_id)
+  const profileName = profile?.name ?? null
+  React.useEffect(() => {
+    useBuddyManagementStore.getState().setCurrentName(profileName)
+  }, [profileName])
   const assets = React.useMemo(
     () => (profile ? buddyAssets(profile) : {}),
     [profile]
@@ -298,6 +310,21 @@ export const IndependentBuddySession = ({
     })
   const clamped = clamp(position)
   const refresh = () => setRevision((r) => r + 1)
+  const artwork = profile && {
+    manifest: profile.manifest,
+    assets,
+    state: visualState,
+    fitSize: 112,
+    animate: profile.display_mode === "dynamic" && !reducedMotion,
+    fallbackLabel: profile.name,
+    className: "max-h-28 max-w-28 object-contain"
+  }
+  const attachedChat = binding?.scope_type === "conversation"
+    ? conversations.find((row) => row.id === binding.scope_id)
+    : null
+  const characterId = attachedChat?.assistant_kind === "character"
+    ? String(attachedChat.assistant_id ?? "")
+    : ""
   const changeMode = async (mode: "dynamic" | "static") => {
     if (!profile) return
     try {
@@ -326,7 +353,7 @@ export const IndependentBuddySession = ({
   }
   return (
     <>
-      {profile && binding ? (
+      {profile && binding && artwork ? (
         <div
           className="fixed z-40 flex w-32 flex-col items-center"
           style={{
@@ -360,15 +387,25 @@ export const IndependentBuddySession = ({
                 !open
               }
             >
-              <SpriteFrameRenderer
-                manifest={profile.manifest}
-                assets={assets}
-                state={visualState}
-                fitSize={112}
-                animate={profile.display_mode === "dynamic" && !reducedMotion}
-                fallbackLabel={profile.name}
-                className="max-h-28 max-w-28 object-contain"
-              />
+              {root === "web" && connection && attachedChat && characterId &&
+                attachment.version > 0 && profile.version > 0 && !attachment.unavailable_reason ? (
+                <BuddyCharacterArtwork
+                  connection={connection}
+                  conversationId={attachedChat.id}
+                  characterId={characterId}
+                  attachmentVersion={attachment.version}
+                  profileId={profile.id}
+                  profileVersion={profile.version}
+                  artwork={artwork}
+                  available={!guide && !buddyBusy}
+                  onOwnerLost={() => {
+                    setConversations([])
+                    refresh()
+                  }}
+                />
+              ) : (
+                <SpriteFrameRenderer {...artwork} />
+              )}
             </AvatarPat>
           </button>
           <span
@@ -561,6 +598,7 @@ export const IndependentBuddySession = ({
               onSelectConversation={setSelectedId}
               onAttentionChange={setAttention}
               onVisualStateChange={setVisualState}
+              onBuddyBusyChange={setBuddyBusy}
             />
             <details className="border-t border-border pt-3 text-sm text-text">
               <summary className="cursor-pointer font-medium">
@@ -659,6 +697,50 @@ export const IndependentBuddySession = ({
   )
 }
 
+const hashOpaqueTokenFingerprint = (token: string): string => {
+  // Deterministic non-reversible 64-bit FNV-1a pair so distinct opaque tokens
+  // always isolate Buddy sessions without storing or exposing raw credentials.
+  let h1 = 2166136261
+  let h2 = 374761393
+  for (let i = 0; i < token.length; i += 1) {
+    const code = token.charCodeAt(i)
+    h1 ^= code
+    h1 = Math.imul(h1, 16777619)
+    h2 ^= code ^ (i & 0xff)
+    h2 = Math.imul(h2, 2246822519)
+  }
+  return `opaque:${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`
+}
+
+const extractPrincipalSubjectFromToken = (
+  accessToken?: string | null
+): string | null => {
+  if (!accessToken || typeof accessToken !== "string") return null
+  const trimmed = accessToken.trim()
+  if (!trimmed) return null
+  const parts = trimmed.split(".")
+  if (parts.length === 3) {
+    try {
+      const normalized = parts[1].replace(/-/g, "+").replace(/_/g, "/")
+      const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4)
+      const decoded = JSON.parse(atob(padded)) as Record<string, unknown>
+      const sub =
+        decoded.sub ?? decoded.user_id ?? decoded.uid ?? decoded.username
+      if (typeof sub === "string") {
+        const trimmedSub = sub.trim()
+        if (trimmedSub.length > 0) {
+          return `jwt:${trimmedSub}`
+        }
+      } else if (typeof sub === "number" && Number.isFinite(sub)) {
+        return `jwt:${String(sub)}`
+      }
+    } catch {
+      // Non-JSON JWT segment; fall through to non-reversible opaque fingerprint.
+    }
+  }
+  return hashOpaqueTokenFingerprint(trimmed)
+}
+
 export const IndependentBuddyHost = ({
   root = "web"
 }: {
@@ -672,13 +754,15 @@ export const IndependentBuddyHost = ({
     mode: s.mode,
     offlineBypass: s.offlineBypass
   }))
-  // Authentication changes create a new ephemeral UI lifetime. No credential or
-  // conversation identity is written to localStorage or exposed in a React key.
+  // Authentication principal changes create a new ephemeral UI lifetime, while
+  // same-user JWT token refreshes keep the Buddy session, speech, and drafts intact (R03).
+  // No credential or conversation identity is written to localStorage or exposed in a React key.
+  const principalSubject = extractPrincipalSubjectFromToken(config?.accessToken)
   const identity = [
     config?.serverUrl,
     config?.authMode,
     config?.apiKey,
-    config?.accessToken,
+    principalSubject,
     config?.authSource,
     config?.orgId
   ]
@@ -694,6 +778,6 @@ export const IndependentBuddyHost = ({
     connection.mode === "demo" || connection.offlineBypass
   ) return null
   return (
-    <IndependentBuddySession key={previous.current.generation} root={root} />
+    <IndependentBuddySession key={previous.current.generation} root={root} connection={config} />
   )
 }

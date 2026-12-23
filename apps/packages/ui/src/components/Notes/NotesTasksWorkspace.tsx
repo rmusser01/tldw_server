@@ -1,8 +1,9 @@
 import React from "react"
 import { Button, Input, Select, Spin, Typography } from "antd"
-import { CheckSquare, ExternalLink, Plus, RefreshCw, RotateCcw, Trash2, AlertTriangle } from "lucide-react"
+import { CheckSquare, ExternalLink, Plus, RefreshCw, Trash2, AlertTriangle } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer"
 import {
   createNoteTask,
   deleteNoteTask,
@@ -11,7 +12,6 @@ import {
   reconcileNoteTasks,
   relinkNoteTask,
   resolveTaskProjectionDrift,
-  restoreNoteTask,
   setNoteTaskStatus,
   updateNoteTask,
   type NoteTask,
@@ -21,7 +21,7 @@ import {
   type NoteTaskProjectionStatus,
   type NoteTaskStatus,
 } from "@/services/notes-tasks"
-import { bgRequest } from "@/services/background-proxy"
+import { fetchNoteDetailSummary, searchNotesByTitle, type NoteSearchOptionRow } from "@/services/notes-workspace"
 import type { NoteListItem } from "./notes-manager-types"
 
 export interface NotesTasksWorkspaceProps {
@@ -30,7 +30,7 @@ export interface NotesTasksWorkspaceProps {
   selectedNoteId: string | number | null
   onSelectNote: (noteId: string) => void | Promise<unknown>
   onBackToNotes: () => void
-  onRefreshNotes?: () => void | Promise<unknown>
+  onRefreshNotes?: (mutatedNoteId?: string | number | null) => void | Promise<unknown>
 }
 
 export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
@@ -42,9 +42,11 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   onRefreshNotes,
 }) => {
   const { t } = useTranslation(["option", "common"])
+  const announce = useAnnounce()
   const queryClient = useQueryClient()
   const [statusFilter, setStatusFilter] = React.useState<"all" | NoteTaskStatus>("open")
   const [projectionFilter, setProjectionFilter] = React.useState<"all" | NoteTaskProjectionStatus>("all")
+  const [taskLimit, setTaskLimit] = React.useState<number>(100)
   const [newTaskText, setNewTaskText] = React.useState("")
   const [newTaskNoteId, setNewTaskNoteId] = React.useState<string>(
     selectedNoteId != null ? String(selectedNoteId) : notes[0]?.id != null ? String(notes[0].id) : ""
@@ -52,6 +54,12 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   const [newTaskDueDate, setNewTaskDueDate] = React.useState("")
   const [newTaskPriority, setNewTaskPriority] = React.useState<NoteTaskPriority | "">("")
   const [newTaskEstimate, setNewTaskEstimate] = React.useState("")
+  // The form stays behind "Add task" until asked for (R2-TSK-04).
+  const [createOpen, setCreateOpen] = React.useState(false)
+  // The target picker searches the whole library, not just the loaded page.
+  const [noteSearch, setNoteSearch] = React.useState("")
+  const [searchedNotes, setSearchedNotes] = React.useState<NoteSearchOptionRow[] | null>(null)
+  const [newTaskNoteLabel, setNewTaskNoteLabel] = React.useState("")
   const [creating, setCreating] = React.useState(false)
   const [busyTaskId, setBusyTaskId] = React.useState<string | null>(null)
   const [editingTaskId, setEditingTaskId] = React.useState<string | null>(null)
@@ -70,8 +78,37 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     }
   }, [newTaskNoteId, notes, selectedNoteId])
 
+  React.useEffect(() => {
+    const query = noteSearch.trim()
+    if (!query) {
+      setSearchedNotes(null)
+      return
+    }
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      searchNotesByTitle(query, 20).then(
+        (rows) => { if (!cancelled) setSearchedNotes(rows) },
+        () => { if (!cancelled) setSearchedNotes([]) }
+      )
+    }, 250)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [noteSearch])
+
+  const targetNoteOptions = React.useMemo(() => {
+    const rows = searchedNotes ?? notes.map((n) => ({ id: String(n.id), title: n.title || `Note ${n.id}` }))
+    const options = rows.map((row) => ({ value: String(row.id), label: row.title || `Note ${row.id}` }))
+    if (newTaskNoteId && !options.some((option) => option.value === newTaskNoteId)) {
+      const known = notes.find((n) => String(n.id) === newTaskNoteId)
+      options.unshift({ value: newTaskNoteId, label: newTaskNoteLabel || known?.title || `Note ${newTaskNoteId}` })
+    }
+    return options
+  }, [newTaskNoteId, newTaskNoteLabel, notes, searchedNotes])
+
   const tasksQuery = useQuery({
-    queryKey: ["notes-global-tasks", statusFilter, projectionFilter],
+    queryKey: ["notes-global-tasks", statusFilter, projectionFilter, taskLimit],
     enabled: isOnline,
     retry: false,
     refetchOnWindowFocus: false,
@@ -79,7 +116,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
       listTasks({
         status: statusFilter === "all" ? null : statusFilter,
         projection_status: projectionFilter === "all" ? null : projectionFilter,
-        limit: 100,
+        limit: taskLimit,
       }),
   })
 
@@ -94,14 +131,14 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   const tasks = tasksQuery.data?.tasks ?? []
   const drifts = driftsQuery.data?.drifts ?? []
 
-  const refreshTasks = async () => {
+  const refreshTasks = async (mutatedNoteId?: string | number | null) => {
     await queryClient.invalidateQueries({ queryKey: ["notes-global-tasks"] })
     if (driftNoteId) {
       await queryClient.invalidateQueries({ queryKey: ["notes-task-drifts", driftNoteId] })
     }
     if (onRefreshNotes) {
       try {
-        await onRefreshNotes()
+        await onRefreshNotes(mutatedNoteId)
       } catch {
         // Best-effort refresh of parent notes metadata.
       }
@@ -123,10 +160,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     setActionError(null)
     try {
       try {
-        const latestNote = await bgRequest<{ version?: number }>({
-          path: `/api/v1/notes/${encodeURIComponent(newTaskNoteId)}`,
-          method: "GET",
-        })
+        const latestNote = await fetchNoteDetailSummary(newTaskNoteId)
         if (typeof latestNote?.version === "number" && Number.isFinite(latestNote.version)) {
           expectedNoteVersion = latestNote.version
         }
@@ -147,7 +181,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
       setNewTaskDueDate("")
       setNewTaskPriority("")
       setNewTaskEstimate("")
-      await refreshTasks()
+      await refreshTasks(newTaskNoteId)
     } catch (err: any) {
       setActionError(
         err?.message ||
@@ -159,18 +193,24 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   }
 
   const handleToggleStatus = async (task: NoteTask) => {
+    const status = task.status === "done" ? "open" : "done"
     setBusyTaskId(task.id)
     setActionError(null)
     try {
       await setNoteTaskStatus([
         {
           task_id: task.id,
-          status: task.status === "done" ? "open" : "done",
+          status,
           expected_task_version: task.version,
           expected_note_version: task.note?.version ?? null,
         },
       ])
-      await refreshTasks()
+      announce(
+        status === "done"
+          ? t("option:notesSearch.taskCompletedAnnouncement", { defaultValue: "Task marked complete." })
+          : t("option:notesSearch.taskReopenedAnnouncement", { defaultValue: "Task reopened." })
+      )
+      await refreshTasks(task.note_id)
     } catch (err: any) {
       setActionError(
         err?.message ||
@@ -198,7 +238,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
         },
       })
       setEditingTaskId(null)
-      await refreshTasks()
+      await refreshTasks(task.note_id)
     } catch (err: any) {
       setActionError(
         err?.message ||
@@ -212,12 +252,14 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
   const handleDeleteTask = async (task: NoteTask) => {
     setBusyTaskId(task.id)
     setActionError(null)
+    const recordOnly = task.projection_status === "unlinked"
     try {
       await deleteNoteTask(task.id, {
         expected_task_version: task.version,
-        expected_note_version: task.note?.version ?? null,
+        expected_note_version: recordOnly ? null : (task.note?.version ?? null),
+        ...(recordOnly ? { record_only: true } : {}),
       })
-      await refreshTasks()
+      await refreshTasks(task.note_id)
     } catch (err: any) {
       setActionError(
         err?.message ||
@@ -228,35 +270,44 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     }
   }
 
-  const handleRestoreTask = async (task: NoteTask) => {
-    setBusyTaskId(task.id)
-    setActionError(null)
-    try {
-      await restoreNoteTask(task.id, {
-        expected_task_version: task.version,
-        expected_note_version: task.note?.version ?? null,
-      })
-      await refreshTasks()
-    } catch (err: any) {
-      setActionError(
-        err?.message ||
-          t("option:notesSearch.taskRestoreError", { defaultValue: "Could not restore task." })
-      )
-    } finally {
-      setBusyTaskId(null)
-    }
-  }
-
   const handleRelinkTask = async (task: NoteTask) => {
     setBusyTaskId(task.id)
     setActionError(null)
     try {
+      let noteVersion: number | null =
+        typeof task.note?.version === "number" && Number.isFinite(task.note.version)
+          ? task.note.version
+          : null
+      if (noteVersion == null) {
+        const localNote = notes.find((n) => String(n.id) === String(task.note_id))
+        if (typeof localNote?.version === "number" && Number.isFinite(localNote.version)) {
+          noteVersion = localNote.version
+        }
+      }
+      if (noteVersion == null) {
+        try {
+          const latestNote = await fetchNoteDetailSummary(task.note_id)
+          if (typeof latestNote?.version === "number" && Number.isFinite(latestNote.version)) {
+            noteVersion = latestNote.version
+          }
+        } catch {
+          // Leave null to surface a clear actionable error below.
+        }
+      }
+      if (noteVersion == null) {
+        setActionError(
+          t("option:notesSearch.taskRelinkMissingVersion", {
+            defaultValue: "Could not resolve parent note version to relink this task.",
+          })
+        )
+        return
+      }
       await relinkNoteTask(task.id, {
         note_id: task.note_id,
         expected_task_version: task.version,
-        expected_note_version: task.note?.version ?? null,
+        expected_note_version: noteVersion,
       })
-      await refreshTasks()
+      await refreshTasks(task.note_id)
     } catch (err: any) {
       setActionError(
         err?.message ||
@@ -267,15 +318,37 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
     }
   }
 
+  // Plain words for a task's link to its note, shared by the filter and the row badge (R2-TSK-03).
+  const taskLinkLabel = (status: "all" | NoteTaskProjectionStatus) =>
+    status === "all"
+      ? t("option:notesSearch.tasksLinkAll", { defaultValue: "Any link" })
+      : status === "live"
+        ? t("option:notesSearch.tasksLinkLive", { defaultValue: "Synced" })
+        : status === "unlinked"
+          ? t("option:notesSearch.tasksLinkUnlinked", { defaultValue: "Unlinked" })
+          : status === "ambiguous"
+            ? t("option:notesSearch.tasksLinkAmbiguous", { defaultValue: "Needs review" })
+            : t("option:notesSearch.tasksLinkDeleted", { defaultValue: "Deleted" })
+  const driftReasonLabel = (reasonCode: string) =>
+    reasonCode === "both_changed"
+      ? t("option:notesSearch.taskDriftBothChanged", { defaultValue: "The task and its line in the note were both edited." })
+      : reasonCode === "duplicate_marker"
+        ? t("option:notesSearch.taskDriftDuplicate", { defaultValue: "This task's line appears more than once in the note." })
+        : reasonCode === "malformed_marker"
+          ? t("option:notesSearch.taskDriftMalformed", { defaultValue: "The hidden link between this task and its line is damaged." })
+          : reasonCode === "marker_scope_mismatch"
+            ? t("option:notesSearch.taskDriftOtherNote", { defaultValue: "This task's line was copied from another note." })
+            : t("option:notesSearch.taskDriftUnmatched", { defaultValue: "The task no longer matches its line in the note." })
+
   const handleReconcileNote = async (noteId: string) => {
     setActionError(null)
     try {
       await reconcileNoteTasks(noteId)
-      await refreshTasks()
+      await refreshTasks(noteId)
     } catch (err: any) {
       setActionError(
         err?.message ||
-          t("option:notesSearch.taskReconcileError", { defaultValue: "Could not reconcile tasks." })
+          t("option:notesSearch.taskReconcileError", { defaultValue: "Could not re-check this note's tasks." })
       )
     }
   }
@@ -296,12 +369,12 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
         expected_task_head_cursor: drift.task_head_cursor ?? null,
         expected_task_head_hash: drift.task_head_hash ?? null,
       })
-      await refreshTasks()
+      await refreshTasks(drift.note_id)
     } catch (err: any) {
       setActionError(
         err?.message ||
           t("option:notesSearch.taskDriftResolveError", {
-            defaultValue: "Could not resolve projection drift.",
+            defaultValue: "Could not apply that choice.",
           })
       )
     } finally {
@@ -347,10 +420,11 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
               <button
                 key={status}
                 type="button"
+                aria-pressed={statusFilter === status}
                 onClick={() => setStatusFilter(status)}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium ${
                   statusFilter === status
-                    ? "bg-primary text-white"
+                    ? "bg-primary text-primary-foreground"
                     : "bg-surface2 text-text-muted hover:text-text"
                 }`}
                 data-testid={`notes-tasks-status-${status}`}
@@ -369,6 +443,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
               <button
                 key={proj}
                 type="button"
+                aria-pressed={projectionFilter === proj}
                 onClick={() => setProjectionFilter(proj)}
                 className={`rounded-md px-2 py-1 text-xs font-medium ${
                   projectionFilter === proj
@@ -377,95 +452,112 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                 }`}
                 data-testid={`notes-tasks-projection-${proj}`}
               >
-                {proj === "all"
-                  ? t("option:notesSearch.tasksLinkAll", { defaultValue: "Any link" })
-                  : proj === "live"
-                    ? t("option:notesSearch.tasksLinkLive", { defaultValue: "Synced" })
-                    : proj === "unlinked"
-                      ? t("option:notesSearch.tasksLinkUnlinked", { defaultValue: "Unlinked" })
-                      : proj === "ambiguous"
-                        ? t("option:notesSearch.tasksLinkAmbiguous", { defaultValue: "Needs review" })
-                        : t("option:notesSearch.tasksLinkDeleted", { defaultValue: "Deleted" })}
+                {taskLinkLabel(proj)}
               </button>
             ))}
           </div>
         </div>
 
-        <form
-          onSubmit={(e) => void handleCreateTask(e)}
-          className="rounded-lg border border-border bg-surface2 p-3 space-y-2"
-          data-testid="notes-tasks-create-form"
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              size="small"
-              className="w-full sm:flex-1 sm:min-w-[200px]"
-              value={newTaskText}
-              onChange={(e) => setNewTaskText(e.target.value)}
-              placeholder={t("option:notesSearch.taskCreatePlaceholder", {
-                defaultValue: "Add a task to a note...",
-              })}
-              disabled={!isOnline || creating}
-              data-testid="notes-tasks-create-input"
-            />
-            <Select
-              size="small"
-              className="w-full sm:w-auto sm:min-w-[180px]"
-              value={newTaskNoteId || undefined}
-              onChange={(value) => setNewTaskNoteId(String(value || ""))}
-              placeholder={t("option:notesSearch.taskSelectNotePlaceholder", {
-                defaultValue: "Target note",
-              })}
-              options={notes.map((n) => ({
-                value: String(n.id),
-                label: n.title || `Note ${n.id}`,
-              }))}
-              data-testid="notes-tasks-create-note-select"
-            />
-            <Button
-              size="small"
-              type="primary"
-              htmlType="submit"
-              icon={<Plus className="h-3.5 w-3.5" />}
-              loading={creating}
-              disabled={!isOnline || !newTaskText.trim() || !newTaskNoteId}
-              data-testid="notes-tasks-create-submit"
-            >
-              {t("option:notesSearch.taskCreateSubmit", { defaultValue: "Add task" })}
-            </Button>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Input
-              size="small"
-              className="w-36"
-              value={newTaskDueDate}
-              onChange={(e) => setNewTaskDueDate(e.target.value)}
-              placeholder={t("option:notesSearch.taskDuePlaceholder", { defaultValue: "Due YYYY-MM-DD" })}
-              aria-label="Due date"
-            />
-            <Select
-              size="small"
-              allowClear
-              className="w-32"
-              value={newTaskPriority || undefined}
-              onChange={(val) => setNewTaskPriority((val as NoteTaskPriority) || "")}
-              placeholder={t("option:notesSearch.taskPriorityPlaceholder", { defaultValue: "Priority" })}
-              options={[
-                { value: "high", label: "High" },
-                { value: "medium", label: "Medium" },
-                { value: "low", label: "Low" },
-              ]}
-            />
-            <Input
-              size="small"
-              className="w-28"
-              value={newTaskEstimate}
-              onChange={(e) => setNewTaskEstimate(e.target.value)}
-              placeholder={t("option:notesSearch.taskEstimatePlaceholder", { defaultValue: "Est. (e.g. 30m)" })}
-              aria-label="Time estimate"
-            />
-          </div>
-        </form>
+        {createOpen ? (
+          <form
+            onSubmit={(e) => void handleCreateTask(e)}
+            className="rounded-lg border border-border bg-surface2 p-3 space-y-2"
+            data-testid="notes-tasks-create-form"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                size="small"
+                className="w-full sm:flex-1 sm:min-w-[200px]"
+                value={newTaskText}
+                onChange={(e) => setNewTaskText(e.target.value)}
+                placeholder={t("option:notesSearch.taskCreatePlaceholder", {
+                  defaultValue: "Add a task to a note...",
+                })}
+                disabled={!isOnline || creating}
+                autoFocus
+                data-testid="notes-tasks-create-input"
+              />
+              <Select
+                size="small"
+                className="w-full sm:w-auto sm:min-w-[180px]"
+                value={newTaskNoteId || undefined}
+                placeholder={t("option:notesSearch.taskSelectNotePlaceholder", {
+                  defaultValue: "Target note",
+                })}
+                aria-label={t("option:notesSearch.taskSelectNotePlaceholder", {
+                  defaultValue: "Target note",
+                })}
+                showSearch
+                filterOption={false}
+                onSearch={setNoteSearch}
+                onChange={(value, option) => {
+                  setNewTaskNoteId(String(value || ""))
+                  setNewTaskNoteLabel(String((option as { label?: unknown } | undefined)?.label ?? ""))
+                  setNoteSearch("")
+                }}
+                options={targetNoteOptions}
+                data-testid="notes-tasks-create-note-select"
+              />
+              <Button
+                size="small"
+                type="primary"
+                htmlType="submit"
+                icon={<Plus className="h-3.5 w-3.5" />}
+                loading={creating}
+                disabled={!isOnline || !newTaskText.trim() || !newTaskNoteId}
+                data-testid="notes-tasks-create-submit"
+              >
+                {t("option:notesSearch.taskCreateSubmit", { defaultValue: "Add task" })}
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                size="small"
+                type="date"
+                className="w-40"
+                value={newTaskDueDate}
+                onChange={(e) => setNewTaskDueDate(e.target.value)}
+                aria-label={t("option:notesSearch.taskDueLabel", { defaultValue: "Due date" })}
+              />
+              <Select
+                size="small"
+                allowClear
+                className="w-32"
+                value={newTaskPriority || undefined}
+                onChange={(val) => setNewTaskPriority((val as NoteTaskPriority) || "")}
+                placeholder={t("option:notesSearch.taskPriorityPlaceholder", { defaultValue: "Priority" })}
+                aria-label={t("option:notesSearch.taskPriorityPlaceholder", { defaultValue: "Priority" })}
+                options={[
+                  { value: "high", label: "High" },
+                  { value: "medium", label: "Medium" },
+                  { value: "low", label: "Low" },
+                ]}
+              />
+              <Input
+                size="small"
+                className="w-28"
+                value={newTaskEstimate}
+                onChange={(e) => setNewTaskEstimate(e.target.value)}
+                placeholder={t("option:notesSearch.taskEstimatePlaceholder", { defaultValue: "Est. (e.g. 30m)" })}
+                aria-label="Time estimate"
+              />
+              <Button size="small" className="ml-auto" onClick={() => setCreateOpen(false)} data-testid="notes-tasks-create-close">
+                {t("common:cancel", { defaultValue: "Cancel" })}
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <Button
+            size="small"
+            icon={<Plus className="h-3.5 w-3.5" />}
+            className="self-start"
+            onClick={() => setCreateOpen(true)}
+            disabled={!isOnline}
+            data-testid="notes-tasks-create-open"
+          >
+            {t("option:notesSearch.taskCreateSubmit", { defaultValue: "Add task" })}
+          </Button>
+        )}
 
         {actionError && (
           <div
@@ -496,13 +588,26 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
             <Spin size="small" />
             <span>{t("common:loading.title", { defaultValue: "Loading..." })}</span>
           </div>
+        ) : tasksQuery.isError ? (
+          // A failed fetch is not "no tasks" (R2-TSK-02).
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-lg border border-danger/40 bg-danger/10 p-4 text-sm text-danger"
+            data-testid="notes-tasks-error"
+          >
+            <span>{t("option:notesSearch.tasksLoadError", { defaultValue: "Couldn't load tasks." })}</span>
+            <Button size="small" loading={tasksQuery.isFetching} onClick={() => void tasksQuery.refetch()}>
+              {t("common:retry", { defaultValue: "Retry" })}
+            </Button>
+          </div>
         ) : tasks.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-text-muted" data-testid="notes-tasks-empty">
             {t("option:notesSearch.tasksEmpty", {
-              defaultValue: "No tasks match the current filters. Add checkboxes (`- [ ]`) in any note or create a task above.",
+              defaultValue: "No tasks match the current filters. Start a line with - [ ] in any note, or use Add task.",
             })}
           </div>
         ) : (
+          <>
           <ul className="space-y-2" data-testid="notes-tasks-list">
             {tasks.map((task) => {
               const isEditing = editingTaskId === task.id
@@ -526,9 +631,10 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                         <Input
                           size="small"
                           className="w-36"
+                          type="date"
                           value={editDraftDueDate}
                           onChange={(e) => setEditDraftDueDate(e.target.value)}
-                          placeholder="Due YYYY-MM-DD"
+                          aria-label={t("option:notesSearch.taskDueLabel", { defaultValue: "Due date" })}
                         />
                         <Select
                           size="small"
@@ -537,6 +643,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                           value={editDraftPriority || undefined}
                           onChange={(val) => setEditDraftPriority((val as NoteTaskPriority) || "")}
                           placeholder="Priority"
+                          aria-label={t("option:notesSearch.taskPriorityPlaceholder", { defaultValue: "Priority" })}
                           options={[
                             { value: "high", label: "High" },
                             { value: "medium", label: "Medium" },
@@ -564,7 +671,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                         <input
                           type="checkbox"
                           checked={task.status === "done"}
-                          disabled={isBusy || isDeleted}
+                          disabled={isBusy || task.projection_status !== "live"}
                           onChange={() => void handleToggleStatus(task)}
                           className="mt-1 h-4 w-4 accent-primary"
                           aria-label={task.text}
@@ -603,14 +710,14 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                             )}
                             {task.projection_status !== "live" && (
                               <span className="rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-warn">
-                                {task.projection_status}
+                                {taskLinkLabel(task.projection_status)}
                               </span>
                             )}
                           </div>
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-1">
-                        {!isDeleted && (
+                        {task.projection_status === "live" && (
                           <Button
                             size="small"
                             type="text"
@@ -637,26 +744,24 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                             onClick={() => setDriftNoteId(task.note_id)}
                             data-testid={`notes-task-review-drifts-${task.id}`}
                           >
-                            {t("option:notesSearch.taskReviewDrifts", { defaultValue: "Review drift" })}
+                            {t("option:notesSearch.taskReviewDrifts", { defaultValue: "Review" })}
                           </Button>
                         )}
-                        <Button
-                          size="small"
-                          type="text"
-                          onClick={() => void handleReconcileNote(task.note_id)}
-                        >
-                          {t("option:notesSearch.taskReconcileShort", { defaultValue: "Reconcile" })}
-                        </Button>
-                        {isDeleted ? (
+                        {/* Only a task that has drifted from its note needs a re-check; the Inspector keeps it for synced notes. */}
+                        {task.projection_status !== "live" && !isDeleted && (
                           <Button
                             size="small"
-                            icon={<RotateCcw className="h-3.5 w-3.5" />}
-                            loading={isBusy}
-                            onClick={() => void handleRestoreTask(task)}
+                            type="text"
+                            onClick={() => void handleReconcileNote(task.note_id)}
                           >
-                            {t("option:notesSearch.restoreAction", { defaultValue: "Restore" })}
+                            {t("option:notesSearch.taskReconcileShort", { defaultValue: "Re-check note" })}
                           </Button>
-                        ) : (
+                        )}
+                        {isDeleted ? (
+                          <span className="px-1.5 py-0.5 text-[11px] text-text-muted">
+                            {t("option:notesSearch.taskDeletedHint", { defaultValue: "Deleted" })}
+                          </span>
+                        ) : task.projection_status === "live" || task.projection_status === "unlinked" ? (
                           <Button
                             size="small"
                             type="text"
@@ -666,7 +771,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                             onClick={() => void handleDeleteTask(task)}
                             aria-label={t("common:delete", { defaultValue: "Delete" })}
                           />
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   )}
@@ -674,6 +779,19 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
               )
             })}
           </ul>
+          {tasks.length >= taskLimit && taskLimit < 500 && (
+            <div className="pt-1 text-center">
+              <Button
+                size="small"
+                loading={tasksQuery.isFetching}
+                onClick={() => setTaskLimit((prev) => Math.min(500, prev + 150))}
+                data-testid="notes-tasks-load-more"
+              >
+                {t("option:notesSearch.tasksLoadMore", { defaultValue: "Load more tasks" })}
+              </Button>
+            </div>
+          )}
+          </>
         )}
 
         {driftNoteId && (
@@ -684,7 +802,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
             <div className="flex items-center justify-between gap-2">
               <Typography.Text strong className="text-xs text-text">
                 {t("option:notesSearch.taskDriftsHeading", {
-                  defaultValue: "Projection drifts for review",
+                  defaultValue: "Tasks that no longer match their note",
                 })}
               </Typography.Text>
               <Button size="small" type="text" onClick={() => setDriftNoteId(null)}>
@@ -696,7 +814,7 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
             ) : drifts.length === 0 ? (
               <Typography.Text type="secondary" className="block text-xs text-text-muted">
                 {t("option:notesSearch.taskDriftsEmpty", {
-                  defaultValue: "No open projection drifts for this note.",
+                  defaultValue: "Nothing to review for this note.",
                 })}
               </Typography.Text>
             ) : (
@@ -708,8 +826,11 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                     data-testid={`notes-task-drift-${drift.id}`}
                   >
                     <div>
-                      <div className="font-medium text-text">{drift.reason_code.replace(/_/g, " ")}</div>
-                      <div className="text-[11px] text-text-muted">{`Task ${drift.task_id}`}</div>
+                      <div className="font-medium text-text">
+                        {tasks.find((task) => task.id === drift.task_id)?.text ||
+                          t("option:notesSearch.taskDriftUnknownTask", { defaultValue: "A task in this note" })}
+                      </div>
+                      <div className="text-[11px] text-text-muted">{driftReasonLabel(drift.reason_code)}</div>
                     </div>
                     <div className="flex flex-wrap gap-1">
                       {(["keep_task", "accept_markdown", "unlink", "dismiss"] as const).map((action) => (
@@ -719,12 +840,12 @@ export const NotesTasksWorkspace: React.FC<NotesTasksWorkspaceProps> = ({
                           onClick={() => void handleResolveDrift(drift, action)}
                         >
                           {action === "keep_task"
-                            ? "Keep task"
+                            ? t("option:notesSearch.taskDriftKeepTask", { defaultValue: "Keep task" })
                             : action === "accept_markdown"
-                              ? "Use Markdown"
+                              ? t("option:notesSearch.taskDriftUseNote", { defaultValue: "Use the note's line" })
                               : action === "unlink"
-                                ? "Unlink"
-                                : "Dismiss"}
+                                ? t("option:notesSearch.taskRelinkUnlink", { defaultValue: "Unlink" })
+                                : t("option:notesSearch.taskDriftDismiss", { defaultValue: "Dismiss" })}
                         </Button>
                       ))}
                     </div>

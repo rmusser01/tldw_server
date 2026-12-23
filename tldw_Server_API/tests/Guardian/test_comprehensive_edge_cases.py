@@ -31,7 +31,6 @@ from tldw_Server_API.app.core.Moderation.governance_io import (
     export_to_json,
     import_governance_rules,
 )
-from tldw_Server_API.app.core.Moderation.semantic_matcher import SemanticMatcher
 from tldw_Server_API.app.core.Moderation.supervised_policy import (
     SupervisedPolicyEngine,
 )
@@ -503,55 +502,6 @@ class TestCategoryTaxonomyEdgeCases:
         """Unknown category should not raise, just return empty."""
         patterns = get_category_patterns("totally_fake_category_xyz")
         assert patterns == []
-
-
-# ═══════════════════════════════════════════════════════════════
-# 6. SEMANTIC MATCHER EDGE CASES
-# ═══════════════════════════════════════════════════════════════
-
-
-class TestSemanticMatcherEdgeCases:
-    def test_multiple_references_best_match_selected(self):
-        """check_similarity should select the best matching reference."""
-        matcher = SemanticMatcher()
-        with patch.object(matcher, "_embed_text") as mock_embed:
-            def embed_fn(text):
-                if text == "input":
-                    return [0.9, 0.1]
-                elif text == "close_ref":
-                    return [0.95, 0.05]
-                elif text == "far_ref":
-                    return [0.0, 1.0]
-                return [0.5, 0.5]
-
-            mock_embed.side_effect = embed_fn
-            matched, score, best_ref = matcher.check_similarity(
-                "input", ["close_ref", "far_ref"], threshold=0.8
-            )
-            assert matched is True
-            assert best_ref == "close_ref"
-
-    def test_classify_with_custom_prompt_template(self):
-        """classify_with_llm should accept custom prompt template."""
-        matcher = SemanticMatcher()
-        with patch(
-            "tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call",
-            return_value="drugs",
-        ):
-            matched, category, conf = matcher.classify_with_llm(
-                "I want some drugs",
-                ["violence", "drugs"],
-                prompt_template="Custom: classify '{text}' into {categories}",
-            )
-            assert matched is True
-            assert category == "drugs"
-
-    def test_clear_cache_resets(self):
-        """clear_cache should reset the reference cache."""
-        matcher = SemanticMatcher()
-        matcher._ref_cache[("key",)] = [[1.0]]
-        matcher.clear_cache()
-        assert len(matcher._ref_cache) == 0
 
 
 # ═══════════════════════════════════════════════════════════════

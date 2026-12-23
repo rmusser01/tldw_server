@@ -152,7 +152,10 @@ class TestOrgInviteService:
     @pytest.fixture
     def mock_invites_repo(self):
         """Create a mock invites repository."""
-        return AsyncMock()
+        repo = AsyncMock()
+        repo.has_user_redeemed.return_value = False
+        repo.increment_uses_count.return_value = True
+        return repo
 
     @pytest.fixture
     def mock_orgs_repo(self):
@@ -376,7 +379,7 @@ class TestOrgInviteService:
         assert kwargs["org_role"] == "member"
         assert kwargs["context"] == _REGISTRATION_MEMBERSHIP_CONTEXT
         mock_invites_repo.record_redemption.assert_awaited_once()
-        assert mock_invites_repo.record_redemption.await_args.args[0] is kwargs["conn"]
+        assert mock_invites_repo.record_redemption.await_args.kwargs["conn"] is kwargs["conn"]
 
     @pytest.mark.asyncio
     async def test_redeem_invite_uses_registration_writer_on_caller_transaction(
@@ -441,7 +444,7 @@ class TestOrgInviteService:
         assert kwargs["org_role"] == "member"
         assert kwargs["team_id"] == 77
         assert kwargs["team_role"] == "member"
-        assert kwargs["team_failure_is_best_effort"] is True
+        assert kwargs["team_failure_is_best_effort"] is False
         assert isinstance(kwargs["operation_time"], datetime)
 
     @pytest.mark.asyncio
@@ -661,8 +664,9 @@ class TestOrgInviteService:
         assert "org repo failed" not in (result.message or "")
         assert "/private/orgs.db" not in (result.message or "")
         assert logger_stub.errors == ["Failed to add user to organization"]
-        mock_invites_repo.record_redemption.assert_awaited_once()
-        assert mock_invites_repo.record_redemption.await_args.args[0] is (
+        mock_invites_repo.record_redemption.assert_not_called()
+        mock_invites_repo.increment_uses_count.assert_awaited_once()
+        assert mock_invites_repo.increment_uses_count.await_args.kwargs["conn"] is (
             mock_orgs_repo.provision_org_membership_on_connection.await_args.kwargs["conn"]
         )
 
@@ -692,7 +696,7 @@ class TestOrgInviteService:
         assert kwargs["org_id"] == 1
         assert kwargs["team_id"] == 77
         assert kwargs["team_role"] == "member"
-        assert kwargs["team_failure_is_best_effort"] is True
+        assert kwargs["team_failure_is_best_effort"] is False
 
     @pytest.mark.asyncio
     async def test_revoke_invite_success(self, service, mock_invites_repo):

@@ -2726,8 +2726,8 @@ async def test_persist_streamed_assistant_message_maps_conflict_error_to_409() -
         ),
         (
             ChatRateLimitError("sk-private"),
-            "provider_unavailable",
-            "The chat service provider is currently unavailable.",
+            "provider_rate_limited",
+            "The selected provider reached a rate limit or quota.",
         ),
         (
             ChatAPIError("provider_not_configured sk-private", status_code=503),

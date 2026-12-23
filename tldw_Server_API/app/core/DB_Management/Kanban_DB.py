@@ -30,17 +30,23 @@ import os  # noqa: E402
 import sqlite3  # noqa: E402
 import threading  # noqa: E402
 import uuid as uuid_module  # noqa: E402
-from collections.abc import Callable, Iterator  # noqa: E402
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone  # noqa: E402
 from pathlib import Path  # noqa: E402
-from typing import Any, NoReturn  # noqa: E402
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from loguru import logger  # noqa: E402
 
 from tldw_Server_API.app.core.config import settings  # noqa: E402
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths  # noqa: E402
+from tldw_Server_API.app.core.DB_Management.kanban_schema import ensure_kanban_schema
 from tldw_Server_API.app.core.exceptions import StorageUnavailableError  # noqa: E402
 from tldw_Server_API.app.core.testing import is_test_context  # noqa: E402
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
+
+if TYPE_CHECKING:
+    # Typed so the embeddings call-graph scan follows get_vector_search().search() to the embedding seam.
+    from tldw_Server_API.app.core.Kanban.vector_search import KanbanVectorSearch
 
 # Builds the vector index from (user_id, embedding_config); the openers pass core.Kanban's factory.
 KanbanVectorSearchFactory = Callable[[str, dict[str, Any]], Any]
@@ -73,6 +79,21 @@ def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _due_filter_bound(value: str) -> str:
+    """Return the UTC comparison key for a caller-supplied filter boundary."""
+    key = utc_iso_sort_key(value)
+    if key is None:
+        raise InputError("Expected a valid ISO date or timestamp for the card due date")
+    return key
+
+
+def _retention_cutoff(now: datetime, days: int) -> str | None:
+    """Return a SQLite timestamp, or None if the cutoff predates all supported dates."""
+    if days >= now.toordinal():
+        return None
+    return (now - timedelta(days=days)).replace(tzinfo=None).isoformat(sep=" ", timespec="seconds")
+
+
 def _generate_uuid() -> str:
     """Generate a lowercase hex UUID."""
     return uuid_module.uuid4().hex.lower()
@@ -89,6 +110,8 @@ def _normalize_user_id_for_records(user_id: str) -> str:
 def _normalize_db_path(
     db_path: str,
     user_id: str,
+    *,
+    existing_only: bool = False,
 ) -> tuple[str, bool]:
     """Normalize db_path and always enforce user directory containment."""
     if not db_path or not str(db_path).strip():
@@ -107,7 +130,10 @@ def _normalize_db_path(
     # of unexpected locations.
     if user_id:
         try:
-            user_dir = DatabasePaths.get_user_base_directory(user_id).resolve()
+            if existing_only:
+                user_dir = DatabasePaths.resolve_user_base_directory(user_id).resolve()
+            else:
+                user_dir = DatabasePaths.get_user_base_directory(user_id).resolve()
         except StorageUnavailableError as exc:
             raise KanbanDBError("storage_unavailable") from exc
         except ValueError as exc:
@@ -137,30 +163,34 @@ def _kanban_card_indexable(
     card_id: int,
     expected_version: Any | None = None,
 ) -> bool:
-    """Return True when a card exists, is not deleted/archived, and matches the expected version."""
+    """Check the card and its board owner on a read-only connection to an existing store."""
     try:
-        db_path = DatabasePaths.get_kanban_db_path(user_id)
-        db = KanbanDB(db_path=str(db_path), user_id=str(user_id))
+        user_id = str(user_id)
+        db_path, _ = _normalize_db_path(str(DatabasePaths.resolve_kanban_db_path(user_id)), user_id, existing_only=True)
+        path = Path(db_path)
         try:
-            card = db.get_card(card_id, include_deleted=True)
-            if not card:
+            with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=30)) as conn:
+                row = conn.execute(
+                    """SELECT c.version, c.deleted, c.archived FROM kanban_cards c
+                       JOIN kanban_boards b ON b.id = c.board_id WHERE c.id = ? AND b.user_id = ?""",
+                    (card_id, _normalize_user_id_for_records(user_id)),
+                ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if str(exc) in {"no such table: kanban_cards", "no such table: kanban_boards"}:
                 return False
-            if card.get("deleted") or card.get("archived"):
+            if exc.sqlite_errorcode == sqlite3.SQLITE_CANTOPEN and not path.exists():
                 return False
-            if expected_version is not None:
-                try:
-                    expected_version = int(expected_version)
-                except (TypeError, ValueError):
-                    expected_version = None
-            return not (expected_version is not None and int(card.get("version") or 0) != expected_version)
-        finally:
-            try:
-                db.close()
-            except _KANBAN_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning(
-                    "Error closing db in _kanban_card_indexable during db.close(): "
-                    f"user_id={user_id}, card_id={card_id}, error={exc}"
-                )
+            raise
+        if row is None:
+            return False
+        version, deleted, archived = row
+        if deleted or archived:
+            return False
+        try:
+            expected = int(expected_version) if expected_version is not None else None
+        except (TypeError, ValueError):
+            expected = None
+        return expected is None or int(version or 0) == expected
     except _KANBAN_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning(f"Kanban card indexability check failed: {exc}")
         return False
@@ -279,11 +309,13 @@ class KanbanDB:
         user_id: str,
         *,
         vector_search_factory: KanbanVectorSearchFactory | None = None,
+        existing_only: bool = False,
     ) -> None:
         """
         Initialize the KanbanDB instance.
 
         Args:
+            existing_only: Use the existing disk schema and prohibit SQLite file creation.
             db_path: Path to the SQLite database file. Must resolve within the
                 user-scoped database directory.
             user_id: The user ID for this database instance. In test context,
@@ -299,7 +331,11 @@ class KanbanDB:
         self.db_path, self._is_memory_db = _normalize_db_path(
             db_path,
             raw_user_id,
+            existing_only=existing_only,
         )
+        if existing_only and self._is_memory_db:
+            raise InputError("Existing-only maintenance requires a disk store")
+        self._existing_only = existing_only
         self._memory_conn: _KanbanMemoryConnection | None = None
         self._vector_search_factory = vector_search_factory
         self._vector_search = None
@@ -309,13 +345,14 @@ class KanbanDB:
         self._apply_limit_overrides()
 
         # Ensure directory exists
-        if not self._is_memory_db:
+        if not existing_only and not self._is_memory_db:
             db_dir = os.path.dirname(self.db_path)
             if db_dir:
                 os.makedirs(db_dir, exist_ok=True)
 
         # Initialize schema
-        self._ensure_schema()
+        if not existing_only:
+            self._ensure_schema()
         logger.debug(f"KanbanDB initialized for user {self.user_id} at {self.db_path}")
 
     def _apply_limit_overrides(self) -> None:
@@ -373,6 +410,8 @@ class KanbanDB:
                     f"Failed to set critical PRAGMA option {statement}: {e}"
                 ) from e
 
+        # Older cards can store local offsets or a space-separated UTC timestamp.
+        conn.create_function("tldw_utc_timestamp", 1, utc_iso_sort_key, deterministic=True)
         # Performance pragmas are best-effort; log failures for investigation.
         try:
             if enable_wal:
@@ -406,10 +445,18 @@ class KanbanDB:
                     self._memory_conn = conn
                 return self._memory_conn
 
-            conn = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
+            if self._existing_only:
+                # The store may have been removed after discovery. mode=rw
+                # makes the no-create guarantee apply to the actual SQLite open.
+                conn = sqlite3.connect(Path(self.db_path).as_uri() + "?mode=rw", uri=True, timeout=30, isolation_level=None)
+            else:
+                conn = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
             try:
-                self._configure_connection(conn)
-            except _KANBAN_NONCRITICAL_EXCEPTIONS:
+                if self._existing_only:
+                    self._configure_connection(conn, enable_wal=False)
+                else:
+                    self._configure_connection(conn)
+            except (KanbanDBError, *_KANBAN_NONCRITICAL_EXCEPTIONS):
                 conn.close()
                 raise
             return conn
@@ -424,18 +471,13 @@ class KanbanDB:
                 yield conn
 
     def _ensure_schema(self) -> None:
-        """Create all tables, indexes, and triggers if they don't exist."""
-        with self._lock:
-            conn = self._connect()
+        """Initialize or repair the versioned schema before serving Kanban operations."""
+        with self._lock, contextlib.closing(self._connect()) as conn:
             try:
-                conn.executescript(self._get_schema_sql())
-                conn.commit()
-                logger.debug("Kanban schema ensured")
-            except _KANBAN_NONCRITICAL_EXCEPTIONS as e:
+                ensure_kanban_schema(conn, self._get_schema_sql)
+            except (sqlite3.Error, *_KANBAN_NONCRITICAL_EXCEPTIONS) as e:
                 logger.error(f"Failed to ensure schema: {e}")
                 raise KanbanDBError(f"Schema creation failed: {e}") from e  # noqa: TRY003
-            finally:
-                conn.close()
 
     def close(self) -> None:
         """
@@ -480,7 +522,7 @@ class KanbanDB:
         self.close()
 
     def _get_schema_sql(self) -> str:
-        """Return the complete schema SQL."""
+        """Return the base tables and indexes installed by the Kanban schema migration."""
         return """
 -- Boards
 CREATE TABLE IF NOT EXISTS kanban_boards (
@@ -761,41 +803,6 @@ CREATE TABLE IF NOT EXISTS kanban_card_links (
 CREATE INDEX IF NOT EXISTS idx_card_links_card ON kanban_card_links(card_id);
 CREATE INDEX IF NOT EXISTS idx_card_links_linked ON kanban_card_links(linked_type, linked_id);
 
--- FTS5 for card search
-CREATE VIRTUAL TABLE IF NOT EXISTS kanban_cards_fts USING fts5(
-    title,
-    description,
-    content='kanban_cards',
-    content_rowid='id'
-);
-
--- Triggers for FTS sync (handles archive and soft delete)
--- Only index cards that are neither archived nor deleted
-DROP TRIGGER IF EXISTS kanban_cards_ai;
-CREATE TRIGGER kanban_cards_ai AFTER INSERT ON kanban_cards
-WHEN NEW.deleted = 0 AND NEW.archived = 0 BEGIN
-    INSERT INTO kanban_cards_fts(rowid, title, description)
-    VALUES (NEW.id, NEW.title, NEW.description);
-END;
-
-DROP TRIGGER IF EXISTS kanban_cards_ad;
-CREATE TRIGGER kanban_cards_ad AFTER DELETE ON kanban_cards BEGIN
-    INSERT INTO kanban_cards_fts(kanban_cards_fts, rowid, title, description)
-    VALUES ('delete', OLD.id, OLD.title, OLD.description);
-END;
-
--- Handle content updates, archive, and soft delete/restore
-DROP TRIGGER IF EXISTS kanban_cards_au;
-CREATE TRIGGER kanban_cards_au AFTER UPDATE ON kanban_cards BEGIN
-    -- Only remove old entry if it was previously indexed (not deleted and not archived)
-    INSERT INTO kanban_cards_fts(kanban_cards_fts, rowid, title, description)
-    SELECT 'delete', OLD.id, OLD.title, OLD.description
-    WHERE OLD.deleted = 0 AND OLD.archived = 0;
-    -- Only re-add if not deleted AND not archived
-    INSERT INTO kanban_cards_fts(rowid, title, description)
-    SELECT NEW.id, NEW.title, NEW.description
-    WHERE NEW.deleted = 0 AND NEW.archived = 0;
-END;
 """
 
     # =========================================================================
@@ -1693,6 +1700,34 @@ END;
 
                 return updated_state
 
+    def _project_workflow_card(
+        self,
+        conn: sqlite3.Connection,
+        card: sqlite3.Row,
+        list_id: int,
+        now: str,
+        *,
+        strict: bool,
+    ) -> None:
+        """Move on transition or approval, skipping a full list only for best-effort projections."""
+        try:
+            self._check_card_capacity(conn, list_id)
+        except InputError as exc:
+            if strict:
+                raise ConflictError("projection_failed", entity="card_workflow_state", entity_id=card["id"]) from exc
+            return
+
+        projected = conn.execute(
+            """
+            UPDATE kanban_cards
+            SET list_id = ?, version = version + 1, updated_at = ?
+            WHERE id = ? AND board_id = ? AND deleted = 0 AND archived = 0
+            """,
+            (list_id, now, card["id"], card["board_id"]),
+        )
+        if projected.rowcount != 1 and strict:
+            raise ConflictError("projection_failed", entity="card_workflow_state", entity_id=card["id"])
+
     def transition_card_workflow(
         self,
         *,
@@ -1750,7 +1785,7 @@ END;
                     (current_state["policy_id"],),
                 ).fetchone()
                 if policy_row and bool(policy_row["is_paused"]):
-                    raise ConflictError("policy_paused", entity="workflow_policy", entity_id=current_state["policy_id"])  # noqa: TRY003
+                    raise ConflictError("policy_paused", entity="workflow_policy", entity_id=current_state["policy_id"])
 
                 if int(current_state["version"]) != int(expected_version):
                     raise ConflictError("version_conflict", entity="card_workflow_state", entity_id=card_id)  # noqa: TRY003
@@ -1869,16 +1904,9 @@ END;
                     raise ConflictError("version_conflict", entity="card_workflow_state", entity_id=card_id)  # noqa: TRY003
 
                 if projected_list_id is not None and int(card_row["list_id"]) != projected_list_id:
-                    projected_update = conn.execute(
-                        """
-                        UPDATE kanban_cards
-                        SET list_id = ?, version = version + 1, updated_at = ?
-                        WHERE id = ? AND board_id = ? AND deleted = 0 AND archived = 0
-                        """,
-                        (projected_list_id, now, card_id, card_row["board_id"]),
+                    self._project_workflow_card(
+                        conn, card_row, projected_list_id, now, strict=bool(policy_row and policy_row["strict_projection"])
                     )
-                    if projected_update.rowcount != 1 and bool(policy_row["strict_projection"]):
-                        raise ConflictError("projection_failed", entity="card_workflow_state", entity_id=card_id)  # noqa: TRY003
 
                 updated_row = self._get_card_workflow_state_row(conn, card_id)
                 if not updated_row:
@@ -2009,7 +2037,7 @@ END;
                     (decision, reviewer_name, reason, now, card_id, transition_row["id"]),
                 )
                 if approval_update.rowcount != 1:
-                    raise ConflictError("approval_required", entity="card_workflow_state", entity_id=card_id)  # noqa: TRY003
+                    raise ConflictError("approval_required", entity="card_workflow_state", entity_id=card_id)
 
                 update_cur = conn.execute(
                     """
@@ -2029,16 +2057,9 @@ END;
                     raise ConflictError("version_conflict", entity="card_workflow_state", entity_id=card_id)  # noqa: TRY003
 
                 if projected_list_id is not None and int(card_row["list_id"]) != projected_list_id:
-                    projected_update = conn.execute(
-                        """
-                        UPDATE kanban_cards
-                        SET list_id = ?, version = version + 1, updated_at = ?
-                        WHERE id = ? AND board_id = ? AND deleted = 0 AND archived = 0
-                        """,
-                        (projected_list_id, now, card_id, card_row["board_id"]),
+                    self._project_workflow_card(
+                        conn, card_row, projected_list_id, now, strict=bool(policy_row and policy_row["strict_projection"])
                     )
-                    if projected_update.rowcount != 1 and bool(policy_row and policy_row["strict_projection"]):
-                        raise ConflictError("projection_failed", entity="card_workflow_state", entity_id=card_id)  # noqa: TRY003
 
                 updated_row = self._get_card_workflow_state_row(conn, card_id)
                 if not updated_row:
@@ -2264,7 +2285,10 @@ END;
         client_id: str,
         description: str | None = None,
         activity_retention_days: int | None = None,
-        metadata: dict[str, Any] | None = None
+        metadata: dict[str, Any] | None = None,
+        *,
+        archived: bool = False,
+        deleted: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new board.
@@ -2275,6 +2299,8 @@ END;
             description: Optional board description.
             activity_retention_days: Optional override for activity retention.
             metadata: Optional JSON metadata.
+            archived: Initial archive state for native imports.
+            deleted: Initial soft-deletion state for native imports.
 
         Returns:
             The created board as a dictionary.
@@ -2306,7 +2332,7 @@ END;
                     (self.user_id,)
                 )
                 count = cur.fetchone()["cnt"]
-                if count >= self.MAX_BOARDS_PER_USER:
+                if not deleted and count >= self.MAX_BOARDS_PER_USER:
                     raise InputError(f"Maximum boards ({self.MAX_BOARDS_PER_USER}) reached")  # noqa: TRY003
 
                 # Insert board
@@ -2314,11 +2340,12 @@ END;
                     """
                     INSERT INTO kanban_boards
                     (uuid, user_id, client_id, name, description, activity_retention_days,
-                     metadata, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     metadata, created_at, updated_at, archived, archived_at, deleted, deleted_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (board_uuid, self.user_id, client_id, name, description,
-                     activity_retention_days, metadata_json, now, now)
+                     activity_retention_days, metadata_json, now, now, archived, now if archived else None,
+                     deleted, now if deleted else None)
                 )
                 board_id = cur.lastrowid
 
@@ -2331,7 +2358,7 @@ END;
                 conn.commit()
 
                 # Fetch and return the created board
-                return self._get_board_by_id(conn, board_id)
+                return self._get_board_by_id(conn, board_id, include_deleted=deleted)
 
             except sqlite3.IntegrityError as e:
                 if "UNIQUE constraint" in str(e) and "client_id" in str(e):
@@ -2608,7 +2635,7 @@ END;
                 )
                 cur = conn.execute(sql, [*params, expected_version, expected_version])
                 if cur.rowcount != 1:
-                    raise ConflictError("Version conflict", entity="board", entity_id=board_id)  # noqa: TRY003
+                    raise ConflictError("Version conflict", entity="board", entity_id=board_id)
 
                 # Log activity
                 self._log_activity_internal(
@@ -2938,7 +2965,11 @@ END;
         board_id: int,
         name: str,
         client_id: str,
-        position: int | None = None
+        position: int | None = None,
+        *,
+        archived: bool = False,
+        deleted: bool = False,
+        _include_deleted_parent: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new list in a board.
@@ -2948,6 +2979,9 @@ END;
             name: List name.
             client_id: Client-generated unique ID.
             position: Optional position (defaults to end).
+            archived: Initial archive state for native imports.
+            deleted: Initial soft-deletion state for native imports.
+            _include_deleted_parent: Permit an owned tombstoned board during native import.
 
         Returns:
             The created list.
@@ -2968,7 +3002,7 @@ END;
             conn = self._connect()
             try:
                 # Verify board exists and belongs to user
-                board = self._get_board_by_id(conn, board_id)
+                board = self._get_board_by_id(conn, board_id, include_deleted=_include_deleted_parent)
                 if not board:
                     raise NotFoundError("Board not found", entity="board", entity_id=board_id)  # noqa: TRY003
 
@@ -2978,7 +3012,7 @@ END;
                     (board_id,)
                 )
                 count = cur.fetchone()["cnt"]
-                if count >= self.MAX_LISTS_PER_BOARD:
+                if not deleted and count >= self.MAX_LISTS_PER_BOARD:
                     raise InputError(f"Maximum lists ({self.MAX_LISTS_PER_BOARD}) per board reached")  # noqa: TRY003
 
                 # Get next position if not provided
@@ -2993,10 +3027,11 @@ END;
                 cur = conn.execute(
                     """
                     INSERT INTO kanban_lists
-                    (uuid, board_id, client_id, name, position, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (uuid, board_id, client_id, name, position, created_at, updated_at, archived, archived_at, deleted, deleted_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (list_uuid, board_id, client_id, name, position, now, now)
+                    (list_uuid, board_id, client_id, name, position, now, now, archived,
+                     now if archived else None, deleted, now if deleted else None)
                 )
                 list_id = cur.lastrowid
 
@@ -3008,7 +3043,7 @@ END;
 
                 conn.commit()
 
-                return self._get_list_by_id(conn, list_id)
+                return self._get_list_by_id(conn, list_id, include_deleted=deleted)
 
             except sqlite3.IntegrityError as e:
                 if "UNIQUE constraint" in str(e) and "client_id" in str(e):
@@ -3221,7 +3256,7 @@ END;
                 )
                 cur = conn.execute(sql, [*params, expected_version, expected_version])
                 if cur.rowcount != 1:
-                    raise ConflictError("Version conflict", entity="list", entity_id=list_id)  # noqa: TRY003
+                    raise ConflictError("Version conflict", entity="list", entity_id=list_id)
 
                 # Log activity with updated fields
                 updated_fields = []
@@ -3495,6 +3530,32 @@ END;
     # CARD OPERATIONS
     # =========================================================================
 
+    def _check_card_capacity(
+        self,
+        conn: sqlite3.Connection,
+        list_id: int,
+        *,
+        incoming: int = 1,
+        board_id: int | None = None,
+    ) -> None:
+        """Check incoming cards under the writer reservation. Only inserts consume board slots."""
+        if not incoming:
+            return
+        if board_id is not None:
+            board_count = conn.execute(
+                "SELECT COUNT(*) FROM kanban_cards WHERE board_id = ? AND deleted = 0",
+                (board_id,),
+            ).fetchone()[0]
+            if board_count + incoming > self.MAX_CARDS_PER_BOARD:
+                raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_BOARD}) per board reached")
+
+        list_count = conn.execute(
+            "SELECT COUNT(*) FROM kanban_cards WHERE list_id = ? AND deleted = 0",
+            (list_id,),
+        ).fetchone()[0]
+        if list_count + incoming > self.MAX_CARDS_PER_LIST:
+            raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_LIST}) per list reached")
+
     def create_card(
         self,
         list_id: int,
@@ -3505,7 +3566,12 @@ END;
         due_date: str | None = None,
         start_date: str | None = None,
         priority: str | None = None,
-        metadata: dict[str, Any] | None = None
+        metadata: dict[str, Any] | None = None,
+        *,
+        archived: bool = False,
+        due_complete: bool = False,
+        deleted: bool = False,
+        _include_deleted_parent: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new card in a list.
@@ -3520,6 +3586,10 @@ END;
             start_date: Optional start date (ISO format).
             priority: Optional priority ('low', 'medium', 'high', 'urgent').
             metadata: Optional JSON metadata.
+            archived: Initial archive state for native imports.
+            due_complete: Whether the due date has been marked complete.
+            deleted: Initial soft-deletion state for native imports.
+            _include_deleted_parent: Permit an owned tombstoned list during native import.
 
         Returns:
             The created card.
@@ -3536,38 +3606,25 @@ END;
         if priority and priority not in ('low', 'medium', 'high', 'urgent'):
             raise InputError("priority must be one of: low, medium, high, urgent")  # noqa: TRY003
 
+        # Native backups can contain unparseable legacy text. Preserve it on
+        # import while normalizing every valid due date before storage.
+        due_date = utc_iso_sort_key(due_date) or due_date or None
         card_uuid = _generate_uuid()
         now = _utcnow_iso()
         metadata_json = json.dumps(metadata) if metadata else None
         card: dict[str, Any] | None = None
 
-        with self._lock:
-            conn = self._connect()
+        with self._lock, self._transaction() as conn:
             try:
                 # Get list and board_id
-                lst = self._get_list_by_id(conn, list_id)
+                lst = self._get_list_by_id(conn, list_id, include_deleted=_include_deleted_parent)
                 if not lst:
                     raise NotFoundError("List not found", entity="list", entity_id=list_id)  # noqa: TRY003
 
                 board_id = lst["board_id"]
 
-                # Check card limit
-                cur = conn.execute(
-                    "SELECT COUNT(*) as cnt FROM kanban_cards WHERE board_id = ? AND deleted = 0",
-                    (board_id,)
-                )
-                board_count = cur.fetchone()["cnt"]
-                if board_count >= self.MAX_CARDS_PER_BOARD:
-                    raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_BOARD}) per board reached")  # noqa: TRY003
-
-                # Check list limit
-                cur = conn.execute(
-                    "SELECT COUNT(*) as cnt FROM kanban_cards WHERE list_id = ? AND deleted = 0",
-                    (list_id,)
-                )
-                count = cur.fetchone()["cnt"]
-                if count >= self.MAX_CARDS_PER_LIST:
-                    raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_LIST}) per list reached")  # noqa: TRY003
+                if not deleted:
+                    self._check_card_capacity(conn, list_id, board_id=board_id)
 
                 # Get next position if not provided
                 if position is None:
@@ -3582,11 +3639,13 @@ END;
                     """
                     INSERT INTO kanban_cards
                     (uuid, board_id, list_id, client_id, title, description, position,
-                     due_date, start_date, priority, metadata, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     due_date, start_date, priority, metadata, created_at, updated_at,
+                     archived, archived_at, due_complete, deleted, deleted_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (card_uuid, board_id, list_id, client_id, title, description, position,
-                     due_date, start_date, priority, metadata_json, now, now)
+                     due_date, start_date, priority, metadata_json, now, now, archived,
+                     now if archived else None, due_complete, deleted, now if deleted else None)
                 )
                 card_id = cur.lastrowid
 
@@ -3596,9 +3655,7 @@ END;
                     list_id=list_id, card_id=card_id, details={"title": title}
                 )
 
-                conn.commit()
-
-                card = self._get_card_by_id(conn, card_id)
+                card = self._get_card_by_id(conn, card_id, include_deleted=deleted)
 
             except sqlite3.IntegrityError as e:
                 if "UNIQUE constraint" in str(e) and "client_id" in str(e):
@@ -3608,8 +3665,6 @@ END;
                         entity_id=client_id
                     )
                 raise KanbanDBError(f"Database error: {e}") from e  # noqa: TRY003
-            finally:
-                conn.close()
 
         if card:
             self._sync_vector_index_for_card_id(card["id"])
@@ -3653,31 +3708,37 @@ END;
                     SELECT id, uuid, card_id, name, position, created_at, updated_at
                     FROM kanban_checklists
                     WHERE card_id = ?
-                    ORDER BY position ASC
+                    ORDER BY position ASC, id
                     """,
                     (card_id,),
                 ).fetchall()
 
-                checklists: list[dict[str, Any]] = []
-                for row in checklist_rows:
-                    checklist = self._row_to_checklist_dict(row)
+                checklists = [self._row_to_checklist_dict(row) for row in checklist_rows]
+                items_by_checklist: dict[int, list[dict[str, Any]]] = {cl["id"]: [] for cl in checklists}
+                if items_by_checklist:
                     item_rows = conn.execute(
                         """
                         SELECT id, uuid, checklist_id, name, position, checked, checked_at, created_at, updated_at
                         FROM kanban_checklist_items
-                        WHERE checklist_id = ?
-                        ORDER BY position ASC
+                        WHERE checklist_id IN (SELECT id FROM kanban_checklists WHERE card_id = ?)
+                        ORDER BY checklist_id, position, id
                         """,
-                        (checklist["id"],),
-                    ).fetchall()
-                    items = [self._row_to_checklist_item_dict(item) for item in item_rows]
+                        (card_id,),
+                    )
+                    for row in item_rows:
+                        items = items_by_checklist.get(row["checklist_id"])
+                        # A checklist created after the parent read belongs to the next projection.
+                        if items is not None:
+                            items.append(self._row_to_checklist_item_dict(row))
+
+                for checklist in checklists:
+                    items = items_by_checklist[checklist["id"]]
                     total = len(items)
                     checked = sum(1 for item in items if item["checked"])
                     checklist["items"] = items
                     checklist["total_items"] = total
                     checklist["checked_items"] = checked
                     checklist["progress_percent"] = round(checked / total * 100) if total > 0 else 0
-                    checklists.append(checklist)
 
                 card["checklists"] = checklists
 
@@ -3737,26 +3798,28 @@ END;
                     sql += " AND c.archived = 0 AND b.archived = 0 AND l.archived = 0"
 
                 cur = conn.execute(sql, params)
-                rows = cur.fetchall()
-
-                cards = []
-                for row in rows:
-                    card = self._row_to_card_dict(row)
-                    card["board_name"] = row["board_name"]
-                    card["list_name"] = row["list_name"]
-                    # Get labels for this card
-                    card["labels"] = self.get_card_labels(card["id"])
-                    cards.append(card)
-
-                return cards
+                return self._search_result_cards(conn, cur)
             finally:
                 conn.close()
+
+    def _search_result_cards(self, conn: sqlite3.Connection, rows: sqlite3.Cursor) -> list[dict[str, Any]]:
+        """Preserve the parent query order while batch-loading the result cards' labels."""
+        cards = []
+        for row in rows:
+            card = self._row_to_card_dict(row)
+            card["board_name"] = row["board_name"]
+            card["list_name"] = row["list_name"]
+            cards.append(card)
+        self._attach_card_labels(conn, cards)
+        return cards
 
     def _get_card_by_id(
         self,
         conn: sqlite3.Connection,
         card_id: int,
-        include_deleted: bool = False
+        include_deleted: bool = False,
+        *,
+        active_parents_only: bool = False,
     ) -> dict[str, Any] | None:
         """Internal method to get a card by ID."""
         sql = """
@@ -3770,6 +3833,13 @@ END;
         """
         params: list[Any] = [card_id, self.user_id]
 
+        if active_parents_only:
+            sql += """
+                AND b.deleted=0 AND b.archived=0 AND EXISTS (
+                    SELECT 1 FROM kanban_lists l WHERE l.id=c.list_id AND l.board_id=c.board_id
+                    AND l.deleted=0 AND l.archived=0
+                )
+            """
         if not include_deleted:
             sql += " AND c.deleted = 0"
 
@@ -3792,7 +3862,7 @@ END;
             "title": row["title"],
             "description": row["description"],
             "position": row["position"],
-            "due_date": row["due_date"],
+            "due_date": utc_iso_sort_key(row["due_date"]),
             "due_complete": bool(row["due_complete"]),
             "start_date": row["start_date"],
             "priority": row["priority"],
@@ -3806,7 +3876,7 @@ END;
             "metadata": json.loads(row["metadata"]) if row["metadata"] else None
         }
 
-    def _get_vector_search(self) -> Any | None:
+    def _get_vector_search(self) -> KanbanVectorSearch | None:
         """Return a cached KanbanVectorSearch instance when available."""
         with self._lock:
             if self._vector_search_initialized:
@@ -3833,7 +3903,7 @@ END;
             self._vector_search_initialized = True
             return self._vector_search
 
-    def get_vector_search(self) -> Any | None:
+    def get_vector_search(self) -> KanbanVectorSearch | None:
         """Expose vector search for API use."""
         return self._get_vector_search()
 
@@ -3871,7 +3941,7 @@ END;
         card_id: int,
     ) -> dict[str, Any] | None:
         """Fetch a card with labels and checklist items for vector indexing."""
-        card = self._get_card_by_id(conn, card_id, include_deleted=True)
+        card = self._get_card_by_id(conn, card_id, include_deleted=True, active_parents_only=True)
         if not card:
             return None
         card["labels"] = self._get_card_labels_for_index(conn, card_id)
@@ -4110,7 +4180,6 @@ END;
         rows = cur.fetchall()
 
         cards: list[dict[str, Any]] = []
-        card_ids: list[int] = []
         for row in rows:
             card = self._row_to_card_dict(row)
             card["checklist_count"] = int(row["checklist_count"] or 0)
@@ -4118,18 +4187,22 @@ END;
             card["checklist_complete"] = int(row["checklist_complete"] or 0)
             card["comment_count"] = int(row["comment_count"] or 0)
             cards.append(card)
-            card_ids.append(card["id"])
 
-        if not card_ids:
-            return cards
+        self._attach_card_labels(conn, cards)
+        return cards
 
+    def _attach_card_labels(self, conn: sqlite3.Connection, cards: list[dict[str, Any]]) -> None:
+        """Attach ordered labels to the selected cards on their existing scoped connection."""
+        if not cards:
+            return
+        card_ids = [card["id"] for card in cards]
         placeholders = ",".join("?" * len(card_ids))
         label_sql = """
             SELECT cl.card_id, l.id, l.uuid, l.board_id, l.name, l.color, l.created_at, l.updated_at
             FROM kanban_card_labels cl
             JOIN kanban_labels l ON l.id = cl.label_id
             WHERE cl.card_id IN ({placeholders})
-            ORDER BY l.name ASC
+            ORDER BY l.name ASC, l.id ASC
         """.format_map(locals())  # nosec B608
         label_rows = conn.execute(label_sql, card_ids).fetchall()
         labels_by_card: dict[int, list[dict[str, Any]]] = {}
@@ -4141,7 +4214,6 @@ END;
         for card in cards:
             card["labels"] = labels_by_card.get(card["id"], [])
 
-        return cards
 
     def update_card(
         self,
@@ -4188,7 +4260,7 @@ END;
 
                 if due_date is not None:
                     updates.append("due_date = ?")
-                    params.append(due_date if due_date else None)
+                    params.append(utc_iso_sort_key(due_date) or due_date or None)
 
                 if due_complete is not None:
                     updates.append("due_complete = ?")
@@ -4239,7 +4311,7 @@ END;
                 )
                 cur = conn.execute(sql, [*params, expected_version, expected_version])
                 if cur.rowcount != 1:
-                    raise ConflictError("Version conflict", entity="card", entity_id=card_id)  # noqa: TRY003
+                    raise ConflictError("Version conflict", entity="card", entity_id=card_id)
 
                 # Log activity
                 self._log_activity_internal(
@@ -4273,8 +4345,7 @@ END;
         """
         moved_card: dict[str, Any] | None = None
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 card = self._get_card_by_id(conn, card_id)
                 if not card:
                     raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
@@ -4286,6 +4357,9 @@ END;
                 # Verify target list is in the same board
                 if target_list["board_id"] != card["board_id"]:
                     raise InputError("Cannot move card to a list in a different board")  # noqa: TRY003
+
+                if card["list_id"] != target_list_id:
+                    self._check_card_capacity(conn, target_list_id)
 
                 # Get target position
                 if position is None:
@@ -4317,12 +4391,7 @@ END;
                     }
                 )
 
-                conn.commit()
-
                 moved_card = self._get_card_by_id(conn, card_id)
-
-            finally:
-                conn.close()
 
         if moved_card:
             self._sync_vector_index_for_card_id(card_id)
@@ -4350,8 +4419,7 @@ END;
             The copied card.
         """
         copied_card: dict[str, Any] | None = None
-        with self._lock:
-            conn = self._connect()
+        with self._lock, self._transaction() as conn:
             try:
                 card = self._get_card_by_id(conn, card_id)
                 if not card:
@@ -4365,22 +4433,7 @@ END;
                 if target_list["board_id"] != card["board_id"]:
                     raise InputError("Cannot copy card to a list in a different board")  # noqa: TRY003
 
-                # Enforce board and list limits
-                cur = conn.execute(
-                    "SELECT COUNT(*) as cnt FROM kanban_cards WHERE board_id = ? AND deleted = 0",
-                    (card["board_id"],)
-                )
-                board_count = cur.fetchone()["cnt"]
-                if board_count >= self.MAX_CARDS_PER_BOARD:
-                    raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_BOARD}) per board reached")  # noqa: TRY003
-
-                cur = conn.execute(
-                    "SELECT COUNT(*) as cnt FROM kanban_cards WHERE list_id = ? AND deleted = 0",
-                    (target_list_id,)
-                )
-                list_count = cur.fetchone()["cnt"]
-                if list_count >= self.MAX_CARDS_PER_LIST:
-                    raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_LIST}) per list reached")  # noqa: TRY003
+                self._check_card_capacity(conn, target_list_id, board_id=card["board_id"])
 
                 # Generate title if not provided
                 if new_title is None:
@@ -4433,8 +4486,6 @@ END;
                     }
                 )
 
-                conn.commit()
-
                 copied_card = self._get_card_by_id(conn, new_card_id)
 
             except sqlite3.IntegrityError as e:
@@ -4445,8 +4496,6 @@ END;
                         entity_id=new_client_id
                     )
                 raise KanbanDBError(f"Database error: {e}") from e  # noqa: TRY003
-            finally:
-                conn.close()
 
         if copied_card:
             self._sync_vector_index_for_card_id(copied_card["id"])
@@ -4622,6 +4671,89 @@ END;
     # SEARCH OPERATIONS
     # =========================================================================
 
+    @staticmethod
+    def _search_label_filter(label_ids: list[int] | None) -> tuple[str, list[int]]:
+        """SQL membership predicate shared by lexical and semantic search."""
+        if not label_ids:
+            return "", []
+        unique_ids = list(dict.fromkeys(label_ids))
+        placeholders = ",".join("?" for _ in unique_ids)
+        return (
+            f" AND c.id IN (SELECT card_id FROM kanban_card_labels WHERE label_id IN ({placeholders})"  # nosec B608
+            " GROUP BY card_id HAVING COUNT(DISTINCT label_id) = ?)",
+            [*unique_ids, len(unique_ids)],
+        )
+
+    @staticmethod
+    def _search_terms(query: str) -> tuple[str, str]:
+        """Literal phrase for FTS and escaped substring for archived SQLite rows."""
+        raw_query = query.strip()
+
+        # Escape FTS5 special characters by wrapping in double quotes
+        # FTS5 treats quoted strings as literal phrase matches
+        # First escape any internal double quotes
+        fts_escaped = raw_query.replace('"', '""')
+        fts_query = f'"{fts_escaped}"'
+
+        # Escape LIKE wildcards to prevent unexpected matches
+        escaped_query = raw_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like_pattern = f"%{escaped_query}%"
+
+        return fts_query, like_pattern
+
+    def search_card_id_batches(
+        self,
+        board_id: int | None,
+        label_ids: list[int] | None,
+        priority: str | None,
+        include_archived: bool,
+        batch_size: int,
+        exclude_query: str | None = None,
+    ) -> Iterator[list[int]]:
+        """Page through authoritative eligible IDs without holding a DB lock during vector queries."""
+        label_sql, label_values = self._search_label_filter(label_ids)
+        conditions = ["b.user_id = ?", "b.deleted = 0", "l.deleted = 0", "c.deleted = 0", "c.id > ?"]
+        values: list[int | str] = []
+        if board_id is not None:
+            conditions.append("c.board_id = ?")
+            values.append(board_id)
+        if priority:
+            conditions.append("c.priority = ?")
+            values.append(priority)
+        if not include_archived:
+            conditions.extend(("b.archived = 0", "l.archived = 0", "c.archived = 0"))
+        if exclude_query is not None:
+            fts_query, like_pattern = self._search_terms(exclude_query)
+            nonlexical = "c.id NOT IN (SELECT rowid FROM kanban_cards_fts WHERE kanban_cards_fts MATCH ?)"
+            if include_archived:
+                # search_cards uses LIKE for a card with any archived ancestor, FTS for active cards.
+                nonlexical = (
+                    "CASE WHEN c.archived = 1 OR b.archived = 1 OR l.archived = 1 THEN NOT "
+                    "(c.title LIKE ? ESCAPE '\\' OR coalesce(c.description, '') LIKE ? ESCAPE '\\') ELSE "
+                    + nonlexical
+                    + " END"
+                )
+                values.extend([like_pattern, like_pattern])
+            conditions.append(nonlexical)
+            values.append(fts_query)
+        sql = (
+            "SELECT c.id FROM kanban_cards c JOIN kanban_lists l ON c.list_id = l.id "  # nosec B608 - fixed clauses, bound values
+            "JOIN kanban_boards b ON c.board_id = b.id WHERE "
+            + " AND ".join(conditions)
+            + label_sql
+            + " ORDER BY c.id LIMIT ?"
+        )
+        last_id = 0
+        while True:
+            with self._lock, contextlib.closing(self._connect()) as conn:
+                ids = [row[0] for row in conn.execute(sql, [self.user_id, last_id, *values, *label_values, batch_size])]
+            if not ids:
+                return
+            yield ids
+            if len(ids) < batch_size:
+                return
+            last_id = ids[-1]
+
     def search_cards(
         self,
         query: str,
@@ -4630,7 +4762,9 @@ END;
         priority: str | None = None,
         include_archived: bool = False,
         limit: int = 50,
-        offset: int = 0
+        offset: int = 0,
+        *,
+        ids_only: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         """
         Search cards using FTS5.
@@ -4654,37 +4788,13 @@ END;
             conn = self._connect()
             try:
                 # Build the search query
-                raw_query = query.strip()
-
-                # Escape FTS5 special characters by wrapping in double quotes
-                # FTS5 treats quoted strings as literal phrase matches
-                # First escape any internal double quotes
-                fts_escaped = raw_query.replace('"', '""')
-                fts_query = f'"{fts_escaped}"'
-
-                # Escape LIKE wildcards to prevent unexpected matches
-                escaped_query = raw_query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                like_pattern = f"%{escaped_query}%"
+                fts_query, like_pattern = self._search_terms(query)
 
                 # Build label filter subquery if needed
-                label_filter_sql = ""
-                label_params: list[Any] = []
-                if label_ids and len(label_ids) > 0:
-                    label_placeholders = ",".join("?" * len(label_ids))
-                    label_filter_sql = """
-                        AND c.id IN (
-                            SELECT card_id
-                            FROM kanban_card_labels
-                            WHERE label_id IN ({label_placeholders})
-                            GROUP BY card_id
-                            HAVING COUNT(DISTINCT label_id) = ?
-                        )
-                    """.format_map(locals())  # nosec B608
-                    label_params.extend(label_ids)
-                    label_params.append(len(label_ids))
+                label_filter_sql, label_params = self._search_label_filter(label_ids)
 
                 # Build common filters
-                board_filter = "AND c.board_id = ?" if board_id else ""
+                board_filter = "AND c.board_id = ?" if board_id is not None else ""
                 priority_filter = "AND c.priority = ?" if priority else ""
                 active_board_filter = "AND b.archived = 0"
                 active_list_filter = "AND l.archived = 0"
@@ -4702,7 +4812,7 @@ END;
                             JOIN kanban_boards b ON c.board_id = b.id
                             JOIN kanban_lists l ON c.list_id = l.id
                             JOIN kanban_cards_fts fts ON c.id = fts.rowid
-                            WHERE b.user_id = ? AND c.deleted = 0 AND c.archived = 0
+                            WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0 AND c.archived = 0
                             {active_board_filter} {active_list_filter} {board_filter} {priority_filter} {label_filter_sql}
                             AND kanban_cards_fts MATCH ?
                             UNION
@@ -4711,14 +4821,14 @@ END;
                             FROM kanban_cards c
                             JOIN kanban_boards b ON c.board_id = b.id
                             JOIN kanban_lists l ON c.list_id = l.id
-                            WHERE b.user_id = ? AND c.deleted = 0
+                            WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0
                             {archived_scope_filter} {board_filter} {priority_filter} {label_filter_sql}
                             AND (c.title LIKE ? ESCAPE '\\' OR c.description LIKE ? ESCAPE '\\')
                         )
                     """.format_map(locals())  # nosec B608
                     # Build params: FTS part + archived LIKE part
                     count_params: list[Any] = [self.user_id]
-                    if board_id:
+                    if board_id is not None:
                         count_params.append(board_id)
                     if priority:
                         count_params.append(priority)
@@ -4726,7 +4836,7 @@ END;
                     count_params.append(fts_query)
                     # Archived part
                     count_params.append(self.user_id)
-                    if board_id:
+                    if board_id is not None:
                         count_params.append(board_id)
                     if priority:
                         count_params.append(priority)
@@ -4750,7 +4860,7 @@ END;
                             JOIN kanban_boards b ON c.board_id = b.id
                             JOIN kanban_lists l ON c.list_id = l.id
                             JOIN kanban_cards_fts fts ON c.id = fts.rowid
-                            WHERE b.user_id = ? AND c.deleted = 0 AND c.archived = 0
+                            WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0 AND c.archived = 0
                             {active_board_filter} {active_list_filter} {board_filter} {priority_filter} {label_filter_sql}
                             AND kanban_cards_fts MATCH ?
                             UNION
@@ -4764,15 +4874,15 @@ END;
                             FROM kanban_cards c
                             JOIN kanban_boards b ON c.board_id = b.id
                             JOIN kanban_lists l ON c.list_id = l.id
-                            WHERE b.user_id = ? AND c.deleted = 0
+                            WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0
                             {archived_scope_filter} {board_filter} {priority_filter} {label_filter_sql}
                             AND (c.title LIKE ? ESCAPE '\\' OR c.description LIKE ? ESCAPE '\\')
                         )
-                        ORDER BY search_rank, updated_at DESC
+                        ORDER BY search_rank, updated_at DESC, id
                         LIMIT ? OFFSET ?
                     """.format_map(locals())  # nosec B608
                     search_params: list[Any] = [self.user_id]
-                    if board_id:
+                    if board_id is not None:
                         search_params.append(board_id)
                     if priority:
                         search_params.append(priority)
@@ -4780,15 +4890,13 @@ END;
                     search_params.append(fts_query)
                     # Archived part
                     search_params.append(self.user_id)
-                    if board_id:
+                    if board_id is not None:
                         search_params.append(board_id)
                     if priority:
                         search_params.append(priority)
                     search_params.extend(label_params)
                     search_params.extend([like_pattern, like_pattern])
                     search_params.extend([limit, offset])
-
-                    cur = conn.execute(sql, search_params)
                 else:
                     # Simple FTS-only search for non-archived cards
                     count_sql = """
@@ -4797,12 +4905,12 @@ END;
                         JOIN kanban_boards b ON c.board_id = b.id
                         JOIN kanban_lists l ON c.list_id = l.id
                         JOIN kanban_cards_fts fts ON c.id = fts.rowid
-                        WHERE b.user_id = ? AND c.deleted = 0 AND c.archived = 0
+                        WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0 AND c.archived = 0
                         {active_board_filter} {active_list_filter} {board_filter} {priority_filter} {label_filter_sql}
                         AND kanban_cards_fts MATCH ?
                     """.format_map(locals())  # nosec B608
                     count_params = [self.user_id]
-                    if board_id:
+                    if board_id is not None:
                         count_params.append(board_id)
                     if priority:
                         count_params.append(priority)
@@ -4822,32 +4930,26 @@ END;
                         JOIN kanban_boards b ON c.board_id = b.id
                         JOIN kanban_lists l ON c.list_id = l.id
                         JOIN kanban_cards_fts fts ON c.id = fts.rowid
-                        WHERE b.user_id = ? AND c.deleted = 0 AND c.archived = 0
+                        WHERE b.user_id = ? AND b.deleted = 0 AND l.deleted = 0 AND c.deleted = 0 AND c.archived = 0
                         {active_board_filter} {active_list_filter} {board_filter} {priority_filter} {label_filter_sql}
                         AND kanban_cards_fts MATCH ?
-                        ORDER BY rank
+                        ORDER BY rank, c.id
                         LIMIT ? OFFSET ?
                     """.format_map(locals())  # nosec B608
                     search_params = [self.user_id]
-                    if board_id:
+                    if board_id is not None:
                         search_params.append(board_id)
                     if priority:
                         search_params.append(priority)
                     search_params.extend(label_params)
                     search_params.extend([fts_query, limit, offset])
 
-                    cur = conn.execute(sql, search_params)
+                if ids_only:
+                    cur = conn.execute("SELECT id FROM (" + sql + ")", search_params)  # nosec B608
+                    return [{"id": row[0]} for row in cur], total
 
-                results = []
-                for row in cur.fetchall():
-                    card = self._row_to_card_dict(row)
-                    card["board_name"] = row["board_name"]
-                    card["list_name"] = row["list_name"]
-                    # Get labels for this card
-                    card["labels"] = self.get_card_labels(card["id"])
-                    results.append(card)
-
-                return results, total
+                cur = conn.execute(sql, search_params)
+                return self._search_result_cards(conn, cur), total
 
             finally:
                 conn.close()
@@ -5206,7 +5308,9 @@ END;
                         return 0
 
                     retention_days = board.get("activity_retention_days") or self.DEFAULT_ACTIVITY_RETENTION_DAYS
-                    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).strftime("%Y-%m-%d %H:%M:%S")
+                    cutoff = _retention_cutoff(datetime.now(timezone.utc), retention_days)
+                    if cutoff is None:
+                        return 0
 
                     cur = conn.execute(
                         "DELETE FROM kanban_activities WHERE board_id = ? AND created_at < ?",
@@ -5227,7 +5331,9 @@ END;
                         retention_days = int(row["retention_days"]) if row["retention_days"] else self.DEFAULT_ACTIVITY_RETENTION_DAYS
                         if retention_days <= 0:
                             retention_days = self.DEFAULT_ACTIVITY_RETENTION_DAYS
-                        cutoff = (now - timedelta(days=retention_days)).strftime("%Y-%m-%d %H:%M:%S")
+                        cutoff = _retention_cutoff(now, retention_days)
+                        if cutoff is None:
+                            continue
                         cur = conn.execute(
                             "DELETE FROM kanban_activities WHERE board_id = ? AND created_at < ?",
                             (row["id"], cutoff)
@@ -5304,18 +5410,20 @@ END;
                     "SELECT COUNT(*) as cnt FROM kanban_cards WHERE list_id = ? AND deleted = 0 AND archived = 0",
                     (list_id,)
                 )
-                return cur.fetchone()["cnt"]
+                return int(cur.fetchone()["cnt"])
             finally:
                 conn.close()
 
-    def get_card_counts_for_list_ids(self, list_ids: list[int]) -> dict[int, int]:
-        """Get non-deleted, non-archived card counts for many lists in batched queries.
+    def get_card_counts_for_list_ids(
+        self, list_ids: list[int], *, board_id: int | None = None, include_archived: bool = False
+    ) -> dict[int, int]:
+        """Count visible cards across the owner's requested lists in batches.
 
         Lists with zero cards are present with value 0. An empty id list
         returns ``{}`` without querying.
         """
         unique_ids = list(dict.fromkeys(list_ids))
-        counts = {list_id: 0 for list_id in unique_ids}
+        counts = dict.fromkeys(unique_ids, 0)
         if not unique_ids:
             return counts
         with self._lock:
@@ -5325,10 +5433,12 @@ END;
                     chunk = unique_ids[start:start + 900]
                     placeholders = ",".join("?" * len(chunk))
                     cur = conn.execute(
-                        "SELECT list_id, COUNT(*) as cnt FROM kanban_cards "
-                        f"WHERE list_id IN ({placeholders}) AND deleted = 0 AND archived = 0 "  # nosec B608 - placeholders only; values bound
-                        "GROUP BY list_id",
-                        tuple(chunk),
+                        "SELECT c.list_id, COUNT(*) as cnt FROM kanban_cards c "
+                        "JOIN kanban_boards b ON b.id = c.board_id "
+                        f"WHERE c.list_id IN ({placeholders}) AND c.deleted = 0 "  # nosec B608 - placeholders only
+                        "AND b.user_id = ? AND (? IS NULL OR b.id = ?) "
+                        "AND (? OR c.archived = 0) GROUP BY c.list_id",
+                        (*chunk, self.user_id, board_id, board_id, include_archived),
                     )
                     for row in cur.fetchall():
                         counts[row["list_id"]] = row["cnt"]
@@ -5345,7 +5455,7 @@ END;
                     "SELECT COUNT(*) as cnt FROM kanban_cards WHERE board_id = ? AND deleted = 0",
                     (board_id,)
                 )
-                return cur.fetchone()["cnt"]
+                return int(cur.fetchone()["cnt"])
             finally:
                 conn.close()
 
@@ -5359,7 +5469,9 @@ END;
         Returns:
             Dictionary with counts of items purged per entity type.
         """
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days_old)).strftime("%Y-%m-%d %H:%M:%S")
+        cutoff = _retention_cutoff(datetime.now(timezone.utc), days_old)
+        if cutoff is None:
+            return {"cards": 0, "lists": 0, "boards": 0}
 
         with self._lock:
             conn = self._connect()
@@ -5406,7 +5518,9 @@ END;
         self,
         board_id: int,
         name: str,
-        color: str
+        color: str,
+        *,
+        _include_deleted_parent: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new label for a board.
@@ -5441,7 +5555,7 @@ END;
             conn = self._connect()
             try:
                 # Verify board exists and belongs to user
-                board = self._get_board_by_id(conn, board_id)
+                board = self._get_board_by_id(conn, board_id, include_deleted=_include_deleted_parent)
                 if not board:
                     raise NotFoundError("Board not found", entity="board", entity_id=board_id)  # noqa: TRY003
 
@@ -5669,113 +5783,57 @@ END;
             self._sync_vector_index_for_card_ids(affected_card_ids)
         return deleted
 
-    def assign_label_to_card(self, card_id: int, label_id: int) -> bool:
-        """
-        Assign a label to a card.
-
-        Args:
-            card_id: The card ID.
-            label_id: The label ID.
-
-        Returns:
-            True if assigned successfully.
-
-        Raises:
-            NotFoundError: If card or label not found.
-            InputError: If label doesn't belong to the card's board.
-        """
-        assigned = False
-        with self._lock:
-            conn = self._connect()
-            try:
-                # Get card
-                card = self._get_card_by_id(conn, card_id)
-                if not card:
-                    raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
-
-                # Get label
-                label = self._get_label_by_id(conn, label_id)
-                if not label:
-                    raise NotFoundError("Label not found", entity="label", entity_id=label_id)  # noqa: TRY003
-
-                # Verify label belongs to the same board as the card
-                if label["board_id"] != card["board_id"]:
-                    raise InputError("Label does not belong to the card's board")  # noqa: TRY003
-
-                # Insert (ignore if already exists)
-                now = _utcnow_iso()
-                try:
-                    conn.execute(
-                        "INSERT INTO kanban_card_labels (card_id, label_id, created_at) VALUES (?, ?, ?)",
-                        (card_id, label_id, now)
-                    )
-
-                    # Log activity
-                    self._log_activity_internal(
-                        conn, card["board_id"], "label_assigned", "card", entity_id=card_id,
-                        list_id=card["list_id"], card_id=card_id,
-                        details={"label_id": label_id, "label_name": label["name"]}
-                    )
-
-                    conn.commit()
-                    assigned = True
-                except sqlite3.IntegrityError:
-                    # Already exists, that's fine
-                    pass
-
-            finally:
-                conn.close()
-
-        if assigned:
-            self._sync_vector_index_for_card_id(card_id)
-        return assigned
+    def assign_label_to_card(self, card_id: int, label_id: int, *, _include_deleted_parent: bool = False) -> bool:
+        """Assign a label on the card's board, returning False for an existing link."""
+        return self._change_card_label(card_id, label_id, assign=True, include_deleted=_include_deleted_parent)
 
     def remove_label_from_card(self, card_id: int, label_id: int) -> bool:
-        """
-        Remove a label from a card.
+        """Remove an owned label link, including invalid links left by older bulk operations."""
+        return self._change_card_label(card_id, label_id, assign=False)
 
-        Args:
-            card_id: The card ID.
-            label_id: The label ID.
+    def _change_card_label(
+        self, card_id: int, label_id: int, *, assign: bool, include_deleted: bool = False
+    ) -> bool:
+        """Validate a single link and persist its activity in the same transaction."""
+        with self._lock, self._transaction() as conn:
+            card = self._get_card_by_id(conn, card_id, include_deleted=include_deleted)
+            if not card:
+                raise NotFoundError("Card not found", entity="card", entity_id=card_id)
+            label = self._get_label_by_id(conn, label_id)
+            if not label:
+                if not assign:
+                    return False
+                raise NotFoundError("Label not found", entity="label", entity_id=label_id)
+            if assign and label["board_id"] != card["board_id"]:
+                raise InputError("Label does not belong to the card's board")
 
-        Returns:
-            True if removed, False if the association didn't exist.
-        """
-        removed = False
-        with self._lock:
-            conn = self._connect()
-            try:
-                # Verify card belongs to user
-                card = self._get_card_by_id(conn, card_id)
-                if not card:
-                    raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
+            if assign:
+                changed = self._insert_card_label(conn, card_id, label_id, _utcnow_iso())
+            else:
+                changed = conn.execute(
+                    "DELETE FROM kanban_card_labels WHERE card_id = ? AND label_id = ?", (card_id, label_id)
+                ).rowcount > 0
+            if not changed:
+                return False
+            self._log_activity_internal(
+                conn, card["board_id"], "label_assigned" if assign else "label_removed", "card",
+                entity_id=card_id, list_id=card["list_id"], card_id=card_id,
+                details={"label_id": label_id, "label_name": label["name"]},
+            )
 
-                # Get label info for activity log
-                label = self._get_label_by_id(conn, label_id)
+        self._sync_vector_index_for_card_id(card_id)
+        return True
 
-                cur = conn.execute(
-                    "DELETE FROM kanban_card_labels WHERE card_id = ? AND label_id = ?",
-                    (card_id, label_id)
-                )
-
-                if cur.rowcount > 0 and label:
-                    # Log activity
-                    self._log_activity_internal(
-                        conn, card["board_id"], "label_removed", "card", entity_id=card_id,
-                        list_id=card["list_id"], card_id=card_id,
-                        details={"label_id": label_id, "label_name": label["name"]}
-                    )
-
-                conn.commit()
-
-                removed = cur.rowcount > 0
-
-            finally:
-                conn.close()
-
-        if removed:
-            self._sync_vector_index_for_card_id(card_id)
-        return removed
+    @staticmethod
+    def _insert_card_label(conn: sqlite3.Connection, card_id: int, label_id: int, now: str) -> bool:
+        """Only an existing association is a benign conflict."""
+        return conn.execute(
+            """
+            INSERT INTO kanban_card_labels (card_id, label_id, created_at) VALUES (?, ?, ?)
+            ON CONFLICT(card_id, label_id) DO NOTHING
+            """,
+            (card_id, label_id, now),
+        ).rowcount > 0
 
     def get_card_labels(self, card_id: int) -> list[dict[str, Any]]:
         """Get all labels assigned to a card."""
@@ -5808,7 +5866,9 @@ END;
         self,
         card_id: int,
         name: str,
-        position: int | None = None
+        position: int | None = None,
+        *,
+        _include_deleted_parent: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new checklist for a card.
@@ -5836,7 +5896,7 @@ END;
             conn = self._connect()
             try:
                 # Verify card exists and belongs to user
-                card = self._get_card_by_id(conn, card_id)
+                card = self._get_card_by_id(conn, card_id, include_deleted=_include_deleted_parent)
                 if not card:
                     raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
 
@@ -6118,7 +6178,9 @@ END;
         checklist_id: int,
         name: str,
         position: int | None = None,
-        checked: bool = False
+        checked: bool = False,
+        *,
+        _include_deleted_parent: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new checklist item.
@@ -6172,7 +6234,7 @@ END;
                 checked_at = now if checked else None
 
                 # Get the card for activity logging
-                card = self._get_card_by_id(conn, checklist["card_id"])
+                card = self._get_card_by_id(conn, checklist["card_id"], include_deleted=_include_deleted_parent)
                 card_id = checklist["card_id"]
 
                 # Insert item
@@ -6463,7 +6525,10 @@ END;
     def create_comment(
         self,
         card_id: int,
-        content: str
+        content: str,
+        *,
+        deleted: bool = False,
+        _include_deleted_parent: bool = False,
     ) -> dict[str, Any]:
         """
         Create a new comment on a card.
@@ -6489,7 +6554,7 @@ END;
             conn = self._connect()
             try:
                 # Verify card exists and belongs to user
-                card = self._get_card_by_id(conn, card_id)
+                card = self._get_card_by_id(conn, card_id, include_deleted=_include_deleted_parent)
                 if not card:
                     raise NotFoundError("Card not found", entity="card", entity_id=card_id)  # noqa: TRY003
 
@@ -6499,16 +6564,16 @@ END;
                     (card_id,)
                 )
                 count = cur.fetchone()["cnt"]
-                if count >= self.MAX_COMMENTS_PER_CARD:
+                if not deleted and count >= self.MAX_COMMENTS_PER_CARD:
                     raise InputError(f"Maximum comments ({self.MAX_COMMENTS_PER_CARD}) per card reached")  # noqa: TRY003
 
                 # Insert comment
                 cur = conn.execute(
                     """
-                    INSERT INTO kanban_comments (uuid, card_id, user_id, content, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO kanban_comments (uuid, card_id, user_id, content, created_at, updated_at, deleted)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (comment_uuid, card_id, self.user_id, content, now, now)
+                    (comment_uuid, card_id, self.user_id, content, now, now, deleted)
                 )
                 comment_id = cur.lastrowid
 
@@ -6521,7 +6586,7 @@ END;
 
                 conn.commit()
 
-                return self._get_comment_by_id(conn, comment_id)
+                return self._get_comment_by_id(conn, comment_id, include_deleted=deleted)
 
             finally:
                 conn.close()
@@ -6741,127 +6806,107 @@ END;
         Raises:
             NotFoundError: If board not found.
         """
-        with self._lock:
-            conn = self._connect()
-            try:
-                # Get the board
-                board = self._get_board_by_id(conn, board_id, include_deleted=include_deleted)
-                if not board:
-                    raise NotFoundError("Board not found", entity="board", entity_id=board_id)  # noqa: TRY003
+        with self._lock, contextlib.closing(self._connect()) as conn, conn:
+            # In autocommit mode SELECT alone does not pin a snapshot across queries.
+            conn.execute("BEGIN")
+            board = self._get_board_by_id(conn, board_id, include_deleted=include_deleted)
+            if board is None:
+                raise NotFoundError("Board not found", entity="board", entity_id=board_id)
 
-                # Build export structure
-                export_data = {
-                    "format": "tldw_kanban_v1",
-                    "exported_at": _utcnow_iso(),
-                    "board": {
-                        "uuid": board["uuid"],
-                        "name": board["name"],
-                        "description": board["description"],
-                        "metadata": board["metadata"],
-                        "archived": board["archived"],
-                        "created_at": board["created_at"],
-                    },
-                    "labels": [],
-                    "lists": [],
-                }
+            def export_fields(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+                fields = dict(row)
+                for key in ("archived", "due_complete", "checked"):
+                    if key in fields:
+                        fields[key] = bool(fields[key])
+                if "deleted" in fields:
+                    if include_deleted:
+                        fields["deleted"] = bool(fields["deleted"])
+                    else:
+                        del fields["deleted"]
+                return fields
 
-                # Export labels
-                labels = self.list_labels(board_id)
-                for label in labels:
-                    export_data["labels"].append({
-                        "uuid": label["uuid"],
-                        "name": label["name"],
-                        "color": label["color"],
-                        "created_at": label["created_at"],
-                    })
+            board_fields = ("uuid", "name", "description", "metadata", "archived", "created_at", "deleted")
+            labels = conn.execute(
+                "SELECT uuid, name, color, created_at FROM kanban_labels WHERE board_id=? ORDER BY name, id",
+                (board_id,),
+            )
+            result = {
+                "format": "tldw_kanban_v1", "exported_at": _utcnow_iso(),
+                "board": export_fields({key: board[key] for key in board_fields}),
+                "labels": [dict(row) for row in labels], "lists": [],
+            }
+            if board["archived"] and not include_archived:
+                return result
 
-                # Build label ID -> UUID mapping for cards
-                label_id_to_uuid = {label["id"]: label["uuid"] for label in labels}
+            params = {"board": board_id, "archived": include_archived, "deleted": include_deleted}
+            lists = {}
+            for row in conn.execute(
+                """SELECT id, uuid, client_id, name, position, archived, deleted, created_at
+                   FROM kanban_lists WHERE board_id=:board AND (:archived OR archived=0) AND (:deleted OR deleted=0)
+                   ORDER BY position, id""", params,
+            ):
+                item = export_fields(row)
+                lists[item.pop("id")] = item
+                item["cards"] = []
+                result["lists"].append(item)
 
-                # Export lists
-                lists = self.list_lists(board_id, include_archived=include_archived, include_deleted=include_deleted)
-                for lst in lists:
-                    list_export = {
-                        "uuid": lst["uuid"],
-                        "client_id": lst["client_id"],
-                        "name": lst["name"],
-                        "position": lst["position"],
-                        "archived": lst["archived"],
-                        "created_at": lst["created_at"],
-                        "cards": [],
-                    }
+            # Every child collection uses the same visible-card scope, including its parent list.
+            visible_cards = """
+                WITH visible_cards AS (
+                    SELECT c.* FROM kanban_cards c JOIN kanban_lists l ON l.id=c.list_id
+                    WHERE c.board_id=:board AND l.board_id=:board
+                      AND (:archived OR (c.archived=0 AND l.archived=0))
+                      AND (:deleted OR (c.deleted=0 AND l.deleted=0))
+                )
+            """
+            def visible_rows(projection: str) -> sqlite3.Cursor:
+                # Only static projections below supply SQL. All filters use named bindings.
+                return conn.execute(visible_cards + projection, params)
 
-                    # Export cards in this list
-                    cards = self.list_cards(lst["id"], include_archived=include_archived, include_deleted=include_deleted)
-                    for card in cards:
-                        card_export = {
-                            "uuid": card["uuid"],
-                            "client_id": card["client_id"],
-                            "title": card["title"],
-                            "description": card["description"],
-                            "position": card["position"],
-                            "due_date": card["due_date"],
-                            "due_complete": card["due_complete"],
-                            "start_date": card["start_date"],
-                            "priority": card["priority"],
-                            "archived": card["archived"],
-                            "metadata": card["metadata"],
-                            "created_at": card["created_at"],
-                            "label_uuids": [],
-                            "checklists": [],
-                            "comments": [],
-                        }
+            cards = {}
+            for row in visible_rows("""
+                SELECT id, list_id, uuid, client_id, title, description, position, due_date, due_complete,
+                       start_date, priority, archived, deleted, metadata, created_at
+                FROM visible_cards ORDER BY list_id, position, id
+            """):
+                card = export_fields(row)
+                cards[card.pop("id")] = card
+                lists[card.pop("list_id")]["cards"].append(card)
+                card["metadata"] = json.loads(card["metadata"]) if card["metadata"] else None
+                card.update(label_uuids=[], checklists=[], comments=[])
 
-                        # Get card labels
-                        card_labels = self.get_card_labels(card["id"])
-                        card_export["label_uuids"] = [
-                            label_id_to_uuid.get(lbl["id"], lbl["uuid"])
-                            for lbl in card_labels
-                        ]
+            for row in visible_rows("""
+                SELECT c.id, l.uuid FROM visible_cards c JOIN kanban_card_labels cl ON cl.card_id=c.id
+                JOIN kanban_labels l ON l.id=cl.label_id AND l.board_id=:board ORDER BY c.id, l.name, l.id
+            """):
+                cards[row["id"]]["label_uuids"].append(row["uuid"])
 
-                        # Get checklists with items
-                        checklists = self.list_checklists(card["id"])
-                        for checklist in checklists:
-                            checklist_export = {
-                                "uuid": checklist["uuid"],
-                                "name": checklist["name"],
-                                "position": checklist["position"],
-                                "created_at": checklist["created_at"],
-                                "items": [],
-                            }
+            checklists = {}
+            for row in visible_rows("""
+                SELECT k.card_id, k.id, k.uuid, k.name, k.position, k.created_at FROM visible_cards c
+                JOIN kanban_checklists k ON k.card_id=c.id ORDER BY k.card_id, k.position, k.id
+            """):
+                checklist = dict(row)
+                checklists[checklist.pop("id")] = checklist
+                cards[checklist.pop("card_id")]["checklists"].append(checklist)
+                checklist["items"] = []
 
-                            # Get checklist items
-                            items = self.list_checklist_items(checklist["id"])
-                            for item in items:
-                                checklist_export["items"].append({
-                                    "uuid": item["uuid"],
-                                    "name": item["name"],
-                                    "position": item["position"],
-                                    "checked": item["checked"],
-                                    "checked_at": item["checked_at"],
-                                    "created_at": item["created_at"],
-                                })
+            for row in visible_rows("""
+                SELECT i.checklist_id, i.uuid, i.name, i.position, i.checked, i.checked_at, i.created_at
+                FROM visible_cards c JOIN kanban_checklists k ON k.card_id=c.id
+                JOIN kanban_checklist_items i ON i.checklist_id=k.id ORDER BY i.checklist_id, i.position, i.id
+            """):
+                item = export_fields(row)
+                checklists[item.pop("checklist_id")]["items"].append(item)
 
-                            card_export["checklists"].append(checklist_export)
-
-                        # Get comments (exclude deleted by default)
-                        comments, _ = self.list_comments(card["id"], include_deleted=include_deleted)
-                        for comment in comments:
-                            card_export["comments"].append({
-                                "uuid": comment["uuid"],
-                                "content": comment["content"],
-                                "created_at": comment["created_at"],
-                                "updated_at": comment["updated_at"],
-                            })
-
-                        list_export["cards"].append(card_export)
-
-                    export_data["lists"].append(list_export)
-
-                return export_data
-
-            finally:
-                conn.close()
+            for row in visible_rows("""
+                SELECT m.card_id, m.uuid, m.content, m.created_at, m.updated_at, m.deleted FROM visible_cards c
+                JOIN kanban_comments m ON m.card_id=c.id WHERE :deleted OR m.deleted=0
+                ORDER BY m.card_id, m.created_at DESC, m.id
+            """):
+                comment = export_fields(row)
+                cards[comment.pop("card_id")]["comments"].append(comment)
+            return result
 
     def import_board(
         self,
@@ -7137,7 +7182,9 @@ END;
             name=board_name or board_data.get("name", "Imported Board"),
             client_id=board_client_id or _generate_uuid(),
             description=board_data.get("description"),
-            metadata=board_data.get("metadata")
+            metadata=board_data.get("metadata"),
+            archived=bool(self._coerce_bool_int(board_data.get("archived"))),
+            deleted=bool(self._coerce_bool_int(board_data.get("deleted"))),
         )
         board_id = new_board["id"]
 
@@ -7159,7 +7206,8 @@ END;
                 label = self.create_label(
                     board_id=board_id,
                     name=label_data.get("name", "Unnamed Label"),
-                    color=label_data.get("color", "gray")
+                    color=label_data.get("color", "gray"),
+                    _include_deleted_parent=new_board["deleted"],
                 )
                 label_uuid_to_id[label_data.get("uuid", "")] = label["id"]
                 import_stats["labels_imported"] += 1
@@ -7173,7 +7221,10 @@ END;
                     board_id=board_id,
                     name=list_data.get("name", "Unnamed List"),
                     client_id=list_data.get("client_id") or _generate_uuid(),
-                    position=list_data.get("position")
+                    position=list_data.get("position"),
+                    archived=bool(self._coerce_bool_int(list_data.get("archived"))),
+                    deleted=bool(self._coerce_bool_int(list_data.get("deleted"))),
+                    _include_deleted_parent=new_board["deleted"],
                 )
                 import_stats["lists_imported"] += 1
 
@@ -7189,7 +7240,11 @@ END;
                             due_date=card_data.get("due_date"),
                             start_date=card_data.get("start_date"),
                             priority=card_data.get("priority"),
-                            metadata=card_data.get("metadata")
+                            metadata=card_data.get("metadata"),
+                            archived=bool(self._coerce_bool_int(card_data.get("archived"))),
+                            deleted=bool(self._coerce_bool_int(card_data.get("deleted"))),
+                            due_complete=bool(self._coerce_bool_int(card_data.get("due_complete"))),
+                            _include_deleted_parent=new_list["deleted"],
                         )
                         import_stats["cards_imported"] += 1
 
@@ -7197,7 +7252,9 @@ END;
                         for label_uuid in card_data.get("label_uuids", []):
                             if label_uuid in label_uuid_to_id:
                                 with contextlib.suppress(_KANBAN_NONCRITICAL_EXCEPTIONS):
-                                    self.assign_label_to_card(new_card["id"], label_uuid_to_id[label_uuid])
+                                    self.assign_label_to_card(
+                                        new_card["id"], label_uuid_to_id[label_uuid], _include_deleted_parent=new_card["deleted"],
+                                    )
 
                         # Import checklists
                         for checklist_data in card_data.get("checklists", []):
@@ -7205,7 +7262,8 @@ END;
                                 new_checklist = self.create_checklist(
                                     card_id=new_card["id"],
                                     name=checklist_data.get("name", "Checklist"),
-                                    position=checklist_data.get("position")
+                                    position=checklist_data.get("position"),
+                                    _include_deleted_parent=new_card["deleted"],
                                 )
                                 import_stats["checklists_imported"] += 1
 
@@ -7216,7 +7274,8 @@ END;
                                             checklist_id=new_checklist["id"],
                                             name=item_data.get("name", "Item"),
                                             position=item_data.get("position"),
-                                            checked=item_data.get("checked", False)
+                                            checked=item_data.get("checked", False),
+                                            _include_deleted_parent=new_card["deleted"],
                                         )
                                         import_stats["checklist_items_imported"] += 1
                                     except _KANBAN_NONCRITICAL_EXCEPTIONS as e:
@@ -7229,7 +7288,9 @@ END;
                             try:
                                 self.create_comment(
                                     card_id=new_card["id"],
-                                    content=comment_data.get("content", "")
+                                    content=comment_data.get("content", ""),
+                                    deleted=bool(self._coerce_bool_int(comment_data.get("deleted"))),
+                                    _include_deleted_parent=new_card["deleted"],
                                 )
                                 import_stats["comments_imported"] += 1
                             except _KANBAN_NONCRITICAL_EXCEPTIONS as e:
@@ -7251,7 +7312,7 @@ END;
         )
 
         return {
-            "board": self.get_board(board_id),
+            "board": self.get_board(board_id, include_deleted=new_board["deleted"]),
             "import_stats": import_stats
         }
 
@@ -7452,10 +7513,8 @@ END;
         if not card_ids:
             return {"success": True, "moved_count": 0, "cards": []}
 
-        moved_cards: list[dict[str, Any]] = []
         with self._lock:
-            conn = self._connect()
-            try:
+            with self._transaction() as conn:
                 # Verify target list exists
                 target_list = self._get_list_by_id(conn, target_list_id)
                 if not target_list:
@@ -7472,17 +7531,19 @@ END;
                     """.format_map(locals()),  # nosec B608
                     card_ids
                 )
-                cards = cur.fetchall()
+                cards = {row["id"]: row for row in cur}
 
                 if len(cards) != len(card_ids):
-                    found_ids = {c["id"] for c in cards}
-                    missing = set(card_ids) - found_ids
+                    missing = set(card_ids) - cards.keys()
                     raise NotFoundError(f"Cards not found: {missing}", entity="card")  # noqa: TRY003
 
                 # Verify all cards are from the same board as target list
-                for card in cards:
+                for card in cards.values():
                     if card["board_id"] != board_id:
                         raise InputError(f"Card {card['id']} is not in the same board as the target list")  # noqa: TRY003
+
+                incoming = sum(card["list_id"] != target_list_id for card in cards.values())
+                self._check_card_capacity(conn, target_list_id, incoming=incoming)
 
                 # Determine starting position
                 if start_position is None:
@@ -7494,9 +7555,8 @@ END;
 
                 # Move cards
                 now = _utcnow_iso()
-                moved_cards = []
                 for i, card_id in enumerate(card_ids):
-                    old_list_id = next(c["list_id"] for c in cards if c["id"] == card_id)
+                    card = cards[card_id]
                     new_position = start_position + i
 
                     conn.execute(
@@ -7509,21 +7569,28 @@ END;
                     )
 
                     # Log activity for each card
-                    card_title = next(c["title"] for c in cards if c["id"] == card_id)
                     self._log_activity_internal(
                         conn, board_id, "card_moved", "card", entity_id=card_id,
                         list_id=target_list_id, card_id=card_id,
-                        details={"from_list_id": old_list_id, "to_list_id": target_list_id, "title": card_title}
+                        details={
+                            "from_list_id": card["list_id"],
+                            "to_list_id": target_list_id,
+                            "title": card["title"],
+                        },
                     )
 
-                conn.commit()
-
-                # Fetch updated cards
-                for card_id in card_ids:
-                    moved_cards.append(self._get_card_by_id(conn, card_id))
-
-            finally:
-                conn.close()
+                # IN results have no defined order. Hydrate once, then restore request order.
+                rows = conn.execute(
+                    f"""
+                    SELECT * FROM kanban_cards
+                    WHERE id IN ({placeholders}) AND board_id = ? AND deleted = 0
+                    """,  # nosec B608 - placeholders contain only bound parameter markers
+                    (*card_ids, board_id),
+                )
+                updated = {row["id"]: self._row_to_card_dict(row) for row in rows}
+                if len(updated) != len(card_ids):
+                    raise KanbanDBError("Moved cards could not be loaded")
+                moved_cards = [updated[card_id] for card_id in card_ids]
 
         self._sync_vector_index_for_card_ids(card_ids)
         return {
@@ -7684,132 +7751,100 @@ END;
         self,
         card_ids: list[int],
         add_label_ids: list[int] | None = None,
-        remove_label_ids: list[int] | None = None
+        remove_label_ids: list[int] | None = None,
     ) -> dict[str, Any]:
-        """
-        Add and/or remove labels from multiple cards.
+        """Apply same-board labels atomically and count each changed card once.
 
-        Args:
-            card_ids: List of card IDs.
-            add_label_ids: Label IDs to add to all cards.
-            remove_label_ids: Label IDs to remove from all cards.
-
-        Returns:
-            Dict with success status and updated count.
+        Additions take precedence over removals, as in remove-then-add order.
+        A label already in its requested final state is a no-op.
         """
-        if not card_ids:
+        additions = dict.fromkeys(add_label_ids or [])
+        removals = dict.fromkeys(label for label in remove_label_ids or [] if label not in additions)
+        if not card_ids or not (additions or removals):
             return {"success": True, "updated_count": 0}
 
-        add_label_ids = add_label_ids or []
-        remove_label_ids = remove_label_ids or []
-
-        if not add_label_ids and not remove_label_ids:
-            return {"success": True, "updated_count": 0}
-
-        result: dict[str, Any] = {}
-        with self._lock:
-            conn = self._connect()
-            try:
-                # Get all cards and verify they exist
-                placeholders = ",".join("?" * len(card_ids))
-                cur = conn.execute(
-                    """
-                    SELECT c.id, c.board_id, c.title FROM kanban_cards c
-                    JOIN kanban_boards b ON b.id = c.board_id
-                    WHERE c.id IN ({placeholders}) AND c.deleted = 0
-                      AND b.user_id = ? AND b.deleted = 0
-                    """.format_map(locals()),  # nosec B608
-                    [*card_ids, self.user_id]
-                )
-                cards = cur.fetchall()
-
-                if len(cards) != len(card_ids):
-                    found_ids = {c["id"] for c in cards}
-                    missing = set(card_ids) - found_ids
-                    raise NotFoundError(f"Cards not found: {missing}", entity="card")  # noqa: TRY003
-
-                # Get unique board IDs
-                board_ids = {c["board_id"] for c in cards}
-
-                # Each supplied label will be applied to every card in the batch.
-                if len(board_ids) != 1:
-                    raise InputError("All cards must belong to the same board")
-
-                # Verify labels belong to the same board as the cards
-                all_label_ids = set(add_label_ids) | set(remove_label_ids)
-                if all_label_ids:
-                    label_placeholders = ",".join("?" * len(all_label_ids))
-                    cur = conn.execute(
-                        f"SELECT id, board_id, name FROM kanban_labels WHERE id IN ({label_placeholders})",  # nosec B608
-                        list(all_label_ids)
+        changed_ids: list[int] = []
+        with self._lock, self._transaction() as conn:
+            cards, labels = self._bulk_label_targets(conn, set(card_ids), set(additions) | set(removals))
+            remove_slots = ",".join("?" * len(removals))
+            now = _utcnow_iso()
+            for card in cards:
+                card_id = card["id"]
+                changes: list[tuple[str, int]] = []
+                if removals:
+                    # Read the affected IDs under the writer lock for SQLite versions without RETURNING.
+                    params = [card_id, *removals]
+                    where = f"card_id = ? AND label_id IN ({remove_slots})"
+                    current = conn.execute(
+                        f"SELECT label_id FROM kanban_card_labels WHERE {where}", params  # nosec B608
                     )
-                    labels = {row["id"]: row for row in cur.fetchall()}
+                    changes.extend(("label_removed", row["label_id"]) for row in current)
+                    if changes:
+                        conn.execute(f"DELETE FROM kanban_card_labels WHERE {where}", params)  # nosec B608
+                for label_id in additions:
+                    if self._insert_card_label(conn, card_id, label_id, now):
+                        changes.append(("label_assigned", label_id))
 
-                    for label_id in all_label_ids:
-                        if label_id not in labels:
-                            raise NotFoundError(f"Label {label_id} not found", entity="label", entity_id=label_id)  # noqa: TRY003
-                        if labels[label_id]["board_id"] not in board_ids:
-                            raise InputError(f"Label {label_id} does not belong to the same board as the cards")  # noqa: TRY003
+                if not changes:
+                    continue
+                for action, label_id in changes:
+                    self._log_activity_internal(
+                        conn, card["board_id"], action, "card", entity_id=card_id,
+                        list_id=card["list_id"], card_id=card_id,
+                        details={
+                            "label_id": label_id,
+                            "label_name": labels[label_id]["name"],
+                            "card_title": card["title"],
+                        },
+                    )
+                conn.execute(
+                    "UPDATE kanban_cards SET updated_at = ?, version = version + 1 WHERE id = ?",
+                    (now, card_id),
+                )
+                changed_ids.append(card_id)
 
-                now = _utcnow_iso()
-                updated_count = 0
+        if changed_ids:
+            self._sync_vector_index_for_card_ids(changed_ids)
+        return {"success": True, "updated_count": len(changed_ids)}
 
-                for card in cards:
-                    card_updated = False
+    def _bulk_label_targets(
+        self, conn: sqlite3.Connection, card_ids: set[int], label_ids: set[int]
+    ) -> tuple[list[sqlite3.Row], dict[int, sqlite3.Row]]:
+        """Resolve the whole owned batch before mutating any associations."""
+        card_slots = ",".join("?" * len(card_ids))
+        cards = conn.execute(
+            f"""
+            SELECT c.id, c.board_id, c.list_id, c.title FROM kanban_cards c
+            JOIN kanban_boards b ON b.id = c.board_id
+            WHERE c.id IN ({card_slots}) AND c.deleted = 0
+              AND b.user_id = ? AND b.deleted = 0
+            """,  # nosec B608
+            [*card_ids, self.user_id],
+        ).fetchall()
+        if len(cards) != len(card_ids):
+            missing = card_ids - {card["id"] for card in cards}
+            raise NotFoundError(f"Cards not found: {missing}", entity="card")
 
-                    # Remove labels
-                    if remove_label_ids:
-                        remove_placeholders = ",".join("?" * len(remove_label_ids))
-                        cur = conn.execute(
-                            f"DELETE FROM kanban_card_labels WHERE card_id = ? AND label_id IN ({remove_placeholders})",  # nosec B608
-                            [card["id"]] + remove_label_ids
-                        )
-                        if cur.rowcount > 0:
-                            card_updated = True
-                            for label_id in remove_label_ids:
-                                if label_id in labels:
-                                    self._log_activity_internal(
-                                        conn, card["board_id"], "label_removed", "card",
-                                        entity_id=card["id"], card_id=card["id"],
-                                        details={"label_name": labels[label_id]["name"], "card_title": card["title"]}
-                                    )
+        label_slots = ",".join("?" * len(label_ids))
+        rows = conn.execute(
+            f"""
+            SELECT l.id, l.board_id, l.name FROM kanban_labels l
+            JOIN kanban_boards b ON b.id = l.board_id
+            WHERE l.id IN ({label_slots}) AND b.user_id = ?
+            """,  # nosec B608
+            [*label_ids, self.user_id],
+        )
+        labels = {row["id"]: row for row in rows}
+        if len(labels) != len(label_ids):
+            missing_id = min(label_ids - labels.keys())
+            raise NotFoundError(f"Label {missing_id} not found", entity="label", entity_id=missing_id)
 
-                    # Add labels
-                    if add_label_ids:
-                        for label_id in add_label_ids:
-                            try:
-                                conn.execute(
-                                    "INSERT INTO kanban_card_labels (card_id, label_id, created_at) VALUES (?, ?, ?)",
-                                    (card["id"], label_id, now)
-                                )
-                                card_updated = True
-                                self._log_activity_internal(
-                                    conn, card["board_id"], "label_assigned", "card",
-                                    entity_id=card["id"], card_id=card["id"],
-                                    details={"label_name": labels[label_id]["name"], "card_title": card["title"]}
-                                )
-                            except sqlite3.IntegrityError:
-                                # Label already assigned, skip
-                                pass
-
-                    if card_updated:
-                        # Update card's updated_at
-                        conn.execute(
-                            "UPDATE kanban_cards SET updated_at = ?, version = version + 1 WHERE id = ?",
-                            (now, card["id"])
-                        )
-                        updated_count += 1
-
-                conn.commit()
-
-                result = {"success": True, "updated_count": updated_count}
-
-            finally:
-                conn.close()
-
-        if result.get("updated_count"):
-            self._sync_vector_index_for_card_ids(card_ids)
-        return result
+        # Every label applies to every card, so the union must be a single board.
+        boards = {card["board_id"] for card in cards}
+        boards.update(label["board_id"] for label in labels.values())
+        if len(boards) != 1:
+            raise InputError("Labels and cards must belong to the same board")
+        return cards, labels
 
     # =========================================================================
     # Phase 3: Card Filtering
@@ -7877,22 +7912,21 @@ END;
                     params.append(priority)
 
                 if due_before:
-                    conditions.append("c.due_date < ?")
-                    params.append(due_before)
+                    conditions.append("tldw_utc_timestamp(c.due_date) < ?")
+                    params.append(_due_filter_bound(due_before))
 
                 if due_after:
-                    conditions.append("c.due_date > ?")
-                    params.append(due_after)
+                    conditions.append("tldw_utc_timestamp(c.due_date) > ?")
+                    params.append(_due_filter_bound(due_after))
 
                 if overdue is True:
-                    now = _utcnow_iso()
-                    conditions.append("c.due_date IS NOT NULL AND c.due_date < ? AND c.due_complete = 0")
-                    params.append(now)
+                    conditions.append("tldw_utc_timestamp(c.due_date) < ? AND c.due_complete = 0")
+                    params.append(datetime.now(timezone.utc).isoformat(timespec="microseconds"))
 
                 if has_due_date is True:
-                    conditions.append("c.due_date IS NOT NULL")
+                    conditions.append("tldw_utc_timestamp(c.due_date) IS NOT NULL")
                 elif has_due_date is False:
-                    conditions.append("c.due_date IS NULL")
+                    conditions.append("tldw_utc_timestamp(c.due_date) IS NULL")
 
                 # Label filtering - cards must have ALL specified labels
                 if label_ids:
@@ -8057,8 +8091,7 @@ END;
             The copied card with checklists if copied.
         """
         copied_card: dict[str, Any] | None = None
-        with self._lock:
-            conn = self._connect()
+        with self._lock, self._transaction() as conn:
             try:
                 card = self._get_card_by_id(conn, card_id)
                 if not card:
@@ -8072,22 +8105,7 @@ END;
                 if target_list["board_id"] != card["board_id"]:
                     raise InputError("Cannot copy card to a list in a different board")  # noqa: TRY003
 
-                # Enforce board and list limits
-                cur = conn.execute(
-                    "SELECT COUNT(*) as cnt FROM kanban_cards WHERE board_id = ? AND deleted = 0",
-                    (card["board_id"],)
-                )
-                board_count = cur.fetchone()["cnt"]
-                if board_count >= self.MAX_CARDS_PER_BOARD:
-                    raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_BOARD}) per board reached")  # noqa: TRY003
-
-                cur = conn.execute(
-                    "SELECT COUNT(*) as cnt FROM kanban_cards WHERE list_id = ? AND deleted = 0",
-                    (target_list_id,)
-                )
-                list_count = cur.fetchone()["cnt"]
-                if list_count >= self.MAX_CARDS_PER_LIST:
-                    raise InputError(f"Maximum cards ({self.MAX_CARDS_PER_LIST}) per list reached")  # noqa: TRY003
+                self._check_card_capacity(conn, target_list_id, board_id=card["board_id"])
 
                 # Generate title if not provided
                 if new_title is None:
@@ -8186,8 +8204,6 @@ END;
                     }
                 )
 
-                conn.commit()
-
                 copied_card = self._get_card_by_id(conn, new_card_id)
 
             except sqlite3.IntegrityError as e:
@@ -8198,8 +8214,6 @@ END;
                         entity_id=new_client_id
                     )
                 raise KanbanDBError(f"Database error: {e}") from e  # noqa: TRY003
-            finally:
-                conn.close()
 
         if copied_card:
             self._sync_vector_index_for_card_id(copied_card["id"])
@@ -8240,7 +8254,7 @@ END;
                 "AND (CAST(id AS TEXT) = ? OR uuid = ? OR client_id = ?) "
                 "LIMIT 1"
             )
-            params = (linked_id, linked_id, linked_id)
+            params: tuple[str, ...] = (linked_id, linked_id, linked_id)
         elif linked_type == "note":
             db_path = DatabasePaths.get_chacha_db_path(self.user_id)
             table_name = "notes"

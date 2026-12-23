@@ -12,17 +12,15 @@ import re
 import uuid as uuid_module
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.AuthNZ.database import (
-    DatabasePool,
-    _convert_question_mark_to_dollar,
-    _flatten_params,
-)
+from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+from tldw_Server_API.app.core.AuthNZ.transaction_bound_pool import TransactionBoundPool as _TransactionBoundPool
 from tldw_Server_API.app.core.DB_Management.vn_generated_files_queries import VNGeneratedFilesQueries
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 
 # File categories (used for file_category field)
 FILE_CATEGORY_TTS_AUDIO = "tts_audio"
@@ -69,6 +67,8 @@ RETENTION_POLICY_USER_DEFAULT = "user_default"
 RETENTION_POLICY_PERMANENT = "permanent"
 RETENTION_POLICY_TRANSIENT = "transient"
 RETENTION_POLICY_CUSTOM = "custom"
+# Internal, not user-selectable. Bytes may already be gone after the first purge commit.
+RETENTION_POLICY_PURGE_PENDING = "purge_pending"
 
 
 def is_vn_item_source_ref(source_feature: str, source_ref: str | None) -> bool:
@@ -79,50 +79,6 @@ def is_vn_item_source_ref(source_feature: str, source_ref: str | None) -> bool:
     )
 
 
-class _TransactionBoundPool:
-    """Compose file and quota repositories on one guarded transaction connection."""
-
-    def __init__(self, conn: Any, *, postgres: bool) -> None:
-        self._conn = conn
-        self.pool = object() if postgres else None
-
-    @contextlib.asynccontextmanager
-    async def acquire(self) -> AsyncIterator[Any]:
-        """Borrow the connection without releasing or committing it."""
-        yield self._conn
-
-    @contextlib.asynccontextmanager
-    async def transaction(self) -> AsyncIterator[Any]:
-        """Join the owning transaction; only its outer context commits."""
-        yield self._conn
-
-    async def execute(self, query: str, *args: Any) -> Any:
-        """Write on the owning connection without committing it."""
-        params = _flatten_params(args)
-        if self.pool is not None:
-            return await self._conn.execute(_convert_question_mark_to_dollar(query, params), *params)
-        return await self._conn.execute(query, params)
-
-    async def fetchone(self, query: str, *args: Any) -> dict[str, Any] | None:
-        """Read quota information without opening an independent connection."""
-        params = _flatten_params(args)
-        if self.pool is not None:
-            row = await self._conn.fetchrow(_convert_question_mark_to_dollar(query, params), *params)
-            return dict(row) if row else None
-        cursor = await self._conn.execute(query, params)
-        async with cursor:
-            row = await cursor.fetchone()
-            return dict(zip((col[0] for col in cursor.description), row)) if row else None
-
-    async def fetchall(self, query: str, *args: Any) -> list[Any]:
-        """Read override rows on the owning connection, preserving native row shapes."""
-        params = _flatten_params(args)
-        if self.pool is not None:
-            rows = await self._conn.fetch(_convert_question_mark_to_dollar(query, params), *params)
-            return [dict(row) for row in rows]
-        cursor = await self._conn.execute(query, params)
-        async with cursor:
-            return list(await cursor.fetchall())
 
 
 @dataclass
@@ -139,6 +95,15 @@ class AuthnzGeneratedFilesRepo:
     def _is_postgres(self) -> bool:
         """Detect whether the current AuthNZ backend is PostgreSQL."""
         return getattr(self.db_pool, "pool", None) is not None
+
+    def _expiry_parameter(self, expires_at: datetime | None) -> datetime | str | None:
+        """Bind UTC as a native timezone-free timestamp on PostgreSQL and ISO text on SQLite."""
+        if expires_at is None:
+            return None
+        instant = parse_iso_utc(expires_at)
+        if instant is None:
+            raise ValueError("Invalid generated-file expiry")
+        return instant.replace(tzinfo=None) if self._is_postgres() else instant.isoformat()
 
     @contextlib.asynccontextmanager
     async def vn_item_transaction(
@@ -226,6 +191,7 @@ class AuthnzGeneratedFilesRepo:
         is_transient: bool = False,
         expires_at: datetime | None = None,
         retention_policy: str = RETENTION_POLICY_USER_DEFAULT,
+        file_uuid: str | None = None,
     ) -> dict[str, Any]:
         """
         Create a new generated file record.
@@ -252,7 +218,7 @@ class AuthnzGeneratedFilesRepo:
         Returns:
             Created file record as dict
         """
-        file_uuid = str(uuid_module.uuid4())
+        file_uuid = file_uuid or str(uuid_module.uuid4())
         now_iso = datetime.now(timezone.utc).isoformat()
         tags_json = json.dumps(tags) if tags else None
 
@@ -286,7 +252,7 @@ class AuthnzGeneratedFilesRepo:
                         file_uuid, user_id, org_id, team_id, filename, original_filename,
                         storage_path, mime_type, file_size_bytes, checksum,
                         file_category, source_feature, source_ref, folder_tag, tags_json,
-                        is_transient, expires_at, retention_policy,
+                        is_transient, self._expiry_parameter(expires_at), retention_policy,
                     )
                     return self._normalize_record(row)
                 else:
@@ -305,7 +271,7 @@ class AuthnzGeneratedFilesRepo:
                             file_uuid, user_id, org_id, team_id, filename, original_filename,
                             storage_path, mime_type, file_size_bytes, checksum,
                             file_category, source_feature, source_ref, folder_tag, tags_json,
-                            1 if is_transient else 0, expires_at.isoformat() if expires_at else None,
+                            1 if is_transient else 0, self._expiry_parameter(expires_at),
                             retention_policy, now_iso, now_iso,
                         ),
                     )
@@ -371,6 +337,15 @@ class AuthnzGeneratedFilesRepo:
                 user_id=user_id, storage_path=storage_path,
             )
         return self._normalize_record(row) if row else None
+
+    async def registered_storage_paths(self, *, user_id: int, storage_paths: list[str]) -> set[str]:
+        """Match the owner's paths against registered files, including restorable trash."""
+        if not storage_paths:
+            return set()
+        async with self.db_pool.acquire() as conn:
+            return await VNGeneratedFilesQueries(conn, postgres=self._is_postgres()).registered_storage_paths(
+                user_id=user_id, storage_paths=storage_paths,
+            )
 
     async def get_files_by_ids(self, file_ids: list[int]) -> list[dict[str, Any]]:
         """Fetch generated file records for a bounded list of IDs."""
@@ -510,7 +485,7 @@ class AuthnzGeneratedFilesRepo:
                     select_sql_template = """
                         SELECT * FROM generated_files
                         WHERE {where_clause}
-                        ORDER BY created_at DESC
+                        ORDER BY created_at DESC, id DESC
                         OFFSET {offset_param} LIMIT {limit_param}
                     """
                     select_sql = select_sql_template.format_map(locals())  # nosec B608
@@ -520,7 +495,7 @@ class AuthnzGeneratedFilesRepo:
                     select_sql_template = """
                         SELECT * FROM generated_files
                         WHERE {where_clause}
-                        ORDER BY created_at DESC
+                        ORDER BY created_at DESC, id DESC
                         LIMIT ? OFFSET ?
                     """
                     select_sql = select_sql_template.format_map(locals())  # nosec B608
@@ -568,7 +543,7 @@ class AuthnzGeneratedFilesRepo:
         if expires_at is not None:
             param_idx += 1
             updates.append("expires_at = " + (f"${param_idx}" if self._is_postgres() else "?"))
-            params.append(expires_at.isoformat() if expires_at else None)
+            params.append(self._expiry_parameter(expires_at))
 
         if not updates:
             record = await self.get_file_by_id(file_id)
@@ -595,6 +570,7 @@ class AuthnzGeneratedFilesRepo:
                     UPDATE generated_files
                     SET {set_clause_sql}
                     WHERE id = {file_id_param} AND user_id = {owner_param}
+                      AND COALESCE(retention_policy, '') <> 'purge_pending'
                 """
                 update_sql = update_sql_template.format_map(locals())  # nosec B608
 
@@ -650,6 +626,7 @@ class AuthnzGeneratedFilesRepo:
                         UPDATE generated_files
                         SET is_deleted = FALSE, deleted_at = NULL, updated_at = CURRENT_TIMESTAMP
                         WHERE id = $1 AND is_deleted = TRUE
+                          AND COALESCE(retention_policy, '') <> 'purge_pending'
                         """,
                         file_id,
                     )
@@ -660,6 +637,7 @@ class AuthnzGeneratedFilesRepo:
                         UPDATE generated_files
                         SET is_deleted = 0, deleted_at = NULL, updated_at = ?
                         WHERE id = ? AND is_deleted = 1
+                          AND COALESCE(retention_policy, '') <> 'purge_pending'
                         """,
                         (now_iso, file_id),
                     )
@@ -667,6 +645,24 @@ class AuthnzGeneratedFilesRepo:
         except Exception as exc:
             logger.error(f"AuthnzGeneratedFilesRepo.restore_file failed: {exc}")
             raise
+
+    async def iter_other_file_paths(self, user_id: int, file_id: int) -> AsyncIterator[tuple[str, str]]:
+        """Page through sibling registrations, including trash, under the caller's owner lock."""
+        # Legacy paths need not be canonical. A string equality filter would
+        # miss registrations that resolve to the same directory entry.
+        after_id = 0
+        page_size = 256
+        while True:
+            rows = await self.db_pool.fetchall(
+                "SELECT id, storage_path, file_category FROM generated_files "
+                "WHERE user_id = ? AND id <> ? AND id > ? ORDER BY id LIMIT ?",
+                user_id, file_id, after_id, page_size,
+            )
+            for row in rows:
+                yield row["storage_path"], row["file_category"]
+            if len(rows) < page_size:
+                return
+            after_id = rows[-1]["id"]
 
     async def hard_delete_file(self, file_id: int) -> bool:
         """Permanently delete a file record."""
@@ -874,92 +870,39 @@ class AuthnzGeneratedFilesRepo:
             raise
 
     async def get_user_storage_usage(self, user_id: int) -> dict[str, Any]:
-        """Get storage usage statistics for a user."""
+        """Read active categories and one trash group from the same usage snapshot."""
         try:
-            async with self.db_pool.acquire() as conn:
-                if self._is_postgres():
-                    # Total usage
-                    total_bytes = await conn.fetchval(
-                        """
-                        SELECT COALESCE(SUM(file_size_bytes), 0) FROM generated_files
-                        WHERE user_id = $1 AND is_deleted = FALSE
-                        """,
-                        user_id,
-                    )
-
-                    # By category
-                    category_rows = await conn.fetch(
-                        """
-                        SELECT file_category, COUNT(*) as file_count, COALESCE(SUM(file_size_bytes), 0) as total_bytes
-                        FROM generated_files
-                        WHERE user_id = $1 AND is_deleted = FALSE
-                        GROUP BY file_category
-                        """,
-                        user_id,
-                    )
-                    by_category = {
-                        row["file_category"]: {
-                            "file_count": int(row["file_count"]),
-                            "total_bytes": int(row["total_bytes"]),
-                        }
-                        for row in category_rows
-                    }
-
-                    # Trash usage
-                    trash_bytes = await conn.fetchval(
-                        """
-                        SELECT COALESCE(SUM(file_size_bytes), 0) FROM generated_files
-                        WHERE user_id = $1 AND is_deleted = TRUE
-                        """,
-                        user_id,
-                    )
+            # Match the previous active and trash filters, excluding NULL deletion flags.
+            rows = await self.db_pool.fetchall(
+                """
+                SELECT is_deleted, CASE WHEN is_deleted THEN NULL ELSE file_category END AS active_category,
+                       COUNT(*) AS file_count, COALESCE(SUM(file_size_bytes), 0) AS total_bytes
+                FROM generated_files
+                WHERE user_id = ? AND is_deleted IN (FALSE, TRUE)
+                GROUP BY is_deleted, active_category
+                """,
+                user_id,
+            )
+            total_bytes = trash_bytes = 0
+            by_category = {}
+            for row in rows:
+                size = int(row["total_bytes"])
+                if row["is_deleted"]:
+                    trash_bytes += size
                 else:
-                    cursor = await conn.execute(
-                        """
-                        SELECT COALESCE(SUM(file_size_bytes), 0) FROM generated_files
-                        WHERE user_id = ? AND is_deleted = 0
-                        """,
-                        (user_id,),
-                    )
-                    row = await cursor.fetchone()
-                    total_bytes = row[0] if row else 0
-
-                    cursor = await conn.execute(
-                        """
-                        SELECT file_category, COUNT(*) as file_count, COALESCE(SUM(file_size_bytes), 0) as total_bytes
-                        FROM generated_files
-                        WHERE user_id = ? AND is_deleted = 0
-                        GROUP BY file_category
-                        """,
-                        (user_id,),
-                    )
-                    category_rows = await cursor.fetchall()
-                    by_category = {
-                        row[0]: {
-                            "file_count": int(row[1]),
-                            "total_bytes": int(row[2]),
-                        }
-                        for row in category_rows
+                    total_bytes += size
+                    by_category[row["active_category"]] = {
+                        "file_count": int(row["file_count"]),
+                        "total_bytes": size,
                     }
 
-                    cursor = await conn.execute(
-                        """
-                        SELECT COALESCE(SUM(file_size_bytes), 0) FROM generated_files
-                        WHERE user_id = ? AND is_deleted = 1
-                        """,
-                        (user_id,),
-                    )
-                    row = await cursor.fetchone()
-                    trash_bytes = row[0] if row else 0
-
-                return {
-                    "total_bytes": int(total_bytes),
-                    "total_mb": round(int(total_bytes) / (1024 * 1024), 2),
-                    "by_category": by_category,
-                    "trash_bytes": int(trash_bytes),
-                    "trash_mb": round(int(trash_bytes) / (1024 * 1024), 2),
-                }
-
+            return {
+                "total_bytes": total_bytes,
+                "total_mb": round(total_bytes / (1024 * 1024), 2),
+                "by_category": by_category,
+                "trash_bytes": trash_bytes,
+                "trash_mb": round(trash_bytes / (1024 * 1024), 2),
+            }
         except Exception as exc:
             logger.error(f"AuthnzGeneratedFilesRepo.get_user_storage_usage failed: {exc}")
             raise
@@ -972,25 +915,29 @@ class AuthnzGeneratedFilesRepo:
                     rows = await conn.fetch(
                         """
                         SELECT * FROM generated_files
-                        WHERE expires_at IS NOT NULL AND expires_at < CURRENT_TIMESTAMP
+                        WHERE expires_at IS NOT NULL AND expires_at < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
                           AND is_deleted = FALSE
-                        ORDER BY expires_at
+                        ORDER BY expires_at, id
                         LIMIT $1
                         """,
                         limit,
                     )
                     return [self._normalize_record(row) for row in rows]
                 else:
-                    now_iso = datetime.now(timezone.utc).isoformat()
+                    await conn.enable_utc_timestamp_comparison()
+                    cutoff = datetime.now(timezone.utc)
+                    # Both SQLite writers store calendar dates in ISO order. Every valid
+                    # UTC offset is less than a day, so later local dates cannot be due.
+                    latest_local_day = (cutoff.date() + timedelta(days=2)).isoformat()
                     cursor = await conn.execute(
                         """
                         SELECT * FROM generated_files
-                        WHERE expires_at IS NOT NULL AND expires_at < ?
-                          AND is_deleted = 0
-                        ORDER BY expires_at
+                        WHERE expires_at < ? AND is_deleted = 0
+                          AND tldw_utc_iso(expires_at) < ?
+                        ORDER BY tldw_utc_iso(expires_at), id
                         LIMIT ?
                         """,
-                        (now_iso, limit),
+                        (latest_local_day, cutoff.isoformat(timespec="microseconds"), limit),
                     )
                     rows = await cursor.fetchall()
                     cols = [desc[0] for desc in cursor.description] if cursor.description else []
@@ -1001,7 +948,6 @@ class AuthnzGeneratedFilesRepo:
 
     async def get_old_trashed_files(self, days_old: int = 30, limit: int = 100) -> list[dict[str, Any]]:
         """Get files that have been in trash for more than specified days."""
-        from datetime import timedelta
         cutoff = datetime.now(timezone.utc) - timedelta(days=days_old)
 
         try:

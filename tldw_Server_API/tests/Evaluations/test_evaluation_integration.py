@@ -174,28 +174,28 @@ class TestEvaluationIntegration:
             assert len(versions) >= 4  # Should have at least 4 migrations
 
     @pytest.mark.asyncio
-    async def test_embedding_fallback(self):
+    async def test_embedding_fallback(self, runtime_embeddings):
         """Test that evaluation falls back to LLM when embeddings unavailable."""
         # Create evaluator without embeddings
-        with patch('tldw_Server_API.app.core.Evaluations.rag_evaluator.create_embedding') as mock_create:
-            mock_create.side_effect = RuntimeError("No API key")
+        runtime_embeddings.side_effect = RuntimeError("No API key")
 
-            evaluator = RAGEvaluator()
-            assert evaluator.embedding_available is False
+        evaluator = RAGEvaluator()
+        # The readiness probe blocks on the shared embeddings loop thread: read it off the event loop.
+        assert await asyncio.to_thread(lambda: evaluator.embedding_available) is False
 
-            # Mock LLM response
-            with patch(
-                "tldw_Server_API.app.core.Evaluations.rag_evaluator._run_bounded_rag_analyze",
-                new_callable=AsyncMock,
-            ) as mock_analyze:
-                mock_analyze.return_value = "4"
+        # Mock LLM response
+        with patch(
+            "tldw_Server_API.app.core.Evaluations.rag_evaluator._run_bounded_rag_analyze",
+            new_callable=AsyncMock,
+        ) as mock_analyze:
+            mock_analyze.return_value = "4"
 
-                _, result = await evaluator._evaluate_answer_similarity(
-                    "response", "ground_truth"
-                )
+            _, result = await evaluator._evaluate_answer_similarity(
+                "response", "ground_truth"
+            )
 
-                assert result["method"] == "llm"
-                assert result["score"] == 0.75  # (4-1)/4; was 0.8 under the old raw/5.0
+            assert result["method"] == "llm"
+            assert result["score"] == 0.75  # (4-1)/4; was 0.8 under the old raw/5.0
 
     @pytest.mark.asyncio
     async def test_concurrent_evaluations(self, evaluation_manager):
@@ -352,7 +352,7 @@ class TestAuthentication:
                     assert token == "valid-jwt-token"  # nosec B105
                     return {"sub": "123"}
 
-            with patch("tldw_Server_API.app.core.AuthNZ.jwt_service.get_jwt_service", lambda: _JwtService()):
+            with patch("tldw_Server_API.app.core.AuthNZ.User_DB_Handling.get_jwt_service", lambda: _JwtService()):
                 with patch("tldw_Server_API.app.api.v1.API_Deps.auth_deps.verify_jwt_and_fetch_user", _fake_verify_jwt):
                     with patch.dict(os.environ, {'TEST_MODE': 'false'}):
                         creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="valid-jwt-token")
@@ -379,7 +379,7 @@ class TestAuthentication:
                 def decode_access_token(self, token: str):
                     raise TokenExpiredError()
 
-            with patch("tldw_Server_API.app.core.AuthNZ.jwt_service.get_jwt_service", lambda: _JwtService()):
+            with patch("tldw_Server_API.app.core.AuthNZ.User_DB_Handling.get_jwt_service", lambda: _JwtService()):
                 creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="expired-token")
                 request = Request({"type": "http", "client": ("127.0.0.1", 12345), "headers": []})
                 with pytest.raises(HTTPException) as exc_info:
@@ -407,7 +407,7 @@ class TestAuthentication:
                 def decode_access_token(self, token: str):
                     raise InvalidTokenError("invalid")
 
-            with patch("tldw_Server_API.app.core.AuthNZ.jwt_service.get_jwt_service", lambda: _JwtService()):
+            with patch("tldw_Server_API.app.core.AuthNZ.User_DB_Handling.get_jwt_service", lambda: _JwtService()):
                 creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="invalid-token")
                 request = Request({"type": "http", "client": ("127.0.0.1", 12345), "headers": []})
                 with pytest.raises(HTTPException) as exc_info:
@@ -438,7 +438,7 @@ class TestAuthentication:
             async def _inactive_user(_request, _token: str):
                 raise InactiveUserError("Inactive user")
 
-            with patch("tldw_Server_API.app.core.AuthNZ.jwt_service.get_jwt_service", lambda: _JwtService()):
+            with patch("tldw_Server_API.app.core.AuthNZ.User_DB_Handling.get_jwt_service", lambda: _JwtService()):
                 with patch("tldw_Server_API.app.api.v1.API_Deps.auth_deps.verify_jwt_and_fetch_user", _inactive_user):
                     creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="inactive-user-token")
                     request = Request({"type": "http", "client": ("127.0.0.1", 12345), "headers": []})

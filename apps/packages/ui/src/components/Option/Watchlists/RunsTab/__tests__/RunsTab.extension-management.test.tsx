@@ -81,18 +81,24 @@ vi.mock("antd", () => {
       ))}
     </select>
   )
-  const Table = ({ "aria-label": ariaLabel, dataSource = [], columns = [] }: any) => (
+  const Table = ({ "aria-label": ariaLabel, dataSource = [], columns = [], locale }: any) => (
     <table role="table" aria-label={ariaLabel || "table"}>
       <tbody>
-        {dataSource.map((record: any, rowIndex: number) => (
-          <tr key={record.id ?? rowIndex}>
-            {columns.map((column: any, columnIndex: number) => {
-              const value = column.dataIndex ? record[column.dataIndex] : undefined
-              const content = column.render ? column.render(value, record, rowIndex) : value
-              return <td key={String(column.key ?? column.dataIndex ?? columnIndex)}>{content}</td>
-            })}
+        {dataSource.length === 0 && locale?.emptyText ? (
+          <tr>
+            <td colSpan={Math.max(1, columns.length)}>{locale.emptyText}</td>
           </tr>
-        ))}
+        ) : (
+          dataSource.map((record: any, rowIndex: number) => (
+            <tr key={record.id ?? rowIndex}>
+              {columns.map((column: any, columnIndex: number) => {
+                const value = column.dataIndex ? record[column.dataIndex] : undefined
+                const content = column.render ? column.render(value, record, rowIndex) : value
+                return <td key={String(column.key ?? column.dataIndex ?? columnIndex)}>{content}</td>
+              })}
+            </tr>
+          ))
+        )}
       </tbody>
     </table>
   )
@@ -140,6 +146,9 @@ vi.mock("antd", () => {
       </div>
     ) : null,
     Dropdown: ({ children }: any) => <>{children}</>,
+    Popconfirm: ({ onConfirm, children }: any) => (
+      <span onClick={() => onConfirm?.()}>{children}</span>
+    ),
     Empty: ({ description }: any) => <div>{description}</div>,
     Progress: () => <div />,
     Select,
@@ -261,7 +270,7 @@ describe("RunsTab constrained management", () => {
 
     expect(await screen.findByTestId("watchlists-runs-constrained-list")).toBeInTheDocument()
     expect(screen.queryByRole("table", { name: "Activity runs table" })).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Show advanced filters" })).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Show advanced columns" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: /Export CSV/ })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Export options" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument()
@@ -280,11 +289,11 @@ describe("RunsTab constrained management", () => {
     expect(within(card).getByText("3")).toBeInTheDocument()
     expect(within(card).getByText("Errors")).toBeInTheDocument()
     expect(within(card).getByText("1")).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "View Details" })).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Open Reports" })).toBeInTheDocument()
-    expect(within(card).getByRole("button", { name: "Cancel run" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "View details for run #55" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Open reports for run #55" })).toBeInTheDocument()
+    expect(within(card).getByRole("button", { name: "Cancel run #55" })).toBeInTheDocument()
 
-    fireEvent.click(within(card).getByRole("button", { name: "Open Reports" }))
+    fireEvent.click(within(card).getByRole("button", { name: "Open reports for run #55" }))
     expect(mocks.storeStateRef.current.setOutputsJobFilter).toHaveBeenCalledWith(8)
     expect(mocks.storeStateRef.current.setOutputsRunFilter).toHaveBeenCalledWith(55)
     expect(mocks.storeStateRef.current.setActiveTab).toHaveBeenCalledWith("outputs")
@@ -299,6 +308,26 @@ describe("RunsTab constrained management", () => {
     })
     expect(screen.queryByTestId("watchlists-runs-constrained-list")).not.toBeInTheDocument()
     expect(screen.getByTestId("runs-csv-export-button")).toHaveTextContent("Export CSV (Standard CSV)")
+  })
+
+  it("renders filtered empty state with Clear filters recovery in desktop Activity table", async () => {
+    setViewport(1024)
+    const setRunsJobFilter = vi.fn()
+    const setRunsStatusFilter = vi.fn()
+    mocks.storeStateRef.current = baseState({
+      runsStatusFilter: "failed",
+      setRunsJobFilter,
+      setRunsStatusFilter
+    })
+    mocks.fetchWatchlistRunsMock.mockResolvedValue({ items: [], total: 0, has_more: false })
+
+    render(<RunsTab />)
+
+    const empty = await screen.findByTestId("watchlists-runs-empty")
+    expect(within(empty).getByText("No activity runs match your current filters.")).toBeInTheDocument()
+    fireEvent.click(within(empty).getByRole("button", { name: "Clear filters" }))
+    expect(setRunsJobFilter).toHaveBeenCalledWith(null)
+    expect(setRunsStatusFilter).toHaveBeenCalledWith(null)
   })
 })
 

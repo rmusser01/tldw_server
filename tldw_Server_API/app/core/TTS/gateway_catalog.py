@@ -1,4 +1,4 @@
-"""Bounded, credential-scoped model discovery for configured TTS gateways."""
+"""Bounded, credential-scoped catalog discovery for configured TTS gateways."""
 
 from __future__ import annotations
 
@@ -8,7 +8,9 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Literal
+from unicodedata import category
 
 from tldw_Server_API.app.core.exceptions import (
     DownloadError,
@@ -21,10 +23,13 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.http_client import RetryPolicy, afetch_json
 
 from .gateway_config import GatewaySpec, build_gateway_url
+from .gateway_pricing import DiscoveredPrice, parse_openrouter_speech_price
 
 MAX_DISCOVERY_BYTES = 1_048_576
 MAX_DISCOVERY_MODELS = 1_000
 MAX_DISCOVERY_MODEL_ID_LENGTH = 512
+MAX_DISCOVERY_VOICES = 1_000
+MAX_DISCOVERY_VOICE_ID_LENGTH = 512
 
 DiscoveryStatus = Literal["fresh", "stale", "disabled", "unavailable"]
 CatalogSource = Literal["discovery", "stale_cache", "static"]
@@ -47,8 +52,16 @@ _DISCOVERY_ERRORS = (
 
 
 @dataclass(frozen=True, slots=True)
+class GatewayModelMetadata:
+    """Advisory upstream metadata for an exact model ID."""
+
+    voices: tuple[str, ...] | None
+    pricing: DiscoveredPrice | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class GatewayCatalogResult:
-    """Authorized model IDs and sanitized discovery freshness metadata."""
+    """Authorized model IDs and sanitized discovery metadata."""
 
     backend_id: str
     models: tuple[str, ...]
@@ -59,6 +72,7 @@ class GatewayCatalogResult:
     fresh_until: float | None
     stale_until: float | None
     discovered_model_count: int | None
+    model_metadata: Mapping[str, GatewayModelMetadata]
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +81,7 @@ class _CacheEntry:
     fresh_until: float
     stale_until: float
     discovered_models: tuple[str, ...]
+    model_metadata: Mapping[str, GatewayModelMetadata]
 
 
 def _retrieve_owned_task_exception(task: asyncio.Task[Any]) -> None:
@@ -143,13 +158,14 @@ class GatewayCatalog:
     ) -> GatewayCatalogResult:
         current = asyncio.current_task()
         try:
-            discovered = await self._fetch_models(spec, api_key)
+            discovered, model_metadata = await self._fetch_models(spec, api_key)
             fetched_at = self._clock()
             entry = _CacheEntry(
                 fetched_at=fetched_at,
                 fresh_until=fetched_at + spec.discovery.ttl_seconds,
                 stale_until=fetched_at + spec.discovery.stale_ttl_seconds,
                 discovered_models=discovered,
+                model_metadata=model_metadata,
             )
             async with self._lock:
                 self._cache[key] = entry
@@ -177,14 +193,19 @@ class GatewayCatalog:
                     self._inflight.pop(key, None)
 
     @staticmethod
-    async def _fetch_models(spec: GatewaySpec, api_key: str | None) -> tuple[str, ...]:
+    async def _fetch_models(
+        spec: GatewaySpec,
+        api_key: str | None,
+    ) -> tuple[tuple[str, ...], Mapping[str, GatewayModelMetadata]]:
         headers = dict(spec.headers)
         if api_key is not None and api_key.strip():
             headers["Authorization"] = f"Bearer {api_key}"
+        url = str(build_gateway_url(spec.base_url, spec.models_path or ""))
+        params = dict(spec.discovery_query)
         payload = await afetch_json(
             method="GET",
-            url=str(build_gateway_url(spec.base_url, spec.models_path or "")),
-            params=dict(spec.discovery_query),
+            url=url,
+            params=params,
             headers=headers,
             timeout=spec.discovery.timeout_seconds,
             retry=RetryPolicy(),
@@ -192,7 +213,19 @@ class GatewayCatalog:
             max_bytes=MAX_DISCOVERY_BYTES,
             allow_redirects=False,
         )
-        return _parse_discovered_models(payload)
+        rows = _parse_model_rows(payload)
+        metadata: dict[str, GatewayModelMetadata] = {}
+        if (
+            spec.backend_id == "openrouter"
+            and url == "https://openrouter.ai/api/v1/models"
+            and params == {"output_modalities": "speech"}
+        ):
+            for model_id, row in rows.items():
+                voices = _parse_supported_voices(row.get("supported_voices"))
+                pricing = parse_openrouter_speech_price(model_id, row)
+                if voices is not None or pricing is not None:
+                    metadata[model_id] = GatewayModelMetadata(voices=voices, pricing=pricing)
+        return tuple(rows), MappingProxyType(metadata)
 
     @classmethod
     def _result(
@@ -202,9 +235,10 @@ class GatewayCatalog:
         *,
         status: Literal["fresh", "stale"],
     ) -> GatewayCatalogResult:
+        models = cls._authorized_models(spec, entry.discovered_models)
         return GatewayCatalogResult(
             backend_id=spec.backend_id,
-            models=cls._authorized_models(spec, entry.discovered_models),
+            models=models,
             discovery_status=status,
             source="discovery" if status == "fresh" else "stale_cache",
             stale=status == "stale",
@@ -212,6 +246,11 @@ class GatewayCatalog:
             fresh_until=entry.fresh_until,
             stale_until=entry.stale_until,
             discovered_model_count=len(entry.discovered_models),
+            model_metadata=MappingProxyType({
+                model: entry.model_metadata[model]
+                for model in models
+                if model in entry.model_metadata
+            }),
         )
 
     @classmethod
@@ -231,6 +270,7 @@ class GatewayCatalog:
             fresh_until=None,
             stale_until=None,
             discovered_model_count=None,
+            model_metadata=MappingProxyType({}),
         )
 
     @staticmethod
@@ -257,24 +297,40 @@ class GatewayCatalog:
 
 def _parse_discovered_models(payload: Any) -> tuple[str, ...]:
     """Validate and bound the standard OpenAI model-list response shape."""
+    return tuple(_parse_model_rows(payload))
+
+
+def _parse_model_rows(payload: Any) -> dict[str, Mapping[str, Any]]:
     if not isinstance(payload, Mapping):
         raise GatewayDiscoveryPayloadError("invalid discovery payload")
     data = payload.get("data")
     if not isinstance(data, list) or len(data) > MAX_DISCOVERY_MODELS:
         raise GatewayDiscoveryPayloadError("invalid discovery payload")
 
-    models: list[str] = []
-    seen: set[str] = set()
+    models: dict[str, Mapping[str, Any]] = {}
     for item in data:
         if not isinstance(item, Mapping):
             raise GatewayDiscoveryPayloadError("invalid discovery payload")
         model_id = item.get("id")
         if not isinstance(model_id, str) or not model_id.strip() or len(model_id) > MAX_DISCOVERY_MODEL_ID_LENGTH:
             raise GatewayDiscoveryPayloadError("invalid discovery payload")
-        if model_id not in seen:
-            models.append(model_id)
-            seen.add(model_id)
-    return tuple(models)
+        models.setdefault(model_id, item)
+    return models
+
+
+def _parse_supported_voices(value: object) -> tuple[str, ...] | None:
+    """Normalize a bounded exact-ID list, ignoring invalid optional metadata."""
+    if not isinstance(value, list) or len(value) > MAX_DISCOVERY_VOICES:
+        return None
+    for voice in value:
+        if (
+            not isinstance(voice, str)
+            or len(voice) > MAX_DISCOVERY_VOICE_ID_LENGTH
+            or not voice.strip()
+            or any(not char.isprintable() and category(char) != "Zs" for char in voice)
+        ):
+            return None
+    return tuple(dict.fromkeys(value))
 
 
 __all__ = [

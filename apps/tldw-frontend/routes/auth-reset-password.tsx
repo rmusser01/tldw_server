@@ -1,18 +1,19 @@
 import React from "react"
 import Head from "next/head"
 import Link from "next/link"
-import { useRouter } from "next/router"
 
 import { EMAIL_SHAPE, EmailLinkForm } from "@web/components/auth/EmailLinkForm"
 import { HostedOnlyRoutePlaceholder } from "@web/components/navigation/HostedOnlyRoutePlaceholder"
+import { EmailLinkCompletion } from "@web/routes/email-link-completion"
 import { linkConnection } from "@web/routes/link-connection"
-import { useLinkToken } from "@web/routes/use-link-token"
+import { type LinkFlow, useEmailLinkFlow } from "@web/routes/use-link-token"
 import { isServerUnreachableError, serverDetail } from "@/services/auth-errors"
 import { isHostedTldwDeployment } from "@/services/tldw/deployment-mode"
 import { isAccountLockedError } from "@/services/tldw/session-identity"
 import { decodeJwtPayload } from "@/utils/media-navigation-scope"
 
 const PAGE_PATH = "/auth/reset-password"
+const SIGN_IN_AFTER_RESET = "/login?password_reset=done"
 const MIN_LENGTH = 8
 const RULES =
   "Use a long, unique password with uppercase and lowercase letters, a number, and a symbol. Avoid your username and sequences or repeats of three characters. Your server may ask for more than 10 characters."
@@ -25,8 +26,28 @@ const LOCKED_LINE =
 
 type Refusal = { text: string; form?: boolean; signIn?: boolean }
 
-// Token refusals and server faults are fixed copy. Only a password-rule 400
-// shows server text: it lists rules and says nothing about the account.
+const PASSWORD_RULE_HINTS = new Map([
+  ["Password must contain at least one uppercase letter", "Include an uppercase letter."],
+  ["Password must contain at least one lowercase letter", "Include a lowercase letter."],
+  ["Password must contain at least one number", "Include a number."],
+  ["Password must contain at least one special character", "Include a symbol."],
+  ["Password is too common, please choose a more unique password", "Use a less common password."],
+  ["Password must not contain your username", "Avoid using your username."],
+  ["Password must not contain sequential or repeated characters", "Avoid sequences or repeats of three characters."]
+])
+
+// The reset endpoint returns known password requirements as a semicolon-separated string.
+const passwordGuidance = (detail: string): string => {
+  const hints = detail.split(";").flatMap((part) => {
+    const requirement = part.trim()
+    const minimum = Number(/^Password must be at least ([1-9][0-9]*) characters long$/.exec(requirement)?.[1])
+    if (Number.isSafeInteger(minimum)) return [`Use at least ${minimum} characters.`]
+    const hint = PASSWORD_RULE_HINTS.get(requirement)
+    return hint ? [hint] : []
+  })
+  return hints.join(" ") || RULES
+}
+
 const refusalFor = (error: unknown): Refusal => {
   const status = (error as { status?: unknown } | null)?.status
   const message = String((error as { message?: unknown } | null)?.message ?? "")
@@ -39,8 +60,7 @@ const refusalFor = (error: unknown): Refusal => {
   if (status === 400) {
     const detail = serverDetail(error)
     if (detail.includes("reset token")) return { text: BAD_TOKEN_LINE, form: true }
-    // A 400 without a readable reason still says what a password needs.
-    return { text: `Choose a different password. ${detail || RULES}` }
+    return { text: `Choose a different password. ${passwordGuidance(detail)}` }
   }
   if (isAccountLockedError(error)) return { text: LOCKED_LINE, signIn: true }
   if (status === 429) return { text: "Too many attempts. Wait a minute and try again." }
@@ -62,9 +82,7 @@ const NewLinkForm = () => (
 const inputClass =
   "mt-1 w-full rounded-md border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-primary"
 
-const ResetPasswordLanding = () => {
-  const router = useRouter()
-  const { ready, token } = useLinkToken(PAGE_PATH)
+const ResetPasswordLanding = ({ ready, token, replacementPending, setRequestPending }: LinkFlow) => {
   const [password, setPassword] = React.useState("")
   const [confirm, setConfirm] = React.useState("")
   // A mismatch is the confirmation's error, a short password the first field's.
@@ -77,11 +95,12 @@ const ResetPasswordLanding = () => {
   }, [token])
   const [refusal, setRefusal] = React.useState<Refusal | null>(null)
   const [pending, setPending] = React.useState(false)
+  const [complete, setComplete] = React.useState(false)
   const busy = React.useRef(false)
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!token || busy.current) return
+    if (!token || busy.current || replacementPending) return
     setRefusal(null)
     if (password !== confirm) {
       setError({ text: "The two passwords do not match. Type the same password in both fields.", field: "confirm" })
@@ -92,33 +111,41 @@ const ResetPasswordLanding = () => {
       return
     }
     busy.current = true
+    setRequestPending(true)
     setPending(true)
     setError(null)
     try {
       const { tldwAuth } = await import("@/services/tldw/TldwAuth")
       await tldwAuth.resetPassword(token, password, await linkConnection())
+      setPassword("")
+      setConfirm("")
+      setComplete(true)
     } catch (err) {
       setRefusal(refusalFor(err))
       busy.current = false
       setPending(false)
-      return
+    } finally {
+      setRequestPending(false)
     }
-    // The password does not stay in the page while it navigates away.
-    setPassword("")
-    setConfirm("")
-    // The server ended every session; the button stays disabled while the page navigates.
-    void router.replace("/login?password_reset=done")
   }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-bg px-4">
       <div className="w-full max-w-sm rounded-xl border border-border bg-surface p-8 shadow-sm">
         <h1 className="text-2xl font-semibold text-text">Set a new password</h1>
-        {!ready ? null : !token ? (
+        {!ready ? null : replacementPending ? (
+          <p role="status" className="mt-4 text-sm text-text">
+            Finishing the previous password reset. The new link will appear here.
+          </p>
+        ) : !token ? (
           <div className="mt-4 space-y-3">
             <p className="text-sm text-text">{NO_TOKEN_LINE}</p>
             <NewLinkForm />
           </div>
+        ) : complete ? (
+          <EmailLinkCompletion href={SIGN_IN_AFTER_RESET} label="Go to sign-in" submittedToken={token}>
+            Your password has been reset. Sign in with your new password.
+          </EmailLinkCompletion>
         ) : (
           <div className="mt-4 space-y-3">
             <p className="text-sm text-text">
@@ -193,22 +220,26 @@ const ResetPasswordLanding = () => {
   )
 }
 
-export default function ResetPasswordPage() {
-  if (isHostedTldwDeployment()) {
-    return (
-      <HostedOnlyRoutePlaceholder
-        title="Password Reset Is Not Active Here"
-        description="Hosted password recovery routes live in the private hosted distribution. Self-host deployments manage password recovery through local server configuration."
-        plannedPath="/auth/reset-password"
-      />
-    )
-  }
+const ResetPasswordRoute = () => {
+  const { revision, ...flow } = useEmailLinkFlow(PAGE_PATH)
   return (
     <>
       <Head>
         <title>Set a new password | tldw</title>
       </Head>
-      <ResetPasswordLanding />
+      <ResetPasswordLanding key={revision} {...flow} />
     </>
+  )
+}
+
+export default function ResetPasswordPage() {
+  return isHostedTldwDeployment() ? (
+    <HostedOnlyRoutePlaceholder
+      title="Password Reset Is Not Active Here"
+      description="Hosted password recovery routes live in the private hosted distribution. Self-host deployments manage password recovery through local server configuration."
+      plannedPath="/auth/reset-password"
+    />
+  ) : (
+    <ResetPasswordRoute />
   )
 }

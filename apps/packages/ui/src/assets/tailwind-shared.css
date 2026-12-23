@@ -70,13 +70,14 @@
 }
 
 :root {
+  color-scheme: light;
   /* Light theme defaults - RGB values for Tailwind opacity support */
   --color-bg: 244 242 238;
   --color-surface: 255 255 255;
   --color-surface-2: 240 237 231;
   --color-elevated: 251 250 247;
   --color-primary: 47 111 237;
-  --color-primary-foreground: 0 0 0;
+  --color-primary-foreground: 255 255 255;
   --color-primary-strong: 36 86 199;
   --color-primary-strong-foreground: 255 255 255;
   --color-accent: 31 181 159;
@@ -84,13 +85,14 @@
   --color-warn: 168 82 7;
   --color-danger: 190 45 74;
   /* What text-primary, text-success, text-warn and text-danger paint with:
-     each colour moved towards --color-text until it reaches 4.5:1 on the
-     page, card and panel surfaces and on its own /10 tint (#3124). Custom
-     themes derive them in themes/text-on-tint.ts. */
-  --color-primary-text: 43 92 188;
-  --color-success-text: 7 112 82;
-  --color-warn-text: 154 77 10;
-  --color-danger-text: 174 44 71;
+     each colour moved towards --color-text until it reaches 4.6:1 (AA plus a
+     margin) on the page, card and panel surfaces and on its own /10, /15 and
+     /20 tints (#3124, W5-7). Custom themes derive them in
+     themes/text-on-tint.ts. */
+  --color-primary-text: 41 84 168;
+  --color-success-text: 11 99 75;
+  --color-warn-text: 134 70 15;
+  --color-danger-text: 158 43 67;
   --color-muted: 102 112 133;
   --color-border: 226 221 211;
   --color-border-strong: 207 200 186;
@@ -114,6 +116,8 @@
   --shadow-md: 0 6px 18px rgba(0,0,0,0.08);
   --font-family: "Inter", system-ui, sans-serif;
   --font-family-mono: "Courier New", monospace;
+  /* Highlighted code follows the same monospace setting as inline code. */
+  --font-mono: var(--font-family-mono);
   --font-size-body: 14px;
   --font-size-message: 15px;
   --font-size-caption: 12px;
@@ -147,6 +151,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   /* Dark theme - RGB values for Tailwind opacity support */
   --color-bg: 15 17 19;
   --color-surface: 23 26 31;
@@ -160,10 +165,10 @@
   --color-success: 59 214 150;
   --color-warn: 247 185 85;
   --color-danger: 255 107 139;
-  --color-primary-text: 99 146 254;
+  --color-primary-text: 120 159 252;
   --color-success-text: 59 214 150;
   --color-warn-text: 247 185 85;
-  --color-danger-text: 255 107 139;
+  --color-danger-text: 253 120 149;
   --color-muted: 154 163 178;
   --color-border: 43 49 59;
   --color-border-strong: 59 67 80;
@@ -197,7 +202,30 @@
 body {
   background: rgb(var(--color-bg));
   color: rgb(var(--color-text));
-  font-family: "Arimo", "Inter", system-ui, -apple-system, sans-serif;
+  font-family: var(--font-family, "Inter", system-ui, -apple-system, sans-serif);
+}
+
+@layer base {
+  [type="text"],
+  input:where(:not([type])),
+  [type="email"],
+  [type="url"],
+  [type="password"],
+  [type="number"],
+  [type="date"],
+  [type="datetime-local"],
+  [type="month"],
+  [type="search"],
+  [type="tel"],
+  [type="time"],
+  [type="week"],
+  [multiple],
+  textarea,
+  select {
+    background-color: rgb(var(--color-surface-2));
+    border-color: rgb(var(--color-border));
+    color: rgb(var(--color-text));
+  }
 }
 
 /* Simple fade-in animation for filter chips */
@@ -229,7 +257,11 @@ body {
 }
 
 @layer components {
-  @media (width < 400px) {
+  .markdown-table-scroll-region {
+    container: markdown-table / inline-size;
+  }
+
+  @container markdown-table (width < 400px) {
     .markdown-table[data-stackable],
     .markdown-table[data-stackable] > caption,
     .markdown-table[data-stackable] > tbody,
@@ -410,7 +442,9 @@ body {
   }
 }
 
+.ant-select-input,
 .ant-select-selection-search-input {
+  background-color: transparent !important;
   border: none !important;
   box-shadow: none !important;
 }
@@ -434,6 +468,7 @@ body {
 .ant-popover,
 .ant-popover-container,
 .ant-popover-inner,
+.ant-select-dropdown,
 .ant-dropdown-menu,
 .ant-message-notice-content,
 .ant-notification-notice,
@@ -447,6 +482,10 @@ body {
   background-color: rgb(var(--color-elevated)) !important;
   color: rgb(var(--color-text)) !important;
   border-color: rgb(var(--color-border)) !important;
+}
+
+.ant-select-dropdown {
+  border: 1px solid rgb(var(--color-border)) !important;
 }
 
 .ant-drawer-body {
@@ -474,11 +513,14 @@ body {
 .ant-form-item-label > label,
 .ant-checkbox-wrapper,
 .ant-radio-wrapper,
-.ant-radio-button-wrapper,
+.ant-radio-button-wrapper:not(.ant-radio-button-wrapper-checked),
 .ant-btn:not(.ant-btn-primary):not(.ant-btn-dangerous):not(.ant-btn-link),
 .ant-dropdown-menu-item,
 .ant-dropdown-menu-submenu-title,
 .ant-dropdown-menu-title-content,
+.ant-select-item,
+.ant-select-item-option,
+.ant-select-item-option-content,
 .ant-tabs .ant-tabs-tab-btn,
 .ant-segmented,
 .ant-segmented-item-label {
@@ -600,13 +642,19 @@ body {
 .ant-input-number-input,
 .ant-input-textarea,
 .ant-input-textarea textarea,
-.ant-select,
+.ant-select:not(.ant-select-borderless),
 .ant-select-selector,
 .ant-picker {
   background-color: rgb(var(--color-surface-2)) !important;
   border-color: rgb(var(--color-border)) !important;
   color: rgb(var(--color-text)) !important;
   transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ant-select.ant-select-borderless {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  color: rgb(var(--color-text)) !important;
 }
 
 .ant-select {
@@ -618,14 +666,28 @@ body {
 .ant-input-affix-wrapper input,
 .ant-input-number-input,
 .ant-picker-input > input,
+.ant-select-content-value,
+.ant-select-input,
 .ant-select-selection-item,
 .ant-select-selection-search-input {
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-input-number-actions,
+.ant-input-number-action {
+  background-color: rgb(var(--color-surface-2)) !important;
+  border-color: rgb(var(--color-border)) !important;
+  color: rgb(var(--color-text-muted)) !important;
+}
+
+.ant-input-number-action:hover {
   color: rgb(var(--color-text)) !important;
 }
 
 .ant-input:hover,
 .ant-input-affix-wrapper:hover,
 .ant-input-number:hover,
+.ant-select:not(.ant-select-borderless):not(.ant-select-disabled):hover,
 .ant-select-selector:hover,
 .ant-picker:hover {
   border-color: rgb(var(--color-primary)) !important;
@@ -635,6 +697,7 @@ body {
 .ant-input-focused,
 .ant-input-affix-wrapper-focused,
 .ant-input-number-focused,
+.ant-select-focused:not(.ant-select-borderless),
 .ant-select-focused .ant-select-selector,
 .ant-picker-focused {
   border-color: rgb(var(--color-primary)) !important;
@@ -665,6 +728,8 @@ body {
 .ant-input-number-status-error:hover,
 .ant-picker-status-error,
 .ant-picker-status-error:hover,
+.ant-select-status-error:not(.ant-select-borderless),
+.ant-select-status-error:not(.ant-select-borderless):hover,
 .ant-select-status-error .ant-select-selector,
 .ant-select-status-error .ant-select-selector:hover,
 .ant-form-item-has-error .ant-input,
@@ -673,6 +738,8 @@ body {
 .ant-form-item-has-error .ant-input-affix-wrapper:hover,
 .ant-form-item-has-error .ant-input-number,
 .ant-form-item-has-error .ant-input-number:hover,
+.ant-form-item-has-error .ant-select:not(.ant-select-borderless),
+.ant-form-item-has-error .ant-select:not(.ant-select-borderless):hover,
 .ant-form-item-has-error .ant-select-selector,
 .ant-form-item-has-error .ant-select-selector:hover,
 .ant-form-item-has-error .ant-picker,
@@ -684,10 +751,12 @@ body {
 .ant-input-affix-wrapper-status-error.ant-input-affix-wrapper-focused,
 .ant-input-number-status-error.ant-input-number-focused,
 .ant-picker-status-error.ant-picker-focused,
+.ant-select-status-error.ant-select-focused:not(.ant-select-borderless),
 .ant-select-status-error.ant-select-focused .ant-select-selector,
 .ant-form-item-has-error .ant-input:focus,
 .ant-form-item-has-error .ant-input-affix-wrapper-focused,
 .ant-form-item-has-error .ant-input-number-focused,
+.ant-form-item-has-error .ant-select-focused:not(.ant-select-borderless),
 .ant-form-item-has-error .ant-select-focused .ant-select-selector,
 .ant-form-item-has-error .ant-picker-focused {
   border-color: rgb(var(--color-danger)) !important;
@@ -702,6 +771,8 @@ body {
 .ant-input-number-status-warning:hover,
 .ant-picker-status-warning,
 .ant-picker-status-warning:hover,
+.ant-select-status-warning:not(.ant-select-borderless),
+.ant-select-status-warning:not(.ant-select-borderless):hover,
 .ant-select-status-warning .ant-select-selector,
 .ant-select-status-warning .ant-select-selector:hover,
 .ant-form-item-has-warning .ant-input,
@@ -710,6 +781,8 @@ body {
 .ant-form-item-has-warning .ant-input-affix-wrapper:hover,
 .ant-form-item-has-warning .ant-input-number,
 .ant-form-item-has-warning .ant-input-number:hover,
+.ant-form-item-has-warning .ant-select:not(.ant-select-borderless),
+.ant-form-item-has-warning .ant-select:not(.ant-select-borderless):hover,
 .ant-form-item-has-warning .ant-select-selector,
 .ant-form-item-has-warning .ant-select-selector:hover,
 .ant-form-item-has-warning .ant-picker,
@@ -721,10 +794,12 @@ body {
 .ant-input-affix-wrapper-status-warning.ant-input-affix-wrapper-focused,
 .ant-input-number-status-warning.ant-input-number-focused,
 .ant-picker-status-warning.ant-picker-focused,
+.ant-select-status-warning.ant-select-focused:not(.ant-select-borderless),
 .ant-select-status-warning.ant-select-focused .ant-select-selector,
 .ant-form-item-has-warning .ant-input:focus,
 .ant-form-item-has-warning .ant-input-affix-wrapper-focused,
 .ant-form-item-has-warning .ant-input-number-focused,
+.ant-form-item-has-warning .ant-select-focused:not(.ant-select-borderless),
 .ant-form-item-has-warning .ant-select-focused .ant-select-selector,
 .ant-form-item-has-warning .ant-picker-focused {
   border-color: rgb(var(--color-warn)) !important;
@@ -739,6 +814,8 @@ body {
 .ant-input-number-status-success:hover,
 .ant-picker-status-success,
 .ant-picker-status-success:hover,
+.ant-select-status-success:not(.ant-select-borderless),
+.ant-select-status-success:not(.ant-select-borderless):hover,
 .ant-select-status-success .ant-select-selector,
 .ant-select-status-success .ant-select-selector:hover,
 .ant-form-item-has-success .ant-input,
@@ -747,6 +824,8 @@ body {
 .ant-form-item-has-success .ant-input-affix-wrapper:hover,
 .ant-form-item-has-success .ant-input-number,
 .ant-form-item-has-success .ant-input-number:hover,
+.ant-form-item-has-success .ant-select:not(.ant-select-borderless),
+.ant-form-item-has-success .ant-select:not(.ant-select-borderless):hover,
 .ant-form-item-has-success .ant-select-selector,
 .ant-form-item-has-success .ant-select-selector:hover,
 .ant-form-item-has-success .ant-picker,
@@ -766,9 +845,38 @@ body {
 
 .ant-input-password-icon,
 .ant-select-arrow,
+.ant-select-suffix,
+.ant-select-clear,
 .ant-picker-suffix,
 .ant-picker-clear {
   color: rgb(var(--color-text-muted)) !important;
+}
+
+.ant-select-clear {
+  background-color: transparent !important;
+}
+
+.ant-select-item-option-active:not(.ant-select-item-option-disabled) {
+  background-color: rgb(var(--color-surface-2)) !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  background-color: rgb(var(--color-primary) / 0.16) !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-select-item-option-selected .ant-select-item-option-state {
+  color: rgb(var(--color-primary)) !important;
+}
+
+.ant-select-item-group,
+.ant-select-dropdown .ant-empty-description {
+  color: rgb(var(--color-text-muted)) !important;
+}
+
+.ant-select-item-option-disabled {
+  color: rgb(var(--color-text-muted) / 0.72) !important;
 }
 
 .ant-segmented {
@@ -791,30 +899,56 @@ body {
   background-color: rgb(var(--color-surface-2)) !important;
 }
 
-.ant-btn-default:not(.ant-btn-dangerous) {
+.ant-btn-default:not(.ant-btn-dangerous),
+.ant-btn-dashed:not(.ant-btn-dangerous),
+.ant-radio-button-wrapper:not(.ant-radio-button-wrapper-checked) {
   background-color: rgb(var(--color-surface)) !important;
   border-color: rgb(var(--color-border)) !important;
   color: rgb(var(--color-text)) !important;
 }
 
 .ant-btn-default:not(.ant-btn-dangerous):hover,
-.ant-btn-default:not(.ant-btn-dangerous):focus {
+.ant-btn-default:not(.ant-btn-dangerous):focus,
+.ant-btn-dashed:not(.ant-btn-dangerous):hover,
+.ant-btn-dashed:not(.ant-btn-dangerous):focus,
+.ant-radio-button-wrapper:not(.ant-radio-button-wrapper-checked):hover,
+.ant-radio-button-wrapper:not(.ant-radio-button-wrapper-checked):focus {
   background-color: rgb(var(--color-surface-2)) !important;
   border-color: rgb(var(--color-primary)) !important;
   color: rgb(var(--color-text)) !important;
 }
 
+.ant-tree,
+.ant-tree .ant-tree-treenode {
+  background-color: transparent !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-tree .ant-tree-node-content-wrapper {
+  color: rgb(var(--color-text)) !important;
+}
+
+.ant-tree .ant-tree-node-content-wrapper:hover {
+  background-color: rgb(var(--color-surface-2)) !important;
+}
+
+.ant-tree .ant-tree-node-content-wrapper.ant-tree-node-selected {
+  background-color: rgb(var(--color-primary) / 0.16) !important;
+  color: rgb(var(--color-text)) !important;
+}
+
+/* danger-text on a 0.08 / 0.12 tint stays at or above 4.5:1 on every light surface (R2-VIS-01). */
 .ant-btn-default.ant-btn-dangerous {
-  background-color: rgb(var(--color-danger) / 0.12) !important;
+  background-color: rgb(var(--color-danger) / 0.08) !important;
   border-color: rgb(var(--color-danger)) !important;
-  color: rgb(var(--color-danger)) !important;
+  color: rgb(var(--color-danger-text)) !important;
 }
 
 .ant-btn-default.ant-btn-dangerous:hover,
 .ant-btn-default.ant-btn-dangerous:focus {
-  background-color: rgb(var(--color-danger) / 0.18) !important;
+  background-color: rgb(var(--color-danger) / 0.12) !important;
   border-color: rgb(var(--color-danger)) !important;
-  color: rgb(var(--color-danger)) !important;
+  color: rgb(var(--color-danger-text)) !important;
 }
 
 .ant-input-disabled,
@@ -825,6 +959,9 @@ body {
 .ant-input-number-disabled input,
 .ant-picker-disabled,
 .ant-picker-disabled input,
+.ant-select-disabled:not(.ant-select-borderless),
+.ant-select-disabled .ant-select-content-value,
+.ant-select-disabled .ant-select-suffix,
 .ant-select-disabled .ant-select-selector,
 .ant-select-disabled .ant-select-selection-item,
 .ant-select-disabled .ant-select-arrow,
@@ -1039,6 +1176,34 @@ body {
   }
 }
 
+.watchlists-root button:focus-visible,
+.watchlists-root [role="tab"]:focus-visible,
+.watchlists-root [role="menuitem"]:focus-visible,
+.watchlists-portal button:focus-visible,
+.watchlists-portal [role="tab"]:focus-visible,
+.watchlists-portal [role="menuitem"]:focus-visible {
+  outline: 2px solid rgb(var(--color-focus, var(--color-primary)));
+  outline-offset: 2px;
+}
+
+.watchlists-root ::selection,
+.watchlists-portal ::selection {
+  background-color: rgb(var(--color-primary) / 0.18);
+  color: rgb(var(--color-text));
+}
+
+.watchlists-root input,
+.watchlists-root textarea,
+.watchlists-portal input,
+.watchlists-portal textarea {
+  caret-color: rgb(var(--color-primary));
+}
+
+.watchlists-root a,
+.watchlists-portal a {
+  text-underline-offset: 0.2em;
+}
+
 @media (pointer: coarse) {
   .watchlists-pipeline-wizard .ant-input,
   .watchlists-pipeline-wizard .ant-input-number,
@@ -1048,20 +1213,75 @@ body {
   .watchlists-pipeline-wizard .ant-select-selection-search-input,
   .watchlists-pipeline-wizard .ant-radio-wrapper,
   .watchlists-pipeline-wizard .ant-checkbox-wrapper,
-  .watchlists-pipeline-wizard .ant-switch,
-  .watchlists-pipeline-wizard .ant-btn {
+  .watchlists-pipeline-wizard .ant-btn,
+  .watchlists-root .ant-input,
+  .watchlists-root .ant-input-number,
+  .watchlists-root .ant-input-number-input-wrap,
+  .watchlists-root .ant-input-number-input,
+  .watchlists-root .ant-select-selector,
+  .watchlists-root .ant-select-selection-search-input,
+  .watchlists-root .ant-radio-wrapper,
+  .watchlists-root .ant-checkbox-wrapper,
+  .watchlists-root .ant-btn,
+  .watchlists-root input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  .watchlists-root select,
+  .watchlists-root button:not(.ant-switch):not(.watchlists-inline-link),
+  .watchlists-portal .ant-input,
+  .watchlists-portal .ant-input-number,
+  .watchlists-portal .ant-input-number-input-wrap,
+  .watchlists-portal .ant-input-number-input,
+  .watchlists-portal .ant-select-selector,
+  .watchlists-portal .ant-select-selection-search-input,
+  .watchlists-portal .ant-radio-wrapper,
+  .watchlists-portal .ant-checkbox-wrapper,
+  .watchlists-portal .ant-btn,
+  .watchlists-portal input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  .watchlists-portal select,
+  .watchlists-portal button:not(.ant-switch):not(.watchlists-inline-link) {
     min-height: 44px !important;
   }
 
   .watchlists-pipeline-wizard .ant-radio-wrapper,
   .watchlists-pipeline-wizard .ant-checkbox-wrapper,
-  .watchlists-pipeline-wizard .ant-switch,
-  .watchlists-pipeline-wizard .ant-btn {
+  .watchlists-pipeline-wizard .ant-btn,
+  .watchlists-root .ant-radio-wrapper,
+  .watchlists-root .ant-checkbox-wrapper,
+  .watchlists-root .ant-btn,
+  .watchlists-root button:not(.ant-switch):not(.watchlists-inline-link),
+  .watchlists-portal .ant-radio-wrapper,
+  .watchlists-portal .ant-checkbox-wrapper,
+  .watchlists-portal .ant-btn,
+  .watchlists-portal button:not(.ant-switch):not(.watchlists-inline-link) {
     min-width: 44px !important;
   }
 
+  /* Expand AntD Switch touch hit target to >=44x44 without distorting the track geometry */
+  .watchlists-pipeline-wizard .ant-switch,
+  .watchlists-root .ant-switch,
+  .watchlists-portal .ant-switch {
+    position: relative;
+  }
+
+  .watchlists-pipeline-wizard .ant-switch::after,
+  .watchlists-root .ant-switch::after,
+  .watchlists-portal .ant-switch::after {
+    content: "";
+    position: absolute;
+    inset: -11px -4px;
+  }
+
+  .watchlists-pipeline-wizard .ant-switch-small::after,
+  .watchlists-root .ant-switch-small::after,
+  .watchlists-portal .ant-switch-small::after {
+    inset: -14px -8px;
+  }
+
   .watchlists-pipeline-wizard .ant-radio-wrapper,
-  .watchlists-pipeline-wizard .ant-checkbox-wrapper {
+  .watchlists-pipeline-wizard .ant-checkbox-wrapper,
+  .watchlists-root .ant-radio-wrapper,
+  .watchlists-root .ant-checkbox-wrapper,
+  .watchlists-portal .ant-radio-wrapper,
+  .watchlists-portal .ant-checkbox-wrapper {
     display: inline-flex;
     align-items: center;
   }
@@ -1269,6 +1489,23 @@ body {
   padding-bottom: 0.35rem;
 }
 
+/* Dark primary-strong (#3e6ae0) is tuned for white text on it (4.8:1); used
+   as text on dark surfaces it is only 3.1-3.6:1 (2026-12-11 /media review F11).
+   Text takes the primary-text token instead (4.7:1 on tinted #232c3e, 5.9:1 on
+   #171a1f); backgrounds keep primary-strong. */
+.dark .text-primaryStrong,
+.dark .hover\:text-primaryStrong:hover {
+  color: rgb(var(--color-primary-text));
+}
+
+.dark .text-primaryStrong\/90 {
+  color: rgb(var(--color-primary-text) / 0.9);
+}
+
+.dark .text-primaryStrong\/80 {
+  color: rgb(var(--color-primary-text) / 0.8);
+}
+
 /* PDF Search Highlights */
 .pdf-search-match {
   background-color: rgba(255, 255, 0, 0.4) !important;
@@ -1336,40 +1573,40 @@ body {
 @keyframes persona-approval-highlight-primary {
   0% {
     box-shadow:
-      0 0 0 0 rgba(var(--color-warn), 0),
-      0 0 0 0 rgba(var(--color-warn), 0);
+      0 0 0 0 rgb(var(--color-warn) / 0),
+      0 0 0 0 rgb(var(--color-warn) / 0);
   }
 
   35% {
     box-shadow:
-      0 0 0 3px rgba(var(--color-warn), 0.24),
-      0 0 0 10px rgba(var(--color-warn), 0.14);
+      0 0 0 3px rgb(var(--color-warn) / 0.24),
+      0 0 0 10px rgb(var(--color-warn) / 0.14);
   }
 
   100% {
     box-shadow:
-      0 0 0 1px rgba(var(--color-warn), 0.14),
-      0 12px 28px -18px rgba(var(--color-warn), 0.4);
+      0 0 0 1px rgb(var(--color-warn) / 0.14),
+      0 12px 28px -18px rgb(var(--color-warn) / 0.4);
   }
 }
 
 @keyframes persona-approval-highlight-secondary {
   0% {
     box-shadow:
-      0 0 0 0 rgba(var(--color-warn), 0),
-      0 0 0 0 rgba(var(--color-warn), 0);
+      0 0 0 0 rgb(var(--color-warn) / 0),
+      0 0 0 0 rgb(var(--color-warn) / 0);
   }
 
   35% {
     box-shadow:
-      0 0 0 2px rgba(var(--color-warn), 0.18),
-      0 0 0 6px rgba(var(--color-warn), 0.1);
+      0 0 0 2px rgb(var(--color-warn) / 0.18),
+      0 0 0 6px rgb(var(--color-warn) / 0.1);
   }
 
   100% {
     box-shadow:
-      0 0 0 1px rgba(var(--color-warn), 0.12),
-      0 10px 22px -18px rgba(var(--color-warn), 0.28);
+      0 0 0 1px rgb(var(--color-warn) / 0.12),
+      0 10px 22px -18px rgb(var(--color-warn) / 0.28);
   }
 }
 
@@ -1382,22 +1619,22 @@ body {
 
 .persona-runtime-approval-row[data-highlighted="true"][data-highlight-phase="steady"] {
   box-shadow:
-    0 0 0 1px rgba(var(--color-warn), 0.14),
-    0 12px 28px -18px rgba(var(--color-warn), 0.36);
+    0 0 0 1px rgb(var(--color-warn) / 0.14),
+    0 12px 28px -18px rgb(var(--color-warn) / 0.36);
 }
 
 .persona-runtime-approval-row[data-highlighted="true"][data-highlight-phase="landing_primary"] {
   animation: persona-approval-highlight-primary 900ms ease-out 1;
   box-shadow:
-    0 0 0 1px rgba(var(--color-warn), 0.14),
-    0 12px 28px -18px rgba(var(--color-warn), 0.36);
+    0 0 0 1px rgb(var(--color-warn) / 0.14),
+    0 12px 28px -18px rgb(var(--color-warn) / 0.36);
 }
 
 .persona-runtime-approval-row[data-highlighted="true"][data-highlight-phase="landing_secondary"] {
   animation: persona-approval-highlight-secondary 650ms ease-out 1;
   box-shadow:
-    0 0 0 1px rgba(var(--color-warn), 0.12),
-    0 10px 22px -18px rgba(var(--color-warn), 0.28);
+    0 0 0 1px rgb(var(--color-warn) / 0.12),
+    0 10px 22px -18px rgb(var(--color-warn) / 0.28);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1409,8 +1646,8 @@ body {
   .persona-runtime-approval-row[data-highlighted="true"][data-highlight-phase="landing_primary"],
   .persona-runtime-approval-row[data-highlighted="true"][data-highlight-phase="landing_secondary"] {
     box-shadow:
-      0 0 0 1px rgba(var(--color-warn), 0.14),
-      0 12px 28px -18px rgba(var(--color-warn), 0.36);
+      0 0 0 1px rgb(var(--color-warn) / 0.14),
+      0 12px 28px -18px rgb(var(--color-warn) / 0.36);
   }
 }
 
@@ -1459,5 +1696,25 @@ a[href]:focus-visible:not([class*="focus:"]):not([class*="focus-visible:"]) {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* At high desktop zoom, keep the transcript and Send visible together.
+   Touch screens retain their larger targets. */
+@media (max-height: 320px) and (pointer: fine) {
+  header .chat-header-row {
+    min-height: 44px;
+    padding: 0 2px;
+    gap: 2px;
+  }
+
+  .chat-header-row .chat-header-title {
+    min-width: 72px;
+  }
+
+  .chat-header-row button {
+    min-height: 32px;
+    min-width: 32px;
+    padding-inline: 6px;
   }
 }

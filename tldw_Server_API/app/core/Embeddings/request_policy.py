@@ -102,7 +102,7 @@ def _get_model_max_tokens(provider: str, model: str) -> int:
 
 
 # Implemented provider set for the "not implemented" guard
-IMPLEMENTED_PROVIDERS = {"openai", "huggingface", "onnx", "local_api", "cohere", "google"}
+IMPLEMENTED_PROVIDERS = {"openai", "huggingface", "onnx", "local_api", "cohere", "google", "mlx"}
 
 
 @lru_cache(maxsize=128)
@@ -144,7 +144,7 @@ def tokens_to_texts(
     token_counts: list[int] = []
     # Single token array
     if tokens_input and isinstance(tokens_input, list) and tokens_input and isinstance(tokens_input[0], int):
-        arr = tokens_input  # type: ignore[assignment]
+        arr = tokens_input
         total_tokens += len(arr)
         token_counts.append(len(arr))
         try:
@@ -161,19 +161,19 @@ def tokens_to_texts(
 
     # Batch of token arrays
     if tokens_input and isinstance(tokens_input, list):
-        for idx, arr in enumerate(tokens_input):  # type: ignore[assignment]
-            if not isinstance(arr, list) or not all(isinstance(x, int) for x in arr):
+        for idx, token_array in enumerate(tokens_input):
+            if not isinstance(token_array, list) or not all(isinstance(x, int) for x in token_array):
                 raise ValueError("Invalid token array format")
-            total_tokens += len(arr)
-            token_counts.append(len(arr))
+            total_tokens += len(token_array)
+            token_counts.append(len(token_array))
             try:
-                texts.append(enc.decode(arr))
+                texts.append(enc.decode(token_array))
             except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.warning(
                     "Failed to decode token array for model '{}' (index {}, tokens={}): {}",
                     model_name,
                     idx,
-                    len(arr),
+                    len(token_array),
                     exc,
                 )
                 raise ValueError("Invalid token array input") from exc
@@ -225,31 +225,15 @@ def decide_and_apply_l2(
     Policy:
     - Base64 outputs: never L2-normalize (numeric representation is not returned).
     - Numeric outputs: L2-normalize by default.
-    - Adapter-supplied vectors are preserved as-is unless LLM_EMBEDDINGS_L2_NORMALIZE is truthy.
+    - Adapter-supplied vectors are preserved as-is.
 
     Returns (arr, did_l2) where arr is a float32 numpy array (possibly normalized).
-    If an unexpected error occurs while reading env vars or applying L2, logs with context
-    and preserves default behavior (numeric outputs normalized; adapter vectors preserved
-    unless normalization is explicitly requested via env flag).
     """
-    # Compatibility shim: embedding_policy owns L2 decisions after endpoint formatting migrates.
-    normalize_requested: bool | None = None
-    try:
-        env_val = os.getenv("LLM_EMBEDDINGS_L2_NORMALIZE", "")
-        normalize_requested = is_truthy(env_val)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS as e:
-        # Preserve default behavior on error; log with context
-        logger.warning(
-            "Error reading env var LLM_EMBEDDINGS_L2_NORMALIZE in decide_and_apply_l2; "
-            f"encoding_format={encoding_format}, embeddings_from_adapter={embeddings_from_adapter}: {e}"
-        )
-        normalize_requested = None
-
     return embedding_policy_core.decide_and_apply_l2(
         embedding,
         encoding_format,
         embeddings_from_adapter,
-        normalize_requested=normalize_requested,
+        normalize_requested=None,
     )
 
 
@@ -345,32 +329,6 @@ def resolve_fallback_chain(primary_provider: str) -> list[str]:
     return embedding_policy_core.resolve_fallback_chain(
         primary_provider,
         settings_fallback_chain=mapping if isinstance(mapping, dict) else None,
-    )
-
-
-def _fallback_model_map() -> dict[str, dict[str, str]]:
-    """Return mapping for provider-specific model fallbacks.
-
-    Shape: {"<src_provider>:<src_model>": {"<dst_provider>": "<dst_model>"}}
-    """
-    configured_map = None
-    try:
-        configured_map = _config.settings.get("EMBEDDINGS_FALLBACK_MODEL_MAP", None)
-    except _EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        pass
-    return embedding_policy_core.fallback_model_map(
-        configured_map if isinstance(configured_map, dict) else None,
-    )
-
-
-def map_model_for_provider(src_provider: str, dst_provider: str, model_id: str) -> str:
-    """Map a model id to the destination provider if a mapping exists."""
-    # Compatibility shim: embedding_policy owns fallback model mapping after callers migrate.
-    return embedding_policy_core.map_model_for_provider(
-        src_provider,
-        dst_provider,
-        model_id,
-        settings_fallback_model_map=_fallback_model_map(),
     )
 
 

@@ -76,7 +76,6 @@ MANIFEST = {
         "get_keywords_for_flashcard",
         "set_flashcard_tags",
         "_sync_flashcard_keyword_links",
-        "_flashcard_owned_keyword_id",
         "create_study_pack",
         "_is_safe_suggestion_payload_key",
         "_sanitize_suggestion_evidence_reasons",

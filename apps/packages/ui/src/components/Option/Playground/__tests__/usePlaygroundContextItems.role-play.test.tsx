@@ -38,18 +38,15 @@ const createDeps = (
   isConnectionReady: true,
   compareModeActive: false,
   compareSelectedModels: [],
-  currentPreset: null,
   selectedCharacterName: null,
   characterPendingApply: false,
-  contextToolsOpen: false,
-  ragPinnedResultsLength: 0,
+  sources: { pinned: 0, tabs: 0, files: 0, sourcesOnly: false },
   webSearch: false,
-  sessionUsageTotalTokens: 0,
-  sessionUsageLabel: "0 tokens",
-  selectedSystemPrompt: null,
-  selectedQuickPrompt: null,
-  systemPrompt: "",
-  promptSummaryLabel: "No prompt",
+  instructions: { summary: null, character: null },
+  style: { isSet: false, valueLine: "Model default", reset: vi.fn() },
+  toolChoice: "none",
+  onToolChoiceChange: vi.fn(),
+  interactive: { on: false, onToggle: vi.fn() },
   jsonMode: false,
   showTokenBudgetWarning: false,
   tokenBudgetRiskLevel: "unknown",
@@ -61,13 +58,11 @@ const createDeps = (
   openModelApiSelector: vi.fn(),
   focusConnectionCard: vi.fn(),
   setOpenModelSettings: vi.fn(),
-  setOpenActorSettings: vi.fn(),
-  setContextToolsOpen: vi.fn(),
   handleToggleWebSearch: vi.fn(),
   openKnowledgePanel: vi.fn(),
   openContextWindowModal: vi.fn(),
-  openSessionInsightsModal: vi.fn(),
   updateChatModelSetting: vi.fn(),
+  onFocusToolsRow: vi.fn(),
   t,
   ...overrides,
 });
@@ -111,170 +106,33 @@ describe("usePlaygroundContextItems role-play state", () => {
     );
   });
 
-  it("labels applied behavior templates by name instead of as anonymous prompt state", () => {
+  // Stage 4: the Behavior and Scene layers fold into the Instructions and Character chips; Generation style is the Style chip.
+  it("folds role-play behavior and scene into the Instructions and Character chips", () => {
     const { result } = renderHook(() =>
       usePlaygroundContextItems(
         createDeps({
+          instructions: {
+            summary: { kind: "template", title: "Character Actor", edited: false, text: "", revertText: null, defaultSentFirst: false },
+            character: { name: "Mira", saved: false },
+          },
           rolePlayState: {
             ...baseRolePlayState,
-            behavior: {
-              source: "template",
-              templateId: "character-actor",
-              title: "Character Actor",
-              modified: false,
-            },
-          },
+            identity: { kind: "character", id: "char-mira", name: "Mira" },
+            behavior: { source: "template", templateId: "character-actor", title: "Character Actor", modified: false },
+            scene: { active: true, summary: "A quiet library" },
+            generationStyle: { key: "creative", label: "Creative" },
+            context: { pinnedCount: 2, hasExternalContext: true },
+          } as RolePlayState,
         }),
       ),
     );
-
-    expect(result.current).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "rolePlayBehavior",
-          label: "Behavior",
-          value: "Character Actor",
-          tone: "neutral",
-        }),
-      ]),
-    );
-    expect(result.current.find((item) => item.id === "prompt")).toBeUndefined();
-  });
-
-  it("shows freeform system prompt state as a custom system prompt", () => {
-    const { result } = renderHook(() =>
-      usePlaygroundContextItems(
-        createDeps({
-          rolePlayState: {
-            ...baseRolePlayState,
-            behavior: {
-              source: "custom",
-              title: "Custom",
-              modified: false,
-            },
-          },
-        }),
-      ),
-    );
-
-    expect(result.current).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "rolePlayBehavior",
-          label: "System prompt",
-          value: "Custom",
-        }),
-      ]),
-    );
-  });
-
-  it("marks edited behavior templates as modified", () => {
-    const { result } = renderHook(() =>
-      usePlaygroundContextItems(
-        createDeps({
-          rolePlayState: {
-            ...baseRolePlayState,
-            behavior: {
-              source: "modified-template",
-              templateId: "character-actor",
-              title: "Character Actor",
-              modified: true,
-            },
-          },
-        }),
-      ),
-    );
-
-    expect(result.current).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "rolePlayBehavior",
-          value: "Character Actor modified",
-        }),
-      ]),
-    );
-  });
-
-  it("clears selected character identity through the existing role-play identity action", () => {
-    const onClearRolePlayIdentity = vi.fn();
-    const { result } = renderHook(() =>
-      usePlaygroundContextItems(
-        createDeps({
-          onClearRolePlayIdentity,
-          rolePlayState: {
-            ...baseRolePlayState,
-            identity: {
-              kind: "character",
-              id: "char-mira",
-              name: "Mira",
-            },
-          },
-        }),
-      ),
-    );
-
-    act(() => {
-      result.current
-        .find((item) => item.id === "rolePlayIdentity")
-        ?.onClick?.();
-    });
-
-    expect(onClearRolePlayIdentity).toHaveBeenCalledTimes(1);
-  });
-
-  it("resets generation style through the supplied Balanced reset handler", () => {
-    const onResetRolePlayGenerationStyle = vi.fn();
-    const { result } = renderHook(() =>
-      usePlaygroundContextItems(
-        createDeps({
-          onResetRolePlayGenerationStyle,
-          rolePlayState: {
-            ...baseRolePlayState,
-            generationStyle: {
-              key: "creative",
-              label: "Creative",
-            },
-          },
-        }),
-      ),
-    );
-
-    act(() => {
-      result.current
-        .find((item) => item.id === "rolePlayGenerationStyle")
-        ?.onClick?.();
-    });
-
-    expect(onResetRolePlayGenerationStyle).toHaveBeenCalledTimes(1);
-  });
-
-  it("summarizes pinned role-play context without a source-management click action", () => {
-    const { result } = renderHook(() =>
-      usePlaygroundContextItems(
-        createDeps({
-          rolePlayState: {
-            ...baseRolePlayState,
-            context: {
-              pinnedCount: 2,
-              hasExternalContext: true,
-            },
-          },
-        }),
-      ),
-    );
-
-    expect(result.current).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: "rolePlayContext",
-          label: "Context",
-          value: "2 pinned + external",
-        }),
-      ]),
-    );
-    expect(
-      result.current.find((item) => item.id === "rolePlayContext")?.onClick,
-    ).toBeUndefined();
+    const ids = result.current.map((item) => item.id);
+    expect(ids).toEqual(expect.arrayContaining(["character", "instructions"]));
+    for (const gone of ["rolePlayIdentity", "rolePlayBehavior", "rolePlayScene", "rolePlayGenerationStyle", "rolePlayContext"]) {
+      expect(ids).not.toContain(gone);
+    }
+    expect(result.current.find((item) => item.id === "instructions")?.value).toBe("Template · Character Actor");
+    expect(result.current.find((item) => item.id === "character")?.value).toBe("Mira");
   });
 
   it("shows selected character setup without a save or prompt-use claim", () => {
@@ -339,12 +197,13 @@ describe("usePlaygroundContextItems role-play state", () => {
     expect(openKnowledgePanel).toHaveBeenCalledWith("search");
   });
 
-  it("shows a warning and cleanup action when custom prompt may override character behavior", () => {
-    const onClearRolePlayBehavior = vi.fn();
+  // Final review, Important 2: a chip body opens its row; this warning must not delete instructions.
+  it("opens Instructions from the prompt-override warning instead of clearing the prompt", () => {
+    const onFocusToolsRow = vi.fn();
     const { result } = renderHook(() =>
       usePlaygroundContextItems(
         createDeps({
-          onClearRolePlayBehavior,
+          onFocusToolsRow,
           rolePlayCompatibility: {
             status: "override-risk",
             reasonCode: "custom_prompt",
@@ -378,7 +237,7 @@ describe("usePlaygroundContextItems role-play state", () => {
       chip?.onClick?.();
     });
 
-    expect(onClearRolePlayBehavior).toHaveBeenCalledTimes(1);
+    expect(onFocusToolsRow).toHaveBeenCalledExactlyOnceWith("instructions");
   });
 
   it("shows excluded character context with a compare-mode action", () => {
@@ -454,26 +313,5 @@ describe("usePlaygroundContextItems role-play state", () => {
         }),
       ]),
     );
-  });
-  it("does not show a pending quick insertion as a prompt context chip", () => {
-    const { result } = renderHook(() =>
-      usePlaygroundContextItems(
-        createDeps({ selectedQuickPrompt: "Pending review" }),
-      ),
-    );
-    expect(result.current.find((item) => item.id === "prompt")).toBeUndefined();
-  });
-
-  it("labels an enabled local scene as a draft rather than active behavior", () => {
-    const { result } = renderHook(() =>
-      usePlaygroundContextItems(
-        createDeps({
-          rolePlayState: { ...baseRolePlayState, scene: { active: true } },
-        }),
-      ),
-    );
-    expect(
-      result.current.find((item) => item.id === "rolePlayScene")?.value,
-    ).toBe("Draft enabled");
   });
 });

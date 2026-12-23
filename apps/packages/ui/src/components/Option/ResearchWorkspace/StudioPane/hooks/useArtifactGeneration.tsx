@@ -1929,8 +1929,6 @@ async function generateFlashcards(
     ? generated.claim_verification
     : null
 
-  const decks = await listDecks({ signal: options.abortSignal }, { requestScope: options.requestScope, signal: options.abortSignal })
-  let deckId: number | undefined
   const workspaceOwnershipId =
     shouldAttachWorkspaceOwnership(options.workspaceId, options.studyMaterialsPolicy)
       ? await ensureWorkspaceRecordForOwnership({
@@ -1944,6 +1942,18 @@ async function generateFlashcards(
     workspaceOwnershipId ?? undefined,
     options.studyMaterialsPolicy
   )
+
+  const decks = await listDecks(
+    {
+      signal: options.abortSignal,
+      include_workspace_items: true,
+      ...(useWorkspaceOwnership && workspaceOwnershipId
+        ? { workspace_id: workspaceOwnershipId }
+        : {})
+    },
+    { requestScope: options.requestScope, signal: options.abortSignal }
+  )
+  let deckId: number | undefined
 
   if (
     options.preferredDeckId &&
@@ -2165,6 +2175,34 @@ async function generateSlidesFromApi(
       content += "\n---\n\n"
     }
 
+    const selectedSources = fallbackOptions.selectedSources || []
+    const primarySelected =
+      selectedSources.find((src) => src.mediaId === mediaId) ?? selectedSources[0]
+    const skippedExtraSources = selectedSources.filter(
+      (src) => src.id !== primarySelected?.id
+    )
+    const truthfulSourceCoverage: ArtifactSourceCoverage | undefined =
+      selectedSources.length > 1 && primarySelected
+        ? {
+            selectedSourceIds: selectedSources.map((src) => src.id),
+            usableSources: [
+              {
+                sourceId: primarySelected.id,
+                mediaId: primarySelected.mediaId,
+                title: primarySelected.title
+              }
+            ],
+            skippedSources: skippedExtraSources.map((src) => ({
+              sourceId: src.id,
+              mediaId: src.mediaId,
+              title: src.title,
+              reason: "unknown" as const
+            })),
+            truncatedSources: [],
+            minimumUsableSourcesMet: true
+          }
+        : undefined
+
     return {
       content,
       presentationId: presentation.id,
@@ -2175,6 +2213,7 @@ async function generateSlidesFromApi(
           }
         : undefined,
       producerMetadata: buildClaimVerificationProducerMetadata(claimVerification),
+      ...(truthfulSourceCoverage ? { sourceCoverage: truthfulSourceCoverage } : {}),
       ...usage
     }
   } catch (error) {
@@ -3012,11 +3051,15 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     }
   }, [])
 
-  // Load flashcard decks on mount
+  // Load flashcard decks on mount (include workspace decks so Research Workspace decks are visible and selectable)
   const loadFlashcardDecks = React.useCallback(async (signal?: AbortSignal) => {
     setLoadingDecks(true)
     try {
-      const decks = await listDecks({ signal })
+      const decks = await listDecks({
+        signal,
+        include_workspace_items: true,
+        ...(workspaceId ? { workspace_id: workspaceId } : {})
+      })
       const normalizedDecks = decks.map((deck) => ({
         id: deck.id,
         name: deck.name || `Deck ${deck.id}`
@@ -3029,7 +3072,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     } finally {
       setLoadingDecks(false)
     }
-  }, [])
+  }, [workspaceId])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -3037,8 +3080,7 @@ export function useArtifactGeneration(deps: UseArtifactGenerationDeps) {
     return () => {
       controller.abort()
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [loadFlashcardDecks])
 
   // Cleanup abort on unmount
   useEffect(() => {

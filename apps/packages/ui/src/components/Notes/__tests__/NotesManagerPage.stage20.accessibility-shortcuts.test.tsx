@@ -220,12 +220,28 @@ describe("NotesManagerPage stage 20 accessibility shortcut discovery", () => {
     fireEvent.click(screen.getByTestId("notes-shortcuts-help-button"))
 
     expect(await screen.findByRole("dialog", {}, { timeout: 10_000 })).toBeInTheDocument()
-    expect(await screen.findByTestId("notes-shortcuts-modal")).toHaveTextContent(
-      "Ctrl/Cmd + S"
-    )
-    expect(screen.getByTestId("notes-shortcuts-modal")).toHaveTextContent(
-      "Alt + Shift + D"
-    )
+    const shortcuts = await screen.findByTestId("notes-shortcuts-modal")
+    expect(shortcuts).toHaveTextContent("Ctrl/Cmd + S")
+    expect(shortcuts).toHaveTextContent("Alt + Shift + D")
+    expect(within(shortcuts).getByText("General")).toHaveClass("text-label")
+  })
+
+  it("keeps the shortcuts button on the title row as an icon, named for its purpose (R2-WRI-02)", () => {
+    renderPage()
+
+    const button = screen.getByRole("button", { name: "Keyboard shortcuts" })
+    expect(button).toHaveTextContent(/^$/)
+    expect(screen.getByTestId("notes-title-row")).toContainElement(button)
+  })
+
+  // jsdom has no layout; ux-audit spec 32 measures the result on a 390px touch screen.
+  it("wraps the formatting toolbar on phones and drops the shortcuts button on touch (R2-WRI-08)", () => {
+    renderPage()
+
+    const toolbar = screen.getByRole("toolbar", { name: "Note formatting and AI assist" })
+    expect(toolbar).toHaveClass("flex-wrap")
+    expect(toolbar).not.toHaveClass("overflow-x-auto")
+    expect(screen.getByRole("button", { name: "Keyboard shortcuts" })).toHaveClass("[@media(pointer:coarse)]:!hidden")
   })
 
   // AX-03 took the row checkbox and pin out of the Tab order; their keys must

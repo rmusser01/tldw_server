@@ -15,7 +15,9 @@ from loguru import logger
 from ....config import load_and_log_configs
 from ....DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 from ....DB_Management.media_db.api import managed_media_database
+from ....exceptions import StructuredOutputParseError
 from ....LLM_Calls.provider_results import raise_if_content_filtered
+from ....LLM_Calls.structured_output import parse_structured_output
 from ..base import BaseModule, create_tool_definition
 from ..disk_space import get_free_disk_space_gb
 
@@ -395,7 +397,7 @@ class QuizzesModule(BaseModule):
             if not isinstance(media_id, int) or media_id < 1:
                 raise ValueError("media_id must be a positive integer")
             num_q = arguments.get("num_questions", 10)
-            if not isinstance(num_q, int) or num_q < 1 or num_q > 50:
+            if isinstance(num_q, bool) or not isinstance(num_q, int) or not 1 <= num_q <= 50:
                 raise ValueError("num_questions must be 1..50")
             provider = arguments.get("provider")
             if provider is not None and (not isinstance(provider, str) or not provider.strip()):
@@ -1006,6 +1008,7 @@ class QuizzesModule(BaseModule):
             name,
             media_id,
             questions_data,
+            num_questions=num_questions,
         )
 
     def _get_media_content(self, media_path: str, media_id: int) -> Optional[str]:
@@ -1057,18 +1060,20 @@ Return the questions as a JSON array with this structure:
 
 Return ONLY the JSON array, no other text."""
 
-    def _parse_generated_questions(self, response: str) -> list[dict[str, Any]]:
+    def _parse_generated_questions(self, response: str) -> list[Any]:
         """Parse LLM response into question data."""
         try:
-            # Try to extract JSON from response
-            import re
-            json_match = re.search(r'\[[\s\S]*\]', response)
-            if json_match:
-                return json.loads(json_match.group())
-            return json.loads(response)
-        except json.JSONDecodeError as e:
-            logger.error("Failed to parse generated questions; details redacted")
-            raise ValueError("Failed to parse generated questions from LLM response") from e
+            questions = json.loads(response)
+        except json.JSONDecodeError:
+            # Keep accepting arrays embedded in Markdown and ordinary provider prose.
+            try:
+                questions = parse_structured_output(response)
+            except StructuredOutputParseError as e:
+                logger.error("Failed to parse generated questions; details redacted")
+                raise ValueError("Failed to parse generated questions from LLM response") from e
+        if not isinstance(questions, list):
+            raise ValueError("Generated questions must be a JSON array")
+        return questions
 
     def _resolve_llm_settings(self, args: dict[str, Any]) -> tuple[str, Optional[str]]:
         """Resolve provider/model for quiz generation from args or config defaults."""
@@ -1137,7 +1142,9 @@ Return ONLY the JSON array, no other text."""
         context: Any,
         name: str,
         media_id: int,
-        questions_data: list[dict[str, Any]],
+        questions_data: list[Any],
+        *,
+        num_questions: int,
     ) -> dict[str, Any]:
         """Create quiz and questions from generated data."""
         db = self._open_db(context)
@@ -1148,6 +1155,8 @@ Return ONLY the JSON array, no other text."""
                 try:
                     self._validate_question_payload(q, require_core_fields=True)
                     valid_questions.append(q)
+                    if len(valid_questions) == num_questions:
+                        break
                 except _QUIZZES_MODULE_NONCRITICAL_EXCEPTIONS:
                     logger.warning(f"Failed to validate generated question {i}; details redacted")
 

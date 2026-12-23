@@ -2,16 +2,23 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html
 import inspect
 import json as _json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
+import loguru as _loguru
 from fastapi import HTTPException, status
 from loguru import logger
 
+import tldw_Server_API.app.core.Audit.unified_audit_service as _unified_audit_service
+import tldw_Server_API.app.core.Chat.chat_logging as _chat_logging
+import tldw_Server_API.app.core.Moderation.moderation_service as _moderation_service
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditEventType,
     MandatoryAuditWriteError,
@@ -23,11 +30,12 @@ from tldw_Server_API.app.core.Chat.Chat_Deps import (
     ChatProviderError,
 )
 from tldw_Server_API.app.core.Chat.knowledge_save import split_reasoning_text
+from tldw_Server_API.app.core.Chat.streaming_utils import StopStreamWithError
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+from tldw_Server_API.app.core.Moderation.async_execution import run_moderation_async
+from tldw_Server_API.app.core.Moderation.execution_models import FailureMetadata, execution_scope
 from tldw_Server_API.app.core.Moderation.moderation_service import get_moderation_service
 from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
-from tldw_Server_API.app.core.Chat.streaming_utils import StopStreamWithError
-from typing import TYPE_CHECKING
-import contextlib
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.Chat.call_state import StreamCall
@@ -218,11 +226,10 @@ async def write_mandatory_moderation_audit(
         raise
     except Exception as exc:
         logger.error(
-            "Mandatory moderation audit write failed for {} ({}): {}",
+            "Mandatory moderation audit write failed for {} ({}) error_type={}",
             action,
             result,
-            exc,
-            exc_info=True,
+            type(exc).__name__,
         )
         raise MandatoryAuditWriteError("Mandatory audit persistence unavailable") from exc
 
@@ -304,11 +311,29 @@ async def _apply_output_moderation(
             if not target_text:
                 continue
 
-            decision = _evaluate_output_moderation(
-                moderation=moderation,
-                eff_policy=eff_policy,
-                target_text=target_text,
-                require_policy_check=runtime.require_policy_check,
+            def evaluate_target(target_text=target_text, target_content=target_content):
+                decision = _evaluate_output_moderation(
+                    moderation=moderation,
+                    eff_policy=eff_policy,
+                    target_text=target_text,
+                    require_policy_check=runtime.require_policy_check,
+                )
+                redacted_content = (
+                    _redact_output_content(
+                        moderation=moderation,
+                        eff_policy=eff_policy,
+                        target_content=target_content,
+                        target_text=target_text,
+                        decision=decision,
+                    )
+                    if decision.action == "redact"
+                    else None
+                )
+                return decision, redacted_content
+
+            decision, redacted_content = await run_moderation_async(
+                evaluate_target,
+                metadata=FailureMetadata("evaluate", "output", len(target_text)),
             )
             _schedule_output_topic_monitoring(
                 runtime=runtime,
@@ -324,13 +349,6 @@ async def _apply_output_moderation(
                     req_user_id=req_user_id,
                 )
             if decision.action == "redact":
-                redacted_content = _redact_output_content(
-                    moderation=moderation,
-                    eff_policy=eff_policy,
-                    target_content=target_content,
-                    target_text=target_text,
-                    decision=decision,
-                )
                 _track_output_redaction(runtime, req_user_id, decision)
                 await _audit_output_redaction(runtime, decision)
                 if target is not None:
@@ -356,6 +374,11 @@ async def _apply_output_moderation(
             return OutputSafetyResult(first_choice.content, first_choice.content_text)
         fallback_content = get_fallback()
         return OutputSafetyResult(fallback_content, extract_text_from_content(fallback_content))
+    except ModerationExecutionError:
+        raise HTTPException(
+            status_code=503,
+            detail={"error_code": "moderation_unavailable", "message": "Moderation is currently unavailable"},
+        ) from None
     except HTTPException:
         raise
     except MandatoryAuditWriteError:
@@ -389,7 +412,9 @@ def _evaluate_output_moderation(
                 category = eval_res[3] if len(eval_res) >= 4 else None
                 match_span = eval_res[4] if len(eval_res) >= 5 else None
             else:
-                action, redacted_value, matched_pattern = eval_res  # type: ignore[misc]
+                action, redacted_value, matched_pattern = eval_res
+        except ModerationExecutionError:
+            raise
         except _OUTPUT_SAFETY_NONCRITICAL_EXCEPTIONS:
             if require_policy_check:
                 raise
@@ -397,6 +422,8 @@ def _evaluate_output_moderation(
         if match_span and hasattr(moderation, "build_sanitized_snippet"):
             try:
                 sample = moderation.build_sanitized_snippet(target_text, eff_policy, match_span, matched_pattern)
+            except ModerationExecutionError:
+                raise
             except _OUTPUT_SAFETY_NONCRITICAL_EXCEPTIONS:
                 sample = None
     elif hasattr(moderation, "evaluate_action"):
@@ -406,7 +433,9 @@ def _evaluate_output_moderation(
                 action, redacted_value, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
                 category = eval_res[3] if len(eval_res) >= 4 else None
             else:
-                action, redacted_value, matched_pattern = eval_res  # type: ignore[misc]
+                action, redacted_value, matched_pattern = eval_res
+        except ModerationExecutionError:
+            raise
         except _OUTPUT_SAFETY_NONCRITICAL_EXCEPTIONS:
             if require_policy_check:
                 raise
@@ -415,6 +444,8 @@ def _evaluate_output_moderation(
     if action and action != "pass" and sample is None:
         try:
             _, sample = moderation.check_text(target_text, eff_policy, "output")
+        except ModerationExecutionError:
+            raise
         except _OUTPUT_SAFETY_NONCRITICAL_EXCEPTIONS:
             sample = None
     if not action:
@@ -598,14 +629,30 @@ def _emit_completion_metric(runtime: OutputModerationRuntime, outcome: str) -> N
         logger.warning("Chat output safety completion metric failed: {}", exc)
 
 
-def _out_transform(cst: "StreamCall", s: str) -> str:
+def _latch_stream_execution_failure(cst: StreamCall, error: ModerationExecutionError) -> None:
+    cst.stream_holdback = ""
+    cst.stream_mod_state["pending_stop_error"] = error
+
+
+async def _out_transform(cst: StreamCall, s: str) -> str:
+    with execution_scope():
+        try:
+            return await _out_transform_scoped(cst, s)
+        except ModerationExecutionError as error:
+            _latch_stream_execution_failure(cst, error)
+            raise
+
+
+async def _out_transform_scoped(cst: StreamCall, s: str) -> str:
+    from tldw_Server_API.app.core.Chat.chat_service import _CHAT_NONCRITICAL_EXCEPTIONS
+
     if cst.stream_mod_state.get("pending_stop_error") is not None:
         return ""
     try:
         mon = None
         try:
-            mon = cs.get_topic_monitoring_service()
-        except cs._CHAT_NONCRITICAL_EXCEPTIONS:
+            mon = _topic_monitoring_service.get_topic_monitoring_service()
+        except _CHAT_NONCRITICAL_EXCEPTIONS:
             mon = None
         team_ids = None
         org_ids = None
@@ -613,7 +660,7 @@ def _out_transform(cst: "StreamCall", s: str) -> str:
             if cst.request is not None and hasattr(cst.request, "state"):
                 team_ids = getattr(cst.request.state, "team_ids", None)
                 org_ids = getattr(cst.request.state, "org_ids", None)
-        except cs._CHAT_NONCRITICAL_EXCEPTIONS:
+        except _CHAT_NONCRITICAL_EXCEPTIONS:
             pass
         if mon is not None and s:
             cst.chunk_seq += 1
@@ -630,8 +677,8 @@ def _out_transform(cst: "StreamCall", s: str) -> str:
                 chunk_id=chunk_id,
                 chunk_seq=cst.chunk_seq,
             )
-    except cs._CHAT_NONCRITICAL_EXCEPTIONS as _e:
-        cs.logger.debug("Topic monitoring (stream chunk) skipped: {}", cs.exception_summary(_e))
+    except _CHAT_NONCRITICAL_EXCEPTIONS as _e:
+        _loguru.logger.debug("Topic monitoring (stream chunk) skipped: {}", _chat_logging.exception_summary(_e))
     if not cst.eff_policy.enabled or not cst.eff_policy.output_enabled:
         if cst.stream_holdback:
             out = f"{cst.stream_holdback}{s}"
@@ -639,59 +686,29 @@ def _out_transform(cst: "StreamCall", s: str) -> str:
             return out
         return s
     combined = f"{cst.stream_holdback}{s}" if cst.stream_holdback else s
-    resolved_action = None
-    matched_pattern = None
-    sample = None
-    redacted_combined = None
-    out_category = None
-    match_span = None
-    if hasattr(cst.moderation, "evaluate_action_with_match"):
-        try:
-            eval_res = cst.moderation.evaluate_action_with_match(combined, cst.eff_policy, "output")
-            if isinstance(eval_res, tuple) and len(eval_res) >= 3:
-                resolved_action, redacted_combined, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
-                out_category = eval_res[3] if len(eval_res) >= 4 else None
-                match_span = eval_res[4] if len(eval_res) >= 5 else None
-            else:
-                resolved_action, redacted_combined, matched_pattern = eval_res  # type: ignore
-        except cs._CHAT_NONCRITICAL_EXCEPTIONS:
-            resolved_action = None
-        if match_span and hasattr(cst.moderation, "build_sanitized_snippet"):
-            try:
-                sample = cst.moderation.build_sanitized_snippet(combined, cst.eff_policy, match_span, matched_pattern)
-            except cs._CHAT_NONCRITICAL_EXCEPTIONS:
-                sample = None
-    elif hasattr(cst.moderation, "evaluate_action"):
-        try:
-            eval_res = cst.moderation.evaluate_action(combined, cst.eff_policy, "output")
-            if isinstance(eval_res, tuple) and len(eval_res) >= 3:
-                resolved_action, redacted_combined, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
-                out_category = eval_res[3] if len(eval_res) >= 4 else None
-            else:
-                resolved_action, redacted_combined, matched_pattern = eval_res  # type: ignore
-        except cs._CHAT_NONCRITICAL_EXCEPTIONS:
-            resolved_action = None
-    if resolved_action and resolved_action != "pass" and sample is None:
-        try:
-            _, sample = cst.moderation.check_text(combined, cst.eff_policy, "output")
-        except cs._CHAT_NONCRITICAL_EXCEPTIONS:
-            sample = None
-    if not resolved_action:
-        flagged, sample = cst.moderation.check_text(combined, cst.eff_policy, "output")
-        if not flagged:
-            return _streaming_pipeline._emit_with_holdback(cst, combined)
-        resolved_action = cst.eff_policy.output_action
-        redacted_combined = cst.moderation.redact_text(combined, cst.eff_policy) if resolved_action == "redact" else None
+    decision = await run_moderation_async(
+        partial(
+            _evaluate_output_moderation,
+            moderation=cst.moderation,
+            eff_policy=cst.eff_policy,
+            target_text=combined,
+            require_policy_check=False,
+        ),
+        metadata=FailureMetadata("evaluate", "output", len(combined)),
+    )
+    resolved_action = decision.action
+    out_category = decision.category
+    sample = decision.sample
     if resolved_action == "block":
         if not cst.stream_mod_state["block_logged"]:
-            with contextlib.suppress(cs._CHAT_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                 cst.metrics.track_moderation_stream_block(str(cst.req_user_id or cst.client_id), category=(out_category or "default"))
             cst.mandatory_moderation_audit_tasks.append(
                 asyncio.create_task(
-                    cs.write_mandatory_moderation_audit(
+                    write_mandatory_moderation_audit(
                         audit_service=cst.audit_service,
                         audit_context=cst.audit_context,
-                        audit_event_type=cs.AuditEventType.SECURITY_VIOLATION,
+                        audit_event_type=_unified_audit_service.AuditEventType.SECURITY_VIOLATION,
                         action="moderation.output",
                         result="failure",
                         metadata={
@@ -712,14 +729,14 @@ def _out_transform(cst: "StreamCall", s: str) -> str:
         return ""
     if resolved_action == "redact":
         if not cst.stream_mod_state["redact_logged"]:
-            with contextlib.suppress(cs._CHAT_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                 cst.metrics.track_moderation_output(str(cst.req_user_id or cst.client_id), "redact", streaming=True, category=(out_category or "default"))
             cst.mandatory_moderation_audit_tasks.append(
                 asyncio.create_task(
-                    cs.write_mandatory_moderation_audit(
+                    write_mandatory_moderation_audit(
                         audit_service=cst.audit_service,
                         audit_context=cst.audit_context,
-                        audit_event_type=cs.AuditEventType.SECURITY_VIOLATION,
+                        audit_event_type=_unified_audit_service.AuditEventType.SECURITY_VIOLATION,
                         action="moderation.output",
                         result="success",
                         metadata={
@@ -733,16 +750,61 @@ def _out_transform(cst: "StreamCall", s: str) -> str:
             )
             cst.stream_mod_state["redact_logged"] = True
         redacted_out = (
-            redacted_combined
-            if isinstance(redacted_combined, str)
-            else cst.moderation.redact_text(combined, cst.eff_policy)
+            decision.redacted_value
+            if isinstance(decision.redacted_value, str)
+            else await run_moderation_async(
+                partial(cst.moderation.redact_text, combined, cst.eff_policy),
+                metadata=FailureMetadata("redact", "output", len(combined)),
+            )
         )
         return _streaming_pipeline._emit_with_holdback(cst, redacted_out)
     return _streaming_pipeline._emit_with_holdback(cst, combined)
 
 
+def _schedule_final_stream_output_audit(cst: StreamCall, action: str, sample: str | None) -> None:
+    result = "failure" if action == "block" else "success"
+    metadata = {"phase": "output", "streaming": True, "action": action, "pattern": sample}
+    if cst.native_persistence == "selected_durable_text":
+        task = asyncio.create_task(write_mandatory_moderation_audit(
+            audit_service=cst.audit_service,
+            audit_context=cst.audit_context,
+            audit_event_type=_unified_audit_service.AuditEventType.SECURITY_VIOLATION,
+            action="moderation.output",
+            result=result,
+            metadata=metadata,
+        ))
+        cst.mandatory_moderation_audit_tasks.append(task)
+    elif cst.audit_service and cst.audit_context:
+        from tldw_Server_API.app.core.Chat.chat_service import _schedule_background_task
+
+        _schedule_background_task(
+            cst.audit_service.log_event(
+                event_type=_unified_audit_service.AuditEventType.SECURITY_VIOLATION,
+                context=cst.audit_context,
+                action="moderation.output",
+                result=result,
+                metadata=metadata,
+            ),
+            task_name=f"chat.stream.save.output.{action}.audit",
+        )
+
+
 async def _apply_stream_output_policies(
-    cst: "StreamCall",
+    cst: StreamCall,
+    full_reply: str, *, enforce_resolved_action: bool = False,
+) -> tuple[str | None, bool]:
+    with execution_scope():
+        try:
+            return await _apply_stream_output_policies_scoped(
+                cst, full_reply, enforce_resolved_action=enforce_resolved_action,
+            )
+        except ModerationExecutionError as error:
+            _latch_stream_execution_failure(cst, error)
+            raise
+
+
+async def _apply_stream_output_policies_scoped(
+    cst: StreamCall,
     full_reply: str, *, enforce_resolved_action: bool = False
 ) -> tuple[str | None, bool]:
     """Run self-monitoring and output moderation on a reply before it is saved.
@@ -752,6 +814,11 @@ async def _apply_stream_output_policies(
         Returns:
             The text to save (None when blocked) and whether the reply was blocked.
         """
+    from tldw_Server_API.app.core.Chat.chat_service import (
+        _CHAT_NONCRITICAL_EXCEPTIONS,
+        _capture_moderation_review_item_safely_async,
+    )
+
     full_reply_to_save: str | None = full_reply
     post_stream_blocked = False
 
@@ -762,7 +829,7 @@ async def _apply_stream_output_policies(
             try:
                 if cst.request is not None and hasattr(cst.request, "state"):
                     _sm_uid_s = getattr(cst.request.state, "user_id", None)
-            except cs._CHAT_NONCRITICAL_EXCEPTIONS:
+            except _CHAT_NONCRITICAL_EXCEPTIONS:
                 _sm_uid_s = None
             _sm_user_s = str(_sm_uid_s or cst.client_id)
             _sm_loop_s = asyncio.get_running_loop()
@@ -780,8 +847,8 @@ async def _apply_stream_output_policies(
                 full_reply_to_save = None
             elif sm_result_s.action == "redact" and sm_result_s.redacted_text is not None:
                 full_reply_to_save = sm_result_s.redacted_text
-        except cs._CHAT_NONCRITICAL_EXCEPTIONS as e:
-            cs.logger.debug(
+        except _CHAT_NONCRITICAL_EXCEPTIONS as e:
+            _loguru.logger.debug(
                 "Self-monitoring output check (streaming) skipped error_type={}",
                 type(e).__name__,
             )
@@ -789,16 +856,17 @@ async def _apply_stream_output_policies(
                 return None, True
 
     try:
-        _get_mod = cst.moderation_getter or cs.get_moderation_service
+        _get_mod = cst.moderation_getter or _moderation_service.get_moderation_service
         moderation = _get_mod()
         req_user_id = None
         try:
             if cst.request is not None and hasattr(cst.request, "state"):
                 req_user_id = getattr(cst.request.state, "user_id", None)
-        except cs._CHAT_NONCRITICAL_EXCEPTIONS:
+        except _CHAT_NONCRITICAL_EXCEPTIONS:
             req_user_id = None
         eff_policy = moderation.get_effective_policy(str(req_user_id) if req_user_id is not None else cst.client_id, surface="chat.completions")
         if full_reply and eff_policy.enabled and eff_policy.output_enabled:
+            metadata = FailureMetadata("evaluate", "output", len(full_reply))
             action = None
             redacted = None
             sample = None
@@ -806,65 +874,62 @@ async def _apply_stream_output_policies(
             matched_pattern = None
             match_span = None
             if hasattr(moderation, "evaluate_action_with_match"):
-                eval_res = moderation.evaluate_action_with_match(full_reply, eff_policy, "output")
+                eval_res = await run_moderation_async(
+                    partial(moderation.evaluate_action_with_match, full_reply, eff_policy, "output"), metadata=metadata,
+                )
                 if isinstance(eval_res, tuple) and len(eval_res) >= 3:
                     action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
                     category = eval_res[3] if len(eval_res) >= 4 else None
                     match_span = eval_res[4] if len(eval_res) >= 5 else None
                 else:
-                    action, redacted, matched_pattern = eval_res  # type: ignore
+                    action, redacted, matched_pattern = eval_res
                 if match_span and hasattr(moderation, "build_sanitized_snippet"):
                     try:
                         sample = moderation.build_sanitized_snippet(full_reply, eff_policy, match_span, matched_pattern)
-                    except cs._CHAT_NONCRITICAL_EXCEPTIONS:
+                    except ModerationExecutionError:
+                        raise
+                    except _CHAT_NONCRITICAL_EXCEPTIONS:
                         sample = None
             elif hasattr(moderation, "evaluate_action"):
-                eval_res = moderation.evaluate_action(full_reply, eff_policy, "output")
+                eval_res = await run_moderation_async(
+                    partial(moderation.evaluate_action, full_reply, eff_policy, "output"), metadata=metadata,
+                )
                 if isinstance(eval_res, tuple) and len(eval_res) >= 3:
                     action, redacted, matched_pattern = eval_res[0], eval_res[1], eval_res[2]
                     category = eval_res[3] if len(eval_res) >= 4 else None
                 else:
-                    action, redacted, matched_pattern = eval_res  # type: ignore
+                    action, redacted, matched_pattern = eval_res
             if action and action != "pass" and sample is None:
                 try:
-                    _, sample = moderation.check_text(full_reply, eff_policy, "output")
-                except cs._CHAT_NONCRITICAL_EXCEPTIONS:
+                    _, sample = await run_moderation_async(
+                        partial(moderation.check_text, full_reply, eff_policy, "output"), metadata=metadata,
+                    )
+                except ModerationExecutionError:
+                    raise
+                except _CHAT_NONCRITICAL_EXCEPTIONS:
                     sample = None
             if action is None or enforce_resolved_action:
                 if action is None:
-                    flagged, sample = moderation.check_text(full_reply, eff_policy, "output")
+                    flagged, sample = await run_moderation_async(
+                        partial(moderation.check_text, full_reply, eff_policy, "output"), metadata=metadata,
+                    )
                     if flagged:
                         action = eff_policy.output_action
 
                 if action == "block":
                     if not cst.stream_mod_state["block_logged"]:
-                        with contextlib.suppress(cs._CHAT_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                             cst.metrics.track_moderation_stream_block(
                                 str(req_user_id or cst.client_id),
                                 category=(category or "default"),
                             )
                         try:
-                            if cst.audit_service and cst.audit_context:
-                                cs._schedule_background_task(
-                                    cst.audit_service.log_event(
-                                        event_type=cs.AuditEventType.SECURITY_VIOLATION,
-                                        context=cst.audit_context,
-                                        action="moderation.output",
-                                        result="failure",
-                                        metadata={
-                                            "phase": "output",
-                                            "streaming": True,
-                                            "action": "block",
-                                            "pattern": sample,
-                                        },
-                                    ),
-                                    task_name="chat.stream.save.output.block.audit",
-                                )
-                        except cs._CHAT_NONCRITICAL_EXCEPTIONS:
+                            _schedule_final_stream_output_audit(cst, "block", sample)
+                        except _CHAT_NONCRITICAL_EXCEPTIONS:
                             pass
                         cst.stream_mod_state["block_logged"] = True
                     if not cst.stream_mod_state["block_capture_logged"]:
-                        await cs._capture_moderation_review_item_safely_async(
+                        await _capture_moderation_review_item_safely_async(
                             phase="output",
                             action="block",
                             excerpt=sample,
@@ -879,7 +944,7 @@ async def _apply_stream_output_policies(
                     full_reply_to_save = None
                 elif action == "redact":
                     if not cst.stream_mod_state["redact_logged"]:
-                        with contextlib.suppress(cs._CHAT_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                             cst.metrics.track_moderation_output(
                                 str(req_user_id or cst.client_id),
                                 "redact",
@@ -887,27 +952,12 @@ async def _apply_stream_output_policies(
                                 category=(category or "default"),
                             )
                         try:
-                            if cst.audit_service and cst.audit_context:
-                                cs._schedule_background_task(
-                                    cst.audit_service.log_event(
-                                        event_type=cs.AuditEventType.SECURITY_VIOLATION,
-                                        context=cst.audit_context,
-                                        action="moderation.output",
-                                        result="success",
-                                        metadata={
-                                            "phase": "output",
-                                            "streaming": True,
-                                            "action": "redact",
-                                            "pattern": sample,
-                                        },
-                                    ),
-                                    task_name="chat.stream.save.output.redact.audit",
-                                )
-                        except cs._CHAT_NONCRITICAL_EXCEPTIONS:
+                            _schedule_final_stream_output_audit(cst, "redact", sample)
+                        except _CHAT_NONCRITICAL_EXCEPTIONS:
                             pass
                         cst.stream_mod_state["redact_logged"] = True
                     if not cst.stream_mod_state["redact_capture_logged"]:
-                        await cs._capture_moderation_review_item_safely_async(
+                        await _capture_moderation_review_item_safely_async(
                             phase="output",
                             action="redact",
                             excerpt=sample,
@@ -918,10 +968,15 @@ async def _apply_stream_output_policies(
                             user_id=str(req_user_id or cst.client_id) if (req_user_id or cst.client_id) else None,
                         )
                         cst.stream_mod_state["redact_capture_logged"] = True
-                    full_reply_to_save = moderation.redact_text(full_reply, eff_policy)
+                    full_reply_to_save = (
+                        redacted if isinstance(redacted, str) else await run_moderation_async(
+                            partial(moderation.redact_text, full_reply, eff_policy),
+                            metadata=FailureMetadata("redact", "output", len(full_reply)),
+                        )
+                    )
                 elif action == "warn":
                     if not cst.stream_mod_state["warn_capture_logged"]:
-                        await cs._capture_moderation_review_item_safely_async(
+                        await _capture_moderation_review_item_safely_async(
                             phase="output",
                             action="warn",
                             excerpt=sample,
@@ -932,7 +987,9 @@ async def _apply_stream_output_policies(
                             user_id=str(req_user_id or cst.client_id) if (req_user_id or cst.client_id) else None,
                         )
                         cst.stream_mod_state["warn_capture_logged"] = True
-    except cs._CHAT_NONCRITICAL_EXCEPTIONS:
+    except ModerationExecutionError:
+        raise
+    except _CHAT_NONCRITICAL_EXCEPTIONS:
         if enforce_resolved_action:
             return None, True
 
@@ -940,6 +997,7 @@ async def _apply_stream_output_policies(
 
 
 # late imports: moved code reads these at call time (TASK-13950.25 R5)
+from tldw_Server_API.app.core.Chat import streaming_pipeline as _streaming_pipeline
 from tldw_Server_API.app.core.Chat.response_processor import (
     NonStreamChoice,
     apply_redaction_to_content,
@@ -947,5 +1005,3 @@ from tldw_Server_API.app.core.Chat.response_processor import (
     primary_choice,
     set_choice_content,
 )
-from tldw_Server_API.app.core.Chat import streaming_pipeline as _streaming_pipeline
-from tldw_Server_API.app.core.Chat import chat_service as cs

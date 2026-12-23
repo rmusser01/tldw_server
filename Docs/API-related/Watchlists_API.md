@@ -68,6 +68,12 @@ Jobs and filters:
 - `PATCH /jobs/{job_id}/filters` (replace)
 - `POST /jobs/{job_id}/filters:add` (append)
 
+The append endpoint adds each batch in request order and keeps duplicates.
+Concurrent appends keep both batches. Each response returns the stored filters
+at the time its batch was applied. An empty batch reads the current filters
+without changing the job. Appending preserves the job's `require_include`
+setting. Use `PATCH /jobs/{job_id}/filters` to replace the rules and settings.
+
 Runs:
 - `POST /jobs/{job_id}/run`
 - `GET /jobs/{job_id}/runs`
@@ -113,13 +119,18 @@ Content alerts:
 
 Templates:
 - `GET /templates`
-- `GET /templates/{template_name}`
+- `GET /templates/{template_name}` (optional `version` query parameter)
+- `GET /templates/{template_name}/versions`
 - `POST /templates` (create or update)
 - `POST /templates/validate` (syntax check only)
 - `POST /templates/preview` (render against run context)
 - `POST /templates/compose/section` (manual inline section generation)
 - `POST /templates/compose/flow-check` (manual final flow-check diff)
 - `DELETE /templates/{template_name}`
+
+In multi-user mode each account has its own names, revisions and composer metadata. Manual outputs and scheduled briefings use the owner's templates. A name private to another account returns 404. Release templates are shared and read-only. Saving or deleting one returns 403. Choose a different name to save a personal copy.
+
+Single-user mode keeps the original template directory. Multi-user deployments leave old ownerless files and Collections imports in place and hide them from users. See [ADR-342](../ADR/342-watchlist-template-ownership.md) for the offline ownership check, migration and rollback procedure.
 
 Scoped list filters:
 - `GET /sources?watchlist_id=<id>`
@@ -187,6 +198,10 @@ Create a source (RSS):
   "watchlist_id": 42
 }
 ```
+
+Watchlists fetches the URL before saving an RSS source. It recognizes RSS documents with a channel, RSS 1.0 (RDF), and Atom 1.0, including feeds with zero entries. A feed can have any filename or content type. For a homepage or article, select **Website** in the UI or send `source_type: "site"`.
+
+A single create or edit returns HTTP 422 with a reason when the server cannot verify the feed. Enter the publisher's direct feed URL or retry if the publisher is temporarily unavailable. Verification follows the server's outbound network policy and allows up to eight seconds and 8 MiB per feed. Changing an RSS URL or switching a Website source to RSS runs the check again. Editing a name or tags does not require the publisher to be online.
 
 Create a source (site + scrape rules):
 ```json
@@ -371,6 +386,8 @@ Actions: `include`, `exclude`, `flag`
 - Job filters payload (`job_filters.require_include`)
 - Org/admin default (when the job value is unset)
 
+Organization admins can read and change the default with `GET` and `PATCH` on `/api/v1/admin/orgs/{org_id}/watchlists/settings`. Send `{"require_include_default": false}` to turn it off. The update preserves other Watchlists settings and organization metadata. If the stored metadata or its `watchlists` entry cannot be merged as a JSON object, PATCH returns HTTP 409 with `invalid_organization_metadata` and leaves the record unchanged.
+
 Decision summary:
 
 | Effective `require_include` | Any active include rule | Include match found | Result |
@@ -406,6 +423,12 @@ curl -X POST "$BASE/api/v1/watchlists/sources/import" \
   -F "tags=research" \
   -F "tags=ai"
 ```
+
+OPML imports check each new `xmlUrl`. Bulk creation and OPML import return HTTP 200 with a result for each entry. A rejected entry has `status: "error"` and an explanation in `error`. The other valid entries are saved.
+
+Single-source creation and successful bulk entries return `was_created` for a new source record and `was_attached` for a newly inserted watchlist membership.
+
+`DELETE /api/v1/watchlists/{watchlist_id}/sources/{source_id}` returns HTTP 204 after detaching a source from that watchlist. Both IDs must belong to the authenticated user. Repeating the call is safe. The source and its other watchlist memberships are preserved.
 
 Export all sources as OPML:
 ```bash
@@ -541,6 +564,7 @@ Outputs can render templates (Markdown or HTML). Set `template_name` to use a na
 Output provenance:
 - Generated Watchlists outputs include `metadata.origin="watchlists"`.
 - New outputs include `metadata.watchlist_id`, `metadata.job_id`, `metadata.run_id`, `metadata.item_ids`, and `metadata.version`.
+- Concurrent manual requests for one owner's run receive distinct versions. The main report and its generated variants share that request's version. Deleting a report preserves its issued version. A failure after reservation can leave a gap.
 - `GET /outputs?watchlist_id=<id>` filters by the Watchlist's jobs. Older outputs that do not yet carry `metadata.watchlist_id` are still returned when their stored `job_id` belongs to the requested Watchlist.
 - `GET /outputs?run_id=<id>` and `GET /outputs?job_id=<id>` remain supported and can be combined with `watchlist_id`.
 

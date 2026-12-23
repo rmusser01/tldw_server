@@ -80,6 +80,10 @@ Recurring example:
 - `PATCH /api/v1/tasks/{task_id}`
 - Permission: `tasks.control`
 
+Partial edits are validated together with the saved schedule. A recurring reminder needs a five-field cron expression with a possible next run and an IANA time zone. A one-time reminder needs an ISO date or timestamp. An explicit offset takes precedence over the reminder time zone.
+
+An invalid edit returns HTTP 422 and preserves the stored task and its timer. With scheduling enabled, a successful edit returns the reconciled `next_run_at`. Disabling a reminder clears that value. To disable an invalid reminder saved by an older release, send `{"enabled": false}` on its own.
+
 Example patch:
 
 ```json
@@ -221,7 +225,7 @@ data: {"reason":"cursor_too_old","min_event_id":700,"latest_event_id":1205}
 - `REMINDERS_SCHEDULER_ENABLED` (default: disabled)
 - `REMINDERS_SCHEDULER_TZ` (default: `UTC`)
 - `REMINDERS_SCHEDULER_RESCAN_SEC` (default: `300`, minimum `30`)
-- Task create/update/delete requests attempt immediate in-process scheduler reconciliation when a scheduler instance is running; periodic rescan remains as safety sync.
+- Task create/update/delete requests attempt immediate in-process scheduler reconciliation when a scheduler instance is running; periodic rescan remains as safety sync. An unreadable owner store keeps its registered timers until a successful scan confirms a deletion or disabled schedule. Other readable stores continue to reconcile.
 - `REMINDER_JOBS_WORKER_ENABLED` (default: disabled)
 - `REMINDER_JOBS_QUEUE` (default: `default`)
 

@@ -72,7 +72,7 @@ async def test_tts_adapter_sanitizes_output_filename(monkeypatch, tmp_path):
     from tldw_Server_API.app.core.Workflows.adapters.audio import tts as tts_adapter
 
     class _FakeTTSService:
-        async def generate_speech(self, request, provider=None, fallback=True, voice_to_voice_start=None, voice_to_voice_route="audio.speech"):
+        async def generate_speech(self, request, provider=None, fallback=True, user_id=None, voice_to_voice_start=None, voice_to_voice_route="audio.speech"):
             yield b"fake-audio"
 
     async def _fake_get_tts_service_v2(config=None):
@@ -278,8 +278,10 @@ def test_artifacts_base_dir_accepts_test_mode_y(monkeypatch, tmp_path):
     monkeypatch.setenv("TEST_MODE", "y")
     monkeypatch.setenv("TLDW_TEST_MODE", "0")
 
+    expected_base_dir = tmp_path / "Databases" / "artifacts"
+    expected_base_dir.mkdir(parents=True)
     base_dir = wf_adapters._artifacts_base_dir()
-    assert base_dir == (tmp_path / "Databases" / "artifacts").resolve()
+    assert base_dir.samefile(expected_base_dir)
 
 
 def test_resolve_workflow_file_path_unsafe_denies_without_allowlist(monkeypatch, tmp_path):

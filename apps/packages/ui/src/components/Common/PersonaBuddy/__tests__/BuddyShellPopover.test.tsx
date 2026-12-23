@@ -54,14 +54,9 @@ const renderPopover = (props: Partial<React.ComponentProps<typeof BuddyShellPopo
 describe("BuddyShellPopover", () => {
   it("opens page help from the web avatar without sending a message", () => {
     const open = vi.fn()
-    window.addEventListener("tldw:open-help-modal", open)
-    try {
-      renderPopover()
-      fireEvent.click(screen.getByRole("button", { name: "Help with this page" }))
-      expect(open).toHaveBeenCalledOnce()
-    } finally {
-      window.removeEventListener("tldw:open-help-modal", open)
-    }
+    renderPopover({ onOpenPageHelp: open })
+    fireEvent.click(screen.getByRole("button", { name: "Help with this page" }))
+    expect(open).toHaveBeenCalledOnce()
   })
   beforeEach(() => {
     vi.clearAllMocks()

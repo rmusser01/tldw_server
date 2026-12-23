@@ -44,19 +44,29 @@ describe("RunSourceResults", () => {
     expect(rows[2]).toHaveTextContent("Healthy")
   })
 
-  it("summarizes how many sources worked", () => {
+  it("summarizes how many sources worked without counting partial extraction as healthy", () => {
     renderResults(statuses)
-    expect(screen.getByText("29 updates from 2 of 3 sources.")).toBeInTheDocument()
+    expect(screen.getByText("29 updates from 1 of 3 sources.")).toBeInTheDocument()
   })
 
-  it("does not count a paused feed as working", () => {
-    renderResults([
-      statuses[0],
-      { source_id: 4, name: "Paused blog", status: "paused:404", error: "Paused after repeated failed checks" }
-    ])
+  it("does not count a paused feed as working and offers Resume feed", () => {
+    const onEditSource = vi.fn()
+    const onResumeSource = vi.fn()
+    render(
+      <RunSourceResults
+        statuses={[
+          statuses[0],
+          { source_id: 4, name: "Paused blog", status: "paused:404", error: "Paused after repeated failed checks" }
+        ]}
+        onEditSource={onEditSource}
+        onResumeSource={onResumeSource}
+      />
+    )
     expect(screen.getByText("10 updates from 1 of 2 sources.")).toBeInTheDocument()
     expect(screen.getByText("Paused: Not found (404)")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Edit feed: Paused blog" })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Resume feed: Paused blog" }))
+    expect(onResumeSource).toHaveBeenCalledWith(4)
   })
 
   it("offers to fix only the sources with problems", () => {
@@ -77,5 +87,21 @@ describe("RunSourceResults", () => {
     const [row] = screen.getAllByRole("row").slice(1)
     expect(within(row).getByText("Unknown feed")).toBeInTheDocument()
     expect(within(row).queryByRole("button")).not.toBeInTheDocument()
+  })
+
+  it("falls back to sourceNamesById and shows Resumed badge for optimistically resumed feeds", () => {
+    render(
+      <RunSourceResults
+        statuses={[{ source_id: 42, status: "paused:429", error: "Paused", items_found: 0, items_ingested: 0 }]}
+        sourceNamesById={{ 42: "ArXiv Security Feed" }}
+        resumedSourceIds={[42]}
+        onEditSource={vi.fn()}
+        onResumeSource={vi.fn()}
+      />
+    )
+    const [row] = screen.getAllByRole("row").slice(1)
+    expect(within(row).getByText("ArXiv Security Feed")).toBeInTheDocument()
+    expect(within(row).getByText("Resumed")).toBeInTheDocument()
+    expect(within(row).queryByRole("button", { name: /Resume feed/i })).not.toBeInTheDocument()
   })
 })

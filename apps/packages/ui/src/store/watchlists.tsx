@@ -4,6 +4,7 @@ import type { ScrapedItem, WatchlistTab } from "@/types/watchlists"
 type AlertSeed = { title: string; sourceId: number }
 
 interface WatchlistsViewState {
+  replacementReport: string | null
   reportSelection: { generation: number; page: number; queueRun: number | null; items: ScrapedItem[] } | null
   alertSeed: AlertSeed | null
   activeTab: WatchlistTab
@@ -27,9 +28,12 @@ interface WatchlistsViewState {
   outputsPage: number
   outputsPageSize: number
   itemsSelectedSourceId: number | null
+  itemsSelectedItemId: number | null
   itemsStatusFilter: string
   itemsSmartFilter: string
   itemsSearchQuery: string
+  alertsItemFilter: number | null
+  alertsRuleFilter: number | null
   sourceFormOpen: boolean
   sourceFormEditId: number | null
   jobFormOpen: boolean
@@ -40,11 +44,16 @@ interface WatchlistsViewState {
   starterListsOpen: boolean
 }
 
+export interface SetSelectedWatchlistOptions {
+  preserveFilters?: boolean
+}
+
 interface WatchlistsViewActions {
   setAlertSeed: (seed: AlertSeed | null) => void
+  setReplacementReport: (title: string | null) => void
   setReportSelection: (selection: WatchlistsViewState["reportSelection"]) => void
   setActiveTab: (tab: WatchlistTab) => void
-  setSelectedWatchlistId: (id: number | null) => void
+  setSelectedWatchlistId: (id: number | null, options?: SetSelectedWatchlistOptions) => void
   setSelectedGroupId: (id: number | null) => void
   setSelectedTagName: (name: string | null) => void
   setSourcesSearch: (search: string) => void
@@ -62,9 +71,15 @@ interface WatchlistsViewActions {
   setOutputsPage: (page: number) => void
   setOutputsPageSize: (size: number) => void
   setItemsSelectedSourceId: (sourceId: number | null) => void
+  setItemsSelectedItemId: (itemId: number | null) => void
+  jumpToWatchlistItem: (target: { itemId?: number | null; sourceId?: number | null; searchQuery?: string }) => void
   setItemsStatusFilter: (status: string) => void
   setItemsSmartFilter: (smartFilter: string) => void
   setItemsSearchQuery: (query: string) => void
+  setAlertsItemFilter: (itemId: number | null) => void
+  setAlertsRuleFilter: (ruleId: number | null) => void
+  setAlertsFilter: (filter: { itemId?: number | null; ruleId?: number | null }) => void
+  clearAlertsFilter: () => void
   openSourceForm: (editId?: number | null) => void
   closeSourceForm: () => void
   openJobForm: (editId?: number | null) => void
@@ -81,56 +96,82 @@ interface WatchlistsViewActions {
 }
 
 const initialPages = { sourcesPage: 1, jobsPage: 1, runsPage: 1, outputsPage: 1 }
-const initialState: WatchlistsViewState = {
+
+const watchlistScopedResetState = {
   ...initialPages,
+  replacementReport: null,
   reportSelection: null,
   alertSeed: null,
-  activeTab: "overview",
-  selectedWatchlistId: null,
   selectedGroupId: null,
   selectedTagName: null,
   sourcesSearch: "",
-  sourcesPageSize: 20,
-  jobsPageSize: 20,
   selectedRunId: null,
   runsJobFilter: null,
   runsStatusFilter: null,
-  runsPageSize: 20,
-  pollingActive: false,
+  runDetailOpen: false,
   selectedOutputId: null,
   outputsJobFilter: null,
   outputsRunFilter: null,
-  outputsPageSize: 20,
+  outputPreviewOpen: false,
   itemsSelectedSourceId: null,
+  itemsSelectedItemId: null,
   itemsStatusFilter: "all",
   itemsSmartFilter: "all",
   itemsSearchQuery: "",
+  alertsItemFilter: null,
+  alertsRuleFilter: null,
   sourceFormOpen: false,
   sourceFormEditId: null,
   jobFormOpen: false,
-  jobFormEditId: null,
-  runDetailOpen: false,
-  outputPreviewOpen: false,
+  jobFormEditId: null
+}
+
+const initialState: WatchlistsViewState = {
+  ...watchlistScopedResetState,
+  activeTab: "overview",
+  selectedWatchlistId: null,
+  sourcesPageSize: 20,
+  jobsPageSize: 20,
+  runsPageSize: 20,
+  pollingActive: false,
+  outputsPageSize: 20,
   discoveryChatOpen: false,
   starterListsOpen: false
 }
 
 export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & WatchlistsViewActions>()((set) => ({
   ...initialState,
+  setReplacementReport: (replacementReport) => set(replacementReport == null
+    ? { replacementReport }
+    : { replacementReport, reportSelection: null }),
   setReportSelection: (reportSelection) => set({ reportSelection }),
   setAlertSeed: (alertSeed) => set({ alertSeed }),
   setActiveTab: (activeTab) => set(activeTab === "alerts" ? { activeTab } : { activeTab, alertSeed: null }),
-  setSelectedWatchlistId: (selectedWatchlistId) => set((state) =>
-    state.selectedWatchlistId === selectedWatchlistId
-      ? state
-      : {
-          ...initialPages,
-          selectedWatchlistId,
-          alertSeed: null,
-          reportSelection: null,
-          runsJobFilter: state.selectedWatchlistId == null ? state.runsJobFilter : null
+  setSelectedWatchlistId: (selectedWatchlistId, options) =>
+    set((state) => {
+      if (state.selectedWatchlistId === selectedWatchlistId) {
+        return state
+      }
+      const switchingBetweenNonNull =
+        state.selectedWatchlistId != null && selectedWatchlistId != null
+      if (switchingBetweenNonNull && !options?.preserveFilters) {
+        return {
+          ...watchlistScopedResetState,
+          selectedWatchlistId
         }
-  ),
+      }
+      return {
+        ...initialPages,
+        alertSeed: null,
+        replacementReport: null,
+        reportSelection: null,
+        selectedWatchlistId,
+        runsJobFilter:
+          options?.preserveFilters || state.selectedWatchlistId == null
+            ? state.runsJobFilter
+            : null
+      }
+    }),
   setSelectedGroupId: (selectedGroupId) => set({ selectedGroupId, sourcesPage: 1 }),
   setSelectedTagName: (selectedTagName) => set({ selectedTagName, sourcesPage: 1 }),
   setSourcesSearch: (sourcesSearch) => set({ sourcesSearch, sourcesPage: 1 }),
@@ -148,9 +189,29 @@ export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & Wat
   setOutputsPage: (outputsPage) => set({ outputsPage }),
   setOutputsPageSize: (outputsPageSize) => set({ outputsPageSize, outputsPage: 1 }),
   setItemsSelectedSourceId: (itemsSelectedSourceId) => set({ itemsSelectedSourceId }),
+  setItemsSelectedItemId: (itemsSelectedItemId) => set({ itemsSelectedItemId }),
+  jumpToWatchlistItem: ({ itemId = null, sourceId = null, searchQuery = "" }) =>
+    set({
+      activeTab: "items",
+      itemsSmartFilter: "all",
+      itemsStatusFilter: "all",
+      itemsSelectedSourceId: sourceId,
+      itemsSelectedItemId: itemId,
+      itemsSearchQuery: searchQuery
+    }),
   setItemsStatusFilter: (itemsStatusFilter) => set({ itemsStatusFilter }),
   setItemsSmartFilter: (itemsSmartFilter) => set({ itemsSmartFilter }),
   setItemsSearchQuery: (itemsSearchQuery) => set({ itemsSearchQuery }),
+  setAlertsItemFilter: (alertsItemFilter) => set({ alertsItemFilter }),
+  setAlertsRuleFilter: (alertsRuleFilter) => set({ alertsRuleFilter }),
+  setAlertsFilter: (filter) =>
+    set((state) => ({
+      alertsItemFilter:
+        "itemId" in filter ? (filter.itemId ?? null) : state.alertsItemFilter,
+      alertsRuleFilter:
+        "ruleId" in filter ? (filter.ruleId ?? null) : state.alertsRuleFilter
+    })),
+  clearAlertsFilter: () => set({ alertsItemFilter: null, alertsRuleFilter: null }),
   openSourceForm: (editId = null) => set({ sourceFormOpen: true, sourceFormEditId: editId }),
   closeSourceForm: () => set({ sourceFormOpen: false, sourceFormEditId: null }),
   openJobForm: (editId = null) => set({ jobFormOpen: true, jobFormEditId: editId }),
@@ -167,6 +228,6 @@ export const useWatchlistsStore = createWithEqualityFn<WatchlistsViewState & Wat
 }))
 
 if (typeof window !== "undefined") {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_useWatchlistsStore = useWatchlistsStore
 }

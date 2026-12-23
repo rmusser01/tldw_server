@@ -228,9 +228,8 @@ async def create_registration_code(
             )
 
             code_id = cursor.lastrowid
-            await db.commit()
 
-            # Fetch the created code
+            # The request transaction owns both the insert and its validated response.
             cursor = await db.execute(
                 """
                 SELECT id, code, max_uses, times_used, expires_at, created_at, created_by, role_to_grant,
@@ -242,8 +241,6 @@ async def create_registration_code(
             )
             result = await cursor.fetchone()
 
-        logger.info(f"Admin created registration code: {code[:8]}...")
-
         if isinstance(result, tuple):
             created_at = result[5]
             metadata_value = result[11]
@@ -252,6 +249,8 @@ async def create_registration_code(
             allowed_email_domain = result[13]
             code_id = result[0]
         else:
+            # sqlite3.Row and asyncpg.Record both support named fields.
+            result = dict(result)
             created_at = result["created_at"]
             metadata_value = result["metadata"]
             created_by = result.get("created_by")

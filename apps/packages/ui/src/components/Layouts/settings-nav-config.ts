@@ -15,7 +15,6 @@ import {
   InfoIcon,
   MessageSquare,
   MicIcon,
-  Microscope,
   MonitorSmartphone,
   OrbitIcon,
   ServerIcon,
@@ -178,14 +177,6 @@ export const SETTINGS_ROUTE_NAV_ITEMS: SettingsNavRouteMeta[] = [
     labelToken: "settings:healthNav",
     icon: ActivityIcon,
     order: 5
-  },
-  {
-    path: "/settings/prompt-studio",
-    group: "preferencesWorkflow",
-    labelToken: "settings:promptStudio.nav",
-    icon: Microscope,
-    order: 9,
-    beta: true
   },
   {
     path: "/settings/knowledge",

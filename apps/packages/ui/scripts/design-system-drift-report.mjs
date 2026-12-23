@@ -1,4 +1,4 @@
-const RULES = new Set(["literal-color", "palette-color", "custom-radius", "layout-value"])
+const RULES = new Set(["literal-color", "palette-color", "custom-radius", "layout-value", "arbitrary-font-size"])
 const CATEGORIES = new Set(["theme-definition", "data-visualization", "user-controlled-styling", "media-editor-rendering", "layout-geometry"])
 const compareText = (a, b) => a < b ? -1 : a > b ? 1 : 0
 const valueKey = value => String(value).trim().replace(/\s+/g, " ")
@@ -77,7 +77,11 @@ export function assembleDriftReport({ analyses, exceptions, coverage, provenance
   }
 }
 
-const safeText = value => String(value).replace(/[\r\n]/g, " ").replace(/`/g, "'").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\|/g, "\\|")
+const summaryEscapes = {
+  "\r": " ", "\n": " ", "\\": "&#92;", "|": "&#124;", "`": "&#96;",
+  "&": "&amp;", "<": "&lt;", ">": "&gt;"
+}
+const safeText = value => String(value).replace(/[\r\n\\|`&<>]/g, char => summaryEscapes[char])
 
 /** Keep the displayed inventory bounded while retaining every finding in JSON. */
 export function formatDriftSummary(report, { limit = 25, reportPath }) {

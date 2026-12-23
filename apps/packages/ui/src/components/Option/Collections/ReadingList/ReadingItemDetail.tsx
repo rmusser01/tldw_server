@@ -29,7 +29,7 @@ import {
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useCollectionsStore } from "@/store/collections"
-import { bgRequest } from "@/services/background-proxy"
+import { searchNotesByTitle } from "@/services/notes-workspace"
 import { safeExternalUrl } from "@/utils/safe-external-url"
 import { useTldwApiClient } from "@/hooks/useTldwApiClient"
 import type { Highlight, HighlightColor, ReadingNoteLink, ReadingStatus } from "@/types/collections"
@@ -71,28 +71,11 @@ function ReadingItemVisit({
     const trimmed = searchText.trim()
     setNoteLinkSearching(true)
     try {
-      const path = trimmed
-        ? `/api/v1/notes/search/?query=${encodeURIComponent(trimmed)}&title_only=true&limit=20`
-        : `/api/v1/notes/?limit=20`
-      const response = await bgRequest<
-        Array<{ id?: string | number; title?: string }> |
-        { items?: Array<{ id?: string | number; title?: string }>; notes?: Array<{ id?: string | number; title?: string }>; results?: Array<{ id?: string | number; title?: string }> }
-      >({ path: path as any, method: "GET" })
-      const rows = Array.isArray(response)
-        ? response
-        : Array.isArray(response?.items)
-          ? response.items
-          : Array.isArray(response?.notes)
-            ? response.notes
-            : Array.isArray(response?.results)
-              ? response.results
-              : []
-      const mapped = rows
-        .filter((row) => row?.id != null)
-        .map((row) => ({
-          value: String(row.id),
-          label: String(row.title || "").trim() || `Note ${row.id}`
-        }))
+      const rows = await searchNotesByTitle(trimmed, 20)
+      const mapped = rows.map((row) => ({
+        value: row.id,
+        label: row.title || `Note ${row.id}`
+      }))
       if (trimmed && !mapped.some((opt) => opt.value === trimmed)) {
         mapped.unshift({ value: trimmed, label: `Note ID: ${trimmed}` })
       }

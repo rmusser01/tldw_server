@@ -1,3 +1,5 @@
+import type { KeyboardEvent } from "react"
+
 /**
  * Items of a `role="menu"`, in DOM order. Items marked aria-disabled stay
  * in the order, so assistive technology reads them and why they are off.
@@ -41,4 +43,17 @@ export const moveMenuFocus = (menu: HTMLElement, key: string): boolean => {
   }
   items[next].focus()
   return true
+}
+
+/** Dismiss on Escape or Tab. The callback returns focus to the trigger. */
+export const dismissMenuOnKeyDown = (
+  event: KeyboardEvent,
+  dismiss: () => void
+): void => {
+  if (event.defaultPrevented || (event.key !== "Escape" && event.key !== "Tab")) return
+
+  event.stopPropagation()
+  // Tab continues from the trigger in document order after focus returns.
+  if (event.key === "Escape") event.preventDefault()
+  dismiss()
 }

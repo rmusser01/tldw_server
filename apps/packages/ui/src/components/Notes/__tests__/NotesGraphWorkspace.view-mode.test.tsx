@@ -996,7 +996,7 @@ describe("NotesGraphWorkspace first-class view mode", () => {
     }
   )
 
-  it("remounts repeated relationship failure announcements and restores focus", async () => {
+  it("adds repeated relationship failure announcements to the shared region and restores focus", async () => {
     const accept = vi.fn().mockRejectedValue(new Error("conflict"))
     mockUseNotesGraphSuggestions.mockReturnValue({
       provisionalBySuggestionId: {
@@ -1050,9 +1050,8 @@ describe("NotesGraphWorkspace first-class view mode", () => {
 
     await waitFor(() => expect(accept).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(acceptButton).toHaveFocus())
-    const liveRegion = document.querySelector('[aria-live="polite"]')
-    const firstAnnouncement = liveRegion?.firstElementChild
-    expect(firstAnnouncement).not.toBeNull()
+    const liveRegion = screen.getByTestId("live-announcer-polite")
+    expect(liveRegion.children).toHaveLength(1)
     expect(document.querySelectorAll('[aria-live="polite"]')).toHaveLength(1)
     expect(liveRegion).toHaveTextContent(
       "option:notesSearch.graphSuggestionDecisionFailed"
@@ -1060,8 +1059,9 @@ describe("NotesGraphWorkspace first-class view mode", () => {
 
     fireEvent.click(acceptButton)
     await waitFor(() => expect(accept).toHaveBeenCalledTimes(2))
-    await waitFor(() =>
-      expect(liveRegion?.firstElementChild).not.toBe(firstAnnouncement)
+    await waitFor(() => expect(liveRegion.children).toHaveLength(2))
+    expect(liveRegion.lastElementChild).toHaveTextContent(
+      "option:notesSearch.graphSuggestionDecisionFailed"
     )
     await waitFor(() => expect(acceptButton).toHaveFocus())
     expect(document.querySelectorAll('[aria-live="polite"]')).toHaveLength(1)

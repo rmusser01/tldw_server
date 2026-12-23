@@ -1,13 +1,14 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef } from "react"
-import { Button, Drawer, Input, Modal, Select, Switch, Tabs, Tag, Tooltip } from "antd"
+import { Button, Drawer, Switch, Tabs, Tooltip } from "antd"
 import { Alert as DesignSystemAlert } from "@/components/ui/primitives"
 import ConfigProvider from "antd/es/config-provider"
 import type { TabsProps } from "antd"
 import {
   BellRing,
+  BookOpen,
   CalendarClock,
   Command,
-  ExternalLink,
+  Compass,
   FileOutput,
   FileText,
   HelpCircle,
@@ -16,10 +17,14 @@ import {
   Pencil,
   Plus,
   Play,
+  RefreshCw,
   Rss,
   Settings,
-  Sparkles
+  ShieldAlert,
+  Upload,
+  Wrench
 } from "lucide-react"
+import { useLocation } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import { useServerOnline } from "@/hooks/useServerOnline"
@@ -40,10 +45,8 @@ import {
   createWatchlistSource,
   exportOpml,
   exportRunsCsv,
-  fetchWatchlistRuns,
   fetchWatchlists,
   getWatchlist,
-  triggerWatchlistRun,
   updateWatchlist,
   updateWatchlistJob,
   updateWatchlistSource
@@ -55,48 +58,24 @@ import { useTutorialStore } from "@/store/tutorials"
 import type {
   PaginatedResponse,
   WatchlistContainer,
-  WatchlistDomain,
   WatchlistJobCreate,
   WatchlistJobUpdate,
-  WatchlistPriority,
-  WatchlistRun,
   WatchlistSourceCreate,
-  WatchlistStatus,
   WatchlistTab
 } from "@/types/watchlists"
+import { getWizardSourceLink, type RecordCreatedSource } from "./OverviewTab/pipeline-wizard-sources"
+import type { WatchlistSetupCompleteResult } from "./SetupWizard"
 import {
-  WatchlistSetupWizard,
-  type WatchlistSetupCompleteResult
-} from "./SetupWizard"
-import {
-  WATCHLISTS_ISSUE_REPORT_URL,
   WATCHLISTS_MAIN_DOCS_URL,
   WATCHLISTS_TAB_HELP_DOCS
 } from "./shared/help-docs"
-import { WatchlistsHealthBar } from "./shared/WatchlistsHealthBar"
 import {
   WatchlistsMobileNavigation,
   type WatchlistsMobileNavigationGroup
 } from "./shared/WatchlistsMobileNavigation"
 import { useWatchlistsViewport } from "./shared/useWatchlistsViewport"
-import { WatchlistsCommandPalette, useWatchlistsCommands } from "./shared/WatchlistsCommandPalette"
+import { useWatchlistsCommands } from "./shared/WatchlistsCommandPalette"
 import { useWatchlistsKeyboardShortcuts } from "./shared/useWatchlistsKeyboardShortcuts"
-import {
-  buildRunStateNotificationKey,
-  dedupeRunNotificationEvents,
-  groupRunNotificationEvents,
-  getRunFailureHint,
-  resolveRunNotificationsPollPlan,
-  resolveStalledRunNotification,
-  resolveRunTransitionNotification,
-  shouldNotifyNewTerminalRun
-} from "./RunsTab/run-notifications"
-import {
-  flushWatchlistsIaExperimentSession,
-  trackWatchlistsIaExperimentTransition
-} from "@/utils/watchlists-ia-experiment-telemetry"
-import { trackWatchlistsOnboardingTelemetry } from "@/utils/watchlists-onboarding-telemetry"
-import { resolveWatchlistsIaExperimentRollout } from "@/utils/watchlists-ia-rollout"
 import { deleteWatchlistAndPauseMonitors, undoDeleteWatchlist } from "./watchlist-delete"
 import {
   readLastWatchlistId,
@@ -104,26 +83,26 @@ import {
   writeLastWatchlistId
 } from "./watchlist-selection"
 import { restoreFocusToElement } from "./shared/focus-management"
-import { AllWatchlists } from "./shared/AllWatchlists"
-import { FIRST_CATALOG_PAGE, useWatchlistsCatalog, WatchlistsCatalogPagination } from "./shared/WatchlistsCatalog"
+import { AllWatchlists, type AllWatchlistsFilter } from "./shared/AllWatchlists"
+import { FIRST_CATALOG_PAGE, useWatchlistsCatalog } from "./shared/WatchlistsCatalog"
 import { getWatchlistsErrorStatus } from "./shared/watchlists-error"
 import { WatchlistSubViews } from "./shared/WatchlistSubViews"
-import { WatchlistSwitcher, type WatchlistChoice } from "./shared/WatchlistSwitcher"
+import type { WatchlistChoice } from "./shared/WatchlistSwitcher"
+import { WatchlistsHeader } from "./WatchlistsHeader"
+import { useWatchlistsToastPoller } from "./WatchlistsToastPoller"
+import {
+  WatchlistsModalsHost,
+  type SetupWizardLaunchConfig,
+  type TabOrientation,
+  type WatchlistFormState,
+  type WatchlistsTabKey
+} from "./WatchlistsModalsHost"
 
-const RUN_NOTIFICATIONS_POLL_MS = 15_000
 const WATCHLISTS_PAGE = { ...FIRST_CATALOG_PAGE, include_summary: true }
 const EMPTY_WATCHLISTS: WatchlistContainer[] = []
-const RUN_NOTIFICATIONS_PAGE_SIZE = 25
-const RUN_NOTIFICATIONS_REDUCED_PAGE_SIZE = 10
-const RUN_NOTIFICATIONS_MIN_POLL_MS = 100
-const RUN_NOTIFICATIONS_BACKGROUND_POLL_MS = 60_000
-const RUN_NOTIFICATIONS_RUNS_TAB_POLL_MS = 30_000
-const RUN_STALLED_THRESHOLD_MS = 45 * 60_000
-const TEACH_POINTS_STORAGE_KEY = "watchlists:teach-points:v1"
 const SHOW_ALL_VIEWS_STORAGE_KEY = "watchlists:show-all-views:v1"
 const TUTORIAL_ID = "watchlists-basics"
 const HELP_TRIGGER_ID = "watchlists-help-trigger"
-const SUCCESSFUL_RUN_STATUSES = new Set(["completed", "succeeded", "success", "done", "finished"])
 const TAB_PANEL_FALLBACK = (
   <div className="py-6 text-sm text-text-muted" data-testid="watchlists-tab-loading" />
 )
@@ -155,26 +134,29 @@ const SettingsTab = React.lazy(() =>
 const AlertsTab = React.lazy(() =>
   import("./AlertsTab/AlertsTab").then((module) => ({ default: module.AlertsTab }))
 )
-const WatchlistsDiscoveryChatDrawer = React.lazy(() =>
-  import("./DiscoveryChat/WatchlistsDiscoveryChatDrawer").then((module) => ({
-    default: module.WatchlistsDiscoveryChatDrawer
-  }))
-)
-const StarterListsModal = React.lazy(() =>
-  import("./StarterLists/StarterListsModal").then((module) => ({
-    default: module.StarterListsModal
-  }))
-)
 
-/** Primary tabs in the progressive disclosure layout */
-const PROGRESSIVE_PRIMARY_TABS = ["overview", "sources", "alerts", "items", "outputs"] as const
+/** Primary 5 cadence-aligned tabs in the progressive disclosure layout (ADR-141). */
+const PROGRESSIVE_PRIMARY_TABS = ["overview", "items", "alerts", "outputs", "sources"] as const
+
+/** Full 9-tab order used in flat tab bar mode. */
+const ALL_TAB_KEYS: WatchlistsTabKey[] = [
+  "overview",
+  "sources",
+  "jobs",
+  "runs",
+  "items",
+  "alerts",
+  "outputs",
+  "templates",
+  "settings"
+]
 
 /** Views that share a primary tab with another view */
 const SECONDARY_IN_PRIMARY: Record<string, string> = {
-  jobs: "sources",    // Monitors section inside Feeds tab
-  runs: "items",      // Activity section inside Updates tab
+  jobs: "sources",      // Monitors section inside Setup & Health tab
+  runs: "sources",      // Activity section inside Setup & Health tab
   templates: "outputs", // Templates section inside Reports tab
-  settings: "overview" // Settings is a drawer here; a link to it opens the drawer over Overview
+  settings: "overview"  // Settings opens in a drawer on desktop
 }
 
 const readShowAllViews = (): boolean => {
@@ -195,52 +177,6 @@ const writeShowAllViews = (value: boolean): void => {
   }
 }
 
-type TaskViewKey = "collect" | "review" | "briefings"
-type WatchlistsTabKey =
-  | "overview"
-  | "sources"
-  | "jobs"
-  | "runs"
-  | "items"
-  | "alerts"
-  | "outputs"
-  | "templates"
-  | "settings"
-
-interface OrientationAction {
-  key: string
-  label: string
-  target: WatchlistsTabKey
-}
-
-interface TabOrientation {
-  title: string
-  description: string
-  actions: OrientationAction[]
-}
-type TeachPointKey = "jobsCronFilters" | "templatesAuthoring"
-type WatchlistFormMode = "create" | "edit"
-
-interface TeachPointState {
-  jobsCronFilters: boolean
-  templatesAuthoring: boolean
-}
-interface WatchlistFormState {
-  name: string
-  description: string
-  objective: string
-  domain: WatchlistDomain
-  status: WatchlistStatus
-  priority: WatchlistPriority
-  tagsText: string
-}
-
-const TASK_VIEW_PRIMARY_TAB: Record<TaskViewKey, "sources" | "items" | "outputs"> = {
-  collect: "sources",
-  review: "items",
-  briefings: "outputs"
-}
-
 const WATCHLIST_FORM_DEFAULTS: WatchlistFormState = {
   name: "",
   description: "",
@@ -249,25 +185,6 @@ const WATCHLIST_FORM_DEFAULTS: WatchlistFormState = {
   status: "active",
   priority: "medium",
   tagsText: ""
-}
-
-const WATCHLIST_DOMAIN_LABELS: Record<WatchlistDomain, string> = {
-  cti_osint: "CTI / OSINT",
-  news: "News",
-  general: "General"
-}
-
-const WATCHLIST_STATUS_LABELS: Record<WatchlistStatus, string> = {
-  active: "Active",
-  paused: "Paused",
-  archived: "Archived"
-}
-
-const WATCHLIST_PRIORITY_LABELS: Record<WatchlistPriority, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  critical: "Critical"
 }
 
 const SETUP_DESTINATION_TAB: Record<WatchlistSetupCompleteResult["destination"], WatchlistsTabKey> = {
@@ -300,67 +217,22 @@ const toTags = (value: string): string[] =>
     .map((tag) => tag.trim())
     .filter((tag) => tag.length > 0)
 
-const resolveTaskViewForTab = (tab: string): TaskViewKey | null => {
-  if (tab === "sources" || tab === "jobs") return "collect"
-  if (tab === "runs" || tab === "items" || tab === "alerts") return "review"
-  if (tab === "outputs" || tab === "templates") return "briefings"
-  return null
-}
-
-const readTeachPointState = (): TeachPointState => {
-  if (typeof window === "undefined") {
-    return {
-      jobsCronFilters: false,
-      templatesAuthoring: false
-    }
-  }
-  try {
-    const raw = localStorage.getItem(TEACH_POINTS_STORAGE_KEY)
-    if (!raw) {
-      return {
-        jobsCronFilters: false,
-        templatesAuthoring: false
-      }
-    }
-    const parsed = JSON.parse(raw) as Partial<TeachPointState>
-    return {
-      jobsCronFilters: Boolean(parsed.jobsCronFilters),
-      templatesAuthoring: Boolean(parsed.templatesAuthoring)
-    }
-  } catch {
-    return {
-      jobsCronFilters: false,
-      templatesAuthoring: false
-    }
-  }
-}
-
-const writeTeachPointState = (state: TeachPointState): void => {
-  if (typeof window === "undefined") return
-  try {
-    localStorage.setItem(TEACH_POINTS_STORAGE_KEY, JSON.stringify(state))
-  } catch {
-    // localStorage may be unavailable.
-  }
-}
-
-const resolveRunNotificationsPollMs = (): number => {
-  if (typeof window === "undefined") return RUN_NOTIFICATIONS_POLL_MS
-  const override = Number(
-    (window as { __TLDW_WATCHLISTS_RUN_NOTIFICATIONS_POLL_MS?: unknown })
-      .__TLDW_WATCHLISTS_RUN_NOTIFICATIONS_POLL_MS
-  )
-  if (!Number.isFinite(override)) return RUN_NOTIFICATIONS_POLL_MS
-  return Math.max(RUN_NOTIFICATIONS_MIN_POLL_MS, Math.floor(override))
-}
-
 /** Main container for the Watchlists module: pick a Watchlist, then work in its views. */
 export const WatchlistsPlaygroundPage: React.FC = () => (
   <WatchlistsPage key={useWatchlistsAccountGeneration()} />
 )
 
+const useSafeLocationSearch = (): string => {
+  try {
+    return useLocation().search
+  } catch {
+    return typeof window !== "undefined" ? window.location.search : ""
+  }
+}
+
 const WatchlistsPage: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
+  const routerSearch = useSafeLocationSearch()
   const isOnline = useServerOnline()
   const notification = useAntdNotification()
 
@@ -391,7 +263,8 @@ const WatchlistsPage: React.FC = () => {
     ({ signal }) => fetchWatchlistsOverviewData({ watchlist_id: selectedWatchlistId ?? undefined }, signal), {
       enabled: selectedWatchlist != null
     })
-  const overviewHealth = overviewQuery.data?.health
+  const overviewData = overviewQuery.data
+  const overviewHealth = overviewData?.health
   const setQueryData = useSetWatchlistsQueryData()
   const invalidate = useInvalidateWatchlists()
   const isCurrentAccount = useIsCurrentWatchlistsAccount()
@@ -407,27 +280,10 @@ const WatchlistsPage: React.FC = () => {
   const starterListsOpen = useWatchlistsStore((s) => s.starterListsOpen)
   const openStarterLists = useWatchlistsStore((s) => s.openStarterLists)
   const closeStarterLists = useWatchlistsStore((s) => s.closeStarterLists)
-  const activeTutorialId = useTutorialStore((s) => s.activeTutorialId)
   const startTutorial = useTutorialStore((s) => s.startTutorial)
-  const watchlistsBasicsTutorialActive = activeTutorialId === TUTORIAL_ID
-  const runStatusRef = useRef<Map<number, string>>(new Map())
-  const notifiedRunStatesRef = useRef<Set<string>>(new Set())
-  const initializedRunPollingRef = useRef(false)
-  const lastNotificationReadRef = useRef(0)
-  const runNotificationKeysRef = useRef(new Set<string>())
-  const notificationRef = useRef(notification)
-  notificationRef.current = notification
-  const sessionStartedAtMsRef = useRef<number>(Date.now())
-  const [teachPointState, setTeachPointState] = React.useState<TeachPointState>(() => readTeachPointState())
-  const [documentVisible, setDocumentVisible] = React.useState<boolean>(() => {
-    if (typeof document === "undefined") return true
-    return document.visibilityState !== "hidden"
-  })
-  const iaRollout = React.useMemo(() => resolveWatchlistsIaExperimentRollout(), [])
-  const iaExperimentVariant = iaRollout.variant
-  const iaExperimentEnabled = iaExperimentVariant === "experimental"
-  const previousActiveTabRef = useRef<typeof activeTab | null>(null)
+  const lastNonSettingsTabRef = useRef<WatchlistTab>("overview")
 
+  const [dirtyAlert, setDirtyAlert] = React.useState(false)
   const [showAllViews, setShowAllViews] = React.useState(readShowAllViews)
   const [settingsDrawerOpen, setSettingsDrawerOpen] = React.useState(false)
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false)
@@ -444,15 +300,30 @@ const WatchlistsPage: React.FC = () => {
     }
   }, [starterListsOpen])
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = React.useState(false)
+  const [moreActionsOpen, setMoreActionsOpen] = React.useState(false)
+  const [healthPopoverOpen, setHealthPopoverOpen] = React.useState(false)
+  const [allWatchlistsFilter, setAllWatchlistsFilter] = React.useState<AllWatchlistsFilter>("all")
   const pendingHelpActionRef = useRef<(() => void) | null>(null)
   const [setupWizardOpen, setSetupWizardOpen] = React.useState(false)
+  const [setupWizardConfig, setSetupWizardConfig] = React.useState<SetupWizardLaunchConfig>({})
   const [watchlistFormOpen, setWatchlistFormOpen] = React.useState(false)
-  const [watchlistFormMode, setWatchlistFormMode] = React.useState<WatchlistFormMode>("create")
   const [watchlistFormSaving, setWatchlistFormSaving] = React.useState(false)
+  const [watchlistFormNameError, setWatchlistFormNameError] = React.useState<string | null>(null)
   const [watchlistForm, setWatchlistForm] = React.useState<WatchlistFormState>(WATCHLIST_FORM_DEFAULTS)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = React.useState(false)
   const [deleting, setDeleting] = React.useState(false)
   const { isConstrained } = useWatchlistsViewport()
+
+  const showingAll = activeTab === "all" && firstItems.length > 0
+  const archivedWatchlistsQuery = useWatchlistsQuery(
+    "containers-archived",
+    { ...WATCHLISTS_PAGE, status: "archived" },
+    ({ signal }) => fetchWatchlists({ ...WATCHLISTS_PAGE, status: "archived" }, signal),
+    { enabled: showingAll && allWatchlistsFilter === "archived" }
+  )
+  const archivedWatchlists = Array.isArray(archivedWatchlistsQuery.data?.items)
+    ? archivedWatchlistsQuery.data.items
+    : EMPTY_WATCHLISTS
 
   const closeHelpThen = useCallback((action: () => void) => {
     pendingHelpActionRef.current = action
@@ -503,31 +374,38 @@ const WatchlistsPage: React.FC = () => {
     void invalidate("containers", "overview")
   }, [invalidate, isCurrentAccount, setQueryData, setSelectedWatchlistId, updateVisibleCatalogPages])
 
-  const openCreateWatchlistForm = useCallback(() => {
+  const openCreateWatchlistForm = useCallback((config: SetupWizardLaunchConfig = {}) => {
+    setSetupWizardConfig(config)
     setSetupWizardOpen(true)
   }, [])
 
   const openEditWatchlistForm = useCallback(() => {
-    setWatchlistFormMode("edit")
+    setMoreActionsOpen(false)
+    setWatchlistFormNameError(null)
     setWatchlistForm(toWatchlistFormState(selectedWatchlist))
     setWatchlistFormOpen(true)
   }, [selectedWatchlist])
 
   const closeWatchlistForm = useCallback(() => {
     if (watchlistFormSaving) return
+    setWatchlistFormNameError(null)
     setWatchlistFormOpen(false)
   }, [watchlistFormSaving])
 
   const saveWatchlistForm = useCallback(async () => {
+    if (!selectedWatchlist) return
     const name = watchlistForm.name.trim()
     if (!name) {
+      const requiredMessage = t("watchlists:containers.nameRequired", "Enter a Watchlist name")
+      setWatchlistFormNameError(requiredMessage)
       notification.error({
-        message: t("watchlists:containers.nameRequired", "Enter a Watchlist name"),
+        message: requiredMessage,
         placement: "bottomRight",
         duration: 5
       })
       return
     }
+    setWatchlistFormNameError(null)
 
     const payload = {
       name,
@@ -541,25 +419,14 @@ const WatchlistsPage: React.FC = () => {
 
     setWatchlistFormSaving(true)
     try {
-      if (watchlistFormMode === "edit" && selectedWatchlist) {
-        const updated = await updateWatchlist(selectedWatchlist.id, payload)
-        if (!isCurrentAccount()) return
-        cacheWatchlist(updated, false)
-        notification.success({
-          message: t("watchlists:containers.updated", "Watchlist updated"),
-          placement: "bottomRight",
-          duration: 5
-        })
-      } else {
-        const created = await createWatchlist(payload)
-        if (!isCurrentAccount()) return
-        cacheWatchlist(created)
-        notification.success({
-          message: t("watchlists:containers.created", "Watchlist created"),
-          placement: "bottomRight",
-          duration: 5
-        })
-      }
+      const updated = await updateWatchlist(selectedWatchlist.id, payload)
+      if (!isCurrentAccount()) return
+      cacheWatchlist(updated, false)
+      notification.success({
+        message: t("watchlists:containers.updated", "Watchlist updated"),
+        placement: "bottomRight",
+        duration: 5
+      })
       setWatchlistFormOpen(false)
     } catch (err) {
       if (!isCurrentAccount()) return
@@ -578,8 +445,7 @@ const WatchlistsPage: React.FC = () => {
     notification,
     selectedWatchlist,
     t,
-    watchlistForm,
-    watchlistFormMode
+    watchlistForm
   ])
 
   const deleteSelectedWatchlist = useCallback(async () => {
@@ -588,6 +454,7 @@ const WatchlistsPage: React.FC = () => {
     setDeleting(true)
     try {
       const pausedMonitorIds = await deleteWatchlistAndPauseMonitors(watchlist.id)
+      const restoreWindowSeconds = pausedMonitorIds.restoreWindowSeconds ?? 10
       if (!isCurrentAccount()) return
       setDeleteConfirmOpen(false)
       setWatchlistFormOpen(false)
@@ -620,7 +487,7 @@ const WatchlistsPage: React.FC = () => {
         key,
         message: t("watchlists:containers.deleted", "Deleted {{name}}", { name: watchlist.name }),
         placement: "bottomRight",
-        duration: 15,
+        duration: restoreWindowSeconds,
         actions: (
           <Button size="small" onClick={() => void undo()} data-testid="watchlists-delete-undo">
             {t("watchlists:containers.undoDelete", "Undo")}
@@ -642,7 +509,8 @@ const WatchlistsPage: React.FC = () => {
 
   const createSetupSources = useCallback(async (
     watchlistId: number,
-    sources: WatchlistSourceCreate[]
+    sources: WatchlistSourceCreate[],
+    recordCreated: RecordCreatedSource
   ): Promise<number[]> => {
     const scopedSources = sources.map((source) => ({
       ...source,
@@ -652,6 +520,7 @@ const WatchlistsPage: React.FC = () => {
     if (scopedSources.length === 0) return []
     if (scopedSources.length === 1) {
       const created = await createWatchlistSource(scopedSources[0])
+      recordCreated(0, created.id, getWizardSourceLink(created))
       return [created.id]
     }
 
@@ -660,8 +529,18 @@ const WatchlistsPage: React.FC = () => {
       .filter((item) => item.status === "created" && typeof item.id === "number")
       .map((item) => item.id as number)
 
+    response.items.forEach((item, index) => {
+      if (item.status === "created" && typeof item.id === "number") {
+        recordCreated(index, item.id, getWizardSourceLink(item))
+      }
+    })
     if (createdIds.length !== scopedSources.length) {
-      throw new Error(t("watchlists:setupWizard.errors.sources", "Failed to create all Watchlist sources"))
+      const rejected = response.items.find((item) => item.status === "error")
+      throw new Error(
+        rejected?.error
+          ? `${rejected.url} — ${rejected.error}`
+          : t("watchlists:setupWizard.errors.sources", "Failed to create all Watchlist sources")
+      )
     }
 
     return createdIds
@@ -693,6 +572,13 @@ const WatchlistsPage: React.FC = () => {
     void invalidate("sources", "jobs", "runs", "items", "outputs")
     setActiveTab(SETUP_DESTINATION_TAB[result.destination])
     setSetupWizardOpen(false)
+    setSetupWizardConfig({})
+    if (result.openOpmlImport && typeof window !== "undefined") {
+      ;(window as { __tldwWatchlistsOpenOpmlImport?: boolean }).__tldwWatchlistsOpenOpmlImport = true
+      window.setTimeout(() => {
+        window.dispatchEvent(new Event("tldw-watchlists-open-opml-import"))
+      }, 0)
+    }
     if (!result.suppressCreatedNotification) {
       notification.success({
         message: result.job
@@ -714,8 +600,7 @@ const WatchlistsPage: React.FC = () => {
     })
   }, [])
 
-  const useProgressiveLayout =
-    !showAllViews && !iaExperimentEnabled && !(isConstrained && watchlistsBasicsTutorialActive)
+  const useProgressiveLayout = !showAllViews
 
   const navigateToTab = useCallback((key: string) => {
     setActiveTab(key as typeof activeTab)
@@ -771,7 +656,7 @@ const WatchlistsPage: React.FC = () => {
   }, [notification, t])
 
   const tabHelpLabels = {
-    overview: t("watchlists:help.tabs.overview", "Overview guidance"),
+    overview: t("watchlists:help.tabs.overview", "Briefing guidance"),
     sources: t("watchlists:help.tabs.sources", "Feeds setup"),
     jobs: t("watchlists:help.tabs.jobs", "Monitor scheduling"),
     runs: t("watchlists:help.tabs.runs", "Activity guidance"),
@@ -782,27 +667,9 @@ const WatchlistsPage: React.FC = () => {
     settings: t("watchlists:help.tabs.settings", "Workspace settings")
   } as const
 
-  const taskViews = [
-    {
-      key: "collect" as const,
-      label: t("watchlists:taskViews.collect", "Collect"),
-      hint: t("watchlists:taskViews.collectHint", "Feeds and monitors")
-    },
-    {
-      key: "review" as const,
-      label: t("watchlists:taskViews.review", "Review"),
-      hint: t("watchlists:taskViews.reviewHint", "Activity and updates")
-    },
-    {
-      key: "briefings" as const,
-      label: t("watchlists:taskViews.briefings", "Briefings"),
-      hint: t("watchlists:taskViews.briefingsHint", "Reports and templates")
-    }
-  ]
-  const activeTaskView = resolveTaskViewForTab(activeTab)
   const tabOrientation: Record<WatchlistsTabKey, TabOrientation> = {
     overview: {
-      title: t("watchlists:orientation.overview.title", "Overview: watchlist health at a glance"),
+      title: t("watchlists:orientation.overview.title", "Briefing: watchlist health at a glance"),
       description: t(
         "watchlists:orientation.overview.description",
         "Review current health and attention signals, then start by adding or refining feeds."
@@ -957,12 +824,12 @@ const WatchlistsPage: React.FC = () => {
       title: t("watchlists:orientation.settings.title", "Settings: workspace-level watchlists defaults"),
       description: t(
         "watchlists:orientation.settings.description",
-        "Adjust watchlists defaults and integration settings. Return to overview to validate health."
+        "Adjust watchlists defaults and integration settings. Return to Briefing to validate health."
       ),
       actions: [
         {
           key: "open-overview",
-          label: t("watchlists:orientation.actions.openOverview", "Open Overview"),
+          label: t("watchlists:orientation.actions.openOverview", "Open Briefing"),
           target: "overview"
         },
         {
@@ -978,56 +845,6 @@ const WatchlistsPage: React.FC = () => {
   const activeTabHelpHref = WATCHLISTS_TAB_HELP_DOCS[activeTab] || WATCHLISTS_MAIN_DOCS_URL
   const activeTabHelpLabel = tabHelpLabels[activeTab] || t("watchlists:help.docs", "Watchlists docs")
 
-  const activeTeachPoint = React.useMemo(() => {
-    if (activeTab === "jobs" && !teachPointState.jobsCronFilters) {
-      return {
-        key: "jobsCronFilters" as TeachPointKey,
-        title: t("watchlists:teachPoints.jobs.title", "Monitor setup tip"),
-        description: t(
-          "watchlists:teachPoints.jobs.description",
-          "Start with schedule presets first. Use cron and advanced filters only after your first successful Activity check."
-        ),
-        actionLabel: t("watchlists:teachPoints.jobs.action", "Open Templates"),
-        actionTarget: "templates" as WatchlistsTabKey
-      }
-    }
-    if (activeTab === "templates" && !teachPointState.templatesAuthoring) {
-      return {
-        key: "templatesAuthoring" as TeachPointKey,
-        title: t("watchlists:teachPoints.templates.title", "Template setup tip"),
-        description: t(
-          "watchlists:teachPoints.templates.description",
-          "Start from a preset template, preview changes, then regenerate reports to compare text and audio results."
-        ),
-        actionLabel: t("watchlists:teachPoints.templates.action", "Open Reports"),
-        actionTarget: "outputs" as WatchlistsTabKey
-      }
-    }
-    return null
-  }, [activeTab, t, teachPointState.jobsCronFilters, teachPointState.templatesAuthoring])
-
-  const dismissTeachPoint = useCallback((key: TeachPointKey) => {
-    setTeachPointState((previous) => ({
-      ...previous,
-      [key]: true
-    }))
-  }, [])
-
-  useEffect(() => {
-    writeTeachPointState(teachPointState)
-  }, [teachPointState])
-
-  useEffect(() => {
-    if (typeof document === "undefined") return
-    const handleVisibilityChange = () => {
-      setDocumentVisible(document.visibilityState !== "hidden")
-    }
-    document.addEventListener("visibilitychange", handleVisibilityChange)
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange)
-    }
-  }, [])
-
   const startTour = useCallback(() => {
     setActiveTab("overview")
     startTutorial(TUTORIAL_ID)
@@ -1042,10 +859,12 @@ const WatchlistsPage: React.FC = () => {
     }
   }, [])
 
-  // Handle URL params for progressive disclosure features
+  // Handle URL params for progressive disclosure features (works under HashRouter and BrowserRouter)
   useEffect(() => {
-    if (typeof window === "undefined") return
-    const params = new URLSearchParams(window.location.search)
+    const searchSource =
+      routerSearch || (typeof window !== "undefined" ? window.location.search : "")
+    if (!searchSource) return
+    const params = new URLSearchParams(searchSource)
 
     // ?view=all → force show all views
     if (params.get("view") === "all") {
@@ -1053,12 +872,45 @@ const WatchlistsPage: React.FC = () => {
       writeShowAllViews(true)
     }
 
-    // ?settings=open → open settings drawer
+    // ?settings=open → open settings drawer (or inline tab on mobile)
     if (params.get("settings") === "open") {
-      setSettingsDrawerOpen(true)
+      if (isConstrained) {
+        setActiveTab("settings")
+      } else {
+        setSettingsDrawerOpen(true)
+      }
     }
+  }, [isConstrained, routerSearch, setActiveTab])
 
-  }, []) // Run once on mount
+  const switcherWatchlists = useMemo(
+    () =>
+      selectedWatchlist && !watchlists.some(item => item.id === selectedWatchlist.id)
+        ? [selectedWatchlist, ...watchlists]
+        : watchlists,
+    [selectedWatchlist, watchlists]
+  )
+
+  const selectWatchlist = useCallback((choice: WatchlistChoice, tab?: WatchlistTab) => {
+    if (choice === "all") {
+      setActiveTab("all")
+      return
+    }
+    const next = switcherWatchlists.find(item => item.id === choice)
+    if (!next) return
+    setQueryData<WatchlistContainer>("container", { id: choice }, () => next)
+    setSelectedWatchlistId(choice)
+    if (tab) setActiveTab(tab)
+    else if (activeTab === "all") setActiveTab("overview")
+  }, [activeTab, setActiveTab, setQueryData, setSelectedWatchlistId, switcherWatchlists])
+
+  const openBriefingSetupFromPalette = useCallback(() => {
+    navigateToTab("overview")
+    if (typeof window !== "undefined") {
+      window.setTimeout(() => {
+        window.dispatchEvent(new Event("tldw-watchlists-open-briefing-setup"))
+      }, 0)
+    }
+  }, [navigateToTab])
 
   // Command palette commands — stabilize actions object to avoid re-creating on every render
   const commandPaletteActions = useMemo(() => ({
@@ -1068,9 +920,13 @@ const WatchlistsPage: React.FC = () => {
     openSettings: () => setSettingsDrawerOpen(true),
     refreshCurrentView: triggerRefresh,
     startTour,
-    createWatchlist: () => setSetupWizardOpen(true),
+    createWatchlist: () => openCreateWatchlistForm(),
     exportSources: exportSourcesFromPalette,
     exportRuns: exportRunsFromPalette,
+    watchlists: switcherWatchlists,
+    onSelectWatchlist: selectWatchlist,
+    toggleShowAllViews,
+    openBriefingSetup: selectedWatchlist ? openBriefingSetupFromPalette : undefined,
     openDiscoveryChat,
     openStarterLists
   }), [
@@ -1079,8 +935,14 @@ const WatchlistsPage: React.FC = () => {
     openJobForm,
     triggerRefresh,
     startTour,
+    openCreateWatchlistForm,
     exportSourcesFromPalette,
     exportRunsFromPalette,
+    switcherWatchlists,
+    selectWatchlist,
+    toggleShowAllViews,
+    selectedWatchlist,
+    openBriefingSetupFromPalette,
     openDiscoveryChat,
     openStarterLists
   ])
@@ -1090,11 +952,17 @@ const WatchlistsPage: React.FC = () => {
   const keyboardShortcutActions = useMemo(() => ({
     onOpenCommandPalette: () => setCommandPaletteOpen(true),
     onSwitchTab: (index: number) => {
-      if (index >= 0 && index < PROGRESSIVE_PRIMARY_TABS.length) {
-        navigateToTab(PROGRESSIVE_PRIMARY_TABS[index])
+      if (selectedWatchlistId == null) return
+      const targetTabs = showAllViews ? ALL_TAB_KEYS : PROGRESSIVE_PRIMARY_TABS
+      if (index >= 0 && index < targetTabs.length) {
+        navigateToTab(targetTabs[index])
       }
     },
     onNewEntity: () => {
+      if (activeTab === "all" || selectedWatchlistId == null) {
+        openCreateWatchlistForm()
+        return
+      }
       if (activeTab === "jobs") {
         openJobForm()
         return
@@ -1105,363 +973,66 @@ const WatchlistsPage: React.FC = () => {
     onRefresh: triggerRefresh,
     onFocusSearch: () => {
       const searchInput = document.querySelector<HTMLInputElement>(
-        '[data-testid*="search"] input, .watchlists-tabs input[type="text"]'
+        '[data-watchlists-search-input], [data-testid*="search"] input, [data-testid="watchlists-tab-content-shell"] input[type="search"]'
       )
       if (searchInput) searchInput.focus()
     },
     onShowHelp: () => setShortcutsHelpOpen(true)
-  }), [activeTab, navigateToTab, openJobForm, openSourceForm, triggerRefresh])
-  useWatchlistsKeyboardShortcuts(keyboardShortcutActions, isOnline)
-
-  const openRunFromNotification = useCallback((runId: number, key: string) => {
-    if (!isCurrentAccount()) return
-    notification.destroy(key)
-    navigateToTab("runs")
-    openRunDetail(runId)
-  }, [isCurrentAccount, notification, openRunDetail, navigateToTab])
-
-  const openRunsTabFromNotification = useCallback((key: string) => {
-    if (!isCurrentAccount()) return
-    notification.destroy(key)
-    navigateToTab("runs")
-  }, [isCurrentAccount, notification, navigateToTab])
-
-  useEffect(() => {
-    const keys = runNotificationKeysRef.current
-    return () => {
-      for (const key of keys) notificationRef.current.destroy(key)
-      keys.clear()
-    }
-  }, [])
-
-  const runNotificationsPollPlan = React.useMemo(() => {
-    const basePollMs = resolveRunNotificationsPollMs()
-    return resolveRunNotificationsPollPlan({
-      isOnline,
-      activeTab,
-      runsPollingActive,
-      documentVisible,
-      baseIntervalMs: basePollMs,
-      minIntervalMs: RUN_NOTIFICATIONS_MIN_POLL_MS,
-      defaultPageSize: RUN_NOTIFICATIONS_PAGE_SIZE,
-      reducedPageSize: RUN_NOTIFICATIONS_REDUCED_PAGE_SIZE,
-      backgroundIntervalMs: RUN_NOTIFICATIONS_BACKGROUND_POLL_MS,
-      runsTabIntervalMs: RUN_NOTIFICATIONS_RUNS_TAB_POLL_MS
-    })
-  }, [activeTab, documentVisible, isOnline, runsPollingActive])
-
-  const showRunNotification = useCallback((run: WatchlistRun, kind: "completed" | "partial" | "failed", hint?: string | null) => {
-    const key = `watchlists-run-${run.id}-${run.status}`
-    const onOpenRun = () => openRunFromNotification(run.id, key)
-    const messageText = kind === "failed"
-      ? t("watchlists:notifications.runFailedTitle", "Run failed")
-      : kind === "partial"
-        ? t("watchlists:notifications.runPartialTitle", "Run finished with problems")
-        : t("watchlists:notifications.runCompletedTitle", "Run completed")
-    const descriptionText = kind === "failed"
-      ? t(
-          "watchlists:notifications.runFailedDescription",
-          "Run #{{id}} failed. {{hint}}",
-          {
-            id: run.id,
-            hint: hint || getRunFailureHint(run.error_msg, t) || ""
-          }
-        )
-      : kind === "partial"
-        ? t("watchlists:notifications.runPartialDescription", "Run #{{id}}: {{hint}}", {
-            id: run.id,
-            hint: hint || run.error_msg || ""
-          })
-        : t("watchlists:notifications.runCompletedDescription", "Run #{{id}} completed successfully.", {
-            id: run.id
-          })
-
-    const onRetryRun = async () => {
-      if (!run.job_id || !isCurrentAccount()) return
-      try {
-        notification.destroy(key)
-        await triggerWatchlistRun(run.job_id)
-        if (!isCurrentAccount()) return
-        void invalidate("runs", "overview")
-        notification.success({
-          message: t("watchlists:notifications.retryTriggered", "Retry started"),
-          placement: "bottomRight",
-          duration: 5
-        })
-      } catch {
-        if (!isCurrentAccount()) return
-        notification.error({
-          message: t("watchlists:notifications.retryFailed", "Failed to retry run"),
-          placement: "bottomRight",
-          duration: 5
-        })
-      }
-    }
-
-    runNotificationKeysRef.current.add(key)
-    notification[kind === "failed" ? "error" : kind === "partial" ? "warning" : "success"]({
-      key,
-      message: messageText,
-      description: descriptionText,
-      placement: "bottomRight",
-      duration: kind === "failed" ? 0 : 8,
-      onClick: onOpenRun,
-      actions: (
-        <div className="flex items-center gap-2">
-          <Button
-            size="small"
-            type="link"
-            onClick={(event) => {
-              event.preventDefault()
-              event.stopPropagation()
-              onOpenRun()
-            }}
-          >
-            {t("watchlists:notifications.viewRun", "View run")}
-          </Button>
-          {kind === "failed" && run.job_id && (
-            <Button
-              size="small"
-              type="link"
-              onClick={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                void onRetryRun()
-              }}
-            >
-              {t("watchlists:errors.retry", "Retry")}
-            </Button>
-          )}
-        </div>
-      )
-    })
-  }, [invalidate, isCurrentAccount, notification, openRunFromNotification, t])
-
-  const showGroupedRunNotification = useCallback(
-    (group: { kind: "completed" | "partial" | "failed" | "stalled"; count: number; deepLinkRunId: number; hint: string | null }) => {
-      const key = `watchlists-run-group-${group.kind}-${group.deepLinkRunId}-${group.count}`
-      const onOpenPrimaryRun = () => openRunFromNotification(group.deepLinkRunId, key)
-      const onOpenActivity = () => openRunsTabFromNotification(key)
-
-      const mode: "success" | "warning" | "error" =
-        group.kind === "failed"
-          ? "error"
-          : group.kind === "stalled" || group.kind === "partial"
-            ? "warning"
-            : "success"
-      const messageText =
-        group.kind === "failed"
-          ? t("watchlists:notifications.runFailedGroupedTitle", "Multiple runs failed")
-          : group.kind === "stalled"
-            ? t("watchlists:notifications.runStalledTitle", "Run appears stalled")
-            : group.kind === "partial"
-              ? t("watchlists:notifications.runPartialGroupedTitle", "Runs finished with problems")
-            : t("watchlists:notifications.runCompletedGroupedTitle", "Runs completed")
-      const descriptionText =
-        group.kind === "failed"
-          ? t("watchlists:notifications.runFailedGroupedDescription", "{{count}} runs failed. {{hint}}", {
-              count: group.count,
-              hint: group.hint || t(
-                "watchlists:notifications.failureHints.unknownEmpty",
-                "Open run details to inspect logs and retry."
-              )
-            })
-          : group.kind === "stalled"
-            ? t("watchlists:notifications.runStalledDescription", "{{count}} runs appear stalled. {{hint}}", {
-                count: group.count,
-                hint: group.hint || t(
-                  "watchlists:notifications.stalledHint",
-                  "Open Activity to inspect logs, then cancel or retry."
-                )
-              })
-            : group.kind === "partial"
-              ? t("watchlists:notifications.runPartialGroupedDescription", "{{count}} runs had feeds with problems.", {
-                  count: group.count
-                })
-            : t("watchlists:notifications.runCompletedGroupedDescription", "{{count}} runs completed successfully.", {
-                count: group.count
-              })
-
-      runNotificationKeysRef.current.add(key)
-      notification[mode]({
-        key,
-        message: messageText,
-        description: descriptionText,
-        placement: "bottomRight",
-        duration: mode === "success" ? 8 : 0,
-        onClick: onOpenPrimaryRun,
-        actions: (
-          <div className="flex items-center gap-2">
-            <Button
-              size="small"
-              type="link"
-              onClick={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                onOpenPrimaryRun()
-              }}
-            >
-              {t("watchlists:notifications.viewRun", "View run")}
-            </Button>
-            <Button
-              size="small"
-              type="link"
-              onClick={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-                onOpenActivity()
-              }}
-            >
-              {t("watchlists:notifications.openActivity", "Open Activity")}
-            </Button>
-          </div>
-        )
-      })
-    },
-    [notification, openRunFromNotification, openRunsTabFromNotification, t]
+  }), [activeTab, navigateToTab, openCreateWatchlistForm, openJobForm, openSourceForm, selectedWatchlistId, showAllViews, triggerRefresh])
+  useWatchlistsKeyboardShortcuts(
+    keyboardShortcutActions,
+    isOnline,
+    showAllViews ? ALL_TAB_KEYS.length : PROGRESSIVE_PRIMARY_TABS.length
   )
 
-  const notificationRunParams = {
-    watchlist_id: selectedWatchlistId ?? undefined,
-    page: 1,
-    size: runNotificationsPollPlan.pageSize
-  }
-  const notificationsEnabled = runNotificationsPollPlan.enabled && selectedWatchlist != null
-  const { data: notificationRuns, dataUpdatedAt: notificationRunsUpdatedAt } = useWatchlistsQuery(
-    "runs", notificationRunParams, ({ signal }) => fetchWatchlistRuns(notificationRunParams, signal), {
-      enabled: notificationsEnabled,
-      refetchInterval: notificationsEnabled ? runNotificationsPollPlan.intervalMs : false,
-      refetchIntervalInBackground: true
-    }
-  )
-
-  useEffect(() => {
-    runStatusRef.current.clear()
-    notifiedRunStatesRef.current.clear()
-    initializedRunPollingRef.current = false
-    lastNotificationReadRef.current = 0
-    sessionStartedAtMsRef.current = Date.now()
-  }, [selectedWatchlistId])
-
-  useEffect(() => {
-    if (!notificationsEnabled || !notificationRuns || notificationRunsUpdatedAt === lastNotificationReadRef.current) return
-    lastNotificationReadRef.current = notificationRunsUpdatedAt
-    const response = notificationRuns
-    const nextRuns = Array.isArray(response.items) ? response.items : []
-    const firstSuccessfulRun = nextRuns.find((run) =>
-      SUCCESSFUL_RUN_STATUSES.has(String(run.status || "").toLowerCase())
-    )
-    if (firstSuccessfulRun) {
-      void trackWatchlistsOnboardingTelemetry({
-        type: "first_run_succeeded",
-        runId: firstSuccessfulRun.id
-      })
-    }
-    const previousStatusMap = runStatusRef.current
-    const nextStatusMap = new Map<number, string>()
-    const initialized = initializedRunPollingRef.current
-    const nowMs = Date.now()
-    const runById = new Map<number, WatchlistRun>()
-    const candidateEvents: Array<{
-      eventKey: string
-      kind: "completed" | "partial" | "failed" | "stalled"
-      runId: number
-      hint?: string | null
-    }> = []
-
-    nextRuns.forEach((run) => {
-      runById.set(run.id, run)
-      nextStatusMap.set(run.id, String(run.status || ""))
-      const previousStatus = previousStatusMap.get(run.id)
-
-      const transition = resolveRunTransitionNotification(previousStatus, run, t)
-      if (initialized && transition) {
-        candidateEvents.push({
-          eventKey: buildRunStateNotificationKey(run.id, run.status),
-          kind: transition.kind,
-          runId: run.id,
-          hint: transition.hint || null
-        })
-      }
-
-      if (
-        initialized &&
-        !previousStatus &&
-        shouldNotifyNewTerminalRun(run, sessionStartedAtMsRef.current)
-      ) {
-        const status = String(run.status || "").toLowerCase()
-        const kind = status === "failed" || status === "partial" ? status : "completed"
-        const hint = kind === "failed"
-          ? getRunFailureHint(run.error_msg, t)
-          : kind === "partial"
-            ? run.error_msg || null
-            : null
-        candidateEvents.push({
-          eventKey: buildRunStateNotificationKey(run.id, run.status),
-          kind,
-          runId: run.id,
-          hint
-        })
-      }
-
-      if (initialized) {
-        const stalled = resolveStalledRunNotification(
-          run,
-          nowMs,
-          RUN_STALLED_THRESHOLD_MS,
-          t
-        )
-        if (stalled) {
-          candidateEvents.push(stalled)
-        }
-      }
-    })
-
-    const freshEvents = dedupeRunNotificationEvents(
-      candidateEvents,
-      notifiedRunStatesRef.current
-    )
-    const groupedEvents = groupRunNotificationEvents(freshEvents).filter((group) =>
-      runNotificationsPollPlan.suppressCompleted ? group.kind !== "completed" : true
-    )
-
-    groupedEvents.forEach((group) => {
-      if (group.count === 1 && group.kind !== "stalled") {
-        const run = runById.get(group.deepLinkRunId)
-        if (!run) return
-        const event = freshEvents.find((entry) => entry.eventKey === group.eventKeys[0])
-        showRunNotification(run, group.kind, event?.hint || group.hint)
-        return
-      }
-      showGroupedRunNotification(group)
-    })
-
-    runStatusRef.current = nextStatusMap
-    initializedRunPollingRef.current = true
-  }, [
-    notificationRuns,
-    notificationRunsUpdatedAt,
-    notificationsEnabled,
-    runNotificationsPollPlan.suppressCompleted,
-    showGroupedRunNotification,
-    showRunNotification,
-    t
-  ])
+  useWatchlistsToastPoller({
+    t,
+    isOnline,
+    activeTab,
+    runsPollingActive,
+    selectedWatchlist,
+    selectedWatchlistId,
+    isCurrentAccount,
+    invalidate,
+    notification,
+    navigateToTab,
+    openRunDetail
+  })
 
   const overviewBadges = overviewHealth?.tabBadges || {
     sources: 0,
     runs: 0,
     outputs: 0
   }
-  const tabAttentionBadge = (count: number): React.ReactNode =>
-    count > 0 ? (
+  const unreadUpdatesCount = overviewData?.items?.unread ?? 0
+  const unreadAlertsCount = overviewData?.alerts?.unread ?? 0
+  const setupHealthAttentionCount = overviewBadges.sources + overviewBadges.runs
+  const workspaceAttentionTotal = overviewHealth?.attention?.total ?? 0
+
+  const tabAttentionBadge = (
+    count: number,
+    tone: "danger" | "warning" | "neutral" = "danger"
+  ): React.ReactNode => {
+    if (count <= 0) return null
+    const toneClass =
+      tone === "danger"
+        ? "bg-danger text-primary-foreground"
+        : tone === "warning"
+          ? "bg-warn text-primary-foreground"
+          : "bg-surface2 text-text-muted"
+    const ariaLabel =
+      tone === "neutral"
+        ? t("watchlists:containers.unread", "{{count}} unread", { count })
+        : t("watchlists:tabs.attentionBadgeAria", "{{count}} attention items", { count })
+    return (
       <span
-        className="inline-flex min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 text-xs font-semibold leading-4 text-white"
-        aria-label={t("watchlists:tabs.attentionBadgeAria", "{{count}} attention items", { count })}
+        className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 text-xs font-semibold leading-4 ${toneClass}`}
+        aria-label={ariaLabel}
       >
         {count > 99 ? "99+" : count}
       </span>
-    ) : null
+    )
+  }
 
   const renderWatchlistsTab = useCallback((tab: WatchlistsTabKey): React.ReactNode => {
     switch (tab) {
@@ -1498,7 +1069,7 @@ const WatchlistsPage: React.FC = () => {
       case "alerts":
         return (
           <Suspense fallback={TAB_PANEL_FALLBACK}>
-            <AlertsTab />
+            <AlertsTab onDirtyChange={setDirtyAlert} />
           </Suspense>
         )
       case "outputs":
@@ -1524,14 +1095,14 @@ const WatchlistsPage: React.FC = () => {
     }
   }, [])
 
-  // One tab per view (used in "show all views" mode)
+  // One tab per view (used in "Flat tab bar" mode)
   const allTabItems: TabsProps["items"] = [
     {
       key: "overview",
       label: (
         <span className="flex items-center gap-2">
-          <LayoutDashboard className="h-4 w-4" />
-          {t("watchlists:tabs.overview", "Overview")}
+          <LayoutDashboard className="h-4 w-4" aria-hidden />
+          {t("watchlists:tabs.overview", "Briefing")}
         </span>
       ),
       children: renderWatchlistsTab("overview")
@@ -1541,9 +1112,9 @@ const WatchlistsPage: React.FC = () => {
       label: (
         <Tooltip title={t("watchlists:tabs.sourcesTooltip", "RSS feeds, websites, or forums you want to monitor")}>
           <span className="flex items-center gap-2" data-tour="watchlists-add-feeds">
-            <Rss className="h-4 w-4" />
+            <Rss className="h-4 w-4" aria-hidden />
             {t("watchlists:tabs.sources", "Feeds")}
-            {tabAttentionBadge(overviewBadges.sources)}
+            {tabAttentionBadge(overviewBadges.sources, "warning")}
           </span>
         </Tooltip>
       ),
@@ -1552,9 +1123,9 @@ const WatchlistsPage: React.FC = () => {
     {
       key: "jobs",
       label: (
-        <Tooltip title={t("watchlists:tabs.jobsTooltip", "Scheduled tasks that check your sources for new content")}>
-          <span className="flex items-center gap-2" data-tour="watchlists-create-monitors">
-            <CalendarClock className="h-4 w-4" />
+        <Tooltip title={t("watchlists:tabs.jobsTooltip", "Scheduled tasks that check your feeds for new content")}>
+          <span className="flex items-center gap-2">
+            <CalendarClock className="h-4 w-4" aria-hidden />
             {t("watchlists:tabs.jobs", "Monitors")}
           </span>
         </Tooltip>
@@ -1566,9 +1137,9 @@ const WatchlistsPage: React.FC = () => {
       label: (
         <Tooltip title={t("watchlists:tabs.runsTooltip", "Individual execution records of your monitors")}>
           <span className="flex items-center gap-2">
-            <Play className="h-4 w-4" />
+            <Play className="h-4 w-4" aria-hidden />
             {t("watchlists:tabs.runs", "Activity")}
-            {tabAttentionBadge(overviewBadges.runs)}
+            {tabAttentionBadge(overviewBadges.runs, "danger")}
           </span>
         </Tooltip>
       ),
@@ -1577,10 +1148,11 @@ const WatchlistsPage: React.FC = () => {
     {
       key: "items",
       label: (
-        <Tooltip title={t("watchlists:tabs.itemsTooltip", "Updates collected from your sources")}>
+        <Tooltip title={t("watchlists:tabs.itemsTooltip", "Updates collected from your feeds")}>
           <span className="flex items-center gap-2" data-tour="watchlists-review-updates">
-            <Newspaper className="h-4 w-4" />
+            <Newspaper className="h-4 w-4" aria-hidden />
             {t("watchlists:tabs.items", "Updates")}
+            {unreadUpdatesCount > 0 ? tabAttentionBadge(unreadUpdatesCount, "neutral") : null}
           </span>
         </Tooltip>
       ),
@@ -1591,8 +1163,9 @@ const WatchlistsPage: React.FC = () => {
       label: (
         <Tooltip title={t("watchlists:tabs.alertsTooltip", "Content matches from your Watchlist alert rules")}>
           <span className="flex items-center gap-2">
-            <BellRing className="h-4 w-4" />
+            <BellRing className="h-4 w-4" aria-hidden />
             {t("watchlists:tabs.alerts", "Alerts")}
+            {tabAttentionBadge(unreadAlertsCount, "warning")}
           </span>
         </Tooltip>
       ),
@@ -1601,10 +1174,10 @@ const WatchlistsPage: React.FC = () => {
     {
       key: "outputs",
       label: (
-        <span className="flex items-center gap-2">
-          <FileOutput className="h-4 w-4" />
+        <span className="flex items-center gap-2" data-tour="watchlists-view-reports">
+          <FileOutput className="h-4 w-4" aria-hidden />
           {t("watchlists:tabs.outputs", "Reports")}
-          {tabAttentionBadge(overviewBadges.outputs)}
+          {tabAttentionBadge(overviewBadges.outputs, "warning")}
         </span>
       ),
       children: renderWatchlistsTab("outputs")
@@ -1613,7 +1186,7 @@ const WatchlistsPage: React.FC = () => {
       key: "templates",
       label: (
         <span className="flex items-center gap-2">
-          <FileText className="h-4 w-4" />
+          <FileText className="h-4 w-4" aria-hidden />
           {t("watchlists:tabs.templates", "Templates")}
         </span>
       ),
@@ -1623,7 +1196,7 @@ const WatchlistsPage: React.FC = () => {
       key: "settings",
       label: (
         <span className="flex items-center gap-2">
-          <Settings className="h-4 w-4" />
+          <Settings className="h-4 w-4" aria-hidden />
           {t("watchlists:tabs.settings", "Settings")}
         </span>
       ),
@@ -1636,170 +1209,143 @@ const WatchlistsPage: React.FC = () => {
     views: Array<{ key: WatchlistsTabKey; label: string; badge?: React.ReactNode }>
   ): React.ReactNode => (
     <>
-      {!isConstrained && <WatchlistSubViews label={label} active={activeTab} views={views} onSelect={navigateToTab} />}
+      <WatchlistSubViews label={label} active={activeTab} views={views} onSelect={navigateToTab} />
       {renderWatchlistsTab(views.some((view) => view.key === activeTab) ? (activeTab as WatchlistsTabKey) : views[0].key)}
     </>
   )
 
-  // Five primary tabs; related views sit behind a switcher at the top of their tab
+  // Five cadence-aligned primary tabs (ADR-141); related views sit behind a sub-view switcher
   const progressiveTabItems: TabsProps["items"] = [
     {
       key: "overview",
       label: (
         <span className="flex items-center gap-2">
-          <LayoutDashboard className="h-4 w-4" />
-          {t("watchlists:tabs.overview", "Overview")}
+          <LayoutDashboard className="h-4 w-4" aria-hidden />
+          {t("watchlists:tabs.overview", "Briefing")}
         </span>
       ),
       children: renderWatchlistsTab("overview")
     },
     {
-      key: "sources",
+      key: "items",
       label: (
-        <Tooltip title={t("watchlists:tabs.sourcesTooltip", "RSS feeds, websites, or forums you want to monitor")}>
-          <span className="flex items-center gap-2" data-tour="watchlists-create-monitors">
-            <span className="flex items-center gap-2" data-tour="watchlists-add-feeds">
-              <Rss className="h-4 w-4" />
-              {t("watchlists:tabs.sources", "Feeds")}
-              {tabAttentionBadge(overviewBadges.sources)}
-            </span>
+        <Tooltip title={t("watchlists:tabs.itemsTooltip", "Updates collected from your feeds")}>
+          <span className="flex items-center gap-2" data-tour="watchlists-review-updates">
+            <Newspaper className="h-4 w-4" aria-hidden />
+            {t("watchlists:tabs.items", "Updates")}
+            {unreadUpdatesCount > 0 ? tabAttentionBadge(unreadUpdatesCount, "neutral") : null}
           </span>
         </Tooltip>
       ),
-      children: renderSubViews(t("watchlists:subViews.collect", "Feeds and monitors"), [
-        { key: "sources", label: t("watchlists:tabs.sources", "Feeds"), badge: tabAttentionBadge(overviewBadges.sources) },
-        { key: "jobs", label: t("watchlists:tabs.jobs", "Monitors") }
-      ])
+      children: renderWatchlistsTab("items")
     },
     {
       key: "alerts",
       label: (
         <Tooltip title={t("watchlists:tabs.alertsTooltip", "Content matches from your Watchlist alert rules")}>
           <span className="flex items-center gap-2">
-            <BellRing className="h-4 w-4" />
+            <BellRing className="h-4 w-4" aria-hidden />
             {t("watchlists:tabs.alerts", "Alerts")}
+            {tabAttentionBadge(unreadAlertsCount, "warning")}
           </span>
         </Tooltip>
       ),
       children: renderWatchlistsTab("alerts")
     },
     {
-      key: "items",
-      label: (
-        <Tooltip title={t("watchlists:tabs.itemsTooltip", "Updates collected from your sources")}>
-          <span className="flex items-center gap-2" data-tour="watchlists-review-updates">
-            <Newspaper className="h-4 w-4" />
-            {t("watchlists:tabs.items", "Updates")}
-            {tabAttentionBadge(overviewBadges.runs)}
-          </span>
-        </Tooltip>
-      ),
-      children: renderSubViews(t("watchlists:subViews.review", "Updates and activity"), [
-        { key: "items", label: t("watchlists:tabs.items", "Updates") },
-        { key: "runs", label: t("watchlists:tabs.runs", "Activity"), badge: tabAttentionBadge(overviewBadges.runs) }
-      ])
-    },
-    {
       key: "outputs",
       label: (
-        <Tooltip title={t("watchlists:tabs.outputsTooltip", "Generated reports and summaries from your sources")}>
-          <span className="flex items-center gap-2">
-            <FileOutput className="h-4 w-4" />
+        <Tooltip title={t("watchlists:tabs.outputsTooltip", "Generated reports and summaries from your feeds")}>
+          <span className="flex items-center gap-2" data-tour="watchlists-view-reports">
+            <FileOutput className="h-4 w-4" aria-hidden />
             {t("watchlists:tabs.outputs", "Reports")}
-            {tabAttentionBadge(overviewBadges.outputs)}
+            {tabAttentionBadge(overviewBadges.outputs, "warning")}
           </span>
         </Tooltip>
       ),
       children: renderSubViews(t("watchlists:subViews.reports", "Reports and templates"), [
-        { key: "outputs", label: t("watchlists:tabs.outputs", "Reports"), badge: tabAttentionBadge(overviewBadges.outputs) },
+        { key: "outputs", label: t("watchlists:tabs.outputs", "Reports"), badge: tabAttentionBadge(overviewBadges.outputs, "warning") },
         { key: "templates", label: t("watchlists:tabs.templates", "Templates") }
+      ])
+    },
+    {
+      key: "sources",
+      label: (
+        <Tooltip title={t("watchlists:tabs.sourcesTooltip", "Feeds, monitors, and run activity for this Watchlist")}>
+          <span className="flex items-center gap-2" data-tour="watchlists-add-feeds">
+            <Wrench className="h-4 w-4" aria-hidden />
+            {t("watchlists:subViews.collect", "Setup & Health")}
+            {tabAttentionBadge(
+              setupHealthAttentionCount,
+              overviewBadges.runs > 0 ? "danger" : "warning"
+            )}
+          </span>
+        </Tooltip>
+      ),
+      children: renderSubViews(t("watchlists:subViews.collect", "Setup & Health"), [
+        { key: "sources", label: t("watchlists:tabs.sources", "Feeds"), badge: tabAttentionBadge(overviewBadges.sources, "warning") },
+        { key: "jobs", label: t("watchlists:tabs.jobs", "Monitors"), badge: tabAttentionBadge(overviewHealth?.attention?.jobs ?? 0, "warning") },
+        { key: "runs", label: t("watchlists:tabs.runs", "Activity"), badge: tabAttentionBadge(overviewBadges.runs, "danger") }
       ])
     }
   ]
 
   // Resolve which tab set to render based on mode
-  const renderedTabItems: TabsProps["items"] = useProgressiveLayout
+  const useGroupedTabs = useProgressiveLayout && !(isConstrained && activeTab === "settings")
+  const renderedTabItems: TabsProps["items"] = useGroupedTabs
     ? progressiveTabItems
-    : iaExperimentEnabled
-      ? (() => {
-          const reducedIaPrimaryTabKeys = ["overview", "sources", "alerts", "items", "outputs", "settings"] as const
-          const primarySet = new Set<string>(reducedIaPrimaryTabKeys)
-          const primaryItems = allTabItems.filter((item) => item?.key && primarySet.has(String(item.key)))
-          if (primarySet.has(activeTab)) return primaryItems
-          const activeSecondaryItem = allTabItems.find((item) => String(item?.key) === activeTab)
-          if (!activeSecondaryItem) return primaryItems
-          return [...primaryItems, activeSecondaryItem]
-        })()
-      : allTabItems
+    : allTabItems
 
   // Resolve active tab for the tab bar (in progressive mode, secondary tabs map to their parent)
-  const resolvedActiveTab = useProgressiveLayout && SECONDARY_IN_PRIMARY[activeTab]
+  const resolvedActiveTab = useGroupedTabs && SECONDARY_IN_PRIMARY[activeTab]
     ? SECONDARY_IN_PRIMARY[activeTab]
     : activeTab
 
   useEffect(() => {
-    if (useProgressiveLayout && activeTab === "settings") setSettingsDrawerOpen(true)
-  }, [activeTab, useProgressiveLayout])
+    if (activeTab !== "settings") {
+      lastNonSettingsTabRef.current = activeTab
+      return
+    }
+    setSettingsDrawerOpen(useProgressiveLayout && !isConstrained)
+  }, [activeTab, isConstrained, useProgressiveLayout])
 
-  const reducedIaSecondaryTabKeys = ["jobs", "runs", "templates"] as const
-  const reducedIaSecondaryButtons = reducedIaSecondaryTabKeys.map((key) => ({
-    key,
-    label:
-      key === "jobs"
-        ? t("watchlists:tabs.jobs", "Monitors")
-        : key === "runs"
-          ? t("watchlists:tabs.runs", "Activity")
-          : t("watchlists:tabs.templates", "Templates")
-  }))
+  const closeSettingsDrawer = useCallback(() => {
+    setSettingsDrawerOpen(false)
+    if (!isConstrained && activeTab === "settings") {
+      setActiveTab(lastNonSettingsTabRef.current || "overview")
+    }
+  }, [activeTab, isConstrained, setActiveTab])
+
   const constrainedNavigationGroups = useMemo<WatchlistsMobileNavigationGroup[]>(
     () => [
       {
         key: "overview",
-        label: t("watchlists:mobileNav.overviewGroup", "Overview"),
+        label: t("watchlists:mobileNav.overviewGroup", "Briefing"),
         items: [
           {
             key: "overview",
-            label: t("watchlists:tabs.overview", "Overview"),
+            label: t("watchlists:tabs.overview", "Briefing"),
             description: t("watchlists:mobileNav.overviewDescription", "Intent, health, and next actions")
           }
         ]
       },
       {
-        key: "collect",
-        label: t("watchlists:mobileNav.collectGroup", "Collect"),
-        items: [
-          {
-            key: "sources",
-            label: t("watchlists:tabs.sources", "Feeds"),
-            description: t("watchlists:mobileNav.sourcesDescription", "Sources, groups, tags, and imports"),
-            count: overviewBadges.sources
-          },
-          {
-            key: "jobs",
-            label: t("watchlists:tabs.jobs", "Monitors"),
-            description: t("watchlists:mobileNav.jobsDescription", "Schedules, scope, filters, and run now")
-          }
-        ]
-      },
-      {
         key: "review",
-        label: t("watchlists:mobileNav.reviewGroup", "Review"),
+        label: t("watchlists:mobileNav.reviewGroup", "Updates & Alerts"),
         items: [
-          {
-            key: "alerts",
-            label: t("watchlists:tabs.alerts", "Alerts"),
-            description: t("watchlists:mobileNav.alertsDescription", "Content matches and alert rules")
-          },
           {
             key: "items",
             label: t("watchlists:tabs.items", "Updates"),
-            description: t("watchlists:mobileNav.itemsDescription", "Triage, saved views, and report queue")
+            description: t("watchlists:mobileNav.itemsDescription", "Triage, saved views, and report queue"),
+            count: unreadUpdatesCount > 0 ? unreadUpdatesCount : undefined,
+            badgeVariant: "secondary"
           },
           {
-            key: "runs",
-            label: t("watchlists:tabs.runs", "Activity"),
-            description: t("watchlists:mobileNav.runsDescription", "Run history, health, and details"),
-            count: overviewBadges.runs
+            key: "alerts",
+            label: t("watchlists:tabs.alerts", "Alerts"),
+            description: t("watchlists:mobileNav.alertsDescription", "Content matches and alert rules"),
+            count: unreadAlertsCount > 0 ? unreadAlertsCount : undefined,
+            badgeVariant: "warning"
           }
         ]
       },
@@ -1811,12 +1357,40 @@ const WatchlistsPage: React.FC = () => {
             key: "outputs",
             label: t("watchlists:tabs.outputs", "Reports"),
             description: t("watchlists:mobileNav.outputsDescription", "Generated reports, evidence, and downloads"),
-            count: overviewBadges.outputs
+            count: overviewBadges.outputs,
+            badgeVariant: "warning"
           },
           {
             key: "templates",
             label: t("watchlists:tabs.templates", "Templates"),
             description: t("watchlists:mobileNav.templatesDescription", "Report template authoring and preview")
+          }
+        ]
+      },
+      {
+        key: "collect",
+        label: t("watchlists:mobileNav.collectGroup", "Setup & Health"),
+        items: [
+          {
+            key: "sources",
+            label: t("watchlists:tabs.sources", "Feeds"),
+            description: t("watchlists:mobileNav.sourcesDescription", "Feeds, groups, tags, and imports"),
+            count: overviewBadges.sources,
+            badgeVariant: "warning"
+          },
+          {
+            key: "jobs",
+            label: t("watchlists:tabs.jobs", "Monitors"),
+            description: t("watchlists:mobileNav.jobsDescription", "Schedules, scope, filters, and run now"),
+            count: overviewHealth?.attention?.jobs,
+            badgeVariant: "warning"
+          },
+          {
+            key: "runs",
+            label: t("watchlists:tabs.runs", "Activity"),
+            description: t("watchlists:mobileNav.runsDescription", "Run history, health, and details"),
+            count: overviewBadges.runs,
+            badgeVariant: "danger"
           }
         ]
       },
@@ -1832,28 +1406,20 @@ const WatchlistsPage: React.FC = () => {
         ]
       }
     ],
-    [overviewBadges.outputs, overviewBadges.runs, overviewBadges.sources, t]
+    [
+      overviewBadges.outputs,
+      overviewBadges.runs,
+      overviewBadges.sources,
+      overviewHealth?.attention?.jobs,
+      t,
+      unreadAlertsCount,
+      unreadUpdatesCount
+    ]
   )
-  const showingAll = activeTab === "all" && firstItems.length > 0
   const activeStarterWatchlist =
     !showingAll && selectedWatchlist
       ? { id: selectedWatchlist.id, name: selectedWatchlist.name }
       : null
-  const switcherWatchlists = selectedWatchlist && !watchlists.some(item => item.id === selectedWatchlist.id)
-    ? [selectedWatchlist, ...watchlists]
-    : watchlists
-  const selectWatchlist = (choice: WatchlistChoice, tab?: WatchlistTab) => {
-    if (choice === "all") {
-      setActiveTab("all")
-      return
-    }
-    const next = switcherWatchlists.find(item => item.id === choice)
-    if (!next) return
-    setQueryData<WatchlistContainer>("container", { id: choice }, () => next)
-    setSelectedWatchlistId(choice)
-    if (tab) setActiveTab(tab)
-    else if (activeTab === "all") setActiveTab("overview")
-  }
   const watchlistViewsAvailable = Boolean(selectedWatchlist && selectedWatchlistId != null) && !showingAll
   const renderWatchlistContainerShell = (): React.ReactNode => {
     if (catalog.first.isLoading || (selectionPending && !selectionError)) {
@@ -1890,96 +1456,333 @@ const WatchlistsPage: React.FC = () => {
     }
 
     if (!selectedWatchlist) {
+      const intentCards: Array<{
+        key: string
+        title: string
+        description: string
+        icon: React.ReactNode
+        onClick: () => void
+      }> = [
+        {
+          key: "packs",
+          title: t("watchlists:starterLists.toolbarButton", "Starter Packs"),
+          description: t(
+            "watchlists:starterLists.emptyCardDescription",
+            "Start immediately with curated feed packs for AI, Cybersecurity, Science, and News."
+          ),
+          icon: <Compass className="h-5 w-5 text-primary" aria-hidden />,
+          onClick: () => openStarterLists()
+        },
+        {
+          key: "news",
+          title: t("watchlists:containers.emptyPresets.newsTitle", "Daily News Digest"),
+          description: t(
+            "watchlists:containers.emptyPresets.newsDescription",
+            "Track developing news with a scheduled written briefing and optional spoken audio."
+          ),
+          icon: <Newspaper className="h-5 w-5 text-primary" aria-hidden />,
+          onClick: () => openCreateWatchlistForm({ preset: "news", includeAudio: false })
+        },
+        {
+          key: "cti",
+          title: t("watchlists:containers.emptyPresets.ctiTitle", "CTI / Advisory Watch"),
+          description: t(
+            "watchlists:containers.emptyPresets.ctiDescription",
+            "Monitor advisories, CVEs, and threat feeds with briefings and content alert rules."
+          ),
+          icon: <ShieldAlert className="h-5 w-5 text-warn" aria-hidden />,
+          onClick: () => openCreateWatchlistForm({ preset: "cti_osint", includeAudio: false })
+        },
+        {
+          key: "research",
+          title: t("watchlists:containers.emptyPresets.researchTitle", "Research & Release Tracker"),
+          description: t(
+            "watchlists:containers.emptyPresets.researchDescription",
+            "Follow releases, papers, or blogs and turn new updates into a clean written digest."
+          ),
+          icon: <BookOpen className="h-5 w-5 text-success" aria-hidden />,
+          onClick: () => openCreateWatchlistForm({ preset: "general", includeAudio: false })
+        },
+        {
+          key: "opml",
+          title: t("watchlists:sources.import", "Import OPML"),
+          description: t(
+            "watchlists:containers.emptyPresets.opmlDescription",
+            "Create a Watchlist and jump straight into importing your existing RSS feed subscriptions."
+          ),
+          icon: <Upload className="h-5 w-5 text-text-muted" aria-hidden />,
+          onClick: () => openCreateWatchlistForm({ preset: "general", importOpml: true })
+        }
+      ]
       return (
         <div
-          className="mb-4 rounded-lg border border-dashed border-border bg-surface p-5"
+          className="mb-4 space-y-5 rounded-xl border border-border bg-surface p-6"
           data-testid="watchlists-container-empty"
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="text-base font-semibold text-text">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="max-w-2xl">
+              <h2 className="m-0 text-lg font-semibold text-text">
                 {t("watchlists:containers.emptyTitle", "Create a Watchlist")}
-              </div>
-              <div className="mt-1 text-sm text-text-muted">
+              </h2>
+              <p className="mt-1 mb-0 text-sm text-text-muted">
                 {t(
                   "watchlists:containers.emptyDescription",
-                  "Use a Watchlist as the workspace for feeds, monitors, activity, updates, and reports."
+                  "Pick a starting point below to organize feeds, scheduled monitors, alerts, and briefings."
                 )}
-              </div>
+              </p>
             </div>
             <Button
               type="primary"
-              icon={<Plus className="h-4 w-4" />}
+              className="min-h-11"
+              icon={<Plus className="h-4 w-4" aria-hidden />}
               data-testid="watchlists-create-container"
-              onClick={openCreateWatchlistForm}
+              onClick={() => openCreateWatchlistForm()}
             >
               {t("watchlists:containers.create", "Create Watchlist")}
             </Button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5" data-testid="watchlists-starter-intents">
+            {intentCards.map((card) => (
+              <button
+                key={card.key}
+                type="button"
+                data-testid={`watchlists-starter-intent-${card.key}`}
+                onClick={card.onClick}
+                className="flex min-h-28 cursor-pointer flex-col items-start gap-2 rounded-lg border border-border bg-bg/50 p-4 text-start transition-colors hover:border-primary/50 hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              >
+                <span>{card.icon}</span>
+                <span className="text-sm font-semibold text-text">{card.title}</span>
+                <span className="text-xs leading-relaxed text-text-muted">{card.description}</span>
+              </button>
+            ))}
           </div>
         </div>
       )
     }
 
-    const details = [
-      selectedWatchlist.domain !== "general" &&
-        (WATCHLIST_DOMAIN_LABELS[selectedWatchlist.domain] || selectedWatchlist.domain),
-      selectedWatchlist.priority !== "medium" &&
-        (WATCHLIST_PRIORITY_LABELS[selectedWatchlist.priority] || selectedWatchlist.priority),
-      selectedWatchlist.status !== "active" &&
-        (WATCHLIST_STATUS_LABELS[selectedWatchlist.status] || selectedWatchlist.status),
-      ...(Array.isArray(selectedWatchlist.tags) ? selectedWatchlist.tags.slice(0, 6) : [])
-    ].filter((detail): detail is string => Boolean(detail))
     const summary = selectedWatchlist.objective || selectedWatchlist.description
+    if (showingAll || (!summary && !(catalog.pagination.page > 1 && catalog.query.isError))) {
+      return null
+    }
 
     return (
-      <section
-        className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2"
-        data-testid="watchlists-container-shell"
-        aria-label={t("watchlists:containers.shellAria", "Selected Watchlist")}
-      >
-        {/* The selector shows the name; the heading keeps it in the page outline. */}
-        {!showingAll && <h2 className="sr-only">{selectedWatchlist.name}</h2>}
-        <WatchlistSwitcher
-          watchlists={switcherWatchlists}
-          hasOtherPages={catalog.pagination.pages > 1}
-          value={showingAll ? "all" : selectedWatchlistId}
-          onSelect={selectWatchlist}
-          onOpen={() => void catalog.query.refetch()}
-        />
-        <WatchlistsCatalogPagination label={t("watchlists:catalog.workspacePages", "Watchlist pages")} {...catalog.pagination} />
+      <div className="mb-2 space-y-1.5">
         {catalog.pagination.page > 1 && catalog.query.isError && (
           <DesignSystemAlert variant="error" title={t("watchlists:containers.fetchError", "Failed to load Watchlists")}
             action={{ label: t("watchlists:errors.retry", "Retry"), onClick: () => void catalog.query.refetch() }} />
         )}
-        {!showingAll && details.length > 0 && (
-          <div className="flex flex-wrap gap-1">
-            {details.map((detail) => <Tag key={detail} className="m-0">{detail}</Tag>)}
-          </div>
+        {!showingAll && summary && (
+          <p className="m-0 min-w-0 max-w-4xl text-sm text-text-muted">{summary}</p>
         )}
-        {!showingAll && summary && <p className="m-0 min-w-0 max-w-4xl text-sm text-text-muted">{summary}</p>}
-      </section>
+      </div>
     )
   }
 
-  useEffect(() => {
-    trackWatchlistsIaExperimentTransition(
-      previousActiveTabRef.current,
-      activeTab,
-      iaExperimentVariant
-    )
-    previousActiveTabRef.current = activeTab
-  }, [activeTab, iaExperimentVariant])
+  const healthPopoverContent = (
+    <div className="w-72 space-y-3 text-sm" data-testid="watchlists-health-popover">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-semibold text-text">
+          {workspaceAttentionTotal > 0
+            ? t("watchlists:overview.health.degradedTitle", "System requires attention")
+            : t("watchlists:overview.health.healthyTitle", "All healthy")}
+        </span>
+        <Button
+          type="text"
+          size="small"
+          icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden />}
+          aria-label={t("watchlists:accessibilityHardening.health.refresh", "Refresh Watchlists health")}
+          onClick={() => void invalidate("overview")}
+        />
+      </div>
+      {overviewData?.sources && overviewData?.jobs && overviewData?.runs && overviewData?.outputs ? (
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          <button
+            type="button"
+            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            onClick={() => {
+              setHealthPopoverOpen(false)
+              navigateToTab("sources")
+            }}
+          >
+            <div className="text-text-muted">{t("watchlists:tabs.sources", "Feeds")}</div>
+            <div className="font-semibold text-text">
+              {t("watchlists:healthBar.feedsSummary", "{{count}} feeds", {
+                count: overviewData.sources.total
+              })}
+              {overviewData.sources.degraded > 0 && (
+                <span className="font-normal text-warn">
+                  {" · "}
+                  {t("watchlists:healthBar.feedsDegraded", "{{count}} need review", {
+                    count: overviewData.sources.degraded
+                  })}
+                </span>
+              )}
+            </div>
+          </button>
+          <button
+            type="button"
+            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            onClick={() => {
+              setHealthPopoverOpen(false)
+              navigateToTab("jobs")
+            }}
+          >
+            <div className="text-text-muted">{t("watchlists:tabs.jobs", "Monitors")}</div>
+            <div className="font-semibold text-text">
+              {t("watchlists:overview.stats.monitorsActive", "{{active}} of {{total}} active", {
+                active: overviewData.jobs.active,
+                total: overviewData.jobs.total
+              })}
+            </div>
+          </button>
+          <button
+            type="button"
+            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            onClick={() => {
+              setHealthPopoverOpen(false)
+              navigateToTab("runs")
+            }}
+          >
+            <div className="text-text-muted">{t("watchlists:tabs.runs", "Activity")}</div>
+            <div className={overviewBadges.runs > 0 ? "font-semibold text-danger" : "font-semibold text-text"}>
+              {overviewData.runs.failed > 0
+                ? t("watchlists:healthBar.runsFailed", "{{count}} failed", { count: overviewData.runs.failed })
+                : overviewBadges.runs > 0
+                  ? t("watchlists:healthBar.runsAttention", "{{count}} need review", { count: overviewBadges.runs })
+                  : t("watchlists:healthBar.runsOk", "Healthy")}
+            </div>
+          </button>
+          <button
+            type="button"
+            className="rounded-md border border-border bg-surface p-2 text-start hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            onClick={() => {
+              setHealthPopoverOpen(false)
+              navigateToTab("outputs")
+            }}
+          >
+            <div className="text-text-muted">{t("watchlists:tabs.outputs", "Reports")}</div>
+            <div className="font-semibold text-text">
+              {t("watchlists:healthBar.reportsCount", "{{count}} saved", {
+                count: overviewData.outputs.total
+              })}
+            </div>
+          </button>
+        </div>
+      ) : (
+        <p className="m-0 text-xs text-text-muted">
+          {t("watchlists:healthBar.noData", "No watchlist data yet")}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2 border-t border-border pt-2">
+        <Button
+          size="small"
+          onClick={() => {
+            setHealthPopoverOpen(false)
+            navigateToTab(overviewBadges.runs > 0 ? "runs" : "sources")
+          }}
+          data-testid="watchlists-health-open-setup"
+        >
+          {t("watchlists:subViews.collect", "Setup & Health")}
+        </Button>
+        <Button
+          size="small"
+          type="link"
+          onClick={() => {
+            setHealthPopoverOpen(false)
+            navigateToTab("overview")
+          }}
+        >
+          {t("watchlists:tabs.overview", "Briefing")}
+        </Button>
+      </div>
+    </div>
+  )
 
-  useEffect(() => {
-    if (typeof window === "undefined") return
-    const handlePageHide = () => {
-      flushWatchlistsIaExperimentSession(activeTab, iaExperimentVariant)
-    }
-    window.addEventListener("pagehide", handlePageHide)
-    return () => {
-      window.removeEventListener("pagehide", handlePageHide)
-    }
-  }, [activeTab, iaExperimentVariant])
+  const moreActionsMenuContent = (
+    <div className="flex w-64 flex-col gap-1 text-sm" data-testid="watchlists-more-menu">
+      {selectedWatchlist && !showingAll && (
+        <Button
+          type="text"
+          block
+          className="min-h-11 justify-start"
+          icon={<Pencil className="h-4 w-4" aria-hidden />}
+          data-testid="watchlists-edit-container"
+          onClick={openEditWatchlistForm}
+        >
+          {t("watchlists:containers.editTitle", "Edit Watchlist")}
+        </Button>
+      )}
+      <div className="flex items-center justify-between gap-3 rounded-md px-3 py-2">
+        <div className="min-w-0">
+          <div id="watchlists-show-all-views-label" className="font-medium text-text">
+            {t("watchlists:healthBar.showAllViews", "Flat tab bar")}
+          </div>
+          <div id="watchlists-show-all-views-description" className="text-xs text-text-muted">
+            {t("watchlists:healthBar.showAllViewsTooltip", "Show all 9 views as separate tabs")}
+          </div>
+        </div>
+        <Switch
+          checked={showAllViews}
+          onChange={() => {
+            setMoreActionsOpen(false)
+            toggleShowAllViews()
+          }}
+          aria-labelledby="watchlists-show-all-views-label"
+          aria-describedby="watchlists-show-all-views-description"
+          data-testid="watchlists-show-all-views-toggle"
+        />
+      </div>
+      <Button
+        type="text"
+        block
+        className="min-h-11 justify-start"
+        icon={<Command className="h-4 w-4" aria-hidden />}
+        data-testid="watchlists-open-command-palette"
+        onClick={() => {
+          setMoreActionsOpen(false)
+          setCommandPaletteOpen(true)
+        }}
+      >
+        <span className="flex flex-1 items-center justify-between gap-2">
+          <span>{t("watchlists:commandPalette.open", "Command palette")}</span>
+          <kbd className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-xs text-text-muted">.</kbd>
+        </span>
+      </Button>
+      {selectedWatchlist && (
+        <Button
+          type="text"
+          block
+          className="min-h-11 justify-start"
+          icon={<Settings className="h-4 w-4" aria-hidden />}
+          aria-label={t("watchlists:accessibilityHardening.health.settings", "Open Watchlists settings")}
+          data-testid="watchlists-open-settings"
+          onClick={() => {
+            setMoreActionsOpen(false)
+            if (isConstrained) {
+              navigateToTab("settings")
+            } else {
+              setSettingsDrawerOpen(true)
+            }
+          }}
+        >
+          {t("watchlists:tabs.settings", "Settings")}
+        </Button>
+      )}
+      <Button
+        type="text"
+        block
+        className="min-h-11 justify-start"
+        icon={<Play className="h-4 w-4" aria-hidden />}
+        data-testid="watchlists-start-guide"
+        onClick={() => {
+          setMoreActionsOpen(false)
+          startTour()
+        }}
+      >
+        {t("watchlists:guide.start", "Start guided tour")}
+      </Button>
+    </div>
+  )
 
   return (
     // Even a 0.01ms inset transition makes the popup measure its offscreen staging position.
@@ -1988,71 +1791,35 @@ const WatchlistsPage: React.FC = () => {
       featureName={t("watchlists:title", "Watchlists")}
       setupDescription={t(
         "watchlists:setupRequired",
-        "Watchlists depends on your connected tldw server to monitor feeds, run scheduled jobs, and save outputs."
+        "Watchlists depends on your connected tldw server to monitor feeds, run scheduled monitors, and save reports."
       )}
       maxWidthClassName="max-w-[1920px]"
     >
-      <PageShell className="min-w-0 w-full max-w-full overflow-x-hidden py-6" maxWidthClassName="max-w-[1920px]">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <h1 className="text-2xl font-semibold text-text">
-          {t("watchlists:title", "Watchlists")}
-        </h1>
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
-          {selectedWatchlist && (
-            <>
-              <Button
-                className="min-h-11"
-                icon={<Plus className="h-4 w-4" aria-hidden />}
-                data-testid="watchlists-create-container"
-                onClick={openCreateWatchlistForm}
-              >
-                {t("watchlists:containers.create", "Create Watchlist")}
-              </Button>
-              <Button
-                className="min-h-11"
-                icon={<Sparkles className="h-4 w-4" aria-hidden />}
-                data-testid="watchlists-open-discovery-chat"
-                onClick={openDiscoveryChat}
-              >
-                {t("watchlists:discoveryChat.findFeedsButton", "Find Feeds")}
-              </Button>
-              {!showingAll && (
-                <Tooltip title={t("watchlists:containers.editTitle", "Edit Watchlist")}>
-                  <Button
-                    type="text"
-                    className="min-h-11 min-w-11"
-                    icon={<Pencil className="h-4 w-4" aria-hidden />}
-                    aria-label={t("watchlists:containers.editTitle", "Edit Watchlist")}
-                    data-testid="watchlists-edit-container"
-                    onClick={openEditWatchlistForm}
-                  />
-                </Tooltip>
-              )}
-              <Tooltip title={t("watchlists:tabs.settings", "Settings")}>
-                <Button
-                  type="text"
-                  className="min-h-11 min-w-11"
-                  icon={<Settings className="h-4 w-4" aria-hidden />}
-                  aria-label={t("watchlists:accessibilityHardening.health.settings", "Open Watchlists settings")}
-                  data-testid="watchlists-open-settings"
-                  onClick={() => setSettingsDrawerOpen(true)}
-                />
-              </Tooltip>
-            </>
-          )}
-          <Tooltip title={t("watchlists:accessibilityHardening.help.open", "Open Watchlists help")}>
-            <Button
-              id={HELP_TRIGGER_ID}
-              type="text"
-              className="min-h-11 min-w-11"
-              icon={<HelpCircle className="h-5 w-5" aria-hidden />}
-              aria-label={t("watchlists:accessibilityHardening.help.open", "Open Watchlists help")}
-              onClick={() => setShortcutsHelpOpen(true)}
-              data-testid="watchlists-help-icon"
-            />
-          </Tooltip>
-        </div>
-      </div>
+      <PageShell className="watchlists-root min-w-0 w-full max-w-full overflow-x-hidden py-5" maxWidthClassName="max-w-[1920px]">
+      <WatchlistsHeader
+        t={t}
+        helpTriggerId={HELP_TRIGGER_ID}
+        selectedWatchlist={selectedWatchlist}
+        selectedWatchlistId={selectedWatchlistId}
+        showingAll={showingAll}
+        switcherWatchlists={switcherWatchlists}
+        totalWatchlists={catalog.query.data?.total ?? firstPage?.total ?? switcherWatchlists.length}
+        catalogPagination={catalog.pagination}
+        onSelectWatchlist={selectWatchlist}
+        onOpenSwitcher={() => void catalog.query.refetch()}
+        watchlistViewsAvailable={watchlistViewsAvailable}
+        healthPopoverOpen={healthPopoverOpen}
+        onHealthPopoverOpenChange={setHealthPopoverOpen}
+        healthPopoverContent={healthPopoverContent}
+        workspaceAttentionTotal={workspaceAttentionTotal}
+        runsAttentionCount={overviewBadges.runs}
+        onOpenCreateWatchlist={() => openCreateWatchlistForm()}
+        onOpenDiscoveryChat={openDiscoveryChat}
+        moreActionsOpen={moreActionsOpen}
+        onMoreActionsOpenChange={setMoreActionsOpen}
+        moreActionsMenuContent={moreActionsMenuContent}
+        onOpenShortcutsHelp={() => setShortcutsHelpOpen(true)}
+      />
 
       <div data-testid="watchlists-canonical-controls">
         <div data-testid="watchlists-outcome-first-region">
@@ -2060,16 +1827,20 @@ const WatchlistsPage: React.FC = () => {
         </div>
 
         {showingAll && (
-          <AllWatchlists watchlists={watchlists} onOpen={selectWatchlist} />
+          <AllWatchlists
+            watchlists={watchlists}
+            archivedWatchlists={archivedWatchlists}
+            archivedLoading={archivedWatchlistsQuery.isLoading}
+            onOpen={selectWatchlist}
+            onFilterChange={setAllWatchlistsFilter}
+            onCreateWatchlist={() => openCreateWatchlistForm()}
+          />
         )}
 
-        {watchlistViewsAvailable && activeTab !== "overview" && (
-          <WatchlistsHealthBar onNavigate={navigateToTab} />
-        )}
-
-      {watchlistViewsAvailable && isConstrained && !watchlistsBasicsTutorialActive && (
+      {watchlistViewsAvailable && isConstrained && (
         <WatchlistsMobileNavigation
           activeKey={activeTab}
+          attentionCount={workspaceAttentionTotal}
           fallbackLabel={t("watchlists:mobileNav.fallbackLabel", "Manage Watchlist")}
           groups={constrainedNavigationGroups}
           navigationLabel={t("watchlists:mobileNav.navigationLabel", "Watchlist management destinations")}
@@ -2080,444 +1851,108 @@ const WatchlistsPage: React.FC = () => {
 
       {watchlistViewsAvailable && (
         <div
-          className="min-w-0 max-w-full overflow-x-auto"
+          className="min-w-0 max-w-full w-full"
           data-testid="watchlists-tab-content-shell"
         >
           <Tabs
-            renderTabBar={isConstrained && !watchlistsBasicsTutorialActive ? () => null : undefined}
+            renderTabBar={isConstrained ? () => null : undefined}
             activeKey={resolvedActiveTab}
             onChange={navigateToTab}
-            items={renderedTabItems}
-            className="watchlists-tabs"
-            destroyOnHidden
+            // Retain only an unfinished rule in this account's page, never in browser storage.
+            items={renderedTabItems.map(item => ({
+              ...item,
+              destroyOnHidden: item.key !== "alerts" || !dirtyAlert
+            }))}
+            className={
+              showAllViews
+                ? "watchlists-tabs watchlists-tabs-flat w-full min-w-0 [&_.ant-tabs-nav-list]:gap-0.5 xl:[&_.ant-tabs-nav-list]:gap-1 [&_.ant-tabs-tab]:!mx-0 [&_.ant-tabs-tab]:!px-1.5 xl:[&_.ant-tabs-tab]:!px-2.5 [&_.ant-tabs-tab-btn]:text-xs xl:[&_.ant-tabs-tab-btn]:text-sm"
+                : "watchlists-tabs w-full min-w-0 [&_.ant-tabs-nav-list]:gap-1 [&_.ant-tabs-tab]:!mx-0 [&_.ant-tabs-tab]:!px-2.5"
+            }
           />
         </div>
       )}
 
       </div>
 
-      {/* Settings drawer (accessible from health bar gear icon) */}
+      {/* Settings drawer (desktop only; mobile renders inline tab to avoid dual containers) */}
       <Drawer
+        rootClassName="watchlists-portal"
         title={t("watchlists:tabs.settings", "Settings")}
-        open={settingsDrawerOpen}
-        onClose={() => setSettingsDrawerOpen(false)}
+        open={settingsDrawerOpen && !isConstrained}
+        onClose={closeSettingsDrawer}
+        keyboard
         size={isConstrained ? "100%" : 520}
         data-testid="watchlists-settings-drawer"
       >
         {renderWatchlistsTab("settings")}
       </Drawer>
 
-      <WatchlistSetupWizard
-        open={setupWizardOpen}
-        onCancel={() => setSetupWizardOpen(false)}
+      <WatchlistsModalsHost
+        t={t}
+        isConstrained={isConstrained}
+        showAllViews={showAllViews}
+        selectedWatchlist={selectedWatchlist}
+        selectedWatchlistId={selectedWatchlistId}
+        showingAll={showingAll}
+        switcherWatchlists={switcherWatchlists}
+        setupWizardOpen={setupWizardOpen}
+        setupWizardConfig={setupWizardConfig}
+        onCancelSetupWizard={() => {
+          setSetupWizardOpen(false)
+          setSetupWizardConfig({})
+        }}
         onCreateWatchlist={createWatchlist}
-        onCreateSources={createSetupSources}
-        onUpdateSource={updateSetupSource}
-        onCreateJob={createSetupJob}
-        onUpdateJob={updateSetupJob}
-        onComplete={completeSetupWizard}
+        onCreateSetupSources={createSetupSources}
+        onUpdateSetupSource={updateSetupSource}
+        onCreateSetupJob={createSetupJob}
+        onUpdateSetupJob={updateSetupJob}
+        onCompleteSetupWizard={completeSetupWizard}
+        watchlistFormOpen={watchlistFormOpen}
+        watchlistFormSaving={watchlistFormSaving}
+        watchlistForm={watchlistForm}
+        watchlistFormNameError={watchlistFormNameError}
+        onWatchlistFormChange={(updater) => {
+          setWatchlistFormNameError(null)
+          setWatchlistForm(updater)
+        }}
+        onCloseWatchlistForm={closeWatchlistForm}
+        onSaveWatchlistForm={() => void saveWatchlistForm()}
+        onOpenDeleteConfirm={() => setDeleteConfirmOpen(true)}
+        deleteConfirmOpen={deleteConfirmOpen}
+        deleting={deleting}
+        onConfirmDeleteWatchlist={() => void deleteSelectedWatchlist()}
+        onCancelDeleteConfirm={() => setDeleteConfirmOpen(false)}
+        commandPaletteOpen={commandPaletteOpen}
+        onCloseCommandPalette={() => setCommandPaletteOpen(false)}
+        commandPaletteCommands={commandPaletteCommands}
+        hasOpenedDiscoveryChat={hasOpenedDiscoveryChat}
+        discoveryChatOpen={discoveryChatOpen}
+        onCloseDiscoveryChat={closeDiscoveryChat}
+        hasOpenedStarterLists={hasOpenedStarterLists}
+        starterListsOpen={starterListsOpen}
+        onCloseStarterLists={closeStarterLists}
+        activeStarterWatchlist={activeStarterWatchlist}
+        onOpenDiscoveryChat={openDiscoveryChat}
+        onStarterListApplied={(response) => {
+          if (response.created_watchlist && response.watchlist?.id != null) {
+            cacheWatchlist(response.watchlist)
+            if (activeTab === "all") {
+              setActiveTab("overview")
+            }
+          }
+        }}
+        shortcutsHelpOpen={shortcutsHelpOpen}
+        onCloseShortcutsHelp={() => setShortcutsHelpOpen(false)}
+        onHelpAfterOpenChange={handleHelpAfterOpenChange}
+        activeTabHelpHref={activeTabHelpHref}
+        activeTabHelpLabel={activeTabHelpLabel}
+        activeTabOrientation={activeTabOrientation}
+        onNavigateFromHelp={navigateFromHelp}
+        onStartTour={() => {
+          setShortcutsHelpOpen(false)
+          startTour()
+        }}
       />
-
-      <Modal
-        open={watchlistFormOpen}
-        onCancel={closeWatchlistForm}
-        onOk={() => void saveWatchlistForm()}
-        title={
-          watchlistFormMode === "edit"
-            ? t("watchlists:containers.editTitle", "Edit Watchlist")
-            : t("watchlists:containers.createTitle", "Create Watchlist")
-        }
-        okText={
-          watchlistFormMode === "edit"
-            ? t("common:save", "Save")
-            : t("common:create", "Create")
-        }
-        cancelText={t("common:cancel", "Cancel")}
-        confirmLoading={watchlistFormSaving}
-        destroyOnHidden
-      >
-        <div className="space-y-4">
-          <div>
-            <label htmlFor="watchlist-container-name" className="mb-1 block text-sm font-medium text-text">
-              {t("watchlists:containers.nameLabel", "Name")}
-            </label>
-            <Input
-              id="watchlist-container-name"
-              aria-label={t("watchlists:containers.nameLabel", "Name")}
-              value={watchlistForm.name}
-              onChange={(event) => setWatchlistForm((previous) => ({
-                ...previous,
-                name: event.target.value
-              }))}
-              placeholder={t("watchlists:containers.namePlaceholder", "Healthcare ransomware")}
-            />
-          </div>
-          <div>
-            <label htmlFor="watchlist-container-objective" className="mb-1 block text-sm font-medium text-text">
-              {t("watchlists:containers.objectiveLabel", "Objective")}
-            </label>
-            <Input.TextArea
-              id="watchlist-container-objective"
-              aria-label={t("watchlists:containers.objectiveLabel", "Objective")}
-              value={watchlistForm.objective}
-              rows={3}
-              onChange={(event) => setWatchlistForm((previous) => ({
-                ...previous,
-                objective: event.target.value
-              }))}
-              placeholder={t(
-                "watchlists:containers.objectivePlaceholder",
-                "Track new updates and alert-worthy changes for this investigation."
-              )}
-            />
-          </div>
-          <div>
-            <label htmlFor="watchlist-container-description" className="mb-1 block text-sm font-medium text-text">
-              {t("watchlists:containers.descriptionLabel", "Description")}
-            </label>
-            <Input.TextArea
-              id="watchlist-container-description"
-              aria-label={t("watchlists:containers.descriptionLabel", "Description")}
-              value={watchlistForm.description}
-              rows={2}
-              onChange={(event) => setWatchlistForm((previous) => ({
-                ...previous,
-                description: event.target.value
-              }))}
-            />
-          </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label htmlFor="watchlist-container-domain" className="mb-1 block text-sm font-medium text-text">
-                {t("watchlists:containers.domainLabel", "Domain")}
-              </label>
-              <Select
-                id="watchlist-container-domain"
-                aria-label={t("watchlists:containers.domainLabel", "Domain")}
-                className="w-full"
-                value={watchlistForm.domain}
-                onChange={(domain) => setWatchlistForm((previous) => ({
-                  ...previous,
-                  domain: domain as WatchlistDomain
-                }))}
-                options={[
-                  { value: "general", label: WATCHLIST_DOMAIN_LABELS.general },
-                  { value: "cti_osint", label: WATCHLIST_DOMAIN_LABELS.cti_osint },
-                  { value: "news", label: WATCHLIST_DOMAIN_LABELS.news }
-                ]}
-              />
-            </div>
-            <div>
-              <label htmlFor="watchlist-container-priority" className="mb-1 block text-sm font-medium text-text">
-                {t("watchlists:containers.priorityLabel", "Priority")}
-              </label>
-              <Select
-                id="watchlist-container-priority"
-                aria-label={t("watchlists:containers.priorityLabel", "Priority")}
-                className="w-full"
-                value={watchlistForm.priority}
-                onChange={(priority) => setWatchlistForm((previous) => ({
-                  ...previous,
-                  priority: priority as WatchlistPriority
-                }))}
-                options={[
-                  { value: "low", label: WATCHLIST_PRIORITY_LABELS.low },
-                  { value: "medium", label: WATCHLIST_PRIORITY_LABELS.medium },
-                  { value: "high", label: WATCHLIST_PRIORITY_LABELS.high },
-                  { value: "critical", label: WATCHLIST_PRIORITY_LABELS.critical }
-                ]}
-              />
-            </div>
-            <div>
-              <label htmlFor="watchlist-container-status" className="mb-1 block text-sm font-medium text-text">
-                {t("watchlists:containers.statusLabel", "Status")}
-              </label>
-              <Select
-                id="watchlist-container-status"
-                aria-label={t("watchlists:containers.statusLabel", "Status")}
-                className="w-full"
-                value={watchlistForm.status}
-                onChange={(status) => setWatchlistForm((previous) => ({
-                  ...previous,
-                  status: status as WatchlistStatus
-                }))}
-                options={[
-                  { value: "active", label: WATCHLIST_STATUS_LABELS.active },
-                  { value: "paused", label: WATCHLIST_STATUS_LABELS.paused },
-                  { value: "archived", label: WATCHLIST_STATUS_LABELS.archived }
-                ]}
-              />
-            </div>
-          </div>
-          <div>
-            <label htmlFor="watchlist-container-tags" className="mb-1 block text-sm font-medium text-text">
-              {t("watchlists:containers.tagsLabel", "Tags")}
-            </label>
-            <Input
-              id="watchlist-container-tags"
-              aria-label={t("watchlists:containers.tagsLabel", "Tags")}
-              value={watchlistForm.tagsText}
-              onChange={(event) => setWatchlistForm((previous) => ({
-                ...previous,
-                tagsText: event.target.value
-              }))}
-              placeholder={t("watchlists:containers.tagsPlaceholder", "ransomware, hospitals")}
-            />
-          </div>
-          {watchlistFormMode === "edit" && selectedWatchlist && (
-            <div className="border-t border-border pt-4">
-              <Button
-                danger
-                onClick={() => setDeleteConfirmOpen(true)}
-                data-testid="watchlists-delete-container"
-              >
-                {t("watchlists:containers.delete", "Delete Watchlist")}
-              </Button>
-            </div>
-          )}
-        </div>
-      </Modal>
-
-      {/* Command palette */}
-      <Modal
-        open={deleteConfirmOpen}
-        title={t("watchlists:containers.deleteTitle", "Delete {{name}}?", { name: selectedWatchlist?.name ?? "" })}
-        okText={t("watchlists:containers.delete", "Delete Watchlist")}
-        okButtonProps={{ danger: true }}
-        cancelText={t("common:cancel", "Cancel")}
-        confirmLoading={deleting}
-        onOk={() => void deleteSelectedWatchlist()}
-        onCancel={() => setDeleteConfirmOpen(false)}
-        destroyOnHidden
-      >
-        <p>
-          {t(
-            "watchlists:containers.deleteBody",
-            "Its monitors stop running and it leaves this list. Feeds, updates and reports are kept, and you can undo right after deleting."
-          )}
-        </p>
-      </Modal>
-
-      <WatchlistsCommandPalette
-        open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-        commands={commandPaletteCommands}
-      />
-
-      {(hasOpenedDiscoveryChat || discoveryChatOpen) && (
-        <Suspense fallback={null}>
-          <WatchlistsDiscoveryChatDrawer
-            open={discoveryChatOpen}
-            onClose={closeDiscoveryChat}
-            selectedWatchlistId={showingAll ? null : selectedWatchlistId}
-            watchlists={switcherWatchlists}
-          />
-        </Suspense>
-      )}
-
-      {(hasOpenedStarterLists || starterListsOpen) && (
-        <Suspense fallback={null}>
-          <StarterListsModal
-            open={starterListsOpen}
-            onClose={closeStarterLists}
-            activeWatchlist={activeStarterWatchlist}
-            onOpenDiscoveryChat={openDiscoveryChat}
-            onApplied={(response) => {
-              if (response.created_watchlist && response.watchlist?.id != null) {
-                cacheWatchlist(response.watchlist)
-                if (activeTab === "all") {
-                  setActiveTab("overview")
-                }
-              }
-            }}
-          />
-        </Suspense>
-      )}
-
-      {/* Secondary help, layout, and power-user controls */}
-      <Modal
-        open={shortcutsHelpOpen}
-        onCancel={() => setShortcutsHelpOpen(false)}
-        afterOpenChange={handleHelpAfterOpenChange}
-        title={t("watchlists:accessibilityHardening.help.title", "Watchlists help")}
-        footer={null}
-        width={isConstrained ? "100%" : 520}
-        className={isConstrained ? "max-w-full" : undefined}
-        data-testid="watchlists-shortcuts-help"
-      >
-        <div
-          className="min-w-0 max-w-full space-y-5 overflow-x-hidden break-words text-sm text-start"
-          data-testid="watchlists-help-panel"
-        >
-          <div className="flex min-w-0 flex-wrap gap-3">
-            <a
-              href={WATCHLISTS_MAIN_DOCS_URL}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 break-words text-primary [overflow-wrap:anywhere] hover:underline"
-              data-testid="watchlists-main-docs-link"
-            >
-              {t("watchlists:help.docs", "Watchlists docs")}
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-            </a>
-            <a
-              href={activeTabHelpHref}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 break-words text-primary [overflow-wrap:anywhere] hover:underline"
-              data-testid="watchlists-context-docs-link"
-            >
-              {t("watchlists:help.learnMoreTab", "Learn more: {{tab}}", { tab: activeTabHelpLabel })}
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-            </a>
-            <a
-              href={WATCHLISTS_ISSUE_REPORT_URL}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex min-h-11 min-w-0 max-w-full items-center gap-1 break-words text-primary [overflow-wrap:anywhere] hover:underline"
-            >
-              {t("watchlists:help.reportIssue", "Report an issue")}
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-            </a>
-          </div>
-
-          <div className="flex min-w-0 flex-wrap gap-2">
-            <Button
-              className="min-h-11"
-              onClick={() => closeHelpThen(startTour)}
-              data-testid="watchlists-start-guide"
-            >
-              {t("watchlists:guide.start", "Start guided tour")}
-            </Button>
-            <Button
-              className="min-h-11"
-              icon={<Command className="h-4 w-4" aria-hidden />}
-              onClick={() => {
-                closeHelpThen(() => setCommandPaletteOpen(true))
-              }}
-              data-testid="watchlists-open-command-palette"
-            >
-              {t("watchlists:commandPalette.open", "Command palette")}
-            </Button>
-          </div>
-
-          <div className="rounded-lg border border-border p-3" data-testid="watchlists-orientation-help">
-            <div className="font-medium text-text" data-testid="watchlists-orientation-title">
-              {activeTabOrientation.title}
-            </div>
-            <p className="mt-1 break-words text-text-muted [overflow-wrap:anywhere]" data-testid="watchlists-orientation-description">
-              {activeTabOrientation.description}
-            </p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {activeTabOrientation.actions.map((action) => (
-                <Button
-                  key={action.key}
-                  className="min-h-11"
-                  data-testid={`watchlists-orientation-action-${action.key}`}
-                  onClick={() => navigateFromHelp(action.target)}
-                >
-                  {action.label}
-                </Button>
-              ))}
-            </div>
-          </div>
-
-          {!iaExperimentEnabled && (
-            <div className="rounded-lg border border-border p-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div id="watchlists-show-all-views-label" className="font-medium text-text">
-                    {t("watchlists:healthBar.showAllViews", "Show all views")}
-                  </div>
-                  <div id="watchlists-show-all-views-description" className="text-xs text-text-muted">
-                    {t("watchlists:healthBar.showAllViewsTooltip", "Give every view its own tab")}
-                  </div>
-                </div>
-                <Switch
-                  checked={showAllViews}
-                  onChange={() => closeHelpThen(toggleShowAllViews)}
-                  aria-labelledby="watchlists-show-all-views-label"
-                  aria-describedby="watchlists-show-all-views-description"
-                  data-testid="watchlists-show-all-views-toggle"
-                />
-              </div>
-            </div>
-          )}
-
-          {iaExperimentEnabled && (
-            <div className="space-y-2">
-              <div className="font-medium text-text">{t("watchlists:taskViews.label", "Task views")}</div>
-              <div className="flex flex-wrap gap-2">
-                {taskViews.map((taskView) => (
-                  <Button
-                    key={taskView.key}
-                    className="min-h-11"
-                    type={activeTaskView === taskView.key ? "primary" : "default"}
-                    aria-pressed={activeTaskView === taskView.key}
-                    onClick={() => navigateFromHelp(TASK_VIEW_PRIMARY_TAB[taskView.key])}
-                    data-testid={`watchlists-task-view-${taskView.key}`}
-                  >
-                    {taskView.label}
-                  </Button>
-                ))}
-                {reducedIaSecondaryButtons.map((item) => (
-                  <Button
-                    key={item.key}
-                    className="min-h-11"
-                    type={activeTab === item.key ? "primary" : "default"}
-                    data-testid={`watchlists-experimental-tab-${item.key}`}
-                    onClick={() => navigateFromHelp(item.key)}
-                  >
-                    {item.label}
-                  </Button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {activeTeachPoint && (
-            <div className="rounded-lg border border-border p-3">
-              <div className="font-medium text-text">{activeTeachPoint.title}</div>
-              <p className="mt-1 text-text-muted">{activeTeachPoint.description}</p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <Button
-                  className="min-h-11"
-                  onClick={() => navigateFromHelp(activeTeachPoint.actionTarget)}
-                >
-                  {activeTeachPoint.actionLabel}
-                </Button>
-                <Button
-                  className="min-h-11"
-                  onClick={() => dismissTeachPoint(activeTeachPoint.key)}
-                >
-                  {t("common:dismiss", "Dismiss")}
-                </Button>
-              </div>
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <div className="font-medium text-text">
-              {t("watchlists:keyboardShortcuts.title", "Keyboard shortcuts")}
-            </div>
-            {[
-              { keys: ".", label: t("watchlists:keyboardShortcuts.commandPalette", "Command palette") },
-              { keys: "1 \u2013 5", label: t("watchlists:keyboardShortcuts.switchTab", "Switch tab") },
-              { keys: "N", label: t("watchlists:keyboardShortcuts.newEntity", "Add a feed (or a monitor, in Monitors)") },
-              { keys: "R", label: t("watchlists:keyboardShortcuts.refresh", "Refresh") },
-              { keys: "/", label: t("watchlists:keyboardShortcuts.focusSearch", "Focus search") },
-              { keys: "?", label: t("watchlists:keyboardShortcuts.showHelp", "Show shortcuts") }
-            ].map((shortcut) => (
-              <div key={shortcut.keys} className="flex items-center justify-between gap-3">
-                <span>{shortcut.label}</span>
-                <kbd className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-xs">
-                  {shortcut.keys}
-                </kbd>
-              </div>
-            ))}
-          </div>
-        </div>
-      </Modal>
       </PageShell>
     </WorkspaceConnectionGate>
     </ConfigProvider>

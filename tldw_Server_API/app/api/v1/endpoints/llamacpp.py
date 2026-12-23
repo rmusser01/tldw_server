@@ -3,6 +3,7 @@
 #
 # Imports
 import inspect
+import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Concatenate, Optional, ParamSpec, TypeVar
@@ -250,7 +251,7 @@ def _runtime_base_url(runtime: LlamaCppRuntime) -> str:
     return llamacpp_provider_service.normalize_managed_base_url(runtime.host, runtime.port)
 
 
-async def _use_runtime_in_chat(runtime: LlamaCppRuntime) -> dict[str, object]:
+async def _use_runtime_in_chat(runtime: LlamaCppRuntime, env_override_provider: Callable[[], str | None]) -> dict[str, object]:
     endpoint = _runtime_base_url(runtime)
     try:
         with llamacpp_provider_service.llamacpp_config_write_lock():
@@ -269,7 +270,7 @@ async def _use_runtime_in_chat(runtime: LlamaCppRuntime) -> dict[str, object]:
 
     warnings: list[str] = []
     effective = True
-    env_override = llamacpp_provider_service.get_provider_endpoint_env_override()
+    env_override = env_override_provider()
     if env_override:
         effective = False
         warnings.append(
@@ -293,7 +294,7 @@ async def _use_default_runtime_in_chat(supervisor: LlamaCppSupervisor) -> dict[s
         raise llamacpp_provider_service.ManagedServerNotRunningError(
             "Managed llama.cpp server is not running."
         ) from exc
-    return await _use_runtime_in_chat(runtime)
+    return await _use_runtime_in_chat(runtime, llamacpp_provider_service.get_provider_endpoint_env_override)
 
 
 def _messages_to_prompt(messages: list[dict[str, object]]) -> str:
@@ -312,6 +313,7 @@ def _is_chat_endpoint(api_endpoint: str) -> bool:
 async def _post_supervisor_runtime_inference(
     runtime: LlamaCppRuntime,
     payload: "LlamaCppInferenceRequest",
+    metrics: dict[str, int | float] | None = None,
 ) -> dict[str, Any]:
     base_url = _runtime_base_url(runtime)
     request_payload = payload.to_kwargs()
@@ -336,8 +338,9 @@ async def _post_supervisor_runtime_inference(
     request_payload["stream"] = False
     target_url = f"{base_url}/{api_endpoint.lstrip('/')}"
     async with http_utils.create_async_client(timeout=timeout) as client:
+        started = time.monotonic()
         try:
-            return await http_utils.request_json(
+            result = await http_utils.request_json(
                 client,
                 "POST",
                 target_url,
@@ -345,6 +348,8 @@ async def _post_supervisor_runtime_inference(
                 headers={"Content-Type": "application/json"},
             )
         except Exception as exc:
+            if metrics is not None:
+                metrics["inference_error_count"] += 1
             status = http_utils.get_http_status_from_exception(exc)
             if status is not None:
                 error_text = http_utils.get_http_error_text(exc)
@@ -359,6 +364,10 @@ async def _post_supervisor_runtime_inference(
                 status_code=500,
                 detail=f"Unexpected error during Llama.cpp inference: {error_text}",
             ) from exc
+        if metrics is not None:
+            metrics["inference_count"] += 1
+            metrics["inference_time_sum"] += time.monotonic() - started
+        return result
 
 
 # --- Llama.cpp Specific Endpoints ---
@@ -910,7 +919,9 @@ async def use_llamacpp_profile_in_chat_endpoint(
 ) -> LlamaCppUseInChatResponse:
     supervisor = _resolve_llamacpp_supervisor(llm_manager)
     try:
-        return await _use_runtime_in_chat(supervisor.get_runtime(profile_id))
+        return await _use_runtime_in_chat(
+            supervisor.get_runtime(profile_id), llamacpp_provider_service.get_provider_endpoint_env_override
+        )
     except llamacpp_provider_service.ManagedServerNotRunningError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except llamacpp_provider_service.ProviderConfigWriteError as e:
@@ -929,7 +940,10 @@ async def list_llamacpp_instances_endpoint(
     llm_manager: LLMInferenceManager = Depends(_resolve_llm_manager),
 ) -> LlamaCppRuntimeListResponse:
     supervisor = _resolve_llamacpp_supervisor(llm_manager)
-    return LlamaCppRuntimeListResponse(runtimes=[_runtime_response(runtime) for runtime in supervisor.list_runtimes()])
+    # Read the JSON file off-loop, then observe live runners on their owning loop.
+    profiles = await run_in_threadpool(supervisor.list_profiles)
+    runtimes = supervisor.list_runtimes(profiles)
+    return LlamaCppRuntimeListResponse(runtimes=[_runtime_response(runtime) for runtime in runtimes])
 
 
 @router.get(
@@ -1223,11 +1237,23 @@ async def get_llamacpp_hardware_endpoint(
 )
 async def get_llamacpp_metrics_endpoint(llm_manager: LLMInferenceManager = Depends(_resolve_llm_manager)):
     try:
-        handler = _resolve_llamacpp_target(llm_manager, ("get_metrics",))
-        metrics = handler.get_metrics()
-        if inspect.isawaitable(metrics):
-            metrics = await metrics
+        supervisor = getattr(llm_manager, "llamacpp_supervisor", None)
+        managed = getattr(supervisor, "metrics", None)
+        handler = getattr(llm_manager, "llamacpp", None)
+        get_metrics = getattr(handler, "get_metrics", None) or getattr(llm_manager, "get_metrics", None)
+        if get_metrics is None:
+            if managed is None:
+                raise _llamacpp_unavailable()
+            metrics = {}
+        else:
+            metrics = get_metrics()
+            if inspect.isawaitable(metrics):
+                metrics = await metrics
         if isinstance(metrics, dict):
+            metrics = dict(metrics)
+            if managed is not None:
+                for key, value in managed.items():
+                    metrics[key] = metrics.get(key, 0) + value
             metrics.setdefault("backend", "llamacpp")
         return metrics
     except HTTPException:
@@ -1349,32 +1375,26 @@ async def run_llamacpp_inference_endpoint(
             if runtime is not None and runtime.state == LlamaCppRuntimeState.FAILED and runtime.pid is not None:
                 raise HTTPException(status_code=409, detail="Failed managed llama.cpp server still requires cleanup.")
             if runtime is not None and runtime.state == LlamaCppRuntimeState.RUNNING:
-                result = await _post_supervisor_runtime_inference(runtime, payload)
+                result = await _post_supervisor_runtime_inference(runtime, payload, getattr(supervisor, "metrics", None))
                 result.setdefault("model", runtime.model_path or runtime.model_id or "unknown_active_model")
                 result.setdefault("backend", "llamacpp")
                 return result
 
+        arguments = payload.to_kwargs()
+        arguments.setdefault("prompt", None)
         handler = getattr(llm_manager, "llamacpp", None)
         # Prefer handler methods when available; fallback to manager for compatibility with tests
         if handler and hasattr(handler, "get_server_status") and hasattr(handler, "inference"):
             status = await handler.get_server_status()
             current_model = status.get("model", "unknown_active_model")
-            result = await handler.inference(
-                prompt=None,  # Assuming payload contains 'messages'
-                messages=payload.messages,
-                **payload.to_kwargs(),
-            )
+            result = await handler.inference(**arguments)
             # Align response model naming with manager-style return
             result.setdefault("model", current_model)
         elif hasattr(llm_manager, "get_server_status") and hasattr(llm_manager, "run_inference"):
             status = await llm_manager.get_server_status(backend="llamacpp")
             current_model = status.get("model", "unknown_active_model")
-            result = await llm_manager.run_inference(
-                backend="llamacpp",
-                model_name_or_path=current_model,  # Contextual
-                prompt=None,  # Assuming payload contains 'messages'
-                **payload.to_kwargs(),  # Pass validated payload as kwargs (extras allowed)
-            )
+            arguments.update(backend="llamacpp", model_name_or_path=current_model)
+            result = await llm_manager.run_inference(**arguments)
         else:
             raise _llamacpp_unavailable()
         if isinstance(result, dict):

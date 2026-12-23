@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,6 +27,8 @@ async def test_hf_loaded_model_cache_respects_configured_limit(monkeypatch, tmp_
         model_dir = models_dir / name
         model_dir.mkdir(parents=True)
         (model_dir / "config.json").write_text("{}", encoding="utf-8")
+        (model_dir / "tokenizer.json").write_text("{}")
+        (model_dir / "model.safetensors").write_bytes(b"fixture weights")
 
     cfg = HuggingFaceConfig(models_dir=models_dir, max_loaded_models=1)
     handler = HuggingFaceHandler(cfg, global_app_config={})
@@ -35,10 +38,7 @@ async def test_hf_loaded_model_cache_respects_configured_limit(monkeypatch, tmp_
         float16 = object()
         float32 = object()
 
-        class cuda:
-            @staticmethod
-            def is_available() -> bool:
-                return False
+        cuda = SimpleNamespace(is_available=lambda: False)
 
     class FakeTokenizer:
         @staticmethod
@@ -61,4 +61,5 @@ async def test_hf_loaded_model_cache_respects_configured_limit(monkeypatch, tmp_
 
     assert first_model is not second_model
     assert len(handler.loaded_models) == 1
-    assert next(iter(handler.loaded_models))[0] == "second"
+    cached, _ = await handler._load_model_and_tokenizer(str(models_dir / "second"))
+    assert cached is second_model

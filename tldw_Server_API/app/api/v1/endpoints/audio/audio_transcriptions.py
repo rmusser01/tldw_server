@@ -10,20 +10,30 @@ import re
 import tempfile
 import time
 from pathlib import Path as PathLib
-from typing import Any, Optional
+from typing import Any, NoReturn, Optional, TypedDict
+from uuid import uuid4
 
+import soundfile as sf
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
-import soundfile as sf
 from starlette import status
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, require_expected_user, get_auth_principal, get_db_transaction, get_request_user, TokenScopeGuard, User
 
-from tldw_Server_API.app.api.v1.API_Deps.billing_deps import get_billing_org_id, require_within_limit
-from tldw_Server_API.app.core.Resource_Governance import cost_units
-from tldw_Server_API.app.core.Billing.enforcement import (
-    LimitCategory,
+import tldw_Server_API.app.core.Billing.enforcement as _enforcement
+import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy as _stt_policy
+import tldw_Server_API.app.core.Usage.audio_quota as _audio_quota
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    TokenScopeGuard,
+    User,
+    check_rate_limit,
+    get_auth_principal,
+    get_request_user,
+    require_expected_user,
 )
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    get_db_transaction as get_db_transaction,
+)
+from tldw_Server_API.app.api.v1.API_Deps.billing_deps import get_billing_org_id, require_within_limit
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import (
     UsageEventLogger,
     get_usage_event_logger,
@@ -39,13 +49,9 @@ from tldw_Server_API.app.core.Audio.error_payloads import _http_error_detail
 from tldw_Server_API.app.core.Audio.quota_helpers import EXPECTED_DB_EXC
 from tldw_Server_API.app.core.Audio.transcription_service import _map_openai_audio_model_to_whisper
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.exceptions import AudioQuotaStoreUnavailable
-from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy import (
-    apply_transcript_text_policy,
-    build_audio_retention_decision,
-    redact_timed_segments,
-    retain_stt_audio_artifact,
-)
 from tldw_Server_API.app.core.Logging.log_context import ensure_request_id
 from tldw_Server_API.app.core.Metrics.metrics_manager import increment_counter
 from tldw_Server_API.app.core.Metrics.stt_metrics import (
@@ -54,11 +60,9 @@ from tldw_Server_API.app.core.Metrics.stt_metrics import (
     emit_stt_request_total,
     observe_stt_latency_seconds,
 )
+from tldw_Server_API.app.core.Resource_Governance import cost_units
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Usage import concurrency_quota, quota_checks
-import tldw_Server_API.app.core.Usage.audio_quota as _audio_quota
-import tldw_Server_API.app.core.Billing.enforcement as _enforcement
-import tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_policy as _stt_policy
 
 TRANSCRIPTIONS_KEY = "limits.audio_concurrent_transcriptions"
 
@@ -97,7 +101,7 @@ _OPENAI_AUDIO_TRANSCRIPT_RESPONSE_CONTENT = {
     "text/plain": {},
     "text/vtt": {},
 }
-_OPENAI_AUDIO_TRANSCRIPT_RESPONSES = {
+_OPENAI_AUDIO_TRANSCRIPT_RESPONSES: dict[int | str, dict[str, Any]] = {
     status.HTTP_200_OK: {
         "description": "OpenAI-compatible transcript response in JSON, plain text, SRT, or VTT format.",
         "content": _OPENAI_AUDIO_TRANSCRIPT_RESPONSE_CONTENT,
@@ -127,6 +131,16 @@ _AUDIO_UPLOAD_SUFFIX_NORMALIZATION: dict[str, str] = {
     ".weba": ".webm",
     ".wave": ".wav",
 }
+
+
+class _BatchOptions(TypedDict):
+    model: str | None
+    language: str | None
+    task: str
+    word_timestamps: bool
+    prompt: str | None
+    hotwords: list[str] | None
+    base_dir: PathLib
 
 
 def _sniff_audio_upload_suffix(sample: bytes) -> str:
@@ -184,6 +198,14 @@ def _resolve_audio_upload_suffix(
         return _AUDIO_UPLOAD_SUFFIX_NORMALIZATION.get(guessed_suffix, guessed_suffix)
 
     return ".audio"
+
+
+async def _upload_stt_policy(principal: AuthPrincipal, user_id: int | None) -> _stt_policy.STTPolicy:
+    """Resolve policy before starting a job, saving any audio or holding a transcription slot."""
+    try:
+        return await _stt_policy.resolve_effective_stt_policy(principal=principal, user_id=user_id)
+    except _stt_policy.STTPolicyUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
 def _max_upload_bytes(limits: dict[str, Any]) -> int:
@@ -441,13 +463,13 @@ async def create_transcription(
     seg_embeddings_model: Optional[str] = Form(default=None, description="Embeddings model override for TreeSeg"),
     current_user: User = Depends(get_request_user),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db: Any = Depends(get_db_transaction),
     billing_org_id: int | None = Depends(get_billing_org_id),
 ):
     """
     Transcribes audio into the input language.
     """
     rid = ensure_request_id(request)
+    transcription_op_id = f"audio-transcription:{uuid4().hex}"
     request_started_at = time.perf_counter()
     metrics_provider = "other"
     metrics_model = str(model or "").strip()
@@ -580,6 +602,13 @@ async def create_transcription(
     ok_job, msg_job = await _audio_quota.can_start_job(current_user.id)
     if not ok_job:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=msg_job)
+    temp_audio_path = None
+    canonical_path = None
+    try:
+        effective_stt_policy = await _upload_stt_policy(principal, getattr(current_user, "id", None))
+    except Exception:
+        _emit_error_metrics(status_label="internal_error", reason="policy_resolution_failed")
+        raise
     # Record job start (best-effort)
     acquired_job_slot = False
     try:
@@ -593,18 +622,6 @@ async def create_transcription(
             rid,
         )
 
-    # Save uploaded file to temporary location and proceed with processing
-    temp_audio_path = None
-    canonical_path = None
-    try:
-        effective_stt_policy = await _stt_policy.resolve_effective_stt_policy(
-            principal=principal,
-            user_id=int(current_user.id) if getattr(current_user, "id", None) is not None else None,
-            db=db,
-        )
-    except Exception:
-        _emit_error_metrics(status_label="internal_error", reason="policy_resolution_failed")
-        raise
     # One of the user's direct-transcription slots, held until the finally below (TASK-13435).
     try:
         transcription_slot = await concurrency_quota.acquire_slot(
@@ -650,7 +667,7 @@ async def create_transcription(
             temp_audio_path = tmp_file.name
 
         # Convert to canonical 16k mono WAV for consistent processing; base_dir constrains output location.
-        def _raise_invalid_audio(cause: Exception | None = None) -> None:
+        def _raise_invalid_audio(cause: Exception | None = None) -> NoReturn:
             """Raise the canonical invalid_audio response for failed WAV preparation."""
             exc = HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -1008,7 +1025,7 @@ async def create_transcription(
                                 },
                             ),
                         )
-                    transcribe_kwargs = {
+                    transcribe_kwargs: _BatchOptions = {
                         "model": model_for_provider,
                         "language": language_for_provider,
                         "task": task_normalized,
@@ -1079,15 +1096,11 @@ async def create_transcription(
         raw_transcribed_text = transcribed_text
         raw_timed_segments = _normalize_timed_segments(segments_for_timing)
 
-        transcribed_text = apply_transcript_text_policy(
-            raw_transcribed_text,
-            policy=effective_stt_policy,
-            is_partial=False,
-        )
-        timed_segments = redact_timed_segments(
-            raw_timed_segments,
+        moderated = await _stt_policy.apply_transcript_payload_policy_async(
+            {"type": "final", "text": raw_transcribed_text, "segments": raw_timed_segments},
             policy=effective_stt_policy,
         )
+        transcribed_text, timed_segments = moderated["text"], moderated["segments"]
         if not effective_stt_policy.redact_pii:
             redaction_outcome = "not_requested"
         elif transcribed_text != raw_transcribed_text or timed_segments != raw_timed_segments:
@@ -1112,14 +1125,15 @@ async def create_transcription(
                     entity_scope="org",
                     entity_value=str(billing_org_id),
                     minutes=float(_billed_minutes),
+                    op_id=transcription_op_id,
                 )
             except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
                 pass  # fail-open
 
-        retention_decision = build_audio_retention_decision(effective_stt_policy)
+        retention_decision = _stt_policy.build_audio_retention_decision(effective_stt_policy)
         if not retention_decision.delete_after_success and canonical_path:
             try:
-                await retain_stt_audio_artifact(
+                await _stt_policy.retain_stt_audio_artifact(
                     user_id=int(current_user.id),
                     source_path=canonical_path,
                     original_filename=file.filename,
@@ -1277,6 +1291,8 @@ async def create_transcription(
                         "transition_indices": segmenter.get_transition_indices(),
                         "segments": segs,
                     }
+            except HTTPException as exc:
+                logger.warning(f"Auto-segmentation skipped: embeddings answered {exc.status_code}")
             except _AUDIO_TRANSCRIPTIONS_NONCRITICAL_EXCEPTIONS:
                 logger.warning("Auto-segmentation failed; continuing without it")
 
@@ -1287,6 +1303,11 @@ async def create_transcription(
         _emit_success_metrics(redaction_outcome=redaction_outcome)
         return JSONResponse(content=response_data)
 
+    except ModerationExecutionError:
+        raise HTTPException(
+            status_code=503,
+            detail={"error_code": "moderation_unavailable", "message": "Moderation is currently unavailable"},
+        ) from None
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {}
         detail_status = str(
@@ -1380,7 +1401,6 @@ async def create_translation(
     ),
     current_user: User = Depends(get_request_user),
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db: Any = Depends(get_db_transaction),
     usage_log: UsageEventLogger = Depends(get_usage_event_logger),
     billing_org_id: int | None = Depends(get_billing_org_id),
 ):
@@ -1423,7 +1443,6 @@ async def create_translation(
         seg_embeddings_model=None,
         current_user=current_user,
         principal=principal,
-        db=db,
         billing_org_id=billing_org_id,
     )
 

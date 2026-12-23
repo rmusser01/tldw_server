@@ -456,3 +456,79 @@ async def test_an_own_key_keeps_its_handle_for_a_model_off_the_allowlist(monkeyp
     handle = await usage_quota_deps.users_own_key_credentials(1, "openai")
 
     assert getattr(handle, "credential_source", None) == "user"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("second_check_outcome", ["admits", "fails"])
+async def test_refused_router_call_preserves_402_without_rechecking_quota(
+    monkeypatch: pytest.MonkeyPatch,
+    second_check_outcome: str,
+) -> None:
+    """A router call refused with 402 raises 402 directly even if a later quota check would admit or fail."""
+    import json
+
+    from tldw_Server_API.app.core.LLM_Calls.routing.models import RouterRequest, RoutingPolicy
+    from tldw_Server_API.app.core.LLM_Calls.routing.runtime import select_llm_router_choice
+
+    original_exc = LLMQuotaExceededError(
+        category="llm_tokens_month",
+        current=1000,
+        limit=1000,
+        message="Monthly LLM token limit reached",
+        retry_after=120,
+    )
+
+    async def _refused_router_call(_router_model: object, _messages: list[dict[str, str]]) -> object:
+        raise original_exc
+
+    choice, router_debug = await select_llm_router_choice(
+        router_request=RouterRequest(model="auto", surface="chat", latest_user_turn="route me", scope="c1"),
+        policy=RoutingPolicy(
+            request_model="auto",
+            server_default_provider="openai",
+            boundary_mode="server_default_provider",
+            strategy="llm_router",
+        ),
+        candidates=[
+            {"provider": "openai", "model": "gpt-a"},
+            {"provider": "openai", "model": "gpt-b"},
+        ],
+        provider_listing={
+            "default_provider": "openai",
+            "providers": [
+                {
+                    "name": "openai",
+                    "default_model": "router-model",
+                    "is_configured": True,
+                    "models_info": [{"name": "router-model"}],
+                }
+            ],
+        },
+        execute_router_call=_refused_router_call,
+    )
+
+    assert choice is None
+    # The debug payload remains JSON-serializable for fallback/debug paths.
+    json.dumps(router_debug)
+    assert router_debug["error"] == "LLMQuotaExceededError"
+
+    recheck_calls = 0
+
+    async def _subsequent_enforce_llm_quota(*_args: object, **_kwargs: object) -> None:
+        nonlocal recheck_calls
+        recheck_calls += 1
+        if second_check_outcome == "fails":
+            raise RuntimeError("quota store temporarily unavailable")
+        return None
+
+    monkeypatch.setattr(usage_quota_deps, "enforce_llm_quota", _subsequent_enforce_llm_quota)
+
+    with pytest.raises(LLMQuotaExceededError) as exc_info:
+        await usage_quota_deps.enforce_llm_quota_if_the_router_was_refused(
+            7, {"candidate_count": 2, "llm_router": router_debug}
+        )
+
+    assert recheck_calls == 0
+    assert exc_info.value.status_code == 402
+    assert exc_info.value.detail == original_exc.detail
+    assert exc_info.value.headers == {"Retry-After": "120"}

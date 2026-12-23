@@ -17,6 +17,7 @@ from tldw_Server_API.app.api.v1.schemas.history_selection_schemas import (
     HistoryAdmissionReferenceV1,
     HistoryAdmissionV1,
     HistoryEditTargetV1,
+    HistoryRecoveryReadV1,
     HistorySelectionV1,
 )
 from tldw_Server_API.app.api.v1.schemas.pagination import OffsetPaginationMeta, PagePaginationMeta
@@ -341,6 +342,22 @@ class ChatSettingsResponse(BaseModel):
 # ========================================================================
 
 
+class SavedFileInput(BaseModel):
+    """An original included in a saved Chat turn."""
+    model_config = {"extra": "forbid"}
+    display_name: str | None = Field(None, max_length=255)
+    mime_type: str = Field(min_length=3, max_length=127)
+    data_base64: str = Field(max_length=((32 * 1024 * 1024 + 2) // 3) * 4)
+
+
+class SavedFileMetadata(BaseModel):
+    position: int
+    display_name: str | None
+    mime_type: str
+    size_bytes: int
+    sha256: str
+
+
 class MessageCreate(BaseModel):
     """Schema for creating a new message."""
 
@@ -384,8 +401,7 @@ class MessageCreate(BaseModel):
     role: Literal["user", "assistant", "system"] = Field(..., description="Message sender role")
     content: Optional[str] = Field(
         None,
-        description="Message content (required unless image_base64 is provided)",
-        min_length=1,
+        description="Message content (optional for a file-only or image-only turn)",
     )
     metadata_extra: dict[str, Any] | None = Field(
         None,
@@ -427,19 +443,31 @@ class MessageCreate(BaseModel):
 
     parent_message_id: Optional[str] = Field(None, description="Parent message ID for branching")
     image_base64: Optional[str] = Field(None, description="Optional base64 encoded image")
+    images_base64: Optional[list[str]] = Field(
+        None,
+        max_length=8,
+        description="Optional list of up to 8 base64 encoded images (ordered)",
+    )
+    attachments: list[SavedFileInput] = Field(default_factory=list, max_length=16)
 
     model_config = {"json_schema_extra": {"example": {"role": "user", "content": "Hello, how are you today?"}}}
 
     @model_validator(mode="after")
     def _validate_content_or_image(self) -> "MessageCreate":
-        """Ensure at least one of content or image_base64 is provided.
+        """Ensure at least one of content, image_base64, or images_base64 is provided.
 
         Allows image-only messages and enforces content non-empty when provided.
         """
         content_ok = bool(self.content and str(self.content).strip())
         image_ok = bool(self.image_base64 and str(self.image_base64).strip())
-        if not content_ok and not image_ok:
-            raise ValueError("Provide either non-empty content or image_base64.")
+        images_ok = bool(
+            self.images_base64
+            and any(isinstance(item, str) and item.strip() for item in self.images_base64)
+        )
+        if self.attachments and (image_ok or images_ok):
+            raise ValueError("Choose one attachment representation")
+        if not (content_ok or image_ok or images_ok or self.attachments):
+            raise ValueError("Provide either non-empty content, image_base64, images_base64, or attachments.")
         return self
 
 
@@ -471,6 +499,7 @@ class MessageResponse(BaseModel):
     """Schema for message responses."""
 
     tldw_history_admission_v1: HistoryAdmissionV1 | None = None
+    tldw_history_recovery_v1: HistoryRecoveryReadV1 | None = None
     id: str = Field(..., description="UUID of the message")
     conversation_id: str = Field(..., description="ID of the parent conversation")
     parent_message_id: Optional[str] = Field(None, description="ID of parent message")
@@ -479,6 +508,7 @@ class MessageResponse(BaseModel):
     timestamp: datetime = Field(..., description="Message timestamp")
     ranking: Optional[int] = Field(None, description="Message ranking/rating")
     has_image: bool = Field(False, description="Whether message has an attached image")
+    attachments: list[SavedFileMetadata] | None = None
     images: Optional[list[str]] = Field(
         None, description="Complete ordered image data URLs, only when explicitly requested"
     )
@@ -498,8 +528,12 @@ class MessageResponse(BaseModel):
     @model_serializer(mode="wrap")
     def omit_unrequested_images(self, handler):
         result = handler(self)
+        if self.attachments is None:
+            result.pop("attachments", None)
         if self.images is None:
             result.pop("images", None)
+        if self.tldw_history_recovery_v1 is None:
+            result.pop("tldw_history_recovery_v1", None)
         return result
 
     model_config = {"from_attributes": True}

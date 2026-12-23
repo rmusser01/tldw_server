@@ -1174,10 +1174,18 @@ async def test_debug_logs_type_not_text(monkeypatch, path):
             dead.set_exception(KeyError(secret))
             dead.exception()  # retrieve it so asyncio does not log the text itself
             batcher.processing_tasks[key] = dead
-            monkeypatch.setattr(batcher, "_start_processing_task", lambda queue_key: None)
-            with pytest.raises(asyncio.TimeoutError):
-                await asyncio.wait_for(batcher.submit_request("t", "text-embedding-3-small", "openai"), 0.05)
-            batcher.queues[key].clear()  # shutdown would otherwise process the queued request
+
+            # Let the replacement worker register its normal shutdown callback.
+            async def provider(texts, user_app_config, model_id_override=None):
+                return [[0.25, 0.5] for _ in texts]
+
+            monkeypatch.setattr(
+                "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.run_embeddings_batch",
+                provider,
+            )
+            result = await asyncio.wait_for(batcher.submit_request("t", "text-embedding-3-small", "openai"), timeout=2)
+            assert result == [0.25, 0.5]
+            assert "KeyError" in "".join(lines)
         elif path == "provider_fallback":
 
             class Service:

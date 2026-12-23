@@ -2,6 +2,10 @@
 
 [Original review and acceptance criteria](../Reviews/WATCHLISTS_CREATION_UX_HCI_REVIEW_2026_12_11.md) · [API behavior](../API-related/Watchlists_API.md)
 
+## Integration with dev
+
+[ADR-141](../ADR/141-watchlists-cadence-ia-and-ecosystem-boundaries.md) governs the five primary tabs and the optional flat layout. The integrated editors keep the alert inbox, report readiness checks, article deselection, and the Setup & Health subviews. The browser measurements below refer to the original implementation before integration.
+
 ## Mobile report scope and alert follow-up · TASK-16349
 
 The paired evaluation of 96 sessions at `5d7382d6c7` included 18 attempts with independent request checks. One mobile path sent the two queued articles after twelve different updates had been checked. The remaining 78 sessions were exploratory. The model's first clicks provide hypotheses for usability testing.
@@ -13,11 +17,11 @@ The paired evaluation of 96 sessions at `5d7382d6c7` included 18 attempts with i
 
 The 390-pixel Chromium replay checked twelve updates, previewed the two queued articles, switched back to the checked set and submitted exactly IDs 1–12. The report link and three alert instructions measured 14.36:1 in the dark fixture. The briefing test checks the 07:00 shortcut, manual hour editing and the next occurrence. All eleven browser cases passed with intercepted requests. Human first-click, screen-reader and live delivery studies remain separate.
 
-ADR required: no. [Proposed ADR-155](../ADR/155-watchlists-creation-boundaries.md) describes existing input ownership. These changes preserve API, persistence and scheduler contracts.
+ADR required: no. [Proposed ADR-307](../ADR/307-watchlists-creation-boundaries.md) describes existing input ownership. These changes preserve API, persistence and scheduler contracts.
 
 ## Follow-up · TASK-16348
 
-The table below records the first implementation. These changes extend it under [proposed ADR-155](../ADR/155-watchlists-creation-boundaries.md). An ADR is warranted because draft ownership and cross-run provenance affect the contract between editors, storage and the API. ADR-069 still governs generated API types.
+The table below records the first implementation. These changes extend it under [proposed ADR-307](../ADR/307-watchlists-creation-boundaries.md). An ADR is warranted because draft ownership and cross-run provenance affect the contract between editors, storage and the API. ADR-069 still governs generated API types.
 
 - **F04, F16 and F18**. In Updates, check articles on the current page from multiple runs in one Watchlist. Review the contributing runs before creating a private text report. The first checked article in display order determines the storage run. Every evidence row retains its own run and monitor. Regeneration revalidates the original IDs. Changing pages clears the checks. The queue still works one run at a time.
 - **F10 and F12**. Each new match can show the time and outcome of the local notification attempt. Unknown means no usable record. Logging and digest queueing cannot establish receipt. The optional end time uses UTC with a local preview. Expiry stops future matching and notifications. Snooze suppresses notifications alone. Neither recalls queued work.

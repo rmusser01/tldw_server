@@ -239,8 +239,14 @@ until then, content payloads keep the v1-compatible `file_path` layout.
 Character JSON payloads preserve image bytes as a base64 `image` string with
 `image_encoding: "base64"`. Import validates this encoding and restores the
 bytes before database insertion. Character serialization errors fail the export
-job; character JSON is serialized before its file is opened so unsupported
-values cannot leave a truncated payload in a completed archive.
+job. Export checks the encoded portrait size against the archive member limit
+before allocating its base64 representation and serializes the complete card
+before opening its file.
+
+Native conversation imports attach retrieved documents, formal citations,
+search settings, the generated answer, and the search query to the new ID of
+the message that supplied them. A metadata write failure rolls back that
+conversation. Messages without evidence keep their original plain form.
 
 Preview keeps `preview_chatbook()` as the legacy two-tuple. The API endpoint
 prefers `preview_chatbook_with_report()`, which reuses the safe extraction flow

@@ -225,6 +225,32 @@ describe("resolvePersonaVisualDiagnostics", () => {
   it("returns no diagnostics for a renderable sprite-frame pack", () => {
     expect(resolvePersonaVisualDiagnostics({ pack: buildPack() })).toEqual([])
   })
+
+  it("diagnoses a transparent video pack through its nested fallback on idle and speaking", () => {
+    const sprite = buildPack()
+    const manifest = {
+      renderer_type: "video_clips",
+      manifest_version: 1,
+      states: { idle: { animation_id: "idle" }, speaking: { animation_id: "speaking" } },
+      animations: {
+        idle: { asset_id: "clip", alignment: { baseline: 0.9 }, loop: true },
+        speaking: { asset_id: "clip", alignment: { baseline: 0.9 }, loop: true }
+      },
+      fallback_manifest: {
+        ...sprite.manifest,
+        fallbacks: { speaking: ["thinking"], thinking: ["tool_running"] }
+      }
+    } as unknown as PersonaVisualPack["manifest"]
+    const pack = buildPack({ renderer_type: "video_clips", manifest,
+      assets_by_id: { ...sprite.assets_by_id, clip: buildAsset("clip", { mime_type: "video/webm" }) } })
+    expect(resolvePersonaVisualDiagnostics({ pack, visualState: "idle" })).toEqual([])
+    expect(resolvePersonaVisualDiagnostics({ pack, visualState: "speaking" })).toEqual([])
+    const missing = { ...pack, assets_by_id: { "idle-asset": sprite.assets_by_id!["idle-asset"] } }
+    expect(getPrimaryPersonaVisualDiagnostic({ pack: missing, visualState: "speaking" })).toMatchObject({
+      code: "missing_asset",
+      message: expect.stringContaining("tool-asset")
+    })
+  })
 })
 
 describe("createPersonaCompanionDiagnostic", () => {

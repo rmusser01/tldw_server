@@ -4,7 +4,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+from contextlib import suppress
 
 import httpx
 import pytest
@@ -14,6 +17,9 @@ from tldw_Server_API.app.core.MCP_unified.interfaces.model_completion import (
     ModelCompletionFailure,
     ModelFailureDomain,
 )
+from tldw_Server_API.app.core.Moderation.execution_models import WorkerResponse
+from tldw_Server_API.app.core.Moderation.execution_runner import ModerationExecutionRunner
+from tldw_Server_API.app.core.Moderation.models import ModerationEvaluationResult
 from tldw_Server_API.app.core.Moderation.policy_evaluator import PolicyEvaluator
 from tldw_Server_API.app.core.MCP_unified.tests.test_model_completion_transport import (  # noqa: F401 - fixtures
     Body,
@@ -146,9 +152,9 @@ async def test_slides_standalone_policy_resolution_failure_is_a_terminal_refusal
     target = _target(ADAPTERS["openai"])
 
     with pytest.raises(provider_module.StandaloneHtmlProviderError) as text_error:
-        provider_module._moderate_text("a generated document")
+        await provider_module._moderate_text("a generated document")
     with pytest.raises(provider_module.StandaloneHtmlProviderError) as request_error:
-        provider_module._moderate_request(target, {"messages": [{"role": "user", "content": "x"}]})
+        await provider_module._moderate_request(target, {"messages": [{"role": "user", "content": "x"}]})
 
     assert text_error.value.code == request_error.value.code == "llm_policy_refused"
 
@@ -164,13 +170,13 @@ async def test_raw_http_global_off_zero_calls(provider, provider_module, make_se
     assert evaluator_spy == []
 
 
-def test_raw_http_off_returns_the_identical_objects(provider_module, make_service, evaluator_spy):
+async def test_raw_http_off_returns_the_identical_objects(provider_module, make_service, evaluator_spy):
     make_service(enabled=False)
     target = _target(ADAPTERS["openai"])
     payload = {"model": "m", "messages": [{"role": "user", "content": "forbidden"}]}
 
-    assert provider_module._moderate_request(target, payload) is payload
-    assert provider_module._moderate_text("forbidden secret") == "forbidden secret"
+    assert await provider_module._moderate_request(target, payload) is payload
+    assert await provider_module._moderate_text("forbidden secret") == "forbidden secret"
     assert evaluator_spy == []
 
 
@@ -179,6 +185,67 @@ def test_raw_http_off_returns_the_identical_objects(provider_module, make_servic
 
 def _refusal_code(error: ModelCompletionFailure) -> tuple[str, ModelFailureDomain]:
     return error.code, error.domain
+
+
+@pytest.mark.parametrize("phase", ["input", "output"])
+async def test_mcp_model_completion_moderation_is_cancellable(phase, credentials, moderation_hooks, monkeypatch):
+    loop = asyncio.get_running_loop()
+    loop_thread = threading.get_ident()
+    started, finished = asyncio.Event(), asyncio.Event()
+    release = threading.Event()
+    checks = []
+
+    def evaluate(_runner, request, scope):
+        if request.phase == phase:
+            thread = threading.get_ident()
+            checks.append((thread, scope))
+            loop.call_soon_threadsafe(started.set)
+            try:
+                # Let a synchronous regression fail without deadlocking the test loop.
+                if thread != loop_thread:
+                    release.wait(timeout=5)
+            finally:
+                loop.call_soon_threadsafe(finished.set)
+        return WorkerResponse("evaluate", ModerationEvaluationResult())
+
+    monkeypatch.setattr(ModerationExecutionRunner, "execute", evaluate)
+    harness = Harness(body=Body([json.dumps(_envelope("a short answer")).encode()]))
+    callbacks = []
+
+    async def native_ready():
+        callbacks.append("ready")
+
+    task = asyncio.create_task(harness.transport().complete(
+        _request(user_prompt="please summarize this"),
+        await credentials(),
+        on_native_ready=native_ready,
+        on_receipt=callbacks.append,
+    ))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        [(thread, scope)] = checks
+        assert thread != loop_thread, f"{phase} moderation ran on the event loop"
+        task.cancel("cancel moderation")
+        with pytest.raises(asyncio.CancelledError, match="cancel moderation"):
+            await asyncio.wait_for(task, timeout=5)
+        assert scope.cancelled.is_set()
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        if checks:
+            await asyncio.wait_for(finished.wait(), timeout=5)
+
+    if phase == "input":
+        assert callbacks == []
+        assert harness.requests == harness.clients == []
+    else:
+        assert callbacks == ["ready"]
+        assert len(harness.requests) == 1
+        assert harness.body.closed
+        assert len(harness.clients) == 1 and harness.clients[0].is_closed
 
 
 async def test_mcp_model_completion_input_block_and_output_redact(mcp_network, credentials, moderation_hooks):

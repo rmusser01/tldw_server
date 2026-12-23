@@ -37,10 +37,10 @@ from fastapi import WebSocketDisconnect
 from loguru import logger
 
 from tldw_Server_API.app.core.Audio.streaming_exceptions import QuotaExceeded
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.Streaming.streams import WebSocketStream
 from tldw_Server_API.app.core.testing import is_truthy
 
-from .Audio_Streaming_Parakeet import AudioBuffer, StreamingConfig
 from .audio_stream_protocol import (
     AUDIO_TRANSCRIBE_ENDPOINT,
     AudioProtocolConfig,
@@ -49,7 +49,8 @@ from .audio_stream_protocol import (
     decode_audio_frame,
     validate_audio_stream_config,
 )
-from .ws_control_protocol import WSControlProtocolConfig, WSControlSession
+from .Audio_Streaming_Parakeet import AudioBuffer, StreamingConfig
+from .silero_frames import UnsupportedSignature, frame_size, load_predictor
 
 # Import existing implementations
 from .stt_execution_contract import is_transcription_error_message as _canonical_stt_error
@@ -59,6 +60,8 @@ from .Audio_Transcription_Nemo import (
     transcribe_with_canary,
     transcribe_with_parakeet,
 )
+from .ws_control_protocol import WSControlProtocolConfig, WSControlSession
+
 try:  # pragma: no cover - optional on non-macOS or minimal test envs
     from .Audio_Transcription_Parakeet_MLX import (
         create_parakeet_mlx_streaming_session,
@@ -444,7 +447,12 @@ try:  # pragma: no cover - optional integration path
                 config (UnifiedStreamingConfig): Configuration that drives model selection, runtime options, and behavior for the underlying transcriber.
             """
             self._uconf = config
-            self._core = None  # type: ignore
+            self._core: _CoreTranscriber | None = None
+
+        def _require_core(self) -> _CoreTranscriber:
+            if self._core is None:
+                raise RuntimeError("Parakeet core transcriber has not been initialized")
+            return self._core
 
         def initialize(self) -> None:
             # Map Unified config to core config
@@ -501,13 +509,13 @@ try:  # pragma: no cover - optional integration path
             Returns:
                 dict: A transcription result object (partial or final) when available, or `None` if no transcription is produced.
             """
-            return await self._core.process_audio_chunk(audio_data)  # type: ignore
+            return await self._require_core().process_audio_chunk(audio_data)
 
         def iter_audio_frames(self, audio_data: bytes) -> AsyncIterator[dict[str, Any]]:
-            return self._core.iter_audio_frames(audio_data)
+            return self._require_core().iter_audio_frames(audio_data)
 
         async def flush(self) -> Optional[dict[str, Any]]:
-            return await self._core.flush()
+            return await self._require_core().flush()
 
         def get_full_transcript(self) -> str:
             """
@@ -516,7 +524,7 @@ try:  # pragma: no cover - optional integration path
             Returns:
                 full_transcript (str): The combined transcript text of all finalized segments in chronological order.
             """
-            return self._core.get_full_transcript()  # type: ignore
+            return self._require_core().get_full_transcript()
 
         def reset(self) -> None:
             """
@@ -524,7 +532,7 @@ try:  # pragma: no cover - optional integration path
 
             This clears any internal buffers and runtime state held by the adapter by delegating reset to the wrapped core transcriber.
             """
-            self._core.reset()  # type: ignore
+            self._require_core().reset()
 
         def cleanup(self) -> None:
             """
@@ -533,7 +541,7 @@ try:  # pragma: no cover - optional integration path
             This calls the core object's `reset` method if present; exceptions from that call are suppressed to ensure cleanup does not raise.
             """
             try:
-                self._core.reset()  # type: ignore
+                self._require_core().reset()
             except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
                 pass
 
@@ -592,23 +600,30 @@ class SileroTurnDetector:
     ) -> None:
         self.available = False
         self.unavailable_reason: Optional[str] = None
-        self._iterator = None
-        self._armed = False
-        self._speech_started_at: Optional[float] = None
-        self._last_speech_at: Optional[float] = None
+        self._iterator: Optional[Callable[..., Any]] = None
+        self._samples = 0
+        self._started: Optional[int] = None
+        self._last_voice: Optional[int] = None
+        self._speaking = False
         self._last_trigger_at: Optional[float] = None
         self._sample_rate = int(sample_rate or 16000)
         self._turn_stop_secs = max(0.05, float(turn_stop_secs))
         self._min_utterance_secs = max(0.0, float(min_utterance_secs))
         self._vad_threshold = float(vad_threshold)
         self._backend: str = "silero_hub"
-        self._onnx_session = None
-        self._onnx_input_name: Optional[str] = None
+        self._predictor = None
+        self._min_silence_ms = min_silence_ms
         self._vad_audio_remainder = np.empty(0, dtype=np.float32)
         self._vad_runtime_exceptions = _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS
 
         if not enabled:
             self.unavailable_reason = "disabled"
+            return
+
+        try:
+            self._width = frame_size(self._sample_rate)
+        except ValueError:
+            self.unavailable_reason = "unsupported_sample_rate"
             return
 
         # Resolve backend from config ([Diarization].vad_backend); default to silero_hub
@@ -635,36 +650,23 @@ class SileroTurnDetector:
         if self._backend == "onnx_silero":
             try:
                 import onnxruntime  # type: ignore
-            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as err:  # pragma: no cover - optional dependency
-                self.unavailable_reason = f"onnxruntime_not_available: {err}"
-                logger.warning(f"ONNX Silero VAD unavailable (onnxruntime missing); continuing without auto-commit: {err}")
-                return
-
-            model_path_str = onnx_model_path or "models/silero_vad/silero_vad_v6.onnx"
-            model_path = Path(model_path_str).expanduser()
-            if not model_path.is_absolute():
-                model_path = (Path.cwd() / model_path).resolve()
-            if not model_path.is_file():
-                self.unavailable_reason = f"onnx_model_missing: {model_path}"
-                logger.warning(f"ONNX Silero VAD model not found at {model_path}; continuing without auto-commit")
+            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+                self.unavailable_reason = "onnxruntime_not_available"
                 return
 
             try:
-                session = onnxruntime.InferenceSession(str(model_path), providers=onnxruntime.get_available_providers())
-                inputs = session.get_inputs()
-                if not inputs:
-                    raise RuntimeError("ONNX Silero VAD session has no inputs")
-                self._onnx_session = session
-                self._onnx_input_name = inputs[0].name
+                model_path = Path(onnx_model_path or "models/silero_vad/silero_vad_v6.onnx").expanduser().resolve()
+                self._predictor = load_predictor(onnxruntime, model_path, self._sample_rate)
                 self.available = True
-                logger.info(f"Streaming ONNX Silero VAD initialized from {model_path}")
-                return
-            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as err:  # pragma: no cover - defensive
-                self.unavailable_reason = f"onnx_session_error: {err}"
-                logger.warning(f"ONNX Silero VAD failed to initialize; continuing without auto-commit: {err}")
-                self.available = False
-                self._onnx_session = None
-                return
+            except FileNotFoundError:
+                self.unavailable_reason = "onnx_model_missing"
+            except UnsupportedSignature:
+                self.unavailable_reason = "unsupported_onnx_signature"
+            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+                self.unavailable_reason = "onnx_session_error"
+            if not self.available:
+                logger.warning("ONNX Silero VAD unavailable reason={}", self.unavailable_reason)
+            return
 
         # Backend: original Silero via torch.hub
         try:
@@ -705,8 +707,9 @@ class SileroTurnDetector:
             ):
                 self._vad_runtime_exceptions += (script_error,)
 
+            # The cached TorchScript model itself holds recurrent state.
             self._iterator = VADIterator(
-                model=model,
+                model=copy.deepcopy(model) if hasattr(model, "reset_states") else model,
                 threshold=self._vad_threshold,
                 sampling_rate=self._sample_rate,
                 min_silence_duration_ms=int(min_silence_ms),
@@ -735,7 +738,7 @@ class SileroTurnDetector:
             if isinstance(triggered, bool):
                 return triggered
             if vad_result is None:
-                return False
+                return self._speaking
             if isinstance(vad_result, dict):
                 if vad_result.get("speech_timestamps"):
                     return True
@@ -751,133 +754,88 @@ class SileroTurnDetector:
             return False
         return False
 
-    def observe(self, audio_bytes: bytes) -> bool:
-        """
-        Feed an audio chunk into the detector, retaining incomplete Silero windows.
-
-        Returns True exactly once per speech turn when silence >= turn_stop_secs
-        occurs after a detected speech span (minimum utterance guard applied).
-        """
-        if not self.available:
-            return False
-        if not audio_bytes:
-            return False
-
-        # Backend: ONNX Silero (simple chunk-level gate using max probability)
-        if self._backend == "onnx_silero":
-            if self._onnx_session is None or self._onnx_input_name is None:
-                return False
+    def _infer(self, frame: np.ndarray) -> tuple[bool, dict]:
+        """Run one window without treating a missing transition as silence."""
+        if self._predictor is not None:
+            return self._predictor(frame) >= self._vad_threshold, {}
+        torch_mod = _get_torch_module()
+        audio = frame.copy()
+        if torch_mod is not None:
             try:
-                audio_np = np.frombuffer(audio_bytes, dtype=np.float32)
-                if audio_np.size == 0:
-                    return False
-
-                # Prepare input tensor based on model input rank
-                input_meta = self._onnx_session.get_inputs()[0]
-                shape = input_meta.shape
-                if len(shape) == 3:
-                    audio_in = audio_np.reshape(1, 1, -1)
-                elif len(shape) == 2:
-                    audio_in = audio_np.reshape(1, -1)
-                else:
-                    audio_in = audio_np.reshape(1, -1)
-
-                outputs = self._onnx_session.run(None, {self._onnx_input_name: audio_in})
-                if not outputs:
-                    return False
-                probs = np.asarray(outputs[0]).reshape(-1)
-                if probs.size == 0:
-                    return False
-                speech_detected = bool(float(probs.max()) >= self._vad_threshold)
-            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as err:
-                logger.warning(f"ONNX Silero VAD failed during observe; disabling auto-commit: {err}")
-                self.available = False
-                self.unavailable_reason = str(err)
-                return False
-        else:
-            # Backend: classic Silero iterator
-            if not self._iterator:
-                return False
-            try:
-                audio_np = np.frombuffer(audio_bytes, dtype=np.float32)
-                if audio_np.size == 0:
-                    return False
-                if self._vad_audio_remainder.size:
-                    audio_np = np.concatenate((self._vad_audio_remainder, audio_np))
-                self._vad_audio_remainder = np.empty(0, dtype=np.float32)
-                window_samples = 512 if self._sample_rate == 16000 else 256
-                complete_samples = audio_np.size - audio_np.size % window_samples
-                if complete_samples == 0:
-                    self._vad_audio_remainder = audio_np.copy()
-                    return False
-
-                torch_mod = _get_torch_module()
-                speech_detected = False
-                for start in range(0, complete_samples, window_samples):
-                    audio_in = audio_np[start : start + window_samples].copy()
-                    # Silero expects Torch tensors when Torch is available.
-                    if torch_mod is not None:
-                        try:
-                            audio_in = torch_mod.from_numpy(audio_in)  # type: ignore
-                        except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
-                            pass
-                    vad_result = self._iterator(audio_in, return_seconds=False)
-                    speech_detected = self._saw_speech(vad_result) or speech_detected
-                self._vad_audio_remainder = audio_np[complete_samples:].copy()
-            except self._vad_runtime_exceptions as err:
-                logger.warning(
-                    "Silero VAD failed during observe; disabling auto-commit error_type={}",
-                    type(err).__name__,
-                )
-                self.available = False
-                self.unavailable_reason = "vad_runtime_error"
-                self._vad_audio_remainder = np.empty(0, dtype=np.float32)
-                try:
-                    if hasattr(self._iterator, "reset_states"):
-                        self._iterator.reset_states()
-                except self._vad_runtime_exceptions:
-                    pass
-                return False
-
-        now = time.time()
-
-        if speech_detected:
-            self._speech_started_at = self._speech_started_at or now
-            self._last_speech_at = now
-            self._armed = True
-            return False
-
-        # No speech detected in this chunk
-        if not self._armed:
-            return False
-
-        # Require a minimum utterance duration before triggering EOS
-        if self._speech_started_at and (now - self._speech_started_at) < self._min_utterance_secs:
-            return False
-
-        if self._last_speech_at and (now - self._last_speech_at) >= self._turn_stop_secs:
-            self._armed = False
-            self._speech_started_at = None
-            self._last_speech_at = None
-            self._last_trigger_at = now
-            self._vad_audio_remainder = np.empty(0, dtype=np.float32)
-            try:
-                if hasattr(self._iterator, "reset_states"):
-                    self._iterator.reset_states()
+                audio = torch_mod.from_numpy(audio)
             except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
                 pass
-            except self._vad_runtime_exceptions as err:
-                self.available = False
-                self.unavailable_reason = "vad_runtime_error"
-                self._last_trigger_at = None
-                logger.warning(
-                    "Silero VAD failed during reset; disabling auto-commit error_type={}",
-                    type(err).__name__,
-                )
-                return False
-            return True
+        if self._iterator is None:
+            raise RuntimeError("Silero iterator unavailable")
+        result = self._iterator(audio, return_seconds=False)
+        return self._saw_speech(result), result if isinstance(result, dict) else {}
 
-        return False
+    def _advance(self, frame: np.ndarray) -> bool:
+        """Advance the audio clock. Native transition offsets are absolute samples."""
+        speaking, event = self._infer(frame)
+        before = self._samples
+        self._samples += self._width
+        if speaking:
+            if self._started is None:
+                self._started = max(0, min(before, int(event.get("start", before))))
+            self._last_voice = self._samples
+        elif self._speaking and "end" in event:
+            self._last_voice = max(0, min(self._samples, int(event["end"])))
+        self._speaking = speaking
+        if speaking or self._started is None or self._last_voice is None:
+            return False
+        silence = self._turn_stop_secs
+        if self._predictor is not None:
+            silence = max(silence, self._min_silence_ms / 1000)
+        if self._samples - self._last_voice < self._sample_rate * silence:
+            return False
+        complete = self._last_voice - self._started >= self._sample_rate * self._min_utterance_secs
+        self._reset_turn()
+        return complete
+
+    def _reset_turn(self) -> None:
+        """Forget completed speech, keeping subsequent audio in the current packet."""
+        self._samples = 0
+        self._started = self._last_voice = None
+        self._speaking = False
+        provider = self._predictor if self._predictor is not None else self._iterator
+        if hasattr(provider, "reset_states"):
+            provider.reset_states()
+
+    def _disable(self, err: Exception) -> None:
+        """Fail open for manual ASR without exposing native error diagnostics."""
+        self.available = False
+        self.unavailable_reason = "vad_runtime_error"
+        self._vad_audio_remainder = np.empty(0, dtype=np.float32)
+        logger.warning("Silero VAD disabled during streaming error_type={}", type(err).__name__)
+
+    def reset(self) -> None:
+        """Drop the buffered tail on explicit stream reset or manual commit."""
+        self._vad_audio_remainder = np.empty(0, dtype=np.float32)
+        try:
+            self._reset_turn()
+        except self._vad_runtime_exceptions as err:
+            self._disable(err)
+
+    def observe(self, audio_bytes: bytes) -> bool:
+        """Consume every complete window, retaining any samples after the last boundary."""
+        if not self.available or not audio_bytes:
+            return False
+        try:
+            audio = np.frombuffer(audio_bytes, dtype=np.float32)
+            if self._vad_audio_remainder.size:
+                audio = np.concatenate((self._vad_audio_remainder, audio))
+            complete = len(audio) - len(audio) % self._width
+            self._vad_audio_remainder = audio[complete:].copy()
+            committed = False
+            for offset in range(0, complete, self._width):
+                if self._advance(audio[offset : offset + self._width]):
+                    self._last_trigger_at = time.time()
+                    committed = True
+            return committed
+        except self._vad_runtime_exceptions as err:
+            self._disable(err)
+            return False
 
 
 class StreamingDiarizer:
@@ -1056,7 +1014,7 @@ class StreamingDiarizer:
             return {}
         finally:
             if tmp_path:
-                with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                     Path(tmp_path).unlink(missing_ok=True)
 
     def _combined_audio(self) -> np.ndarray:
@@ -1341,7 +1299,7 @@ class _ParakeetRNNTStreamer:
         # Avoid mutating global grad/precision state here; the streaming hot
         # path runs under torch.inference_mode() and model parameters are
         # frozen below. We only tune thread count for performance.
-        with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
             torch_mod.set_num_threads(max(1, torch_mod.get_num_threads() or 1))
 
         self.model = (
@@ -1350,7 +1308,7 @@ class _ParakeetRNNTStreamer:
             .eval()
         )
         for p in self.model.parameters():
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 p.requires_grad_(False)
 
         try:
@@ -1546,7 +1504,7 @@ class _ParakeetRNNTStreamer:
             else []
         )
         for h in outs:
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 h.text = self.model.tokenizer.ids_to_text(h.y_sequence.tolist())
         if not outs:
             return ""
@@ -2551,7 +2509,7 @@ class Qwen3ASRStreamingTranscriber(BaseStreamingTranscriber):
             result = await asyncio.to_thread(_do_http_request)
 
             # Clean up temp file
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 tmp_path.unlink(missing_ok=True)
 
             text = str(result.get("text", "")).strip()
@@ -2703,6 +2661,111 @@ def _audio_protocol_frame_for_config(
     return protocol_frame
 
 
+def _observe_unified_final_latency(
+    config: Optional[UnifiedStreamingConfig], final_emit_at: float, eos_detected_at: float
+) -> None:
+    try:
+        from tldw_Server_API.app.core.Metrics import get_metrics_registry
+
+        reg = get_metrics_registry()
+        model = getattr(config, "model", None) or "parakeet"
+        variant = getattr(config, "model_variant", None) or "standard"
+        reg.observe(
+            "stt_final_latency_seconds",
+            max(0.0, final_emit_at - eos_detected_at),
+            labels={"model": str(model), "variant": str(variant), "endpoint": "audio_unified_ws"},
+        )
+    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+        pass
+
+
+async def _notify_transcript_callback(
+    callback: Optional[Callable[..., Awaitable[None]]], *args: Any
+) -> None:
+    if callback is None:
+        return
+    try:
+        await callback(*args)
+    except ModerationExecutionError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - observers must not break streaming.
+        logger.debug("Transcript callback failed ({})", type(exc).__name__)
+
+
+async def _finalize_diarization_frames(
+    diarizer: Any,
+    config: Any,
+    status: Any,
+    details: Any,
+    frames: list[dict[str, Any]],
+) -> tuple[Any, Any]:
+    """Finalize diarization; append follow-up frames and return the transcript (status, details)."""
+    transcript_diarization_status = status
+    transcript_diarization_details = details
+    try:
+        mapping, audio_path, speakers = await diarizer.finalize()
+        if mapping or audio_path or speakers:
+            speaker_map = [
+                {
+                    "segment_id": seg_id,
+                    "speaker_id": info.get("speaker_id"),
+                    "speaker_label": info.get("speaker_label"),
+                }
+                for seg_id, info in sorted(mapping.items())
+            ]
+            frames.append({
+                "type": "diarization_summary",
+                "speaker_map": speaker_map,
+                "audio_path": audio_path,
+                "speakers": speakers,
+                "persistence_method": getattr(diarizer, "persistence_method", None),
+            })
+        # Emit structured warning when persistence requested but unavailable
+        try:
+            if (
+                config.diarization_store_audio
+                and (audio_path is None or not audio_path)
+            ):
+                frames.append({
+                    "type": "warning",
+                    "warning_type": "audio_persistence_unavailable",
+                    "message": "Audio persistence was requested but is unavailable; continuing without persisted WAV",
+                })
+            # Emit detailed status for persistence state
+            if config.diarization_store_audio:
+                _method = getattr(diarizer, "persistence_method", None)
+                if audio_path and _method and _method != "soundfile":
+                    transcript_diarization_details = {
+                        "code": "persist_degraded",
+                        "summary": "Audio persisted using degraded fallback method",
+                    }
+                    frames.append({
+                        "type": "status",
+                        "state": "diarization_persist_degraded",
+                        "persistence_method": _method,
+                    })
+                elif (not audio_path) or (_method is None):
+                    transcript_diarization_details = {
+                        "code": "persist_disabled",
+                        "summary": "Audio persistence unavailable for this session",
+                    }
+                    frames.append({
+                        "type": "status",
+                        "state": "diarization_persist_disabled",
+                        "persistence_method": _method,
+                    })
+        except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
+            pass
+    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as diar_err:
+        transcript_diarization_status = "unavailable"
+        transcript_diarization_details = {
+            "code": "finalize_failed",
+            "summary": "Diarization finalize failed",
+        }
+        logger.exception("Diarization finalize failed: {}", diar_err)
+    return transcript_diarization_status, transcript_diarization_details
+
+
 async def handle_unified_websocket(
     websocket,
     config: Optional[UnifiedStreamingConfig] = None,
@@ -2723,7 +2786,7 @@ async def handle_unified_websocket(
         on_audio_seconds (Optional[Callable[[float, int], Awaitable[None]]]): Optional callback invoked before processing each audio chunk with two arguments: computed audio duration in seconds and the sample rate in Hz.
         on_heartbeat (Optional[Callable[[], Awaitable[None]]]): Optional callback invoked on each received audio message to refresh external TTLs (e.g., Redis-based heartbeats).
         on_stream_config_resolved (Optional[Callable[[dict[str, Any], UnifiedStreamingConfig], Awaitable[None]]]): Optional callback invoked after config handling resolves, with raw config payload and resolved config object.
-        on_transcript_result (Optional[Callable[[dict[str, Any], str], Awaitable[None]]]): Optional callback invoked for each emitted partial/final transcript result, with the outgoing result payload and current full transcript snapshot.
+        on_transcript_result (Optional[Callable[[dict[str, Any], str], Awaitable[None]]]): Invoked with the outgoing payload and the full snapshot, including commits unless on_full_transcript is supplied.
         on_full_transcript (Optional[Callable[[str, bool], Awaitable[None]]]): Optional callback invoked whenever the handler emits a full transcript (manual/auto commit).
     """
     logger.info("=== handle_unified_websocket STARTED ===")
@@ -2924,34 +2987,34 @@ async def handle_unified_websocket(
             logger.info(f"Config acknowledged (not sent to client): {status_msg}")
         except AudioProtocolError as exc:
             await stream.send_json(audio_protocol_error_payload(exc))
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 await websocket.close(code=exc.close_code)
             return
         except asyncio.TimeoutError:
             protocol_error = AudioProtocolError("bad_request", "config frame required")
             await stream.send_json(audio_protocol_error_payload(protocol_error))
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 await websocket.close(code=protocol_error.close_code)
             return
         except json.JSONDecodeError as e:
             logger.error(f"Failed to parse config message as JSON: {e}")
             protocol_error = AudioProtocolError("bad_request", "config frame required")
             await stream.send_json(audio_protocol_error_payload(protocol_error))
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 await websocket.close(code=protocol_error.close_code)
             return
         except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as e:
             logger.exception("Unexpected error receiving config message: {}", e)
             protocol_error = AudioProtocolError("bad_request", "config frame required")
             await stream.send_json(audio_protocol_error_payload(protocol_error))
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 await websocket.close(code=protocol_error.close_code)
             return
 
         if not config_received or protocol_config is None:
             protocol_error = AudioProtocolError("bad_request", "config frame required")
             await stream.send_json(audio_protocol_error_payload(protocol_error))
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 await websocket.close(code=protocol_error.close_code)
             return
 
@@ -3000,7 +3063,7 @@ async def handle_unified_websocket(
             safe_model_error = "Streaming model initialization failed"
             logger.exception(error_msg)
             # Emit structured warning about model/variant unavailability before fallback attempts
-            with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                 await stream.send_json({
                     "type": "warning",
                     "state": "model_unavailable",
@@ -3205,87 +3268,20 @@ async def handle_unified_websocket(
             transcript_diarization_status = diarization_status
             transcript_diarization_details = copy.deepcopy(diarization_details)
             diarization_followup_frames: list[dict[str, Any]] = []
-            # Record STT finalization latency metric (commit → final emit)
-            try:
-                from tldw_Server_API.app.core.Metrics import get_metrics_registry
-                reg = get_metrics_registry()
-                # Determine model/variant labels when available
-                _model = getattr(config, "model", None) or "parakeet"
-                _variant = getattr(config, "model_variant", None) or "standard"
-                reg.observe(
-                    "stt_final_latency_seconds",
-                    max(0.0, _final_emit_at - _eos_detected_at),
-                    labels={"model": str(_model), "variant": str(_variant), "endpoint": "audio_unified_ws"},
-                )
-            except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
-                pass
+            _observe_unified_final_latency(config, _final_emit_at, _eos_detected_at)
             if insights_engine:
                 try:
                     await insights_engine.on_commit(full_transcript)
                 except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as insight_err:
                     logger.exception("Live insights final summary failed: {}", insight_err)
             if diarizer:
-                try:
-                    mapping, audio_path, speakers = await diarizer.finalize()
-                    if mapping or audio_path or speakers:
-                        speaker_map = [
-                            {
-                                "segment_id": seg_id,
-                                "speaker_id": info.get("speaker_id"),
-                                "speaker_label": info.get("speaker_label"),
-                            }
-                            for seg_id, info in sorted(mapping.items())
-                        ]
-                        diarization_followup_frames.append({
-                            "type": "diarization_summary",
-                            "speaker_map": speaker_map,
-                            "audio_path": audio_path,
-                            "speakers": speakers,
-                            "persistence_method": getattr(diarizer, "persistence_method", None),
-                        })
-                    # Emit structured warning when persistence requested but unavailable
-                    try:
-                        if (
-                            config.diarization_store_audio
-                            and (audio_path is None or not audio_path)
-                        ):
-                            diarization_followup_frames.append({
-                                "type": "warning",
-                                "warning_type": "audio_persistence_unavailable",
-                                "message": "Audio persistence was requested but is unavailable; continuing without persisted WAV",
-                            })
-                        # Emit detailed status for persistence state
-                        if config.diarization_store_audio:
-                            _method = getattr(diarizer, "persistence_method", None)
-                            if audio_path and _method and _method != "soundfile":
-                                transcript_diarization_details = {
-                                    "code": "persist_degraded",
-                                    "summary": "Audio persisted using degraded fallback method",
-                                }
-                                diarization_followup_frames.append({
-                                    "type": "status",
-                                    "state": "diarization_persist_degraded",
-                                    "persistence_method": _method,
-                                })
-                            elif (not audio_path) or (_method is None):
-                                transcript_diarization_details = {
-                                    "code": "persist_disabled",
-                                    "summary": "Audio persistence unavailable for this session",
-                                }
-                                diarization_followup_frames.append({
-                                    "type": "status",
-                                    "state": "diarization_persist_disabled",
-                                    "persistence_method": _method,
-                                })
-                    except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
-                        pass
-                except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as diar_err:
-                    transcript_diarization_status = "unavailable"
-                    transcript_diarization_details = {
-                        "code": "finalize_failed",
-                        "summary": "Diarization finalize failed",
-                    }
-                    logger.exception("Diarization finalize failed: {}", diar_err)
+                transcript_diarization_status, transcript_diarization_details = await _finalize_diarization_frames(
+                    diarizer,
+                    config,
+                    transcript_diarization_status,
+                    transcript_diarization_details,
+                    diarization_followup_frames,
+                )
 
             payload = {
                 "type": "full_transcript",
@@ -3303,10 +3299,9 @@ async def handle_unified_websocket(
                 )
             )
             if on_full_transcript is not None:
-                try:
-                    await on_full_transcript(full_transcript, auto_commit)
-                except Exception as cb_exc:  # noqa: BLE001 - callback failures must not break streaming
-                    logger.debug(f"on_full_transcript callback failed: {cb_exc}")
+                await _notify_transcript_callback(on_full_transcript, full_transcript, auto_commit)
+            else:
+                await _notify_transcript_callback(on_transcript_result, payload, full_transcript)
             await stream.send_json(payload)
             full_transcript_emitted = True
             transcript_dirty = False
@@ -3370,10 +3365,7 @@ async def handle_unified_websocket(
                     full_snapshot = transcriber.get_full_transcript() if transcriber else ""
                 except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS:
                     full_snapshot = ""
-                try:
-                    await on_transcript_result(result, full_snapshot)
-                except Exception as cb_exc:  # noqa: BLE001 - callback failures must not break streaming
-                    logger.debug(f"on_transcript_result callback failed: {cb_exc}")
+                await _notify_transcript_callback(on_transcript_result, result, full_snapshot)
 
             await stream.send_json(result)
             if insights_engine and result.get("is_final"):
@@ -3387,7 +3379,7 @@ async def handle_unified_websocket(
         while True:
             try:
                 message = await websocket.receive_text()
-                with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                     stream.mark_activity()
                 data = json.loads(message)
 
@@ -3396,7 +3388,7 @@ async def handle_unified_websocket(
                         decoded = decode_audio_frame(data, protocol_config)
                     except AudioProtocolError as exc:
                         await stream.send_json(audio_protocol_error_payload(exc))
-                        with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                             await websocket.close(code=exc.close_code)
                         return
                     audio_bytes = decoded.float32_bytes
@@ -3404,7 +3396,7 @@ async def handle_unified_websocket(
                     audio_sample_rate = decoded.sample_rate
                     # Optional heartbeat to refresh stream TTL when using Redis counters
                     if on_heartbeat is not None:
-                        with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                             await on_heartbeat()
 
                     if control_session.state == "paused":
@@ -3459,6 +3451,9 @@ async def handle_unified_websocket(
                             if not await _process_audio_chunk(buffered_audio):
                                 return
 
+                    if decision.should_reset or decision.should_emit_full_transcript:
+                        if turn_detector and hasattr(turn_detector, "reset"):
+                            turn_detector.reset()
                     if decision.should_reset:
                         paused_audio_chunks.clear()
                         transcriber.reset()
@@ -3482,21 +3477,23 @@ async def handle_unified_websocket(
 
                     if decision.should_close:
                         paused_audio_chunks.clear()
-                        with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                             await stream.done()
                         break
 
             except json.JSONDecodeError:
                 await stream.error("validation_error", "Invalid JSON message")
-                with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                     await websocket.close(code=4400)
                 return
             except QuotaExceeded as qe:
                 # Emit a single standardized error and close via the stream abstraction.
                 _quota = getattr(qe, "quota", "daily_minutes")
-                with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
                     await stream.error("quota_exceeded", "Streaming transcription quota exceeded", data={"quota": _quota})
                 return
+            except ModerationExecutionError:
+                raise
             except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as e:
                 if isinstance(e, WebSocketDisconnect):
                     # Let disconnect bubble to the outer handler for graceful shutdown
@@ -3504,6 +3501,11 @@ async def handle_unified_websocket(
                 logger.error(f"Error processing message: {e}")
                 await stream.error("internal_error", "Streaming audio processing failed")
 
+    except ModerationExecutionError:
+        if transcriber:
+            with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+                transcriber.reset()
+        raise
     except asyncio.TimeoutError:
         await stream.error("idle_timeout", "Configuration timeout")
     except WebSocketDisconnect:
@@ -3528,7 +3530,7 @@ async def handle_unified_websocket(
                 await diarizer.close()
             except _AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS as diar_err:
                 logger.error(f"Failed to close diarizer: {diar_err}")
-        with contextlib.suppress(_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_AUDIO_UNIFIED_NONCRITICAL_EXCEPTIONS):
             await stream.stop()
 
 

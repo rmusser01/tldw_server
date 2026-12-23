@@ -16,9 +16,10 @@ if TYPE_CHECKING:
 
 from loguru import logger
 
+from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.Workflows.adapters._common import (
     resolve_artifacts_dir,
-    resolve_context_user_id,
+    resolve_workflow_cache_owner,
     workflow_chroma_manager,
 )
 from tldw_Server_API.app.core.Workflows.adapters._registry import get_adapter, registry
@@ -129,24 +130,29 @@ async def run_cache_result_adapter(config: dict[str, Any], context: dict[str, An
         prev = context.get("prev") or context.get("last") or {}
         data = prev
 
-    user_id = resolve_context_user_id(context)
-    if not user_id:
-        # No account means no cache partition to read or write. Failing here is
-        # the point: the previous default landed in user 1's store.
+    owner = resolve_workflow_cache_owner(context)
+    if owner is None:
         return {"cached": False, "data": data, "error": "missing_user_id"}
 
     try:
-        cache_collection_name = "workflow_cache"
+        # Only the former process-wide store needs a cold start. Do not read,
+        # overwrite or delete its ambiguous entries, even in single-user mode.
+        cache_collection_name = "workflow_cache_v2" if owner.legacy_store else "workflow_cache"
         try:
-            collection = _get_workflow_cache_collection(cache_collection_name, user_id)
+            collection = _get_workflow_cache_collection(cache_collection_name, owner.user_id)
         except _STATE_ADAPTER_EXCEPTIONS:
             return {"cached": False, "data": data, "error": "cache_collection_error"}
         if not collection:
             return {"cached": False, "data": data, "error": "cache_unavailable"}
 
         if action == "invalidate":
-            with contextlib.suppress(_STATE_ADAPTER_EXCEPTIONS):
+            from chromadb.errors import ChromaError
+
+            try:
+                # Chroma treats a missing ID as a successful no-op.
                 collection.delete(ids=[cache_key])
+            except (ChromaError, *_STATE_ADAPTER_EXCEPTIONS):
+                return {"invalidated": False, "key": cache_key, "error": "cache_invalidate_error"}
             return {"invalidated": True, "key": cache_key}
 
         if action in ("get", "get_or_set"):
@@ -241,6 +247,8 @@ async def run_retry_adapter(config: dict[str, Any], context: dict[str, Any]) -> 
 
             return {"result": result, "attempts": attempt + 1, "success": True}
 
+        except ModerationExecutionError:
+            raise
         except _STATE_ADAPTER_EXCEPTIONS:
             last_error = "retry_step_error"
             if attempt < max_retries:

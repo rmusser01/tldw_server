@@ -70,12 +70,12 @@ def test_patch_and_approve_research_run_triggers_research_checkpoint_workflow_re
 
     bridge_calls: list[dict[str, str]] = []
 
-    async def _fake_bridge(*, research_run_id: str, checkpoint_id: str, tenant_id: str, user_id: str) -> None:
+    async def _fake_bridge(*, research_run_id: str, checkpoint_id: str, owner_user_id: str, tenant_id: str) -> None:
         bridge_calls.append(
             {
-                "tenant_id": tenant_id,
-                "user_id": user_id,
                 "research_run_id": research_run_id,
+                "owner_user_id": owner_user_id,
+                "tenant_id": tenant_id,
                 "checkpoint_id": checkpoint_id,
             }
         )
@@ -109,9 +109,9 @@ def test_patch_and_approve_research_run_triggers_research_checkpoint_workflow_re
     assert approve_resp.status_code == 200
     assert bridge_calls == [
         {
-            "tenant_id": "default",
-            "user_id": "1",
             "research_run_id": "rs_1",
+            "tenant_id": "default",
+            "owner_user_id": "1",
             "checkpoint_id": "cp_1",
         }
     ]

@@ -4,6 +4,7 @@ import { EMPTY_CHAT_MODELS, useChatModelCatalog } from "@/hooks/useChatModelCata
 import { resolveCharacterMessageType } from "@/utils/character-greetings"
 import { getAssistantSelectionMode, isProtectedTrackedPersonaUnavailable } from "@/types/assistant-selection"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
+import { latestDescendantLeafId } from "@/utils/history-selection"
 import React from "react"
 import { VirtualChatTimeline, type ChatTimelineNavigation } from "./VirtualChatTimeline"
 import { buildChatTimelineBlocks, resolveTimelineMessageType } from "./chat-timeline-blocks"
@@ -25,6 +26,7 @@ import { generateID, updateMessageMedia } from "@/db/dexie/helpers"
 import { clearChatModelsCache } from "@/services/tldw-server";
 import { useIsConnected } from "@/hooks/useConnectionState"
 import { tldwClient, type ChatLinkedResearchRun } from "@/services/tldw/TldwApiClient"
+import { fetchNativeForkCapabilities } from "@/services/native-fork-client"
 import { NoProviderBanner } from "@/components/Common/NoProviderBanner"
 import { applyVariantToMessage } from "@/utils/message-variants"
 import {
@@ -60,14 +62,42 @@ import {
   useVisualIdentityExpressionAvailability,
   useVisualIdentityResolver
 } from "@/hooks/useVisualIdentityResolver"
-import { VISUAL_IDENTITY_EXPRESSION_OPTIONS } from "@/utils/visual-identity-expressions"
+import { normalizeVisualIdentityExpressionKey, VISUAL_IDENTITY_EXPRESSION_OPTIONS } from "@/utils/visual-identity-expressions"
 import { savedReplyActionAvailability, savedReplyRegenerateUnavailableReason, savedReplyStatusOffersActions } from "@/hooks/chat/saved-reply-actions"
 import { variantBranchCursor } from "@/utils/newest-leaf-path"
 import { isReplyRequestPending } from "@/hooks/chat/pending-reply"
 import { usePageAssist } from "@/context"
 import { isSavedRoleplayConversation } from "@/hooks/chat/roleplay-resume-source"
 import { useTldwAudioStatus } from "@/hooks/useTldwAudioStatus"
-import { DEFAULT_TLDW_TTS_MODEL, DEFAULT_TTS_PROVIDER } from "@/services/tts"
+import { DEFAULT_TTS_PROVIDER } from "@/services/tts"
+import {
+  MacroRunDetailDrawer,
+  PlaygroundMessageMacroAddon
+} from "./PlaygroundMessageMacroAddon"
+import { CompactionBoundaryRule } from "./CompactionBoundaryRule"
+import type { ChatCompactionBoundary } from "@/types/chat-session-settings"
+
+type TimelineBlock =
+  | { kind: "single"; index: number }
+  | {
+      kind: "compare"
+      userIndex: number
+      assistantIndices: number[]
+      clusterId: string
+    }
+  | { kind: "compaction-boundary"; boundary: ChatCompactionBoundary }
+
+type TimelineMessageShape = {
+  id?: string
+  serverMessageId?: string | number | null
+  messageType?: string
+  message_type?: string
+  clusterId?: string
+}
+
+const CharacterReactionSettings = React.lazy(() =>
+  import("@/components/Common/PersonaBuddy/CharacterReactionSettings")
+)
 
 const LazyPlaygroundCompareCluster = React.lazy(() =>
   import("./PlaygroundCompareCluster").then((module) => ({
@@ -85,6 +115,7 @@ type PlaygroundChatProps = {
   messageView?: ChatMessageView
   scrollParentRef?: React.RefObject<HTMLDivElement>
   navigationRef?: React.MutableRefObject<ChatTimelineNavigation | null>
+  onNavigateTranscript?: () => void
   showStarterDeck?: boolean
   searchQuery?: string
   matchedMessageIndices?: Set<number>
@@ -94,14 +125,53 @@ type PlaygroundChatProps = {
   returnedResearchRunId?: string | null
   onDismissReturnedResearchRun?: () => void
   onDynamicUIAction?: (payload: unknown) => void
+  compactionBoundary?: ChatCompactionBoundary | null
+  onClearCompactionBoundary?: () => void
 }
 
+const isTranscriptTurn = (block: TimelineBlock) => block.kind !== "compaction-boundary"
+
+const buildBlocks = (
+  messages: TimelineMessageShape[],
+  compactionBoundary?: ChatCompactionBoundary | null
+): TimelineBlock[] => {
+  const baseBlocks = buildChatTimelineBlocks(messages as any, "chat") as TimelineBlock[]
+  const targetBoundaryId = compactionBoundary?.boundaryMessageId?.trim() || null
+  if (!compactionBoundary || !targetBoundaryId) return baseBlocks
+  const blocks: TimelineBlock[] = []
+  let insertedBoundary = false
+  for (const block of baseBlocks) {
+    blocks.push(block)
+    if (insertedBoundary) continue
+    const indices =
+      block.kind === "single"
+        ? [block.index]
+        : block.kind === "compare"
+          ? [block.userIndex, ...block.assistantIndices]
+          : []
+    const matched = indices.some((i) => {
+      const candidate = messages[i]
+      if (!candidate) return false
+      return (
+        candidate.id === targetBoundaryId ||
+        (candidate.serverMessageId != null &&
+          String(candidate.serverMessageId) === targetBoundaryId)
+      )
+    })
+    if (matched) {
+      insertedBoundary = true
+      blocks.push({ kind: "compaction-boundary", boundary: compactionBoundary })
+    }
+  }
+  return blocks
+}
 const EMPTY_IMAGES: string[] = []
 
 export const PlaygroundChat = ({
   messageView,
   scrollParentRef,
   navigationRef,
+  onNavigateTranscript,
   showStarterDeck = true,
   searchQuery,
   matchedMessageIndices,
@@ -110,7 +180,9 @@ export const PlaygroundChat = ({
   onPrepareResearchFollowUp,
   returnedResearchRunId = null,
   onDismissReturnedResearchRun,
-  onDynamicUIAction
+  onDynamicUIAction,
+  compactionBoundary = null,
+  onClearCompactionBoundary
 }: PlaygroundChatProps) => {
   const historySelection = useHistorySelectionContext()
   const { t } = useTranslation(["playground", "common"])
@@ -119,6 +191,9 @@ export const PlaygroundChat = ({
     visualManualExpressionKey,
     setVisualManualExpressionKey
   ] = React.useState<string | null>(null)
+  const [activeMacroDetailRunId, setActiveMacroDetailRunId] = React.useState<
+    string | null
+  >(null)
   const {
     messages,
     setMessages,
@@ -142,8 +217,11 @@ export const PlaygroundChat = ({
     temporaryChat,
     serverChatId,
     serverChatCharacterId,
+    serverChatAssistantId,
+    serverChatAssistantKind,
     serverChatLoadState,
     serverChatLoadError,
+    serverChatLoadRecovery,
     stopStreamingRequest,
     isEmbedding,
     compareMode,
@@ -166,15 +244,24 @@ export const PlaygroundChat = ({
     setCompareSplitChat,
     compareMaxModels,
     selectedAssistant: resolvedAssistantSelection,
-    effectiveAssistantState
+    effectiveAssistantState,
+    webSearch,
+    chatMode
   } = useMessageOption({
     visualIdentityManualExpressionOverride: visualManualExpressionKey,
     setVisualIdentityManualExpressionOverride: setVisualManualExpressionKey
   })
+  const reactionActorId = serverChatAssistantKind === "character"
+    ? serverChatAssistantId ?? serverChatCharacterId
+    : serverChatAssistantKind == null ? serverChatCharacterId : null
   const regenerateDisabledReason = isProtectedTrackedPersonaUnavailable(
     Boolean(historySelection), effectiveAssistantState?.kind,
     effectiveAssistantState?.mode === "overlay" ? "overlay" : "tracked"
   ) ? t("option:assistant.trackedPersonaUnavailable", "Tracked persona chat is unavailable here. Use a persona prompt overlay in a regular chat, or choose a character for tracked chat.") : null
+  // Regenerate reuses the original request, which can't search the web (call 14): say so while web search is on.
+  const webSearchRegenerateBlocked = webSearch
+    ? t("playground:answerNotes.regenerateBlocked", "Turn web search off to regenerate. Regenerating can't search the web.")
+    : null
   // CM-01: a saved reply the server cannot regenerate or continue says so up front.
   const savedReplyActions = savedReplyActionAvailability({ historySelection, messages, temporaryChat })
   const savedStatusActions = savedReplyStatusOffersActions(historySelection, messages)
@@ -201,13 +288,11 @@ export const PlaygroundChat = ({
   const resolvedDynamicUIAction = onDynamicUIAction ?? bridgedDynamicUIAction
   const [openReasoning] = useStorage("openReasoning", false)
   const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
-  const [tldwTtsModel] = useStorage("tldwTtsModel", DEFAULT_TLDW_TTS_MODEL)
   // One audio status for all rows: a row-level hook gave every row its own
   // polling audio-health observers.
   const { healthState: audioHealthState, voicesAvailable: audioVoicesAvailable } = useTldwAudioStatus({
     enabled: messages.length > 0,
-    requireVoices: ttsProvider === "tldw",
-    tldwTtsModel
+    requireVoices: ttsProvider === "tldw"
   })
   const rowAudioStatus = React.useMemo(
     () => ({ healthState: audioHealthState, voicesAvailable: audioVoicesAvailable }),
@@ -274,7 +359,30 @@ export const PlaygroundChat = ({
   const compareModeActive = compareFeatureEnabled && compareMode
   const stableHistoryId =
     temporaryChat || historyId === "temp" ? null : historyId
-  const linkedResearchRunsEnabled = Boolean(serverChatId) && !temporaryChat
+  const researchActionScopeRef = React.useRef({ serverChatId, historyId, temporaryChat })
+  researchActionScopeRef.current = { serverChatId, historyId, temporaryChat }
+  const isResearchActionCurrent = React.useCallback(() => {
+    const scope = researchActionScopeRef.current
+    if (scope.serverChatId !== serverChatId || scope.historyId !== historyId || scope.temporaryChat !== temporaryChat) return false
+    if (!historySelection) return true
+    const current = historySelection.getCurrent()
+    const owner = current.owner
+    return Boolean(
+      current.view && current.view === historySelection.view &&
+      owner && owner === historySelection.owner && owner.kind !== "unavailable" &&
+      current.view.conversation_id === (serverChatId ?? stableHistoryId) &&
+      owner.conversation_id === current.view.conversation_id &&
+      owner.validate_lease?.() !== false
+    )
+  }, [historySelection, serverChatId, historyId, stableHistoryId, temporaryChat])
+  const researchActionsEnabled = isResearchActionCurrent()
+  const linkedResearchRunsEnabled = Boolean(serverChatId) && !temporaryChat &&
+    (!historySelection || (
+      historySelection.view?.conversation_id === serverChatId &&
+      historySelection.owner?.kind === "native" &&
+      historySelection.owner.conversation_id === serverChatId &&
+      historySelection.owner.validate_lease()
+    ))
   const [conversationInstanceId, setConversationInstanceId] = React.useState(
     () => generateID()
   )
@@ -285,7 +393,7 @@ export const PlaygroundChat = ({
   const linkedResearchFailures = React.useRef({ errorUpdatedAt: 0, count: 0 })
 
   const linkedResearchRunsQuery = useQuery({
-    queryKey: ["playground:chat-linked-research-runs", serverChatId],
+    queryKey: ["playground:chat-linked-research-runs", serverChatId, historySelection?.view?.owner_key ?? null],
     queryFn: async () => {
       if (!serverChatId) {
         return { runs: [] as ChatLinkedResearchRun[] }
@@ -329,28 +437,32 @@ export const PlaygroundChat = ({
   }, [messages.length, serverChatId, stableHistoryId])
 
   const blocks = React.useMemo(
-    () => buildChatTimelineBlocks(messages, "chat"),
-    [messages]
+    () => buildBlocks(messages, compactionBoundary),
+    [compactionBoundary, messages]
   )
   const messageBlocks = React.useMemo(() => {
     const indices = new Map<number, number>()
     blocks.forEach((block, index) => {
+      if (block.kind === "compaction-boundary") return
       for (const messageIndex of block.kind === "single" ? [block.index] : [block.userIndex, ...block.assistantIndices]) indices.set(messageIndex, index)
     })
     return indices
   }, [blocks])
   const blockKey = React.useCallback((index: number) => {
     const block = blocks[index]
+    if (block.kind === "compaction-boundary") {
+      return `compaction:${block.boundary.boundaryMessageId}`
+    }
     return block.kind === "compare" ? "compare:" + block.clusterId : "message:" + (messages[block.index].id ?? messages[block.index].serverMessageId ?? block.index)
   }, [blocks, messages])
   const linkedResearchRuns = React.useMemo(() => {
-    if (!linkedResearchRunsEnabled || !linkedResearchRunsQuery.isSuccess) {
+    if (!linkedResearchRunsEnabled) {
       return []
     }
     return Array.isArray(linkedResearchRunsQuery.data?.runs)
       ? linkedResearchRunsQuery.data.runs
       : []
-  }, [linkedResearchRunsEnabled, linkedResearchRunsQuery.data?.runs, linkedResearchRunsQuery.isSuccess])
+  }, [linkedResearchRunsEnabled, linkedResearchRunsQuery.data?.runs])
   const returnedResearchRun = React.useMemo(
     () =>
       returnedResearchRunId
@@ -375,18 +487,53 @@ export const PlaygroundChat = ({
         : null,
     [returnedResearchRun]
   )
+  const attachingResearchRunIdsRef = React.useRef<Set<string>>(new Set())
   const handleAttachResearchRun = React.useCallback(
     async (runId: string, query: string) => {
-      if (!onAttachResearchContext) {
+      if (!onAttachResearchContext || !isResearchActionCurrent()) {
         return
       }
-      await tldwClient.initialize().catch(() => null)
-      const bundle = await tldwClient.getResearchBundle(runId)
-      onAttachResearchContext(
-        deriveAttachedResearchContext(bundle, runId, query)
-      )
+      if (attachingResearchRunIdsRef.current.has(runId)) {
+        return
+      }
+      const selectionCurrent = historySelection?.fence() ?? (() => true)
+      const canAttach = () => selectionCurrent() && isResearchActionCurrent()
+      attachingResearchRunIdsRef.current.add(runId)
+      try {
+        await tldwClient.initialize().catch(() => null)
+        if (!canAttach()) return
+        const bundle = await tldwClient.getResearchBundle(runId)
+        if (!canAttach()) return
+        onAttachResearchContext(
+          deriveAttachedResearchContext(bundle, runId, query)
+        )
+      } catch (error) {
+        if (!canAttach()) return
+        const detail =
+          error instanceof Error && error.message.trim()
+            ? error.message
+            : t(
+                "playground:research.attachFailedDetail",
+                "Could not load the research bundle. Try again."
+              )
+        notification.error({
+          message: t(
+            "playground:research.attachFailed",
+            "Couldn't attach research context"
+          ),
+          description: detail
+        })
+      } finally {
+        attachingResearchRunIdsRef.current.delete(runId)
+      }
     },
-    [onAttachResearchContext]
+    [historySelection, isResearchActionCurrent, notification, onAttachResearchContext, t]
+  )
+  const handleResearchFollowUp = React.useCallback(
+    (target: ResearchFollowUpTarget) => {
+      if (isResearchActionCurrent()) onPrepareResearchFollowUp?.(target)
+    },
+    [isResearchActionCurrent, onPrepareResearchFollowUp]
   )
   const getMessageResearchHandoffState = React.useCallback(
     (metadataExtra?: Record<string, unknown>) => {
@@ -416,6 +563,7 @@ export const PlaygroundChat = ({
   )
   const buildMessageResearchActions = React.useCallback(
     (metadataExtra?: Record<string, unknown>): MessageResearchActions | undefined => {
+      if (!researchActionsEnabled) return undefined
       const handoff = getMessageResearchHandoffState(metadataExtra)
       if (!handoff) {
         return undefined
@@ -442,7 +590,7 @@ export const PlaygroundChat = ({
           : undefined,
         onFollowUp: canFollowUp
           ? () => {
-              onPrepareResearchFollowUp?.({
+              handleResearchFollowUp({
                 run_id: handoff.completion.run_id,
                 query: handoff.completion.query
               })
@@ -450,8 +598,9 @@ export const PlaygroundChat = ({
           : undefined
       }
     },
-    [getMessageResearchHandoffState, handleAttachResearchRun, onPrepareResearchFollowUp]
+    [researchActionsEnabled, getMessageResearchHandoffState, handleAttachResearchRun, handleResearchFollowUp, onPrepareResearchFollowUp]
   )
+  // Reuse row actions only while metadata, live policy and callbacks are current.
   const researchActionsCacheRef = React.useRef(
     new Map<
       string,
@@ -971,6 +1120,7 @@ export const PlaygroundChat = ({
   const latestAssistantMood = React.useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]
+      if (message?.isBot && message.liveVisualState !== undefined) return message.liveVisualState
       if (message?.isBot && typeof message.moodLabel === "string") {
         const mood = message.moodLabel.trim()
         if (mood) return mood
@@ -1014,6 +1164,16 @@ export const PlaygroundChat = ({
     moodExpressionKey: latestAssistantMood,
     enabled: Boolean(visualStageActor)
   })
+  // The resolver can still hold the previous actor or expression while a
+  // request is pending. Never lend that image to a newly admitted reply.
+  const resolvedStage = visualIdentityResolution.resolution
+  const currentPortrait =
+    characterIdentityEnabled && resolvedStage?.actor_kind === "character" &&
+    String(resolvedStage.actor_id) === String(selectedCharacter?.id) &&
+    normalizeVisualIdentityExpressionKey(resolvedStage.requested_expression_key) ===
+      normalizeVisualIdentityExpressionKey(stageExpressionKey)
+      ? resolvedStage
+      : null
   const visualExpressionKeys = React.useMemo(
     () => VISUAL_IDENTITY_EXPRESSION_OPTIONS.map((option) => option.key),
     []
@@ -1126,8 +1286,17 @@ export const PlaygroundChat = ({
         const variants = message?.variants || []
         const currentIndex = message?.activeVariantIndex ?? variants.length - 1
         const candidate = variants[currentIndex + (direction === "prev" ? -1 : 1)]
-        // CM-N2: show the rest of that alternative's branch, not just the reply.
-        if (candidate?.id) void historySelection.choose(variantBranchCursor(historySelection, candidate.id))
+        // CM-N2 / H1.4: show the rest of that alternative's branch, not just the reply.
+        if (candidate?.id) {
+          const targetId =
+            historySelection.capture?.status === "captured"
+              ? latestDescendantLeafId(
+                  historySelection.capture.snapshot.nodes,
+                  candidate.id
+                )
+              : candidate.id
+          void historySelection.choose(variantBranchCursor(historySelection, targetId))
+        }
         return
       }
       setMessages((prev) =>
@@ -1149,6 +1318,76 @@ export const PlaygroundChat = ({
     [historySelection, messages, setMessages]
   )
 
+  const handleRewindToHere = React.useCallback(
+    (message: (typeof messages)[number]) => {
+      if (!message?.id || message.isBot || streaming || isProcessing) return
+      if (historySelection?.status === "ready") {
+        void historySelection.choose({
+          kind: "before_message",
+          message_id: message.id
+        })
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(
+          new CustomEvent("tldw:set-composer-message", {
+            detail: {
+              message: message.message || "",
+              images: Array.isArray(message.images) ? message.images : [],
+              documents: Array.isArray(message.documents)
+                ? message.documents
+                : [],
+              focus: true
+            }
+          })
+        )
+      }
+    },
+    [historySelection, isProcessing, streaming]
+  )
+
+  const { data: nativeForkCapabilities } = useQuery({
+    queryKey: ["native-fork-capabilities", serverChatId],
+    queryFn: ({ signal }) => fetchNativeForkCapabilities(signal),
+    enabled: Boolean(isConnected && serverChatId && !temporaryChat),
+    staleTime: 60_000,
+    retry: false
+  })
+
+  // ADR-050 H2: allow native server Fork when either H2 native_atomic_v1 capabilities
+  // are advertised or the captured H1 snapshot certifies native_fork_context.supported.
+  const canNativeServerFork =
+    !temporaryChat &&
+    (!serverChatId ||
+      nativeForkCapabilities?.protocol === "native_atomic_v1" ||
+      (historySelection?.capture?.status === "captured" &&
+        historySelection.capture.snapshot.native_fork_context?.supported ===
+          true))
+
+  const createChatBranchWithCapabilities = React.useCallback(
+    (
+      messageId: string,
+      comparison?: { model_id: string; cluster_id: string | null },
+      onOpened?: (childId: string) => void
+    ) => {
+      if (nativeForkCapabilities) {
+        return createChatBranch(
+          messageId,
+          comparison,
+          onOpened,
+          nativeForkCapabilities
+        )
+      }
+      if (onOpened !== undefined) {
+        return createChatBranch(messageId, comparison, onOpened)
+      }
+      if (comparison !== undefined) {
+        return createChatBranch(messageId, comparison)
+      }
+      return createChatBranch(messageId)
+    },
+    [createChatBranch, nativeForkCapabilities]
+  )
+
   // Stable row callbacks, ported from the side panel's TASK-13521 pattern
   // (Sidepanel/Chat/body.tsx). These actions are re-created every render, so
   // rows get wrappers that keep one identity and call the latest committed
@@ -1160,14 +1399,16 @@ export const PlaygroundChat = ({
     editMessage,
     deleteMessage,
     toggleMessagePinned,
-    createChatBranch,
+    createChatBranch: createChatBranchWithCapabilities,
+    handleRewindToHere,
     handleVariantSwipe,
     regenerateLastMessage,
     stopStreaming: stopStreamingFromUi,
     runContinue,
     runSteeredContinue,
     regenerateImage: handleRegenerateGeneratedImage,
-    dynamicUIAction: resolvedDynamicUIAction
+    dynamicUIAction: resolvedDynamicUIAction,
+    submit: onSubmit
   }
   const latestRowActions = React.useRef(rowActions)
   // Updated when a render commits, before any event can run, so a click never
@@ -1216,7 +1457,11 @@ export const PlaygroundChat = ({
     <>
       <div className="relative flex w-full flex-col items-center pt-1 pb-4 sm:pt-8">
         {showSelectedServerChatLoadFailure ? (
-          <ServerChatLoadFailurePanel serverChatId={serverChatId as string} technicalDetail={serverChatLoadError} />
+          <ServerChatLoadFailurePanel
+            serverChatId={serverChatId as string}
+            technicalDetail={serverChatLoadError}
+            recovery={serverChatLoadRecovery}
+          />
         ) : showEmptyStarterRegion && (
           <div className="mt-1 w-full sm:mt-4">
             {chatModelsFailed && (
@@ -1272,6 +1517,15 @@ export const PlaygroundChat = ({
             {showStarterDeck && !showSetupRecoveryNotice && !(selectedCharacter && getAssistantSelectionMode(selectedAssistant) === "tracked" && !historyId && !serverChatId) && <PlaygroundEmpty />}
           </div>
         )}
+        {historySelection?.owner?.kind === "native" &&
+          serverChatId && reactionActorId != null && !temporaryChat && !compareModeActive && (
+            <React.Suspense fallback={null}>
+              <CharacterReactionSettings
+                conversationId={serverChatId}
+                characterId={String(reactionActorId)}
+              />
+            </React.Suspense>
+          )}
         {shouldShowVisualIdentityControls && visualStageActor ? (
           <div className="mb-4 w-full max-w-5xl px-4">
             <VisualIdentityStage
@@ -1359,7 +1613,7 @@ export const PlaygroundChat = ({
                       type="button"
                       className="text-sm font-medium text-text hover:text-primary"
                       onClick={() =>
-                        onPrepareResearchFollowUp({
+                        handleResearchFollowUp({
                           run_id: returnedResearchRun.run_id,
                           query: returnedResearchRun.query
                         })
@@ -1394,20 +1648,47 @@ export const PlaygroundChat = ({
             onUseInChat={(run) => {
               void handleAttachResearchRun(run.run_id, run.query)
             }}
-            onFollowUp={onPrepareResearchFollowUp}
+            onFollowUp={onPrepareResearchFollowUp ? handleResearchFollowUp : undefined}
           />
         </React.Suspense>
-        <VirtualChatTimeline key={`${historySelection?.view?.owner_key ?? ""}:${historySelection?.view?.conversation_id ?? historyId ?? ""}`} blocks={blocks} getKey={blockKey} messageBlocks={messageBlocks} scrollParentRef={scrollParentRef} navigationRef={navigationRef} log={{ label: t("playground:aria.chatTranscript", "Chat messages"), busy: streaming || requestPending }} renderBlock={(block, blockIndex) => {
+        <VirtualChatTimeline key={`${historySelection?.view?.owner_key ?? ""}:${historySelection?.view?.conversation_id ?? historyId ?? ""}`} blocks={blocks} getKey={blockKey} messageBlocks={messageBlocks} scrollParentRef={scrollParentRef} navigationRef={navigationRef} log={{
+          label: t("playground:aria.chatTranscript", "Chat messages"),
+          busy: streaming || requestPending,
+          formatTurnLabel: (position, total) => t("playground:aria.chatTurnPosition", "Chat item {{current}} of {{total}}", {
+            current: position,
+            total
+          }),
+          isTurn: isTranscriptTurn,
+          onNavigate: onNavigateTranscript
+        }} renderBlock={(block, blockIndex) => {
+          if (block.kind === "compaction-boundary") {
+            return (
+              <CompactionBoundaryRule
+                archivedCount={block.boundary.archivedCount}
+                summaryText={block.boundary.summaryText}
+                auxiliaryModel={block.boundary.auxiliaryModel}
+                createdAt={block.boundary.createdAt}
+                onClear={onClearCompactionBoundary}
+              />
+            )
+          }
           if (block.kind === "single") {
             const message = messages[block.index]
             const rowIndex = block.index
             const rowId = message.id
             const rowIsBot = message.isBot
+            const emotePortrait =
+              rowIsBot && rowIndex === messages.length - 1 && !message.visualAssetUrl &&
+              (message.liveVisualState !== undefined ||
+                (message.moodLabel && Array.isArray(message.metadataExtra?.emote_events)))
+                ? currentPortrait
+                : null
             const previousUserMessage = previousUserMessageByIndex.get(block.index) ?? null
             const resolvedMessageType = resolveMessageType(message, block.index)
             const isImageGenerationAssistantEvent =
               resolvedMessageType === IMAGE_GENERATION_ASSISTANT_MESSAGE_TYPE
             return (
+              <>
               <PlaygroundMessage
                 messageView={messageView}
                 isBot={message.isBot}
@@ -1418,7 +1699,7 @@ export const PlaygroundChat = ({
                 currentMessageIndex={block.index}
                 totalMessages={messages.length}
                 onRegenerate={rowCallbacks.regenerate}
-                regenerateDisabledReason={regenerateDisabledReason ?? savedReplyRegenerateUnavailableReason(savedReplyActions.regenerate, t)}
+                regenerateDisabledReason={regenerateDisabledReason ?? webSearchRegenerateBlocked ?? savedReplyRegenerateUnavailableReason(savedReplyActions.regenerate, t)}
                 continueDisabledReason={regenerateDisabledReason}
                 savedStatusActions={savedStatusActions}
                 onRegenerateImage={rowCallbacks.regenerateImage}
@@ -1430,6 +1711,28 @@ export const PlaygroundChat = ({
                 isProcessing={isProcessing}
                 isSearchingInternet={isSearchingInternet}
                 sources={message.sources}
+                showAnswerNotes
+                onRetryWithWebSearch={
+                  // Retry with search (call 14): the last answer whose search failed asks its question again,
+                  // image included, as a new message. Answers only from sources can't search, so no retry there.
+                  rowIsBot &&
+                  chatMode !== "rag" &&
+                  block.index === messages.length - 1 &&
+                  message.metadataExtra?.webSearchFailed === true &&
+                  previousUserMessage?.message
+                    ? internRowHandler(
+                        `retry-web:${rowIndex}`,
+                        [previousUserMessage.message, previousUserMessage.images?.[0] ?? ""],
+                        () => () => {
+                          void latestRowActions.current.submit({
+                            message: previousUserMessage.message,
+                            image: previousUserMessage.images?.[0] ?? "",
+                            requestOverrides: { webSearch: true }
+                          })
+                        }
+                      )
+                    : undefined
+                }
                 onEditFormSubmit={internRowHandler(`edit:${rowIndex}`, [rowIsBot], () =>
                   (value: string, isSend: boolean, editIsCurrent?: () => boolean, editOriginIsCurrent?: () => boolean) =>
                     latestRowActions.current.editMessage(
@@ -1445,9 +1748,24 @@ export const PlaygroundChat = ({
                 onTogglePinned={internRowHandler(`pin:${rowIndex}`, [], () => () => {
                   void latestRowActions.current.toggleMessagePinned(rowIndex)
                 })}
-                onNewBranch={internRowHandler(`branch:${rowIndex}`, [rowId], () => () => {
-                  void latestRowActions.current.createChatBranch(rowId ?? "")
-                })}
+                onNewBranch={
+                  canNativeServerFork
+                    ? internRowHandler(`branch:${rowIndex}`, [rowId], () => () => {
+                        void latestRowActions.current.createChatBranch(rowId ?? "")
+                      })
+                    : undefined
+                }
+                onRewindToHere={
+                  !message.isBot &&
+                  Boolean(message.id) &&
+                  !streaming &&
+                  !isProcessing &&
+                  historySelection?.status === "ready"
+                    ? internRowHandler(`rewind:${rowIndex}`, [message], () => () => {
+                        latestRowActions.current.handleRewindToHere(message)
+                      })
+                    : undefined
+                }
                 isTTSEnabled={ttsEnabled}
                 audioStatus={rowAudioStatus}
                 generationInfo={message?.generationInfo}
@@ -1467,6 +1785,7 @@ export const PlaygroundChat = ({
                 documents={message?.documents}
                 actionInfo={actionInfo}
                 serverChatId={serverChatId}
+                savedChatFiles={message.savedChatFiles}
                 serverMessageId={message.serverMessageId}
                 messageId={message.id}
                 pinned={Boolean(message.pinned)}
@@ -1483,7 +1802,8 @@ export const PlaygroundChat = ({
                 characterIdentityEnabled={characterIdentityEnabled}
                 speakerCharacterId={message.speakerCharacterId ?? null}
                 speakerCharacterName={message.speakerCharacterName}
-                moodLabel={message.moodLabel ?? null}
+                visualToolActive={message.liveVisualState !== undefined}
+                moodLabel={message.liveVisualState === undefined ? message.moodLabel ?? null : message.liveVisualState}
                 moodConfidence={message.moodConfidence ?? null}
                 moodTopic={message.moodTopic ?? null}
                 visualActorKind={message.visualActorKind ?? null}
@@ -1492,9 +1812,10 @@ export const PlaygroundChat = ({
                 visualPackVersionId={message.visualPackVersionId ?? null}
                 visualExpressionKey={message.visualExpressionKey ?? null}
                 visualAssetId={message.visualAssetId ?? null}
-                visualAssetUrl={message.visualAssetUrl ?? null}
+                visualAssetUrl={message.visualAssetUrl ?? emotePortrait?.asset_url ?? null}
+                visualPreviewUrl={message.visualPreviewUrl ?? emotePortrait?.preview_url ?? null}
                 visualFallbackReason={message.visualFallbackReason ?? null}
-                visualIsAnimated={message.visualIsAnimated ?? null}
+                visualIsAnimated={message.visualIsAnimated ?? emotePortrait?.is_animated ?? null}
                 searchQuery={normalizedSearchQuery || undefined}
                 searchMatch={resolveSearchMatch(block.index)}
                 message_type={resolvedMessageType}
@@ -1510,6 +1831,13 @@ export const PlaygroundChat = ({
                 hideEditAndRegenerate={isImageGenerationAssistantEvent}
                 hideContinue={isImageGenerationAssistantEvent}
               />
+              {message.metadataExtra ? (
+                <PlaygroundMessageMacroAddon
+                  metadataExtra={message.metadataExtra}
+                  onOpenDetail={setActiveMacroDetailRunId}
+                />
+              ) : null}
+              </>
             )
           }
 
@@ -1574,9 +1902,10 @@ export const PlaygroundChat = ({
                 editMessage={editMessage}
                 deleteMessage={deleteMessage}
                 toggleMessagePinned={toggleMessagePinned}
-                createChatBranch={createChatBranch}
+                createChatBranch={createChatBranchWithCapabilities}
+                canNativeServerFork={canNativeServerFork}
                 stopStreamingRequest={stopStreamingFromUi}
-                runContinue={runContinue}
+                runContinue={savedReplyActions.continue ? undefined : runContinue}
                 runSteeredContinue={runSteeredContinue}
                 buildMessageResearchActions={buildMessageResearchActions}
                 handleVariantSwipe={handleVariantSwipe}
@@ -1601,6 +1930,11 @@ export const PlaygroundChat = ({
           )
         }} />
       </div>
+      <MacroRunDetailDrawer
+        runId={activeMacroDetailRunId}
+        open={Boolean(activeMacroDetailRunId)}
+        onClose={() => setActiveMacroDetailRunId(null)}
+      />
     </>
   )
 }

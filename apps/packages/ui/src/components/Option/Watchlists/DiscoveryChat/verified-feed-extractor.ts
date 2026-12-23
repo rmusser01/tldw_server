@@ -10,7 +10,13 @@ export type VerifiedFeedExtractionResult = {
   discoveredFeeds: string[]
 }
 
-const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/
+const hasControlChar = (value: string): boolean => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
 
 const GENERIC_FEED_PATH_SEGMENTS = new Set<string>([
   "rss",
@@ -44,7 +50,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export const sanitizeHttpUrl = (raw: unknown): string | null => {
   if (typeof raw !== "string") return null
   const trimmed = raw.trim()
-  if (!trimmed || CONTROL_CHAR_PATTERN.test(trimmed)) return null
+  if (!trimmed || hasControlChar(trimmed)) return null
 
   let parsed: URL
   try {

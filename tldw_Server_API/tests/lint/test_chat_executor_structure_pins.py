@@ -1,9 +1,7 @@
 """Structure pins for the TASK-13950.25 split of the chat_service executors.
 
-* ``PATCHED_CHAT_SERVICE_NAMES``: every name a test patches on ``chat_service`` (AST scan, R4/R20).
-* ``moved_chat_code_violations``: code that a ``c25*`` manifest moves or lifts must read a patched name
-  through ``cs.<name>``, never through an import of its own, or the test's patch goes inert.
-* A fresh interpreter can import each chat module first (R5's late-import block keeps that true).
+* Executor modules depend on owners, not the whole chat_service patch facade.
+* A fresh interpreter can import each module first.
 
 The last section holds the TASK-13950.26 use-case pins: code moved out of an endpoint reads endpoint-patched names only
 through injection, and its ``deps.`` / ``state.`` / ``st.`` attribute reads name declared fields.
@@ -21,11 +19,11 @@ import re
 import subprocess  # nosec B404  # fixed argv, no shell
 import sys
 import textwrap
-from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 import pytest
+import tomllib
 
 from tldw_Server_API.tests.lint._ast_cache import APP_ROOT, REPO_ROOT
 from tldw_Server_API.tests.lint.test_endpoint_monkeypatch_ratchet import iter_test_modules, patch_sites
@@ -33,15 +31,8 @@ from tldw_Server_API.tests.lint.test_endpoint_monkeypatch_ratchet import iter_te
 pytestmark = pytest.mark.unit
 
 CHAT_DIR = APP_ROOT / "core" / "Chat"
-MANIFEST_DIR = REPO_ROOT / "Helper_Scripts" / "rag_split" / "manifests"
-SCAN_ROOTS = (
-    REPO_ROOT / "tldw_Server_API" / "tests",
-    APP_ROOT / "core" / "MCP_unified" / "tests",
-)
-MODULE = "chat_service"
-STRING_TARGET = re.compile(r"(?:^|\.)chat_service\.(\w+)")
-PATCHERS = {"patch", "setattr", "delattr"}
-KNOWN_TARGETS = {"perform_chat_api_call", "perform_chat_api_call_async", "log_llm_usage", "get_request_queue", "time", "logger"}
+CHAT_PKG = "tldw_Server_API.app.core.Chat"
+CHAT_FACADE = f"{CHAT_PKG}.chat_service"
 DESTINATIONS = (
     "completion_pipeline",
     "moderation_pipeline",
@@ -53,150 +44,68 @@ DESTINATIONS = (
 )
 
 
-# ---- the patch scan ---------------------------------------------------------------------------
+def _chat_service_definitions() -> set[str]:
+    """Names defined in the facade itself, not imported compatibility aliases."""
+    tree = ast.parse((CHAT_DIR / "chat_service.py").read_text(encoding="utf-8"))
+    names = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names.update(target.id for target in targets if isinstance(target, ast.Name))
+    return names
 
 
-def _files(roots: Iterable[Path]) -> Iterable[Path]:
-    for root in roots:
-        if root.is_file():
-            yield root
-        elif root.is_dir():
-            yield from sorted(root.rglob("*.py"))
+def _executor_facade_import_violations(tree: ast.Module, owned_names: set[str]) -> list[tuple[int, str]]:
+    violations = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            violations.extend((node.lineno, alias.name) for alias in node.names if alias.name == CHAT_FACADE)
+        elif isinstance(node, ast.ImportFrom):
+            module = importlib.util.resolve_name("." * node.level + (node.module or ""), CHAT_PKG)
+            for alias in node.names:
+                imported = f"{module}.{alias.name}"
+                if imported == CHAT_FACADE or (module == CHAT_FACADE and alias.name not in owned_names):
+                    violations.append((node.lineno, imported))
+    return violations
 
 
-def _alias_exprs(tree: ast.AST) -> set[str]:
-    """Expressions that name ``chat_service`` here: an import of it, an ``x = <alias>`` binding, or ``*._chat_service``."""
-    out: set[str] = set()
-    for n in ast.walk(tree):
-        if isinstance(n, ast.ImportFrom):
-            out.update(a.asname or a.name for a in n.names if a.name == MODULE)
-        elif isinstance(n, ast.Import):
-            for a in n.names:
-                if a.name.split(".")[-1] == MODULE:
-                    out.add(a.asname or a.name)
-    assigns = [n for n in ast.walk(tree) if isinstance(n, ast.Assign)]
-    grew = True
-    while grew:
-        grew = False
-        for n in assigns:
-            if ast.unparse(n.value) in out:
-                for t in n.targets:
-                    if isinstance(t, ast.Name) and t.id not in out:
-                        out.add(t.id)
-                        grew = True
-    return out
+def test_chat_executor_modules_only_import_locally_defined_facade_helpers() -> None:
+    owned_names = _chat_service_definitions()
+    violations = [
+        f"{name}.py:{line}: {symbol}"
+        for name in DESTINATIONS
+        for line, symbol in _executor_facade_import_violations(
+            ast.parse((CHAT_DIR / f"{name}.py").read_text(encoding="utf-8")), owned_names
+        )
+    ]
+    assert violations == []
 
 
-def _is_alias(expr: ast.expr, aliases: set[str]) -> bool:
-    text = ast.unparse(expr)
-    return text in aliases or text.split(".")[-1] == "_chat_service"
+def test_chat_service_no_longer_needs_a_patch_facade_f401_ignore() -> None:
+    config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    per_file_ignores = config["tool"]["ruff"]["lint"]["per-file-ignores"]
+    assert "F401" not in per_file_ignores.get("tldw_Server_API/app/core/Chat/chat_service.py", ())
 
 
-def _call_name(func: ast.expr) -> str | None:
-    return func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (f"import {CHAT_FACADE}", CHAT_FACADE),
+        ("from . import chat_service", CHAT_FACADE),
+        ("from .chat_service import perform_chat_api_call", f"{CHAT_FACADE}.perform_chat_api_call"),
+        (f"from {CHAT_FACADE} import perform_chat_api_call", f"{CHAT_FACADE}.perform_chat_api_call"),
+        ("from .chat_service import _schedule_background_task", None),
+    ],
+)
+def test_facade_ratchet_reports_only_invalid_imports(source: str, expected: str | None) -> None:
+    assert _executor_facade_import_violations(ast.parse(source), _chat_service_definitions()) == (
+        [(1, expected)] if expected else []
+    )
 
 
-def _names_in(tree: ast.AST) -> set[str]:
-    aliases = _alias_exprs(tree)
-    found: set[str] = set()
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Call) and (_call_name(n.func) in PATCHERS or _call_name(n.func) == "object") and n.args:
-            first = n.args[0]
-            if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                m = STRING_TARGET.search(first.value)
-                if m:
-                    found.add(m.group(1))
-                elif first.value.endswith(MODULE) and len(n.args) > 1 and isinstance(n.args[1], ast.Constant):
-                    found.add(str(n.args[1].value))
-            elif _is_alias(first, aliases) and len(n.args) > 1 and isinstance(n.args[1], ast.Constant):
-                if isinstance(n.args[1].value, str):
-                    found.add(n.args[1].value)
-        elif isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-            for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
-                if isinstance(t, ast.Attribute) and _is_alias(t.value, aliases):
-                    found.add(t.attr)
-    return found
-
-
-def patched_chat_service_names(test_roots: Iterable[Path]) -> frozenset[str]:
-    """Names tests patch on ``chat_service``, in every form (prefiltered by the text ``chat_service``)."""
-    names: set[str] = set()
-    for path in _files(test_roots):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if MODULE in text:
-            try:
-                tree = ast.parse(text, filename=str(path))
-            except SyntaxError as exc:
-                pytest.fail(f"cannot scan {path}: {exc}", pytrace=False)
-            names |= _names_in(tree)
-    return frozenset(names)
-
-
-@functools.cache
-def _patched_names() -> frozenset[str]:
-    return patched_chat_service_names(SCAN_ROOTS)
-
-
-def __getattr__(name: str) -> frozenset[str]:
-    """``PATCHED_CHAT_SERVICE_NAMES``, computed on first use so an unparsable test file cannot break collection."""
-    if name == "PATCHED_CHAT_SERVICE_NAMES":
-        return _patched_names()
-    raise AttributeError(name)
-
-
-SEEDED_SCAN = '''
-from unittest.mock import patch
-import pkg.core.Chat.chat_service as cs_mod
-from pkg.core.Chat import chat_service
-
-
-def test_forms(monkeypatch, mocker):
-    alias = chat_service
-    again = alias
-    with patch("pkg.core.Chat.chat_service.NameA"):
-        pass
-    mocker.patch("pkg.core.Chat.chat_service.NameB")
-    monkeypatch.setattr("pkg.core.Chat.chat_service.NameC", 1)
-    monkeypatch.setattr(cs_mod, "NameD", 1)
-    setattr(alias, "NameE", 1)
-    patch.object(again, "NameF")
-    cs_mod.NameG = 1
-    monkeypatch.setattr("pkg.core.Chat.chat_service", "NameH", 1)
-    monkeypatch.setattr(self._chat_service, "NameI", 1)
-    patch("pkg.other_module.NotCounted")
-'''
-
-
-def test_patch_scan_finds_the_known_targets() -> None:
-    assert _patched_names() >= KNOWN_TARGETS
-
-
-def test_patch_scan_sees_each_form(tmp_path: Path) -> None:
-    (tmp_path / "test_seeded.py").write_text(SEEDED_SCAN)
-    (tmp_path / "test_unrelated.py").write_text("patch('pkg.other.X')\n")
-    assert patched_chat_service_names([tmp_path]) == {f"Name{c}" for c in "ABCDEFGHI"}
-
-
-# ---- moved code reads patched names through cs ------------------------------------------------
-
-
-def c25_manifest_functions() -> dict[str, set[str]]:
-    """``{module: {function names}}`` that the ``c25*`` manifests move, lift, relocate or give an entry."""
-    out: dict[str, set[str]] = defaultdict(set)
-    for path in sorted(MANIFEST_DIR.glob("c25*.py")):
-        manifest: dict = {}
-        for n in ast.parse(path.read_text(encoding="utf-8")).body:
-            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "MANIFEST" for t in n.targets):
-                manifest = ast.literal_eval(n.value)
-        for mv in manifest.get("moves", []):
-            out[mv["module"]].add(mv["name"])
-        for name, module in manifest.get("lift", {}).items():
-            out[module].add(name)
-        for item in [manifest["entry"]] if manifest.get("entry") else []:
-            out[item["module"]].add(item["name"])
-        for item in manifest.get("relocate", []):
-            out[item["module"]].add(item["name"])
-    return dict(out)
+# ---- AST helpers -----------------------------------------------------------------------------
 
 
 def _own_scope_nodes(fn: ast.AST) -> Iterable[ast.AST]:
@@ -211,7 +120,7 @@ def _own_scope_nodes(fn: ast.AST) -> Iterable[ast.AST]:
 
 def _local_names(fn: ast.AST) -> set[str]:
     out: set[str] = set()
-    for a in ast.walk(fn.args):  # type: ignore[attr-defined]
+    for a in ast.walk(fn.args):  # type: ignore[attr-defined]  # The lookup selects a function definition from the AST.
         if isinstance(a, ast.arg):
             out.add(a.arg)
     for n in _own_scope_nodes(fn):
@@ -238,106 +147,23 @@ def _bare_reads(scope: ast.AST, names: set[str], outer: set[str]) -> list[ast.Na
     return found
 
 
-def moved_chat_code_violations(chat_dir: Path, functions: dict[str, set[str]], patched: Iterable[str]) -> list[str]:
-    """Moved functions that read a patched name bare, where the name is bound by an import of the module.
-
-    ``cs.<name>`` is an attribute read, so it never matches. A name the function binds itself is its own.
-    """
-    patched = set(patched)
-    out: list[str] = []
-    for module, names in sorted(functions.items()):
-        path = chat_dir / f"{module}.py"
-        if not path.is_file():
-            out.append(f"{module}.py: the manifest names functions in a module that does not exist")
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        imported = {
-            (a.asname or a.name).split(".")[0]
-            for top in tree.body
-            for n in ast.walk(top)
-            if isinstance(n, (ast.Import, ast.ImportFrom)) and not isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef))
-            for a in n.names
-        }
-        for fn in (n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names):
-            out += [
-                f"{path.name}:{n.lineno}: {fn.name} reads {n.id} bare; read it as cs.{n.id}"
-                for n in _bare_reads(fn, patched & imported, set())
-            ]
-    return out
-
-
-def test_moved_chat_code_reads_patched_names_through_chat_service() -> None:
-    """Moved and lifted code of every ``c25*`` manifest reads a patched name only as ``cs.<name>``; the seeded test below proves the check itself."""
-    assert c25_manifest_functions()
-    assert moved_chat_code_violations(CHAT_DIR, c25_manifest_functions(), _patched_names()) == []
-
-
-def test_a_bare_patched_name_in_a_moved_def_is_reported(tmp_path: Path) -> None:
-    (tmp_path / "mini.py").write_text(
-        textwrap.dedent(
-            """\
-            from pkg.llm import perform_chat_api_call
-            from pkg.llm import unpatched_helper
-            from pkg.Chat import chat_service as cs
-
-
-            async def lifted(cst):
-                unpatched_helper()
-                return await perform_chat_api_call(cst)
-
-
-            async def lifted_ok(cst):
-                return await cs.perform_chat_api_call(cst)
-
-
-            async def lifted_local(cst, perform_chat_api_call):
-                return perform_chat_api_call(cst)
-
-
-            async def not_moved(cst):
-                return perform_chat_api_call(cst)
-            """
-        )
-    )
-    patched = {"perform_chat_api_call"}
-    got = moved_chat_code_violations(tmp_path, {"mini": {"lifted", "lifted_ok", "lifted_local"}}, patched)
-    assert len(got) == 1 and "lifted reads perform_chat_api_call bare" in got[0]
-    (tmp_path / "nested.py").write_text(
-        "from pkg.llm import perform_chat_api_call\n\n\nasync def outer(cst):\n"
-        "    def inner(perform_chat_api_call):\n        perform_chat_api_call = 1\n        return perform_chat_api_call\n"
-        "    return await perform_chat_api_call(inner)\n"
-    )
-    nested = moved_chat_code_violations(tmp_path, {"nested": {"outer"}}, patched)
-    assert len(nested) == 1 and "outer reads perform_chat_api_call bare" in nested[0]
-    assert moved_chat_code_violations(tmp_path, {"missing": {"f"}}, patched) != []
-    assert moved_chat_code_violations(tmp_path, {}, patched) == []
-
-
-def test_c25_manifest_functions_reads_every_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "c25x.py").write_text(
-        "MANIFEST = {'base': 'x', 'moves': [{'name': 'm1', 'module': 'a', 'span': [1, 2]}], 'lift': {'l1': 'b'},\n"
-        " 'entry': {'name': 'e1', 'module': 'a', 'doc': 'd'}, 'relocate': [{'name': 'r1', 'module': 'c'}]}\n"
-    )
-    (tmp_path / "t03_config.py").write_text("MANIFEST = {'moves': [{'name': 'rag', 'module': 'z', 'span': [1, 2]}]}\n")
-    monkeypatch.setitem(globals(), "MANIFEST_DIR", tmp_path)
-    assert c25_manifest_functions() == {"a": {"m1", "e1"}, "b": {"l1"}, "c": {"r1"}}
 
 
 # ---- every chat module imports first in a fresh interpreter (R5) ------------------------------
 
 IMPORT_FIRST = """
 import importlib, sys
-mod = importlib.import_module(sys.argv[1])
-cs = importlib.import_module("tldw_Server_API.app.core.Chat.chat_service")
-if "cs" in vars(mod):
-    assert mod.cs is cs, f"{sys.argv[1]}.cs is not chat_service"
+importlib.import_module(sys.argv[1])
+importlib.import_module("tldw_Server_API.app.core.Chat.chat_service")
 """
 
 
 def _fresh_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in {"OPENAI_API_KEY", "ANTHROPIC_API_KEY"}}
     env.update(
-        PYTHONPATH=str(REPO_ROOT),
+        PYTHONPATH=os.pathsep.join(str(p) for p in (
+            REPO_ROOT, REPO_ROOT / "packages/tldw_profile_core/src", REPO_ROOT / "apps/mcp-unified/src",
+        )),
         TEST_MODE="true",
         DISABLE_HEAVY_STARTUP="1",
         HTTP_PROXY="http://127.0.0.1:9",
@@ -347,23 +173,33 @@ def _fresh_env() -> dict[str, str]:
     return env
 
 
-CHAT_PKG = "tldw_Server_API.app.core.Chat"
+CHAT_HANDLER_CORE_MODULES = (
+    "chat_validators",
+    "completion_admission",
+    "completion_errors",
+    "completion_execution",
+    "completion_macros",
+    "completion_persona",
+    "completion_preparation",
+    "completion_settings",
+    "completion_stream_response",
+    "conversation_scope",
+)
+
 IMPORT_FIRST_MODULES = (
     *(f"{CHAT_PKG}.{m}" for m in DESTINATIONS),
     f"{CHAT_PKG}.chat_service",
     f"{CHAT_PKG}.call_state",
+    *(f"{CHAT_PKG}.{m}" for m in CHAT_HANDLER_CORE_MODULES),
     "tldw_Server_API.app.api.v1.endpoints.chat",
 )
 
 
 @pytest.mark.parametrize("module", IMPORT_FIRST_MODULES)
 def test_each_chat_module_imports_first_in_a_fresh_interpreter(module: str) -> None:
-    """Import ``module`` first, then ``chat_service``; a module that binds ``cs`` must bind ``chat_service`` itself.
-
-    A module that never binds ``cs`` only has to import cleanly first.
-    """
+    """Both the selected module and the public facade import cleanly."""
     assert importlib.util.find_spec(module) is not None
-    r = subprocess.run(  # noqa: S603  # nosec B603  # sys.executable and a fixed script
+    r = subprocess.run(  # noqa: S603 - sys.executable and a fixed script  # nosec B603
         [sys.executable, "-c", IMPORT_FIRST, module],
         cwd=REPO_ROOT,
         env=_fresh_env(),
@@ -374,10 +210,6 @@ def test_each_chat_module_imports_first_in_a_fresh_interpreter(module: str) -> N
     assert r.returncode == 0, r.stderr[-2000:]
 
 
-def test_an_unparsable_test_file_is_a_named_failure_not_a_collection_error(tmp_path: Path) -> None:
-    (tmp_path / "test_bad.py").write_text("import chat_service\ndef (:\n")
-    with pytest.raises(pytest.fail.Exception, match=r"cannot scan .*test_bad\.py"):
-        patched_chat_service_names([tmp_path])
 
 
 # ---- the per-call state (R6) ------------------------------------------------------------------
@@ -389,7 +221,12 @@ def test_nonstream_call_params_match_the_executor_signature() -> None:
     tree = ast.parse((CHAT_DIR / "chat_service.py").read_text(encoding="utf-8"))
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_execute_non_stream_call_impl")
     assert call_state.NonStreamCall.PARAMS == tuple(a.arg for a in fn.args.kwonlyargs)
-    assert len(call_state.NonStreamCall.PARAMS) == 31
+    assert len(call_state.NonStreamCall.PARAMS) == 34
+    assert call_state.NonStreamCall.PARAMS[-4:-1] == (
+        "selected_durable_text_only",
+        "on_projection_rejected",
+        "normalize_string_response",
+    )
     assert call_state.NonStreamCall.__slots__ == (*call_state.PARAMS, *call_state.LOCALS, "__weakref__")
 
 
@@ -412,7 +249,8 @@ def test_stream_call_params_match_the_executor_signature() -> None:
     tree = ast.parse((CHAT_DIR / "chat_service.py").read_text(encoding="utf-8"))
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "execute_streaming_call")
     assert tuple(a.arg for a in fn.args.kwonlyargs) == call_state.StreamCall.PARAMS
-    assert len(call_state.StreamCall.PARAMS) == 39
+    assert len(call_state.StreamCall.PARAMS) == 41
+    assert call_state.StreamCall.PARAMS[-3:] == ("on_usage_claimed", "estimated_request_tokens", "visual_turn")
     assert call_state.StreamCall.__slots__ == (*call_state.StreamCall.PARAMS, *call_state.StreamCall.LOCALS, "__weakref__")
     assert not set(call_state.StreamCall.PARAMS) & set(call_state.StreamCall.LOCALS)
 
@@ -430,41 +268,6 @@ def test_unset_stream_call_slot_reads_like_an_unbound_local() -> None:
     assert not hasattr(cst, "zzz")
 
 
-# ---- every cs.<attr> read in a destination resolves on chat_service ---------------------------
-
-
-def cs_attr_reads(text: str) -> set[str]:
-    """Attribute names read off the ``cs`` alias of ``chat_service`` (``from ... import chat_service as cs``) anywhere in ``text``."""
-    tree = ast.parse(text)
-    binds = any(
-        isinstance(n, ast.ImportFrom) and any(a.name == MODULE and a.asname == "cs" for a in n.names) for n in ast.walk(tree)
-    )
-    if not binds:
-        return set()
-    return {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "cs"}
-
-
-def test_cs_attr_reads_finds_the_alias_reads_only() -> None:
-    text = "from pkg.Chat import chat_service as cs\n\n\ndef f(cst):\n    return cs.a(cst.b, other.c)\n"
-    assert cs_attr_reads(text) == {"a"}
-    assert cs_attr_reads("def f(cs):\n    return cs.a\n") == set()
-
-
-def test_every_cs_attribute_a_chat_module_reads_exists_on_chat_service() -> None:
-    """A future unused-import cleanup in chat_service must not break moved code only at runtime (reads under ``suppress`` would hide it)."""
-    import importlib
-
-    cs = importlib.import_module("tldw_Server_API.app.core.Chat.chat_service")
-    reads = {
-        (module, attr)
-        for module in DESTINATIONS
-        if (CHAT_DIR / f"{module}.py").is_file()
-        for attr in cs_attr_reads((CHAT_DIR / f"{module}.py").read_text(encoding="utf-8"))
-    }
-    assert reads
-    assert sorted(f"{m}: cs.{a}" for m, a in reads if not hasattr(cs, a)) == []
-
-
 # ---- TASK-13950.26: use-case code reads endpoint-patched names only through injection ---------
 
 # endpoint (app-relative) -> modules holding code moved from it; later PRs insert in sorted position
@@ -472,9 +275,8 @@ HANDLER_USE_CASE_MODULES: dict[str, tuple[str, ...]] = {
     "api/v1/endpoints/character_chat_sessions.py": ("core/LLM_Calls/routing/auto_select.py",),
     "api/v1/endpoints/chat.py": (
         "api/v1/utils/chat_http_errors.py",
-        "core/Chat/completion_admission.py",
-        "core/Chat/completion_execution.py",
-        "core/Chat/completion_preparation.py",
+        *(f"core/Chat/{m}.py" for m in CHAT_HANDLER_CORE_MODULES),
+        "core/Chat/persistence_service.py",
         "core/LLM_Calls/routing/auto_select.py",
     ),
     "api/v1/endpoints/persona.py": (
@@ -963,13 +765,25 @@ def test_a_direct_purge_call_is_reported() -> None:
     ]
 
 
-def test_chat_completion_call_params_match_the_handler_signature() -> None:
+def test_chat_completion_call_only_copies_parameters_read_by_the_pipeline() -> None:
     from tldw_Server_API.app.core.Chat import call_state
 
-    tree = ast.parse((APP_ROOT / "api/v1/endpoints/chat.py").read_text(encoding="utf-8"))
+    endpoint = "api/v1/endpoints/chat.py"
+    tree = ast.parse((APP_ROOT / endpoint).read_text(encoding="utf-8"))
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "create_chat_completion")
-    assert call_state.CHAT_COMPLETION_PARAMS == tuple(a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs))
-    assert len(call_state.CHAT_COMPLETION_PARAMS) == 14
+    signature = tuple(a.arg for a in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs))
+    stages = [ast.parse((APP_ROOT / m).read_text(encoding="utf-8")) for m in HANDLER_USE_CASE_MODULES[endpoint]]
+    reads = {
+        n.attr
+        for root in [fn, *stages]
+        for n in ast.walk(root)
+        if isinstance(n, ast.Attribute)
+        and isinstance(n.ctx, ast.Load)
+        and isinstance(n.value, ast.Name)
+        and n.value.id == "state"
+    }
+    assert len(signature) == 14
+    assert call_state.CHAT_COMPLETION_PARAMS == tuple(name for name in signature if name in reads)
 
 
 def test_unset_chat_completion_slot_reads_like_an_unbound_local() -> None:
@@ -1368,6 +1182,21 @@ def test_endpoint_deps_read_the_module_at_call_time() -> None:
         assert proxy_names(APP_ROOT, endpoint, DEPS_PROXIES), endpoint
 
 
+def test_chat_completion_proxy_only_reads_patched_names() -> None:
+    endpoint = "api/v1/endpoints/chat.py"
+    names = set(proxy_names(APP_ROOT, endpoint, DEPS_PROXIES))
+    unpatched = names - endpoint_patched_names(endpoint)
+    assert not unpatched, f"Call the owners directly for unpatched Chat dependencies: {sorted(unpatched)}"
+    assert len(names) <= 7
+    reads = {
+        n.attr
+        for module in HANDLER_USE_CASE_MODULES[endpoint]
+        for n in ast.walk(ast.parse((APP_ROOT / module).read_text(encoding="utf-8")))
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "deps"
+    }
+    assert names == reads
+
+
 _GOOD_PROXY = (
     "import sys\n_THIS_MODULE = sys.modules[__name__]\n\n\nclass _ChatCompletionDeps:\n    __slots__ = ()\n"
     "    NAMES: frozenset[str] = frozenset({'a'})\n\n    def __getattr__(self, name):\n"
@@ -1414,6 +1243,7 @@ SHELL_USE_CASES = (
 )
 SHELL_ERROR_LADDER = "chat_completion_error_response"
 SHELL_SURFACE = "chat.completions"
+SHELL_USE_CASES_WITHOUT_DEPS = {"admit_chat_completion_request", "finish_chat_completion_admission"}
 
 
 def _module_attribute_calls(fn: ast.AST, name: str) -> list[ast.Call]:
@@ -1430,10 +1260,10 @@ def _module_attribute_calls(fn: ast.AST, name: str) -> list[ast.Call]:
 def delegating_shell_violations(fn: ast.AST) -> list[str]:
     """What keeps ``fn`` from being a delegating shell: size, nested defs, a missing or misfed use-case call, a stray surface literal, an unguarded release."""
     out: list[str] = []
-    lines = fn.end_lineno - fn.lineno + 1  # type: ignore[attr-defined]
+    lines = fn.end_lineno - fn.lineno + 1  # type: ignore[attr-defined]  # The lookup selects a function definition from the AST.
     if lines > SHELL_MAX_LINES:
         out.append(f"{lines} lines, over {SHELL_MAX_LINES}")
-    body = [n for stmt in fn.body for n in ast.walk(stmt)]  # type: ignore[attr-defined]
+    body = [n for stmt in fn.body for n in ast.walk(stmt)]  # type: ignore[attr-defined]  # The lookup selects a function definition from the AST.
     out.extend(
         f"nested def {n.name} (line {n.lineno})"
         for n in body
@@ -1445,9 +1275,10 @@ def delegating_shell_violations(fn: ast.AST) -> list[str]:
             out.append(f"no module-attribute call to {name}")
         elif name in SHELL_USE_CASES:
             for call in calls:
-                args = [a.id if isinstance(a, ast.Name) else None for a in call.args[:2]]
-                if args != ["state", "_CHAT_COMPLETION_DEPS"]:
-                    out.append(f"{name} (line {call.lineno}) is not called with (state, _CHAT_COMPLETION_DEPS, ...)")
+                expected = ["state"] if name in SHELL_USE_CASES_WITHOUT_DEPS else ["state", "_CHAT_COMPLETION_DEPS"]
+                args = [a.id if isinstance(a, ast.Name) else None for a in call.args]
+                if args != expected:
+                    out.append(f"{name} (line {call.lineno}) is not called with ({', '.join(expected)})")
     surface_ok = {
         id(kw.value)
         for call in _module_attribute_calls(fn, "execute_chat_completion")
@@ -1493,8 +1324,8 @@ _GOOD_SHELL = (
     "    try:\n"
     "        await a.validate_chat_completion_request(state, _CHAT_COMPLETION_DEPS)\n"
     "        await a.resolve_chat_completion_target(state, _CHAT_COMPLETION_DEPS)\n"
-    "        await a.admit_chat_completion_request(state, _CHAT_COMPLETION_DEPS)\n"
-    "        await a.finish_chat_completion_admission(state, _CHAT_COMPLETION_DEPS)\n"
+    "        await a.admit_chat_completion_request(state)\n"
+    "        await a.finish_chat_completion_admission(state)\n"
     "        await a.prepare_chat_completion_call(state, _CHAT_COMPLETION_DEPS)\n"
     "        try:\n"
     "            return await a.execute_chat_completion(state, _CHAT_COMPLETION_DEPS, llm_surface='chat.completions')\n"
@@ -1512,8 +1343,8 @@ _GOOD_SHELL = (
         ("await a.prepare_chat_completion_call(state, _CHAT_COMPLETION_DEPS)", "pass", "no module-attribute call to prepare_chat_completion_call"),
         ("await a.prepare_chat_completion_call(", "await prepare_chat_completion_call(", "no module-attribute call to prepare_chat_completion_call"),
         ("return await a.chat_completion_error_response(exc, state)", "raise", "no module-attribute call to chat_completion_error_response"),
-        ("admit_chat_completion_request(state, _CHAT_COMPLETION_DEPS)", "admit_chat_completion_request(state)", "is not called with (state, _CHAT_COMPLETION_DEPS"),
-        ("finish_chat_completion_admission(state, _CHAT_COMPLETION_DEPS)", "finish_chat_completion_admission(state, deps)", "is not called with (state, _CHAT_COMPLETION_DEPS"),
+        ("resolve_chat_completion_target(state, _CHAT_COMPLETION_DEPS)", "resolve_chat_completion_target(state)", "is not called with (state, _CHAT_COMPLETION_DEPS"),
+        ("finish_chat_completion_admission(state)", "finish_chat_completion_admission(state, deps)", "is not called with (state)"),
         ("    state = C", "    surface = 'chat.completions'\n    state = C", "surface literal outside"),
         (", llm_surface='chat.completions'", "", "gets no llm_surface"),
         ("    finally:\n        state.release()\n", "    finally:\n        pass\n    state.release()\n", "state.release() is not in a finally"),
@@ -1577,17 +1408,17 @@ def persona_shell_violations(fn: ast.AST) -> list[str]:
     except ladder, an ``_on_*`` that is not awaited through ``st`` inside the ``try``, a missing limits call, or a teardown
     call that is missing or outside the shielded scope of the ``finally``."""
     out: list[str] = []
-    lines = fn.end_lineno - fn.lineno + 1  # type: ignore[attr-defined]
+    lines = fn.end_lineno - fn.lineno + 1  # type: ignore[attr-defined]  # The lookup selects a function definition from the AST.
     if lines > SHELL_MAX_LINES:
         out.append(f"{lines} lines, over {SHELL_MAX_LINES}")
-    body = [n for stmt in fn.body for n in ast.walk(stmt)]  # type: ignore[attr-defined]
+    body = [n for stmt in fn.body for n in ast.walk(stmt)]  # type: ignore[attr-defined]  # The lookup selects a function definition from the AST.
     out.extend(
         f"nested def {n.name} (line {n.lineno})"
         for n in body
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
     )
     out.extend(f"lambda (line {n.lineno})" for n in body if isinstance(n, ast.Lambda))
-    stmts = fn.body  # type: ignore[attr-defined]
+    stmts = fn.body  # type: ignore[attr-defined]  # The lookup selects a function definition from the AST.
     prologue = next(
         (
             i
@@ -1910,7 +1741,8 @@ _STATE_PREFIX = re.compile(r"\bst\.(?:deps\.)?")
 
 def _bare(text: str) -> str:
     """The name without the per-call state's ``st.`` / ``st.deps.`` prefix (the rewrite put the handle there)."""
-    return _STATE_PREFIX.sub("", text)
+    # The non-null active_db property returns this same session handle.
+    return _STATE_PREFIX.sub("", re.sub(r"\bst\.active_db\b", "st.persona_scope_db", text))
 
 
 def _persona_sources() -> dict[str, str]:
@@ -2051,6 +1883,10 @@ async def f(st, x):
 """
 # name -> (source, expected (on-loop, unwrapped, unshielded, unawaited) counts)
 _PERSONA_MUTATIONS = {
+    "active-handle-off-loop-unwrapped": (
+        "async def g(st, x):\n    await asyncio.to_thread(st.active_db.get_persona_profile, x)\n",
+        (0, 1, 0, 0),
+    ),
     "handle-called-on-the-loop": ("async def g(st, x):\n    st.persona_scope_db.get_persona_profile(x)\n", (1, 0, 0, 0)),
     "unwrapped-to-thread": (
         "async def g(st, x):\n    await asyncio.to_thread(st.persona_scope_db.get_persona_profile, x)\n",
@@ -2095,7 +1931,7 @@ def ladder_clause_types(source: str, namespace: Mapping[str, object]) -> tuple[i
     clauses = [h for t in ast.walk(ladder) if isinstance(t, ast.Try) for h in t.handlers]
     caught: list[object] = []
     for h in clauses:
-        found = eval(compile(ast.Expression(h.type), "<clause>", "eval"), dict(namespace))  # noqa: S307  # nosec B307  # a type name from our own source
+        found = eval(compile(ast.Expression(h.type), "<clause>", "eval"), dict(namespace))  # noqa: S307 - a type name from our own source  # nosec B307
         caught += found if isinstance(found, tuple) else [found]
     return len(clauses), [t for t in caught if not (isinstance(t, type) and issubclass(t, Exception))]
 

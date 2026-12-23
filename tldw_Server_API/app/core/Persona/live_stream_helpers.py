@@ -21,6 +21,9 @@ from typing import Any
 from loguru import logger
 
 import tldw_Server_API.app.core.Metrics as _Metrics
+from tldw_Server_API.app.core.DB_Management.chacha.persona_state_documents import (
+    PERSONA_STATE_FIELD_TO_MEMORY_TYPE as _PERSONA_STATE_FIELD_TO_MEMORY_TYPE,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -54,11 +57,6 @@ _PERSONA_WAKE_DEACTIVATION_REASONS = {
     "tab_switch",
     "route_leave",
     "session_close",
-}
-_PERSONA_STATE_FIELD_TO_MEMORY_TYPE = {
-    "soul_md": "persona_state_soul",
-    "identity_md": "persona_state_identity",
-    "heartbeat_md": "persona_state_heartbeat",
 }
 _PERSONA_STATE_MEMORY_TYPES = set(_PERSONA_STATE_FIELD_TO_MEMORY_TYPE.values())
 _PERSONA_STATE_MEMORY_TYPE_TO_FIELD = {
@@ -255,7 +253,7 @@ def _normalize_persisted_persona_session_preferences(preferences: Any) -> dict[s
         )
     if "memory_top_k" in preferences:
         try:
-            normalized_top_k = int(preferences.get("memory_top_k"))
+            normalized_top_k = int(preferences["memory_top_k"])
         except (TypeError, ValueError):
             normalized_top_k = _get_persona_memory_top_k()
         normalized["memory_top_k"] = max(1, normalized_top_k)
@@ -668,14 +666,7 @@ def _get_persona_state_rows(
     user_id: str,
     persona_id: str,
 ) -> list[dict[str, Any]]:
-    return db.list_persona_memory_entries(
-        user_id=user_id,
-        persona_id=persona_id,
-        include_archived=False,
-        include_deleted=False,
-        limit=500,
-        offset=0,
-    )
+    return db.persona_state_store.get_current_persona_state_entries(user_id=user_id, persona_id=persona_id)
 
 
 def _normalize_persona_state_hint_text(text: Any, *, max_chars: int) -> str:
@@ -958,9 +949,9 @@ def _persona_live_session_summary_snapshot(
 
 
 def _normalize_voice_runtime_config(msg: dict[str, Any]) -> dict[str, Any]:
-    voice_payload = msg.get("voice") if isinstance(msg.get("voice"), dict) else {}
-    stt_payload = msg.get("stt") if isinstance(msg.get("stt"), dict) else {}
-    tts_payload = msg.get("tts") if isinstance(msg.get("tts"), dict) else {}
+    voice_payload = msg["voice"] if isinstance(msg.get("voice"), dict) else {}
+    stt_payload = msg["stt"] if isinstance(msg.get("stt"), dict) else {}
+    tts_payload = msg["tts"] if isinstance(msg.get("tts"), dict) else {}
 
     normalized_trigger_phrases: list[str] = []
     seen_phrases: set[str] = set()

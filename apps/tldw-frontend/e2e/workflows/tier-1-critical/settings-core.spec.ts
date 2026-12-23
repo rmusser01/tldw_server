@@ -11,7 +11,7 @@ const SETTINGS_SECTIONS_VIA_PAGE_OBJECT = [
 
 // Settings pages that exist but are outside the page-object union — use direct URL
 const SETTINGS_SECTIONS_DIRECT_NAV = [
-  "chatbooks", "chat-macros", "world-books", "prompt-studio",
+  "chatbooks", "chat-macros", "world-books",
   "share", "about", "family-guardrails",
 ] as const
 
@@ -125,23 +125,17 @@ test.describe("Settings", () => {
       await assertNoCriticalErrors(diagnostics)
     })
 
-    test("workflow prompts and prompt studio settings stay distinct", async ({
+    test("retired prompt studio settings route redirects to prompts studio drawer while workflow prompts stay in settings", async ({
       authedPage,
       diagnostics,
     }) => {
       await authedPage.goto("/settings/prompt-studio", {
         waitUntil: "domcontentloaded",
       })
-      await settings.waitForReady()
 
-      await expect(authedPage).toHaveURL(/\/settings\/prompt-studio/)
+      await expect(authedPage).toHaveURL(/\/prompts\?tab=studio/)
       await expect(
-        authedPage.getByText(
-          "Configure defaults and monitor Prompt Studio health."
-        )
-      ).toBeVisible({ timeout: 20_000 })
-      await expect(
-        authedPage.getByRole("button", { name: /test prompt studio/i })
+        authedPage.getByRole("heading", { name: /^prompts$/i }).first()
       ).toBeVisible({ timeout: 20_000 })
 
       await authedPage.goto("/settings/prompt", {
@@ -163,7 +157,7 @@ test.describe("Settings", () => {
       await assertNoCriticalErrors(diagnostics)
     })
 
-    test("settings navigation uses different labels for prompt workspace and prompt studio settings", async ({
+    test("settings navigation shows workflow prompts and omits retired prompt studio settings link", async ({
       diagnostics,
     }) => {
       await settings.goto()
@@ -189,9 +183,7 @@ test.describe("Settings", () => {
       await expect(promptSettingsLink).toHaveAccessibleName(
         /^workflow prompts$/i
       )
-      await expect(promptStudioSettingsLink).toHaveAccessibleName(
-        /^prompt studio$/i
-      )
+      await expect(promptStudioSettingsLink).toHaveCount(0)
 
       await assertNoCriticalErrors(diagnostics)
     })

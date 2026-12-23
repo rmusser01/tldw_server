@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import sys
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -214,7 +215,7 @@ async def test_analytics_store_fail_open_logs_are_sanitized(
         assert marker not in rendered_logs
 
 
-def test_user_feedback_store_schema_initialization_log_is_sanitized() -> None:
+def test_user_feedback_store_construction_needs_no_schema_access_or_logging() -> None:
     exc = _secret_exception()
     db = _FailingFeedbackDb(exc)
     records, sink_id = _capture_log_records()
@@ -224,7 +225,7 @@ def test_user_feedback_store_schema_initialization_log_is_sanitized() -> None:
     finally:
         analytics_system.logger.remove(sink_id)
 
-    _assert_sanitized_records(records, "Failed to initialize feedback schema")
+    assert records == []
 
 
 @pytest.mark.asyncio
@@ -250,43 +251,39 @@ async def test_user_feedback_store_add_feedback_log_is_sanitized_and_reraises() 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("method_name", "args", "expected_result", "expected_message"),
+    ("method_name", "args", "expected_message"),
     [
         (
             "merge_feedback_update",
             (_SECRET_FEEDBACK_ID, ["missing_details"], "note"),
-            None,
             "Failed to merge feedback update",
         ),
         (
             "get_conversation_feedback",
             ("conv-1",),
-            [],
             "Failed to get conversation feedback",
         ),
         (
             "get_feedback_by_id",
             (_SECRET_FEEDBACK_ID,),
-            None,
             "Failed to get feedback by id",
         ),
     ],
 )
-async def test_user_feedback_store_fallback_logs_are_sanitized(
+async def test_user_feedback_store_failure_logs_are_sanitized(
     method_name: str,
     args: tuple[Any, ...],
-    expected_result: Any,
     expected_message: str,
 ) -> None:
     store = _user_feedback_store_with_failing_db(_secret_exception())
     records, sink_id = _capture_log_records()
 
     try:
-        result = await getattr(store, method_name)(*args)
+        with pytest.raises(analytics_system.CharactersRAGDBError, match=expected_message):
+            await getattr(store, method_name)(*args)
     finally:
         analytics_system.logger.remove(sink_id)
 
-    assert result == expected_result
     _assert_sanitized_records(records, expected_message)
 
 
@@ -304,6 +301,86 @@ async def test_user_feedback_store_delete_feedback_log_is_sanitized_and_reraises
 
     assert raised.value is exc
     _assert_sanitized_records(records, "Failed to delete feedback")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method_name", "args", "expected_message"),
+    [
+        (
+            "add_feedback",
+            ("conv-1", "reset auth", ["doc-1"], ["chunk-1"]),
+            "Failed to add feedback",
+        ),
+        (
+            "delete_feedback",
+            (_SECRET_FEEDBACK_ID,),
+            "Failed to delete feedback",
+        ),
+        (
+            "claim_idempotency",
+            ("idem:key", ["missing_details"], "note"),
+            "Failed to claim feedback idempotency",
+        ),
+        (
+            "finalize_idempotency",
+            ("idem:key", _SECRET_FEEDBACK_ID, ["missing_details"], "note"),
+            "Failed to finalize feedback idempotency",
+        ),
+    ],
+)
+async def test_user_feedback_store_sqlite_errors_are_sanitized_and_wrapped(
+    method_name: str,
+    args: tuple[Any, ...],
+    expected_message: str,
+) -> None:
+    exc = sqlite3.OperationalError(f"backend exploded at {_SECRET_PATH}?token={_SECRET_TOKEN}")
+    store = _user_feedback_store_with_failing_db(exc)
+    records, sink_id = _capture_log_records()
+
+    try:
+        with pytest.raises(analytics_system.CharactersRAGDBError, match=expected_message) as raised:
+            await getattr(store, method_name)(*args)
+    finally:
+        analytics_system.logger.remove(sink_id)
+
+    assert raised.value.__cause__ is exc
+    _assert_sanitized_records(records, expected_message)
+
+
+@pytest.mark.asyncio
+async def test_unified_feedback_submit_wraps_sqlite_error_with_sanitized_log(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    exc = sqlite3.OperationalError(f"backend exploded at {_SECRET_PATH}?token={_SECRET_TOKEN}")
+
+    async def _fail_add_feedback(*_args: Any, **_kwargs: Any) -> str:
+        raise exc
+
+    system = UnifiedFeedbackSystem.__new__(UnifiedFeedbackSystem)
+    system.enable_analytics = False
+    system.analytics = None
+    system.user_feedback = _user_feedback_store_with_failing_db(exc)
+    monkeypatch.setattr(system.user_feedback, "add_feedback", _fail_add_feedback)
+    records, sink_id = _capture_log_records()
+
+    try:
+        with pytest.raises(
+            analytics_system.CharactersRAGDBError,
+            match="Failed to record user feedback",
+        ) as raised:
+            await system.submit_feedback(
+                conversation_id="conv-1",
+                query="reset auth",
+                document_ids=[],
+                chunk_ids=[],
+                reservation=("idem:key", None, "1"),
+            )
+    finally:
+        analytics_system.logger.remove(sink_id)
+
+    assert raised.value.__cause__ is exc
+    _assert_sanitized_records(records, "Failed to record user feedback")
 
 
 class _FailingImplicitAnalytics:
@@ -326,7 +403,7 @@ async def test_unified_feedback_implicit_personalization_skip_log_is_sanitized(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _InvalidPersonalizationStore:
-        def __init__(self, _user_id: str) -> None:
+        def __init__(self, _user_id: str, *, load_snapshot: bool) -> None:
             raise ValueError(f"backend exploded at {_SECRET_PATH}?token={_SECRET_TOKEN}")
 
     _install_personalization_module(monkeypatch, _InvalidPersonalizationStore)
@@ -336,16 +413,16 @@ async def test_unified_feedback_implicit_personalization_skip_log_is_sanitized(
     records, sink_id = _capture_log_records("DEBUG")
 
     try:
-        result = await system.record_implicit_interaction(
-            user_id=_SECRET_USER_ID,
-            query="reset auth",
-            doc_id="doc-1",
-            event_type="click",
-        )
+        with pytest.raises(analytics_system.PersonalizationPersistenceError):
+            await system.record_implicit_interaction(
+                user_id=_SECRET_USER_ID,
+                query="reset auth",
+                doc_id="doc-1",
+                event_type="click",
+            )
     finally:
         analytics_system.logger.remove(sink_id)
 
-    assert result is None
     _assert_sanitized_records(records, "Personalization store update skipped")
 
 
@@ -354,7 +431,7 @@ async def test_unified_feedback_implicit_personalization_failure_log_is_sanitize
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _BrokenPersonalizationStore:
-        def __init__(self, _user_id: str) -> None:
+        def __init__(self, _user_id: str, *, load_snapshot: bool) -> None:
             pass
 
         def record_event(self, **_kwargs: Any) -> None:
@@ -367,31 +444,27 @@ async def test_unified_feedback_implicit_personalization_failure_log_is_sanitize
     records, sink_id = _capture_log_records("DEBUG")
 
     try:
-        result = await system.record_implicit_interaction(
-            user_id=_SECRET_USER_ID,
-            query="reset auth",
-            doc_id="doc-1",
-            event_type="copy",
-        )
+        with pytest.raises(analytics_system.PersonalizationPersistenceError):
+            await system.record_implicit_interaction(
+                user_id=_SECRET_USER_ID,
+                query="reset auth",
+                doc_id="doc-1",
+                event_type="copy",
+            )
     finally:
         analytics_system.logger.remove(sink_id)
 
-    assert result is None
     _assert_sanitized_records(records, "Personalization store update failed")
 
 
 @pytest.mark.asyncio
 async def test_unified_feedback_implicit_outer_failure_log_is_sanitized(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path,
 ) -> None:
-    class _WorkingPersonalizationStore:
-        def __init__(self, _user_id: str) -> None:
-            pass
+    from tldw_Server_API.app.core.RAG.rag_service.user_personalization_store import UserPersonalizationStore
 
-        def record_event(self, **_kwargs: Any) -> None:
-            pass
-
-    _install_personalization_module(monkeypatch, _WorkingPersonalizationStore)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    path = UserPersonalizationStore(_SECRET_USER_ID).path
     system = UnifiedFeedbackSystem.__new__(UnifiedFeedbackSystem)
     system.enable_analytics = True
     system.analytics = _FailingImplicitAnalytics()
@@ -409,6 +482,7 @@ async def test_unified_feedback_implicit_outer_failure_log_is_sanitized(
         analytics_system.logger.remove(sink_id)
 
     assert result is None
+    assert path.is_file()
     _assert_sanitized_records(records, "Implicit interaction recording failed")
 
 

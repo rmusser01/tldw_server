@@ -10,10 +10,11 @@ import platform
 import re
 import sys
 import time
+import zipfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import contextmanager, suppress
 from ctypes.util import find_library as _ctypes_find_library
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 #
 # Third-party Imports
@@ -22,6 +23,10 @@ from loguru import logger
 
 from ...testing import env_flag_enabled, is_explicit_pytest_runtime, is_test_mode
 from ...Utils.torch_import_guard import safe_import_torch
+
+#
+# Local Imports
+from ..kokoro_voice_mix import KOKORO_ENGLISH_VOICES, blend_styles, describe_kokoro_voice, is_recipe, parse_recipe
 from ..phoneme_overrides import (
     PhonemeOverrideEntry,
     apply_overrides_to_text,
@@ -32,6 +37,7 @@ from ..phoneme_overrides import (
 )
 from ..tts_exceptions import (
     TTSGenerationError,
+    TTSInvalidInputError,
     TTSModelLoadError,
     TTSModelNotFoundError,
     TTSProviderNotConfiguredError,
@@ -39,10 +45,9 @@ from ..tts_exceptions import (
 from ..tts_resource_manager import get_resource_manager as _get_resource_manager
 from ..tts_validation import validate_tts_request
 from ..utils import hold_tts_engine, parse_bool, run_tts_blocking_next, tts_model_load_lock
-
-#
-# Local Imports
 from .base import AudioFormat, ProviderStatus, TTSAdapter, TTSCapabilities, TTSRequest, TTSResponse, VoiceInfo
+
+_ENGLISH_VOICE_RE = re.compile(r"^[ab][fm]_[a-z]+$")
 
 #
 #######################################################################################################################
@@ -107,6 +112,10 @@ def _capture_kokoro_repo_warning():
         yield
     finally:
         builtins.print = original_print
+
+
+if TYPE_CHECKING:
+    from ..streaming_audio_writer import AudioNormalizer
 
 
 class KokoroAdapter(TTSAdapter):
@@ -337,15 +346,16 @@ class KokoroAdapter(TTSAdapter):
         self.kokoro_pt_model = None  # KModel when using PyTorch backend
         self.kokoro_pt_pipelines = {}
         self.tokenizer = None
-        self.audio_normalizer = None
+        self.audio_normalizer: AudioNormalizer | None = None
         self._dynamic_voices: list[VoiceInfo] = []
 
-    def _ensure_audio_normalizer(self) -> None:
+    def _ensure_audio_normalizer(self) -> "AudioNormalizer":
         if self.audio_normalizer is not None:
-            return
+            return self.audio_normalizer
         from tldw_Server_API.app.core.TTS.streaming_audio_writer import AudioNormalizer
 
         self.audio_normalizer = AudioNormalizer()
+        return self.audio_normalizer
 
     def _model_is_loaded(self) -> bool:
         if self.use_onnx:
@@ -574,14 +584,13 @@ class KokoroAdapter(TTSAdapter):
             try:
                 resource_manager = await get_resource_manager()
                 if self.kokoro_instance:
-                    register_result = resource_manager.register_model(
+                    await self._register_managed_model(
+                        resource_manager,
                         provider=self.provider_name.lower(),
                         model_instance=self.kokoro_instance,
-                        cleanup_callback=self._cleanup_resources,
+                        cleanup_callback=self._model_slot_cleanup("kokoro_instance"),
                         model_key=f"onnx:{self.model_path}",
                     )
-                    if asyncio.iscoroutine(register_result):
-                        await register_result
             except _KOKORO_NONCRITICAL_EXCEPTIONS:
                 pass
 
@@ -642,7 +651,7 @@ class KokoroAdapter(TTSAdapter):
                 """Load the KModel and move it to its device, on the worker thread."""
                 model = KModel(repo_id=repo_id, config=config_path, model=self.model_path).eval()
                 if dev.startswith("cuda"):
-                    with suppress(_KOKORO_NONCRITICAL_EXCEPTIONS):
+                    with suppress(*_KOKORO_NONCRITICAL_EXCEPTIONS):
                         model = model.cuda()
                     return model
                 if dev == "mps":
@@ -659,14 +668,13 @@ class KokoroAdapter(TTSAdapter):
             try:
                 resource_manager = await get_resource_manager()
                 if self.kokoro_pt_model is not None:
-                    register_result = resource_manager.register_model(
+                    await self._register_managed_model(
+                        resource_manager,
                         provider=self.provider_name.lower(),
                         model_instance=self.kokoro_pt_model,
-                        cleanup_callback=self._cleanup_resources,
+                        cleanup_callback=self._model_slot_cleanup("kokoro_pt_model", self.kokoro_pt_pipelines.clear),
                         model_key=f"torch:{self.model_path}",
                     )
-                    if asyncio.iscoroutine(register_result):
-                        await register_result
             except _KOKORO_NONCRITICAL_EXCEPTIONS:
                 pass
             return True
@@ -678,7 +686,7 @@ class KokoroAdapter(TTSAdapter):
                     model = torch.jit.load(self.model_path, map_location=self.device)
                 except _KOKORO_NONCRITICAL_EXCEPTIONS:
                     model = torch.load(self.model_path, map_location=self.device)
-                with suppress(_KOKORO_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_KOKORO_NONCRITICAL_EXCEPTIONS):
                     model.eval()
                 return model
 
@@ -689,14 +697,13 @@ class KokoroAdapter(TTSAdapter):
                 try:
                     resource_manager = await get_resource_manager()
                     if self.model_pt is not None:
-                        register_result = resource_manager.register_model(
+                        await self._register_managed_model(
+                            resource_manager,
                             provider=self.provider_name.lower(),
                             model_instance=self.model_pt,
-                            cleanup_callback=self._cleanup_resources,
+                            cleanup_callback=self._model_slot_cleanup("model_pt"),
                             model_key=f"torch:{self.model_path}",
                         )
-                        if asyncio.iscoroutine(register_result):
-                            await register_result
                 except _KOKORO_NONCRITICAL_EXCEPTIONS:
                     pass
                 return True
@@ -750,7 +757,7 @@ class KokoroAdapter(TTSAdapter):
                 f"{self.provider_name} not initialized",
                 provider=self.provider_name
             )
-        if self._deferred_model_load and not self._model_is_loaded():
+        if not self._model_is_loaded():
             loaded = await self._ensure_model_loaded()
             if not loaded:
                 raise TTSProviderNotConfiguredError(
@@ -872,6 +879,7 @@ class KokoroAdapter(TTSAdapter):
 
         # Import StreamingAudioWriter for format conversion
         from tldw_Server_API.app.core.TTS.streaming_audio_writer import StreamingAudioWriter
+        from tldw_Server_API.app.core.TTS.waveform_streamer import stream_audio_chunks
         # Defer writer creation until first chunk to honor source SR
         writer = None
 
@@ -881,7 +889,7 @@ class KokoroAdapter(TTSAdapter):
             if self.use_onnx:
                 base_iter = self.kokoro_instance.create_stream(
                     text,
-                    voice=voice,
+                    voice=self._resolve_onnx_voice(voice),
                     speed=request.speed,
                     lang=lang
                 )
@@ -926,6 +934,8 @@ class KokoroAdapter(TTSAdapter):
                 except _KOKORO_NONCRITICAL_EXCEPTIONS:
                     pass
                 # Pick pipeline by Kokoro language code (e.g., 'a' for American, 'b' for British)
+                if is_recipe(voice_id):
+                    voice_id = parse_recipe(voice_id)[0].voice_id  # base voice decides language
                 lang_code = self._get_kpipeline_lang_code(voice_id if isinstance(voice_id, str) else "", lang)
                 key = lang_code
                 if key not in self.kokoro_pt_pipelines:
@@ -938,6 +948,13 @@ class KokoroAdapter(TTSAdapter):
                             device=str(self.device)
                         )
                 pipeline = self.kokoro_pt_pipelines[key]
+
+                def _load_pt_style(vid: str) -> Any:
+                    pt_file = os.path.join(self.voice_dir or "", f"{vid}.pt")
+                    return pipeline.load_voice(pt_file if self.voice_dir and os.path.exists(pt_file) else vid)
+
+                if is_recipe(voice):
+                    voice_path = self._resolve_voice_style(voice, _load_pt_style)
 
                 sync_iterator = iter(
                     pipeline(text, voice=voice_path, speed=request.speed, model=self.kokoro_pt_model)
@@ -976,7 +993,7 @@ class KokoroAdapter(TTSAdapter):
                 samples_chunk, sr_chunk = self._unpack_stream_item(item)
                 if samples_chunk is not None and len(samples_chunk) > 0:
                     # Heuristic de-duplication for providers that may repeat phrases
-                    with suppress(_KOKORO_NONCRITICAL_EXCEPTIONS):
+                    with suppress(*_KOKORO_NONCRITICAL_EXCEPTIONS):
                         samples_chunk = self._dedupe_repeated_audio(samples_chunk)
                     chunk_count += 1
 
@@ -993,21 +1010,19 @@ class KokoroAdapter(TTSAdapter):
                         )
 
                     # Normalize float32 samples to int16
-                    normalized_chunk = self.audio_normalizer.normalize(
+                    normalized_chunk = self._ensure_audio_normalizer().normalize(
                         samples_chunk,
                         target_dtype=np.int16
                     )
 
                     # Write chunk and get encoded bytes
-                    encoded_bytes = writer.write_chunk(normalized_chunk)
-                    if encoded_bytes:
+                    async for encoded_bytes in stream_audio_chunks(writer, normalized_chunk):
                         yield encoded_bytes
                         logger.debug(f"{self.provider_name}: Yielded chunk {chunk_count}, {len(encoded_bytes)} bytes")
 
             # Finalize stream
             if writer is not None:
-                final_bytes = writer.write_chunk(finalize=True)
-                if final_bytes:
+                async for final_bytes in stream_audio_chunks(writer, finalize=True):
                     yield final_bytes
                     logger.debug(f"{self.provider_name}: Yielded final chunk, {len(final_bytes)} bytes")
 
@@ -1032,6 +1047,7 @@ class KokoroAdapter(TTSAdapter):
     ) -> bytes:
         """Generate complete audio from Kokoro"""
         if self.use_onnx:
+            onnx_voice = self._resolve_onnx_voice(voice)
             # Use synchronous Kokoro.create in a worker thread and post-process
             import asyncio as _asyncio
             loop = _asyncio.get_event_loop()
@@ -1039,7 +1055,7 @@ class KokoroAdapter(TTSAdapter):
                 None,
                 self.kokoro_instance.create,  # type: ignore[arg-type]
                 text,
-                voice,
+                onnx_voice,
                 float(request.speed),
                 lang,
             )
@@ -1065,7 +1081,7 @@ class KokoroAdapter(TTSAdapter):
                 channels=1,
             )
             try:
-                normalized = self.audio_normalizer.normalize(samples, target_dtype=np.int16)  # type: ignore[arg-type]
+                normalized = self._ensure_audio_normalizer().normalize(samples, target_dtype=np.int16)
                 first = writer.write_chunk(normalized) or b""
                 final = writer.write_chunk(finalize=True) or b""
                 if request.format == AudioFormat.PCM:
@@ -1251,8 +1267,8 @@ class KokoroAdapter(TTSAdapter):
         - "af_bella(2)+af_sky(1)" -> mixed voice
         """
         # Check if it's a mixed voice pattern
-        if "+" in voice and "(" in voice:
-            # This is a mixed voice, return as-is for Kokoro to handle
+        if is_recipe(voice):
+            # Voice recipe; validated and blended downstream
             return voice
 
         # Accept known voices (static or dynamically discovered)
@@ -1264,6 +1280,7 @@ class KokoroAdapter(TTSAdapter):
             return voice
 
         # Map generic voice names to Kokoro voices when unknown
+        logger.warning(f"Unknown Kokoro voice '{voice}'; falling back to a default voice")
         voice = self.map_voice(voice)
 
         return voice
@@ -1310,75 +1327,89 @@ class KokoroAdapter(TTSAdapter):
             return samples
 
     def _load_dynamic_voices(self) -> None:
-        """Load voices from voices.json and merge with static voices.
+        """Discover installed English voices and merge with static voices.
 
-        Expected JSON structure (array of entries):
-        [{"id": "af_bella", "name": "Bella", "gender": "female", "language": "en-us", "description": "..."}, ...]
+        Sources: an ONNX voice bundle (.bin/.npz), a directory of .bin/.pt files,
+        or (legacy) a JSON list of voice entries. PyTorch installs with no voice
+        files fall back to the known English voice list. Rebuilt on every call.
         """
         path = self.voices_json
-        if not path or not os.path.exists(path):
-            return
+        if not self.use_onnx and self.voice_dir and os.path.isdir(self.voice_dir):
+            # Match the directory used by the PyTorch loader, even if the
+            # shared configuration also points at an ONNX bundle.
+            path = self.voice_dir
+        static_ids = set(self.VOICES.keys())
         dyn: list[VoiceInfo] = []
-        existing_ids = set(self.VOICES.keys()) | {v.id for v in self._dynamic_voices}
+        found: set[str] = set()
+
+        def _add(vid: str) -> None:
+            if vid and vid not in static_ids and vid not in found and _ENGLISH_VOICE_RE.match(vid):
+                found.add(vid)
+                dyn.append(VoiceInfo(id=vid, **describe_kokoro_voice(vid)))
+
         try:
-            if os.path.isdir(path):
+            if path and os.path.isfile(path) and path.endswith((".bin", ".npz")):
+                with np.load(path) as bundle:
+                    for vid in bundle.files:
+                        _add(vid)
+            elif path and os.path.isdir(path):
                 # v1.0 layout: voices directory containing *.bin (ONNX) or *.pt (PyTorch) files
-                for fname in os.listdir(path):
-                    if not (fname.endswith('.bin') or fname.endswith('.pt')):
-                        continue
-                    vid = os.path.splitext(fname)[0]
-                    if not vid or vid in existing_ids:
-                        continue
-                    # Heuristic language by prefix like 'af_', 'am_', 'bf_', 'bm_', 'zf_', 'zm_', etc.
-                    lang = 'en'
-                    try:
-                        if vid.startswith('a'):
-                            lang = 'en-us'
-                        elif vid.startswith('b'):
-                            lang = 'en-gb'
-                    except _KOKORO_NONCRITICAL_EXCEPTIONS:
-                        pass
-                    vinfo = VoiceInfo(
-                        id=vid,
-                        name=vid,
-                        gender=None,
-                        language=lang,
-                        description='Kokoro voice profile'
-                    )
-                    dyn.append(vinfo)
-                    existing_ids.add(vid)
-                self._dynamic_voices = dyn
-                return
-        except _KOKORO_NONCRITICAL_EXCEPTIONS:
-            # Fall back to JSON parsing
-            pass
-        # JSON file layout (legacy)
-        try:
-            import json
-            with open(path, encoding='utf-8') as f:
-                data = json.load(f)
-            entries = data["voices"] if isinstance(data, dict) and "voices" in data else data
-            if not isinstance(entries, list):
-                return
-            for entry in entries:
-                try:
-                    vid = str(entry.get("id") or entry.get("voice_id") or "").strip()
-                    if not vid or vid in existing_ids:
-                        continue
-                    vinfo = VoiceInfo(
-                        id=vid,
-                        name=str(entry.get("name") or vid),
-                        gender=entry.get("gender"),
-                        language=str(entry.get("language") or "en"),
-                        description=entry.get("description")
-                    )
-                    dyn.append(vinfo)
-                    existing_ids.add(vid)
-                except _KOKORO_NONCRITICAL_EXCEPTIONS:
-                    continue
-            self._dynamic_voices = dyn
-        except _KOKORO_NONCRITICAL_EXCEPTIONS:
-            return
+                for fname in sorted(os.listdir(path)):
+                    if fname.endswith((".bin", ".pt")):
+                        _add(os.path.splitext(fname)[0])
+            elif path and os.path.exists(path):
+                # JSON file layout (legacy)
+                import json
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                entries = data["voices"] if isinstance(data, dict) and "voices" in data else data
+                if isinstance(entries, list):
+                    for entry in entries:
+                        try:
+                            vid = str(entry.get("id") or entry.get("voice_id") or "").strip()
+                            if not vid or vid in static_ids or vid in found:
+                                continue
+                            found.add(vid)
+                            dyn.append(VoiceInfo(
+                                id=vid,
+                                name=str(entry.get("name") or vid),
+                                gender=entry.get("gender"),
+                                language=str(entry.get("language") or "en"),
+                                description=entry.get("description"),
+                            ))
+                        except _KOKORO_NONCRITICAL_EXCEPTIONS:
+                            continue
+        except (*_KOKORO_NONCRITICAL_EXCEPTIONS, EOFError, zipfile.BadZipFile) as e:
+            logger.warning(f"Kokoro voice discovery failed for {path}: {e}")
+        if not dyn and not self.use_onnx:
+            for vid in KOKORO_ENGLISH_VOICES:
+                _add(vid)
+        self._dynamic_voices = dyn
+
+    def _resolve_voice_style(self, voice: str, load_style: Callable[[str], Any]) -> Any:
+        """Return ``voice`` unchanged, or the blended style when it is a recipe."""
+        if not is_recipe(voice):
+            return voice
+        terms = parse_recipe(voice, self.known_voice_ids())
+
+        def _load(vid: str) -> Any:
+            try:
+                return load_style(vid)
+            except KeyError:
+                raise TTSInvalidInputError(
+                    f"Voice '{vid}' is not available in the loaded Kokoro voice bundle",
+                    provider=self.provider_name,
+                ) from None
+
+        return blend_styles(terms, _load)
+
+    def _resolve_onnx_voice(self, voice: str) -> Any:
+        style = self._resolve_voice_style(voice, lambda vid: self.kokoro_instance.voices[vid])
+        return np.asarray(style, dtype=np.float32) if is_recipe(voice) else style
+
+    def known_voice_ids(self) -> set[str]:
+        """IDs of the static voices plus discovered installed voices."""
+        return set(self.VOICES) | {v.id for v in self._dynamic_voices}
 
     def _get_language_from_voice(self, voice: str) -> str:
         """Get language code from voice ID"""
@@ -1557,7 +1588,7 @@ class KokoroAdapter(TTSAdapter):
             text = text.replace('‘', "'").replace('’', "'")
 
         # Insert periodic pause tags to keep very long inputs paced
-        with suppress(_KOKORO_NONCRITICAL_EXCEPTIONS):
+        with suppress(*_KOKORO_NONCRITICAL_EXCEPTIONS):
             text = self._insert_pause_tags(text, words_between=self.pause_interval_words, pause_tag=self.pause_tag)
 
         return text

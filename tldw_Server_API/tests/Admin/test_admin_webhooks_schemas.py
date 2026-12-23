@@ -87,17 +87,13 @@ def test_patch_requires_at_least_one_non_null_recognized_field() -> None:
         with pytest.raises(ValidationError):
             WebhookPatchRequest.model_validate(payload)
 
-    same_value_candidate = WebhookPatchRequest.model_validate(
-        {"description": "Incident receiver"}
-    )
+    same_value_candidate = WebhookPatchRequest.model_validate({"description": "Incident receiver"})
     assert same_value_candidate.model_fields_set == {"description"}
 
 
 @pytest.mark.unit
 def test_registration_response_is_redacted_and_uses_numeric_identity() -> None:
-    registration = AdminWebhookRegistrationResponse.model_validate(
-        _registration_payload()
-    )
+    registration = AdminWebhookRegistrationResponse.model_validate(_registration_payload())
 
     assert isinstance(registration.id, int)
     assert isinstance(registration.created_at, datetime)
@@ -208,6 +204,7 @@ def test_status_schema_exposes_rollback_state_without_artifact_paths() -> None:
                     "processing": 0,
                     "retry_wait": 0,
                 },
+                "oldest_nonterminal_age_seconds": None,
                 "acquisition_ready": False,
                 "acquisition_reason_code": "mode_migrate",
                 "delivery_capability_ready": False,

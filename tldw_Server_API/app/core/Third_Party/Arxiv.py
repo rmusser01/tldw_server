@@ -8,7 +8,9 @@ from urllib.parse import quote_plus, urlencode
 
 from bs4 import BeautifulSoup, FeatureNotFound
 
-from tldw_Server_API.app.core.http_client import fetch
+from tldw_Server_API.app.core.exceptions import NetworkError, ThirdPartyHTTPStatusError
+from tldw_Server_API.app.core.http_client import RetryPolicy, fetch
+from tldw_Server_API.app.core.Third_Party._http_helpers import ProviderHTTPError, check_provider_status
 
 _ARXIV_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
@@ -100,13 +102,22 @@ def search_arxiv_custom_api(query: Optional[str], author: Optional[str], year: O
         return None, 0, error_msg
 
 
-def fetch_arxiv_xml(paper_id: str) -> Optional[str]:
-    base_url = "https://export.arxiv.org/api/query?id_list="
+def _fetch_arxiv_xml(paper_id: str, *, retry: RetryPolicy | None = None) -> str:
+    """Fetch an entry feed, preserving upstream status for metadata lookups."""
+    response = fetch(
+        method="GET", url="https://export.arxiv.org/api/query?id_list=" + paper_id,
+        timeout=10, request_slot=_arxiv_request_slot, retry=retry,
+    )
     try:
-        r = fetch(method="GET", url=base_url + paper_id, timeout=10, request_slot=_arxiv_request_slot)
-        if r.status_code >= 400:
-            return None
-        return r.text
+        check_provider_status(response)
+        return response.text
+    finally:
+        response.close()
+
+
+def fetch_arxiv_xml(paper_id: str) -> Optional[str]:
+    try:
+        return _fetch_arxiv_xml(paper_id)
     except _ARXIV_NONCRITICAL_EXCEPTIONS:
         print("**Error fetching arXiv XML.**")
         return None
@@ -245,7 +256,7 @@ def convert_xml_to_markdown(xml_content: str) -> tuple[str, Optional[str], list[
     return markdown, title, authors, categories
 
 
-def get_arxiv_by_id(paper_id: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+def get_arxiv_by_id(paper_id: str, *, retry: RetryPolicy | None = None) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """Fetch a single arXiv entry by its arXiv ID using export API and normalize to ArxivPaper shape.
 
     Returns (item_dict, error_message). item_dict keys match ArxivPaper schema: id, title, authors,
@@ -254,7 +265,7 @@ def get_arxiv_by_id(paper_id: str) -> tuple[Optional[dict[str, Any]], Optional[s
     try:
         if not paper_id or not str(paper_id).strip():
             return None, "Paper ID cannot be empty"
-        xml_text = fetch_arxiv_xml(paper_id)
+        xml_text = _fetch_arxiv_xml(paper_id, retry=retry)
         if not xml_text:
             return None, None  # treat as not found
         try:
@@ -265,7 +276,11 @@ def get_arxiv_by_id(paper_id: str) -> tuple[Optional[dict[str, Any]], Optional[s
             return None, None
         # parse_arxiv_feed already returns dict with required keys
         return parsed[0], None
-    except _ARXIV_NONCRITICAL_EXCEPTIONS:
+    except ThirdPartyHTTPStatusError as exc:
+        if exc.status_code == 404:
+            return None, None
+        return None, ProviderHTTPError("arXiv", exc)
+    except (*_ARXIV_NONCRITICAL_EXCEPTIONS, NetworkError):
         return None, "Failed to fetch arXiv paper."
 
 #

@@ -13,7 +13,7 @@ SourceType = Literal["rss", "site", "forum"]  # forums are feature-flagged for P
 WatchlistDomain = Literal["cti_osint", "news", "sports", "culture", "creator", "general"]
 WatchlistStatus = Literal["active", "paused", "archived"]
 WatchlistPriority = Literal["low", "medium", "high", "critical"]
-WatchlistContentAlertRuleKind = Literal["keyword", "regex", "descriptor", "classification", "entity", "ioc", "cve"]
+WatchlistContentAlertRuleKind = Literal["keyword", "phrase", "regex", "descriptor", "classification", "entity", "ioc", "cve"]
 WatchlistContentAlertMatchMode = Literal["contains", "exact", "regex"]
 WatchlistContentAlertSeverity = Literal["info", "low", "medium", "high", "critical"]
 WatchlistContentAlertStatus = Literal["unread", "read", "dismissed"]
@@ -102,8 +102,106 @@ class WatchlistSummary(BaseModel):
     feeds: int
     feed_problems: int = Field(description="Feeds that are failing, paused or only partly readable.")
     monitors: int
-    failing_monitors: int = Field(description="Active monitors whose latest run failed.")
+    failing_monitors: int = Field(description="Active monitors whose latest run failed or ended partial.")
     next_run_at: str | None = None
+
+
+class WatchlistsOverviewSourcesSummary(BaseModel):
+    total: int = 0
+    active: int = 0
+    healthy: int = 0
+    degraded: int = Field(default=0, description="Active sources reporting error, partial, backoff, or degraded status.")
+    paused: int = Field(
+        default=0,
+        description="Auto-paused sources (ADR-116 status 'paused'/'paused:<code>'), excluded from inactive.",
+    )
+    inactive: int = Field(default=0, description="Manually disabled sources (inactive and not auto-paused).")
+    unknown: int = 0
+
+
+class WatchlistsOverviewNextActiveJob(BaseModel):
+    id: int
+    name: str | None = None
+    next_run_at: str | None = None
+    timezone: str = "UTC"
+
+
+class WatchlistsOverviewJobsSummary(BaseModel):
+    total: int = 0
+    active: int = 0
+    without_schedule: int = Field(
+        default=0,
+        description="Active scheduled monitors missing a valid next_run_at.",
+    )
+    next_run_at: str | None = None
+    next_active_job: WatchlistsOverviewNextActiveJob | None = None
+
+
+class WatchlistsOverviewProblemRun(BaseModel):
+    id: int
+    job_id: int
+    job_name: str | None = None
+    status: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    stats: dict[str, Any] | None = None
+    error_msg: str | None = None
+
+
+class WatchlistsOverviewPausedSource(BaseModel):
+    id: int
+    name: str
+    url: str
+    source_type: str = "rss"
+    active: bool = False
+    status: str | None = None
+    consec_errors: int = 0
+    last_scraped_at: str | None = None
+    updated_at: str | None = None
+
+
+class WatchlistsOverviewRunsSummary(BaseModel):
+    total: int = 0
+    running: int = 0
+    pending: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    partial: int = 0
+    recent_failed: int = 0
+    recent_partial: int = 0
+    recent_source_error_runs: int = 0
+    source_error_runs: int = 0
+    recent_problem_runs: list[WatchlistsOverviewProblemRun] = Field(default_factory=list)
+
+
+class WatchlistsOverviewOutputsSummary(BaseModel):
+    total: int = 0
+    expired: int = 0
+    delivery_issues: int = 0
+    audio_issues: int = 0
+    attention: int = Field(
+        default=0,
+        description="Deduplicated count of recent outputs with expired, delivery, or audio attention issues.",
+    )
+
+
+class WatchlistsOverviewAlertsSummary(BaseModel):
+    unread: int = 0
+
+
+class WatchlistsOverviewItemsSummary(BaseModel):
+    unread: int = 0
+
+
+class WatchlistsOverviewSummaryResponse(BaseModel):
+    watchlist_id: int | None = None
+    sources: WatchlistsOverviewSourcesSummary = Field(default_factory=WatchlistsOverviewSourcesSummary)
+    paused_sources: list[WatchlistsOverviewPausedSource] = Field(default_factory=list)
+    jobs: WatchlistsOverviewJobsSummary = Field(default_factory=WatchlistsOverviewJobsSummary)
+    runs: WatchlistsOverviewRunsSummary = Field(default_factory=WatchlistsOverviewRunsSummary)
+    outputs: WatchlistsOverviewOutputsSummary = Field(default_factory=WatchlistsOverviewOutputsSummary)
+    alerts: WatchlistsOverviewAlertsSummary = Field(default_factory=WatchlistsOverviewAlertsSummary)
+    items: WatchlistsOverviewItemsSummary = Field(default_factory=WatchlistsOverviewItemsSummary)
 
 
 class WatchlistContainer(BaseModel):
@@ -266,6 +364,17 @@ class WatchlistContentAlertList(BaseModel):
         return _default_offset_pagination_aliases(self)
 
 
+class WatchlistContentAlertMarkAllReadRequest(BaseModel):
+    severity: WatchlistContentAlertSeverity | None = None
+    rule_id: int | None = Field(default=None, ge=1)
+    source_id: int | None = Field(default=None, ge=1)
+    q: str | None = Field(default=None, max_length=200)
+
+
+class WatchlistContentAlertMarkAllReadResponse(BaseModel):
+    updated: int = Field(..., ge=0)
+
+
 class SourceCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     url: AnyUrl
@@ -316,9 +425,15 @@ class Source(BaseModel):
     updated_at: str
 
 
+class SourceCreateResponse(Source):
+    was_created: bool
+    was_attached: bool
+
+
 class SourcesListResponse(BaseModel):
     items: list[Source]
     total: int
+    paused_count: int = Field(default=0, ge=0, description="Total auto-paused feeds in the current scope across all pages")
     pagination: OffsetPaginationMeta
     has_more: bool | None = Field(default=None, description="Alias for pagination.has_more")
     next_offset: int | None = Field(default=None, ge=0, description="Alias for pagination.next_offset")
@@ -342,6 +457,10 @@ class WatchlistDeleteResponse(ReversibleDeleteResponse):
     watchlist_id: int
 
 
+class WatchlistOutputDeleteResponse(ReversibleDeleteResponse):
+    output_id: int
+
+
 class SourceSeenStats(BaseModel):
     source_id: int
     user_id: int
@@ -349,7 +468,16 @@ class SourceSeenStats(BaseModel):
     latest_seen_at: str | None = None
     defer_until: str | None = None
     consec_not_modified: int | None = None
+    consec_errors: int = Field(default=0, description="Failed checks in a row.")
+    last_success_at: str | None = Field(default=None, description="Last check that reached the feed.")
     recent_keys: list[str] = Field(default_factory=list)
+
+    @field_validator("last_success_at", mode="before")
+    @classmethod
+    def _coerce_last_success_at(cls, value: object) -> object:
+        if isinstance(value, datetime):
+            return value.isoformat()
+        return value
 
 
 class SourceSeenResetResponse(BaseModel):
@@ -365,6 +493,11 @@ class SourcesCheckNowRequest(BaseModel):
         min_length=1,
         max_length=200,
         description="One or more source IDs to manually check now.",
+    )
+    watchlist_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Optional Watchlist ID to attribute manual refresh items and runs to.",
     )
 
 
@@ -397,6 +530,8 @@ class SourcesBulkCreateItem(BaseModel):
     status: Literal["created", "error"]
     error: str | None = None
     source_type: SourceType | None = None
+    was_created: bool | None = None
+    was_attached: bool | None = None
 
 
 class SourcesBulkCreateResponse(BaseModel):
@@ -423,6 +558,7 @@ class Group(BaseModel):
     name: str
     description: str | None = None
     parent_group_id: int | None = None
+    source_count: int = Field(default=0, ge=0)
 
 
 class GroupsListResponse(BaseModel):
@@ -484,6 +620,7 @@ class WatchlistSchedulePreviewRequest(BaseModel):
 class WatchlistSchedulePreviewResponse(BaseModel):
     next_run_at: datetime | None
     following_run_at: datetime | None
+    next_runs: list[datetime] = Field(default_factory=list)
 
 
 class JobUpdateRequest(BaseModel):
@@ -794,6 +931,7 @@ class ScrapedItemBatchScope(BaseModel):
     run_id: int | None = Field(default=None, ge=1)
     job_id: int | None = Field(default=None, ge=1)
     source_id: int | None = Field(default=None, ge=1)
+    group_id: int | None = Field(default=None, ge=1)
     status: str | None = None
     reviewed: bool | None = None
     queued_for_briefing: bool | None = None
@@ -1394,6 +1532,8 @@ class WatchlistTemplateSummary(BaseModel):
     composer_schema_version: str | None = None
     composer_sync_hash: str | None = None
     composer_sync_status: Literal["in_sync", "needs_repair", "recovered_from_code"] | None = None
+    is_published: bool = False
+    read_only: bool = False
 
 
 class WatchlistTemplateDetail(WatchlistTemplateSummary):
@@ -1674,4 +1814,3 @@ class StarterListApplyResponse(BaseModel):
     sources_existing: int
     sources: list[Source]
     monitor_job: Job | None = None
-

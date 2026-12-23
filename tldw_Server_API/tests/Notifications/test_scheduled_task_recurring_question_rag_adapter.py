@@ -3,8 +3,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 from tldw_Server_API.app.api.v1.schemas.rag_schemas_unified import UnifiedRAGResponse
+from tldw_Server_API.app.core.Embeddings.provider_runtime import is_embeddings_refusal
 from tldw_Server_API.app.core.Scheduled_Tasks.recurring_question_rag_adapter import (
     RecurringQuestionRAGError,
     build_rag_request_from_definition,
@@ -120,3 +122,47 @@ async def test_execute_recurring_question_rag_classifies_synthesized_and_evidenc
     assert evidence_only.outcome == "finding"  # nosec B101
     assert evidence_only.answer_mode == "evidence_only"  # nosec B101
     assert evidence_only.answer is None  # nosec B101
+
+
+_DENIED = HTTPException(
+    status_code=403,
+    detail={"error_code": "model_denied", "message": "The selected model is disabled by administrator policy."},
+)
+
+
+_STORE_OUTAGE = HTTPException(
+    status_code=503,
+    detail={
+        "error_code": "credential_store_unavailable",
+        "message": "Provider credential storage is temporarily unavailable.",
+    },
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (_DENIED, ("model_denied", False)),
+        (_STORE_OUTAGE, ("credential_store_unavailable", True)),  # an outage retries, as before K
+        (RuntimeError("rag down"), ("rag_unavailable", True)),
+    ],
+    ids=["embeddings_refusal", "store_outage", "other_failure"],
+)
+async def test_execute_recurring_question_rag_retries_only_what_a_retry_can_fix(failure, expected):
+    request = build_rag_request_from_definition(
+        _definition(),
+        scope_snapshot={"mode": "sources", "sources": ["media_db"]},
+        finding_policy={"preset": "balanced_findings"},
+        generation_mode="optional",
+    )
+
+    async def _failing(_request):
+        raise failure
+
+    with pytest.raises(RecurringQuestionRAGError) as caught:
+        await execute_recurring_question_rag(request, rag_executor=_failing)
+
+    assert (caught.value.code, caught.value.retryable) == expected  # nosec B101
+    assert is_embeddings_refusal(_DENIED)  # nosec B101 - the refusal an admin-denied embedding model raises
+    assert is_embeddings_refusal(_STORE_OUTAGE)  # nosec B101 - and the one an unreadable override store raises

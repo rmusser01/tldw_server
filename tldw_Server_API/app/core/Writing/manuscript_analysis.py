@@ -2,11 +2,16 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Annotated, Any, Literal
+
+from pydantic import Field, TypeAdapter
+from typing_extensions import TypedDict
 
 from loguru import logger
 
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import (
+    LLMPolicyRefusal, LLMQuotaExceededError, ManuscriptAnalysisUnavailable, StructuredOutputSchemaError,
+)
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
 
 
@@ -62,6 +67,54 @@ _SYSTEM_MESSAGE = (
 )
 
 
+_Score = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+
+
+class _Pacing(TypedDict, total=False):
+    pacing: _Score
+    tension: _Score
+    atmosphere: _Score
+    engagement: _Score
+    assessment: str
+    beats: list[str]
+
+
+class _PlotHole(TypedDict):
+    title: str
+    description: str
+    severity: Literal["low", "medium", "high", "critical"]
+    location_hint: str
+
+
+class _PlotHoles(TypedDict, total=False):
+    plot_holes: list[_PlotHole]
+    inconsistencies: list[str]
+
+
+class _CharacterIssue(TypedDict):
+    character_name: str
+    issue: str
+    severity: Literal["low", "medium", "high"]
+
+
+class _WorldIssue(TypedDict):
+    entity_name: str
+    issue: str
+    severity: str
+
+
+class _Consistency(TypedDict, total=False):
+    character_issues: list[_CharacterIssue]
+    world_issues: list[_WorldIssue]
+    timeline_issues: list[str]
+    overall_score: _Score
+
+
+_PACING_RESULT = TypeAdapter(_Pacing)
+_PLOT_RESULT = TypeAdapter(_PlotHoles)
+_CONSISTENCY_RESULT = TypeAdapter(_Consistency)
+
+
 async def analyze_pacing(
     text: str,
     *,
@@ -71,6 +124,7 @@ async def analyze_pacing(
     """Analyze pacing, tension, atmosphere of text."""
     return await _run_structured_analysis(
         PACING_PROMPT.format(text=text[:8000]),
+        validator=_PACING_RESULT,
         provider=provider,
         model=model,
     )
@@ -91,6 +145,7 @@ async def analyze_plot_holes(
             characters=characters[:2000],
             world_info=world_info[:2000],
         ),
+        validator=_PLOT_RESULT,
         provider=provider,
         model=model,
     )
@@ -111,6 +166,7 @@ async def analyze_consistency(
             characters=characters[:2000],
             world_info=world_info[:2000],
         ),
+        validator=_CONSISTENCY_RESULT,
         provider=provider,
         model=model,
     )
@@ -119,6 +175,7 @@ async def analyze_consistency(
 async def _run_structured_analysis(
     prompt: str,
     *,
+    validator: TypeAdapter,
     provider: str | None = None,
     model: str | None = None,
 ) -> dict[str, Any]:
@@ -127,7 +184,7 @@ async def _run_structured_analysis(
         from tldw_Server_API.app.core.Chat.chat_service import perform_chat_api_call_async
     except ImportError:
         logger.warning("Chat service not available for manuscript analysis")
-        return {"error": "LLM service unavailable"}
+        raise ManuscriptAnalysisUnavailable("Analysis service unavailable") from None
 
     kwargs: dict[str, Any] = {
         "messages": [{"role": "user", "content": prompt}],
@@ -139,24 +196,27 @@ async def _run_structured_analysis(
     if model:
         kwargs["model"] = model
 
-    content: str = ""
     try:
         response = await perform_chat_api_call_async(**kwargs, llm_surface="writing.manuscript")
-        raise_if_content_filtered(response)  # a refused answer is not stored as an analysis
-        content = _extract_content(response)
-        content = _strip_markdown_fences(content)
-        return json.loads(content)
-    except json.JSONDecodeError:
-        logger.warning("Failed to parse analysis JSON response")
-        return {"error": "Failed to parse LLM response", "raw": content[:500] if content else ""}
+        raise_if_content_filtered(response)
     except (LLMQuotaExceededError, LLMPolicyRefusal):
-        raise  # the user's limit (402) or a moderation refusal (400): not stored as a failed analysis
-    except Exception:
-        logger.exception("Analysis LLM call failed")
-        return {
-            "error": "analysis_failed",
-            "message": "Analysis service unavailable",
-        }
+        raise
+    except Exception as exc:  # noqa: BLE001 - provider adapters have heterogeneous transport errors
+        logger.bind(error_type=type(exc).__name__).warning("Manuscript analysis provider call failed")
+        raise ManuscriptAnalysisUnavailable("Analysis service unavailable") from None
+
+    try:
+        content = _strip_markdown_fences(_extract_content(response))
+        result = json.loads(content)
+        # Accept partial results with recognized fields and preserve extra provider metadata.
+        if not validator.validate_python(result, strict=True) or "error" in result:
+            raise ValueError("No successful manuscript analysis fields")
+        # Reject non-finite numbers or invalid Unicode in additional fields, too.
+        json.dumps(result, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as exc:
+        logger.bind(error_type=type(exc).__name__).warning("Invalid manuscript analysis provider output")
+        raise StructuredOutputSchemaError("Provider returned an invalid manuscript analysis") from None
+    return result
 
 
 def _extract_content(response: Any) -> str:

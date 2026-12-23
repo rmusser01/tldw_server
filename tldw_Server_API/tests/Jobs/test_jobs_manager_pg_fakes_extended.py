@@ -35,7 +35,7 @@ class FakePGCursor:
             self._fetch_rows = [dict(row) for job_id, row in self.jobs.items() if job_id in ids]
             return self
         # Idempotent insert returning * (first insert returns a row, later returns None)
-        if "ON CONFLICT (domain, queue, job_type, idempotency_key) DO NOTHING RETURNING *" in s:
+        if "ON CONFLICT (" in s and "DO NOTHING RETURNING *" in s:
             # params: uuid, identity, payload, immutable execution controls, scheduling, trace context
             domain = params[1]
             queue = params[2]
@@ -43,10 +43,10 @@ class FakePGCursor:
             # batch_group was added ahead of idempotency_key; keep indices aligned with manager.py
             idem = params[7]
             # build a key
-            key = (domain, queue, job_type, idem)
+            key = (domain, queue, job_type, idem, params[4])
             # If not present, insert and return row
             for j in self.jobs.values():
-                if (j.get("domain"), j.get("queue"), j.get("job_type"), j.get("idempotency_key")) == key:
+                if (j.get("domain"), j.get("queue"), j.get("job_type"), j.get("idempotency_key"), j.get("owner_user_id")) == key:
                     # already exists: return None
                     self._fetch_buffer = None
                     return
@@ -57,6 +57,7 @@ class FakePGCursor:
                 "queue": queue,
                 "job_type": job_type,
                 "idempotency_key": idem,
+                "owner_user_id": params[4],
                 "status": "queued",
                 "priority": int(params[9]),
                 "expired_lease_policy": params[11],
@@ -69,9 +70,10 @@ class FakePGCursor:
             return
         # Lookup by idempotency
         if "SELECT * FROM jobs WHERE domain = %s AND queue = %s AND job_type = %s AND idempotency_key = %s" in s:
-            dom, que, jt, idem = params
+            dom, que, jt, idem = params[:4]
+            owner = params[4] if len(params) > 4 else None
             for j in self.jobs.values():
-                if (j.get("domain"), j.get("queue"), j.get("job_type"), j.get("idempotency_key")) == (dom, que, jt, idem):
+                if (j.get("domain"), j.get("queue"), j.get("job_type"), j.get("idempotency_key"), j.get("owner_user_id")) == (dom, que, jt, idem, owner):
                     self._fetch_buffer = j
                     return
             self._fetch_buffer = None
@@ -277,7 +279,7 @@ def test_pg_idempotent_create_uses_current_request_context_for_job_created_event
         queue="default",
         job_type="x",
         payload={},
-        owner_user_id=None,
+        owner_user_id="owner-1",
         idempotency_key="K",
         request_id="new-request",
         trace_id="new-trace",
@@ -339,7 +341,7 @@ def test_pg_idempotent_replay_side_effects_use_current_event_context(monkeypatch
         queue="default",
         job_type="x",
         payload={},
-        owner_user_id=None,
+        owner_user_id="owner-1",
         idempotency_key="K",
         request_id="new-request",
         trace_id="new-trace",

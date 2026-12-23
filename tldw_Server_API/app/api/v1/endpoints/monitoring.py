@@ -11,21 +11,23 @@ import json
 import os
 import sqlite3
 from datetime import datetime, timezone
-from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from loguru import logger
 
+import tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB as _TopicMonitoring_DB
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
+    RequireRole,
     get_auth_principal,
     require_api_key_scope,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.monitoring_schemas import (
     AlertItem,
     AlertsListResponse,
     MarkReadResponse,
+    MetricHistoryResponse,
     NotificationSettings,
     NotificationSettingsUpdate,
     NotificationTestRequest,
@@ -37,6 +39,7 @@ from tldw_Server_API.app.api.v1.schemas.monitoring_schemas import (
     WatchlistsReloadResponse,
     WatchlistUpsertResponse,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE, SYSTEM_LOGS
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
@@ -49,13 +52,15 @@ from tldw_Server_API.app.core.Monitoring.notification_service import (
     notification_file_opener,
     sanitize_notification_payload,
 )
-from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import get_topic_monitoring_service
+from tldw_Server_API.app.core.Monitoring.topic_monitoring_service import (
+    get_topic_monitoring_service,
+    resolve_monitoring_alerts_db_path,
+)
 from tldw_Server_API.app.core.testing import is_test_mode as _is_test_mode
 from tldw_Server_API.app.services.admin_monitoring_alerts_service import (
     build_alert_identity,
     merge_runtime_alert_with_overlay,
 )
-import tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB as _TopicMonitoring_DB
 
 # Cached TopicMonitoringDB instance (initialized on first use).
 _TOPIC_MONITORING_DB: TopicMonitoringDB | None = None
@@ -66,18 +71,34 @@ router = APIRouter(
 )
 
 
-def _find_project_root(start: Path) -> Path | None:
-    """Best-effort search for the repository root starting from a file/dir path."""
-    start_dir = start if start.is_dir() else start.parent
+@router.get("/monitoring/metrics", response_model=MetricHistoryResponse, response_model_exclude_none=True, tags=["monitoring"])
+async def get_metric_history(
+    start: datetime,
+    end: datetime,
+    granularity: Literal["1m", "5m", "15m", "1h", "6h", "1d"],
+    series: Literal["all", "queue_depth"] = "all",
+    principal: AuthPrincipal = Depends(get_auth_principal),
+) -> MetricHistoryResponse:
+    """Read observations in [start, end); queue depth uses the global Jobs stats guard."""
+    from tldw_Server_API.app.api.v1.API_Deps.jobs_admin_deps import _enforce_domain_scope_unified
+    from tldw_Server_API.app.core.Metrics.monitoring_history import GRANULARITY_SECONDS, metric_history
 
-    for candidate in (start_dir, *start_dir.parents):
-        if (candidate / "pyproject.toml").is_file():
-            return candidate
-        if (candidate / "AGENTS.md").is_file() and (candidate / "tldw_Server_API").is_dir():
-            return candidate
-        if (candidate / ".git").exists():
-            return candidate
-    return None
+    if start.utcoffset() is None or end.utcoffset() is None or end <= start:
+        raise HTTPException(status_code=422, detail="Use an ordered UTC-offset time range")
+    step = GRANULARITY_SECONDS[granularity]
+    if (end - start).total_seconds() > 512 * step:
+        raise HTTPException(status_code=422, detail="Use a coarser granularity or a shorter range")
+    try:
+        await RequireRole("admin")(principal)
+        _enforce_domain_scope_unified(principal, None)
+        include_queue = True
+    except HTTPException as exc:
+        if series == "queue_depth" or exc.status_code != 403:
+            raise
+        include_queue = False
+    rows = await asyncio.to_thread(metric_history, start, end, step, include_queue=include_queue, queue_only=series == "queue_depth")
+    history: MetricHistoryResponse = MetricHistoryResponse.model_validate({"items": rows})
+    return history
 
 
 def get_topic_monitoring_db() -> TopicMonitoringDB:
@@ -87,52 +108,7 @@ def get_topic_monitoring_db() -> TopicMonitoringDB:
     if _TOPIC_MONITORING_DB is not None and not test_mode:
         return _TOPIC_MONITORING_DB
 
-    raw_db_path = os.getenv("MONITORING_ALERTS_DB", "Databases/monitoring_alerts.db")
-    try:
-        db_path = Path(raw_db_path)
-    except (TypeError, ValueError) as exc:
-        msg = f"Invalid MONITORING_ALERTS_DB={raw_db_path!r}: {exc}"
-        logger.error(msg)
-        raise RuntimeError(msg) from exc
-    if not db_path.is_absolute() and db_path.parent == Path("."):
-        msg = (
-            "MONITORING_ALERTS_DB must include a directory when using a relative path "
-            f"(got {raw_db_path!r}). Use an absolute path or include a directory component."
-        )
-        logger.error(msg)
-        raise RuntimeError(msg)
-
-    if db_path.is_absolute():
-        db = _TopicMonitoring_DB.TopicMonitoringDB(db_path=str(db_path.resolve()))
-        if not test_mode:
-            _TOPIC_MONITORING_DB = db
-        return db
-
-    try:
-        from tldw_Server_API.app.core.Utils.Utils import get_project_root as _gpr
-    except ImportError as exc:
-        start = Path(__file__).resolve()
-        root = _find_project_root(start)
-        if root is None:
-            msg = (
-                "Unable to resolve monitoring alerts DB path: MONITORING_ALERTS_DB is relative "
-                f"({raw_db_path!r}), and importing get_project_root failed: {exc}. "
-                f"Searched parents of {start} for root markers (pyproject.toml, AGENTS.md, .git) "
-                "but none were found."
-            )
-            logger.error(msg)
-            raise RuntimeError(msg) from exc
-        logger.debug(
-            "monitoring: get_project_root unavailable ({}); using fallback root {}",
-            exc,
-            root,
-        )
-    else:
-        root = Path(_gpr()).resolve()
-
-    db_path = (root / db_path).resolve()
-
-    db = _TopicMonitoring_DB.TopicMonitoringDB(db_path=str(db_path))
+    db = _TopicMonitoring_DB.TopicMonitoringDB(db_path=resolve_monitoring_alerts_db_path())
     if not test_mode:
         _TOPIC_MONITORING_DB = db
     return db

@@ -206,12 +206,17 @@ def validate_postgres_profile_version_sync(executor: Any, *, connection: Any) ->
         raise SchemaReadinessError("AuthNZ profile_version requires owner migration")
 
 
-async def ensure_postgres_profile_version_on_connection(conn: Any) -> None:
-    """Repair and validate one caller-owned PostgreSQL transaction connection."""
+async def lock_postgres_profile_version_migration(conn: Any) -> None:
+    """Acquire the shared migration lock before table-changing SQL in this transaction."""
     await conn.fetchval(
         _PROFILE_VERSION_MIGRATION_LOCK_SQL,
         _PROFILE_VERSION_MIGRATION_LOCK_KEY,
     )
+
+
+async def ensure_postgres_profile_version_on_connection(conn: Any) -> None:
+    """Repair and validate one caller-owned PostgreSQL transaction connection."""
+    await lock_postgres_profile_version_migration(conn)
     users_exists = bool(await conn.fetchval(_USERS_EXISTS_SQL))
     if not users_exists:
         raise SchemaReadinessError(
@@ -263,10 +268,7 @@ async def ensure_postgres_profile_version_on_connection(conn: Any) -> None:
 
 async def ensure_postgres_user_timestamp_timezones_on_connection(conn: Any) -> None:
     """Normalize known legacy user timestamps inside the caller transaction."""
-    await conn.fetchval(
-        _PROFILE_VERSION_MIGRATION_LOCK_SQL,
-        _PROFILE_VERSION_MIGRATION_LOCK_KEY,
-    )
+    await lock_postgres_profile_version_migration(conn)
     rows = await conn.fetch(_USER_TIMESTAMP_METADATA_SQL, list(_USER_TIMESTAMP_COLUMNS))
     metadata = {str(row["column_name"]): str(row["data_type"]) for row in rows}
     for column_name in _USER_TIMESTAMP_COLUMNS:
@@ -454,4 +456,5 @@ __all__ = [
     "validate_postgres_profile_version_sync",
     "ensure_postgres_profile_version_on_connection",
     "ensure_postgres_profile_version_sync",
+    "lock_postgres_profile_version_migration",
 ]

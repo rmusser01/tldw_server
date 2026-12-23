@@ -36,6 +36,7 @@ FLAGS = (
     "backend_changed",
     "frontend_changed",
     "tldw_frontend_changed",
+    "outbound_browser_changed",
     "family_guardrails_changed",
     "admin_ui_changed",
     "e2e_changed",
@@ -172,7 +173,7 @@ def plan(
     # (server-regression-nightly.yml), never on push (owner decision, 2026-11-30).
     lanes = {
         "backend": effective["backend_changed"],
-        "frontend": effective["frontend_changed"],
+        "frontend": effective["frontend_changed"] or (main and effective["outbound_browser_changed"]),
         "security": effective["security_relevant_changed"] or dependencies,
         "coverage": main and effective["coverage_required"],
         "e2e": labelled or (main and effective["e2e_changed"]),

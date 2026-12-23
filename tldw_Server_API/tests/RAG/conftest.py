@@ -212,10 +212,18 @@ def deterministic_embeddings(monkeypatch: pytest.MonkeyPatch):
     def _get_embedding_config():  # noqa: ANN001 - matches production helper
         return {"provider": "deterministic-test"}
 
+    async def _runtime_embeddings(texts, *_args, **_kwargs):  # noqa: ANN001 - the runtime's batch signature
+        # RAG stages embed through the embeddings runtime; it gets the same vectors.
+        return _create_embeddings_batch(texts, None, None)
+
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.create_embeddings_batch",
         _create_embeddings_batch,
         raising=False,
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.Embeddings.provider_runtime.create_embeddings_batch_async",
+        _runtime_embeddings,
     )
     monkeypatch.setattr(
         "tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create.get_embedding_config",

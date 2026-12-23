@@ -71,12 +71,30 @@ vi.mock("antd", () => {
   )
   ;(Empty as any).PRESENTED_IMAGE_SIMPLE = null
 
+  const Modal = Object.assign(
+    ({ open, children, title }: any) => (open ? <div>{title}{children}</div> : null),
+    {
+      confirm: (...args: any[]) => mocks.modalConfirmMock(...args),
+      useModal: () => [{ confirm: (...args: any[]) => mocks.modalConfirmMock(...args) }, null]
+    }
+  )
+
   return {
     Button,
     Empty,
-    Modal: { confirm: (...args: any[]) => mocks.modalConfirmMock(...args) },
+    Modal,
+    Select: ({ value, onChange, options = [] }: any) => (
+      <select value={value ?? ""} onChange={(e) => onChange?.(e.currentTarget.value)}>
+        {options.map((opt: any) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+    ),
     Space,
     Table,
+    Tag: ({ children }: any) => <span>{children}</span>,
     Tooltip,
     message: {
       error: mocks.messageErrorMock,
@@ -94,7 +112,8 @@ vi.mock("@/store/watchlists", () => ({
 vi.mock("@/services/watchlists", () => ({
   fetchWatchlistJobs: (...args: any[]) => mocks.fetchWatchlistJobsMock(...args),
   fetchWatchlistTemplates: (...args: any[]) => mocks.fetchWatchlistTemplatesMock(...args),
-  deleteWatchlistTemplate: (...args: any[]) => mocks.deleteWatchlistTemplateMock(...args)
+  deleteWatchlistTemplate: (...args: any[]) => mocks.deleteWatchlistTemplateMock(...args),
+  updateWatchlistJob: vi.fn().mockResolvedValue({})
 }))
 
 vi.mock("@/utils/dateFormatters", () => ({
@@ -175,8 +194,8 @@ describe("TemplatesTab delete safety warnings", () => {
     expect(config.title).toBe("Template is used by active monitors")
     expect(config.okText).toBe("Delete anyway")
 
-    const { getByText } = render(<>{config.content}</>)
-    expect(getByText("Morning Monitor")).toBeInTheDocument()
+    const { container } = render(<>{config.content}</>)
+    expect(container).toHaveTextContent("Morning Monitor")
   })
 
   it("shows standard delete confirmation when no active monitor uses the template", async () => {

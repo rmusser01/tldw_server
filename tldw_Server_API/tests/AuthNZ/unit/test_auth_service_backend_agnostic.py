@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -379,12 +380,21 @@ async def test_mark_user_verified_normalizes_naive_postgres_timestamp_to_utc() -
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_apply_password_reset_normalizes_naive_postgres_timestamps_to_utc() -> None:
-    db = AsyncMock()
-    db._authnz_profile_user_backend = "postgres"
-    db.execute = AsyncMock(return_value="UPDATE 1")
+async def test_apply_password_reset_normalizes_naive_postgres_timestamps_to_utc(monkeypatch) -> None:
+    calls = []
 
-    await auth_service.apply_password_reset(
+    async def execute(sql: str, *params: Any) -> str:
+        calls.append((sql, params))
+        return "UPDATE 1"
+
+    async def revoke(user_id: int, reason: str, *, conn: Any) -> None:
+        calls.append(("revoke", (user_id, reason, conn)))
+
+    db = SimpleNamespace(_authnz_profile_user_backend="postgres", execute=execute)
+    blacklist = SimpleNamespace(revoke_all_user_tokens=revoke)
+    monkeypatch.setattr("tldw_Server_API.app.core.AuthNZ.token_blacklist.get_token_blacklist", lambda: blacklist)
+
+    applied = await auth_service.apply_password_reset(
         db,
         user_id=12,
         new_password_hash="hash",
@@ -393,9 +403,13 @@ async def test_apply_password_reset_normalizes_naive_postgres_timestamps_to_utc(
     )
 
     expected = datetime(2026, 2, 9, 15, 0, tzinfo=timezone.utc)
-    assert db.execute.await_args_list[0].args[1:] == (expected, 34, 12)
-    assert db.execute.await_args_list[1].args[2] == expected
-    assert "INSERT INTO password_history" in db.execute.await_args_list[2].args[0]
+    claim, active, password, revoked, history, _prune = calls
+    assert applied is True
+    assert claim[1] == (expected, 34, 12)  # spent token's used_at, only for its owner
+    assert "is_active = TRUE" in active[0]
+    assert password[1][1] == expected  # account's updated_at
+    assert revoked == ("revoke", (12, "Password reset", db))
+    assert "INSERT INTO password_history" in history[0]
 
 
 @pytest.mark.unit

@@ -65,7 +65,7 @@ def normalize_safe_metadata(sm: dict[str, Any]) -> dict[str, Any]:
         out["pmcid"] = m.group(1)
 
     # arXiv ID
-    arx = _norm_str(out.get("arxiv_id") or out.get("arXiv") or out.get("ArXiv"))
+    arx = _norm_str(out.get("arxiv_id") or out.get("arXiv") or out.get("ArXiv") or out.get("arxiv"))
     if arx is not None:
         # Basic normalization: trim whitespace
         arx_norm = arx.replace(" ", "")

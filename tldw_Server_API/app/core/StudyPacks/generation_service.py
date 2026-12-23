@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import PROVIDER_CAPABILITIES
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.StudyPacks.jobs import build_study_pack_job_result
 from tldw_Server_API.app.core.StudyPacks.media_sections import (
     MAX_STUDY_PACK_PASSES,
     bounded_spans,
@@ -65,6 +66,7 @@ _MIN_SPLITTABLE_EVIDENCE_CHARS = 512
 _CITATION_INSTRUCTIONS = (
     "Each card must have at least one citation. Use the exact source_type and source_id from the bundle. "
     "Copy a short verbatim quote from that source's evidence_text that directly supports the answer. "
+    "When that source is selected more than once, copy the matching selection's locator. "
     "Use no outside sources. Omit cards that have no supporting quote."
 )
 _MAX_DECK_NAME_ATTEMPTS = 1000
@@ -141,19 +143,18 @@ def _citation_text_matches_evidence(citation_text: str, evidence_text: str) -> b
     return bool(normalized_citation and normalized_citation in normalized_evidence)
 
 
-def _locator_names_passage(raw_locator: Any, item: StudySourceBundleItem) -> bool:
-    """Whether a model-supplied locator points at this bundle item's passage or chapter."""
-
-    if not isinstance(raw_locator, Mapping):
-        return False
-    chapter = raw_locator.get(CHAPTER_LOCATOR_KEY)
-    wanted = chapter.get("section_index") if isinstance(chapter, Mapping) else None
-    item_chapter = item.locator.get(CHAPTER_LOCATOR_KEY)
-    have = item_chapter.get("section_index") if isinstance(item_chapter, Mapping) else None
-    span = (raw_locator.get("start_char"), raw_locator.get("end_char"))
-    return (wanted is not None and wanted == have) or (
-        None not in span and span == (item.locator.get("start_char"), item.locator.get("end_char"))
-    )
+def _matches_locator_hints(canonical: Mapping[str, Any], hints: Mapping[str, Any]) -> bool:
+    """Check every supplied canonical field, including partial chapter locators."""
+    for key, value in hints.items():
+        if key not in canonical:
+            return False
+        actual = canonical[key]
+        if isinstance(value, Mapping) and isinstance(actual, Mapping):
+            if not _matches_locator_hints(actual, value):
+                return False
+        elif isinstance(actual, bool) != isinstance(value, bool) or actual != value:
+            return False
+    return True
 
 
 def _bundle_item_key(source_type: Any, source_id: Any) -> tuple[str, str]:
@@ -348,10 +349,12 @@ class StudyPackGenerationService:
         media_db: MediaDatabase | Any,
         provider: str | None,
         model: str | None,
+        provider_credentials: Any = None,
     ) -> None:
         self.note_db = note_db
         self.media_db = media_db
         self.provider, self.model, self.app_config = _resolve_generation_provider_and_model(provider, model)
+        self.provider_credentials = provider_credentials
         self.source_resolver = StudySourceResolver(db=note_db, media_db=media_db, expand_whole_media=True)
         self.provenance_store = FlashcardProvenanceStore(note_db)
 
@@ -362,6 +365,48 @@ class StudyPackGenerationService:
         regenerate_from_pack_id: int | None = None,
         expected_regenerate_version: int | None = None,
     ) -> StudyPackCreationResult:
+        bundle, generated = await self._generate_request(request)
+        return self._persist_generated_cards(
+            bundle=bundle,
+            request=request,
+            generated=generated,
+            regenerate_from_pack_id=regenerate_from_pack_id,
+            expected_regenerate_version=expected_regenerate_version,
+        )
+
+    async def create_job_result(
+        self,
+        request: StudyPackCreateJobRequest,
+        *,
+        owner_id: str,
+        job_key: str,
+        regenerate_from_pack_id: int | None,
+        expected_regenerate_version: int | None,
+    ) -> dict[str, Any]:
+        """Generate outside the write transaction and publish one result per Jobs row."""
+        bundle, generated = await self._generate_request(request)
+
+        def persist() -> dict[str, Any]:
+            created = self._persist_generated_cards(
+                bundle=bundle,
+                request=request,
+                generated=generated,
+                regenerate_from_pack_id=regenerate_from_pack_id,
+                expected_regenerate_version=expected_regenerate_version,
+                inside_job_transaction=True,
+            )
+            return build_study_pack_job_result(
+                pack_id=created.pack_id,
+                deck_id=created.deck_id,
+                deck_name=created.deck_name,
+                regenerated_from_pack_id=created.regenerated_from_pack_id,
+            )
+
+        return self.note_db.flashcard_store.publish_study_pack_job(owner_id, job_key, persist)
+
+    async def _generate_request(
+        self, request: StudyPackCreateJobRequest,
+    ) -> tuple[StudySourceBundle, StudyPackGenerationResult]:
         resolved = await asyncio.to_thread(self.source_resolver.resolve, request.source_items)
         bundle, batches = await asyncio.to_thread(_plan_generation_bundles, resolved)
         pending = list(reversed(batches))
@@ -393,13 +438,7 @@ class StudyPackGenerationService:
             cards=[card for result in results for card in result.cards],
             repair_attempted=any(result.repair_attempted for result in results),
         )
-        return self._persist_generated_cards(
-            bundle=bundle,
-            request=request,
-            generated=generated,
-            regenerate_from_pack_id=regenerate_from_pack_id,
-            expected_regenerate_version=expected_regenerate_version,
-        )
+        return bundle, generated
 
     async def generate_validated_cards(
         self,
@@ -449,6 +488,7 @@ class StudyPackGenerationService:
         generated: StudyPackGenerationResult,
         regenerate_from_pack_id: int | None,
         expected_regenerate_version: int | None,
+        inside_job_transaction: bool = False,
     ) -> StudyPackCreationResult:
         expected_supersede_version = self._expected_supersede_version(
             regenerate_from_pack_id,
@@ -467,12 +507,14 @@ class StudyPackGenerationService:
             for card in generated.cards
         ]
 
-        for _ in range(_MAX_DECK_NAME_ATTEMPTS):
-            deck_name = self._next_destination_deck_name(request.title)
+        # A deck-name collision rolls back one attempt while a job keeps its receipt claim.
+        transaction = self.note_db.savepoint_transaction if inside_job_transaction else self.note_db.transaction
+        for deck_name in self._destination_deck_names(cleaned_base_name):
             try:
-                with self.note_db.transaction():
+                with transaction():
                     deck_id = self.note_db.flashcard_store.add_deck(
                         deck_name,
+                        restore_deleted=False,
                         workspace_id=request.workspace_id,
                         scheduler_type="sm2_plus",
                         scheduler_settings=get_default_scheduler_settings(),
@@ -548,51 +590,21 @@ class StudyPackGenerationService:
         version = original_pack.get("version")
         return int(version) if version is not None else None
 
-    def _next_destination_deck_name(self, base_name: str) -> str:
-        cleaned_base_name = _clean_text(base_name) or "Study Pack"
-        existing_names = None if callable(getattr(getattr(self.note_db, "flashcard_store", None), "get_deck_by_name", None)) else self._existing_deck_names()
-        if not self._deck_name_exists(cleaned_base_name, existing_names=existing_names):
-            return cleaned_base_name
-
-        for suffix in range(2, _MAX_DECK_NAME_ATTEMPTS + 1):
-            candidate_name = f"{cleaned_base_name} ({suffix})"
-            if not self._deck_name_exists(candidate_name, existing_names=existing_names):
-                return candidate_name
-
-        raise CharactersRAGDBError(f"Could not allocate a unique deck name for '{cleaned_base_name}'")  # noqa: TRY003
-
-    def _existing_deck_names(self) -> set[str]:
-        """Fetch deck names once for stores without an exact name lookup API."""
-
-        list_decks = getattr(getattr(self.note_db, "flashcard_store", None), "list_decks", None)
-        if not callable(list_decks):
-            return set()
-        try:
-            decks = list_decks(limit=10_000, include_deleted=True, include_workspace_items=True)
-        except TypeError:
-            decks = list_decks()
-        return {
-            _clean_text(deck.get("name"))
-            for deck in decks
-            if isinstance(deck, Mapping) and _clean_text(deck.get("name"))
-        }
-
-    def _deck_name_exists(self, deck_name: str, *, existing_names: set[str] | None = None) -> bool:
-        """Return whether a deck name already exists, preferring exact DB lookup."""
-
-        if existing_names is not None:
-            return deck_name in existing_names
-
-        get_deck_by_name = getattr(getattr(self.note_db, "flashcard_store", None), "get_deck_by_name", None)
-        if callable(get_deck_by_name):
-            try:
-                return bool(get_deck_by_name(deck_name, include_deleted=True))
-            except TypeError:
-                return bool(get_deck_by_name(deck_name))
-
-        return deck_name in self._existing_deck_names()
+    def _destination_deck_names(self, base_name: str) -> Iterator[str]:
+        """Advance past each conflict without looking up earlier names again."""
+        lookup = getattr(self.note_db.flashcard_store, "get_deck_by_name", None)
+        for suffix in range(1, _MAX_DECK_NAME_ATTEMPTS + 1):
+            candidate = base_name if suffix == 1 else f"{base_name} ({suffix})"
+            if callable(lookup) and lookup(candidate, include_deleted=True):
+                continue
+            # Only the create-only insert can reserve the name, even after a negative read.
+            yield candidate
 
     async def _call_generation_model(self, *, system_prompt: str, user_prompt: str) -> str:
+        from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+            PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY,
+        )
+
         provider_default = PROVIDER_CAPABILITIES.get(self.provider, {}).get("max_output_tokens_default")
         max_tokens = min(4_000, provider_default or 4_000)
         response = await perform_chat_api_call_async(
@@ -604,6 +616,11 @@ class StudyPackGenerationService:
             max_tokens=max_tokens,
             temperature=0.2,
             llm_surface="study.packs",
+            **(
+                {PROVIDER_CALL_CREDENTIALS_CONTEXT_KEY: self.provider_credentials}
+                if self.provider_credentials is not None
+                else {}
+            ),
         )
         raise_if_content_filtered(response)  # moderation replaced the answer: never parsed, repaired or retried
         choices = response.get("choices") if isinstance(response, Mapping) else None
@@ -774,15 +791,18 @@ class StudyPackGenerationService:
         else:
             raise StudyPackMalformedResponseError("tags must be an array when provided")
 
-        return StudyPackCardDraft(
-            front=raw_card.get("front"),
-            back=raw_card.get("back"),
-            citations=citations,
-            model_type=_clean_text(raw_card.get("model_type")).lower() or "basic",
-            notes=_clean_text(raw_card.get("notes")) or None,
-            extra=_clean_text(raw_card.get("extra")) or None,
-            tags=normalized_tags,
-        )
+        try:
+            return StudyPackCardDraft(
+                front=raw_card.get("front"),
+                back=raw_card.get("back"),
+                citations=citations,
+                model_type=_clean_text(raw_card.get("model_type")).lower() or "basic",
+                notes=_clean_text(raw_card.get("notes")) or None,
+                extra=_clean_text(raw_card.get("extra")) or None,
+                tags=normalized_tags,
+            )
+        except ValueError as exc:
+            raise StudyPackValidationError(str(exc)) from exc
 
     def _validate_citation_payload(
         self,
@@ -804,19 +824,30 @@ class StudyPackGenerationService:
         citation_text = raw_citation.get("citation_text")
         if not isinstance(citation_text, str) or not citation_text.strip():
             raise StudyPackCitationError("Study-pack citations must include citation_text")
-        # Packed passes hold several passages of one source; the quote picks its passage.
         matches = [item for item in candidates if _citation_text_matches_evidence(citation_text, item.evidence_text)]
         if not matches:
             raise StudyPackCitationError("Study-pack citation_text must match source evidence")
-        if len({json.dumps(item.locator.get(CHAPTER_LOCATOR_KEY), sort_keys=True) for item in matches}) > 1:
-            # The same quote sits in passages of different chapters: only the model's own
-            # locator can settle which one, otherwise the card could get the wrong chapter.
-            matches = [item for item in matches if _locator_names_passage(raw_citation.get("locator"), item)]
-            if len(matches) != 1:
-                raise StudyPackCitationError("Study-pack citation_text is ambiguous between chapters")
+        if len(candidates) > 1:
+            raw_locator = raw_citation.get("locator")
+            if isinstance(raw_locator, Mapping):
+                known_keys = {key for item in candidates for key in item.locator}
+                hints = {
+                    key: value for key, value in raw_locator.items()
+                    if key in known_keys and value not in (None, "", [], {})
+                }
+                matches = [item for item in matches if _matches_locator_hints(item.locator, hints)]
+            if not matches:
+                raise StudyPackCitationError("Study-pack citation locator conflicts with the selected evidence")
+            first = matches[0]
+            if any(
+                item.locator != first.locator or item.evidence_text != first.evidence_text
+                for item in matches[1:]
+            ):
+                raise StudyPackCitationError("Study-pack citation_text is ambiguous between source selections")
+            locator = dict(first.locator)
+        else:
+            locator = self._merge_citation_locator(matches[0], raw_citation.get("locator"))
         bundle_item = matches[0]
-
-        locator = self._merge_citation_locator(bundle_item, raw_citation.get("locator"))
         return {
             "source_type": bundle_item.source_type,
             "source_id": bundle_item.source_id,

@@ -15,6 +15,7 @@ import type { TldwConfig } from "@/services/tldw/TldwApiClient"
 import {
   MANUAL_SESSION_KEY,
   REFRESH_ROTATION_KEY,
+  REFRESH_SESSION_INVALIDATION_PREFIX,
   invalidateRefreshSessionIfCurrent,
   clearManualCredentials,
   hasNewerCurrentAccessToken,
@@ -66,6 +67,44 @@ const jwtForUser = (userId: string | number): string =>
   `header.${btoa(JSON.stringify({ sub: String(userId) }))}.signature`
 
 describe("terminal refresh session invalidation", () => {
+  it("invalidates the same refresh pair across equivalent base URL spellings", async () => {
+    const stored = { ...multiUserConfig, serverUrl: " HTTPS://API.EXAMPLE.TEST:443/v1/// " }
+    const persistent = new MemoryStorage()
+    await persistent.set("tldwConfig", stored)
+
+    await expect(invalidateRefreshSessionIfCurrent(persistent, multiUserConfig)).resolves.toBe(true)
+    await expect(resolveEffectiveTldwConfig({ persistent, session: new MemoryStorage() }))
+      .resolves.not.toHaveProperty("accessToken")
+  })
+
+  it.each([
+    { serverUrl: "https://api.example.test/V1" },
+    { serverUrl: "https://api.example.test:7443/v1" },
+    { serverUrl: "http://api.example.test/v1" },
+    { authMode: "single-user" },
+    { authSource: "cookie-session" },
+    { orgId: 8 },
+    { accessToken: "synthetic-new-access" },
+    { refreshToken: "synthetic-new-refresh" }
+  ] satisfies Partial<TldwConfig>[])("keeps the marker separate for a distinct scope %o", override => {
+    expect(refreshSessionInvalidationKey({ ...multiUserConfig, ...override }))
+      .not.toBe(refreshSessionInvalidationKey(multiUserConfig))
+  })
+
+  it("respects a marker saved before server URL canonicalization", async () => {
+    const stored = { ...multiUserConfig, serverUrl: " https://API.EXAMPLE.TEST:443/v1/ " }
+    const persistent = new MemoryStorage()
+    await persistent.set("tldwConfig", stored)
+    // Digest persisted by the previous client for this exact URL spelling.
+    await persistent.set(
+      REFRESH_SESSION_INVALIDATION_PREFIX + "0192d0f4d4327b27ab4e8703c28dc5da923f0bf31be34234c1110a84704e5afa",
+      true
+    )
+
+    await expect(resolveEffectiveTldwConfig({ persistent, session: new MemoryStorage() }))
+      .resolves.not.toHaveProperty("accessToken")
+  })
+
   it("does not mistake the raw pre-rotation JWT for a newer same-user login", async () => {
     const persistent = new MemoryStorage()
     const original = { ...multiUserConfig, accessToken: jwtForUser(42) }
@@ -231,6 +270,73 @@ describe("manual single-user credential policy", () => {
         }
       )
     ).resolves.toEqual(deviceConfig)
+  })
+
+  it("restores only saved same-origin cookie timeout preferences", async () => {
+    const persistent = new MemoryStorage()
+    const session = new MemoryStorage()
+    const cookieSession: TldwConfig = {
+      authMode: "single-user", authSource: "cookie-session", serverUrl: "https://api.example.test"
+    }
+    const timeouts = {
+      requestTimeoutMs: 60_000, streamIdleTimeoutMs: 30_000,
+      chatRequestTimeoutMs: 240_000, chatStartupTimeoutMs: 240_000,
+      chatStreamIdleTimeoutMs: 30_000, ragRequestTimeoutMs: "240000",
+      mediaRequestTimeoutMs: 90_000, uploadRequestTimeoutMs: 90_000
+    }
+    await persistent.set("tldwConfig", {
+      ...cookieSession, ...timeouts, apiKey: "stale-key", accessToken: "stale-token",
+      refreshToken: "stale-refresh", apiBearer: "stale-bearer", orgId: 999,
+      credentialSource: "manual", apiKeyPersistence: "device", unsafeOption: true
+    })
+    await expect(resolveEffectiveTldwConfig(
+      { persistent, session }, { cookieSession, expectedCookieOrigin: cookieSession.serverUrl }
+    )).resolves.toEqual({ ...cookieSession, ...timeouts, ragRequestTimeoutMs: 240_000 })
+  })
+
+  it.each([
+    { value: "90000", expected: 90_000 },
+    { value: 2_147_483_648, expected: 2_147_483_000 },
+    { value: "2147483648", expected: 2_147_483_000 }
+  ])("normalizes saved cookie timer $value to $expected ms", async ({ value, expected }) => {
+    const persistent = new MemoryStorage()
+    const session = new MemoryStorage()
+    const cookieSession: TldwConfig = {
+      authMode: "single-user", authSource: "cookie-session", serverUrl: "https://api.example.test"
+    }
+    await persistent.set("tldwConfig", {
+      ...cookieSession, requestTimeoutMs: value, uploadRequestTimeoutMs: value
+    })
+    await expect(resolveEffectiveTldwConfig(
+      { persistent, session }, { cookieSession, expectedCookieOrigin: cookieSession.serverUrl }
+    )).resolves.toEqual({ ...cookieSession, requestTimeoutMs: expected, uploadRequestTimeoutMs: expected })
+  })
+
+  it.each(["foreign-cookie", "manual"])("does not inherit timeout preferences from %s authority", async (authority) => {
+    const persistent = new MemoryStorage()
+    const session = new MemoryStorage()
+    const cookieSession: TldwConfig = {
+      authMode: "single-user", authSource: "cookie-session", serverUrl: "https://api.example.test"
+    }
+    await persistent.set("tldwConfig", {
+      ...cookieSession, requestTimeoutMs: 60_000,
+      ...(authority === "manual" ? { authSource: "manual" } : { serverUrl: "https://other.test" })
+    })
+    await expect(resolveEffectiveTldwConfig(
+      { persistent, session }, { cookieSession, expectedCookieOrigin: cookieSession.serverUrl }
+    )).resolves.toEqual(cookieSession)
+  })
+
+  it.each([0, -1, Infinity, NaN, "invalid", null, true])("does not restore invalid cookie timeout %s", async (requestTimeoutMs) => {
+    const persistent = new MemoryStorage()
+    const session = new MemoryStorage()
+    const cookieSession: TldwConfig = {
+      authMode: "single-user", authSource: "cookie-session", serverUrl: "https://api.example.test"
+    }
+    await persistent.set("tldwConfig", { ...cookieSession, requestTimeoutMs })
+    await expect(resolveEffectiveTldwConfig(
+      { persistent, session }, { cookieSession, expectedCookieOrigin: cookieSession.serverUrl }
+    )).resolves.toEqual(cookieSession)
   })
 
   it("fails closed when credential storage is unreadable", async () => {

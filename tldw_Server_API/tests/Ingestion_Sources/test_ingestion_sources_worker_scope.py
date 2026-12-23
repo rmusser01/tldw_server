@@ -68,3 +68,85 @@ async def test_string_source_owner_is_scoped_and_restored_after_handler_error(mo
         await worker.run_ingestion_sources_worker(stop)
         assert get_scope() == before  # nosec B101 -- Restore authorization after a handler exception.
     assert seen == [(1, False)]  # nosec B101 -- Numeric stored owners are accepted without inherited administrator rights.
+
+
+@pytest.mark.asyncio
+async def test_enqueue_and_dispatch_enter_owner_scoped_jobs_rls_context(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    import aiosqlite
+
+    from tldw_Server_API.app.core.Ingestion_Sources import jobs, service
+    from tldw_Server_API.app.core.Jobs.manager import JobManager
+
+    queue = JobManager(db_path=tmp_path / "jobs.sqlite", backend="sqlite")
+    real_create_job = queue.create_job
+    observed_rls: list[tuple[bool, str | None, str | None]] = []
+
+    def recording_create_job(**kwargs):
+        observed_rls.append(
+            (
+                JobManager._RLS_IS_ADMIN.get(),
+                JobManager._RLS_DOMAIN_ALLOWLIST.get(),
+                JobManager._RLS_OWNER_USER_ID.get(),
+            )
+        )
+        return real_create_job(**kwargs)
+
+    monkeypatch.setattr(queue, "create_job", recording_create_job)
+    monkeypatch.setattr(jobs, "JobManager", lambda: queue)
+
+    meta_path = tmp_path / "sources.sqlite"
+
+    class _Pool:
+        @asynccontextmanager
+        async def transaction(self):
+            async with aiosqlite.connect(str(meta_path)) as db:
+                db.row_factory = aiosqlite.Row
+                yield db
+                await db.commit()
+
+    pool = _Pool()
+    async with pool.transaction() as db:
+        await service.ensure_ingestion_sources_schema(db)
+        source = await service.create_source(
+            db,
+            user_id=42,
+            payload={"source_type": "archive_snapshot", "sink_type": "notes", "config": {}},
+        )
+        snapshot = await service.create_source_snapshot(
+            db,
+            source_id=int(source["id"]),
+            snapshot_kind="archive_snapshot",
+            status="pending_enqueue",
+            summary={"upload_job": True},
+        )
+
+    with JobManager.scoped_rls_context(is_admin=True, domain_allowlist="other", owner_user_id="999"):
+        direct = jobs.enqueue_ingestion_source_job(user_id=42, source_id=int(source["id"]))
+        assert (
+            JobManager._RLS_IS_ADMIN.get(),
+            JobManager._RLS_DOMAIN_ALLOWLIST.get(),
+            JobManager._RLS_OWNER_USER_ID.get(),
+        ) == (True, "other", "999")
+        dispatched = await jobs.dispatch_archive_upload(
+            pool,
+            user_id=42,
+            source_id=int(source["id"]),
+            snapshot_id=int(snapshot["id"]),
+        )
+        assert (
+            JobManager._RLS_IS_ADMIN.get(),
+            JobManager._RLS_DOMAIN_ALLOWLIST.get(),
+            JobManager._RLS_OWNER_USER_ID.get(),
+        ) == (True, "other", "999")
+
+    assert observed_rls == [
+        (False, jobs.DOMAIN, "42"),
+        (False, jobs.DOMAIN, "42"),
+    ]
+    assert queue.get_job(int(direct["id"]))["owner_user_id"] == "42"
+    assert queue.get_job(int(dispatched["id"]))["payload"]["snapshot_id"] == int(snapshot["id"])
+    async with pool.transaction() as db:
+        updated = await service.get_source_snapshot_by_id(db, snapshot_id=int(snapshot["id"]))
+        assert updated is not None and updated["status"] == "staged"

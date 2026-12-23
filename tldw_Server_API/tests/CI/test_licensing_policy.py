@@ -223,8 +223,11 @@ def test_extension_contribution_copy_obeys_temporary_gate() -> None:
 
 def test_landing_links_to_current_repository() -> None:
     landing = _read("apps/tldw-frontend/components/landing/LandingLayout.tsx")
-    assert 'href="https://github.com/rmusser01/tldw_server"' in landing
-    assert 'href="https://github.com/rmusser01/tldw"' not in landing
+    links = _read("apps/tldw-frontend/components/landing/links.ts")  # the URLs live here since TASK-15788
+    assert 'export const repositoryUrl = "https://github.com/rmusser01/tldw_server"' in links
+    assert "href={repositoryUrl}" in landing
+    for text in (landing, links):
+        assert "https://github.com/rmusser01/tldw\"" not in text
 
 
 def test_contributing_links_to_current_issue_tracker() -> None:

@@ -317,7 +317,7 @@ def test_rerun_passes_the_frozen_argument_set() -> None:
 
 
 def test_rerun_chain_rewrite_reads_through_config_and_state() -> None:
-    src = ast.parse("f(a=rcfg.retrieval.a, b=state.b, c=False if rcfg.cache.d else state.c)").body[0].value  # type: ignore[attr-defined]
+    src = ast.parse("f(a=rcfg.retrieval.a, b=state.b, c=False if rcfg.cache.d else state.c)").body[0].value  # type: ignore[attr-defined]  # The fixed source is a single expression statement.
     got = {k.arg: ast.unparse(_Chain().visit(k.value)) for k in src.keywords}
     assert got == {"a": "a", "b": "b", "c": "False if d else c"}
 
@@ -441,7 +441,7 @@ def _slots_and_methods(cls: ast.ClassDef) -> set[str]:
     for s in cls.body:
         targets = s.targets if isinstance(s, ast.Assign) else [s.target] if isinstance(s, ast.AnnAssign) else []
         if any(isinstance(t, ast.Name) and t.id == "__slots__" for t in targets):
-            slots |= set(ast.literal_eval(s.value))  # type: ignore[arg-type]
+            slots |= set(ast.literal_eval(s.value))  # type: ignore[arg-type]  # The slots declaration is a literal assignment.
     return slots | {s.name for s in cls.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
 
@@ -524,7 +524,8 @@ def test_bare_read_scan_sees_a_seeded_read() -> None:
 
 def test_every_rcfg_read_names_a_config_field() -> None:
     fields = _config_fields()
-    assert len(fields) == 17 and sum(len(v) for v in fields.values()) == 246
+    assert "evaluation_query_embedder" in fields["runtime"]
+    assert len(fields) == 17 and sum(len(v) for v in fields.values()) == 250
     bad: list[str] = []
     files = [PIPELINE_FILE, *sorted(p for p in PIPELINE_PKG.rglob("*.py") if p != CONFIG_FILE)]
     for path in files:
@@ -618,6 +619,9 @@ UNIFIED_DOTTED = UNIFIED_MODULE
 # Tests that still patch ``unified_pipeline.unified_rag_pipeline``: each one intercepts a path that
 # keeps calling the kwargs shim (R17), not a migrated caller. Keyed (test file, enclosing function).
 PIPELINE_ENTRY_PATCH_ALLOWLIST: dict[tuple[str, str], str] = {
+    ("tldw_Server_API/tests/Embeddings_isolated/test_rag_eval_embedding_callers.py", "clustering"): "batch",
+    ("tldw_Server_API/tests/Embeddings_isolated/test_rag_eval_embedding_callers.py", "test_rag_batch_refusal_fails_the_batch"): "batch",
+    ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_batch_billing_decision_precedes_query_execution"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_rag_batch_checkpoint_records_errors"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_rag_batch_creates_checkpoint"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_checkpoint_api.py", "test_rag_batch_ownerless_checkpoint_persists_no_credential_scope"): "batch",
@@ -627,6 +631,8 @@ PIPELINE_ENTRY_PATCH_ALLOWLIST: dict[tuple[str, str], str] = {
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py", "test_rag_batch_resume_respects_query_indices"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py", "test_rag_batch_resume_with_generation_refuses_an_over_quota_owner"): "batch",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py", "test_simple_search_does_not_generate_an_answer"): "simple_search",
+    ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "_install_cloud_claims_stream_harness"): "streaming",
+    ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "_install_local_claims_stream_harness"): "streaming",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "test_rag_streaming_agentic_path_uses_bundle_contracts_without_re_resolving"): "streaming",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "test_rag_streaming_emits_explicit_clean_empty_completion"): "streaming",
     ("tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py", "test_rag_streaming_emits_research_progress_before_generation"): "streaming",

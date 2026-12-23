@@ -11,6 +11,7 @@ import { useTranslation } from "react-i18next"
 import { IconButton } from "./IconButton"
 import { useArtifactsStore, type ArtifactTableData } from "@/store/artifacts"
 import { useUiModeStore } from "@/store/ui-mode"
+import { useChatDeveloperTools } from "@/hooks/useChatDeveloperTools"
 import { useHorizontalOverflow } from "./useHorizontalOverflow"
 
 interface TableProps {
@@ -55,7 +56,7 @@ function syncStackedTable(table: HTMLTableElement): void {
   const canStack = head?.rows.length === 1 &&
     headerRow !== undefined &&
     !table.tFoot &&
-    !head.querySelector("th :not(code, del, em, strong), [tabindex], [contenteditable]") &&
+    !head.querySelector("th :not(code, del, em, mark, strong), [tabindex], [contenteditable]") &&
     headers.length > 0 &&
     headers.every((cell) =>
       cell.localName === "th" && isUnmerged(cell) && (!cell.scope || cell.scope === "col")) &&
@@ -103,7 +104,8 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
   })
   const { openArtifact, isPinned } = useArtifactsStore()
   const uiMode = useUiModeStore((state) => state.mode)
-  const isProMode = uiMode === "pro"
+  const [developerToolsEnabled] = useChatDeveloperTools()
+  const isProMode = uiMode === "pro" || developerToolsEnabled
 
   const autoOpenMapRef = useRef<Map<string, boolean> | null>(null)
   if (!autoOpenMapRef.current) {
@@ -311,9 +313,9 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
               theme={{
                 components: {
                   Dropdown: {
-                    colorBgElevated: "var(--color-elevated)",
-                    colorText: "var(--color-text)",
-                    colorBgTextHover: "var(--color-surface-2)",
+                    colorBgElevated: "rgb(var(--color-elevated))",
+                    colorText: "rgb(var(--color-text))",
+                    colorBgTextHover: "rgb(var(--color-surface-2))",
                     borderRadiusOuter: 8,
                     boxShadowSecondary:
                       "0 6px 16px 0 rgba(0, 0, 0, 0.08), 0 3px 6px -4px rgba(0, 0, 0, 0.12), 0 9px 28px 8px rgba(0, 0, 0, 0.05)"
@@ -348,7 +350,7 @@ export const TableBlock: FC<TableProps> = ({ children }) => {
                 : t("table.label", "Table")
             }
             tabIndex={0}
-            className="overflow-x-auto rounded-b-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus">
+            className="markdown-table-scroll-region overflow-x-auto rounded-b-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus">
             <div className="prose dark:prose-invert max-w-none">
               <table
                 ref={ref}

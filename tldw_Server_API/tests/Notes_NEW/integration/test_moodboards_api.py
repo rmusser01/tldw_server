@@ -2,6 +2,7 @@
 Integration tests for Notes moodboard API endpoints using a lightweight app.
 """
 
+import json
 from collections.abc import Generator
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_rate_limiter_dep
 from tldw_Server_API.app.api.v1.endpoints import notes as notes_endpoints
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 
 
@@ -24,10 +27,31 @@ class _AllowRateLimiter:
         return True, {}
 
 
+def _set_raw_moodboard_smart_rule(
+    db: CharactersRAGDB,
+    moodboard_id: int,
+    payload: dict[str, object],
+) -> None:
+    stored = db.get_moodboard_by_id(moodboard_id)
+    assert stored is not None
+    dataset_id = stored.get("dataset_id")
+    with db.transaction() as conn:
+        if db.backend_type == BackendType.POSTGRESQL and dataset_id is not None:
+            db._set_notes_moodboard_studio_v61_dataset_scope(conn, str(dataset_id))
+        cursor = conn.execute(
+            "UPDATE moodboards SET smart_rule_json=? WHERE id=?",
+            (json.dumps(payload), moodboard_id),
+        )
+        assert cursor.rowcount == 1
+
+
 @pytest.fixture()
-def moodboard_client(tmp_path: Path) -> Generator[TestClient, None, None]:
-    db_path = tmp_path / "moodboards_api.db"
-    db = CharactersRAGDB(str(db_path), client_id="integration_user")
+def moodboard_client(tmp_path: Path, request: pytest.FixtureRequest) -> Generator[TestClient, None, None]:
+    backend = None
+    if getattr(request, "param", "sqlite") == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    owner = "1" if backend is not None else "integration_user"
+    db = CharactersRAGDB(tmp_path / "moodboards_api.db", client_id=owner, backend=backend)
 
     app = FastAPI()
     app.include_router(notes_endpoints.router, prefix="/api/v1/notes")
@@ -51,6 +75,8 @@ def moodboard_client(tmp_path: Path) -> Generator[TestClient, None, None]:
     app.dependency_overrides.clear()
     try:
         db.close_all_connections()
+        if backend is not None:
+            backend.get_pool().close_all()
     except Exception:
         _ = None
 
@@ -200,3 +226,124 @@ def test_malformed_stored_moodboard_returns_sanitized_server_error(
     assert response.status_code == 500, response.text
     assert "private-row-value-" not in response.text
     assert "input_value" not in response.text
+
+
+@pytest.mark.parametrize("moodboard_client", ["sqlite", "postgres"], indirect=True)
+def test_smart_collection_membership_and_persisted_rules(moodboard_client):
+    client = moodboard_client
+    db = client.app.dependency_overrides[get_chacha_db_for_user]()
+    research = db.add_keyword_collection("Research")
+    travel = db.add_keyword_collection("Travel")
+    paper = db.add_keyword("paper")
+    train = db.add_keyword("train")
+    color = db.add_keyword("red")
+    assert db.link_collection_to_keyword(research, paper)
+    assert db.link_collection_to_keyword(travel, train)
+    smart = db.add_note("Atlas", "matching text")
+    both = db.add_note("Colors", "matching text")
+    manual = db.add_note("Timetable", "matching text")
+    excluded = db.add_note("Unpinned travel", "matching text")
+    different_text = db.add_note("Appendix", "other content")
+    for note in (smart, both, different_text):
+        assert db.link_note_to_keyword(note, paper)
+    for note in (manual, excluded):
+        assert db.link_note_to_keyword(note, train)
+    assert db.link_note_to_keyword(both, color)
+
+    boards = "/api/v1/notes/moodboards"
+    response = client.post(boards, json={"name": "Research", "smart_rule": {"notebook_collection_ids": [research]}})
+    assert response.status_code == 201, response.text
+    board = response.json()
+    path = f"{boards}/{board['id']}"
+    members = client.get(f"{path}/notes").json()
+    assert {row["id"] for row in members["notes"]} == {smart, both, different_text}
+    assert members["total"] == 3
+    assert board["smart_rule"]["notebook_collection_ids"] == [research]
+    assert client.get(path).json()["smart_rule"] == board["smart_rule"]
+    assert client.get(boards).json()["items"][0]["smart_rule"] == board["smart_rule"]
+
+    assert db.link_note_to_moodboard(board["id"], manual)
+    assert db.link_note_to_moodboard(board["id"], both)
+    rule = dict(board["smart_rule"], query="matching text")
+    patched = client.patch(path, json={"smart_rule": rule}, headers={"expected-version": str(board["version"])})
+    assert patched.status_code == 200, patched.text
+    expected = {smart: "smart", both: "both", manual: "manual"}
+
+    def paged_members():
+        result = {}
+        for offset in range(len(expected)):
+            page = client.get(f"{path}/notes", params={"offset": offset, "limit": 1}).json()
+            assert page["total"] == len(expected)
+            assert page["has_more"] == (offset + 1 < len(expected))
+            (row,) = page["notes"]
+            result[row["id"]] = row["membership_source"]
+        return result
+
+    assert paged_members() == expected
+    # Inject an earlier persisted integer-ID encoding, bypassing current write normalization.
+    _set_raw_moodboard_smart_rule(db, board["id"], {"collection_ids": [research], "query": "matching text"})
+    assert paged_members() == expected
+    _set_raw_moodboard_smart_rule(db, board["id"], {"collection_ids": [research, travel]})
+    union = client.get(f"{path}/notes").json()
+    assert union["total"] == 5
+    assert {row["id"] for row in union["notes"]} == {smart, both, manual, excluded, different_text}
+    # The two restrictions may be satisfied by different keywords on the same note.
+    _set_raw_moodboard_smart_rule(db, board["id"], {"notebook_collection_ids": [research], "keyword_tokens": ["red"]})
+    rows = client.get(f"{path}/notes").json()["notes"]
+    assert {row["id"]: row["membership_source"] for row in rows} == {both: "both", manual: "manual"}
+    # Removing the matching collection disqualifies its smart results and preserves both pins.
+    assert db.soft_delete_keyword_collection(research, expected_version=1)
+    rows = client.get(f"{path}/notes").json()["notes"]
+    assert {row["id"]: row["membership_source"] for row in rows} == {both: "manual", manual: "manual"}
+
+
+@pytest.mark.parametrize("moodboard_client", ["sqlite", "postgres"], indirect=True)
+def test_smart_dates_are_inclusive_utc_instants(moodboard_client):
+    client = moodboard_client
+    db = client.app.dependency_overrides[get_chacha_db_for_user]()
+    notes = {}
+    for index, (title, instant) in enumerate((
+        ("Before", "2025-01-01T23:59:59.123455Z"),
+        ("UTC", "2025-01-01T23:59:59.123456Z"),
+        ("Offset", "2025-01-02T01:59:59.123456+02:00"),
+        ("Naive", "2025-01-01 23:59:59.123456"),
+        ("After", "2025-01-01T18:59:59.123457-05:00"),
+    )):
+        note_id = f"00000000-0000-4000-8000-{index:012d}"
+        notes[title] = db.add_note(title, "content", note_id=note_id)
+        with db.transaction() as conn:
+            if db.backend_type == BackendType.POSTGRESQL:
+                conn.execute("SET LOCAL TIME ZONE 'UTC'")
+            cursor = conn.execute("UPDATE notes SET last_modified=? WHERE id=?", (instant, notes[title]))
+            assert cursor.rowcount == 1
+
+    naive = "2025-01-01T23:59:59.123456"
+    offset = "2025-01-02T01:59:59.123456+02:00"
+    boards = "/api/v1/notes/moodboards"
+    response = client.post(boards, json={
+        "name": "Boundary", "smart_rule": {"updated": {"after": naive, "before": offset}},
+    })
+    assert response.status_code == 201, response.text
+    board = response.json()
+    expected_time = naive + "Z"
+    assert board["smart_rule"]["updated"] == {"after": expected_time, "before": expected_time}
+    path = f"{boards}/{board['id']}"
+
+    def assert_members():
+        members = client.get(f"{path}/notes").json()
+        assert members["total"] == 3
+        assert [row["id"] for row in members["notes"]] == [notes["Naive"], notes["Offset"], notes["UTC"]]
+
+    assert_members()
+    patched = client.patch(path, headers={"expected-version": str(board["version"])}, json={
+        "smart_rule": {"updated": {"after": offset, "before": naive}},
+    })
+    assert patched.status_code == 200, patched.text
+    assert_members()
+    _set_raw_moodboard_smart_rule(db, board["id"], {"updated_after": offset, "updated_before": naive})
+    assert_members()
+    assert client.get(path).json()["smart_rule"]["updated"] == board["smart_rule"]["updated"]
+    reversed_range = {"after": "2025-01-02T00:00:00", "before": offset}
+    invalid = client.patch(path, headers={"expected-version": str(patched.json()["version"])},
+                           json={"smart_rule": {"updated": reversed_range}})
+    assert invalid.status_code == 422

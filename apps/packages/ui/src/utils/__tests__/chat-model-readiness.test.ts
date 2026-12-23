@@ -98,6 +98,8 @@ describe("isChatProviderFailureError (CC-N2)", () => {
   // and while it is busy; none of those mean the provider didn't answer.
   it.each([
     ["a 503 for missing credentials", { status: 503, detail: { error_code: "missing_provider_credentials" } }],
+    ["a provider credential refusal in the WebUI ApiError", { status: 502, errorCode: "provider_authentication_failed" }],
+    ["a provider rate limit in a stream frame", { error: { code: "provider_rate_limited" } }],
     ["a bare 503", { status: 503 }],
     ["a 500 from the server", new Error("HTTP 500: database unavailable")],
     ["an unavailable model", { status: 400, detail: { error_code: "model_not_available" } }],

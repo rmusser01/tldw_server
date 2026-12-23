@@ -7,7 +7,9 @@ Adapter for the Semantic Scholar API using the centralized HTTP client.
 from typing import Any, Optional
 
 from tldw_Server_API.app.core.exceptions import ThirdPartyHTTPStatusError
+from tldw_Server_API.app.core.http_client import RetryPolicy
 from tldw_Server_API.app.core.Third_Party._http_helpers import (
+    ProviderHTTPError,
     fetch_json_checked,
 )
 
@@ -47,6 +49,8 @@ def search_papers_semantic_scholar(
     min_citations: Optional[int] = None,
     open_access_only: bool = False,
     fields_to_return: str = DEFAULT_SEARCH_FIELDS,
+    *,
+    retry: RetryPolicy | None = None,
 ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """Search for papers using the Semantic Scholar API with filters."""
     if not query or not query.strip():
@@ -83,12 +87,12 @@ def search_papers_semantic_scholar(
             except Exception as year_parse_error:
                 _ = year_parse_error  # keep request without year filter
 
-        data = fetch_json(method="GET", url=url, params=params, timeout=15)
+        data = fetch_json(method="GET", url=url, params=params, timeout=15, retry=retry)
         # Optional pacing if needed; retries/backoff handled centrally
         # time.sleep(0.2)
         return data, None
     except ThirdPartyHTTPStatusError as exc:
-        return None, f"Semantic Scholar API HTTP Error: {exc.status_code}"
+        return None, ProviderHTTPError("Semantic Scholar API", exc)
     except Exception:
         return None, "Semantic Scholar search failed."
 
@@ -96,6 +100,8 @@ def search_papers_semantic_scholar(
 def get_paper_details_semantic_scholar(
     paper_id: str,
     fields_to_return: str = DEFAULT_SEARCH_FIELDS,
+    *,
+    retry: RetryPolicy | None = None,
 ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """Get detailed information about a specific paper."""
     if not paper_id or not paper_id.strip():
@@ -103,13 +109,13 @@ def get_paper_details_semantic_scholar(
     try:
         url = f"{SEMANTIC_SCHOLAR_API_BASE_URL}/paper/{paper_id}"
         params = {"fields": fields_to_return}
-        data = fetch_json(method="GET", url=url, params=params, timeout=10)
+        data = fetch_json(method="GET", url=url, params=params, timeout=10, retry=retry)
         # time.sleep(0.2)
         return data, None
     except ThirdPartyHTTPStatusError as exc:
         if exc.status_code == 404:
             return None, None
-        return None, f"Semantic Scholar API HTTP Error: {exc.status_code}"
+        return None, ProviderHTTPError("Semantic Scholar API", exc)
     except Exception:
         return None, "Semantic Scholar paper details lookup failed."
 

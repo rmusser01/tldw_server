@@ -2,37 +2,49 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
+    ResearchArtifactRow,
+    ResearchChatLinkedRunRow,
+    ResearchCheckpointConflict,
+    ResearchCheckpointRow,
+    ResearchPhaseChangedError,
+    ResearchRunEventRow,
+    ResearchSessionRow,
+    ResearchSessionsDB,
+)
+from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
 from tldw_Server_API.app.core.Research.research_runs_schemas import (
     ResearchArtifactManifestEntry,
     ResearchCheckpointSummary,
     ResearchRunResponse,
     ResearchRunSnapshotResponse,
 )
-from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import (
-    ResearchArtifactRow,
-    ResearchChatLinkedRunRow,
-    ResearchCheckpointRow,
-    ResearchRunEventRow,
-    ResearchSessionRow,
-    ResearchSessionsDB,
-)
-from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
-from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.Research_Workspace.run_origin import WorkspaceRunOrigin
 
 from .artifact_store import ResearchArtifactStore
 from .checkpoint_service import apply_checkpoint_patch
 from .exporter import build_final_package
 from .phase_dispatch import new_phase_dispatch, read_phase_dispatch
-from .phase_jobs import dispatch_pending_phase, recover_owned_phase
+from .phase_jobs import (
+    dispatch_pending_phase,
+    needs_phase_recovery,
+    recover_owned_phase,
+    retire_unbound_cancelled_job,
+    settle_cancel_request,
+)
 
 _EXECUTABLE_PHASES = {"drafting_plan", "collecting", "synthesizing", "packaging"}
 _CHECKPOINT_PHASES = {
@@ -41,12 +53,6 @@ _CHECKPOINT_PHASES = {
     "awaiting_outline_review",
 }
 _TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
-_CHECKPOINT_BLOCKED_CONTROL_STATES = {"paused", "pause_requested", "cancel_requested", "cancelled"}
-_CHECKPOINT_EXPECTED_PHASES = {
-    "plan_review": "awaiting_plan_review",
-    "sources_review": "awaiting_source_review",
-    "outline_review": "awaiting_outline_review",
-}
 
 
 class ResearchService:
@@ -245,24 +251,6 @@ class ResearchService:
         raise ValueError(f"unsupported checkpoint type: {checkpoint_type}")
 
     @staticmethod
-    def _validate_checkpoint_approval_state(
-        *,
-        session: ResearchSessionRow,
-        checkpoint: ResearchCheckpointRow,
-    ) -> None:
-        expected_phase = _CHECKPOINT_EXPECTED_PHASES.get(checkpoint.checkpoint_type)
-        if expected_phase is None:
-            raise ValueError(f"unsupported checkpoint type: {checkpoint.checkpoint_type}")
-        if session.status != "waiting_human":
-            raise ValueError("checkpoint_approval_not_allowed")
-        if session.phase != expected_phase:
-            raise ValueError("checkpoint_approval_not_allowed")
-        if session.latest_checkpoint_id != checkpoint.id:
-            raise ValueError("checkpoint_approval_not_allowed")
-        if checkpoint.status != "pending":
-            raise ValueError("checkpoint_approval_not_allowed")
-
-    @staticmethod
     def _checkpoint_event_payload(
         *,
         checkpoint: ResearchCheckpointRow,
@@ -334,6 +322,31 @@ class ResearchService:
         # Keep the durable intent if admission acknowledgement is lost; recovery uses this same key.
         return dispatch_pending_phase(self._job_manager_for_session(), db, pending)
 
+    def create_workspace_session(
+        self, origin: WorkspaceRunOrigin, *, validate_workspace: Callable[[], None]
+    ) -> ResearchSessionRow:
+        """Admit one native run for the exact workspace launch."""
+        context_json = origin.model_dump_json()
+        if len(context_json.encode("utf-8")) > 65536:
+            raise ValueError("Workspace launch exceeds the allowed size")
+        digest = hashlib.sha256(context_json.encode("utf-8")).hexdigest()
+        owner_user_id = origin.owner_user_id
+        launch = origin.launch
+        db = self._db_for_user(owner_user_id)
+        session = db.find_workspace_launch(owner_user_id, launch.launch_id, digest)
+        if session is None:
+            validate_workspace()
+            session = db.create_workspace_session(
+                owner_user_id=owner_user_id,
+                launch_id=launch.launch_id,
+                query=launch.query,
+                request_digest=digest,
+                workspace_context_json=context_json,
+                phase_dispatch=new_phase_dispatch("drafting_plan"),
+            )
+        session = dispatch_pending_phase(self._job_manager_for_session(), db, session)
+        return replace(session, workspace_launch=origin.model_dump(mode="json"))
+
     def record_run_event(
         self,
         *,
@@ -388,6 +401,30 @@ class ResearchService:
             limit=limit,
         )
 
+    def _replay_checkpoint_approval(
+        self,
+        db: ResearchSessionsDB,
+        owner_user_id: str,
+        checkpoint: ResearchCheckpointRow,
+        patch_payload: dict[str, Any],
+    ) -> ResearchSessionRow:
+        """Retry only the dispatch still authorized by this exact decision."""
+        session = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=checkpoint.session_id)
+        dispatch = read_phase_dispatch(session.phase_dispatch_json) if session.phase_dispatch_json else {}
+        if (
+            session.latest_checkpoint_id != checkpoint.id
+            or session.control_state != "running"
+            or session.status not in {"queued", "running"}
+            or dispatch.get("authorization") != "checkpoint"
+            or dispatch["checkpoint_id"] != checkpoint.id
+            or dispatch["phase"] != session.phase
+        ):
+            raise ResearchCheckpointConflict("checkpoint_approval_not_allowed")
+        checkpoint.require_same_decision("patched" if patch_payload else "approved", patch_payload)
+        if session.active_job_id is not None:
+            return session
+        return dispatch_pending_phase(self._job_manager_for_session(), db, session)
+
     def approve_checkpoint(
         self,
         *,
@@ -399,18 +436,18 @@ class ResearchService:
         """Resolve a review checkpoint and advance the session to the next phase."""
         db = self._db_for_user(owner_user_id)
         session = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
-        if session.control_state in _CHECKPOINT_BLOCKED_CONTROL_STATES:
-            raise ValueError("checkpoint_approval_not_allowed")
-
         checkpoint = db.get_checkpoint(checkpoint_id)
         if checkpoint is None or checkpoint.session_id != session_id:
             raise KeyError(checkpoint_id)
-        self._validate_checkpoint_approval_state(session=session, checkpoint=checkpoint)
+        patch_payload = patch_payload or {}
+        if checkpoint.status == "resolved":
+            return self._replay_checkpoint_approval(db, owner_user_id, checkpoint, patch_payload)
+        checkpoint.require_active_pending(session)
 
         patch_result = apply_checkpoint_patch(
             checkpoint_type=checkpoint.checkpoint_type,
             proposed_payload=checkpoint.proposed_payload,
-            patch_payload=patch_payload or {},
+            patch_payload=patch_payload,
         )
         next_phase, _should_enqueue = self._next_phase_for_checkpoint(checkpoint.checkpoint_type)
         enqueue_payload_overrides: dict[str, Any] = {}
@@ -439,7 +476,7 @@ class ResearchService:
                 next_phase=next_phase,
                 dispatch=dispatch,
                 resolution="patched" if patch_payload else "approved",
-                patch_payload=patch_payload or {},
+                patch_payload=patch_payload,
                 artifact=artifact,
             )
 
@@ -447,19 +484,28 @@ class ResearchService:
             base_dir=self._outputs_dir_for_user(owner_user_id),
             db=db,
         )
-        artifact_store.write_json(
-            owner_user_id=owner_user_id,
-            session_id=session_id,
-            artifact_name=self._artifact_name_for_checkpoint(checkpoint.checkpoint_type),
-            payload=patch_result.artifact_payload,
-            phase=next_phase,
-            job_id=None,
-            register=register_approval,
-        )
+        try:
+            artifact_store.write_json(
+                owner_user_id=owner_user_id,
+                session_id=session_id,
+                artifact_name=self._artifact_name_for_checkpoint(checkpoint.checkpoint_type),
+                payload=patch_result.artifact_payload,
+                phase=next_phase,
+                job_id=None,
+                register=register_approval,
+            )
+        except ResearchPhaseChangedError as exc:
+            # A concurrent approval may have committed between validation and publication.
+            winner = db.get_checkpoint(checkpoint_id)
+            if winner is None or winner.session_id != session_id:
+                raise KeyError(checkpoint_id) from exc
+            if winner.status != "resolved":
+                raise ResearchCheckpointConflict("checkpoint_approval_not_allowed") from exc
+            return self._replay_checkpoint_approval(db, owner_user_id, winner, patch_payload)
 
-        pending = db.get_session(session.id)
-        if pending is None:
-            raise KeyError(session.id)
+        pending = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
+        if pending.phase_dispatch_json.get("dispatch_id") != dispatch["dispatch_id"]:
+            return pending
         return dispatch_pending_phase(self._job_manager_for_session(), db, pending)
 
     def build_package(
@@ -532,7 +578,7 @@ class ResearchService:
         db = self._db_for_user(owner_user_id)
         session = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
 
-        if session.phase_dispatch_json:
+        if needs_phase_recovery(session):
             session = recover_owned_phase(self._job_manager_for_session(), db, session)
 
         checkpoint_summary: ResearchCheckpointSummary | None = None
@@ -574,7 +620,7 @@ class ResearchService:
             status=status,
             session_id=session_id,
         )
-        if any(row.phase_dispatch_json for row in rows):
+        if any(needs_phase_recovery(row) for row in rows):
             manager = self._job_manager_for_session()
             rows = [recover_owned_phase(manager, db, row) for row in rows]
         return [row for row in rows if status is None or row.status == status]
@@ -596,7 +642,7 @@ class ResearchService:
     def get_session(self, *, owner_user_id: str, session_id: str) -> ResearchSessionRow:
         db = self._db_for_user(owner_user_id)
         session = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
-        if session.phase_dispatch_json:
+        if needs_phase_recovery(session):
             session = recover_owned_phase(self._job_manager_for_session(), db, session)
         handoff = db.get_chat_handoff(session_id)
         chat_id = None
@@ -607,6 +653,8 @@ class ResearchService:
             )
         if session.chat_id != chat_id:
             session = replace(session, chat_id=chat_id)
+        if origin := db.get_workspace_launch(owner_user_id, session_id):
+            session = replace(session, workspace_launch=origin)
         numeric_job_id = self._numeric_job_id(session.active_job_id)
         if numeric_job_id is None:
             return session
@@ -637,10 +685,10 @@ class ResearchService:
     def delete_session(self, *, owner_user_id: str, session_id: str) -> bool:
         db = self._db_for_user(owner_user_id)
         session = db.get_session(session_id)
-        if session is None or session.owner_user_id != str(owner_user_id):
+        if session is not None and session.owner_user_id != str(owner_user_id):
             raise KeyError(session_id)
-        numeric_job_id = self._numeric_job_id(session.active_job_id)
-        if numeric_job_id is not None and not self._is_terminal(session):
+        numeric_job_id = self._numeric_job_id(session.active_job_id) if session is not None else None
+        if session is not None and numeric_job_id is not None and not self._is_terminal(session):
             manager = self._job_manager if self._job_manager is not None else self._job_manager_for_session()
             cancel_job = getattr(manager, "cancel_job", None)
             if callable(cancel_job):
@@ -653,7 +701,15 @@ class ResearchService:
                         session_id,
                         exc,
                     )
-        return db.delete_session_cascade(session_id)
+        if session is None:
+            root = db.pending_cleanup_root(session_id, str(owner_user_id))
+            if root is None:
+                raise KeyError(session_id)
+        else:
+            root = self._outputs_dir_for_user(owner_user_id)
+        store = ResearchArtifactStore(base_dir=root, db=db)
+        store.delete_outputs(str(owner_user_id), session_id)
+        return True
 
     def delete_run(self, *, owner_user_id: str, session_id: str) -> bool:
         return self.delete_session(owner_user_id=owner_user_id, session_id=session_id)
@@ -759,48 +815,69 @@ class ResearchService:
         session = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
         if self._is_terminal(session):
             raise ValueError("cancel_not_allowed")
-        if session.control_state == "cancel_requested":
-            return session
-        if self._is_executable_phase(session.phase) and session.active_job_id:
-            self._cancel_active_job_best_effort(session, reason="research_cancel_requested")
-            updated, _ = db.update_control_state_with_event(
-                session.id,
-                control_state="cancel_requested",
-                owner_user_id=owner_user_id,
-                event_type="status",
-                event_payload=self._status_event_payload(
-                    session_id=session.id,
-                    status=session.status,
-                    phase=session.phase,
-                    control_state="cancel_requested",
-                    active_job_id=session.active_job_id,
-                    latest_checkpoint_id=session.latest_checkpoint_id,
-                    completed_at=session.completed_at,
-                ),
-                event_phase=session.phase,
-                event_job_id=session.active_job_id,
-            )
-            return updated
-        updated, _ = db.update_status_with_event(
-            session.id,
-            status="cancelled",
-            owner_user_id=owner_user_id,
-            event_type="status",
-            event_payload=self._status_event_payload(
-                session_id=session.id,
-                status="cancelled",
+        while True:
+            active = self._is_executable_phase(session.phase) and session.active_job_id is not None
+            if active and session.control_state == "cancel_requested":
+                break
+            updated = db.compare_and_set_phase(
+                session,
                 phase=session.phase,
-                control_state="cancelled",
-                active_job_id=None,
-                latest_checkpoint_id=session.latest_checkpoint_id,
-                completed_at=session.completed_at,
-            ),
-            phase=session.phase,
-            job_id=None,
-            control_state="cancelled",
-            active_job_id=None,
-        )
-        return updated
+                status=session.status if active else "cancelled",
+                control_state="cancel_requested" if active else "cancelled",
+                active_job_id=session.active_job_id if active else None,
+                phase_dispatch_json=session.phase_dispatch_json,
+                completed_at=session.completed_at if active else datetime.now(UTC).isoformat(),
+            )
+            if updated is not None:
+                if not active:
+                    if updated.phase_dispatch_json:
+                        retire_unbound_cancelled_job(self._job_manager_for_session(), updated)
+                    return updated
+                session = updated
+                break
+            current = self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
+            dispatch_id = session.phase_dispatch_json.get("dispatch_id")
+            current_dispatch_id = current.phase_dispatch_json.get("dispatch_id")
+            parked_same_job = (
+                session.active_job_id is not None
+                and current.active_job_id is None
+                and current.control_state == "paused"
+            )
+            adopted_legacy_dispatch = (
+                dispatch_id is None
+                and current_dispatch_id is not None
+                and session.active_job_id is not None
+                and (
+                    current.active_job_id == session.active_job_id
+                    or (parked_same_job and current.phase_dispatch_json.get("predecessor_job_uuid") is None)
+                )
+            )
+            late_initial_bind = (
+                session.active_job_id is None
+                and current.active_job_id is not None
+                and bool(dispatch_id)
+            )
+            if (
+                self._is_terminal(current)
+                or current.phase != session.phase
+                or current.latest_checkpoint_id != session.latest_checkpoint_id
+                or (current_dispatch_id != dispatch_id and not adopted_legacy_dispatch)
+                or (
+                    current.active_job_id != session.active_job_id
+                    and not late_initial_bind
+                    and not parked_same_job
+                )
+            ):
+                return current
+            # A claim, legacy adoption, pause-park, or late initial binding can change this same dispatch while its intent is being recorded.
+            session = current
+
+        manager = self._job_manager_for_session()
+        if not hasattr(manager, "get_job_or_archived"):
+            # Older injected managers can request a stop but have no receipt to confirm it.
+            self._cancel_active_job_best_effort(session, reason="research_cancel_requested")
+            return session
+        return settle_cancel_request(manager, db, session)
 
     def get_bundle(self, *, owner_user_id: str, session_id: str) -> dict[str, Any]:
         artifact = self.get_artifact(
@@ -811,6 +888,9 @@ class ResearchService:
         content = artifact["content"]
         if not isinstance(content, dict):
             raise KeyError("bundle.json")
+        db = self._db_for_user(owner_user_id)
+        if origin := db.get_workspace_launch(owner_user_id, session_id):
+            return {**content, "run_id": session_id, "workspace_launch": origin}
         return content
 
     def get_artifact(
@@ -825,7 +905,7 @@ class ResearchService:
 
         db = self._db_for_user(owner_user_id)
         self._get_owned_session(db=db, owner_user_id=owner_user_id, session_id=session_id)
-        artifact_row = self._get_latest_artifact_row(db=db, session_id=session_id, artifact_name=artifact_name)
+        artifact_row = db.get_latest_artifact(session_id, artifact_name)
         if artifact_row is None:
             raise KeyError(artifact_name)
         path = Path(artifact_row.storage_path)
@@ -849,22 +929,6 @@ class ResearchService:
             "content_type": artifact_row.content_type,
             "content": content,
         }
-
-    @staticmethod
-    def _get_latest_artifact_row(
-        *,
-        db: ResearchSessionsDB,
-        session_id: str,
-        artifact_name: str,
-    ) -> ResearchArtifactRow | None:
-        matches = [
-            artifact
-            for artifact in db.list_artifacts(session_id)
-            if artifact.artifact_name == artifact_name
-        ]
-        if not matches:
-            return None
-        return max(matches, key=lambda artifact: artifact.artifact_version)
 
 
 __all__ = ["ResearchService"]

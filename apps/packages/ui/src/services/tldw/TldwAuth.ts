@@ -21,6 +21,7 @@ import {
   verifiedPrincipalKey
 } from "@/services/tldw/verified-principal-reuse"
 import { deriveScopedUserId, deriveTokenOrgId } from "@/utils/media-navigation-scope"
+import { captureTtsPreferenceScope, removeCurrentTtsBackendPreferences } from "@/services/settings/tts-backend-preferences"
 
 export interface LoginCredentials {
   username: string
@@ -36,6 +37,7 @@ export interface TokenResponse {
 }
 
 type PasswordChallengeResponse = { mfa_required: true; session_token: string }
+type LogoutOutcome = void | "unconfirmed" | { speechPreferencesCleared: false; remoteLogoutConfirmed: boolean }
 
 export interface PendingMfaLogin {
   mfa_required: true
@@ -373,7 +375,7 @@ export class TldwAuthService {
   /**
    * Logout and clear tokens
    */
-  async logout(): Promise<void | "unconfirmed"> {
+  async logout(): Promise<LogoutOutcome> {
     // A principal verified before the sign-out is never handed out after it.
     forgetVerifiedPrincipal()
     try {
@@ -386,24 +388,40 @@ export class TldwAuthService {
     }
   }
 
-  private async performLogout(): Promise<void | "unconfirmed"> {
+  private async performLogout(): Promise<LogoutOutcome> {
+    const revision = getAuthConnectionRevision()
     const config = await tldwClient.getConfig()
     if (!config) {
       return
     }
+    const outgoing = await captureTtsPreferenceScope().catch(() => null)
+    if (revision !== getAuthConnectionRevision()) return
+    // An unverified self-hosted owner can still have durable preferences.
+    const speechPreferencesCleared = outgoing
+      ? await removeCurrentTtsBackendPreferences(outgoing).then(
+          () => outgoing[1] !== null || this.isHostedMode(),
+          () => false
+        )
+      : false
+    const outcome = (remoteLogoutConfirmed: boolean): LogoutOutcome => {
+      if (!speechPreferencesCleared) return { speechPreferencesCleared: false, remoteLogoutConfirmed }
+      if (!remoteLogoutConfirmed) return "unconfirmed"
+    }
+    if (revision !== getAuthConnectionRevision()) return
     if (config.authMode === 'single-user') {
       if (config.authSource === 'cookie-session') {
         await bgRequest<any>({
           path: '/api/v1/auth/single-user/session',
           method: 'DELETE'
         })
+        if (revision !== getAuthConnectionRevision()) return
         await tldwClient.clearCookieSingleUserSession()
         emitLogoutPrincipalBoundary()
-        return
+        return outcome(true)
       }
       await tldwClient.clearManualSingleUserCredentials()
       emitLogoutPrincipalBoundary()
-      return
+      return outcome(true)
     }
 
     let remoteLogoutConfirmed = true
@@ -417,6 +435,7 @@ export class TldwAuthService {
       console.warn('Server logout unavailable; continuing local sign-out without confirmed remote revocation.')
     }
 
+    if (revision !== getAuthConnectionRevision()) return
     clearSourceReviewHandoffs()
 
     // Clear local tokens
@@ -433,7 +452,7 @@ export class TldwAuthService {
 
     clearStandaloneHtmlSessionRecords()
     emitLogoutPrincipalBoundary()
-    if (!remoteLogoutConfirmed) return "unconfirmed"
+    return outcome(remoteLogoutConfirmed)
   }
 
   /**

@@ -64,7 +64,7 @@ def generation_dependencies(monkeypatch: pytest.MonkeyPatch) -> tuple[Mock, Asyn
     llm = AsyncMock()
     monkeypatch.setattr(quiz_generator, "_call_quiz_generation_llm", llm)
     db = Mock()
-    db.create_quiz_with_questions.side_effect = lambda quiz, questions: ({"id": 1, **quiz}, questions)
+    db.quiz_store.create_quiz_with_questions.side_effect = lambda quiz, questions: ({"id": 1, **quiz}, questions)
     return db, llm
 
 
@@ -120,7 +120,7 @@ async def test_question_profile_examples_pass_runtime_validation(
 
     assert result["output_kind"] == "questions"
     assert len(result["questions"]) == example["request"]["num_questions"]
-    db.create_quiz_with_questions.assert_called_once()
+    db.quiz_store.create_quiz_with_questions.assert_called_once()
     if profile_id == "best_of_five":
         assert result["questions"][0]["explanation"] == example["output"]["questions"][0]["explanation"]
 
@@ -213,7 +213,7 @@ async def test_malformed_output_fixtures_follow_runtime_contracts(
         error_type = QuizMalformedOutputError
     with pytest.raises(error_type, match=case["error"]):
         await generate_quiz_from_sources(db=db, media_db=Mock(), **request)
-    db.create_quiz_with_questions.assert_not_called()
+    db.quiz_store.create_quiz_with_questions.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -230,4 +230,4 @@ async def test_best_of_five_rejects_invalid_explanations_before_persistence(
     llm.return_value = payload
     with pytest.raises(QuizMalformedOutputError, match="nonempty explanation"):
         await generate_quiz_from_sources(db=db, media_db=Mock(), **example["request"])
-    db.create_quiz_with_questions.assert_not_called()
+    db.quiz_store.create_quiz_with_questions.assert_not_called()

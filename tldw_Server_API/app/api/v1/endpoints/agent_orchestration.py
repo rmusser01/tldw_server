@@ -11,12 +11,14 @@ import inspect
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from loguru import logger
 from pydantic import BaseModel, Field, field_validator
 
+import tldw_Server_API.app.core.Agent_Orchestration.artifact_promotion as _artifact_promotion
+import tldw_Server_API.app.core.Agent_Orchestration.db_factory as _db_factory
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import TokenScopeGuard, User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.core.Agent_Orchestration.artifact_promotion import (
@@ -28,7 +30,7 @@ from tldw_Server_API.app.core.Agent_Orchestration.completion_signals import (
     validate_review_decision_signal,
     validate_task_completion_signal,
 )
-from tldw_Server_API.app.core.Agent_Orchestration.models import ACPWorkspace, TaskStatus
+from tldw_Server_API.app.core.Agent_Orchestration.models import ACPWorkspace, AgentTask, TaskStatus
 from tldw_Server_API.app.core.Agent_Orchestration.orchestration_service import (
     CycleDependencyError,
 )
@@ -40,18 +42,21 @@ from tldw_Server_API.app.core.DB_Management.Orchestration_DB import (
     CANONICAL_WORKSPACE_SOURCE_METADATA_KEY,
     CanonicalWorkspaceBridgeConflictError,
     InvalidTransitionError,
+    OrchestrationConflictError,
+    OrchestrationDB,
     OrchestrationNotFoundError,
 )
-import tldw_Server_API.app.core.Agent_Orchestration.artifact_promotion as _artifact_promotion
-import tldw_Server_API.app.core.Agent_Orchestration.db_factory as _db_factory
 
 router = APIRouter(prefix="/agent-orchestration", tags=["agent-orchestration"])
 
 SESSION_CREATE_FAILED = "session_create_failed"
+SESSION_CREATE_CANCELLED = "session_create_cancelled"
 PROMPT_FAILED = "prompt_failed"
+PROMPT_CANCELLED = "prompt_cancelled"
 COMPLETION_SIGNAL_INVALID = "completion_signal_invalid"
 REVIEW_DECISION_INVALID = "review_decision_invalid"
 REVIEWER_FAILED = "reviewer_failed"
+REVIEWER_CANCELLED = "reviewer_cancelled"
 
 
 # ---------------------------------------------------------------------------
@@ -61,7 +66,7 @@ REVIEWER_FAILED = "reviewer_failed"
 
 def _user_id_int(user: User) -> int:
     """Safely extract integer user ID, raising 400 for non-numeric IDs."""
-    uid = getattr(user, "id_int", None)
+    uid: int | None = getattr(user, "id_int", None)
     if uid is not None:
         return uid
     try:
@@ -73,13 +78,19 @@ def _user_id_int(user: User) -> int:
         ) from exc
 
 
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_store import WorkspaceStore
+
+
 async def _run_sync(fn: Any) -> Any:
     """Run a synchronous callable in a threadpool to avoid blocking the event loop."""
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(None, fn)
 
 
-async def _close_acp_session_safely(client: Any, session_id: str | None) -> None:
+async def _close_acp_session_safely(
+    client: Any, session_id: str | None, *, registered: bool = True,
+) -> None:
     """Best-effort cleanup for sessions created before orchestration failure."""
     if not session_id:
         return
@@ -92,6 +103,8 @@ async def _close_acp_session_safely(client: Any, session_id: str | None) -> None
             await result
     except Exception:
         logger.warning("Failed to close orchestration ACP session after dispatch failure")
+        return
+    if not registered:
         return
     try:
         from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
@@ -138,7 +151,7 @@ async def _prompt_with_history(
     from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import _record_acp_prompt
 
     native_text: list[str] = []
-    result = await client.prompt(session_id, prompt, on_native_text=native_text.append)
+    result: dict[str, Any] = await client.prompt(session_id, prompt, on_native_text=native_text.append)
     assistant_text = "".join(native_text) or None
     await _record_acp_prompt(
         session_id=session_id,
@@ -197,6 +210,40 @@ def _record_orchestration_audit_event(
         )
     except Exception:
         logger.warning("Failed to record ACP orchestration audit event {}", action)
+
+
+async def _finish_failed_dispatch(
+    db: OrchestrationDB, user: User, run_id: int, session_id: str | None, reason: str,
+    *, completion_signal_reason: str | None = None,
+) -> None:
+    """Settle a failed production attempt before reporting its task state."""
+    task = await _run_sync(lambda: db.finish_dispatch(run_id, error=reason, discard_unbound=session_id is None))
+    details = {"reason_code": reason}
+    if completion_signal_reason is not None:
+        details["completion_signal_reason"] = completion_signal_reason
+    _record_orchestration_audit_event(
+        action="orchestration_task_triaged",
+        user=user,
+        task=task,
+        session_id=session_id,
+        run_id=run_id if session_id is not None else None,
+        metadata=details,
+    )
+
+
+async def _apply_review_attempt(
+    db: OrchestrationDB, task: AgentTask, approved: bool, feedback: str, reviewer: str | None,
+) -> AgentTask:
+    """Commit a decision to the review generation observed by the route."""
+    try:
+        reviewed: AgentTask = await _run_sync(
+            lambda: db.submit_review(
+                task.id, approved, feedback, reviewer=reviewer, expected_review_count=task.review_count
+            )
+        )
+        return reviewed
+    except OrchestrationConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 _RUN_HISTORY_PREVIEW_LIMIT = 500
@@ -357,8 +404,9 @@ def _diagnostic_messages_for_session(messages: list[dict[str, Any]]) -> list[dic
 
 def _session_usage_dict(session_record: Any) -> dict[str, Any]:
     usage = getattr(session_record, "usage", None)
-    if hasattr(usage, "to_dict"):
-        return usage.to_dict()
+    if usage is not None and hasattr(usage, "to_dict"):
+        data: dict[str, Any] = usage.to_dict()
+        return data
     if isinstance(usage, dict):
         return dict(usage)
     return {}
@@ -1147,7 +1195,7 @@ def _canonical_workspace_bridge_conflict(message: str) -> HTTPException:
 
 def _ensure_canonical_workspace_bridge_sync(
     *,
-    db: Any,
+    db: OrchestrationDB,
     payload: CanonicalWorkspaceBridgeRequest,
     canonical_workspace: Any,
     validated_path: str,
@@ -1874,11 +1922,13 @@ async def dispatch_run(
 
     # Create ACP session
     session_id: str | None = None
-    agent_type = payload.agent_type or task.agent_type
     run = None
     client = None
+    admission = None
+    previous = task
     try:
         from tldw_Server_API.app.core.Agent_Client_Protocol.runner_client import get_runner_client
+        from tldw_Server_API.app.core.DB_Management.ACP_Sessions_DB import SessionQuotaExceeded
         from tldw_Server_API.app.services.admin_acp_sessions_service import get_acp_session_store
 
         # Quota check
@@ -1890,8 +1940,11 @@ async def dispatch_run(
                 detail=quota_error,
             )
 
-        if task.status != TaskStatus.IN_PROGRESS:
-            task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.IN_PROGRESS))
+        admission = asyncio.create_task(
+            _run_sync(lambda: db.begin_dispatch(task_id, agent_type=payload.agent_type, expected_task=previous))
+        )
+        task, run = await asyncio.shield(admission)
+        agent_type = run.agent_type
 
         client = await get_runner_client()
         session_id = await client.create_session(
@@ -1901,19 +1954,7 @@ async def dispatch_run(
             user_id=user.id,
             session_env=session_env_param,
         )
-        try:
-            run = await _run_sync(
-                lambda: db.create_run(
-                    task_id,
-                    agent_type=agent_type,
-                    session_id=session_id,
-                )
-            )
-        except (InvalidTransitionError, OrchestrationNotFoundError):
-            await _close_acp_session_safely(client, session_id)
-            raise
-
-        # Register in session store
+        # Keep the run provisional until the active-session slot is granted.
         try:
             await store.register_session(
                 session_id=session_id,
@@ -1921,14 +1962,47 @@ async def dispatch_run(
                 agent_type=agent_type or "custom",
                 name=f"orchestration-task-{task_id}",
                 cwd=effective_cwd,
+                enforce_quota=True,
             )
+        except SessionQuotaExceeded as exc:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail=exc.detail) from exc
+        except HTTPException:
+            raise
         except Exception:
             logger.warning("Failed to register orchestration ACP session")
 
-    except HTTPException:
+        try:
+            run = await _run_sync(lambda: db.update_run_session_id(run.id, session_id))
+        except (InvalidTransitionError, OrchestrationNotFoundError):
+            await _close_acp_session_safely(client, session_id)
+            raise
+
+    except asyncio.CancelledError:
+        # The SQLite write may have committed while the awaiting request was cancelled.
+        try:
+            if admission is not None and run is None:
+                _, run = await admission
+            if run is not None:
+                await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_CANCELLED)
+        except (OrchestrationNotFoundError, InvalidTransitionError):
+            pass
+        finally:
+            await _close_acp_session_safely(client, session_id)
+        raise
+    except HTTPException as exc:
+        if run is not None and exc.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_429_TOO_MANY_REQUESTS):
+            try:
+                await _close_acp_session_safely(client, session_id, registered=False)
+            finally:
+                await _run_sync(lambda: db.release_dispatch_claim(run.id, previous))
+        elif run is not None:
+            await _close_acp_session_safely(client, session_id)
+            await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_FAILED)
         raise
     except OrchestrationNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except OrchestrationConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except InvalidTransitionError as exc:
         status_code = status.HTTP_409_CONFLICT if "running run" in str(exc) else status.HTTP_400_BAD_REQUEST
         detail = "Task already has a running run" if status_code == status.HTTP_409_CONFLICT else str(exc)
@@ -1937,25 +2011,7 @@ async def dispatch_run(
         logger.exception("Failed to create ACP session")
         await _close_acp_session_safely(client, session_id)
         if run is not None:
-            await _run_sync(lambda: db.fail_run(run.id, error=SESSION_CREATE_FAILED))
-            triaged_task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.TRIAGE))
-            _record_orchestration_audit_event(
-                action="orchestration_task_triaged",
-                user=user,
-                task=triaged_task,
-                session_id=session_id,
-                run_id=run.id,
-                metadata={"reason_code": SESSION_CREATE_FAILED},
-            )
-        elif task.status == TaskStatus.IN_PROGRESS:
-            triaged_task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.TRIAGE))
-            _record_orchestration_audit_event(
-                action="orchestration_task_triaged",
-                user=user,
-                task=triaged_task,
-                session_id=session_id,
-                metadata={"reason_code": SESSION_CREATE_FAILED},
-            )
+            await _finish_failed_dispatch(db, user, run.id, session_id, SESSION_CREATE_FAILED)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Failed to create ACP session",
@@ -1976,18 +2032,15 @@ async def dispatch_run(
             [{"role": "user", "content": prompt_text}],
         )
 
+    except asyncio.CancelledError:
+        try:
+            await _finish_failed_dispatch(db, user, run.id, session_id, PROMPT_CANCELLED)
+        finally:
+            await _close_acp_session_safely(client, session_id)
+        raise
     except Exception as exc:
         logger.exception("ACP prompt failed")
-        await _run_sync(lambda: db.fail_run(run.id, error=PROMPT_FAILED))
-        triaged_task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.TRIAGE))
-        _record_orchestration_audit_event(
-            action="orchestration_task_triaged",
-            user=user,
-            task=triaged_task,
-            session_id=session_id,
-            run_id=run.id,
-            metadata={"reason_code": PROMPT_FAILED},
-        )
+        await _finish_failed_dispatch(db, user, run.id, session_id, PROMPT_FAILED)
         await _close_acp_session_safely(client, session_id)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -1998,15 +2051,8 @@ async def dispatch_run(
         completion_signal = validate_task_completion_signal(result)
     except CompletionSignalValidationError as exc:
         logger.warning("ACP completion signal invalid for task {} run {}: {}", task_id, run.id, exc)
-        await _run_sync(lambda: db.fail_run(run.id, error=COMPLETION_SIGNAL_INVALID))
-        triaged_task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.TRIAGE))
-        _record_orchestration_audit_event(
-            action="orchestration_task_triaged",
-            user=user,
-            task=triaged_task,
-            session_id=session_id,
-            run_id=run.id,
-            metadata={"reason_code": COMPLETION_SIGNAL_INVALID, "completion_signal_reason": exc.reason},
+        await _finish_failed_dispatch(
+            db, user, run.id, session_id, COMPLETION_SIGNAL_INVALID, completion_signal_reason=exc.reason
         )
         await _close_acp_session_safely(client, session_id)
         raise HTTPException(
@@ -2014,14 +2060,13 @@ async def dispatch_run(
             detail="ACP completion signal invalid",
         ) from exc
 
-    await _run_sync(
-        lambda: db.complete_run(
+    task = await _run_sync(
+        lambda: db.finish_dispatch(
             run.id,
             result_summary=completion_signal.summary,
             token_usage=result.get("usage", {}),
         )
     )
-    task = await _run_sync(lambda: db.transition_task(task_id, TaskStatus.REVIEW))
     _record_orchestration_audit_event(
         action="orchestration_task_completed",
         user=user,
@@ -2039,14 +2084,20 @@ async def dispatch_run(
     if task.reviewer_agent_type:
         review_session_id: str | None = None
         review_run = None
+        reviewer = task.reviewer_agent_type
+        review_admission = asyncio.create_task(
+            _run_sync(lambda: db.begin_review(task_id, review_count=task.review_count, agent_type=reviewer))
+        )
         try:
+            review_run = await asyncio.shield(review_admission)
             review_session_id = await client.create_session(
                 effective_cwd,
                 mcp_servers=mcp_servers_param,
-                agent_type=task.reviewer_agent_type,
+                agent_type=reviewer,
                 user_id=user.id,
                 session_env=session_env_param,
             )
+            review_run = await _run_sync(lambda: db.update_run_session_id(review_run.id, review_session_id))
             try:
                 await store.register_session(
                     session_id=review_session_id,
@@ -2058,13 +2109,6 @@ async def dispatch_run(
             except Exception:
                 logger.warning("Failed to register orchestration ACP review session")
 
-            review_run = await _run_sync(
-                lambda: db.create_run(
-                    task_id,
-                    agent_type=task.reviewer_agent_type,
-                    session_id=review_session_id,
-                )
-            )
             _record_orchestration_audit_event(
                 action="orchestration_review_started",
                 user=user,
@@ -2078,26 +2122,24 @@ async def dispatch_run(
                 [{"role": "user", "content": _build_review_prompt(task, completion_signal.summary)}],
             )
             review_decision = validate_review_decision_signal(review_result)
+        except asyncio.CancelledError:
+            try:
+                reserved = await review_admission
+                await _run_sync(lambda: db.fail_run(reserved.id, error=REVIEWER_CANCELLED))
+            except (OrchestrationNotFoundError, InvalidTransitionError):
+                pass
+            finally:
+                await _close_acp_session_safely(client, review_session_id)
+            raise
+        except OrchestrationConflictError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
         except ReviewDecisionValidationError as exc:
+            if review_run is None:
+                raise
             review_error = REVIEW_DECISION_INVALID
             logger.warning("ACP review decision invalid for task {}: {}", task_id, exc)
-            if review_run is None:
-                review_run = await _run_sync(
-                    lambda: db.create_run(
-                        task_id,
-                        agent_type=task.reviewer_agent_type,
-                        session_id=review_session_id,
-                    )
-                )
             await _run_sync(lambda: db.fail_run(review_run.id, error=review_error))
-            task = await _run_sync(
-                lambda: db.submit_review(
-                    task_id,
-                    False,
-                    review_error,
-                    reviewer=task.reviewer_agent_type,
-                )
-            )
+            task = await _apply_review_attempt(db, task, False, review_error, task.reviewer_agent_type)
             _record_orchestration_audit_event(
                 action="orchestration_review_decision",
                 user=user,
@@ -2116,22 +2158,9 @@ async def dispatch_run(
             review_error = REVIEWER_FAILED
             logger.exception("ACP reviewer failed")
             if review_run is None:
-                review_run = await _run_sync(
-                    lambda: db.create_run(
-                        task_id,
-                        agent_type=task.reviewer_agent_type,
-                        session_id=review_session_id,
-                    )
-                )
+                raise
             await _run_sync(lambda: db.fail_run(review_run.id, error=review_error))
-            task = await _run_sync(
-                lambda: db.submit_review(
-                    task_id,
-                    False,
-                    review_error,
-                    reviewer=task.reviewer_agent_type,
-                )
-            )
+            task = await _apply_review_attempt(db, task, False, review_error, task.reviewer_agent_type)
             _record_orchestration_audit_event(
                 action="orchestration_review_decision",
                 user=user,
@@ -2155,13 +2184,8 @@ async def dispatch_run(
             )
             review_decision_for_promotion = review_decision
             review_run_for_promotion = review_run
-            task = await _run_sync(
-                lambda: db.submit_review(
-                    task_id,
-                    review_decision.approved,
-                    review_decision.feedback,
-                    reviewer=task.reviewer_agent_type,
-                )
+            task = await _apply_review_attempt(
+                db, task, review_decision.approved, review_decision.feedback, task.reviewer_agent_type
             )
             _record_orchestration_audit_event(
                 action="orchestration_review_decision",
@@ -2290,15 +2314,10 @@ async def submit_review(
     task = await _run_sync(lambda: db.get_task(task_id))
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
+    if task.status != TaskStatus.REVIEW:
+        raise HTTPException(status_code=400, detail=f"Task {task_id} is not in review status")
     try:
-        updated = await _run_sync(
-            lambda: db.submit_review(
-                task_id,
-                payload.approved,
-                payload.feedback,
-                reviewer="manual",
-            )
-        )
+        updated = await _apply_review_attempt(db, task, payload.approved, payload.feedback, "manual")
         _record_orchestration_audit_event(
             action="orchestration_review_decision",
             user=user,
@@ -2339,3 +2358,318 @@ async def submit_review(
     d = updated.to_dict()
     d["reviews"] = reviews
     return TaskResponse(**d)
+
+
+# ---------------------------------------------------------------------------
+# Horizon 3: Async Subagent Fleets & Supervisor Mailbox (A12-A14)
+# ---------------------------------------------------------------------------
+
+from tldw_Server_API.app.core.Agent_Orchestration.fleet_supervisor_service import (
+    FleetPolicyError,
+    FleetSupervisorService,
+)
+from tldw_Server_API.app.core.Workspaces.subagent_worktree_service import (
+    SubagentWorktreeService,
+    WorktreeConflictError,
+)
+
+
+class FleetSpawnChildRequest(BaseModel):
+    label: str = Field(default="", max_length=200)
+    child_session_id: str | None = None
+    parent_child_id: str | None = None
+    workspace_id: str | None = None
+    use_worktree: bool = False
+    budget_tokens: int | None = Field(default=None, ge=1)
+    max_concurrent_children: int = Field(default=4, ge=1, le=32)
+    shared_fleet_budget: int | None = Field(default=None, ge=1)
+
+
+class FleetChildCancelRequest(BaseModel):
+    reason: str = Field(default="cancelled_by_user", max_length=500)
+
+
+class FleetChildDirectiveRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=16000)
+
+
+class FleetChildCompleteRequest(BaseModel):
+    status: Literal["completed", "failed", "cancelled"] = "completed"
+    result_summary: str = Field(default="", max_length=8000)
+    used_tokens: int | None = Field(default=None, ge=0)
+
+
+@router.post(
+    "/fleets/{parent_session_id}/children",
+    status_code=201,
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.manage"))
+    ],
+)
+async def spawn_fleet_child(
+    parent_session_id: str,
+    payload: FleetSpawnChildRequest,
+    user: User = Depends(get_request_user),
+    canonical_db: CharactersRAGDB = Depends(get_chacha_db_for_user),
+) -> dict[str, Any]:
+    """Spawn an isolated child subagent run with optional survivor Git worktree."""
+    uid = _user_id_int(user)
+    db = _db_factory.get_orchestration_db(uid)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=db)
+    worktree_info: dict[str, Any] | None = None
+    worktree_root_raw: str | None = None
+    resolved_child_session = payload.child_session_id
+
+    if payload.use_worktree:
+        if not payload.workspace_id:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "workspace_id_required", "message": "workspace_id is required when use_worktree is true."},
+            )
+        # Some adapters already expose the store interface directly.
+        ws_store = cast("WorkspaceStore", getattr(canonical_db, "workspace_store", canonical_db))
+        ws = ws_store.get_workspace(payload.workspace_id)
+        if not ws:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        if bool(ws.get("native_chat_admission_closed")) or bool(ws.get("deleted")):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "workspace_closing", "message": "Workspace is closing."},
+            )
+        root = ws_store.get_workspace_primary_root(payload.workspace_id)
+        root_raw = str((root or {}).get("absolute_root") or (root or {}).get("host_path") or "").strip()
+        if not root_raw:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "workspace_no_root", "message": "Workspace has no primary root for worktree creation."},
+            )
+        import uuid as _uuid
+
+        resolved_child_session = resolved_child_session or f"acp_child_{_uuid.uuid4().hex[:14]}"
+        wt_svc = SubagentWorktreeService(user_id=uid, orchestration_db=db)
+        try:
+            worktree_info = await _run_sync(
+                lambda: wt_svc.create_worktree(
+                    workspace_id=payload.workspace_id,
+                    repo_root=root_raw,
+                    parent_session_id=parent_session_id,
+                    child_session_id=resolved_child_session,
+                )
+            )
+            worktree_root_raw = root_raw
+        except WorktreeConflictError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": exc.code, "message": exc.message},
+            ) from exc
+
+    async def _cleanup_orphan_worktree() -> None:
+        if not worktree_info or not worktree_root_raw or not payload.workspace_id:
+            return
+        wt_id = str(worktree_info.get("worktree_id") or "").strip()
+        if not wt_id:
+            return
+        cleanup_svc = SubagentWorktreeService(user_id=uid, orchestration_db=db)
+        try:
+            await _run_sync(
+                lambda: cleanup_svc.discard_worktree(
+                    worktree_id=wt_id,
+                    repo_root=worktree_root_raw,
+                    workspace_id=payload.workspace_id,
+                )
+            )
+        except Exception as cleanup_exc:
+            logger.warning("Failed to clean up orphaned fleet worktree {}: {}", wt_id, cleanup_exc)
+
+    try:
+        child = await _run_sync(
+            lambda: svc.spawn_child(
+                parent_session_id=parent_session_id,
+                label=payload.label,
+                child_session_id=resolved_child_session,
+                worktree_id=(worktree_info or {}).get("worktree_id"),
+                parent_child_id=payload.parent_child_id,
+                budget_tokens=payload.budget_tokens,
+                max_concurrent_children=payload.max_concurrent_children,
+                shared_fleet_budget=payload.shared_fleet_budget,
+            )
+        )
+    except FleetPolicyError as exc:
+        await _cleanup_orphan_worktree()
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    except Exception:
+        await _cleanup_orphan_worktree()
+        raise
+    return {"child": child, "worktree": worktree_info}
+
+
+@router.get(
+    "/fleets/{parent_session_id}/children",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.read"))
+    ],
+)
+async def list_fleet_children(
+    parent_session_id: str,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
+    return await _run_sync(lambda: svc.list_children(parent_session_id=parent_session_id))
+
+
+@router.post(
+    "/fleets/{parent_session_id}/children/{child_id}/cancel",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.manage"))
+    ],
+)
+async def cancel_fleet_child(
+    parent_session_id: str,
+    child_id: str,
+    payload: FleetChildCancelRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
+    try:
+        child, mailbox_entry, created = await _run_sync(
+            lambda: svc.cancel_child(
+                parent_session_id=parent_session_id,
+                child_id=child_id,
+                reason=payload.reason,
+            )
+        )
+    except FleetPolicyError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+    if created:
+        await svc.publish_supervisor_wake(parent_session_id=parent_session_id, mailbox_entry=mailbox_entry)
+    return {"child": child, "mailbox_entry": mailbox_entry, "wake_created": created}
+
+
+@router.post(
+    "/fleets/{parent_session_id}/children/{child_id}/steer",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.manage"))
+    ],
+)
+async def steer_fleet_child(
+    parent_session_id: str,
+    child_id: str,
+    payload: FleetChildDirectiveRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
+    try:
+        return await _run_sync(
+            lambda: svc.steer_child(
+                parent_session_id=parent_session_id,
+                child_id=child_id,
+                content=payload.content,
+                mode="steer",
+            )
+        )
+    except FleetPolicyError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@router.post(
+    "/fleets/{parent_session_id}/children/{child_id}/follow-up",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.manage"))
+    ],
+)
+async def follow_up_fleet_child(
+    parent_session_id: str,
+    child_id: str,
+    payload: FleetChildDirectiveRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
+    try:
+        return await _run_sync(
+            lambda: svc.steer_child(
+                parent_session_id=parent_session_id,
+                child_id=child_id,
+                content=payload.content,
+                mode="redirect",
+            )
+        )
+    except FleetPolicyError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+
+
+@router.post(
+    "/fleets/{parent_session_id}/children/{child_id}/complete",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.manage"))
+    ],
+)
+async def complete_fleet_child(
+    parent_session_id: str,
+    child_id: str,
+    payload: FleetChildCompleteRequest,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
+    try:
+        child, mailbox_entry, created = await _run_sync(
+            lambda: svc.complete_child(
+                parent_session_id=parent_session_id,
+                child_id=child_id,
+                status=payload.status,
+                result_summary=payload.result_summary,
+                used_tokens=payload.used_tokens,
+            )
+        )
+    except FleetPolicyError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+    if created:
+        await svc.publish_supervisor_wake(parent_session_id=parent_session_id, mailbox_entry=mailbox_entry)
+    return {"child": child, "mailbox_entry": mailbox_entry, "wake_created": created}
+
+
+@router.get(
+    "/fleets/{parent_session_id}/mailbox",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.read"))
+    ],
+)
+async def list_fleet_mailbox(
+    parent_session_id: str,
+    include_acked: bool = Query(default=False),
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
+    items = await _run_sync(
+        lambda: svc.list_mailbox(parent_session_id=parent_session_id, include_acked=include_acked)
+    )
+    return {"parent_session_id": parent_session_id, "messages": items}
+
+
+@router.post(
+    "/fleets/{parent_session_id}/mailbox/{message_id}/ack",
+    dependencies=[
+        Depends(TokenScopeGuard("any", require_if_present=True, endpoint_id="agent_orchestration.tasks.manage"))
+    ],
+)
+async def ack_fleet_mailbox_message(
+    parent_session_id: str,
+    message_id: str,
+    user: User = Depends(get_request_user),
+) -> dict[str, Any]:
+    uid = _user_id_int(user)
+    svc = FleetSupervisorService(user_id=uid, orchestration_db=_db_factory.get_orchestration_db(uid))
+    try:
+        return await _run_sync(
+            lambda: svc.ack_mailbox(parent_session_id=parent_session_id, message_id=message_id)
+        )
+    except FleetPolicyError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc

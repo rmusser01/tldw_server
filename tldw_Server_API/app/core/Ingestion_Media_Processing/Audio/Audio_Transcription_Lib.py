@@ -57,6 +57,11 @@ except ImportError:
     def load_diarization_config():
         return {}  # type: ignore[assignment]
 #
+from tldw_Server_API.app.core.Audio.whisper_models import (
+    TURBO_WHISPER_MODEL,
+    WHISPER_MODEL_SIZES,
+    normalize_whisper_model,
+)
 from tldw_Server_API.app.core.config import (
     get_stt_config,
     load_and_log_configs,
@@ -69,6 +74,11 @@ from tldw_Server_API.app.core.exceptions import (
     STTExecutionUnsupportedError,
     STTTranscriptionError,
     TranscriptionCancelled,
+)
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.model_utils import (
+    is_qwen_vllm_prefixed_selector,
+    qwen_vllm_batch_configured,
+    resolve_qwen_vllm_model,
 )
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
     PLANNED_STT_TRANSCRIPTION_FAILURE,
@@ -1923,73 +1933,17 @@ def to_normalized_stt_artifact(
 
 
 @lru_cache(maxsize=1)
-def _valid_whisper_model_sizes_for_jobs() -> set:
-    """
-    Cached lookup of known faster-whisper model sizes for jobs helper.
-
-    Mirrors the audio endpoint's _valid_whisper_model_sizes but is defined
-    here to avoid circular imports between core audio libs and API modules.
-    """
+def _valid_whisper_model_sizes_for_jobs() -> set[str]:
+    """Read local model metadata without importing the API layer."""
     try:
         return set(getattr(WhisperModel, "valid_model_sizes", []))
     except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
-        # If WhisperModel is unavailable, fall back to empty set so that
-        # model mapping simply treats all inputs as aliases.
         return set()
 
 
 def _map_openai_audio_model_to_whisper_for_jobs(model: Optional[str]) -> str:
-    """
-    Map OpenAI-style audio model ids to a faster-whisper model name.
-
-    This mirrors the behavior of the REST audio endpoint's
-    `_map_openai_audio_model_to_whisper` helper so that Jobs use the same
-    model mapping semantics (e.g., 'whisper-1' -> 'large-v3'). Unknown
-    values fall back to 'large-v3'.
-    """
-    default_model = "large-v3"
-    if not model:
-        return default_model
-
-    raw = str(model).strip()
-    if not raw:
-        return default_model
-
-    m = raw.lower()
-    valid_sizes = _valid_whisper_model_sizes_for_jobs()
-    valid_sizes_lower = {s.lower() for s in valid_sizes}
-    if not valid_sizes_lower:
-        valid_sizes_lower = {
-            "tiny",
-            "tiny.en",
-            "base",
-            "base.en",
-            "small",
-            "small.en",
-            "medium",
-            "medium.en",
-            "large-v1",
-            "large-v2",
-            "large-v3",
-            "large",
-        }
-
-    # Pass through known internal sizes and HF ids
-    if raw in valid_sizes or m in valid_sizes or "/" in raw:
-        return raw
-
-    # OpenAI-compatible aliases
-    if m == "whisper-1":
-        return default_model
-    if m in {"whisper-large-v3-turbo", "whisper-large-v3-turbo-ct2", "large-v3-turbo"}:
-        return "deepdml/faster-whisper-large-v3-turbo-ct2"
-    if m.startswith("whisper-") and m.endswith("-ct2"):
-        ct2_tail = m[len("whisper-"):-4]
-        if ct2_tail in valid_sizes_lower:
-            return ct2_tail
-
-    # Fallback to default
-    return default_model
+    """Resolve Jobs selectors using the same aliases as audio routes."""
+    return normalize_whisper_model(model, _valid_whisper_model_sizes_for_jobs() if model else None)
 
 
 def _normalize_hotwords(hotwords: Optional[Sequence[str] | str]) -> Optional[list[str]]:
@@ -2626,10 +2580,10 @@ class WhisperModel:
     default_download_root = str(WHISPER_MODEL_BASE_DIR)
 
     valid_model_sizes = [
-        "tiny.en", "tiny", "base.en", "base", "small.en", "small", "medium.en", "medium",
-        "large-v1", "large-v2", "large-v3", "large", "distil-large-v2", "distil-medium.en",
-        "distil-small.en", "distil-large-v3", "deepdml/faster-distil-whisper-large-v3.5", "deepdml/faster-whisper-large-v3-turbo-ct2",
-        "nyrahealth/faster_CrisperWhisper"
+        *WHISPER_MODEL_SIZES,
+        "deepdml/faster-distil-whisper-large-v3.5",
+        TURBO_WHISPER_MODEL,
+        "nyrahealth/faster_CrisperWhisper",
     ]
 
     def __init__(
@@ -3106,6 +3060,12 @@ def parse_transcription_model(model_name: str) -> tuple:
             stt_cfg = get_stt_config() or {}
         except _AUDIO_TRANSCRIPTION_NONCRITICAL_EXCEPTIONS:
             stt_cfg = {}
+        if qwen_vllm_batch_configured(stt_cfg):
+            return (
+                "qwen3-asr",
+                resolve_qwen_vllm_model(model_name, stt_cfg.get("qwen3_asr_vllm_model_id")),
+                None,
+            )
         base_path = str(stt_cfg.get("qwen3_asr_model_path", "./models/qwen3_asr/1.7B")).strip()
         if not base_path:
             base_path = "./models/qwen3_asr/1.7B"
@@ -3154,7 +3114,7 @@ def parse_transcription_model(model_name: str) -> tuple:
         if model_lower == "whisper-1":
             return ("whisper", "large-v3", None)
         if model_lower in {"whisper-large-v3-turbo", "whisper-large-v3-turbo-ct2"}:
-            return ("whisper", "deepdml/faster-whisper-large-v3-turbo-ct2", None)
+            return ("whisper", TURBO_WHISPER_MODEL, None)
 
         if model_lower.startswith(distil_prefix):
             tail = model_lower[len(distil_prefix):]
@@ -4237,7 +4197,7 @@ def speech_to_text(
 
             registry = get_stt_provider_registry()
             adapter = registry.get_adapter("qwen3-asr")
-            model_name_for_provider = model or whisper_model
+            model_name_for_provider = whisper_model if is_qwen_vllm_prefixed_selector(whisper_model) and model == resolve_qwen_vllm_model(whisper_model, None) else (model or whisper_model)
             artifact = adapter.transcribe_batch(
                 str(file_path),
                 model=model_name_for_provider,

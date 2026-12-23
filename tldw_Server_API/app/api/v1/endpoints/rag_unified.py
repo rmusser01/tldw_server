@@ -78,16 +78,13 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     ProviderCredentialRuntime,
     reject_provider_call_credentials,
 )
+from tldw_Server_API.app.core.RAG.exceptions import RAGDatabaseError
 from tldw_Server_API.app.core.RAG.rag_service import transport as rag_transport
 from tldw_Server_API.app.core.RAG.rag_service.agentic_chunker import (
     AgenticConfig,
 )
 from tldw_Server_API.app.core.RAG.rag_service.agentic_execution import (
     build_agentic_execution_context,
-)
-from tldw_Server_API.app.core.RAG.rag_service.database_retrievers import (
-    MultiDatabaseRetriever,
-    RetrievalConfig,
 )
 from tldw_Server_API.app.core.RAG.rag_service.generation import generate_streaming_response
 from tldw_Server_API.app.core.RAG.rag_service.request_bundle import (
@@ -691,28 +688,6 @@ def _checkpoint_error_codes(
     return codes
 
 
-def _sync_retriever_overrides_to_pipeline() -> None:
-    """
-    Keep endpoint-level retriever monkeypatches effective.
-
-    Several integration tests patch ``rag_unified.MultiDatabaseRetriever``.
-    The streaming and unified endpoints now delegate retrieval to
-    ``unified_rag_pipeline`` which references its own module globals.
-    This hook synchronizes the pipeline's references with the endpoint's.
-    """
-    try:
-        import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as up
-
-        if getattr(up, "MultiDatabaseRetriever", None) is not MultiDatabaseRetriever:
-            up.MultiDatabaseRetriever = MultiDatabaseRetriever  # type: ignore[assignment]
-
-        # RetrievalConfig should normally already be set, but be defensive.
-        if getattr(up, "RetrievalConfig", None) is None and RetrievalConfig is not None:
-            up.RetrievalConfig = RetrievalConfig  # type: ignore[assignment]
-    except (ImportError, AttributeError, TypeError):
-        logger.debug("Failed to sync retriever overrides to unified pipeline", exc_info=True)
-
-
 def _resolve_implicit_feedback_user_id(
     request_user_id: Optional[str],
     current_user: Optional[User],
@@ -823,21 +798,23 @@ def _build_source_health_source_sets(
     )
 
 
-from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
-from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
+import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
 import tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps as _ChaCha_Notes_DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.DB_Deps as _DB_Deps
 import tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps as _Prompts_DB_Deps
-import tldw_Server_API.app.api.v1.API_Deps.billing_deps as _billing_deps
+import tldw_Server_API.app.core.config as _config
 import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 import tldw_Server_API.app.core.RAG.rag_service.agentic_chunker as _agentic_chunker
 import tldw_Server_API.app.core.RAG.rag_service.analytics_system as _analytics_system
 import tldw_Server_API.app.core.RAG.rag_service.response_mapping as _response_mapping
 import tldw_Server_API.app.core.RAG.rag_service.streaming_executor as _streaming_executor
 import tldw_Server_API.app.core.RAG.rag_service.unified_pipeline as _unified_pipeline
-import tldw_Server_API.app.core.config as _config
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+from tldw_Server_API.app.core.AuthNZ.platform_admin import PLATFORM_ADMIN_PERMISSIONS, PLATFORM_ADMIN_ROLES
+from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
+from tldw_Server_API.app.core.DB_Management.notes_purge_exports import owner_epoch as _notes_deletion_epoch
 
-router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"])
+router = APIRouter(prefix="/api/v1/rag", tags=["rag-unified"], route_class=NotesPublicationRoute)
 
 # Use central limiter instance for consistency across the app
 
@@ -912,7 +889,6 @@ async def rag_ablate(
 
         common = {
             "query": request.query,
-            "user_id": owner,
             "sources": ["media_db"],
             "media_db_path": db_paths["media_db_path"],
             "notes_db_path": db_paths["notes_db_path"],
@@ -931,7 +907,9 @@ async def rag_ablate(
 
         runs = []
 
-        r1 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(**common, enable_reranking=False))
+        r1 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
+            **common, user_id=owner, enable_reranking=False,
+        ))
         runs.append({
             "label": "baseline",
             "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r1)),
@@ -939,6 +917,7 @@ async def rag_ablate(
 
         r2 = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(
             **common,
+            user_id=owner,
             enable_reranking=True,
             reranking_strategy=request.reranking_strategy,
         ))
@@ -947,6 +926,22 @@ async def rag_ablate(
             "result": _response_mapping.rag_result_to_response(_response_mapping.rag_result_from_unified_search_result(r2)),
         })
 
+        agentic_request = ResolvedRAGRequest(
+            query=request.query,
+            strategy="agentic",
+            payload={
+                "query": request.query,
+                "sources": common["sources"],
+                "search_mode": request.search_mode,
+                "top_k": request.top_k,
+                "min_score": 0.0,
+                "index_namespace": None,
+            },
+            index_namespace=None,
+            rag_profile=None,
+            user_id=owner,
+            feedback_user_id=owner,
+        )
         a_cfg = AgenticConfig(
             top_k_docs=request.agentic_top_k_docs,
             window_chars=request.agentic_window_chars,
@@ -959,6 +954,7 @@ async def rag_ablate(
         )
         r3 = await _agentic_chunker.agentic_rag_pipeline(
             **common,
+            resolved_request=agentic_request,
             agentic=a_cfg,
             enable_citations=False,
         )
@@ -980,6 +976,7 @@ async def rag_ablate(
         )
         r4 = await _agentic_chunker.agentic_rag_pipeline(
             **common,
+            resolved_request=agentic_request,
             agentic=a_cfg_strict,
             enable_citations=False,
         )
@@ -1615,6 +1612,11 @@ async def unified_search_endpoint(
                 )
             except _RAG_PROVIDER_FAILURES:
                 raise
+            except RAGDatabaseError:
+                raise_detached_error(HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={"error_code": "document_retrieval_failed", "message": "Document retrieval failed."},
+                ))
             except Exception:  # noqa: BLE001 - unexpected failures must fail closed
                 logger.warning("Agentic RAG pipeline failed")
                 raise
@@ -1622,7 +1624,6 @@ async def unified_search_endpoint(
             # Execute unified pipeline with all parameters from request
             kwargs = dict(standard_bundle.pipeline_kwargs)
             kwargs["credential_runtime"] = credential_runtime
-            _sync_retriever_overrides_to_pipeline()
             result = await _unified_pipeline.run_rag_pipeline(_unified_pipeline.RagRunConfig.from_kwargs(**kwargs))
 
         # Convert to response format
@@ -1690,9 +1691,17 @@ async def rag_implicit_feedback(
             message_id=request.message_id,
             dwell_ms=request.dwell_ms,
         )
-    except Exception as e:  # noqa: BLE001 - feedback should surface as 400
-        logger.warning(f"Failed to record implicit feedback: {e}")
-        raise HTTPException(status_code=400, detail="Could not record feedback") from e
+    except _analytics_system.PersonalizationPersistenceError:
+        raise_detached_error(
+            HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Could not save personalization feedback",
+                headers={"Retry-After": "1"},
+            )
+        )
+    except Exception:  # noqa: BLE001 - expose only a detached, bounded failure
+        logger.warning("Failed to record implicit feedback")
+        raise_detached_error(HTTPException(status_code=400, detail="Could not record feedback"))
     else:
         return {"ok": True}
 
@@ -1740,6 +1749,7 @@ async def unified_batch_endpoint(
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
 
+    admission_complete = False
     try:
         requested_units = len(request.queries or [])
         limit_checker = _billing_deps.require_within_limit(LimitCategory.RAG_QUERIES_DAY, requested_units)
@@ -1767,6 +1777,7 @@ async def unified_batch_endpoint(
             resolved_settings = _resolved_rag_settings(request, current_user, _BATCH_ROUND2_DEFAULT_FIELDS)
             await enforce_llm_quota(getattr(current_user, "id", None), provider=_rag_llm_providers(resolved_settings))
 
+        admission_complete = True
         logger.info(
             f"Batch RAG search: {requested_units} queries, "
             f"user={current_user.username if current_user else 'anonymous'}"
@@ -1801,6 +1812,10 @@ async def unified_batch_endpoint(
             checkpoint_config["queries"] = list(request.queries)
             checkpoint_config["max_concurrent"] = request.max_concurrent
             checkpoint_metadata = _checkpoint_creation_metadata(credential_scope)
+            if any(source in {"notes", "sql"} for source in (request.sources or ())):
+                deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(current_user.id))
+                if deletion_epoch is not None:
+                    checkpoint_metadata["notes_deletion_epoch"] = deletion_epoch
             checkpoint_state = checkpoint_manager.create(
                 "rag_batch",
                 total_items=len(request.queries or []),
@@ -1902,14 +1917,18 @@ async def unified_batch_endpoint(
 
     except _RAG_PROVIDER_FAILURES as exc:
         raise_detached_error(_rag_provider_http_exception(exc))
-    except HTTPException:
-        raise
-    except Exception as e:  # noqa: BLE001 - surface as HTTP 500 with context
-        logger.error(f"Batch search error: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Batch search failed due to an internal error."
-        ) from e
+    except Exception as exc:  # noqa: BLE001 - pass through admission decisions only
+        if not admission_complete and isinstance(exc, HTTPException):
+            # FastAPI builds a new error response from the exception's headers.
+            exc.headers = {**_billing_deps.billing_headers(response), **(exc.headers or {})}
+            raise
+        logger.error("Batch RAG search failed due to an internal error")
+        raise_detached_error(
+            HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Batch search failed due to an internal error.",
+            )
+        )
     finally:
         await credential_runtime.close()
 
@@ -2057,6 +2076,10 @@ async def resume_batch_endpoint(
             checkpoint,
             principal,
         )
+        if any(source in {"notes", "sql"} for source in (checkpoint.config.get("sources") or ())):
+            deletion_epoch = await asyncio.to_thread(_notes_deletion_epoch, str(credential_scope[0]))
+            if deletion_epoch != (checkpoint.metadata or {}).get("notes_deletion_epoch"):
+                raise HTTPException(status_code=409, detail="Restart Notes retrieval after permanent deletion.")
 
         if checkpoint.is_complete:
             return UnifiedBatchResponse(
@@ -2383,11 +2406,11 @@ async def unified_search_stream_endpoint(
         "build_agentic_execution_context": build_agentic_execution_context,
         "generate_streaming_response": generate_streaming_response,
         "request_defaults": request_defaults,
-        "sync_retriever_overrides": _sync_retriever_overrides_to_pipeline,
     }
 
     async def event_generator():
         credential_runtime: _provider_credential_runtime.ProviderCredentialRuntime | None = None
+        claims_tasks: set[asyncio.Task] = set()
         rag_stream: Any = None
         output_emitted = False
         try:
@@ -2399,6 +2422,7 @@ async def unified_search_stream_endpoint(
                 agentic_pipeline=_agentic_chunker.agentic_rag_pipeline,
                 extra_context={
                     **base_stream_context,
+                    "claims_tasks": claims_tasks,
                     "credential_runtime": credential_runtime,
                 },
             )
@@ -2431,8 +2455,14 @@ async def unified_search_stream_endpoint(
                 if rag_stream is not None:
                     await close_provider_stream(rag_stream)
             finally:
-                if credential_runtime is not None:
-                    await credential_runtime.close()
+                try:
+                    if claims_tasks:
+                        from tldw_Server_API.app.core.RAG.rag_service.stream_claims import drain_stream_claims
+
+                        await drain_stream_claims(claims_tasks)
+                finally:
+                    if credential_runtime is not None:
+                        await credential_runtime.close()
 
     # lgtm[py/stack-trace-exposure]: stream events are sanitized before serialization.
     return StreamingResponse(event_generator(), media_type="application/x-ndjson")

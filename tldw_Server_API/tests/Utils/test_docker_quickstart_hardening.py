@@ -306,7 +306,7 @@ def test_docker_host_storage_overlay_uses_bind_mounts():
 
     expected_mounts = {
         "app": "../docker-data/app:/app/Databases",
-        "postgres": "../docker-data/postgres:/var/lib/postgresql/data",
+        "postgres": "../docker-data/postgres:/var/lib/postgresql",
         "redis": "../docker-data/redis:/data",
     }
 

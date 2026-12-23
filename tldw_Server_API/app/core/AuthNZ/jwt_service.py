@@ -118,9 +118,11 @@ class JWTService:
     def __init__(self, settings: Optional[Settings] = None):
         """Initialize JWT service"""
         self.settings = settings or get_settings()
+        auth_mode = self.settings.AUTH_MODE
+        self._multi_user_signing_authority = auth_mode == "multi_user"
 
         # Validate we're in multi-user mode
-        if self.settings.AUTH_MODE != "multi_user":
+        if not self._multi_user_signing_authority:
             logger.warning("JWTService initialized in single-user mode - JWT features may not work correctly")
 
         # JWT configuration
@@ -136,7 +138,7 @@ class JWTService:
             self._secondary_decode_key = self.settings.JWT_SECONDARY_SECRET
             if not self._encode_key:
                 # In single-user mode, allow initialization for hashing by deriving a per-instance key
-                if (self.settings.AUTH_MODE == "single_user" and getattr(self.settings, "SINGLE_USER_API_KEY", None)):
+                if auth_mode == "single_user" and getattr(self.settings, "SINGLE_USER_API_KEY", None):
                     try:
                         # Derive a stable surrogate secret from the API key
                         derived = derive_hmac_key(self.settings)
@@ -172,6 +174,11 @@ class JWTService:
 
         logger.debug(f"JWTService initialized with algorithm: {self.algorithm}")
 
+    @property
+    def has_multi_user_signing_authority(self) -> bool:
+        """Whether this cached verifier was initialized for multi-user access tokens."""
+        return self._multi_user_signing_authority
+
     def create_access_token(
         self,
         user_id: int,
@@ -179,6 +186,7 @@ class JWTService:
         role: str,
         additional_claims: Optional[dict[str, Any]] = None,
         expires_delta: Optional[timedelta] = None,
+        issued_at: datetime | None = None,
     ) -> str:
         """
         Create an access token for a user
@@ -189,11 +197,15 @@ class JWTService:
             role: User's role
             additional_claims: Additional claims to include in token
             expires_delta: Optional explicit access-token lifetime override
+            issued_at: Timezone-aware ``iat``, from which ``exp`` counts too; ``None`` is now. A token minted
+                by a request passes the time its credential was checked, so a take-back completed after that
+                check refuses it (``credentials_valid_after``).
 
         Returns:
             Encoded JWT access token
         """
-        issued_at = datetime.now(timezone.utc)
+        if issued_at is None:
+            issued_at = datetime.now(timezone.utc)
         lifetime = (
             expires_delta
             if expires_delta is not None
@@ -673,6 +685,7 @@ class JWTService:
         ttl_minutes: int = 60,
         schedule_id: Optional[str] = None,
         additional_claims: Optional[dict[str, Any]] = None,
+        issued_at: datetime | None = None,
     ) -> str:
         """
         Create a short-lived, scoped access token ("virtual key").
@@ -689,17 +702,21 @@ class JWTService:
             ttl_minutes: Time-to-live in minutes
             schedule_id: Optional associated schedule id
             additional_claims: Extra claims to include
+            issued_at: As for ``create_access_token``: a timezone-aware ``iat`` that ``exp`` counts from;
+                ``None`` is now.
 
         Returns:
             Encoded JWT access token (scoped)
         """
-        expire = datetime.now(timezone.utc) + timedelta(minutes=max(1, int(ttl_minutes)))
+        if issued_at is None:
+            issued_at = datetime.now(timezone.utc)
+        expire = issued_at + timedelta(minutes=max(1, int(ttl_minutes)))
         payload: dict[str, Any] = {
             "sub": str(user_id),
             "username": username,
             "role": role,
             "exp": expire,
-            "iat": datetime.now(timezone.utc),
+            "iat": issued_at,
             "jti": str(uuid4()),
             "type": "access",
             "scope": str(scope or "workflows"),

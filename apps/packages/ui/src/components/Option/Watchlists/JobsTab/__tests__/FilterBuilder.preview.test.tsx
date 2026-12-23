@@ -3,7 +3,7 @@
 import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { FilterBuilder } from "../FilterBuilder"
+import { FILTER_PRESETS, FilterBuilder } from "../FilterBuilder"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -130,5 +130,102 @@ describe("FilterBuilder preview panel", () => {
     expect(previewButton).toBeInTheDocument()
     fireEvent.click(previewButton)
     expect(screen.getByTestId("filter-preview-panel")).toBeInTheDocument()
+  })
+
+  it("uses valid JavaScript regex patterns without inline (?i) in all presets", () => {
+    for (const preset of FILTER_PRESETS) {
+      for (const filter of preset.filters) {
+        if (filter.type === "regex") {
+          const pattern = String((filter.value as Record<string, unknown>).pattern || "")
+          const flags = String((filter.value as Record<string, unknown>).flags || "i")
+          expect(pattern).not.toContain("(?i)")
+          expect(() => new RegExp(pattern, flags)).not.toThrow()
+        }
+      }
+    }
+  })
+
+  it("exposes tri-state include-only gating segmented control and live sample tester on unsaved monitors", () => {
+    const onRequireIncludeChange = vi.fn()
+    render(
+      <FilterBuilder
+        value={[
+          {
+            type: "regex",
+            action: "exclude",
+            value: { pattern: "sponsored|promo", field: "title", flags: "i" },
+            is_active: true
+          }
+        ]}
+        onChange={vi.fn()}
+        requireInclude={null}
+        inheritedRequireInclude={true}
+        onRequireIncludeChange={onRequireIncludeChange}
+      />
+    )
+
+    expect(screen.getByTestId("filter-require-include-section")).toBeInTheDocument()
+    expect(screen.getByTestId("filter-require-include-inherit")).toHaveTextContent(
+      "Inherit (currently: On)"
+    )
+    fireEvent.click(screen.getByTestId("filter-require-include-off"))
+    expect(onRequireIncludeChange).toHaveBeenCalledWith(false)
+    fireEvent.click(screen.getByTestId("filter-require-include-on"))
+    expect(onRequireIncludeChange).toHaveBeenCalledWith(true)
+
+    const sampleInput = screen.getByTestId("filter-sample-title-input")
+    fireEvent.change(sampleInput, { target: { value: "Sponsored post: Best deals" } })
+    expect(screen.getByTestId("filter-sample-result")).toHaveTextContent("Filtered")
+
+    fireEvent.change(sampleInput, { target: { value: "Quarterly security report" } })
+    expect(screen.getByTestId("filter-sample-result")).toHaveTextContent("Ingest")
+  })
+
+  it("supports testing author and date_range filters in the sample tester", () => {
+    render(
+      <FilterBuilder
+        value={[
+          {
+            type: "author",
+            action: "exclude",
+            value: { names: ["Bot Account"], match: "any" },
+            is_active: true
+          },
+          {
+            type: "date_range",
+            action: "include",
+            value: { since: "2026-01-01", until: "2026-12-31" },
+            is_active: true
+          }
+        ]}
+        onChange={vi.fn()}
+        requireInclude={true}
+      />
+    )
+
+    fireEvent.change(screen.getByTestId("filter-sample-author-input"), {
+      target: { value: "Bot Account" }
+    })
+    expect(screen.getByTestId("filter-sample-result")).toHaveTextContent("Filtered")
+
+    fireEvent.change(screen.getByTestId("filter-sample-author-input"), {
+      target: { value: "Jane Doe" }
+    })
+    fireEvent.change(screen.getByTestId("filter-sample-date-input"), {
+      target: { value: "2026-06-15" }
+    })
+    expect(screen.getByTestId("filter-sample-result")).toHaveTextContent("Ingest")
+  })
+
+  it("shows uncertainty instead of a false exclusion for an inherited include policy", () => {
+    render(
+      <FilterBuilder
+        value={[{ type: "keyword", action: "include", value: { keywords: ["science"] } }]}
+        onChange={vi.fn()}
+        requireInclude={null}
+      />
+    )
+    fireEvent.change(screen.getByTestId("filter-sample-title-input"), { target: { value: "Local news" } })
+    expect(screen.getByTestId("filter-sample-result")).toHaveTextContent("Depends on inherited policy")
   })
 })

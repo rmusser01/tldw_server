@@ -33,7 +33,7 @@ benchmarks_router = APIRouter()
 
 
 def _get_evaluation_manager_for_user(identity: EvaluationIdentity) -> EvaluationManager:
-    return _evaluation_manager.EvaluationManager(user_id=identity.user_scope)
+    return _evaluation_manager.EvaluationManager(user_id=identity.user_scope, defer_storage=True)
 
 
 class BenchmarkRunRequest(BaseModel):
@@ -111,7 +111,6 @@ async def run_benchmark(
     own_key = await enforce_llm_quota_on_own_key(getattr(current_user, "id", None), canonical_provider_name(request.api_name))
     try:
         identity = get_evaluation_identity(current_user)
-        evaluation_manager = _get_evaluation_manager_for_user(identity)
         stable_user_id = identity.created_by
         registry = _benchmark_registry.get_registry()
         config = registry.get(benchmark_name)
@@ -128,27 +127,16 @@ async def run_benchmark(
                 detail=f"Evaluator not implemented for benchmark type: {config.evaluation_type}",
             )
 
-        # Do not force config.dataset_source globally; benchmark-specific loaders
-        # decide whether to use packaged defaults or an explicit source.
-        dataset = _benchmark_loaders.load_benchmark_dataset(benchmark_name, limit=request.limit)
+        dataset = await _benchmark_loaders.load_benchmark_dataset_async(
+            benchmark_name, config=config, limit=request.limit, filter_categories=request.filter_categories
+        )
         if not dataset:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Failed to load dataset for benchmark '{benchmark_name}'",
             )
 
-        if request.filter_categories:
-            allowed = {str(item) for item in request.filter_categories}
-            dataset = [
-                item
-                for item in dataset
-                if (
-                    str(item.get("category")) in allowed
-                    or str(item.get("topic")) in allowed
-                    or str(item.get("domain")) in allowed
-                )
-            ]
-
+        evaluation_manager = _get_evaluation_manager_for_user(identity)
         results = []
         batch_size = request.parallel
 
@@ -163,6 +151,7 @@ async def run_benchmark(
                     evaluation_prompt=eval_data["evaluation_prompt"],
                     input_data=eval_data["input_data"],
                     scoring_criteria=eval_data["scoring_criteria"],
+                    require_grade=eval_data.get("require_grade", False),
                     api_name=request.api_name,
                     provider_credentials=own_key,
                 )

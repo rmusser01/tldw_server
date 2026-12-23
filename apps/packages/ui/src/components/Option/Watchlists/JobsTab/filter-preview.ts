@@ -36,16 +36,36 @@ const toStringArray = (value: unknown): string[] => {
     .filter((entry) => entry.length > 0)
 }
 
-const getRegexFlags = (flags: unknown): string => {
-  if (typeof flags !== "string") return "i"
-  const normalized = flags.replace(/[^dgimsuvy]/g, "")
-  return normalized || "i"
+const INLINE_PY_FLAGS_REGEX = /^\(\?([imsx]+)\)/
+
+export const normalizeJsRegexInput = (
+  pattern: unknown,
+  flags: unknown
+): { pattern: string; flags: string } => {
+  let normalizedPattern = typeof pattern === "string" ? pattern.trim() : ""
+  let normalizedFlags = typeof flags === "string" ? flags.trim() : ""
+
+  const inlineMatch = normalizedPattern.match(INLINE_PY_FLAGS_REGEX)
+  if (inlineMatch) {
+    normalizedPattern = normalizedPattern.slice(inlineMatch[0].length)
+    for (const ch of inlineMatch[1]) {
+      if ((ch === "i" || ch === "m" || ch === "s") && !normalizedFlags.includes(ch)) {
+        normalizedFlags += ch
+      }
+    }
+  }
+
+  return {
+    pattern: normalizedPattern,
+    flags: normalizedFlags.replace(/[^dgimsuvy]/g, "")
+  }
 }
 
 const safeRegex = (pattern: unknown, flags: unknown): RegExp | null => {
-  if (typeof pattern !== "string" || !pattern.trim()) return null
+  const normalized = normalizeJsRegexInput(pattern, flags)
+  if (!normalized.pattern) return null
   try {
-    return new RegExp(pattern, getRegexFlags(flags))
+    return new RegExp(normalized.pattern, normalized.flags || "i")
   } catch {
     return null
   }
@@ -125,10 +145,14 @@ const orderFilters = (filters: WatchlistFilter[]): FilterWithIndex[] =>
       return priorityB - priorityA
     })
 
+export interface EvaluatePreviewOptions {
+  requireInclude?: boolean | null
+}
+
 export const evaluatePreviewItems = (
   items: PreviewItem[],
   filters: WatchlistFilter[],
-  requireInclude?: boolean | null
+  { requireInclude }: EvaluatePreviewOptions = {}
 ): FilterPreviewOutcome => {
   const ordered = orderFilters(filters)
   // The pipeline counts even disabled includes for gating but skips them when matching.

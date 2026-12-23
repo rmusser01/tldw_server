@@ -1,5 +1,7 @@
 """Password reset claims and history must commit or roll back together."""
 
+import contextlib
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -57,14 +59,41 @@ async def test_only_live_reset_owned_by_account_can_commit(tmp_path, state):
                 token_record_id=record_id,
                 now_utc=now,
             )
-            if state == "valid":
-                await reset
-            else:
-                with pytest.raises(auth_service.InvalidPasswordReset):
-                    await reset
+            assert await reset is (state == "valid")
         count = await pool.fetchval("SELECT COUNT(*) FROM password_history WHERE user_id = ?", (target,))
         assert count == int(state == "valid")
         current = await pool.fetchval("SELECT password_hash FROM users WHERE id = ?", (target,))
         assert current == (fixture_new_password_hash if state == "valid" else "x")
+    finally:
+        await pool.close()
+
+
+async def test_reset_for_a_deactivated_account_rolls_its_claim_back(tmp_path):
+    """The spent token, history and password must all be undone when the account is inactive."""
+    settings = Settings(
+        AUTH_MODE="multi_user", DATABASE_URL=f"sqlite:///{tmp_path / 'inactive.db'}", JWT_SECRET_KEY="x" * 32
+    )
+    pool = DatabasePool(settings)
+    await pool.initialize()
+    try:
+        user_id = await ensure_test_user(pool, "requester")
+        now = datetime.now(timezone.utc)
+        async with pool.transaction() as conn:
+            await auth_service.store_password_reset_token(
+                conn, user_id=user_id, token_hash="t", ip_address="127.0.0.1", expires_at=now + timedelta(hours=1)
+            )
+            record_id, _ = await auth_service.fetch_password_reset_token_record(
+                conn, user_id=user_id, hash_candidates=["t"]
+            )
+        # The pool guard refuses a direct write to users, so deactivate from outside it.
+        with contextlib.closing(sqlite3.connect(tmp_path / "inactive.db")) as raw, raw:
+            raw.execute("UPDATE users SET is_active = 0 WHERE id = ?", (user_id,))
+        with pytest.raises(auth_service.InvalidPasswordReset):
+            async with pool.transaction() as conn:
+                await auth_service.apply_password_reset(
+                    conn, user_id=user_id, new_password_hash=uuid4().hex, token_record_id=record_id, now_utc=now
+                )
+        assert await pool.fetchval("SELECT used_at FROM password_reset_tokens WHERE id = ?", (record_id,)) is None
+        assert await pool.fetchval("SELECT password_hash FROM users WHERE id = ?", (user_id,)) == "x"
     finally:
         await pool.close()

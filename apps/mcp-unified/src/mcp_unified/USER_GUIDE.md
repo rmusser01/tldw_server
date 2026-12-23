@@ -79,6 +79,13 @@ For development extras from PyPI:
 python -m pip install "mcp-unified[gateway,dev]"
 ```
 
+For optional Python code-intelligence tools backed by Ruff and
+python-lsp-server, install the LSP extra:
+
+```bash
+python -m pip install -e "apps/mcp-unified[gateway,lsp]"
+```
+
 Confirm the CLI is available:
 
 ```bash
@@ -98,6 +105,17 @@ available and run the deterministic in-process fixture:
 mcp-unified-smoke --help
 mcp-unified-smoke inprocess --json-report -
 ```
+
+The HTTP smoke client checks the decoded response size as chunks arrive.
+The default limit is 1 MiB. An oversized JSON-RPC response fails with
+`response_too_large`. The client closes HTTP error responses before retrying
+eligible requests.
+
+The optional real LLM step in `--scenario real-world` expects a nonblank
+string in `choices[0].message.content`. Invalid JSON or an unusable first
+choice fails the step and the report with `real_llm_invalid_response`.
+A successful step reports completion metadata only. Without provider
+configuration the step is skipped, including in strict mode.
 
 ### Embed The Strict Stdio Server
 
@@ -192,6 +210,12 @@ Example `gateway.json`:
 }
 ```
 
+On first startup the gateway creates an editable copy of the preset in SQLite.
+Later starts reuse that copy and preserve your edits, even after a bundled
+preset update. If an unrelated profile already uses the same ID, startup
+reports a conflict. To select an existing profile directly, use
+`default_profile_id` and remove `default_preset_id`.
+
 Validate it:
 
 ```bash
@@ -203,6 +227,24 @@ You can also set a default config path:
 ```bash
 export MCP_UNIFIED_GATEWAY_CONFIG=./gateway.json
 ```
+
+### Gateway store lifetime
+
+For an embedded gateway, create one bootstrap per application. Pass it to
+`create_gateway_app` and enable ASGI lifespan handling so the gateway can close
+its SQLite stores after external transports stop.
+
+```python
+bootstrap = await bootstrap_profile_gateway_from_config(backend, config)
+app = create_gateway_app(bootstrap.runtime, profile_bootstrap=bootstrap)
+```
+
+The bootstrap owns the profile, policy grant and reporting stores it creates.
+A profile store shared with the external registry closes once. You retain
+ownership of any stores you supply. If you use the bootstrap directly or mount
+`create_gateway_router` in another app, call `await bootstrap.aclose()` in
+your own shutdown or `finally` block. Synchronous callers can use
+`bootstrap.close()`. Both methods are safe to call again.
 
 ## 3. Work With Profiles
 
@@ -243,6 +285,11 @@ Show the current default:
 mcp-unified-gateway get-default-profile \
   --config ./gateway.json
 ```
+
+An explicit profile takes precedence. Otherwise, the gateway uses the most
+recently updated enabled default with no principal or workspace. When two
+updates represent the same instant, the lower assignment ID in alphabetical
+order wins. If no assignment qualifies, the configured fallback applies.
 
 ### Know Which Tools Are Available
 
@@ -686,6 +733,69 @@ For native browser inspection, prefer the Chrome DevTools Protocol path first.
 The stable exact target for that path is
 `ChromeDevTools/chrome-devtools-mcp`.
 
+### LSP Code Intelligence
+
+The package can expose Python-first `lsp.*` code-intelligence tools through the
+standalone LSP gateway runtime or the `tldw-server` hosted MCP module.
+
+Available tools:
+
+- `lsp.status` - inspect Ruff and pylsp backend availability.
+- `lsp.diagnostics` - return bounded diagnostics for one Python workspace file.
+- `lsp.document_symbols` - list symbols declared in one Python file.
+- `lsp.workspace_symbols` - search symbols across the active workspace.
+- `lsp.definition` - resolve a symbol definition from a file position.
+- `lsp.references` - list reference locations for a symbol position.
+- `lsp.hover` - return hover/type information for a position.
+- `lsp.signature_help` - return function signature help at a position.
+- `lsp.format_preview` - preview formatting edits without writing files.
+- `lsp.code_actions` - preview explicit code-action edits without writing files.
+
+Install support:
+
+```bash
+python -m pip install -e "apps/mcp-unified[gateway,lsp]"
+```
+
+For the `tldw-server` hosted MCP module, enable it explicitly:
+
+```bash
+export MCP_ENABLE_LSP_MODULE=true
+```
+
+Optional executable overrides:
+
+```bash
+export MCP_LSP_RUFF_COMMAND=/path/to/ruff
+export MCP_LSP_PYLSP_COMMAND=/path/to/pylsp
+```
+
+The standalone runtime allows all workspace-relative paths under its configured
+workspace by default. Hosts with profile/path policy should wrap it or inject a
+path allow predicate. The hosted `tldw-server` module routes file-scoped tools
+through path-scope checks and filters returned LSP paths before returning them.
+All LSP edit-producing operations are preview-only; apply changes through
+`fs.patch`, `fs.edit`, or `fs.write` after normal file policy checks.
+
+Run the LSP smoke scenario:
+
+```bash
+mcp-unified-smoke inprocess --scenario lsp --json-report -
+```
+
+Use strict mode when missing LSP tools or unavailable backends should fail the
+run:
+
+```bash
+mcp-unified-smoke inprocess --scenario lsp --mode strict --json-report -
+```
+
+Built-in Architect, Merge Conflict Resolver, Project Researcher, Code Reviewer,
+DevOps Engineer, Backend Engineer, Frontend Engineer, QA Engineer, and SDET
+presets include `lsp.*` tooling metadata under the deferred
+`code_intelligence` category. This keeps the first tool surface bounded while
+making LSP tools discoverable through profile tool search.
+
 ### Native CDP Browser Inspection
 
 The `tldw-server` MCP host can expose optional read-only browser inspection
@@ -758,6 +868,12 @@ Create `search-server.json`:
 }
 ```
 
+For stdio, the first entry in `command` names the executable and must be
+nonblank after trimming. Each later entry is one argument. The registry,
+snapshot export, and launcher preserve empty strings and surrounding spaces.
+For example, `["search-server", "--label", "", "--query", " two words "]`
+passes an empty label and a query with a space on each end.
+
 Add it to the registry:
 
 ```bash
@@ -808,6 +924,16 @@ registry (`ExternalServerRegistryConfig`) still declares only `stdio` and
 token by patching `headers` with the new value. Credential headers over plain
 `http://` are refused for non-loopback hosts.
 
+### Upstream tool discovery limits
+
+Federation and the smoke check follow upstream tool-list cursors. Set
+`MCP_EXTERNAL_TOOL_LIST_MAX_PAGES` (default 256) and
+`MCP_EXTERNAL_TOOL_LIST_MAX_TOOLS` (default 10,000 raw descriptors) to positive
+integers to bound a discovery run. Duplicate descriptors count toward the limit.
+Federation keeps the last descriptor for each tool name. A failed continuation,
+repeated cursor, or exceeded limit leaves the last complete inventory available.
+An initial discovery must complete before the gateway publishes any tools.
+
 ## 5. Add Credential Grants
 
 Credential grants are metadata that bind a profile, external server, credential
@@ -855,6 +981,14 @@ mcp-unified-gateway export-config \
   --output ./gateway-snapshot.json \
   --config ./gateway.json
 ```
+
+Both `export-config` and `tool-events export` write to stdout when you omit
+`--output`. For a file export, choose a writable destination directory with
+space for a complete second copy. The CLI stages the output privately in this
+directory, flushes it and atomically replaces the destination. A failed write
+or replacement leaves the previous file intact. New files use the process
+umask. Replacing an existing file preserves its permission bits and, on POSIX,
+its owner and group. A symbolic link continues to point to its updated target.
 
 Validate an import without writing:
 
@@ -930,6 +1064,12 @@ does not accept the secret value as a command-line argument.
 Tool-use reporting is an optional metadata-only event stream for understanding
 how profiles, modes, models, and tool prompt ids are used. It is intended for
 operational review, prompt iteration, and later evaluator-labeled task outcomes.
+
+A returned MCP tool result with `isError: true` counts as an executed error
+with reason `tool_result_error`. For example, one success and one returned
+tool error give a success rate of 0.5. The caller receives the original result.
+The event omits the response body. Baseline and artifact smoke checks also fail
+the affected step with `tool_result_error`.
 
 Reporting is disabled by default. Enable it in the gateway config with a
 persistent SQLite event store:

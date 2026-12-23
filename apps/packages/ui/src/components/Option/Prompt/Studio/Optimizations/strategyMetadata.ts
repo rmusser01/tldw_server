@@ -1,10 +1,17 @@
 import type { StrategyInfo } from "@/services/prompt-studio"
 
+export const ACCEPTED_OPTIMIZATION_STRATEGIES = [
+  "iterative",
+  "mipro",
+  "bootstrap",
+  "mcts"
+] as const
+
 export const defaultOptimizationStrategies: StrategyInfo[] = [
   {
     name: "iterative",
     display_name: "Iterative",
-    description: "Iteratively refine the prompt based on feedback",
+    description: "Iteratively refine the prompt based on evaluation feedback.",
     supported_params: ["max_iterations", "learning_rate"],
     default_params: { max_iterations: 10 },
     requires_test_cases: true,
@@ -31,33 +38,33 @@ export const defaultOptimizationStrategies: StrategyInfo[] = [
     supports_early_stopping: false
   },
   {
-    name: "genetic",
-    display_name: "Genetic Algorithm",
+    name: "mcts",
+    display_name: "MCTS (Canary)",
     description:
-      "Combines parts of different prompt variations and evolves them over generations. Explores widely but takes longer.",
-    supported_params: ["population_size", "max_iterations"],
-    default_params: { population_size: 10, max_iterations: 20 },
+      "Monte Carlo Tree Search over prompt edits with rollout evaluation. Requires server canary opt-in.",
+    supported_params: ["max_iterations", "exploration_weight", "branching_factor"],
+    default_params: { max_iterations: 10 },
     requires_test_cases: true,
     supports_early_stopping: true
-  },
-  {
-    name: "beam_search",
-    display_name: "Beam Search",
-    description:
-      "Tests multiple prompt variations side-by-side and keeps the best performers. Balanced speed and quality.",
-    supported_params: ["beam_width", "max_iterations"],
-    default_params: { beam_width: 3, max_iterations: 10 },
-    requires_test_cases: true,
-    supports_early_stopping: true
-  },
-  {
-    name: "random_search",
-    display_name: "Random Search",
-    description:
-      "Tries many random prompt rewrites and picks the best one. Simple but can miss subtle improvements.",
-    supported_params: ["max_iterations"],
-    default_params: { max_iterations: 20 },
-    requires_test_cases: true,
-    supports_early_stopping: false
   }
 ]
+
+const STRATEGY_LABELS: Record<string, string> = {
+  iterative: "Iterative",
+  mipro: "MIPRO",
+  bootstrap: "Bootstrap",
+  mcts: "MCTS (Canary)",
+  // Historical read-only display fallbacks for older saved optimization runs
+  genetic: "Genetic (Legacy)",
+  beam_search: "Beam Search (Legacy)",
+  random_search: "Random Search (Legacy)",
+  simulated_annealing: "Simulated Annealing (Legacy)",
+  hill_climbing: "Hill Climbing (Legacy)",
+  hyperparameter: "Hyperparameter (Legacy)"
+}
+
+export const getOptimizationStrategyLabel = (strategy: string): string =>
+  STRATEGY_LABELS[strategy] ?? strategy
+
+export const isAcceptedOptimizationStrategy = (strategy: string): boolean =>
+  (ACCEPTED_OPTIMIZATION_STRATEGIES as readonly string[]).includes(strategy)

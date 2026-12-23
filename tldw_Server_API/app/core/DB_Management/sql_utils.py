@@ -2,6 +2,29 @@
 
 from __future__ import annotations
 
+import sqlite3
+
+# Matches str.strip(), including Unicode separator characters, for both SQL dialects.
+STRIP_CHARS = "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680" + "".join(
+    chr(code) for code in range(0x2000, 0x200B)
+) + "\u2028\u2029\u202f\u205f\u3000"
+
+
+def execute_sqlite_script(conn: sqlite3.Connection, sql: str) -> None:
+    """Execute a script, keeping compound triggers and any caller transaction intact."""
+    if not conn.in_transaction:
+        conn.executescript(sql)
+        return
+
+    # executescript would commit the caller's transaction before running DDL.
+    start = 0
+    for end, character in enumerate(sql, 1):
+        if character == ";" and sqlite3.complete_statement(sql[start:end]):
+            conn.execute(sql[start:end])
+            start = end
+    if sql[start:].strip():
+        conn.execute(sql[start:])
+
 
 def split_sql_statements(sql: str) -> list[str]:
     """Split SQL into executable statements, respecting quotes and dollar blocks.

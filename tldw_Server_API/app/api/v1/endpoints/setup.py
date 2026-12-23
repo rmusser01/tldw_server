@@ -20,7 +20,12 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import AnyHttpUrl, BaseModel, Field, model_validator
 
-from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.config as _config
+import tldw_Server_API.app.core.Setup.audio_bundle_catalog as _audio_bundle_catalog
+import tldw_Server_API.app.core.Setup.first_chat_verifier as _first_chat_verifier
+import tldw_Server_API.app.core.Setup.provider_validation as _provider_validation
+import tldw_Server_API.app.core.Utils.egress as _egress
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     RequireRole,
@@ -80,9 +85,11 @@ from tldw_Server_API.app.api.v1.schemas.setup_schemas import (
     SetupResetResponse,
     SetupStatusResponse,
 )
+from tldw_Server_API.app.core import exceptions
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.exceptions import BadRequestError, InvalidFirstRunTransition
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.exceptions import BadRequestError, FirstRunStateReadError, InvalidFirstRunTransition
 from tldw_Server_API.app.core.Setup import (
     audio_pack_service,
     audio_profile_service,
@@ -126,12 +133,6 @@ from tldw_Server_API.app.services.setup_mcp_tools_service import (
     McpToolsValidationResult,
     SetupMcpToolsService,
 )
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.Setup.audio_bundle_catalog as _audio_bundle_catalog
-import tldw_Server_API.app.core.Setup.first_chat_verifier as _first_chat_verifier
-import tldw_Server_API.app.core.Setup.provider_validation as _provider_validation
-import tldw_Server_API.app.core.Utils.egress as _egress
-import tldw_Server_API.app.core.config as _config
 
 router = APIRouter(prefix="/setup", tags=["setup"], include_in_schema=True)
 
@@ -335,7 +336,10 @@ def _first_run_store() -> FirstRunStateStore:
 
 
 async def _run_first_run_store_call(callback: Callable[[FirstRunStateStore], Any]) -> Any:
-    return await asyncio.to_thread(lambda: callback(_first_run_store()))
+    try:
+        return await asyncio.to_thread(lambda: callback(_first_run_store()))
+    except FirstRunStateReadError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="first_run_state_unavailable") from exc
 
 
 async def get_setup_mcp_tools_service() -> SetupMcpToolsService:
@@ -1236,6 +1240,8 @@ async def _complete_setup_flow(
         )
     except InvalidFirstRunTransition as exc:
         raise _completion_conflict(str(exc)) from exc
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001 - public response must stay sanitized
         logger.exception("Failed to persist setup completion")
         raise HTTPException(
@@ -1922,6 +1928,7 @@ def _build_setup_readiness_status_base_payload(
 
 async def _build_setup_readiness_status_payload(
     *,
+    operation_id: str | None = None,
     allow_completed_when_disabled: bool = False,
 ) -> dict[str, Any]:
     """Build a lightweight readiness status payload for frequent polling."""
@@ -1929,7 +1936,8 @@ async def _build_setup_readiness_status_payload(
     return await _merge_setup_readiness_store_payload_async(
         _build_setup_readiness_status_base_payload(
             allow_completed_when_disabled=allow_completed_when_disabled,
-        )
+        ),
+        operation_id,
     )
 
 
@@ -1957,14 +1965,8 @@ def _merge_setup_readiness_store_payload(payload: dict[str, Any]) -> dict[str, A
     """Overlay persisted preview/provision status onto the profile/status payload."""
 
     store = readiness_store.get_setup_readiness_store()
-    readiness = store.load()
-    return _merge_setup_readiness_record_payload(payload, readiness)
-
-
-async def _load_setup_readiness(
-    store: readiness_store.SetupReadinessStore,
-) -> dict[str, Any]:
-    return await asyncio.to_thread(store.load)
+    readiness = store.operation_status()
+    return _merge_setup_readiness_record_payload(payload, readiness or {})
 
 
 async def _save_setup_readiness(
@@ -1985,70 +1987,15 @@ async def _update_setup_config(config_updates: dict[str, dict[str, Any]]) -> Pat
     return await asyncio.to_thread(setup_manager.update_config, config_updates)
 
 
-async def _merge_setup_readiness_store_payload_async(payload: dict[str, Any]) -> dict[str, Any]:
-    """Async-safe status merge that keeps store writes off the event loop."""
-
-    store = readiness_store.get_setup_readiness_store()
-    readiness = await _load_setup_readiness(store)
-    readiness = await _refresh_setup_readiness_operation_status_async(readiness, store)
-    return _merge_setup_readiness_record_payload(payload, readiness)
-
-
-def _readiness_status_for_completed_install(
-    readiness: dict[str, Any],
-    install_status: dict[str, Any],
-) -> str:
-    """Derive final readiness after installer completion without promoting warnings to ready."""
-
-    if install_status.get("errors") or readiness.get("errors") or readiness.get("overlays"):
-        return "ready_with_warnings"
-    return "ready"
-
-
-async def _refresh_setup_readiness_operation_status_async(
-    readiness: dict[str, Any],
-    store: readiness_store.SetupReadinessStore,
+async def _merge_setup_readiness_store_payload_async(
+    payload: dict[str, Any], operation_id: str | None = None,
 ) -> dict[str, Any]:
-    """Async-safe installer status refresh for pollable readiness endpoints."""
-
-    if readiness.get("operation_status") not in {"queued", "running"}:
-        return readiness
-
-    last_provision = readiness.get("last_provision")
-    expected_plan = last_provision.get("install_plan") if isinstance(last_provision, dict) else None
-    if not expected_plan:
-        return readiness
-
-    install_status = install_manager.get_install_status_snapshot()
-    if not install_status or install_status.get("plan") != expected_plan:
-        return readiness
-
-    installer_status = install_status.get("status")
-    operation_status = readiness.get("operation_status")
-    readiness_status = readiness.get("status")
-    if installer_status == "in_progress":
-        operation_status = "running"
-        readiness_status = "provisioning"
-    elif installer_status == "completed":
-        operation_status = "completed"
-        readiness_status = _readiness_status_for_completed_install(readiness, install_status)
-    elif installer_status == "failed":
-        operation_status = "failed"
-        readiness_status = "failed"
-
-    if operation_status == readiness.get("operation_status") and readiness_status == readiness.get("status"):
-        return readiness
-
-    last_provision = dict(last_provision)
-    last_provision["operation_status"] = operation_status
-    last_provision["install_status"] = install_status
-    return await _update_setup_readiness(
-        store,
-        status=readiness_status,
-        operation_status=operation_status,
-        last_provision=last_provision,
-        errors=install_status.get("errors", []),
-    )
+    """Poll a specific operation or the latest readiness view without writing stale state."""
+    store = readiness_store.get_setup_readiness_store()
+    readiness = await asyncio.to_thread(store.operation_status, operation_id)
+    if readiness is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Setup operation not found.")
+    return _merge_setup_readiness_record_payload(payload, readiness)
 
 
 def _new_setup_readiness_preview_id() -> str:
@@ -2255,11 +2202,12 @@ async def get_setup_readiness_profiles(
 
 @router.get("/readiness/status", openapi_extra={"security": []})
 async def get_setup_readiness_status(
+    operation_id: str | None = None,
     _guard: None = Depends(require_local_setup_access),
 ) -> dict[str, Any]:
     """Return the current first-run setup readiness status snapshot."""
 
-    return await _build_setup_readiness_status_payload()
+    return await _build_setup_readiness_status_payload(operation_id=operation_id)
 
 
 @router.post(
@@ -2361,8 +2309,6 @@ async def _provision_setup_readiness(
     install_plan = InstallPlan.model_validate(preview.get("install_plan") or {})
     install_plan_submitted = not install_plan.is_empty()
     install_plan_payload = model_dump_compat(install_plan)
-    if install_plan_submitted:
-        background_tasks.add_task(install_manager.execute_install_plan, _install_plan_background_payload(install_plan))
 
     operation_id = _new_setup_readiness_operation_id()
     operation_status = "queued" if install_plan_submitted else "completed"
@@ -2382,27 +2328,37 @@ async def _provision_setup_readiness(
         "backup_path": str(backup_path) if backup_path else None,
         "install_plan": install_plan_payload if install_plan_submitted else None,
     }
-    saved = await _save_setup_readiness(
-        store,
-        {
-            "status": readiness_status,
-            "selected_profile_id": preview.get("profile_id"),
-            "lanes": lanes,
-            "overlays": preview.get("overlays", []),
-            "last_preview": stored_preview,
-            "last_provision": provision_payload,
-            "operation_id": operation_id,
-            "operation_status": operation_status,
-        },
-    )
+    try:
+        saved = await asyncio.to_thread(
+            store.start_operation,
+            {
+                "status": readiness_status,
+                "selected_profile_id": preview.get("profile_id"),
+                "lanes": lanes,
+                "overlays": preview.get("overlays", []),
+                "last_preview": stored_preview,
+                "last_provision": provision_payload,
+                "operation_id": operation_id,
+                "operation_status": operation_status,
+            },
+        )
 
+    except (OSError, exceptions.SetupLockTimeoutError) as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Cannot record setup provisioning. Restore writable setup storage and retry.",
+        ) from exc
+    if install_plan_submitted:
+        background_tasks.add_task(
+            install_manager.execute_install_plan, _install_plan_background_payload(install_plan), operation_id=operation_id,
+        )
     status_url = (
         "/api/v1/setup/admin/readiness/status" if allow_completed_when_disabled else "/api/v1/setup/readiness/status"
     )
     response = {
         "operation_id": operation_id,
         "operation_status": operation_status,
-        "status_url": status_url,
+        "status_url": f"{status_url}?operation_id={operation_id}",
         "status": saved["status"],
         "lanes": saved["lanes"],
         "overlays": saved["overlays"],
@@ -2470,11 +2426,12 @@ async def get_admin_setup_readiness_profiles(
 
 @router.get("/admin/readiness/status")
 async def get_admin_setup_readiness_status(
+    operation_id: str | None = None,
     _guard: None = Depends(require_shared_audio_installer_access),
 ) -> dict[str, Any]:
     """Return admin-gated setup readiness status after first-run setup."""
 
-    return await _build_setup_readiness_status_payload(allow_completed_when_disabled=True)
+    return await _build_setup_readiness_status_payload(operation_id=operation_id, allow_completed_when_disabled=True)
 
 
 @router.post("/admin/readiness/preview", response_model=SetupReadinessPreviewResponse)
@@ -2768,6 +2725,11 @@ async def export_audio_pack(
 ) -> AudioPackExportResponse:
     """Export a v1 audio bundle pack manifest for the selected bundle/profile."""
 
+    return await asyncio.to_thread(_export_audio_pack, payload)
+
+
+def _export_audio_pack(payload: AudioPackExportRequest) -> AudioPackExportResponse:
+    """Build the manifest, including file hashes, on a worker thread."""
     status_snapshot = setup_manager.get_status_snapshot()
     if not status_snapshot["enabled"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Setup flow not enabled in config.txt")
@@ -2820,6 +2782,11 @@ async def import_audio_pack(
 ) -> AudioPackImportResponse:
     """Validate and register a v1 audio bundle pack manifest."""
 
+    return await asyncio.to_thread(_import_audio_pack, payload)
+
+
+def _import_audio_pack(payload: AudioPackImportRequest) -> AudioPackImportResponse:
+    """Validate local files and publish the readiness update on a worker thread."""
     status_snapshot = setup_manager.get_status_snapshot()
     if not status_snapshot["enabled"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Setup flow not enabled in config.txt")

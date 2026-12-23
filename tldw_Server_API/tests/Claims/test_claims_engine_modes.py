@@ -573,6 +573,41 @@ async def test_claim_provider_timeout_and_cancellation_hold_capacity_until_actua
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("label", "status"),
+    [("supported", "verified"), ("refuted", "refuted"), ("nei", "unverified")],
+)
+async def test_hybrid_confirms_document_only_refutations_against_all_excerpts(label, status):
+    """A local contradiction against one excerpt cannot decide a cross-source claim."""
+    from tldw_Server_API.app.core.Claims_Extraction.claims_engine import HybridClaimVerifier
+
+    def judge(_provider, _claim, prompt, *_args, **_kwargs):
+        assert "[doc:spring] The spring survey counted 37 herons." in prompt  # nosec B101
+        assert "[doc:autumn] The autumn survey counted 24 herons." in prompt  # nosec B101
+        return f'{{"label":"{label}","confidence":0.95}}'
+
+    def one_excerpt_nli(payload):
+        decision = "contradiction" if "spring" in payload["text"] else "neutral"
+        return [[{"label": decision, "score": 0.99 if decision == "contradiction" else 0.8}]]
+
+    verifier = HybridClaimVerifier(judge)
+    verifier._nli = one_excerpt_nli
+    result = await verifier.verify(
+        claim=Claim(id="c1", text="The lower count belongs to the autumn survey, not the spring survey."),
+        query="Which survey counted fewer herons?",
+        base_documents=[
+            Doc("spring", "The spring survey counted 37 herons.", 0.9),
+            Doc("autumn", "The autumn survey counted 24 herons.", 0.9),
+        ],
+        mode="hybrid",
+        doc_only_mode=True,
+    )
+    assert result.status.value == status  # nosec B101
+    assert result.confidence == pytest.approx(0.95)  # nosec B101
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_local_nli_verification_does_not_consume_provider_capacity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -641,21 +676,11 @@ async def test_aps_extraction_saturation_degrades_locally_before_dispatch(
     """APS cannot bypass the process-wide provider cap or queue secret work."""
     import tldw_Server_API.app.core.Claims_Extraction.claims_engine as engine_mod
     from tldw_Server_API.app.core.Chat.bounded_daemon import BoundedDaemonPool
-    from tldw_Server_API.app.core.Chunking.strategies import propositions
 
     holder_entered = threading.Event()
     holder_release = threading.Event()
-    aps_started = threading.Event()
     analyze_started = threading.Event()
     pool = BoundedDaemonPool(1)
-
-    class BlockingAPSStrategy:
-        def __init__(self, **_kwargs: Any) -> None:
-            pass
-
-        def chunk(self, **_kwargs: Any) -> list[str]:
-            aps_started.set()
-            return ["Provider-only proposition."]
 
     def hold_capacity() -> None:
         holder_entered.set()
@@ -666,7 +691,6 @@ async def test_aps_extraction_saturation_degrades_locally_before_dispatch(
         return '["Provider-only proposition."]'
 
     monkeypatch.setattr(engine_mod, "SYNC_ADAPTER_CALL_POOL", pool, raising=False)
-    monkeypatch.setattr(propositions, "PropositionChunkingStrategy", BlockingAPSStrategy)
     monkeypatch.setattr(engine_mod, "_resolve_claims_extraction_passes", lambda: 1)
     monkeypatch.setattr(engine_mod, "_resolve_claims_context_window_chars", lambda: 0)
     holder = pool.start(
@@ -690,7 +714,6 @@ async def test_aps_extraction_saturation_degrades_locally_before_dispatch(
         )
 
         assert [claim.text for claim in claims] == ["Fallback claim sentence."]
-        assert aps_started.is_set() is False
         assert analyze_started.is_set() is False
         assert pool.active_count == 1
     finally:
@@ -708,7 +731,6 @@ async def test_aps_extraction_deadline_keeps_event_loop_responsive_and_degrades(
     """A late APS strategy drains its worker but cannot block the event loop."""
     import tldw_Server_API.app.core.Claims_Extraction.claims_engine as engine_mod
     from tldw_Server_API.app.core.Chat.bounded_daemon import BoundedDaemonPool
-    from tldw_Server_API.app.core.Chunking.strategies import propositions
 
     started = threading.Event()
     release = threading.Event()
@@ -719,16 +741,12 @@ async def test_aps_extraction_deadline_keeps_event_loop_responsive_and_degrades(
             super()._release_capacity()
             lifecycle.append("capacity-release")
 
-    class LateAPSStrategy:
-        def __init__(self, **_kwargs: Any) -> None:
-            pass
-
-        def chunk(self, **_kwargs: Any) -> list[str]:
-            lifecycle.append("aps-start")
-            started.set()
-            release.wait(timeout=1.0)
-            lifecycle.append("aps-exit")
-            return ["Late provider proposition."]
+    def late_analyze(*_args: Any, **_kwargs: Any) -> str:
+        lifecycle.append("aps-start")
+        started.set()
+        release.wait(timeout=1.0)
+        lifecycle.append("aps-exit")
+        return '["Late provider proposition."]'
 
     async def heartbeat() -> None:
         for _ in range(1000):
@@ -748,8 +766,7 @@ async def test_aps_extraction_deadline_keeps_event_loop_responsive_and_degrades(
         0.01,
         raising=False,
     )
-    monkeypatch.setattr(propositions, "PropositionChunkingStrategy", LateAPSStrategy)
-    engine = ClaimsEngine(lambda *_args, **_kwargs: None)
+    engine = ClaimsEngine(late_analyze)
     safety_release = threading.Timer(0.15, release.set)
     safety_release.daemon = True
     safety_release.start()
@@ -765,7 +782,7 @@ async def test_aps_extraction_deadline_keeps_event_loop_responsive_and_degrades(
         safety_release.cancel()
         await asyncio.gather(extraction, loop_heartbeat, return_exceptions=True)
 
-    assert claim_texts == []
+    assert claim_texts == ["Late provider sentence."]
     assert lifecycle == [
         "aps-start",
         "loop-heartbeat",

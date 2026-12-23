@@ -6,17 +6,25 @@ import {
   InputNumber,
   Popconfirm,
   Space,
-  Spin,
-  Tag,
-  message
+  Spin
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { RefreshCw } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import { Alert } from "@/components/ui/primitives"
-import { clearSourceSeen, getSourceSeenStats } from "@/services/watchlists"
+import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
+import {
+  clearSourceSeen,
+  getFeedWebSubStatus,
+  getSourceSeenStats,
+  subscribeFeedWebSub,
+  unsubscribeFeedWebSub
+} from "@/services/watchlists"
 import { useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
-import type { WatchlistSource } from "@/types/watchlists"
+import type { WatchlistSource, WebSubStatus } from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
+import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
+import { useRestoreFocusOnClose } from "../shared/focus-management"
+import { mapWatchlistsError } from "../shared/watchlists-error"
 import { SourceHealthSummary } from "./SourceHealthSummary"
 
 interface SourceSeenDrawerProps {
@@ -25,7 +33,30 @@ interface SourceSeenDrawerProps {
   sourceId: number | null
   source?: WatchlistSource
   onResume?: (source: WatchlistSource) => void
+  onEdit?: (sourceId: number) => void
   isAdmin?: boolean
+}
+
+const getWebSubBadgeVariant = (state: string | null | undefined): BadgeVariant => {
+  const normalized = String(state || "").toLowerCase()
+  if (normalized === "active" || normalized === "verified" || normalized === "subscribed") return "success"
+  if (normalized === "pending") return "info"
+  if (normalized.includes("fail") || normalized === "error") return "danger"
+  if (normalized === "expired") return "warning"
+  return "secondary"
+}
+
+const formatWebSubErrorMessage = (err: unknown): string => {
+  const raw = err instanceof Error ? err.message : String(err || "")
+  if (raw.toLowerCase().includes("no_websub_hub_found")) {
+    return "This feed does not advertise a WebSub push hub."
+  }
+  return raw || "Failed to update WebSub push delivery"
+}
+
+const isWebSubSubscribed = (status: WebSubStatus | null | undefined): boolean => {
+  const normalized = String(status?.state || "").toLowerCase()
+  return normalized === "active" || normalized === "verified" || normalized === "subscribed" || normalized === "pending"
 }
 
 export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
@@ -34,10 +65,15 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
   sourceId,
   source,
   onResume,
+  onEdit,
   isAdmin
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
+  const { isConstrained } = useWatchlistsViewport()
+  useRestoreFocusOnClose(open)
   const [resetting, setResetting] = useState(false)
+  const [webSubMutating, setWebSubMutating] = useState(false)
   const [targetUserId, setTargetUserId] = useState<number | null>(null)
 
   const invalidateWatchlists = useInvalidateWatchlists()
@@ -53,9 +89,27 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
   const stats = statsQuery.data
   const loading = statsQuery.isFetching
   const error = statsQuery.error
-    ? statsQuery.error.message || "Failed to load seen stats"
+    ? mapWatchlistsError(statsQuery.error, {
+        t,
+        context: t("watchlists:sources.seen.context", "seen stats"),
+        fallbackMessage: t("watchlists:sources.seen.loadError", "Failed to load seen stats"),
+        operationLabel: t("watchlists:errors.operation.load", "load")
+      }).description
     : null
   const loadStats = () => void statsQuery.refetch()
+
+  const webSubEligible = open && Boolean(sourceId) && (!source || source.source_type === "rss")
+  const webSubQuery = useWatchlistsQuery(
+    "source-websub",
+    { sourceId },
+    async ({ signal }) => {
+      if (sourceId == null || typeof getFeedWebSubStatus !== "function") return null
+      return getFeedWebSubStatus(sourceId, signal)
+    },
+    { enabled: webSubEligible }
+  )
+  const webSubStatus = webSubQuery.data ?? null
+  const webSubSubscribed = isWebSubSubscribed(webSubStatus)
 
   useEffect(() => {
     if (!open || !sourceId) setTargetUserId(null)
@@ -86,31 +140,85 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
     }
   }
 
-  const backoffStatus = (): { color: string; label: string } => {
-    if (!stats) return { color: "default", label: "-" }
+  const handleToggleWebSub = async () => {
+    if (!sourceId || !isCurrentAccount() || webSubMutating) return
+    setWebSubMutating(true)
+    try {
+      if (webSubSubscribed) {
+        await unsubscribeFeedWebSub(sourceId)
+        message.success("Unsubscribed from WebSub push delivery")
+      } else {
+        await subscribeFeedWebSub(sourceId)
+        message.success("Subscribed to WebSub push delivery")
+      }
+      await invalidateWatchlists("source-websub", "sources")
+    } catch (err: any) {
+      console.error("Failed to update WebSub subscription:", err)
+      message.error(formatWebSubErrorMessage(err))
+    } finally {
+      setWebSubMutating(false)
+    }
+  }
+
+  const consecErrors = stats?.consec_errors ?? source?.consec_errors ?? 0
+  const lastSuccessAt = stats?.last_success_at ?? source?.last_success_at ?? null
+
+  const backoffStatus = (): { variant: BadgeVariant; label: string } => {
+    if (!stats) return { variant: "secondary", label: "-" }
+    const sourceStatusNorm = String(source?.status || "").trim().toLowerCase()
     const consec = stats.consec_not_modified ?? 0
+    if (sourceStatusNorm.startsWith("paused")) {
+      return { variant: "warning", label: t("watchlists:sources.seen.pausedBackoff", "Paused after errors") }
+    }
+    if (consecErrors > 0 && (stats.defer_until || sourceStatusNorm.startsWith("error"))) {
+      return {
+        variant: "danger",
+        label: t("watchlists:sources.seen.errorBackoff", "Error backoff ({{n}})", { n: consecErrors })
+      }
+    }
     if (!stats.defer_until && consec === 0) {
-      return { color: "green", label: t("watchlists:sources.seen.noBackoff", "None") }
+      return { variant: "success", label: t("watchlists:sources.seen.noBackoff", "None") }
     }
     if (consec >= 5) {
-      return { color: "red", label: t("watchlists:sources.seen.highBackoff", "High ({{n}})", { n: consec }) }
+      return { variant: "info", label: `Quiet feed (304 × ${consec})` }
     }
-    return { color: "orange", label: t("watchlists:sources.seen.activeBackoff", "Active ({{n}})", { n: consec }) }
+    if (consec > 0) {
+      return { variant: "warning", label: t("watchlists:sources.seen.activeBackoff", "Active ({{n}})", { n: consec }) }
+    }
+    return { variant: "info", label: t("watchlists:sources.seen.deferredBackoff", "Deferred") }
   }
 
   const title = source
     ? t("watchlists:sources.health.titleNamed", "Feed health: {{name}}", { name: source.name })
     : t("watchlists:sources.seenInfo", "Feed health")
+  const drawerWidth = isConstrained ? "100%" : 520
+  const statusInfo = backoffStatus()
+  const showHeaderEditButton = Boolean(onEdit && sourceId != null && !(source && onResume))
 
   return (
     <Drawer
+      rootClassName="watchlists-portal"
       title={title}
       placement="right"
       onClose={onClose}
       open={open}
-      styles={{ wrapper: { width: 520 } }}
+      size={drawerWidth}
+      styles={{ wrapper: { width: drawerWidth } }}
+      extra={
+        showHeaderEditButton && onEdit && sourceId != null ? (
+          <Button size="small" onClick={() => onEdit(sourceId)}>
+            {t("watchlists:runs.sources.edit", "Edit feed")}
+          </Button>
+        ) : undefined
+      }
     >
-      {source && onResume && <SourceHealthSummary source={source} onResume={onResume} />}
+      {source && onResume && (
+        <SourceHealthSummary
+          source={source}
+          onResume={onResume}
+          onEdit={onEdit ? (s) => onEdit(s.id) : undefined}
+        />
+      )}
       {loading ? (
         <div className="flex items-center justify-center py-12">
           <Spin size="large" />
@@ -134,8 +242,24 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
                 ? formatRelativeTime(stats.latest_seen_at, t)
                 : t("watchlists:sources.seen.never", "Never")}
             </Descriptions.Item>
+            <Descriptions.Item label={t("watchlists:sources.health.lastSuccess", "Last successful check")}>
+              {lastSuccessAt
+                ? formatRelativeTime(lastSuccessAt, t)
+                : t("watchlists:sources.seen.never", "Never")}
+            </Descriptions.Item>
+            <Descriptions.Item label={t("watchlists:sources.health.failedChecks", "Failed checks in a row")}>
+              {consecErrors > 0 ? (
+                <Badge variant="danger" data-testid="source-seen-consec-errors">
+                  {consecErrors}
+                </Badge>
+              ) : (
+                <span data-testid="source-seen-consec-errors">0</span>
+              )}
+            </Descriptions.Item>
             <Descriptions.Item label={t("watchlists:sources.seen.backoffStatus", "Backoff Status")}>
-              <Tag color={backoffStatus().color}>{backoffStatus().label}</Tag>
+              <Badge variant={statusInfo.variant} data-testid="source-seen-backoff-badge">
+                {statusInfo.label}
+              </Badge>
             </Descriptions.Item>
           </Descriptions>
 
@@ -156,6 +280,62 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
                 {stats.consec_not_modified ?? 0}
               </Descriptions.Item>
             </Descriptions>
+          )}
+
+          {/* WebSub Push Delivery */}
+          {webSubEligible && (
+            <div
+              className="rounded-lg border border-border bg-surface p-3 space-y-2"
+              data-testid="source-websub-section"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-medium">WebSub Push Delivery</div>
+                <Badge
+                  variant={getWebSubBadgeVariant(webSubStatus?.state)}
+                  data-testid="source-websub-state"
+                >
+                  {webSubStatus?.state || "Not subscribed"}
+                </Badge>
+              </div>
+              <div className="text-xs text-text-muted">
+                Push updates deliver to Reading List only; scheduled Watchlists monitors continue polling normally.
+              </div>
+              {webSubQuery.error ? (
+                <div className="text-xs text-text-muted">
+                  WebSub status unavailable for this feed.
+                </div>
+              ) : (
+                <>
+                  {webSubStatus?.hub_url && (
+                    <div className="text-xs text-text-muted break-all">
+                      Hub: {webSubStatus.hub_url}
+                    </div>
+                  )}
+                  {webSubStatus?.expires_at && (
+                    <div className="text-xs text-text-muted">
+                      Lease expires: {formatRelativeTime(webSubStatus.expires_at, t)}
+                    </div>
+                  )}
+                  {webSubStatus?.last_push_at && (
+                    <div className="text-xs text-text-muted">
+                      Last push: {formatRelativeTime(webSubStatus.last_push_at, t)}
+                    </div>
+                  )}
+                  <div className="pt-1">
+                    <Button
+                      size="small"
+                      type={webSubSubscribed ? "default" : "primary"}
+                      danger={webSubSubscribed}
+                      loading={webSubMutating || webSubQuery.isFetching}
+                      onClick={() => void handleToggleWebSub()}
+                      data-testid="source-websub-toggle-btn"
+                    >
+                      {webSubSubscribed ? "Unsubscribe" : "Subscribe"}
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
           )}
 
           {/* Recent keys */}
@@ -223,6 +403,7 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
               </div>
               <Space>
                 <InputNumber
+                  aria-label={t("watchlists:sources.seen.targetUserId", "User ID")}
                   placeholder={t("watchlists:sources.seen.targetUserId", "User ID")}
                   value={targetUserId}
                   onChange={(val) => setTargetUserId(val)}

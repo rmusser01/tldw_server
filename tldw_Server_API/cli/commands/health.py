@@ -6,13 +6,17 @@ for all evaluation system components.
 """
 
 import asyncio
-import contextlib
+import json
 import sys
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import click
 from loguru import logger
 
+from tldw_Server_API.cli.utils.config import get_config_value
 from tldw_Server_API.cli.utils.output import (
     format_bytes,
     format_duration,
@@ -23,6 +27,7 @@ from tldw_Server_API.cli.utils.output import (
     print_json,
     print_metrics_summary,
 )
+from tldw_Server_API.cli.utils.probes import bounded, probe_timeout
 
 _HEALTH_NONCRITICAL_EXCEPTIONS = (
     AttributeError,
@@ -66,7 +71,7 @@ def health_check(ctx, components, output_format):
         health_data = _perform_health_check(cli_context.config, detailed=components)
 
         if output_format == 'json':
-            print_json(health_data, "System Health Status")
+            click.echo(json.dumps(health_data, default=str))
         else:
             print_health_status(health_data)
 
@@ -142,136 +147,145 @@ def metrics(ctx, component, output_format):
         sys.exit(1)
 
 
-def _perform_health_check(config: dict[str, Any], detailed: bool = False) -> dict[str, Any]:
-    """Perform comprehensive health check."""
-    health_data = {
-        'status': 'healthy',
-        'timestamp': format_timestamp(None),
-        'components': {}
+def _database_health(config: dict[str, Any]) -> dict[str, Any]:
+    """Read the selected file without creating one or inspecting a different global pool."""
+    path = get_config_value(config, "database.path")
+    if path:
+        from tldw_Server_API.app.core.DB_Management.evaluation_store_maintenance import evaluation_store_status
+
+        report = evaluation_store_status(Path(path))
+        return {"status": report["connection_health"], **report}
+
+    from tldw_Server_API.app.core.Evaluations.connection_pool import get_connection_health
+
+    return get_connection_health()
+
+
+def _configuration_health(config: dict[str, Any]) -> dict[str, Any]:
+    """Validate the loaded CLI settings, including overrides."""
+    if get_config_value(config, "database.path"):
+        from tldw_Server_API.cli.utils.config import _validate_config
+
+        _validate_config(config)
+    else:
+        from tldw_Server_API.app.core.Evaluations.config_manager import validate_config
+
+        errors = validate_config()
+        if errors:
+            return {"status": "error", "errors": errors}
+    return {"status": "ok", "message": "Configuration is valid"}
+
+
+async def _rate_limit_health(path: str | None) -> dict[str, Any]:
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.Evaluations.user_rate_limiter import UserRateLimiter, get_user_rate_limiter_for_user
+
+    uid = DatabasePaths.get_single_user_id()
+    limiter = UserRateLimiter(db_path=path) if path else get_user_rate_limiter_for_user(uid)
+    summary = await limiter.get_usage_summary(str(uid))
+    if not isinstance(summary.get("usage"), dict):
+        return {"status": "error", "error": "Missing usage summary"}
+    return {"status": "ok", "message": "Rate limit storage readable"}
+
+
+async def _webhook_health(path: str) -> dict[str, Any]:
+    """Read local registrations only. A health check never sends a webhook."""
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.Evaluations.webhook_manager import WebhookManager
+
+    manager = WebhookManager(db_path=path)
+    try:
+        registrations = await manager.get_webhook_status(str(DatabasePaths.get_single_user_id()))
+    finally:
+        manager.db_adapter.close()
+    if not isinstance(registrations, list):
+        return {"status": "error", "error": "Unexpected webhook status"}
+    return {
+        "status": "ok" if registrations else "not_configured",
+        "registrations": len(registrations),
+        "message": "Registration storage readable. Delivery not tested.",
     }
 
-    # Database health check
+
+def _metrics_health() -> dict[str, Any]:
+    from tldw_Server_API.app.core.Evaluations.metrics import get_metrics
+
+    enabled = get_metrics().get_health_metrics()["metrics_enabled"]
+    return {"status": "ok" if enabled else "not_configured", "enabled": enabled}
+
+
+async def _audit_health(config: dict[str, Any]) -> dict[str, Any]:
+    """Keep the audit lifecycle on one loop, including cleanup after a failed read."""
+    from tldw_Server_API.app.core.Audit.unified_audit_service import UnifiedAuditService
+
+    path = get_config_value(config, "security.audit.db_path")
+    svc = UnifiedAuditService(inline_io=True, **({"db_path": path} if path else {}))
     try:
-        from tldw_Server_API.app.core.Evaluations.connection_pool import get_connection_health
-        db_health = get_connection_health()
-        health_data['components']['database'] = db_health
+        await svc.initialize()
+        events = await svc.query_events(limit=1)
+        return {"status": "ok", "message": "Audit storage readable", "recent_events": len(events)}
+    finally:
+        await svc.stop()
 
-        if db_health['status'] in ['unhealthy', 'degraded']:
-            health_data['status'] = 'degraded'
 
-    except _HEALTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Database health check failed: {e}")
-        health_data['components']['database'] = {
-            'status': 'error',
-            'error': str(e)
-        }
-        health_data['status'] = 'unhealthy'
+def _perform_health_check(config: dict[str, Any], detailed: bool = False) -> dict[str, Any]:
+    """Report each component and compute severity once, independently of probe order."""
+    timeout = probe_timeout(config)
+    components: dict[str, dict[str, Any]] = {}
+    path = get_config_value(config, "database.path")
 
-    # Configuration validation
-    try:
-        from tldw_Server_API.app.core.Evaluations.config_manager import validate_config
-        config_errors = validate_config()
-
-        if config_errors:
-            health_data['components']['configuration'] = {
-                'status': 'error',
-                'errors': config_errors
-            }
-            health_data['status'] = 'degraded'
-        else:
-            health_data['components']['configuration'] = {
-                'status': 'ok',
-                'message': 'Configuration is valid'
-            }
-
-    except _HEALTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Configuration validation failed: {e}")
-        health_data['components']['configuration'] = {
-            'status': 'error',
-            'error': str(e)
-        }
-        health_data['status'] = 'degraded'
-
-    # Rate limiting service health
-    try:
-        from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths as _DP
-        from tldw_Server_API.app.core.Evaluations.user_rate_limiter import get_user_rate_limiter_for_user
-        # Use per-user limiter bound to single-user ID for health checks
-        _uid = _DP.get_single_user_id()
-        _limiter = get_user_rate_limiter_for_user(_uid)
-        # Simple health check - try to get user stats in that DB
-        _limiter.get_user_stats('health_check_user')
-        health_data['components']['rate_limiting'] = {
-            'status': 'ok',
-            'message': 'Rate limiting service operational'
-        }
-
-    except _HEALTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Rate limiting health check failed: {e}")
-        health_data['components']['rate_limiting'] = {
-            'status': 'error',
-            'error': str(e)
-        }
-        health_data['status'] = 'degraded'
-
-    # Webhook service health
-    try:
-        webhook_health = {
-            'status': 'ok',
-            'message': 'Webhook service operational'
-        }
-        health_data['components']['webhooks'] = webhook_health
-
-    except _HEALTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Webhook service health check failed: {e}")
-        health_data['components']['webhooks'] = {
-            'status': 'error',
-            'error': str(e)
-        }
-        health_data['status'] = 'degraded'
-
-    # Metrics collection health
-    try:
-        from tldw_Server_API.app.core.Evaluations.metrics import get_metrics
-        metrics = get_metrics()
-        metrics_health = metrics.get_health_metrics()
-        health_data['components']['metrics'] = {
-            'status': 'ok',
-            'enabled': metrics_health.get('metrics_enabled', False)
-        }
-
-    except _HEALTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Metrics health check failed: {e}")
-        health_data['components']['metrics'] = {
-            'status': 'error',
-            'error': str(e)
-        }
-        # Metrics failure is not critical
-
-    # Audit logging health (unified)
-    try:
-        from tldw_Server_API.app.core.Audit.unified_audit_service import UnifiedAuditService
-        svc = UnifiedAuditService()
-        import asyncio as _asyncio
-        with contextlib.suppress(RuntimeError):
-            _asyncio.run(svc.initialize())
+    def check(name: str, probe: Callable[[], dict[str, Any]], *, budget: float = timeout) -> None:
         try:
-            events = _asyncio.run(svc.query_events(limit=1))
-        except RuntimeError:
-            events = []
-        health_data['components']['audit_logging'] = {
-            'status': 'ok',
-            'message': 'Unified audit logging operational',
-            'recent_events': len(events)
-        }
-    except _HEALTH_NONCRITICAL_EXCEPTIONS as e:
-        logger.error(f"Unified audit logging health check failed: {e}")
-        health_data['components']['audit_logging'] = {
-            'status': 'error',
-            'error': str(e)
-        }
+            components[name] = bounded(probe, budget)
+        except TimeoutError:
+            components[name] = {"status": "timeout", "error": "Probe timed out"}
+        except Exception as exc:  # noqa: BLE001 - isolate each driver failure
+            components[name] = {"status": "error", "error": str(exc)}
 
-    return health_data
+    def check_async(name: str, probe: Callable[[], Awaitable[dict[str, Any]]]) -> None:
+        async def run() -> dict[str, Any]:
+            return await asyncio.wait_for(probe(), timeout=timeout)
+
+        # Give cooperative cancellation time to run finally blocks before
+        # the outer deadline cuts off a blocked driver.
+        check(name, lambda: asyncio.run(run()), budget=timeout + 0.1)
+
+    check("database", lambda: _database_health(config))
+    check("configuration", lambda: _configuration_health(config))
+    # Initializing these managers creates tables. Never initialize against
+    # a missing or unreadable file after its read-only check failed.
+    readable = components["database"].get("status") in {"healthy", "ok", "degraded"}
+    if not readable:
+        components["rate_limiting"] = {"status": "not_tested", "message": "Database unavailable"}
+        components["webhooks"] = {"status": "not_tested", "message": "Database unavailable"}
+    else:
+        if get_config_value(config, "rate_limiting.enabled", True):
+            check_async("rate_limiting", lambda: _rate_limit_health(path))
+        else:
+            components["rate_limiting"] = {"status": "not_configured"}
+        if path and get_config_value(config, "webhooks.enabled", True):
+            check_async("webhooks", lambda: _webhook_health(path))
+        else:
+            components["webhooks"] = {"status": "not_configured"}
+    if get_config_value(config, "monitoring.metrics.enabled", True):
+        check("metrics", _metrics_health)
+    else:
+        components["metrics"] = {"status": "not_configured"}
+    if get_config_value(config, "security.audit.enabled", True):
+        check_async("audit_logging", lambda: _audit_health(config))
+    else:
+        components["audit_logging"] = {"status": "not_configured"}
+
+    status = "healthy"
+    for name, result in components.items():
+        state = result.get("status")
+        if state in {"ok", "healthy", "not_configured"}:
+            continue
+        if state != "degraded" and name != "metrics":
+            status = "unhealthy"
+            break
+        status = "degraded"
+    return {"status": status, "timestamp": datetime.now(timezone.utc).isoformat(), "components": components}
 
 
 def _get_system_status(config: dict[str, Any]) -> dict[str, Any]:

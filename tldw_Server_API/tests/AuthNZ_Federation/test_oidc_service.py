@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlparse
@@ -45,8 +46,11 @@ class _FakeOrgSecretRepo:
         assert provider == "idp:corp-oidc"
         return dict(self._row)
 
-    async def touch_last_used(self, scope_type: str, scope_id: int, provider: str, used_at) -> None:  # noqa: ANN001
-        assert used_at is not None
+    async def touch_last_used(
+        self, scope_type: str, scope_id: int, provider: str, used_at: datetime, expected_blob: str
+    ) -> None:
+        assert used_at.utcoffset() is not None
+        assert expected_blob == "blob-123"
         self._touched.append((scope_type, scope_id, provider))
 
 
@@ -450,7 +454,7 @@ async def test_exchange_authorization_code_resolves_byok_org_client_secret_refer
     monkeypatch.setattr(
         oidc_module,
         "AuthnzOrgProviderSecretsRepo",
-        lambda pool: _FakeOrgSecretRepo(pool, {"encrypted_blob": "blob-123"}, touched),
+        lambda pool: _FakeOrgSecretRepo(pool, {"provider": "idp:corp-oidc", "encrypted_blob": "blob-123"}, touched),
     )
     monkeypatch.setattr(oidc_module, "loads_envelope", lambda value: {"blob": value}, raising=False)
     monkeypatch.setattr(
@@ -489,7 +493,7 @@ async def test_inspect_provider_configuration_does_not_touch_byok_secret_last_us
     monkeypatch.setattr(
         oidc_module,
         "AuthnzOrgProviderSecretsRepo",
-        lambda pool: _FakeOrgSecretRepo(pool, {"encrypted_blob": "blob-123"}, touched),
+        lambda pool: _FakeOrgSecretRepo(pool, {"provider": "idp:corp-oidc", "encrypted_blob": "blob-123"}, touched),
     )
     monkeypatch.setattr(oidc_module, "loads_envelope", lambda value: {"blob": value}, raising=False)
     monkeypatch.setattr(
@@ -606,3 +610,21 @@ async def test_oidc_verification_policy_is_bound_to_public_key(
     else:
         with pytest.raises(ValueError, match="signing algorithm"):
             resolve(provider_runtime_config=config, jwk=jwk)
+
+
+async def test_usage_stamp_failure_does_not_log_database_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    repository = _FakeOrgSecretRepo(object(), {"provider": "idp:corp-oidc", "encrypted_blob": "blob-123"})
+    monkeypatch.setattr(repository, "touch_last_used", AsyncMock(side_effect=RuntimeError("params: blob-123")))
+    monkeypatch.setattr(oidc_module, "get_db_pool", AsyncMock(return_value=object()))
+    monkeypatch.setattr(oidc_module, "AuthnzOrgProviderSecretsRepo", lambda pool: repository)
+    monkeypatch.setattr(oidc_module, "loads_envelope", lambda value: {"blob": value})
+    monkeypatch.setattr(oidc_module, "decrypt_byok_payload", lambda envelope: {"api_key": "resolved"})
+    logs = Mock()
+    monkeypatch.setattr(oidc_module, "logger", logs)
+
+    result = await oidc_module._resolve_byok_secret_ref("byok-org:123:idp:corp-oidc")
+    assert result == "resolved"  # nosec B101
+    logs.debug.assert_called_once()
+    assert "blob-123" not in str(logs.debug.call_args)  # nosec B101

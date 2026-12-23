@@ -5,60 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .evidence import copy_source_bundle, safe_text, unique_labels, unique_sources
 from .types import SuggestionContext
 
 
-def _copy_source_bundle(source_bundle: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
-    return [dict(item) for item in (source_bundle or [])]
-
-
-def _safe_text(value: object) -> str | None:
-    text = str(value or "").strip()
-    return text or None
-
-
-def _unique_preserve(values: Sequence[object]) -> list[str]:
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for value in values:
-        text = _safe_text(value)
-        if not text:
-            continue
-        key = text.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        ordered.append(text)
-    return ordered
-
-
-def _unique_sources(values: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
-    seen: set[tuple[str, str, str | None]] = set()
-    ordered: list[dict[str, str]] = []
-    for value in values:
-        source_type = _safe_text(value.get("source_type"))
-        source_id = _safe_text(value.get("source_id"))
-        label = _safe_text(value.get("label"))
-        if not source_type or not source_id:
-            continue
-        key = (source_type.casefold(), source_id.casefold(), label.casefold() if label else None)
-        if key in seen:
-            continue
-        seen.add(key)
-        item = {
-            "source_type": source_type,
-            "source_id": source_id,
-        }
-        if label:
-            item["label"] = label
-        ordered.append(item)
-    return ordered
-
-
 def _normalize_citation_source(citation: Mapping[str, Any]) -> dict[str, str] | None:
-    source_type = _safe_text(citation.get("source_type"))
-    source_id = _safe_text(citation.get("source_id"))
-    label = _safe_text(citation.get("label"))
+    source_type = safe_text(citation.get("source_type"))
+    source_id = safe_text(citation.get("source_id"))
+    label = safe_text(citation.get("label"))
     if not source_type or not source_id:
         return None
     source: dict[str, str] = {
@@ -92,9 +46,9 @@ def extract_quiz_suggestion_evidence(attempt: Mapping[str, Any]) -> dict[str, An
             continue
         question_id = question.get("id")
         answer = answers_by_question_id.get(int(question_id)) if question_id is not None else None
-        question_tags = [tag for tag in (question.get("tags") or []) if _safe_text(tag)]
+        question_tags = [tag for tag in (question.get("tags") or []) if safe_text(tag)]
         citations = [item for item in (question.get("source_citations") or []) if isinstance(item, Mapping)]
-        citation_labels = [_safe_text(citation.get("label")) for citation in citations]
+        citation_labels = [safe_text(citation.get("label")) for citation in citations]
         citation_labels = [label for label in citation_labels if label]
 
         tag_labels.extend(question_tags)
@@ -115,12 +69,12 @@ def extract_quiz_suggestion_evidence(attempt: Mapping[str, Any]) -> dict[str, An
         derived_labels.append("missed questions" if incorrect_count else "review")
 
     return {
-        "source_labels": _unique_preserve(source_labels),
-        "tag_labels": _unique_preserve(tag_labels),
-        "derived_labels": _unique_preserve(derived_labels),
-        "weakness_labels": _unique_preserve(weakness_labels),
-        "adjacent_labels": _unique_preserve(adjacent_labels),
-        "source_bundle": _unique_sources(source_bundle),
+        "source_labels": unique_labels(source_labels),
+        "tag_labels": unique_labels(tag_labels),
+        "derived_labels": unique_labels(derived_labels),
+        "weakness_labels": unique_labels(weakness_labels),
+        "adjacent_labels": unique_labels(adjacent_labels),
+        "source_bundle": unique_sources(source_bundle),
     }
 
 
@@ -151,7 +105,7 @@ def build_quiz_suggestion_context(
             "incorrect_count": incorrect_count,
             "accuracy": accuracy,
         },
-        source_bundle=_copy_source_bundle(source_bundle),
+        source_bundle=copy_source_bundle(source_bundle),
     )
 
 

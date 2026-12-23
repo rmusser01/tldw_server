@@ -11,10 +11,10 @@ async def test_cleanup_ephemeral_collections_sanitizes_item_failure(monkeypatch)
     marked_deleted: list[str] = []
 
     class _FakeDB:
-        def list_expired_ephemeral_collections(self):
+        def list_expired_ephemeral_collections(self, *, user_id):
             return ["cleanup_success", "leaky_collection"]
 
-        def mark_ephemeral_deleted(self, name: str):
+        def mark_ephemeral_deleted(self, name: str, *, user_id):
             marked_deleted.append(name)
 
     class _FakeService:

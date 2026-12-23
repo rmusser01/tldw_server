@@ -10,11 +10,14 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import OptionNotes from "@/routes/option-notes"
+import { createNotesGraphAuthorityScope } from "@/components/Notes/hooks/useNotesGraphAuthorityScope"
+import { NOTES_OFFLINE_DRAFT_QUEUE_STORAGE_KEY, NOTES_OFFLINE_NEW_DRAFT_KEY } from "@/components/Notes/notes-manager-utils"
 import { tldwAuth, type UserInfo } from "@/services/tldw/TldwAuth"
 
 // The web build's Next shim keys each location by router.asPath (pathname +
 // search), so two visits to the same address share a key. Tests opt in.
 const routerKeys = vi.hoisted(() => ({ shim: false }))
+const draftPreparation = vi.hoisted(() => ({ confirm: null as null | (() => Promise<boolean>) }))
 vi.mock("react-router-dom", async () => {
   const actual = await vi.importActual<typeof import("react-router-dom")>("react-router-dom")
   return {
@@ -35,12 +38,14 @@ const {
   mockConfirmDanger,
   mockGetSetting,
   mockClearSetting,
+  mockGetCurrentUser,
   canonicalBoundary
 } = vi.hoisted(() => ({
   mockBgRequest: vi.fn(),
   mockConfirmDanger: vi.fn(),
   mockGetSetting: vi.fn(),
   mockClearSetting: vi.fn(),
+  mockGetCurrentUser: vi.fn(async () => ({ id: 7, is_active: true })),
   canonicalBoundary: {
     storage: {} as Record<string, unknown>,
     getConfig: vi.fn(),
@@ -138,13 +143,28 @@ vi.mock("@/components/Notes/NotesListPanel", async (importOriginal) => {
   ) }
 })
 
-// The canonical config, Notes owner and editor hooks are real; only I/O is held.
+// Canonical config, Notes owner and editor hooks are real; only I/O or confirmation completion is held.
 vi.mock("@plasmohq/storage/hook", () => ({
   useStorage: (key: string, fallback: unknown) => [canonicalBoundary.storage[key] ?? fallback, vi.fn()]
 }))
 vi.mock("@/services/tldw/TldwAuth", () => ({
-  tldwAuth: { getCurrentUser: vi.fn(async () => ({ id: 7, is_active: true })) }
+  tldwAuth: { getCurrentUser: mockGetCurrentUser }
 }))
+
+vi.mock("@/components/Notes/hooks/useNotesEditorState", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/Notes/hooks/useNotesEditorState")>()
+  return {
+    ...actual,
+    useNotesEditorState: (...args: Parameters<typeof actual.useNotesEditorState>) => {
+      const editor = actual.useNotesEditorState(...args)
+      return {
+        ...editor,
+        confirmDiscardIfDirty: (...confirmationArgs: Parameters<typeof editor.confirmDiscardIfDirty>) =>
+          draftPreparation.confirm ? draftPreparation.confirm() : editor.confirmDiscardIfDirty(...confirmationArgs)
+      }
+    }
+  }
+})
 
 const token = (id: number, revision: number) =>
   `test.${btoa(JSON.stringify({ sub: String(id), revision }))}.signature`
@@ -209,10 +229,26 @@ const waitForNotesReady = async () => {
 const editor = () =>
   screen.getByPlaceholderText("Write your note here... (Markdown supported)") as HTMLTextAreaElement
 
+const seedLeftBehindDraft = () => {
+  const draftKey = `${NOTES_OFFLINE_NEW_DRAFT_KEY}:left-behind`
+  localStorage.setItem(
+    `${NOTES_OFFLINE_DRAFT_QUEUE_STORAGE_KEY}:${createNotesGraphAuthorityScope("https://notes.test", 7)}`,
+    JSON.stringify({
+      [draftKey]: {
+        key: draftKey, noteId: null, baseVersion: null, title: "", content: "Left-behind draft",
+        keywords: [], metadata: null, backlinkConversationId: null, backlinkMessageId: null,
+        // "conflict" keeps the queue from syncing it, so only the editor restore is under test.
+        updatedAt: "2026-12-11T12:00:00Z", syncState: "conflict", lastError: null
+      }
+    })
+  )
+}
+
 describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(tldwAuth.getCurrentUser).mockReset().mockResolvedValue(activeUser(7))
+    draftPreparation.confirm = null
+    mockGetCurrentUser.mockReset().mockResolvedValue(activeUser(7))
     canonicalBoundary.useRealNotesList = false
     localStorage.clear()
     document.title = "Options | tldw"
@@ -364,6 +400,18 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
     await waitFor(() => expect(address()).toBe("/chat"))
   })
 
+  it("opens the Tasks workspace a /notes?view=tasks link names (R2-TSK-01)", async () => {
+    renderNotesRoute(["/notes?view=tasks"])
+
+    expect(await screen.findByRole("region", { name: "Note tasks workspace" })).toBeInTheDocument()
+    await waitForNotesReady()
+    expect(address()).toContain("view=tasks")
+    expect(screen.getByRole("region", { name: "Note tasks workspace" })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("notes-tasks-back"))
+    await waitFor(() => expect(address()).not.toContain("view=tasks"))
+  })
+
   it("opens the note a /notes?note=<id> link names", async () => {
     renderNotesRoute(["/notes?note=12"])
 
@@ -399,6 +447,170 @@ describe("Notes addresses (XP-05)", { timeout: 60_000 }, () => {
 
     await waitFor(() => expect(editor()).toHaveValue(""))
     await waitFor(() => expect(address()).toBe("/notes"))
+  })
+
+  it("does not strand the new-note editor while initial owner verification completes", async () => {
+    let releaseUser!: (user: { id: number; is_active: boolean }) => void
+    const pendingUser = new Promise<{ id: number; is_active: boolean }>((resolve) => {
+      releaseUser = resolve
+    })
+    mockGetCurrentUser.mockReturnValue(pendingUser)
+    renderNotesRoute(["/notes"])
+    const title = await screen.findByRole("textbox", { name: "Note title" })
+    fireEvent.click(screen.getByRole("button", { name: "New note", exact: true }))
+
+    await act(async () => {
+      releaseUser({ id: 7, is_active: true })
+      await pendingUser
+    })
+    await waitForNotesReady()
+    await waitFor(() => expect(title).toBeEnabled())
+    fireEvent.change(title, { target: { value: "Verified owner draft" } })
+    expect(title).toHaveValue("Verified owner draft")
+  })
+
+  it("retires a pending draft preparation when its initially unverified owner changes", async () => {
+    let releaseUser!: (user: { id: number; is_active: boolean }) => void
+    let releaseConfirmation!: (allow: boolean) => void
+    const pendingUser = new Promise<{ id: number; is_active: boolean }>((resolve) => {
+      releaseUser = resolve
+    })
+    const pendingConfirmation = new Promise<boolean>((resolve) => {
+      releaseConfirmation = resolve
+    })
+    mockGetCurrentUser.mockReturnValue(pendingUser)
+    draftPreparation.confirm = () => pendingConfirmation
+    renderNotesRoute(["/notes"])
+    const title = await screen.findByRole("textbox", { name: "Note title" })
+    fireEvent.click(screen.getByRole("button", { name: "New note", exact: true }))
+    await waitFor(() => expect(title).toBeDisabled())
+    try {
+      await act(async () => {
+        releaseUser({ id: 7, is_active: true })
+        await pendingUser
+      })
+      await waitForNotesReady()
+      await waitFor(() => expect(title).toBeEnabled())
+      fireEvent.change(title, { target: { value: "Verified owner sentinel" } })
+    } finally {
+      draftPreparation.confirm = null
+      await act(async () => releaseConfirmation(true))
+    }
+    expect(title).toHaveValue("Verified owner sentinel")
+    expect(mockBgRequest.mock.calls.filter(([request]) =>
+      String(request?.method || "GET").toUpperCase() !== "GET"
+    )).toEqual([])
+    draftPreparation.confirm = async () => true
+    try {
+      act(() => editor().focus())
+      expect(title).not.toHaveFocus()
+      fireEvent.click(screen.getByRole("button", { name: "New note", exact: true }))
+      await waitFor(() => expect(title).toHaveFocus())
+      expect(title).toBeEnabled()
+      expect(title).toHaveValue("")
+    } finally {
+      draftPreparation.confirm = null
+    }
+  })
+
+  it("keeps typing in the new note when /notes?new=1 is handled after the user started (R2-WRI-10)", async () => {
+    let releaseUser!: (user: { id: number; is_active: boolean }) => void
+    const pendingUser = new Promise<{ id: number; is_active: boolean }>((resolve) => {
+      releaseUser = resolve
+    })
+    mockGetCurrentUser.mockReturnValue(pendingUser)
+    renderNotesRoute(["/notes?new=1"])
+    await waitFor(() => expect(editor()).toBeEnabled())
+    fireEvent.change(editor(), { target: { value: "Typed before the owner was known" } })
+
+    await act(async () => {
+      releaseUser({ id: 7, is_active: true })
+      await pendingUser
+    })
+    await waitForNotesReady()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+
+    expect(editor()).toHaveValue("Typed before the owner was known")
+    await waitFor(() => expect(address()).toBe("/notes"))
+  })
+
+  it("leaves focus in the note body the user clicked before /notes?new=1 is handled (R2-WRI-10)", async () => {
+    let releaseUser!: (user: { id: number; is_active: boolean }) => void
+    const pendingUser = new Promise<{ id: number; is_active: boolean }>((resolve) => {
+      releaseUser = resolve
+    })
+    mockGetCurrentUser.mockReturnValue(pendingUser)
+    renderNotesRoute(["/notes?new=1"])
+    await waitFor(() => expect(editor()).toBeEnabled())
+    act(() => editor().focus())
+
+    await act(async () => {
+      releaseUser({ id: 7, is_active: true })
+      await pendingUser
+    })
+    await waitForNotesReady()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+
+    expect(editor()).toHaveFocus()
+    await waitFor(() => expect(address()).toBe("/notes"))
+  })
+
+  it("still starts another new note when asked again while typing an unsaved one (R2-WRI-10)", async () => {
+    renderNotesRoute(["/notes?new=1"])
+    await waitForNotesReady()
+    await waitFor(() => expect(address()).toBe("/notes"))
+    fireEvent.change(editor(), { target: { value: "First draft text" } })
+
+    fireEvent.click(screen.getByRole("button", { name: "Palette New note" }))
+
+    await waitFor(() => expect(editor()).toHaveValue(""))
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Note title" })).toHaveFocus())
+  })
+
+  it("returns focus to the inspector toggle when the inspector closes itself (R2-VIS-02)", async () => {
+    renderNotesRoute(["/notes?note=11"])
+    await waitFor(() => expect(editor()).toHaveValue("Alpha body"))
+    fireEvent.click(screen.getByRole("button", { name: "Toggle note inspector" }))
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide inspector" }))
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Toggle note inspector" })).toHaveFocus())
+  })
+
+  it("keeps the Inspector closed on a plain note and remembers it once opened (R2-WRI-04)", async () => {
+    const view = renderNotesRoute(["/notes?note=11"])
+    await waitFor(() => expect(editor()).toHaveValue("Alpha body"))
+    expect(screen.queryByTestId("notes-inspector-rail")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "Toggle note inspector" }))
+    expect(screen.getByTestId("notes-inspector-rail")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Reconcile now" })).not.toBeInTheDocument()
+    expect(screen.queryByTestId("notes-inspector-tab-sources")).not.toBeInTheDocument()
+
+    view.unmount()
+    renderNotesRoute(["/notes?note=12"])
+    await waitFor(() => expect(editor()).toHaveValue("Beta body"))
+    expect(screen.getByTestId("notes-inspector-rail")).toBeInTheDocument()
+  })
+
+  it.each([
+    ["/notes?new=1", ""],
+    ["/notes?note=12", "Beta body"]
+  ])("opens what %s asks for, not a new draft left from the last visit (R2-WRI-07)", async (url, expected) => {
+    seedLeftBehindDraft()
+
+    renderNotesRoute([url])
+    await waitForNotesReady()
+    if (expected) await waitFor(() => expect(editor()).toHaveValue(expected))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+
+    expect(editor()).toHaveValue(expected)
   })
 
   it("starts a new note at /notes?new=1 instead of reopening the last note (XP-06)", async () => {
@@ -452,6 +664,8 @@ describe.each([
   beforeEach(() => {
     routerKeys.shim = shim
     vi.clearAllMocks()
+    draftPreparation.confirm = null
+    mockGetCurrentUser.mockReset().mockResolvedValue({ id: 7, is_active: true })
     localStorage.clear()
     canonicalBoundary.storage = {
       serverUrl: "https://notes.test",

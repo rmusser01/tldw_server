@@ -143,6 +143,7 @@ export type RecentImport = {
   batchIds: string[]
   jobIds: number[]
   savedMediaIds: number[]
+  collectionId?: string | null
 }
 
 type QuickIngestSessionPersistedState = {
@@ -503,7 +504,10 @@ const sanitizeRecentImports = (records: RecentImport[] = []): RecentImport[] =>
       completedAt: item.completedAt || null,
       batchIds: normalizeStringIds(item.batchIds),
       jobIds: positiveIds(item.jobIds || []),
-      savedMediaIds: positiveIds(item.savedMediaIds || [])
+      savedMediaIds: positiveIds(item.savedMediaIds || []),
+      ...(typeof item.collectionId === "string" && item.collectionId.trim()
+        ? { collectionId: item.collectionId.trim() }
+        : {})
     }))
     .slice(0, 10)
 
@@ -536,7 +540,10 @@ const withRecentImport = (
       ...(previous?.jobIds || []),
       ...(session.tracking?.jobIds || [])
     ]),
-    savedMediaIds: positiveIds(getSavedMediaIds(session.results))
+    savedMediaIds: positiveIds(getSavedMediaIds(session.results)),
+    ...(session.tracking?.collectionId || previous?.collectionId
+      ? { collectionId: session.tracking?.collectionId || previous?.collectionId || null }
+      : {})
   }
   return [metadata, ...records.filter((item) => item.id !== session.id)].slice(
     0,
@@ -1035,6 +1042,6 @@ export const useQuickIngestSessionStore = createQuickIngestSessionStore()
 
 if (typeof window !== "undefined" && process.env.NODE_ENV !== "production") {
   // Expose for debugging/tests only.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Playwright/debug window store hook
   ;(window as any).__tldw_useQuickIngestSessionStore = useQuickIngestSessionStore
 }

@@ -58,9 +58,7 @@ def test_replay_applies_visual_directive_assets() -> None:
     )
 
     assert state.current_background_item_id == 101
-    assert state.active_sprite_items == [
-        {"item_id": 201, "content_url": "/content/sprite"}
-    ]
+    assert state.active_sprite_items == [{"item_id": 201, "content_url": "/content/sprite"}]
     assert state.scene_version == 1
 
 
@@ -126,3 +124,26 @@ def test_replay_restores_snapshot_state() -> None:
     assert state.location_key == "garden"
     assert state.visible_choices == [{"id": "inspect", "label": "Inspect"}]
     assert state.scene_version == 7
+
+
+def test_replay_replaces_depth_with_each_background() -> None:
+    """A new backdrop inherits only its own approved companion."""
+    first = {
+        "event_type": "visual_directive_applied",
+        "event_payload": {"asset_type": "background", "item": {"item_id": 21, "depth_companion_item_id": 22}},
+    }
+    second = {
+        "event_type": "visual_directive_applied",
+        "event_payload": {"asset_type": "background", "item": {"item_id": 23}},
+    }
+    assert derive_scene_state([first]).current_depth_item_id == 22
+    assert derive_scene_state([first, second]).current_depth_item_id is None
+
+
+def test_replay_clears_previous_depth_on_direct_background_change() -> None:
+    """Dialogue updates retain depth until the background changes."""
+    initial = {"event_type": "scene_state_changed", "event_payload": {"background_item_id": 1, "depth_item_id": 2}}
+    dialogue = {"event_type": "scene_state_changed", "event_payload": {"mood": "quiet"}}
+    change = {"event_type": "scene_state_changed", "event_payload": {"background_item_id": 3}}
+    assert derive_scene_state([initial, dialogue]).current_depth_item_id == 2
+    assert derive_scene_state([initial, dialogue, change]).current_depth_item_id is None

@@ -49,6 +49,7 @@ vi.mock("zustand/traditional", () => ({
 }))
 
 import {
+  bulkCreateSources,
   createWatchlist,
   deleteWatchlist,
   fetchScrapedItems,
@@ -59,6 +60,7 @@ import {
   fetchWatchlists,
   fetchWatchlistSources,
   getWatchlist,
+  importOpml,
   restoreWatchlist,
   updateWatchlist
 } from "../watchlists"
@@ -83,6 +85,17 @@ const container: WatchlistContainer = {
 }
 
 describe("first-class watchlists client contract", () => {
+  it("allows enough time to check a batch of feed URLs for both JSON and OPML imports", async () => {
+    const sources = Array.from({ length: 40 }, (_, i) => ({
+      name: String(i), url: `https://example.org/${i}`, source_type: "rss" as const
+    }))
+    await bulkCreateSources(sources)
+    const file = new File(["<opml/>"], "feeds.opml", { type: "application/xml" })
+    await importOpml(file, { feedCount: sources.length })
+    expect(mocks.bgRequest.mock.lastCall?.[0].timeoutMs).toBeGreaterThan(40_000)
+    expect(mocks.bgUpload.mock.lastCall?.[0].timeoutMs).toBeGreaterThan(40_000)
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.bgRequest.mockResolvedValue(container)

@@ -59,8 +59,7 @@ Comment: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Comment line
 Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,Spoken line
 """
     normalized = _normalize_subtitles(ass_text, "ass")
-    assert "Comment line" in normalized
-    assert "Spoken line" in normalized
+    assert normalized == "Spoken line"  # nosec B101
 
 
 def test_normalize_subtitles_vtt_strips_cue_ids_and_blocks():

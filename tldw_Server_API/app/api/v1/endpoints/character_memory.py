@@ -12,6 +12,7 @@ a lightweight ``persona_profiles`` row created on first use (convention:
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
@@ -119,6 +120,8 @@ def _fetch_memory_by_id(
 
 def _row_to_response(row: dict[str, Any], character_id: str) -> CharacterMemoryResponse:
     """Convert a persona_memory_entries row dict to API response."""
+    created_at = row.get("created_at", "")
+    last_modified = row.get("last_modified", "")
     return CharacterMemoryResponse(
         id=row["id"],
         character_id=character_id,
@@ -127,8 +130,8 @@ def _row_to_response(row: dict[str, Any], character_id: str) -> CharacterMemoryR
         salience=float(row.get("salience", 0.0)),
         source_conversation_id=row.get("source_conversation_id"),
         archived=bool(row.get("archived", False)),
-        created_at=row.get("created_at", ""),
-        last_modified=row.get("last_modified", ""),
+        created_at=created_at.isoformat() if isinstance(created_at, datetime) else created_at,
+        last_modified=last_modified.isoformat() if isinstance(last_modified, datetime) else last_modified,
     )
 
 
@@ -268,7 +271,7 @@ async def extract_character_memories_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found")
     stored_client_id = conversation.get("client_id")
     request_user_id = current_user.id
-    if not _ids_match(stored_client_id, request_user_id):
+    if stored_client_id is None or not _ids_match(stored_client_id, request_user_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your chat session")
     conversation_character_id = conversation.get("character_id")
     requested_character_id = card.get("id") or character_id
@@ -284,7 +287,9 @@ async def extract_character_memories_endpoint(
     persona_id = get_or_create_character_persona_profile(db, character_id, char_name, user_id)
 
     # Load messages
-    messages = db.get_recent_memory_messages(body.chat_id, body.message_limit, conversation_client_id=stored_client_id)
+    messages = db.message_store.get_recent_memory_messages(
+        body.chat_id, body.message_limit, conversation_client_id=str(stored_client_id),
+    )
     if not messages:
         return CharacterMemoryExtractResponse(extracted=0, skipped_duplicates=0, memories=[])
 

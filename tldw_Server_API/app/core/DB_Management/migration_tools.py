@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import re
 import sqlite3
 import sys
 from collections.abc import Iterable, Iterator, Sequence
@@ -16,7 +17,13 @@ from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseBackend, DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+from tldw_Server_API.app.core.DB_Management.chacha import manuscript_word_counts
 from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+
+# These revisions describe physical structures and backend-specific repair state.
+_CHACHA_PORTABLE_MARKERS = (
+    "schema_name NOT IN ('rag_char_chat_schema', 'manuscript_hierarchy_counts', 'manuscript_hierarchy_counts_postgres')"
+)
 
 _MIGRATION_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -50,23 +57,17 @@ class TableMeta:
         self.sequence_columns = [col.lower() for col in self.sequence_columns]
 
 
-_DEFAULT_SKIP_SUFFIXES = (
-    '_fts',
-    '_fts_data',
-    '_fts_idx',
-    '_fts_docsize',
-    '_fts_config',
-)
-
-
 # The PostgreSQL content database can also hold data owned by other modules.
+_ABTEST_TABLES = {
+    'embedding_abtests', 'embedding_abtest_arms', 'embedding_abtest_queries',
+    'embedding_abtest_results', 'embedding_abtest_score_runs', 'embedding_abtest_score_inputs',
+}
 _EVALUATION_TABLES = {
     'datasets', 'evaluations', 'evaluation_runs', 'evaluations_unified', 'internal_evaluations',
     'evaluation_recipe_runs', 'evaluation_recipe_run_children', 'synthetic_eval_draft_samples',
     'synthetic_eval_review_actions', 'synthetic_eval_promotions', 'pipeline_presets',
     'ephemeral_collections', 'webhook_registrations', 'webhook_deliveries', 'user_rate_limits',
-    'idempotency_keys', 'embedding_abtests', 'embedding_abtest_arms', 'embedding_abtest_queries',
-    'embedding_abtest_results',
+    'idempotency_keys', 'evaluation_create_receipts', *_ABTEST_TABLES,
 }
 
 
@@ -128,11 +129,17 @@ def migrate_sqlite_to_postgres(
         backend = DatabaseBackendFactory.create_backend(postgres_config)
         try:
             with backend.transaction() as pg_conn:
-                _truncate_tables(backend, pg_conn, insertion_order, tables, user_id=user_id)
+                chacha = label == "chacha"
+                hierarchy = chacha and not manuscript_word_counts.HIERARCHY_TABLES.isdisjoint(tables)
+                if hierarchy:
+                    manuscript_word_counts.begin_postgres_import(backend, pg_conn, copy_history="sync_log" in tables)
+                _truncate_tables(backend, pg_conn, insertion_order, tables, user_id=user_id, chacha=chacha)
                 for table_name in insertion_order:
                     meta = tables[table_name]
-                    _copy_table(sqlite_conn, backend, pg_conn, meta, batch_size, user_id=user_id)
+                    _copy_table(sqlite_conn, backend, pg_conn, meta, batch_size, user_id=user_id, chacha=chacha)
                 _sync_sequences(backend, pg_conn, tables)
+                if hierarchy:
+                    manuscript_word_counts.finish_postgres_import(backend, pg_conn)
         finally:
             try:
                 backend.get_pool().close_all()
@@ -157,14 +164,33 @@ _WORKFLOW_REQUIRED_COLUMNS = {
 }
 
 
+# Older workflow databases predate these tables. Missing tables represent
+# empty history in a full replacement; schema version belongs to the target.
+_WORKFLOW_OPTIONAL_TABLES = {
+    "workflow_submission_reservations": ("run_id", "tenant_id", "user_id", "idempotency_key", "created_at", "owner_token", "lease_until"),
+    "workflow_step_attempts": (
+        "attempt_id", "tenant_id", "run_id", "step_run_id", "step_id", "attempt_number", "status", "started_at",
+    ),
+    "workflow_research_waits": (
+        "wait_id", "tenant_id", "workflow_run_id", "step_id", "research_run_id", "checkpoint_id", "checkpoint_type",
+        "wait_status", "wait_payload_json", "created_at", "updated_at",
+    ),
+    "workflow_webhook_dlq": ("id", "tenant_id", "run_id", "url", "created_at"),
+    "workflow_event_counters": ("run_id", "next_seq"),
+}
+_WORKFLOW_TABLES = _WORKFLOW_REQUIRED_COLUMNS | _WORKFLOW_OPTIONAL_TABLES
+
+
 def _workflow_source_tables(source: sqlite3.Connection) -> list[TableMeta]:
-    """Validate the five imported tables while the source snapshot is held."""
+    """Validate the imported tables while the source snapshot is held."""
     existing = {
         row[0].lower() for row in source.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
     tables = []
-    for name, required in _WORKFLOW_REQUIRED_COLUMNS.items():
+    for name, required in _WORKFLOW_TABLES.items():
         if name not in existing:
+            if name in _WORKFLOW_OPTIONAL_TABLES:
+                continue
             raise ValueError(f"Workflows SQLite source is missing table {name}")
         columns = [row["name"] for row in source.execute("SELECT name FROM pragma_table_info(?)", (name,))]
         source_name = name
@@ -192,6 +218,30 @@ def _workflow_source_tables(source: sqlite3.Connection) -> list[TableMeta]:
     return tables
 
 
+def _advance_workflow_sequences(backend: DatabaseBackend, pg_conn: Any) -> None:
+    """Keep workflow serials ahead of imported IDs and preserve allocations on rollback."""
+    for table, column in (("workflows", "id"), ("workflow_events", "event_id"), ("workflow_webhook_dlq", "id")):
+        sequence = backend.execute(
+            f"SELECT seqrelid::regclass::text AS name, seqstart, seqincrement, seqcache, "  # nosec B608
+            f"(SELECT MAX({column}) FROM {table}) AS imported_max FROM pg_sequence "
+            "WHERE seqrelid = pg_get_serial_sequence(%s, %s)::regclass",
+            (table, column), connection=pg_conn,
+        ).first
+        if not sequence or sequence["imported_max"] is None:
+            continue
+        # regclass renders a quoted SQL identifier. Reapply the recorded start
+        # to lock out direct nextval calls before reading the allocation state.
+        name = sequence["name"]
+        backend.execute(f"ALTER SEQUENCE {name} START WITH {int(sequence['seqstart'])}", connection=pg_conn)
+        state = backend.execute(f"SELECT last_value, is_called FROM {name}", connection=pg_conn).one  # nosec B608
+        next_id = state["last_value"] + (sequence["seqincrement"] if state["is_called"] else 0)
+        if sequence["seqcache"] == 1 and next_id > sequence["imported_max"]:
+            continue
+        restart = max(next_id, sequence["imported_max"] + 1)
+        # RESTART is transactional and invalidates other sessions' cached IDs.
+        backend.execute(f"ALTER SEQUENCE {name} RESTART WITH {int(restart)}", connection=pg_conn)
+
+
 def migrate_workflows_sqlite_to_postgres(
     sqlite_path: Path | str,
     postgres_config: DatabaseConfig,
@@ -217,17 +267,25 @@ def migrate_workflows_sqlite_to_postgres(
         try:
             with backend.transaction() as pg_conn:
                 WorkflowsDatabase(backend=backend, schema_connection=pg_conn)
+                backend.execute("SET LOCAL app.workflow_restore = 'on'", connection=pg_conn)
                 # Exclude concurrent replacements and ordinary writers while copying.
-                backend.execute(
-                    "LOCK TABLE workflows, workflow_runs, workflow_step_runs, workflow_events, workflow_artifacts "
-                    "IN SHARE ROW EXCLUSIVE MODE",
-                    connection=pg_conn,
-                )
-                for table in reversed(tables):
-                    identifier = _escape_backend_identifier(backend, table.name)
+                names = ", ".join(_WORKFLOW_TABLES)
+                backend.execute(f"LOCK TABLE {names} IN SHARE ROW EXCLUSIVE MODE", connection=pg_conn)
+                for name in reversed(_WORKFLOW_TABLES):
+                    identifier = _escape_backend_identifier(backend, name)
                     backend.execute(f"DELETE FROM {identifier}", connection=pg_conn)  # nosec B608
                 for table in tables:
                     _copy_table(source, backend, pg_conn, table, batch_size, ignore_conflicts=False)
+                # The counter stores the last issued per-run number. Some older
+                # sources lack it; retained events set a floor for stale rows.
+                backend.execute(
+                    "INSERT INTO workflow_event_counters (run_id, next_seq) "
+                    "SELECT run_id, MAX(event_seq) FROM workflow_events GROUP BY run_id "
+                    "ON CONFLICT (run_id) DO UPDATE SET next_seq = "
+                    "GREATEST(workflow_event_counters.next_seq, EXCLUDED.next_seq)",
+                    connection=pg_conn,
+                )
+                _advance_workflow_sequences(backend, pg_conn)
                 definitions = backend.execute('SELECT COUNT(*) FROM workflows', connection=pg_conn).scalar
                 runs = backend.execute('SELECT COUNT(*) FROM workflow_runs', connection=pg_conn).scalar
         finally:
@@ -245,6 +303,14 @@ def _evaluation_source_tables(
 ) -> dict[str, TableMeta]:
     """Recognize evaluation-owned state before opening a shared PostgreSQL target."""
     skipped = {name.lower() for name in (skip_tables or ())}
+    # The fingerprint and dispatch acknowledgement share the parent key's lifetime.
+    if skipped.intersection({"idempotency_keys", "evaluation_create_receipts"}):
+        skipped.update({"idempotency_keys", "evaluation_create_receipts"})
+    # Replacing the parent test cascades through score runs to their input receipts.
+    # Keep the associated arms, queries and results with any skipped parent.
+    if skipped.intersection({"embedding_abtests", "embedding_abtest_score_runs", "embedding_abtest_score_inputs"}):
+        skipped.update(_ABTEST_TABLES)
+        logger.info("Skipping the A/B test family to preserve scoring receipts")
     names = {row[0].lower() for row in source.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
     unexpected = {name for name in names if not name.startswith('sqlite_')}
     unexpected -= _EVALUATION_TABLES | skipped | {'schema_version'}
@@ -316,12 +382,87 @@ def _migrate_evaluations(
                     backend.execute('SET CONSTRAINTS unified_parent_fk DEFERRED', connection=pg_conn)
                 _truncate_tables(backend, pg_conn, order, tables)
                 for name in order:
-                    _copy_table(source, backend, pg_conn, tables[name], batch_size, ignore_conflicts=False)
+                    if name == 'evaluation_create_receipts':
+                        # The restricted table owner must satisfy the same forced policy as the API.
+                        for (owner,) in source.execute('SELECT DISTINCT user_id FROM evaluation_create_receipts'):
+                            if not owner:
+                                raise ValueError("An evaluation create receipt requires an owner")
+                            backend.execute("SELECT set_config('app.current_user_id', %s, true)", (owner,), connection=pg_conn)
+                            _copy_table(source, backend, pg_conn, tables[name], batch_size, user_id=owner, ignore_conflicts=False)
+                        backend.execute("SELECT set_config('app.current_user_id', '', true)", connection=pg_conn)
+                    else:
+                        _copy_table(source, backend, pg_conn, tables[name], batch_size, ignore_conflicts=False)
                 # Validate delayed parent references before advancing any PostgreSQL sequences.
                 backend.execute('SET CONSTRAINTS ALL IMMEDIATE', connection=pg_conn)
                 _restart_evaluation_sequences(backend, pg_conn, tables)
         finally:
             backend.get_pool().close_all()
+
+
+_LEGACY_SHADOW_SUFFIXES = {
+    'fts3': ('content', 'segments', 'segdir', 'stat', 'docsize'),
+    'fts4': ('content', 'segments', 'segdir', 'stat', 'docsize'),
+    'fts5': ('content', 'data', 'idx', 'docsize', 'config'),
+    'rtree': ('node', 'parent', 'rowid'),
+    'rtree_i32': ('node', 'parent', 'rowid'),
+    'geopoly': ('node', 'parent', 'rowid'),
+}
+
+
+def _sqlite_virtual_storage(ddl: str) -> tuple[str, set[str]]:
+    """Return the virtual module and any shadow suffixes disabled by its options."""
+    tokens = [
+        m[0]
+        for m in re.finditer(
+            r"""--[^\n]*|/\*.*?\*/|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^]]*]|\w+|=""",
+            ddl,
+            re.DOTALL,
+        )
+        if not m[0].startswith(("--", "/*"))
+    ]
+    for index, token in enumerate(tokens):
+        if token.upper() == "USING":
+            module = tokens[index + 1].strip("\"`'[]").lower()
+            options = tokens[index + 2 :]
+            settings = {
+                key.lower(): value.strip("\"`'[]").lower()
+                for key, separator, value in zip(options, options[1:], options[2:])
+                if separator == "="
+            }
+            disabled = set()
+            if module in ("fts4", "fts5") and "content" in settings:
+                disabled.add("content")
+            if (
+                module == "fts3"
+                or (module == "fts4" and settings.get("matchinfo") == "fts3")
+                or (module == "fts5" and settings.get("columnsize") == "0")
+            ):
+                disabled.add("docsize")
+            return module, disabled
+    return "", set()
+
+
+def _sqlite_application_tables(conn: sqlite3.Connection) -> list[str]:
+    # Creation order matters when application dependencies have no declared FK.
+    catalog = conn.execute(
+        "SELECT name, lower(name), rootpage, sql FROM main.sqlite_master WHERE type='table' ORDER BY rowid"
+    ).fetchall()
+    if sqlite3.sqlite_version_info >= (3, 37):
+        shadows = {
+            r[0]
+            for r in conn.execute("SELECT lower(name) FROM pragma_table_list WHERE schema='main' AND type='shadow'")
+        }
+    else:
+        shadows = set()
+    for _, identity, rootpage, ddl in catalog:
+        if not rootpage and ddl:
+            module, disabled = _sqlite_virtual_storage(ddl)
+            if sqlite3.sqlite_version_info < (3, 37):
+                shadows.update(f"{identity}_{suffix}" for suffix in _LEGACY_SHADOW_SUFFIXES.get(module, ()))
+            # SQLite also labels ordinary tables with reserved names as shadows
+            # when the virtual module has disabled that storage.
+            shadows.difference_update(f"{identity}_{suffix}" for suffix in disabled)
+    return [name for name, identity, rootpage, _ in catalog if rootpage and identity not in shadows]
 
 
 def _introspect_sqlite_schema(
@@ -331,19 +472,14 @@ def _introspect_sqlite_schema(
     configured_skips = {name.lower() for name in (skip_tables or [])}
     tables: dict[str, TableMeta] = {}
 
-    cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
-    table_names = [row[0] for row in cursor.fetchall()]
-
-    for raw_name in table_names:
+    for raw_name in _sqlite_application_tables(conn):
         normalized = raw_name.lower()
         if normalized.startswith('sqlite_'):
-            continue
-        if any(normalized.endswith(suffix) for suffix in _DEFAULT_SKIP_SUFFIXES):
             continue
         if normalized in configured_skips:
             continue
 
-        columns_info = conn.execute(f'PRAGMA table_info("{raw_name}")').fetchall()
+        columns_info = conn.execute("SELECT name,type,pk FROM pragma_table_info(?, 'main')", (raw_name,)).fetchall()
         if not columns_info:
             continue
         columns = [row['name'] for row in columns_info]
@@ -355,7 +491,7 @@ def _introspect_sqlite_schema(
         ]
 
         dependencies = set()
-        fk_rows = conn.execute(f'PRAGMA foreign_key_list("{raw_name}")').fetchall()
+        fk_rows = conn.execute("SELECT * FROM pragma_foreign_key_list(?, 'main')", (raw_name,)).fetchall()
         for fk in fk_rows:
             ref_table = fk['table'].lower()
             if ref_table and ref_table not in configured_skips:
@@ -409,6 +545,8 @@ def _truncate_tables(
     insertion_order: Sequence[str],
     tables: dict[str, TableMeta],
     user_id: str | None = None,
+    *,
+    chacha: bool = False,
 ) -> None:
     for table_name in reversed(list(insertion_order)):
         meta = tables.get(table_name)
@@ -426,6 +564,8 @@ def _truncate_tables(
             continue
         else:
             sql = f'DELETE FROM {table_ident}'  # nosec B608
+            if chacha and table_name == "db_schema_version":
+                sql += " WHERE " + _CHACHA_PORTABLE_MARKERS
             params = None
         try:
             backend.execute(sql, params, connection=pg_conn)
@@ -442,6 +582,7 @@ def _copy_table(
     user_id: str | None = None,
     *,
     ignore_conflicts: bool = True,
+    chacha: bool = False,
 ) -> None:
     sqlite_column_list = ', '.join(_sqlite_quote_identifier(col) for col in meta.columns)
     sqlite_table_name = _sqlite_quote_identifier(meta.source_name)
@@ -451,6 +592,8 @@ def _copy_table(
     if user_id and has_user_id:
         select_sql = f'{select_sql} WHERE {_sqlite_quote_identifier("user_id")} = ?'
         select_params = (user_id,)
+    elif chacha and meta.name == "db_schema_version":
+        select_sql += " WHERE " + _CHACHA_PORTABLE_MARKERS
     insert_table = _escape_backend_identifier(backend, meta.name)
     insert_columns = ', '.join(_escape_backend_identifier(backend, col) for col in meta.pg_columns)
     placeholders = ', '.join(['%s'] * len(meta.pg_columns))

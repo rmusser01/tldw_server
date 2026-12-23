@@ -95,8 +95,8 @@ Limits:
   (an awaited Future failed and a callee swallowed it), the moved coroutine has no active exception and the ``raise`` is
   ``RuntimeError: No active exception to reraise``; an exception the moved frame raises itself (``raise_detached_error``, a ``raise``
   in an inner ``except``) also gets the caller's handled exception re-attached as ``__context__``. Keep the await inline or end
-  the span before it. ``handler_await`` opts out only when no bare ``raise``, ``raise_detached_error`` or inner-``except`` raise
-  follows the span's first await, and the named test must drive that await with a throw-resumed suspension and pin the type,
+  the span before it. ``handler_await`` opts out only when no bare ``raise``, ``raise_detached_error``, inner-``except`` raise or
+  ambient-exception read can follow an await, including across loop iterations. The named test must drive that await with a throw-resumed suspension and pin the type,
   ``__cause__``, ``__context__`` and ``__suppress_context__`` of what the inline code raised.
   RAG-layout manifests (``pkg`` not ``''``) are not checked by V18. Audited by hand: t05e ``finalize_run`` (base 1e65d8f5f1, span
   8366-8569) has 6 awaits and no ``raise``, ``raise_detached_error``, inner raising handler or ambient-exception read.
@@ -244,9 +244,9 @@ class Scopes:
 
     def _visit(self, node: ast.AST, stack: list) -> None:
         if isinstance(node, ast.Name):
-            node._r = self._resolve(node.id, stack)  # type: ignore[attr-defined]
+            node._r = self._resolve(node.id, stack)  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
         elif isinstance(node, DEFS + (ast.ClassDef,)):
-            node._r = self._resolve(node.name, stack)  # type: ignore[attr-defined]
+            node._r = self._resolve(node.name, stack)  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
             self._visit_all(node.decorator_list, stack)
             if isinstance(node, ast.ClassDef):
                 self._visit_all(node.bases + [k.value for k in node.keywords], stack)
@@ -275,16 +275,16 @@ class Scopes:
             self._visit_comp(node, stack + [("comp", names)], skip_first_iter=True)
         else:
             if isinstance(node, ast.ExceptHandler) and node.name:
-                node._r = self._resolve(node.name, stack)  # type: ignore[attr-defined]
+                node._r = self._resolve(node.name, stack)  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
             elif isinstance(node, (ast.Import, ast.ImportFrom)):
-                node._rs = [self._resolve(_bound(a), stack) for a in node.names]  # type: ignore[attr-defined]
+                node._rs = [self._resolve(_bound(a), stack) for a in node.names]  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
             elif isinstance(node, (ast.Global, ast.Nonlocal)):
-                node._rs = [self._resolve(n, stack) for n in node.names]  # type: ignore[attr-defined]
+                node._rs = [self._resolve(n, stack) for n in node.names]  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
             for child in ast.iter_child_nodes(node):
                 self._visit(child, stack)
 
     def _visit_comp(self, node: ast.AST, stack: list, skip_first_iter: bool) -> None:
-        for i, g in enumerate(node.generators):  # type: ignore[attr-defined]
+        for i, g in enumerate(node.generators):  # type: ignore[attr-defined]  # comprehensions expose their generators on the concrete node
             if not (i == 0 and skip_first_iter):
                 self._visit(g.iter, stack)
             self._visit(g.target, stack)
@@ -331,7 +331,7 @@ def own_blocks(fn: ast.AST) -> Iterator[list[ast.stmt]]:
             for sub in child_blocks(s):
                 yield from walk(sub)
 
-    yield from walk(fn.body)  # type: ignore[attr-defined]
+    yield from walk(fn.body)  # type: ignore[attr-defined]  # the enclosing function node supplies the statements
 
 
 # --------------------------------------------------------------------------------------------------
@@ -570,7 +570,7 @@ def ctx_imports(m: dict) -> tuple[dict[str, str], list[str]]:
 def ctx_sig(m: dict) -> str:
     """The leading parameters; an annotation imported only under ``TYPE_CHECKING`` is quoted."""
     _, tc = ctx_imports(m)
-    typed = {_bound(a) for line in tc for a in ast.parse(line).body[0].names}  # type: ignore[attr-defined]
+    typed = {_bound(a) for line in tc for a in ast.parse(line).body[0].names}  # type: ignore[attr-defined]  # the import selection supplies an alias list
     return ", ".join(f'{n}: "{a}"' if a in typed else f"{n}: {a}" for n, a in m["ctx"])
 
 
@@ -628,7 +628,7 @@ def locate(fn: ast.AST, a: int, b: int) -> tuple[list[ast.stmt], list[ast.stmt]]
         if inside:
             found.append((block, inside))
 
-    search(fn.body)  # type: ignore[attr-defined]
+    search(fn.body)  # type: ignore[attr-defined]  # the enclosing function node supplies the statements
     if len(found) != 1:
         raise SplitError(f"span {a}-{b} is not whole statements of one block")
     block, inside = found[0]
@@ -674,7 +674,7 @@ def f_bound(root: ast.AST, key: Any) -> set[str]:
         elif isinstance(n, ast.ExceptHandler) and n.name and is_f(n, key):
             out.add(n.name)
         elif isinstance(n, (ast.Import, ast.ImportFrom)):
-            out.update(_bound(a) for a, r in zip(n.names, n._rs) if r is key)  # type: ignore[attr-defined]
+            out.update(_bound(a) for a, r in zip(n.names, n._rs) if r is key)  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
         elif isinstance(n, SCOPE_NODES) and getattr(n, "name", None) and is_f(n, key):
             out.add(n.name)
     return out
@@ -732,8 +732,38 @@ def handler_kind(fn: Any, block: list[ast.stmt]) -> str | None:
     return walk(fn.body, None)[1]
 
 
-def ambient_reads(members: list[ast.stmt]) -> Iterator[tuple[ast.Call, str]]:
-    """Calls that read the exception being handled (sys.exc_info(), logger.exception(), format_exc(), ...) outside an inner handler of the span."""
+_LOGGER_RECEIVERS = {"logger", "loguru.logger"}
+_LOGGER_FACTORIES = {"logging.getLogger", "logging.Logger", "logging.LoggerAdapter"} | {
+    f"{logger}.{method}" for logger in _LOGGER_RECEIVERS for method in ("bind", "getChild", "opt", "patch")
+}
+
+
+def _possible_import_paths(src: Src) -> dict[tuple[object, str], set[str]]:
+    """Keep every possible import in its lexical scope; branches can bind the same name differently."""
+    imports: dict[tuple[object, str], set[str]] = defaultdict(set)
+    for node in walk_module([*src.tree.body, *src.fn.body]):
+        if not isinstance(node, (ast.Import, ast.ImportFrom)) or (isinstance(node, ast.ImportFrom) and node.level):
+            continue
+        for alias, scope in zip(node.names, node._rs, strict=True):  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
+            bound = _bound(alias)
+            path = f"{node.module}.{alias.name}" if isinstance(node, ast.ImportFrom) else (alias.name if alias.asname else bound)
+            imports[scope, bound].add(path)
+    return imports
+
+
+def ambient_reads(members: list[ast.stmt], src: Src) -> Iterator[tuple[ast.Call, str]]:
+    """Calls that read the handled exception outside an inner handler of the span."""
+    imports = _possible_import_paths(src)
+
+    def paths(expr: ast.expr) -> set[str]:
+        if isinstance(expr, ast.Name):
+            return {expr.id} | imports.get((getattr(expr, "_r", NEW), expr.id), set())
+        if isinstance(expr, ast.Attribute):
+            return {f"{owner}.{expr.attr}" for owner in paths(expr.value)}
+        if isinstance(expr, ast.Call) and paths(expr.func) & _LOGGER_FACTORIES:
+            return {"logger"}
+        return set()
+
     todo: list[ast.AST] = list(members)
     while todo:
         n = todo.pop()
@@ -743,41 +773,70 @@ def ambient_reads(members: list[ast.stmt]) -> Iterator[tuple[ast.Call, str]]:
             continue
         if isinstance(n, ast.Call):
             f = n.func
-            attr = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
-            noarg = not n.args and not n.keywords
-            if attr in ("exc_info", "exception", "format_exc", "print_exc") or (attr in ("print_exception", "format_exception") and noarg):
-                yield n, f"{attr}()"
-            elif attr == "opt" and any(k.arg == "exception" for k in n.keywords):
-                yield n, "opt(exception=...)"
+            names: set[str] = set()
+            if isinstance(f, ast.Attribute):
+                if f.attr != "exception" or paths(f.value) & (_LOGGER_RECEIVERS | {"sys", "logging"}):
+                    names.add(f.attr)
+            elif isinstance(f, ast.Name):
+                names.add(f.id)
+                for path in paths(f):
+                    owner, _, name = path.partition(".")
+                    if owner in ("sys", "logging", "traceback"):
+                        names.add(name)
+            for name in sorted(names):
+                if name in ("exception", "exc_info", "format_exc", "print_exc") or (
+                    name in ("print_exception", "format_exception") and not n.args and not n.keywords
+                ):
+                    yield n, f"{name}()"
+                    break
+                if name == "opt" and any(k.arg == "exception" for k in n.keywords):
+                    yield n, "opt(exception=...)"
+                    break
         todo.extend(ast.iter_child_nodes(n))
 
 
-def check_handler_await(mv: Move, fn: Any) -> list[str]:
+def check_handler_await(mv: Move, src: Src) -> list[str]:
     """V18: a span inside an ``except``/``finally`` body of the function that awaits becomes an awaited coroutine, and a Task
     that resumes it by *throwing* (an awaited Future failed, a callee swallowed it) leaves the caller's handled exception out of
     the coroutine's exception state: a bare ``raise`` after the await raises ``RuntimeError: No active exception to reraise``, and
     an exception the moved frame raises itself (``raise_detached_error``, a ``raise`` in an inner ``except``) gets the caller's
     handled exception re-attached as ``__context__``. Refused unless the move names ``handler_await``, a test that drives the span
-    with a throw-resumed suspension, and then only when none of those follow the span's first await."""
-    kind = handler_kind(fn, mv.block)
-    awaits = [n for n in walk_own(mv.members) if isinstance(n, (ast.Await, ast.AsyncFor, ast.AsyncWith))]
+    with a throw-resumed suspension, and then only when no such raise or ambient read can follow an await."""
+    kind = handler_kind(src.fn, mv.block)
+    own_nodes = list(walk_own(mv.members))
+    awaits = {n for n in own_nodes if isinstance(n, (ast.Await, ast.AsyncFor, ast.AsyncWith))}
     if not (kind and awaits):
         return [f"V18: {mv.name}: handler_await is stray; the span has no await inside an except or finally body"] if mv.handler_await else []
     if not mv.handler_await:
         return [
             f"V18: {mv.name}: the span awaits inside {'an except handler' if kind == 'except' else 'a finally body'} of the function; "
             "keep the await inline, end the span before it, or declare handler_await: '<pytest node id>' for a span with no bare raise, "
-            "raise_detached_error or inner-handler raise after its first await"
+            "raise_detached_error, inner-handler raise or ambient-exception read reachable after an await"
         ]
     first = min(n.lineno for n in awaits)
     errs: list[str] = []
+    loop_carried: set[ast.AST] = set()
+    for loop in own_nodes:
+        if isinstance(loop, (ast.For, ast.AsyncFor, ast.While)):
+            # Only the body and a while condition repeat; a for iterable and loop else run once.
+            repeated = set(walk_own([loop.test, *loop.body] if isinstance(loop, ast.While) else loop.body))
+            if isinstance(loop, ast.AsyncFor) or repeated & awaits:
+                loop_carried.update(repeated)
+
+    def after_await(n: ast.stmt | ast.expr) -> str | None:
+        if n.lineno >= first:
+            return "after the span's first await"
+        if n in loop_carried:
+            return "after an await on a prior loop iteration"
+        return None
 
     def scan(block: list[ast.stmt], inner: bool) -> None:
         for s in block:
             if isinstance(s, SCOPE_NODES):
                 continue
-            if isinstance(s, ast.Raise) and s.lineno >= first and (s.exc is None or inner):
-                errs.append(f"V18: {mv.name}: handler_await does not cover the {'bare raise' if s.exc is None else 'raise inside an inner except'} at line {s.lineno}, after the span's first await")
+            if isinstance(s, ast.Raise) and (s.exc is None or inner) and (when := after_await(s)):
+                what = "bare raise" if s.exc is None else "raise inside an inner except"
+                errs.append(f"V18: {mv.name}: handler_await does not cover the {what} at line {s.lineno}, {when}")
             for f in ("body", "orelse", "finalbody"):
                 if isinstance(getattr(s, f, None), list):
                     scan(getattr(s, f), inner)
@@ -787,13 +846,13 @@ def check_handler_await(mv: Move, fn: Any) -> list[str]:
                 scan(c.body, inner)
 
     scan(mv.members, False)
-    for n in walk_own(mv.members):
-        if isinstance(n, ast.Call) and n.lineno >= first and getattr(n.func, "id", getattr(n.func, "attr", None)) == "raise_detached_error":
-            errs.append(f"V18: {mv.name}: handler_await does not cover raise_detached_error at line {n.lineno}, after the span's first await")
+    for n in own_nodes:
+        if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", None)) == "raise_detached_error" and (when := after_await(n)):
+            errs.append(f"V18: {mv.name}: handler_await does not cover raise_detached_error at line {n.lineno}, {when}")
     errs += [
-        f"V18: {mv.name}: handler_await does not cover the ambient-exception read {what} at line {n.lineno}, after the span's first await"
-        for n, what in ambient_reads(mv.members)
-        if n.lineno >= first
+        f"V18: {mv.name}: handler_await does not cover the ambient-exception read {what} at line {n.lineno}, {when}"
+        for n, what in ambient_reads(mv.members, src)
+        if (when := after_await(n))
     ]
     return errs
 
@@ -811,7 +870,7 @@ def check_span(m: Move, notes: list[str] | None = None) -> list[str]:
     """V1: whole statements, no return/yield/global/nonlocal, no break/continue leaving the span,
     and no locals()/vars()/globals()/__name__/__file__ unless the move says ``allow_locals``."""
     errs = []
-    mine = lambda n: not any(c.a <= getattr(n, "lineno", m.a) <= c.b for c in m.children)  # noqa: E731
+    mine = lambda n: not any(c.a <= getattr(n, "lineno", m.a) <= c.b for c in m.children)  # noqa: E731 -- local predicate closes over the current move and its nested ranges
     for n in walk_own(m.members):
         if isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom, ast.Global, ast.Nonlocal)):
             errs.append(f"V1: {m.name}: contains {type(n).__name__.lower()} at line {n.lineno}")
@@ -896,7 +955,7 @@ class Cells:
                 if isinstance(x, ast.Name) and is_f(x, key) and isinstance(x.ctx, ast.Load):
                     fr[x.id] = min(fr.get(x.id, x.lineno), x.lineno)
                 elif isinstance(x, (ast.Import, ast.ImportFrom)):
-                    for al, res in zip(x.names, x._rs):  # type: ignore[attr-defined]
+                    for al, res in zip(x.names, x._rs):  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
                         if res is key:
                             fi[_bound(al)] = min(fi.get(_bound(al), x.lineno), x.lineno)
             self.first_read.append(fr)
@@ -921,7 +980,7 @@ class Cells:
         for i in range(n + 1):
             for x in self.nodes[i]:
                 if isinstance(x, (ast.Import, ast.ImportFrom)):
-                    for al, res in zip(x.names, x._rs):  # type: ignore[attr-defined]
+                    for al, res in zip(x.names, x._rs):  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
                         if res is key:
                             info = Info("import", al.name, al.name, al.asname, 0) if isinstance(x, ast.Import) else Info("from", x.module or "", al.name, al.asname, x.level)
                             imp[_bound(al)].add(info)
@@ -933,8 +992,8 @@ class Cells:
 
     def _binds(self, x: ast.AST) -> list[str]:
         if isinstance(x, (ast.Import, ast.ImportFrom)):
-            return [_bound(a) for a, r in zip(x.names, x._rs) if r is self.key]  # type: ignore[attr-defined]
-        return [x.name] if getattr(x, "name", None) and is_f(x, self.key) else []  # type: ignore[attr-defined]
+            return [_bound(a) for a, r in zip(x.names, x._rs) if r is self.key]  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
+        return [x.name] if getattr(x, "name", None) and is_f(x, self.key) else []  # type: ignore[attr-defined]  # the name check selects a named binding
 
     def _visit(self, s: ast.stmt, cur: int, span_of: dict[int, int]) -> None:
         c = span_of.get(id(s), cur)
@@ -971,7 +1030,7 @@ class Cells:
             r.add(x.name)
             b[x.name].append(x.lineno)
         elif isinstance(x, (ast.Import, ast.ImportFrom)):
-            for al, res in zip(x.names, x._rs):  # type: ignore[attr-defined]
+            for al, res in zip(x.names, x._rs):  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
                 if res is k:
                     r.add(_bound(al))
                     b[_bound(al)].append(x.lineno)
@@ -1066,7 +1125,7 @@ class Cells:
             if isinstance(s, ast.AnnAssign) and s.value is None:
                 binds = set()
             if isinstance(s, (ast.Import, ast.ImportFrom)):
-                binds |= {_bound(a) for a, r in zip(s.names, s._rs) if r is self.key}  # type: ignore[attr-defined]
+                binds |= {_bound(a) for a, r in zip(s.names, s._rs) if r is self.key}  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
             return reads - A, A | binds
 
         return block(start, a0)[0]
@@ -1168,7 +1227,7 @@ class Rewriter(ast.NodeTransformer):
         return node
 
     def visit_Nonlocal(self, node: ast.Nonlocal) -> ast.AST | None:
-        node.names = [n for n, r in zip(node.names, node._rs) if not (r is self.key and n in self.rewrite)]  # type: ignore[attr-defined]
+        node.names = [n for n, r in zip(node.names, node._rs) if not (r is self.key and n in self.rewrite)]  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
         return node if node.names else None
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.AST:
@@ -1212,7 +1271,7 @@ def plan_rewrite_in(m: dict, src: Src) -> tuple[list[tuple[Any, Any, dict]], lis
                 bad = "except ... as"
             elif isinstance(n, ast.NamedExpr) and n.target.id in rw and is_f(n.target, key):
                 bad = "a walrus"
-            elif isinstance(n, (ast.Import, ast.ImportFrom)) and any(r is key and _bound(x) in rw for x, r in zip(n.names, n._rs)):  # type: ignore[attr-defined]
+            elif isinstance(n, (ast.Import, ast.ImportFrom)) and any(r is key and _bound(x) in rw for x, r in zip(n.names, n._rs)):  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
                 bad = "an import"
             elif isinstance(n, ast.Global) and set(n.names) & set(rw):
                 bad = "a global statement"
@@ -1392,7 +1451,7 @@ def local_import_bindings(root: Any, key: Any, name: str) -> tuple[list[Info], i
     other += sum(1 for x in a.posonlyargs + a.args + a.kwonlyargs + [a.vararg, a.kwarg] if x and x.arg == name)
     for n in ast.walk(root):
         if isinstance(n, (ast.Import, ast.ImportFrom)):
-            for al, r in zip(n.names, n._rs):  # type: ignore[attr-defined]
+            for al, r in zip(n.names, n._rs):  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
                 if r is key and _bound(al) == name:
                     infos.append(Info("import", al.name, al.name, al.asname, 0) if isinstance(n, ast.Import) else Info("from", n.module or "", al.name, al.asname, n.level))
         else:
@@ -1449,7 +1508,7 @@ def plan_lifts(m: dict, src: Src, moves: list[Move]) -> tuple[list[Lift], list[s
                     errs.append(f"V16: free_imports {n.id}: {scope_node[id(r)].name} binds it as {', '.join(i.line() for i in infos) or 'something else'}, not by `{fi[n.id]}` alone (line {n.lineno})")
                     continue
                 errs.append(f"V11: lifted {lf.name} reads {n.id} (line {n.lineno}), which is neither {', '.join(ctx_names(m))} nor a lifted name")
-            elif isinstance(n, ast.Nonlocal) and any(rr is k for rr in n._rs for k in outer):  # type: ignore[attr-defined]
+            elif isinstance(n, ast.Nonlocal) and any(rr is k for rr in n._rs for k in outer):  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
                 errs.append(f"V11: lifted {lf.name} declares nonlocal at line {n.lineno}")
             elif isinstance(n, ast.Name) and n.id in ("__name__", "__file__") and isinstance(n.ctx, ast.Load):
                 errs.append(f"V1: lifted {lf.name} reads {n.id} (line {n.lineno}); it reads a different module after the move")
@@ -1463,7 +1522,7 @@ def plan_lifts(m: dict, src: Src, moves: list[Move]) -> tuple[list[Lift], list[s
             stack, readers, stmts = [par.node], 0, []
             while stack:
                 n = stack.pop()
-                if isinstance(n, (ast.Import, ast.ImportFrom)) and any(r is kids[0].key and _bound(a) == name for a, r in zip(n.names, n._rs)):  # type: ignore[attr-defined]
+                if isinstance(n, (ast.Import, ast.ImportFrom)) and any(r is kids[0].key and _bound(a) == name for a, r in zip(n.names, n._rs)):  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
                     stmts.append(n)
                 readers += isinstance(n, ast.Name) and n.id == name and is_f(n, kids[0].key) and isinstance(n.ctx, ast.Load)
                 stack.extend(c for c in ast.iter_child_nodes(n) if id(c) not in skip or c is par.node)
@@ -1481,7 +1540,7 @@ class LiftRefs(ast.NodeTransformer):
         self.errors: list[str] = []
 
     def hit(self, n: ast.AST) -> Lift | None:
-        lf = self.by_name.get(n.id) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) else None  # type: ignore[attr-defined]
+        lf = self.by_name.get(n.id) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) else None  # type: ignore[attr-defined]  # only loaded name nodes can reference lifted functions
         return lf if lf is not None and is_f(n, lf.key) else None
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
@@ -1570,7 +1629,7 @@ def sig_edit(lines: list[bytes], d: Any, ctx_text: str) -> Edit:
 
 
 def ctx_params(m: dict) -> list[ast.arg]:
-    return ast.parse(f"def _({ctx_sig(m)}): pass").body[0].args.args  # type: ignore[attr-defined]
+    return ast.parse(f"def _({ctx_sig(m)}): pass").body[0].args.args  # type: ignore[attr-defined]  # the synthetic snippet parses to one function definition
 
 
 def replace_stmt(old: ast.stmt, new: list[ast.stmt], blocks: list[list[ast.stmt]], moves: list[Move]) -> None:
@@ -1652,7 +1711,7 @@ def build(m: dict, src: Src, lines: list[str], notes: list[str] | None = None) -
             bad = "except ... as"
         elif isinstance(n, ast.NamedExpr) and n.target.id in rewrite and is_f(n.target, key):
             bad = "a walrus"
-        elif isinstance(n, (ast.Import, ast.ImportFrom)) and any(r is key and _bound(a) in rewrite for a, r in zip(n.names, n._rs)):  # type: ignore[attr-defined]
+        elif isinstance(n, (ast.Import, ast.ImportFrom)) and any(r is key and _bound(a) in rewrite for a, r in zip(n.names, n._rs)):  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
             bad = "an import"
         elif isinstance(n, ast.Global) and set(n.names) & set(rewrite):
             bad = "a global statement"
@@ -1718,7 +1777,7 @@ def build(m: dict, src: Src, lines: list[str], notes: list[str] | None = None) -
     for mv in moves:
         out.errors += check_span(mv, notes)
         if is_sibling(m):  # V18 is for the chat layout; RAG-layout manifests are not checked (see the module docstring)
-            out.errors += check_handler_await(mv, fn)
+            out.errors += check_handler_await(mv, src)
         out.errors += check_args(mv, fn, key, ctx_names(m), {lf.name for lf in lifts})
     if out.errors:
         return out
@@ -1932,7 +1991,7 @@ def docstring_len(fn: Any) -> int:
 def free_locals(d: Any, key: Any) -> set[str]:
     """F's locals that a closure reads or writes (its free variables resolved into F)."""
     return {n.id for s in d.body for n in ast.walk(s) if isinstance(n, ast.Name) and is_f(n, key)} | {
-        x for s in d.body for n in ast.walk(s) if isinstance(n, ast.Nonlocal) for x, r in zip(n.names, n._rs) if r is key  # type: ignore[attr-defined]
+        x for s in d.body for n in ast.walk(s) if isinstance(n, ast.Nonlocal) for x, r in zip(n.names, n._rs) if r is key  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
     }
 
 
@@ -2112,7 +2171,7 @@ def check_module(text: str, name: str, m: dict, stdlib: dict[str, Info], modules
                 bind(_bound(al))
         elif isinstance(st, ast.If) and isinstance(st.test, ast.Name) and st.test.id == "TYPE_CHECKING" and not st.orelse and all(isinstance(x, (ast.Import, ast.ImportFrom)) for x in st.body):
             for x in st.body:
-                for al in x.names:  # type: ignore[attr-defined]
+                for al in x.names:  # type: ignore[attr-defined]  # the import selection supplies an alias list
                     bind(_bound(al))
         elif isinstance(st, DEFS) or (is_state and isinstance(st, ast.ClassDef)):
             bind(st.name)
@@ -2174,7 +2233,7 @@ class Cut(NamedTuple):
 
 
 def pos(n: ast.AST) -> tuple[int, int, int, int]:
-    return n.lineno, n.col_offset, n.end_lineno, n.end_col_offset  # type: ignore[attr-defined]
+    return n.lineno, n.col_offset, n.end_lineno, n.end_col_offset  # type: ignore[attr-defined]  # the rewrite works on parsed nodes with source coordinates
 
 
 def conv_text(t: str) -> str:
@@ -2227,7 +2286,7 @@ def gather(src: Src, m: dict, lines: list[bytes]) -> tuple[list[Edit], list[Cut]
     fn, key = src.fn, src.key
     rewrite, hidden, publish = m["rewrite"], m["hidden"], set(m["publish"])
     scopes = [(key, rewrite)] + [(k, rw) for _, k, rw in plan_rewrite_in(m, src)[0]]  # rewrite_in: the nested def's own scope
-    gone = lambda x, r: any(r is k and x in rw for k, rw in scopes)  # noqa: E731
+    gone = lambda x, r: any(r is k and x in rw for k, rw in scopes)  # noqa: E731 -- local predicate checks removal in the enclosing scopes
     edits: list[Edit] = []
     cuts: list[Cut] = []
     for n in ast.walk(fn):
@@ -2236,8 +2295,8 @@ def gather(src: Src, m: dict, lines: list[bytes]) -> tuple[list[Edit], list[Cut]
             edits.append(Edit(*pos(n), hit, True))
         elif isinstance(n, ast.Call) and (hit := hidden_match(n, key, hidden)):
             edits.append(Edit(*pos(n), f"rcfg.{hit[0]}.{hit[1]}", True))
-        elif isinstance(n, ast.Nonlocal) and any(gone(x, r) for x, r in zip(n.names, n._rs)):  # type: ignore[attr-defined]
-            keep = [x for x, r in zip(n.names, n._rs) if not gone(x, r)]  # type: ignore[attr-defined]
+        elif isinstance(n, ast.Nonlocal) and any(gone(x, r) for x, r in zip(n.names, n._rs)):  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
+            keep = [x for x, r in zip(n.names, n._rs) if not gone(x, r)]  # type: ignore[attr-defined]  # the resolver annotates Python AST nodes with binding scopes
             if keep:
                 edits.append(Edit(*pos(n), "nonlocal " + ", ".join(keep)))
             else:
@@ -2379,7 +2438,7 @@ def run_apply(root: Path, m: dict) -> list[str]:
     wanted: dict[Path, dict[str, str]] = defaultdict(dict)
     for mv in moves:
         shift = mv.members[0].col_offset - 4
-        live = lambda row, mv=mv: not any(c.a <= row <= c.b for c in mv.children)  # noqa: E731
+        live = lambda row, mv=mv: not any(c.a <= row <= c.b for c in mv.children)  # noqa: E731 -- bind the current move while testing its child ranges
         ed = [e for e in edits if mv.a <= e.row <= mv.b] + region_edits(fresh, lines, mv.a, mv.b, list(mv.members), False, m["facade"])
         for ln in mv.noqa:
             if not mv.a <= ln <= mv.b:
@@ -2553,7 +2612,7 @@ def top_additions(m: dict, plan: ModPlan, top: list[ast.stmt]) -> tuple[list[str
     if not plan.defs:  # a module that only loses or reorders imports gets no new ones
         return [], []
     have = set(import_infos(ast.Module(body=top, type_ignores=[])))
-    tc = [x for x in ctx_imports(m)[1] if not {_bound(a) for a in ast.parse(x).body[0].names} <= have]  # type: ignore[attr-defined]
+    tc = [x for x in ctx_imports(m)[1] if not {_bound(a) for a in ast.parse(x).body[0].names} <= have]  # type: ignore[attr-defined]  # the import selection supplies an alias list
     std = dict(plan.std)
     if tc and type_checking_block(top) is None:
         std.setdefault("TYPE_CHECKING", "from typing import TYPE_CHECKING")
@@ -2681,26 +2740,26 @@ def make_plans(m: dict, src: Src, b: Built, text_of: Any) -> tuple[dict[str, Mod
             if len(moved) != len(p.late_ranges):
                 errs.append(f"{mod}.py: late_imports {p.late_ranges} are not whole top-level import statements")
             else:
-                bound = {_bound(a) for x in moved for a in x.names}  # type: ignore[attr-defined]
+                bound = {_bound(a) for x in moved for a in x.names}  # type: ignore[attr-defined]  # the import selection supplies an alias list
                 rest = [x for x in top if not any(x is y for y in moved)]
                 errs += [f"V14: {mod}.py reads {n} when it is imported, but late_imports moves that import to the end" for n in sorted(bound & {x.id for x in eval_names(rest, has_future(tree))})]
         clash = module_names(ast.parse(t))
-        errs += [f"V10: {mod}.py already binds {d.name}" for d in p.defs if d.name in clash]  # type: ignore[attr-defined]
-        names = [d.name for d in p.defs]  # type: ignore[attr-defined]
+        errs += [f"V10: {mod}.py already binds {d.name}" for d in p.defs if d.name in clash]  # type: ignore[attr-defined]  # the extraction plan selects named definitions before inspecting the signature
+        names = [d.name for d in p.defs]  # type: ignore[attr-defined]  # the extraction plan selects named definitions before inspecting the signature
         errs += [f"V10: {mod}.py would get {n} twice" for n in sorted({x for x in names if names.count(x) > 1})]
         bad = {m["facade"]} | {f"_{x}" for x in b.dests}
         gone = {it.get("def") or it.get("import") for it in m["drop"] if it["module"] == src_stem(m)} - {None}
         for d in p.defs:
             errs += [
-                f"V15: {mod}.py: {d.name} reads {m['facade']}.{n.attr} (line {n.lineno}), but {src_stem(m)} drops {n.attr}"  # type: ignore[attr-defined]
+                f"V15: {mod}.py: {d.name} reads {m['facade']}.{n.attr} (line {n.lineno}), but {src_stem(m)} drops {n.attr}"  # type: ignore[attr-defined]  # the extraction plan selects named definitions before inspecting the signature
                 for n in ast.walk(d)
                 if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == m["facade"] and n.attr in gone and getattr(n.value, "_r", NEW) is NEW
             ]
-            if (mod, d.name) in b.lifted and not has_future(ast.parse(t)):  # type: ignore[attr-defined]
-                a = d.args  # type: ignore[attr-defined]
-                heads = [x.annotation for x in a.posonlyargs + a.args + a.kwonlyargs + [a.vararg, a.kwarg] if x and x.annotation] + [d.returns]  # type: ignore[attr-defined]
+            if (mod, d.name) in b.lifted and not has_future(ast.parse(t)):  # type: ignore[attr-defined]  # the extraction plan selects named definitions before inspecting the signature
+                a = d.args  # type: ignore[attr-defined]  # the extraction plan selects named definitions before inspecting the signature
+                heads = [x.annotation for x in a.posonlyargs + a.args + a.kwonlyargs + [a.vararg, a.kwarg] if x and x.annotation] + [d.returns]  # type: ignore[attr-defined]  # the extraction plan selects named definitions before inspecting the signature
                 if any(isinstance(x, ast.Name) and x.id in bad for r in heads if r for x in ast.walk(r)):
-                    errs.append(f"V13: {mod}.py has no `from __future__ import annotations`, but an annotation of lifted {d.name} reads the facade or a module alias")  # type: ignore[attr-defined]
+                    errs.append(f"V13: {mod}.py has no `from __future__ import annotations`, but an annotation of lifted {d.name} reads the facade or a module alias")  # type: ignore[attr-defined]  # the extraction plan selects named definitions before inspecting the signature
     return plans, errs
 
 
@@ -2757,7 +2816,7 @@ def sib_checks(m: dict, src: Src, plan: ModPlan, want_late: int, head_text: str)
             errs.append(f"V9: {label} binds {n} as {got.line() if got else 'nothing'}; {src_stem(m)} binds it as {want.line() if want else '?'}")
     import builtins
 
-    mine = {d.name for d in plan.defs}  # type: ignore[attr-defined]
+    mine = {d.name for d in plan.defs}  # type: ignore[attr-defined]  # the extraction plan selects named definitions before inspecting the signature
     for d in psrc.tree.body:
         if isinstance(d, DEFS) and d.name in mine:
             for n in ast.walk(d):
@@ -3083,7 +3142,7 @@ def all_stmt(body: list[ast.stmt]) -> int | None:
 
 
 def all_values(s: ast.stmt) -> list[str]:
-    return [e.value for e in s.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]  # type: ignore[attr-defined]
+    return [e.value for e in s.value.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]  # type: ignore[attr-defined]  # the export assignment holds a sequence of literal names
 
 
 def new_all(old: list[str], it: dict) -> list[str]:
@@ -3113,14 +3172,14 @@ def drop_apply(body: list[ast.stmt], items: list[dict], label: str) -> list[ast.
                 raise SplitError(f"{label}: drop def: expected one top-level {it['def']}, found {len(hits)}")
             del body[hits[0]]
         elif "import" in it:
-            hit = next((i for i, s in enumerate(body) if is_top_import(s) and any(_bound(a) == it["import"] for a in s.names)), None)  # type: ignore[attr-defined]
+            hit = next((i for i, s in enumerate(body) if is_top_import(s) and any(_bound(a) == it["import"] for a in s.names)), None)  # type: ignore[attr-defined]  # the import selection supplies an alias list
             if hit is None:
                 raise SplitError(f"{label}: drop import: no top-level import binds {it['import']}")
             s = body[hit]
-            keep = [a for a in s.names if _bound(a) != it["import"]]  # type: ignore[attr-defined]
+            keep = [a for a in s.names if _bound(a) != it["import"]]  # type: ignore[attr-defined]  # the import selection supplies an alias list
             if keep:
                 s = copy.copy(s)
-                s.names = keep  # type: ignore[attr-defined]
+                s.names = keep  # type: ignore[attr-defined]  # the import selection supplies an alias list
                 body[hit] = s
             else:
                 del body[hit]
@@ -3172,13 +3231,13 @@ def drop_text(text: str, items: list[dict], label: str) -> str:
                 hi += 1
             del rows[stmt_start(s) - 1 : hi]
         elif "import" in it:
-            s = next(s for s in body if is_top_import(s) and any(_bound(a) == it["import"] for a in s.names))  # type: ignore[attr-defined]
-            keep = [a for a in s.names if _bound(a) != it["import"]]  # type: ignore[attr-defined]
+            s = next(s for s in body if is_top_import(s) and any(_bound(a) == it["import"] for a in s.names))  # type: ignore[attr-defined]  # the import selection supplies an alias list
+            keep = [a for a in s.names if _bound(a) != it["import"]]  # type: ignore[attr-defined]  # the import selection supplies an alias list
             new = copy.copy(s)
-            new.names = keep  # type: ignore[attr-defined]
+            new.names = keep  # type: ignore[attr-defined]  # the import selection supplies an alias list
             rows[s.lineno - 1 : s.end_lineno] = stmt_text(new).split("\n") if keep else []
         elif "all" in it:
-            s = body[all_stmt(body)]  # type: ignore[index]
+            s = body[all_stmt(body)]  # type: ignore[index]  # the export-list rewrite requires an existing __all__ assignment
             rows[s.lineno - 1 : s.end_lineno] = all_text(new_all(all_values(s), it)).split("\n")
         text = "\n".join(rows)
     return text

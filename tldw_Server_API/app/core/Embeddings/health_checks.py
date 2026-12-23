@@ -18,6 +18,7 @@ from tldw_Server_API.app.core.Embeddings.metrics_integration import get_metrics
 from tldw_Server_API.app.core.Embeddings.multi_tier_cache import get_multi_tier_cache
 from tldw_Server_API.app.core.Embeddings.rate_limiter import get_rate_limiter
 from tldw_Server_API.app.core.Embeddings.simplified_config import get_config
+from tldw_Server_API.app.core.Metrics.system_resources import sample_system_resources
 
 _HEALTH_CHECK_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -198,15 +199,8 @@ class HealthChecker:
     async def _check_system_health(self) -> ComponentHealth:
         """Check system resources"""
         try:
-            # CPU usage
-            cpu_percent = psutil.cpu_percent(interval=0.1)
-
-            # Memory usage
-            memory = psutil.virtual_memory()
+            cpu_percent, memory, disk = await sample_system_resources()
             memory_percent = memory.percent
-
-            # Disk usage
-            disk = psutil.disk_usage('/')
             disk_percent = disk.percent
 
             # Determine status
@@ -292,7 +286,10 @@ class HealthChecker:
     async def _check_cache_health(self) -> ComponentHealth:
         """Check cache system health"""
         try:
-            cache = get_multi_tier_cache()
+            policy = getattr(getattr(self, "config", None), "cache", None)
+            cache = get_multi_tier_cache(policy) if policy is not None else get_multi_tier_cache()
+            if cache is None:
+                return ComponentHealth(name="cache", status=HealthStatus.HEALTHY, message="Cache disabled")
             stats = cache.get_statistics()
 
             # Check L1 cache

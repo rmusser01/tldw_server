@@ -6,12 +6,12 @@ import React from "react"
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import { PlaygroundAttachmentButton } from "../PlaygroundSendControl"
 import { PlaygroundContextRail } from "../PlaygroundContextRail"
-import { PlaygroundModeLauncher } from "../PlaygroundModeLauncher"
+import { useComposerToolsRows } from "../hooks/useComposerToolsRows"
 import { PlaygroundToolsPopover } from "../PlaygroundToolsPopover"
 
 vi.mock("react-i18next", () => ({
@@ -69,19 +69,29 @@ const readLocale = (file: string) =>
     readFileSync(path.resolve(srcRoot, "assets/locale/en", file), "utf8")
   )
 
-const modeLauncherProps = (
-  compareFeatureEnabled = false
-): React.ComponentProps<typeof PlaygroundModeLauncher> => ({
-  open: true,
-  onOpenChange: vi.fn(),
-  compareModeActive: false,
-  compareFeatureEnabled,
-  onToggleCompare: vi.fn(),
-  selectedCharacterName: null,
-  onOpenActorSettings: vi.fn(),
-  onModeAnnouncement: vi.fn(),
-  t
-})
+const noop = () => undefined
+function ToolsRowsHarness({ onOpenCharacter }: { onOpenCharacter: () => void }) {
+  const rows = useComposerToolsRows({
+    hasWebSearch: true,
+    webSearch: false,
+    onToggleWebSearch: noop,
+    sources: { pinned: 0, tabs: 0, files: 0, sourcesOnly: false },
+    contextToolsOpen: false,
+    onOpenSources: noop,
+    savedRoleplay: false,
+    instructions: { summary: null, character: null },
+    onOpenInstructions: noop,
+    character: { name: "Ada", sceneOn: false },
+    onOpenCharacter,
+    style: { preset: null, isSet: false, valueLine: "Model default", ready: true, choose: noop, reset: noop },
+    modelTools: {
+      choice: "none", onChoiceChange: noop, toolCount: 0, loading: false, checked: false,
+      unavailableReason: null, characterChat: false, open: false, onOpenChange: noop, onConfigure: noop
+    },
+    interactive: { on: false, sending: false, onToggle: noop }
+  })
+  return <>{rows.thisChat}{rows.nextMessage}</>
+}
 
 const toolsPopoverProps = (): React.ComponentProps<
   typeof PlaygroundToolsPopover
@@ -93,10 +103,6 @@ const toolsPopoverProps = (): React.ComponentProps<
   useOCR: false,
   onUseOCRChange: vi.fn(),
   hasWebSearch: true,
-  simpleInternetSearch: false,
-  onSimpleInternetSearchChange: vi.fn(),
-  defaultInternetSearchOn: false,
-  onDefaultInternetSearchOnChange: vi.fn(),
   onNavigateWebSearchSettings: vi.fn(),
   advancedToolsExpanded: false,
   onAdvancedToolsExpandedChange: vi.fn(),
@@ -134,30 +140,15 @@ const contextRailProps = (): React.ComponentProps<
 })
 
 describe("CC-08: one name and one home per composer feature", () => {
-  it("keeps Modes to conversation modes; panels and toggles live in their own homes", () => {
-    render(<PlaygroundModeLauncher {...modeLauncherProps(true)} />)
 
-    expect(
-      screen.getByRole("button", { name: /Character \/ Scene/ })
-    ).toBeInTheDocument()
-    // The glossary's name for Compare (CC-08 review).
-    expect(
-      screen.getByRole("button", { name: /Compare models/ })
-    ).toBeInTheDocument()
-    expect(screen.queryByText("Compare responses")).not.toBeInTheDocument()
-    expect(screen.queryByText("Knowledge panel")).not.toBeInTheDocument()
-    expect(screen.queryByText("Voice mode")).not.toBeInTheDocument()
-    expect(screen.queryByText(/web search/i)).not.toBeInTheDocument()
-  })
-
-  it("leaves web search's on/off switch to the Tools tray and keeps its settings in More tools", () => {
+  it("leaves web search's on/off switch to the Tools tray and its defaults to Settings › Web search", () => {
     render(<PlaygroundToolsPopover {...toolsPopoverProps()} />)
 
     expect(screen.queryByText(/Enable web search/i)).not.toBeInTheDocument()
     expect(screen.getByText("Web search")).toBeInTheDocument()
     expect(screen.queryByText("Web Search")).not.toBeInTheDocument()
-    expect(screen.getByText("Simple search mode")).toBeInTheDocument()
-    expect(screen.getByText("Default on for new chats")).toBeInTheDocument()
+    expect(screen.queryByText("Simple search mode")).not.toBeInTheDocument()
+    expect(screen.queryByText("Default on for new chats")).not.toBeInTheDocument()
     expect(
       screen.getByRole("button", { name: /Open web search settings/ })
     ).toBeInTheDocument()
@@ -182,13 +173,14 @@ describe("CC-08: one name and one home per composer feature", () => {
     expect(props.onOpenSearchContext).toHaveBeenCalledTimes(1)
   })
 
-  it("names Search & Context in the attach menu", () => {
+  it("shows readable document formats alongside Search & Context in the attachment menu", () => {
+    const onDocumentUpload = vi.fn()
     render(
       <PlaygroundAttachmentButton
         isProMode={false}
         chatMode="rag"
         onImageUpload={vi.fn()}
-        onDocumentUpload={vi.fn()}
+        onDocumentUpload={onDocumentUpload}
         onOpenKnowledgePanel={vi.fn()}
         attachmentMenuOpen
         onAttachmentMenuChange={vi.fn()}
@@ -200,6 +192,12 @@ describe("CC-08: one name and one home per composer feature", () => {
       screen.getByRole("button", { name: "Manage in Search & Context" })
     ).toBeInTheDocument()
     expect(screen.queryByText(/Knowledge Panel/i)).not.toBeInTheDocument()
+    const documentAction = screen.getByRole("button", { name: /^Attach document/ })
+    expect(within(documentAction).getByText("PDF/DOCX/TXT/CSV/MD")).toHaveClass(
+      "text-caption"
+    )
+    fireEvent.click(documentAction)
+    expect(onDocumentUpload).toHaveBeenCalledTimes(1)
   })
 
   it("uses one name for the knowledge feature and one spelling for web search in the English copy", () => {
@@ -226,7 +224,8 @@ describe("CC-08: one name and one home per composer feature", () => {
 
   it("keeps the composer's own fallbacks free of the old names", () => {
     const files = [
-      "components/Option/Playground/PlaygroundModeLauncher.tsx",
+      "components/Option/Playground/ComposerToolsPanel.tsx",
+      "components/Option/Playground/hooks/useComposerToolsRows.tsx",
       "components/Option/Playground/PlaygroundToolsPopover.tsx",
       "components/Option/Playground/PlaygroundSendControl.tsx",
       "components/Option/Playground/PlaygroundContextRail.tsx",
@@ -287,15 +286,190 @@ describe("CC-08: one name and one home per composer feature", () => {
     expect(playground.attachments.imageDisabledBody).toContain("/search")
   })
 
-  it("keeps Character / Scene in Modes and announces it", () => {
-    const props = modeLauncherProps(false)
-    render(<PlaygroundModeLauncher {...props} />)
+  it("keeps the system prompt in one Instructions home", () => {
+    const files = ["components/Option/Playground/ComposerToolbar.tsx"]
+    for (const file of files) {
+      const source = readFileSync(path.resolve(srcRoot, file), "utf8")
+      expect(source, file).not.toMatch(/SystemPromptTemplatesModal/)
+      expect(source, file).not.toMatch(/"System prompts"/)
+    }
+    const playground = readLocale("playground.json")
+    expect(playground.composer.instructions).toBe("Instructions")
+    expect(playground.cockpit.prompt).toBe("Instructions")
+  })
 
-    const entries = screen
-      .getAllByRole("button")
-      .filter((button) => button.textContent !== "Modes")
-    expect(entries).toHaveLength(1)
-    fireEvent.click(screen.getByRole("button", { name: /Character \/ Scene/ }))
-    expect(props.onOpenActorSettings).toHaveBeenCalledTimes(1)
+  it("inserts saved prompts from the attach menu, not from Tools", () => {
+    const onInsertSavedPrompt = vi.fn()
+    render(
+      <PlaygroundAttachmentButton
+        isProMode={false}
+        chatMode="normal"
+        onImageUpload={vi.fn()}
+        onDocumentUpload={vi.fn()}
+        onOpenKnowledgePanel={vi.fn()}
+        onInsertSavedPrompt={onInsertSavedPrompt}
+        attachmentMenuOpen
+        onAttachmentMenuChange={vi.fn()}
+        t={t}
+      />
+    )
+
+    const insert = screen.getByRole("button", { name: /Insert saved prompt…/ })
+    expect(insert).toHaveTextContent("/prompt")
+    fireEvent.click(insert)
+    expect(onInsertSavedPrompt).toHaveBeenCalledOnce()
+    const toolbar = readFileSync(
+      path.resolve(srcRoot, "components/Option/Playground/ComposerToolbar.tsx"),
+      "utf8"
+    )
+    expect(toolbar).not.toMatch(/<PromptSelect\b/)
+  })
+
+
+
+  // Improve hides on an empty draft (beside Send), so recipes are also reachable here.
+  it("builds from a recipe from the attach menu, beside Insert saved prompt", () => {
+    const onBuildFromRecipe = vi.fn()
+    render(
+      <PlaygroundAttachmentButton
+        isProMode={false}
+        chatMode="normal"
+        onImageUpload={vi.fn()}
+        onDocumentUpload={vi.fn()}
+        onOpenKnowledgePanel={vi.fn()}
+        onInsertSavedPrompt={vi.fn()}
+        onBuildFromRecipe={onBuildFromRecipe}
+        attachmentMenuOpen
+        onAttachmentMenuChange={vi.fn()}
+        t={t}
+      />
+    )
+    const insert = screen.getByRole("button", { name: /Insert saved prompt…/ })
+    const build = screen.getByRole("button", { name: "Build from recipe…" })
+    expect(insert.nextElementSibling).toBe(build)
+    fireEvent.click(build)
+    expect(onBuildFromRecipe).toHaveBeenCalledOnce()
+  })
+
+  it("starts Compare from the model picker, not from Modes", () => {
+    const playgroundDir = path.resolve(srcRoot, "components/Option/Playground")
+    expect(readdirSync(playgroundDir)).not.toContain("PlaygroundModeLauncher.tsx")
+    const users: string[] = []
+    const scan = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          if (entry.name !== "__tests__" && entry.name !== "node_modules") scan(full)
+        } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+          if (readFileSync(full, "utf8").includes("playground:composer.modes")) users.push(path.relative(srcRoot, full))
+        }
+      }
+    }
+    scan(srcRoot)
+    expect(users).toEqual([])
+    expect(readFileSync(path.resolve(playgroundDir, "ChatModelSelectorDropdown.tsx"), "utf8")).toContain("footerAction")
+  })
+
+  it("keeps new-chat defaults in Settings, not in Tools or More tools", () => {
+    const playgroundDir = path.resolve(srcRoot, "components/Option/Playground")
+    for (const file of ["ComposerToolbar.tsx", "PlaygroundToolsPopover.tsx", "ComposerToolsPanel.tsx", "hooks/useComposerToolsRows.tsx"])
+      expect(readFileSync(path.resolve(playgroundDir, file), "utf8"), file).not.toContain("composer-formatting-guide-toggle")
+  })
+
+  it("opens Character & scene from the Character row", () => {
+    let focusedOnOpen: Element | null = null
+    const onOpenCharacter = vi.fn(() => {
+      focusedOnOpen = document.activeElement
+    })
+    render(<ToolsRowsHarness onOpenCharacter={onOpenCharacter} />)
+    const chevron = screen.getByTestId("composer-role-play-setup")
+    chevron.focus()
+    fireEvent.click(chevron)
+    expect(onOpenCharacter).toHaveBeenCalledTimes(1)
+    // The sheet returns focus to whatever was focused when it opened: the Character row's chevron.
+    expect(focusedOnOpen).toBe(chevron)
+  })
+
+  it("has one Style home", () => {
+    const playgroundDir = path.resolve(srcRoot, "components/Option/Playground")
+    for (const file of ["ComposerToolbar.tsx", "ComposerToolsPanel.tsx", "hooks/useComposerToolsRows.tsx", "ToolsStyleRow.tsx"]) {
+      const source = readFileSync(path.resolve(playgroundDir, file), "utf8")
+      expect(source, file).not.toMatch(/Generation style|ParameterPresets/)
+    }
+  })
+
+  it("keeps Improve beside Send, not in Tools", () => {
+    const playgroundDir = path.resolve(srcRoot, "components/Option/Playground")
+    const toolbar = readFileSync(path.resolve(playgroundDir, "ComposerToolbar.tsx"), "utf8")
+    expect(toolbar).not.toContain("promptAssistAction")
+    expect(toolbar.indexOf("{improveAction}")).toBeLessThan(toolbar.indexOf('data-testid="composer-inline-send-control"'))
+  })
+
+  it("names Advanced model settings once in /chat", () => {
+    const playgroundDir = path.resolve(srcRoot, "components/Option/Playground")
+    for (const file of ["ComposerToolbar.tsx", "ComposerToolsPanel.tsx", "PlaygroundForm.tsx"]) {
+      const source = readFileSync(path.resolve(playgroundDir, file), "utf8")
+      expect(source, file).not.toMatch(/"Chat settings"/)
+    }
+    expect(readLocale("playground.json").composer.tools.advancedSettings).toBe("Advanced model settings")
+  })
+
+  it("keeps role-play-era names out of the sheet's copy", () => {
+    const composer = readLocale("playground.json").composer
+    for (const gone of ["rolePlayLayers", "rolePlayRestoreError", "resetGeneration", "previewChanges", "sceneDetails"])
+      expect(composer).not.toHaveProperty(gone)
+    const offenders: string[] = []
+    const walk = (value: unknown, key: string) => {
+      if (typeof value === "string") {
+        if (/drawer|Identity and behavior were applied/i.test(value)) offenders.push(`${key} = ${value}`)
+      } else if (value && typeof value === "object") {
+        for (const [child, nested] of Object.entries(value)) walk(nested, `${key}.${child}`)
+      }
+    }
+    walk(composer, "composer")
+    expect(offenders).toEqual([])
+    for (const file of ["RolePlaySetupDrawer.tsx", "PlaygroundForm.tsx"]) {
+      const source = readFileSync(path.resolve(srcRoot, "components/Option/Playground", file), "utf8")
+      expect(source, file).not.toMatch(/Identity and behavior were applied|Role-play layers/)
+    }
+  })
+
+  it("keeps character, scene and avatar in one Character & scene home", () => {
+    const playgroundDir = path.resolve(srcRoot, "components/Option/Playground")
+    const source = (file: string) =>
+      readFileSync(path.resolve(playgroundDir, file), "utf8")
+    expect(source("ComposerToolbar.tsx")).not.toMatch(/BuddyManagementButton/)
+    // The Character row is the only Tools control that opens the sheet; the old picker left Tools.
+    expect(source("ComposerToolbar.tsx")).not.toMatch(/AssistantSelect|composer-role-play-setup/)
+    expect(source("hooks/useComposerToolsRows.tsx").match(/composer-role-play-setup/g)).toHaveLength(1)
+
+    const playground = readLocale("playground.json")
+    expect(playground.composer.characterScene).toBe("Character & scene")
+    const offenders: string[] = []
+    const walk = (value: unknown, key: string) => {
+      if (typeof value === "string") {
+        if (/role-play setup/i.test(value)) offenders.push(`${key} = ${value}`)
+      } else if (value && typeof value === "object") {
+        for (const [child, nested] of Object.entries(value)) walk(nested, key ? `${key}.${child}` : child)
+      }
+    }
+    walk(playground, "")
+    expect(offenders).toEqual([])
+
+    // Comments too: the old name should not survive anywhere in the feature's code.
+    const named: string[] = []
+    const scan = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          if (entry.name !== "__tests__") scan(full)
+        } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
+          if (/role-play setup/i.test(readFileSync(full, "utf8")))
+            named.push(path.relative(playgroundDir, full))
+        }
+      }
+    }
+    scan(playgroundDir)
+    expect(named).toEqual([])
   })
 })

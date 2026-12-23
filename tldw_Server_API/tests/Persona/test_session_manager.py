@@ -7,7 +7,6 @@ import pytest
 
 from tldw_Server_API.app.core.Persona.session_manager import PlanConfirmationError, SessionManager
 
-
 pytestmark = pytest.mark.unit
 
 
@@ -52,16 +51,18 @@ def test_session_manager_plan_lookup_rejects_session_or_user_mismatch():
     assert manager.get_plan(session_id="sess_1", plan_id="plan_1", user_id="user_2") is None
 
 
-def test_session_manager_rejects_resume_session_owner_mismatch():
-    manager = SessionManager()
+@pytest.mark.parametrize("max_sessions_per_user", [1, 200])
+def test_session_manager_rejects_resume_session_owner_mismatch(max_sessions_per_user):
+    manager = SessionManager(max_sessions_per_user=max_sessions_per_user)
     _ = manager.create(user_id="user_1", persona_id="research_assistant", resume_session_id="sess_1")
 
     with pytest.raises(ValueError, match="ownership mismatch"):
         manager.create(user_id="user_2", persona_id="research_assistant", resume_session_id="sess_1")
 
 
-def test_session_manager_rejects_resume_session_persona_mismatch():
-    manager = SessionManager()
+@pytest.mark.parametrize("max_sessions_per_user", [1, 200])
+def test_session_manager_rejects_resume_session_persona_mismatch(max_sessions_per_user):
+    manager = SessionManager(max_sessions_per_user=max_sessions_per_user)
     _ = manager.create(user_id="user_1", persona_id="research_assistant", resume_session_id="sess_1")
 
     with pytest.raises(ValueError, match="persona mismatch"):
@@ -244,6 +245,82 @@ def test_session_manager_prunes_expired_sessions_on_access():
     manager._sessions["sess_ttl"].updated_at = datetime.now(timezone.utc) - timedelta(seconds=5)  # noqa: SLF001
 
     assert manager.get("sess_ttl") is None
+
+
+@pytest.fixture
+def session_clock(monkeypatch):
+    now = [datetime(2026, 1, 1, tzinfo=timezone.utc)]
+
+    class ControlledDatetime:
+        @staticmethod
+        def now(tz):
+            return now[0]
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Persona.session_manager.datetime", ControlledDatetime)
+    return now
+
+
+@pytest.mark.parametrize("clock_step", [0, -1, 1], ids=["frozen", "backward", "increasing"])
+@pytest.mark.parametrize("cap", [1, 2])
+@pytest.mark.parametrize("resume_session_id", [None, "requested"])
+def test_session_cap_retains_created_session_under_clock_boundaries(session_clock, clock_step, cap, resume_session_id):
+    manager = SessionManager(max_sessions_per_user=cap)
+    other = manager.create("other", "persona")
+    existing = [manager.create("owner", "persona") for _ in range(cap)]
+    session_clock[0] += timedelta(seconds=clock_step)
+
+    created = manager.create("owner", "persona", resume_session_id, persisted=True)
+
+    assert manager.get(created.session_id) is created
+    assert created.persisted
+    assert len(manager.list_sessions(user_id="owner")) == cap
+    assert manager.get(other.session_id) is other
+    evicted = [session for session in existing if manager.get(session.session_id) is None]
+    assert len(evicted) == 1
+    assert not manager.publish_transcript(
+        user_id="owner",
+        snapshot={
+            "session_id": evicted[0].session_id,
+            "persona_id": "persona",
+            "revision": 1,
+            "turns": [manager.prepare_turn(role="assistant", content="Late")],
+        },
+    )
+    assert manager.get(evicted[0].session_id) is None
+
+
+def test_session_cap_preserves_recently_resumed_existing_session(session_clock):
+    manager = SessionManager(max_sessions_per_user=2)
+    first = manager.create("owner", "persona", "first")
+    session_clock[0] += timedelta(seconds=1)
+    second = manager.create("owner", "persona", "second")
+    session_clock[0] += timedelta(seconds=1)
+    assert manager.create("owner", "persona", "first", persisted=True) is first
+    session_clock[0] += timedelta(seconds=1)
+
+    third = manager.create("owner", "persona", "third")
+
+    assert manager.get(first.session_id) is first
+    assert first.persisted
+    assert manager.get(second.session_id) is None
+    assert manager.get(third.session_id) is third
+
+
+def test_session_cap_replacement_rejects_old_preflight_identity_with_frozen_clock(session_clock):
+    manager = SessionManager(max_sessions_per_user=1)
+    original = manager.create("owner", "persona", "reviewed")
+    manager.put_plan(
+        session_id="reviewed", user_id="owner", persona_id="persona", plan_id="plan",
+        steps=[{"idx": 0, "tool": "rag_search"}],
+    )
+    manager.create("owner", "persona", "replacement")
+    recreated = manager.create("owner", "persona", "reviewed")
+
+    assert recreated is not original
+    assert manager.get("reviewed") is recreated
+    assert manager.get("replacement") is None
+    assert manager.get_plan(session_id="reviewed", plan_id="plan", user_id="owner") is None
+    assert not manager.admit_tool_session(original, user_id="owner", persona_id="persona", persisted=False)
 
 
 def test_session_manager_applies_payload_caps_with_truncation_markers():
@@ -479,3 +556,113 @@ def test_retry_approval_promotion_refusal_preserves_entry_and_owner_boundary():
     with pytest.raises(PlanConfirmationError, match="unavailable"):
         manager.consume_retry_approval(session_id="promoted", user_id="owner", key="key", session_exists=False)
     assert manager.get_preferences(session_id="promoted", user_id="owner")["pending_retry_approvals"]["key"] == approval  # nosec B101
+
+
+def test_active_turns_and_snapshots_do_not_compare_all_session_timestamps(session_clock):
+    class CountedTime(datetime):
+        comparisons = 0
+
+        def __lt__(self, other):
+            type(self).comparisons += 1
+            return super().__lt__(other)
+
+    session_clock[0] = CountedTime(2026, 1, 1, tzinfo=timezone.utc)
+    manager = SessionManager()
+    for index in range(1000):
+        manager.create(f"owner-{index}", "persona", f"s-{index}")
+
+    CountedTime.comparisons = 0
+    for index in range(12):
+        session_clock[0] += timedelta(seconds=1)
+        turn = manager.append_turn(
+            session_id="s-0", user_id="owner-0", persona_id="persona", role="user", content=str(index)
+        )
+        snapshot = manager.get_session_snapshot(session_id="s-0", user_id="owner-0", limit_turns=1)
+        assert snapshot["turns"] == [turn]
+        assert snapshot["turn_count"] == index + 1
+    assert CountedTime.comparisons < 1000
+
+
+def test_idle_sessions_expire_after_ttl_and_reads_do_not_renew(session_clock):
+    manager = SessionManager(session_ttl_seconds=10)
+    idle = manager.create("u", "p", "idle")
+    manager.create("u", "p", "active")
+    session_clock[0] += timedelta(seconds=4)
+    manager.update_preferences(session_id="active", user_id="u", preferences={"lang": "fr"})
+    session_clock[0] += timedelta(seconds=6)
+    assert manager.get_session_snapshot(session_id="idle", user_id="u")["turn_count"] == 0
+    session_clock[0] += timedelta(microseconds=1)
+    assert manager.get_preferences(session_id="active", user_id="u")["lang"] == "fr"
+    assert idle.session_id not in manager._sessions
+    assert manager.get_session_snapshot(session_id="idle", user_id="u") is None
+    session_clock[0] += timedelta(seconds=4)
+    assert manager.get("active") is None
+    assert manager.list_sessions(user_id="u") == []
+
+
+def test_expiry_index_stays_bounded_across_touches_and_replacements(session_clock):
+    manager = SessionManager(session_ttl_seconds=60, max_sessions_per_user=1)
+    manager.create("u", "p", "s")
+    for index in range(2000):
+        session_clock[0] += timedelta(milliseconds=1)
+        manager.create("u", "p", "s")
+        manager.create("other", "p", str(index % 2))
+    assert len(manager._sessions) == 2
+    assert len(manager._expiry_heap) <= 2 * len(manager._sessions)
+    session_clock[0] += timedelta(seconds=59)
+    assert manager.get("s") is not None
+    assert manager.get("1") is not None
+    session_clock[0] += timedelta(seconds=2)
+    assert manager.get("s") is None
+    assert not manager._sessions
+    assert not manager._expiry_heap
+
+
+@pytest.mark.parametrize("limit", [32, 48, 4096])
+@pytest.mark.parametrize("unit", ["x", "😀", '"', "\x00", "\\"])
+def test_metadata_summary_budgets_escaped_keys_and_keeps_counts(limit, unit):
+    manager = SessionManager(max_turn_metadata_chars=limit, max_turn_content_chars=16)
+    payload = {"a": "value-secret", **{f"long-{i}-{unit * (limit * 2)}": i for i in range(40)}}
+    manager.append_turn(session_id="s", user_id="u", persona_id="p", role="tool", content="c" * 100, metadata=payload)
+    saved = manager.get_session_snapshot(session_id="s", user_id="u")["turns"][0]["metadata"]
+    serialized = json.dumps(saved, ensure_ascii=True, sort_keys=True)
+    assert len(serialized) <= limit + 512
+    assert "value-secret" not in serialized
+    assert "long-" not in serialized
+    assert saved["key_count"] == len(payload)
+    assert saved["retained_keys"] == ["a"]
+    assert saved["retained_key_count"] == 1
+    assert saved["original_char_count"] == len(json.dumps(payload, ensure_ascii=True, sort_keys=True))
+    assert saved["_retention"]["content_truncated"] is True
+    assert saved["_retention"]["metadata_truncated"] is True
+
+
+def test_summary_key_list_budget_is_cumulative_and_ordinary_metadata_is_unchanged():
+    manager = SessionManager(max_turn_metadata_chars=64)
+    payload = {f"😀-{idx}": True for idx in range(50)}
+    summary = manager.prepare_turn(role="user", content="ok", metadata=payload)["metadata"]
+    assert 0 < summary["retained_key_count"] < 32
+    assert len(json.dumps(summary["retained_keys"], ensure_ascii=True)) <= 64
+    ordinary = {"label": "😀", "nested": {"text": "small"}}
+    assert manager.prepare_turn(role="user", content="ok", metadata=ordinary)["metadata"] == ordinary
+
+
+def test_owner_listing_rechecks_mutable_activity_and_discards_expired_session(session_clock):
+    manager = SessionManager(session_ttl_seconds=10)
+    idle = manager.create("u", "p", "idle")
+    active = manager.create("u", "p", "active")
+    manager.create("other", "p", "private")
+    idle.updated_at = session_clock[0] - timedelta(seconds=11)
+    assert [row["session_id"] for row in manager.list_sessions(user_id="u")] == [active.session_id]
+    assert idle.session_id not in manager._sessions
+
+
+def test_clock_rollback_moves_expiry_earlier_without_reclaiming_other_sessions(session_clock):
+    manager = SessionManager(session_ttl_seconds=10)
+    original = manager.create("u", "p", "original")
+    manager.create("u", "p", "adjusted")
+    session_clock[0] -= timedelta(seconds=5)
+    manager.update_preferences(session_id="adjusted", user_id="u", preferences={"lang": "fr"})
+    session_clock[0] += timedelta(seconds=11)
+    assert manager.get("original") is original
+    assert "adjusted" not in manager._sessions

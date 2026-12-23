@@ -38,7 +38,7 @@ from tldw_Server_API.app.core.LLM_Calls.payload_utils import (
 from tldw_Server_API.app.core.LLM_Calls.provider_config_resolution import (
     resolve_trusted_provider_endpoint,
 )
-from tldw_Server_API.app.core.LLM_Calls.provider_results import extract_response_content
+from tldw_Server_API.app.core.LLM_Calls.provider_results import PROVIDER_STREAM_ERROR_MESSAGES, extract_response_content
 from tldw_Server_API.app.core.LLM_Calls.sse import (
     finalize_stream,
     is_done_line,
@@ -155,21 +155,21 @@ def _close_local_provider_resource(
 
 
 def _local_provider_stream_error_frame(provider_name: Any, status: int | None = None) -> str:
-    """Build the canonical bounded SSE error for local-provider failures.
-
-    A 401 or 403 reply gets the code a remote provider's stream gets for one; every other
-    failure, a 429 included, is ``provider_unavailable``, as it is for a remote provider.
-    """
+    """Report local authentication and rate limits using the public stream error codes."""
 
     provider = _bounded_local_provider_name(provider_name)
-    auth_failed = status in (401, 403)
+    if status in (401, 403):
+        code, message = "provider_authentication_failed", _LOCAL_PROVIDER_AUTH_MESSAGE
+    elif status == 429:
+        code = "provider_rate_limited"
+        message = PROVIDER_STREAM_ERROR_MESSAGES[code]
+    else:
+        code, message = "provider_unavailable", _LOCAL_PROVIDER_UNAVAILABLE_MESSAGE
     return sse_data(
         {
             "error": {
-                "code": "provider_authentication_failed" if auth_failed else "provider_unavailable",
-                "message": (
-                    _LOCAL_PROVIDER_AUTH_MESSAGE if auth_failed else _LOCAL_PROVIDER_UNAVAILABLE_MESSAGE
-                ),
+                "code": code,
+                "message": message,
                 "type": f"{provider}_stream_error",
             }
         }
@@ -540,9 +540,8 @@ def _chat_with_openai_compatible_local_server(
 
         return stream_generator()
 
-    session = None
+    # Shared fetch owns the pooled client. Only the response belongs to this call.
     try:
-        session = create_session()
         attempts = max(1, int(api_retries) + 1)
         base_ms = max(50, int(api_retry_delay * 1000))
         policy = _HC_RetryPolicy(attempts=attempts, backoff_base_ms=base_ms)
@@ -551,7 +550,6 @@ def _chat_with_openai_compatible_local_server(
             method="POST",
             url=full_api_url,
             configured_endpoint=configured_endpoint_scope,
-            client=session,
             headers=headers,
             json=payload,
             timeout=timeout,
@@ -581,13 +579,6 @@ def _chat_with_openai_compatible_local_server(
             exc,
             phase="nonstream_request",
         )
-    finally:
-        if session is not None:
-            _close_local_provider_resource(
-                session,
-                safe_provider_name,
-                phase="nonstream_client_close",
-            )
 
 
 def _local_llm_request(
@@ -1103,19 +1094,25 @@ def _kobold_request(
                 phase="nonstream_response_close",
             )
 
-        if response_data and 'results' in response_data and len(response_data['results']) > 0:
-            # Kobold /generate usually returns a list of results, each with 'text'
-            # If n > 1, there might be multiple. For now, taking the first.
-            generated_text = response_data['results'][0].get('text', '').strip()
-            logging.debug("KoboldAI (Native): Chat request successful.")
-            # To make it somewhat OpenAI-like for the dispatcher, wrap in a choices structure.
-            # This assumes non-streaming. Streaming would need a generator yielding SSE-like events.
-            return {"choices": [{"message": {"role": "assistant", "content": generated_text}, "finish_reason": "stop"}]} # Assuming "stop"
-        else:
+        results = response_data.get("results") if isinstance(response_data, dict) else None
+        if not isinstance(results, list) or not results or not all(
+            isinstance(result, dict) and isinstance(result.get("text"), str) for result in results
+        ):
             raise ChatProviderError(
                 provider="kobold",
                 message="KoboldAI returned an invalid response.",
             )
+        choices = []
+        indexed = len(results) > 1 or (isinstance(current_num_responses, int) and current_num_responses > 1)
+        for index, result in enumerate(results):
+            choice: dict[str, Any] = {
+                "message": {"role": "assistant", "content": result["text"].strip()},
+                "finish_reason": "stop",
+            }
+            if indexed:
+                choice["index"] = index
+            choices.append(choice)
+        return {"choices": choices}
 
     except _LOCAL_ADAPTERS_NONCRITICAL_EXCEPTIONS as e_http:
         _raise_sanitized_local_provider_error(
@@ -2275,6 +2272,24 @@ class KoboldAdapter(_LocalAdapterBase):
     supports_streaming = False
     supports_tools = False
     _handler = staticmethod(_kobold_request)
+
+    def _wrap_non_streaming(self, response: dict[str, Any]) -> Iterable[str]:
+        """Convert a completed native generation into indexed SSE choices."""
+        choices = response["choices"]
+        if "index" not in choices[0]:
+            yield from super()._wrap_non_streaming(response)
+            return
+        yield sse_data({
+            "choices": [
+                {
+                    "index": choice["index"],
+                    "delta": {"content": choice["message"]["content"]},
+                    "finish_reason": choice["finish_reason"],
+                }
+                for choice in choices
+            ]
+        })
+        yield sse_done()
 
     def _to_handler_args(self, request: dict[str, Any], *, streaming: bool | None) -> dict[str, Any]:
         stream_flag = request.get("stream")

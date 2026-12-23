@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+import tldw_Server_API.app.core.Chat.request_queue as _request_queue
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
     ByokResolutionStatus,
@@ -17,7 +18,6 @@ from tldw_Server_API.app.core.AuthNZ.byok_runtime import (
 from tldw_Server_API.app.core.AuthNZ.provider_credential_runtime import (
     ProviderCredentialRuntime,
 )
-from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.LLM_Calls.providers import huggingface_adapter as hf_module
 
 pytestmark = pytest.mark.integration
@@ -149,7 +149,7 @@ def huggingface_boundary(monkeypatch: pytest.MonkeyPatch) -> _RecordingHuggingFa
     # whatever the flag is (it is also off by default, config.txt enable_provider_fallback = False).
     monkeypatch.setattr(chat_endpoint, "QUEUED_EXECUTION", False)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     monkeypatch.setattr(
         hf_module,
         "http_client_factory",

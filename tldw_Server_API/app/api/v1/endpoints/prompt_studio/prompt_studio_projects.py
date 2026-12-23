@@ -395,6 +395,17 @@ async def get_project_simple(
     resp = model_dump_compat(await get_project(project_id, _, db))
     return resp["data"]
 
+
+@router.put("/{project_id}", response_model=StandardResponse)
+async def update_project_simple(
+    project_id: int = Path(..., description="Project ID"),
+    updates: ProjectUpdate = ...,
+    _: bool = Depends(require_project_write_access),
+    db: PromptStudioDatabase = Depends(get_prompt_studio_db),
+    user_context: dict = Depends(get_prompt_studio_user),
+) -> StandardResponse:
+    return await update_project(project_id, updates, _, db, user_context)
+
 @router.put("/update/{project_id}", response_model=StandardResponse, openapi_extra={
     "responses": {
         "200": {"description": "Project updated", "content": {"application/json": {"examples": {"updated": {"summary": "Updated project", "value": {"success": True, "data": {"id": 1, "name": "Demo Project", "status": "active", "updated_at": "2024-09-21T12:00:00"}}}}}}},
@@ -628,32 +639,7 @@ async def get_project_stats(
         Project statistics
     """
     try:
-        conn = db.get_connection()
-        cursor = conn.cursor()
-
-        # Get various counts
-        stats_queries = {
-            "prompt_count": "SELECT COUNT(*) FROM prompt_studio_prompts WHERE project_id = ? AND deleted = 0",
-            "signature_count": "SELECT COUNT(*) FROM prompt_studio_signatures WHERE project_id = ? AND deleted = 0",
-            "test_case_count": "SELECT COUNT(*) FROM prompt_studio_test_cases WHERE project_id = ? AND deleted = 0",
-            "golden_test_count": "SELECT COUNT(*) FROM prompt_studio_test_cases WHERE project_id = ? AND deleted = 0 AND is_golden = 1",
-            "evaluation_count": "SELECT COUNT(*) FROM prompt_studio_evaluations WHERE project_id = ?",
-            "optimization_count": "SELECT COUNT(*) FROM prompt_studio_optimizations WHERE project_id = ?",
-            "total_test_runs": "SELECT COUNT(*) FROM prompt_studio_test_runs WHERE project_id = ?",
-            "total_tokens_used": "SELECT COALESCE(SUM(tokens_used), 0) FROM prompt_studio_test_runs WHERE project_id = ?",
-            "total_cost": "SELECT COALESCE(SUM(cost_estimate), 0) FROM prompt_studio_test_runs WHERE project_id = ?"
-        }
-
-        stats = {}
-        for key, query in stats_queries.items():
-            cursor.execute(query, (project_id,))
-            stats[key] = cursor.fetchone()[0]
-
-        return StandardResponse(
-            success=True,
-            data=stats
-        )
-
+        return StandardResponse(success=True, data=db.get_project_stats(project_id))
     except DatabaseError as e:
         logger.error("Database error getting project stats")
         raise map_db_error_to_http(e, default_detail="Failed to get project statistics") from e

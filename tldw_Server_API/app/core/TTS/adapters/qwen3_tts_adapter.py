@@ -19,7 +19,7 @@ from loguru import logger
 
 from ..audio_utils import (
     analyze_audio_signal,
-    crossfade_audio,
+    crossfade_audio_parts,
     split_text_into_chunks,
     trim_trailing_silence,
 )
@@ -33,6 +33,7 @@ from ..tts_exceptions import (
     TTSValidationError,
 )
 from ..utils import hold_tts_engine, parse_bool, resolve_qwen3_runtime_name, tts_model_load_lock
+from ..waveform_streamer import stream_audio_chunks
 from .base import (
     AudioFormat,
     TTSAdapter,
@@ -383,7 +384,9 @@ class Qwen3TTSAdapter(TTSAdapter):
 
     def _should_chunk_text(self, text: str, extras: dict[str, Any]) -> tuple[bool, int, int, int, int]:
         enabled, target, max_chars, min_chars, crossfade_ms = self._resolve_chunking_params(extras)
-        if not enabled:
+        if self._capabilities and self._capabilities.max_text_length > 0:
+            max_chars = min(max_chars, self._capabilities.max_text_length)
+        if not enabled or max_chars <= 0:
             return False, target, max_chars, min_chars, crossfade_ms
         if not text:
             return False, target, max_chars, min_chars, crossfade_ms
@@ -643,23 +646,25 @@ class Qwen3TTSAdapter(TTSAdapter):
             try:
                 from ..tts_resource_manager import get_resource_manager
                 resource_manager = await get_resource_manager()
-                register_result = resource_manager.register_model(
+                await self._register_managed_model(
+                    resource_manager,
                     provider=self.PROVIDER_KEY,
                     model_instance=pipeline,
-                    cleanup_callback=lambda: self._drop_pipeline(load_id),
+                    cleanup_callback=lambda: self._drop_pipeline(load_id, pipeline),
                     model_key=str(load_id),
                 )
-                if asyncio.iscoroutine(register_result):
-                    await register_result
             except _QWEN3_NONCRITICAL_EXCEPTIONS:
                 pass
             return pipeline
 
-    def _drop_pipeline(self, load_id: str) -> None:
+    async def _cleanup_resources(self) -> None:
+        for load_id, pipeline in list(self._pipelines.items()):
+            self._drop_pipeline(load_id, pipeline)
+
+    def _drop_pipeline(self, load_id: str, pipeline: Any) -> None:
         """Remove cached pipeline and run any best-effort cleanup."""
-        pipeline = self._pipelines.pop(load_id, None)
-        if pipeline is None:
-            return
+        if self._pipelines.get(load_id) is pipeline:
+            del self._pipelines[load_id]
         for attr in ("close", "shutdown", "cleanup"):
             handler = getattr(pipeline, attr, None)
             if callable(handler):
@@ -989,11 +994,9 @@ class Qwen3TTSAdapter(TTSAdapter):
                     pcm = np.asarray(chunk)
                 if pcm.dtype != np.int16:
                     pcm = audio_normalizer.normalize(pcm, target_dtype=np.int16)
-                data = writer.write_chunk(pcm)
-                if data:
+                async for data in stream_audio_chunks(writer, pcm):
                     yield data
-            tail = writer.write_chunk(finalize=True)
-            if tail:
+            async for tail in stream_audio_chunks(writer, finalize=True):
                 yield tail
         finally:
             writer.close()
@@ -1160,7 +1163,7 @@ class Qwen3TTSAdapter(TTSAdapter):
                 if isinstance(ref_text, str) and ref_text.strip():
                     payload["ref_text"] = ref_text.strip()
                 payload["x_vector_only_mode"] = x_vector_only
-                voice_clone_prompt = extras.get("voice_clone_prompt")
+                voice_clone_prompt = request.local_audio_extra("voice_clone_prompt")
                 decoded_prompt = self._decode_voice_clone_prompt(voice_clone_prompt)
                 if decoded_prompt is not None:
                     payload["voice_clone_prompt"] = decoded_prompt
@@ -1267,11 +1270,7 @@ class Qwen3TTSAdapter(TTSAdapter):
                             params=check_params,
                         )
                     audio_parts.append(part)
-                merged = audio_parts[0]
-                for part in audio_parts[1:]:
-                    merged = crossfade_audio(
-                        merged, part, sample_rate=self.sample_rate, crossfade_ms=crossfade_ms
-                    )
+                merged = crossfade_audio_parts(audio_parts, self.sample_rate, crossfade_ms)
                 return self._apply_audio_checks(
                     merged,
                     request.text,
@@ -1407,7 +1406,7 @@ class Qwen3TTSAdapter(TTSAdapter):
             if isinstance(ref_text, str) and ref_text.strip():
                 payload["ref_text"] = ref_text.strip()
             payload["x_vector_only_mode"] = x_vector_only
-            voice_clone_prompt = extras.get("voice_clone_prompt")
+            voice_clone_prompt = request.local_audio_extra("voice_clone_prompt")
             decoded_prompt = self._decode_voice_clone_prompt(voice_clone_prompt)
             if decoded_prompt is not None:
                 payload["voice_clone_prompt"] = decoded_prompt

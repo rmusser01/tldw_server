@@ -4,6 +4,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+import tldw_Server_API.app.core.Monitoring.topic_monitoring_service as _topic_monitoring_service
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.core.Chat import chat_service
 from tldw_Server_API.app.core.Chat.chat_service import execute_non_stream_call
 from tldw_Server_API.app.core.Chat.persistence_service import (
@@ -75,6 +77,53 @@ def test_build_assistant_message_payload_preserves_persisted_shape():
         "function_call": {"name": "lookup", "arguments": "{}"},
     }
 
+
+@pytest.mark.asyncio
+async def test_execute_non_stream_call_routes_through_pipeline(monkeypatch):
+    from tldw_Server_API.app.core.Chat import completion_pipeline
+
+    captured = []
+    audit_service, audit_context = object(), object()
+
+    async def run_non_stream(state):
+        captured.append(state)
+        return {"routed": True}
+
+    monkeypatch.setattr(completion_pipeline, "run_non_stream_call", run_non_stream)
+
+    response = await chat_service.execute_non_stream_call(
+        current_loop=asyncio.get_running_loop(),
+        cleaned_args={"api_endpoint": "openai", "streaming": False},
+        selected_provider="openai",
+        provider="openai",
+        model="gpt-test",
+        request_json="{}",
+        request=None,
+        metrics=_DummyMetrics(),
+        provider_manager=None,
+        templated_llm_payload=[],
+        should_persist=False,
+        final_conversation_id="conv-pipeline",
+        character_card_for_context=None,
+        chat_db=None,
+        save_message_fn=lambda *_args, **_kwargs: None,
+        audit_service=audit_service,
+        audit_context=audit_context,
+        selected_durable_text_only=True,
+        client_id="client",
+        queue_execution_enabled=False,
+        enable_provider_fallback=False,
+        llm_call_func=lambda: {"choices": []},
+        refresh_provider_params=lambda *_args, **_kwargs: None,
+    )
+
+    assert response == {"routed": True}
+    [state] = captured
+    assert state.model == "gpt-test"
+    assert state.final_conversation_id == "conv-pipeline"
+    assert state.audit_service is audit_service
+    assert state.audit_context is audit_context
+    assert state.selected_durable_text_only is True
 
 @pytest.mark.asyncio
 async def test_save_tool_messages_preserves_order_and_transaction_flag():
@@ -235,8 +284,8 @@ async def _run_non_stream_content_test(
     async def fake_log_llm_usage(**kwargs):
         logged_usage.update(kwargs)
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     if save_calls is None:
         save_calls = []
@@ -324,8 +373,8 @@ async def test_execute_non_stream_call_redacts_list_content(monkeypatch):
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     def llm_call_func():
         return {
@@ -401,8 +450,8 @@ async def test_execute_non_stream_call_normalizes_gemini_usage_for_logging(monke
     async def fake_log_llm_usage(**kwargs):
         logged_usage.update(kwargs)
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     def llm_call_func():
         return {
@@ -489,8 +538,8 @@ async def test_execute_non_stream_call_records_the_service_tier_the_response_rep
     async def fake_log_llm_usage(**kwargs):
         logged_usage.update(kwargs)
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     usage = {"prompt_tokens": 80, "completion_tokens": 30, "total_tokens": 110}
     reply = {
         "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
@@ -553,8 +602,8 @@ async def test_execute_non_stream_call_rejects_invalid_structured_output_before_
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
     monkeypatch.setattr(
         chat_service,
         "validate_structured_response",
@@ -812,8 +861,8 @@ async def test_execute_non_stream_call_blocks_when_later_choice_violates(monkeyp
     async def fake_log_llm_usage(**_kwargs):
         return None
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", fake_log_llm_usage)
-    monkeypatch.setattr(chat_service, "get_topic_monitoring_service", lambda: None)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", fake_log_llm_usage)
+    monkeypatch.setattr(_topic_monitoring_service, "get_topic_monitoring_service", lambda: None)
 
     async def save_message_fn(_db, _conv_id, payload, use_transaction=True):
         save_calls.append(payload)

@@ -130,6 +130,10 @@ Three rules apply when you edit pipeline code:
 
 Stage moves are checked by `Helper_Scripts/rag_split/rag_split.py` (`shared`, `apply`, `verify`) against the manifests in `Helper_Scripts/rag_split/manifests/`. The golden test `tests/RAG_NEW/unit/test_unified_pipeline_golden.py` pins the observable behavior and must not change in a refactor.
 
+The research loop checks each planned action against the active query classification before execution or reuse. Local searches use the request's database handles, selected sources, ID filters, workspace, search mode, and minimum score. Repeated searches count each local document once toward the request's result limit. Requests that include SQL or claims use the ordinary retrieval pipeline for those sources' specialized configuration.
+
+Web search supplies snippets. The first successful scrape replaces a discovered snippet with article text. Later scrapes of the requested or final URL reuse that text. An unsuccessful scrape can be retried.
+
 ## Extension Points
 
 Retrieval source:
@@ -201,6 +205,12 @@ Built-in profiles:
 - `accuracy`: quality-first public preset with stronger retrieval/reranking.
 
 When changing profile defaults, check both the direct helpers in `profiles.py` and endpoint application in `rag_unified.py`. The public schema currently constrains `rag_profile` to `fast`, `balanced`, and `accuracy`, so exposing `production`, `research`, or `cheap` through the request model is a separate API compatibility decision.
+
+### Grading provider and verdicts
+
+The document relevance, groundedness and utility graders select the request override, then their stage settings in `[RAG]`, then the RAG default, then the system provider. Models follow the selected provider. An unset model lets that provider choose its own default.
+
+Document filtering requires both a positive verdict and a score at or above the threshold. Rejected documents contribute zero to the mean that triggers query rewriting. An unusable verdict follows `grading_fallback_to_score` and marks verification unavailable. The pipeline's existing all-filtered fallback records `fallback_to_original` if it keeps the original documents. A malformed groundedness judgment reports unavailable verification and zero confidence. A timeout retains its distinct timeout marker.
 
 ## Testing Guide
 

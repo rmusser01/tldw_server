@@ -33,6 +33,8 @@ async def _email_columns(db_name: str, username: str) -> tuple[str, str | None, 
 
 
 async def _age_email_change(db_name: str, username: str, days: int) -> None:
+    """Move the user's last email change ``days`` into the past, and with it the count of the changes and the
+    wait that the second change in 24 hours starts (TASK-15641)."""
     conn = await _pg_connect(db_name)
     try:
         await conn.execute(
@@ -40,6 +42,14 @@ async def _age_email_change(db_name: str, username: str, days: int) -> None:
             username,
             days,
         )
+        identifier = "user:" + str(await conn.fetchval("SELECT id FROM users WHERE username = $1", username))
+        for table, column in (("failed_attempts", "window_start"), ("account_lockouts", "locked_until")):
+            await conn.execute(
+                f"UPDATE {table} SET {column} = {column} - make_interval(days => $2)"  # nosec B608 - fixed names
+                " WHERE identifier = $1 AND attempt_type = 'email_change'",
+                identifier,
+                days,
+            )
     finally:
         await conn.close()
 

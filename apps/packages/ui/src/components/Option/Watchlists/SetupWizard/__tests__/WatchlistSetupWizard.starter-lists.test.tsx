@@ -200,7 +200,7 @@ describe("WatchlistSetupWizard starter lists inline mode", () => {
       screen.getByRole("button", { name: "Create without a briefing" })
     ).toBeInTheDocument()
     expect(
-      screen.getByRole("button", { name: "Continue to Sources" })
+      screen.getByRole("button", { name: "Continue to feeds" })
     ).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("setup-wizard-mode-starter-pack"))
@@ -218,7 +218,7 @@ describe("WatchlistSetupWizard starter lists inline mode", () => {
       screen.queryByRole("button", { name: "Create without a briefing" })
     ).not.toBeInTheDocument()
     expect(
-      screen.queryByRole("button", { name: "Continue to Sources" })
+      screen.queryByRole("button", { name: "Continue to feeds" })
     ).not.toBeInTheDocument()
 
     // Cancel inside inline StarterListsBrowser invokes wizard onCancel

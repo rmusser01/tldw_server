@@ -415,6 +415,10 @@ ACP schedules are stored in the shared `workflow_schedules` table with
 submits due ACP work to the core Scheduler as `handler="acp_run"` on the `acp`
 queue. Plain workflow schedules continue to route to `workflow_run`.
 
+`GET /api/v1/acp/schedules` pages through the current user’s ACP schedules,
+newest first, with schedule ID as the tie-breaker. `limit` defaults to 50 and
+accepts 1 through 200. `offset` defaults to 0 and must be nonnegative.
+
 To change the time zone alone, send a `PUT` to
 `/api/v1/acp/schedules/{schedule_id}` with, for example,
 `{"timezone":"America/New_York"}`. Workflow schedules accept the same edit
@@ -442,6 +446,20 @@ Concurrency is explicit per ACP schedule:
 | --- | --- | --- |
 | `skip` | `max_instances=1`, coalescing enabled by default | Only one run should be active and missed fires should collapse. |
 | `queue` | `max_instances=3`, coalescing disabled when requested | A few overlapping runs are acceptable. |
+
+A scheduled ACP prompt or webhook run gets one retry after a runner connection
+failure. Each attempt opens its own session and closes it after the prompt,
+including when the prompt fails. A connection lost after dispatch can leave
+the outcome of the first prompt unknown. Invalid input, an unsupported session
+scope or an explicit RPC rejection ends the task as failed. A returned prompt
+result keeps its structured stop reason, including `refusal` and `cancelled`.
+A blocked owner's task keeps the existing `skipped` result.
+
+Workflow and Scheduler session creation require the owner ID. A runner must
+also accept each supplied persona, workspace, workspace group and scope snapshot
+field. Legacy runners can handle requests that fit their declared arguments.
+The native sandbox runner receives the supplied isolation fields on its single
+creation call.
 
 Webhook triggers are managed through `/api/v1/acp/triggers` and inbound webhooks
 arrive at `/api/v1/acp/triggers/webhook/{trigger_id}`. The inbound endpoint is
@@ -568,6 +586,8 @@ runner_cwd = tools/tldw-agent
 runner_env = HOME=./acp_runner_home,PYTHONUNBUFFERED=1
 startup_timeout_ms = 10000
 ```
+
+The API shares a native runner only after its `initialize` handshake succeeds. If startup fails or the caller cancels, the API finishes closing the failed runner before another caller can start a replacement. Setting `startup_timeout_ms` to `0` disables the startup timer. The transport's RPC timeout still applies.
 
 Relative `HOME` values in `runner_env` are resolved against `tldw_Server_API/Config_Files`, so the checked-in example stays portable across machines.
 

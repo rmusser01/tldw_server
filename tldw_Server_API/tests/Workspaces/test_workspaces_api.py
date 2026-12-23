@@ -4,12 +4,12 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import Response
+from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import try_get_media_db_for_user
@@ -456,29 +456,30 @@ def test_delete_workspace_cleanup_failure_log_includes_context(
     async def _fail_cleanup(workspace_id: str, owner_user_id: int) -> None:
         raise RuntimeError("cleanup backend unavailable")
 
-    fake_logger = MagicMock()
+    warnings = []
     db.workspace_store.upsert_workspace("ws-delete-log", "Delete Log")
     workspace_fastapi_app.dependency_overrides[get_request_user] = lambda: User(id=1, username="owner")
     workspace_fastapi_app.dependency_overrides[get_chacha_db_for_user] = lambda: db
     workspace_fastapi_app.dependency_overrides[WORKSPACES_DELETE_RATE_LIMIT] = _allow_rate_limit
     monkeypatch.setattr("tldw_Server_API.app.core.Sharing.workspace_deletion_hook.on_workspace_deleted", _fail_cleanup)
-    monkeypatch.setattr(workspaces_endpoint, "logger", fake_logger)
+    sink = logger.add(
+        lambda message: warnings.append(message.record["message"]),
+        filter=lambda record: record["name"] == workspaces_endpoint.__name__ and record["level"].name == "WARNING",
+    )
     try:
         with TestClient(workspace_fastapi_app, raise_server_exceptions=False) as client:
             response = client.delete("/api/v1/workspaces/ws-delete-log")
     finally:
+        logger.remove(sink)
         workspace_fastapi_app.dependency_overrides.pop(get_request_user, None)
         workspace_fastapi_app.dependency_overrides.pop(get_chacha_db_for_user, None)
         workspace_fastapi_app.dependency_overrides.pop(WORKSPACES_DELETE_RATE_LIMIT, None)
 
     assert response.status_code == 204, response.text
-    fake_logger.warning.assert_called_once()
-    assert fake_logger.warning.call_args.args == (
+    assert warnings == [
         "Workspace sharing cleanup hook failed after workspace deletion; "
-        "workspace_id={} owner_user_id={}",
-        "ws-delete-log",
-        1,
-    )
+        "workspace_id=ws-delete-log owner_user_id=1"
+    ]
 
 
 @pytest.mark.integration
@@ -2436,8 +2437,18 @@ def test_update_workspace_note_maps_input_error_to_400(workspace_fastapi_app):
 
 
 @pytest.mark.integration
-def test_workspace_note_endpoints_happy_path(workspace_fastapi_app, db: CharactersRAGDB):
-    from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User
+@pytest.mark.parametrize(
+    "database_fixture",
+    [
+        pytest.param("db", id="sqlite"),
+        pytest.param("postgres_db", id="postgres", marks=pytest.mark.postgres),
+    ],
+)
+def test_workspace_note_endpoints_happy_path(
+    workspace_fastapi_app: FastAPI, request: pytest.FixtureRequest, database_fixture: str,
+) -> None:
+    """Create a note and use its persisted ID throughout the workspace API lifecycle."""
+    db: CharactersRAGDB = request.getfixturevalue(database_fixture)
 
     async def _allow_rate_limit() -> None:
         return None
@@ -2474,10 +2485,16 @@ def test_workspace_note_endpoints_happy_path(workspace_fastapi_app, db: Characte
             )
             assert add_response.status_code == 201, add_response.text
             added = add_response.json()
+            assert type(added["id"]) is int
             assert added["title"] == "Draft Note"
             assert added["content"] == "Initial note body"
             assert json.loads(added["keywords_json"]) == ["alpha", "beta"]
             assert added["version"] == 1
+
+            reloaded = db.workspace_store.get_workspace_note("ws-note-api", added["id"])
+            assert reloaded is not None
+            assert reloaded["id"] == added["id"]
+            assert reloaded["content"] == "Initial note body"
 
             list_response = client.get("/api/v1/workspaces/ws-note-api/notes")
             assert list_response.status_code == 200, list_response.text

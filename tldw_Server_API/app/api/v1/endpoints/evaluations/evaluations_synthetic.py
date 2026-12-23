@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User
 from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth import (
     get_eval_request_user,
     require_eval_permissions,
@@ -20,8 +20,9 @@ from tldw_Server_API.app.api.v1.schemas.synthetic_eval_schemas import (
     SyntheticEvalReviewActionRecord,
     SyntheticEvalReviewRequest,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.permissions import EVALS_MANAGE, EVALS_READ
+from tldw_Server_API.app.core.Evaluations.synthetic_eval_repository import SyntheticDraftIdConflict
 from tldw_Server_API.app.core.Evaluations.synthetic_eval_service import (
     get_synthetic_eval_service_for_user,
 )
@@ -58,6 +59,8 @@ async def generate_synthetic_drafts(
             seed_examples=payload.seed_examples,
             target_sample_count=payload.target_sample_count,
         )
+    except SyntheticDraftIdConflict as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="One or more draft IDs are unavailable.") from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

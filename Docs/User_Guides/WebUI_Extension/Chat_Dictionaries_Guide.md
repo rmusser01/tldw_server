@@ -79,7 +79,7 @@ Version snapshots are stored for dictionary lifecycle actions (create/update/imp
 - Read one revision: `GET /api/v1/chat/dictionaries/{dictionary_id}/versions/{revision}`
 - Revert to revision: `POST /api/v1/chat/dictionaries/{dictionary_id}/versions/{revision}/revert`
 
-Revert restores dictionary metadata and entries from that revision.
+Revert restores the saved entry order, literal text, timing settings, and timestamps. Saved entry IDs remain valid for activity history and entry updates. Older revisions that omit an entry ID receive a new ID for that entry. If another dictionary owns a saved ID, the server rejects the entire revert.
 
 JSON and Markdown imports publish the dictionary, entries and both revisions together. Imports are active by default. Pass `activate: false` to create an inactive dictionary that stays out of automatic text processing from its first revision.
 

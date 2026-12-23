@@ -58,6 +58,45 @@ def test_binding_mutation_permanently_invalidates_receipt(
     assert caught.value.code == "workspace_chat_startup_changed"
 
 
+@pytest.mark.parametrize("race", ["message_after_page", "scope_change"])
+def test_protected_cascade_rechecks_live_scope_before_committing(
+    creation_db: CharactersRAGDB, monkeypatch: pytest.MonkeyPatch, race: str,
+) -> None:
+    """A stale page cannot hide a late message or delete messages outside the workspace."""
+    db = creation_db
+    workspace = "ws"
+    chat = _start(db).conversation["id"]
+    message = db.add_message({"conversation_id": chat, "sender": "user", "content": "original"})
+    store = db.workspace_store
+    page = store._workspace_message_deletion_page
+    affected = [message]
+
+    def overlap(*args: Any) -> Any:
+        rows = page(*args)
+        if bool(rows) == (race == "scope_change"):
+            monkeypatch.setattr(store, "_workspace_message_deletion_page", page)
+            if race == "scope_change":
+                db.upsert_conversation_from_sync(
+                    conversation_id=chat, title="Moved", sync_client_id=db.client_id,
+                    object_revision=2, object_hash="moved", assistant_kind="persona",
+                    assistant_id="persona-a", persona_memory_mode="read_only", scope_type="global",
+                )
+            else:
+                affected.append(db.add_message({"conversation_id": chat, "sender": "user", "content": "late"}))
+        return rows
+
+    monkeypatch.setattr(store, "_workspace_message_deletion_page", overlap)
+    with pytest.raises(ConflictError, match="workspace_delete_incomplete"):
+        store.delete_workspace(workspace, expected_version=2)
+    with db.transaction():
+        assert store.get_workspace(workspace)["native_chat_admission_closed"]
+        assert db.get_conversation_by_id(chat)
+        assert db.get_message_by_id(affected[-1])
+    assert store.delete_workspace(workspace, expected_version=2)
+    with db.transaction():
+        assert (db.get_message_by_id(affected[-1]) is None) == (race == "message_after_page")
+
+
 def test_sync_scope_move_back_cannot_revalidate_accepted_key(creation_db: CharactersRAGDB) -> None:
     """Restoring the exact original binding digest cannot undo durable invalidation."""
     first = _start(creation_db)
@@ -368,6 +407,28 @@ def _resurrect(db: CharactersRAGDB, cid: str, writer: str, version: int, *, work
             assistant_id="persona-a", persona_memory_mode="read_only",
             scope_type="workspace", workspace_id=workspace,
         )
+
+
+@pytest.mark.parametrize("writer", ["restore", "sync"])
+def test_receipt_resurrection_preserves_committed_conversation_owner(
+    creation_db: CharactersRAGDB, db_factory: Callable[[], CharactersRAGDB], writer: str,
+) -> None:
+    """Resurrection must not replace the owner's row identity with a Sync device."""
+    first = _start(creation_db)
+    cid = first.conversation["id"]
+    creation_db.soft_delete_conversation(cid, 1)
+    observer = db_factory()
+    _resurrect(creation_db, cid, writer, 2)
+    with observer.transaction():
+        row = observer.get_conversation_by_id(cid, include_deleted=True)
+        assert row is not None
+        assert (row["client_id"], bool(row["deleted"]), row["version"], row["scope_type"], row["workspace_id"]) == (
+            "user-1", False, 3, "workspace", "ws",
+        )
+    receipt = _receipt(observer)
+    assert (receipt["owner_user_id"], receipt["conversation_id"], receipt["invalidated_at"]) == ("user-1", cid, None)
+    replay = _start(observer)
+    assert replay.replayed and replay.conversation["id"] == cid
 
 
 @pytest.mark.parametrize("writer", ["restore", "sync"])

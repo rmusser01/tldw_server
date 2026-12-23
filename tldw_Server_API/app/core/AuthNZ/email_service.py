@@ -347,8 +347,6 @@ If you did not expect this invitation, you can safely ignore this email.
         .container { max-width: 600px; margin: 0 auto; padding: 20px; }
         .header { background-color: #17a2b8; color: white; padding: 20px; text-align: center; }
         .content { background-color: #f8f9fa; padding: 30px; margin-top: 20px; }
-        .code-box { background: #fff; border: 2px solid #17a2b8; padding: 15px;
-                    margin: 20px 0; border-radius: 5px; font-family: monospace; }
         .footer { margin-top: 30px; padding-top: 20px; border-top: 1px solid #dee2e6;
                   font-size: 0.9em; color: #6c757d; }
     </style>
@@ -356,22 +354,13 @@ If you did not expect this invitation, you can safely ignore this email.
 <body>
     <div class="container">
         <div class="header">
-            <h1>🔐 Two-Factor Authentication Enabled</h1>
+            <h1>Two-Factor Authentication Enabled</h1>
         </div>
         <div class="content">
-            <h2>Your Account is Now More Secure!</h2>
             <p>Hello {{ username }},</p>
-            <p>Two-factor authentication has been successfully enabled on your account.</p>
-
-            <h3>Your Backup Codes</h3>
-            <p>Save these backup codes in a safe place. Each code can be used once if you lose access to your authenticator app:</p>
-            <div class="code-box">
-                {% for code in backup_codes %}
-                {{ code }}<br>
-                {% endfor %}
-            </div>
-
-            <p><strong>⚠️ Important:</strong> Store these codes securely. You won't be able to see them again.</p>
+            <p>Two-factor authentication was turned on for your account.</p>
+            <p>Your backup codes were shown on the page where you turned it on. They are not in this email.</p>
+            <p>If you did not turn this on, someone else has access to your account. Contact your administrator.</p>
         </div>
         <div class="footer">
             <p>Enabled from IP: {{ ip_address }}<br>
@@ -386,14 +375,11 @@ Two-Factor Authentication Enabled - {{ app_name }}
 
 Hello {{ username }},
 
-Two-factor authentication has been successfully enabled on your account.
+Two-factor authentication was turned on for your account.
 
-Your Backup Codes (save these securely):
-{% for code in backup_codes %}
-{{ code }}
-{% endfor %}
+Your backup codes were shown on the page where you turned it on. They are not in this email.
 
-These codes can be used once each if you lose access to your authenticator app.
+If you did not turn this on, someone else has access to your account. Contact your administrator.
 
 Enabled from IP: {{ ip_address }}
 Time: {{ timestamp }}
@@ -453,6 +439,10 @@ def _mask_email(address: str) -> str:
 #
 # Email Service Class
 #
+
+class EmailDeliveryUnconfirmed(RuntimeError):
+    """The transport lost its reply while submitting a message; acceptance is unknown."""
+
 
 class EmailService:
     """
@@ -580,6 +570,7 @@ class EmailService:
         attachments: Optional[list[dict[str, Any]]] = None,
         *,
         redact_mock_tokens: bool = False,
+        raise_on_uncertain_delivery: bool = False,
         _template: Optional[str] = None,
     ) -> bool:
         """
@@ -593,6 +584,7 @@ class EmailService:
             from_email: Sender email (uses default if not provided)
             attachments: List of attachments
             redact_mock_tokens: Whether mock transport should redact token-bearing content
+            raise_on_uncertain_delivery: Raise EmailDeliveryUnconfirmed if SMTP acceptance cannot be determined.
             _template: Internal hint identifying the email template (for delivery tracking)
 
         Returns:
@@ -601,15 +593,26 @@ class EmailService:
         from_email = from_email or self.default_sender
 
         if self.provider == "mock":
-            result = await self._send_mock_email(
-                to_email,
-                subject,
-                html_body,
-                text_body,
-                from_email,
-                attachments,
-                redact_mock_tokens=redact_mock_tokens,
-            )
+            try:
+                result = await self._send_mock_email(
+                    to_email,
+                    subject,
+                    html_body,
+                    text_body,
+                    from_email,
+                    attachments,
+                    redact_mock_tokens=redact_mock_tokens,
+                )
+            except Exception:
+                # Local output errors may contain private mailbox paths or message content.
+                self._record_delivery(
+                    recipient=to_email,
+                    subject=subject,
+                    template=_template,
+                    status="failed",
+                    error="Mock email delivery failed",
+                )
+                raise
             self._record_delivery(
                 recipient=to_email,
                 subject=subject,
@@ -622,6 +625,14 @@ class EmailService:
                 result = await self._send_smtp_email(
                     to_email, subject, html_body, text_body, from_email, attachments
                 )
+            except EmailDeliveryUnconfirmed:
+                self._record_delivery(
+                    recipient=to_email, subject=subject, template=_template, status="unconfirmed",
+                    error="SMTP acceptance could not be confirmed",
+                )
+                if raise_on_uncertain_delivery:
+                    raise
+                return False
             except Exception as exc:
                 self._record_delivery(
                     recipient=to_email,
@@ -886,6 +897,8 @@ class EmailService:
             logger.info("Email sent successfully to {}", _mask_email(to_email))
             return True
 
+        except EmailDeliveryUnconfirmed:
+            raise
         except Exception as e:
             smtp_code = getattr(e, "smtp_code", None)
             logger.error(
@@ -898,14 +911,28 @@ class EmailService:
 
     def _deliver_smtp_message(self, message: MIMEMultipart) -> None:
         """Blocking SMTP delivery executed in a worker thread."""
-        with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=SMTP_TIMEOUT_SECONDS) as server:
-            if self.smtp_use_tls:
-                server.starttls()
+        phase = "connecting"
+        try:
+            with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=SMTP_TIMEOUT_SECONDS) as server:
+                if self.smtp_use_tls:
+                    server.starttls()
+                if self.smtp_username and self.smtp_password:
+                    server.login(self.smtp_username, self.smtp_password)
 
-            if self.smtp_username and self.smtp_password:
-                server.login(self.smtp_username, self.smtp_password)
-
-            server.send_message(message)
+                phase = "submitting"
+                try:
+                    server.send_message(message)
+                except (smtplib.SMTPRecipientsRefused, smtplib.SMTPResponseException, smtplib.SMTPNotSupportedError):
+                    phase = "rejected"
+                    raise
+                phase = "accepted"
+        except OSError:
+            # SMTP acknowledged DATA before the context manager attempted QUIT.
+            if phase == "accepted":
+                return
+            if phase == "submitting":
+                raise EmailDeliveryUnconfirmed("SMTP acceptance could not be confirmed") from None
+            raise
 
     async def send_password_reset_email(
         self,
@@ -1173,15 +1200,14 @@ class EmailService:
         self,
         to_email: str,
         username: str,
-        backup_codes: list[str],
         ip_address: str = "Unknown"
     ) -> bool:
-        """Send MFA enabled notification with backup codes"""
+        """Send the notice that MFA was turned on. It carries no backup codes: a mailbox is not a place to keep
+        them, and they are shown once on the page that turned MFA on (TASK-15901)."""
 
         template_data = {
             "app_name": self.app_name,
             "username": username,
-            "backup_codes": backup_codes,
             "ip_address": ip_address,
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         }

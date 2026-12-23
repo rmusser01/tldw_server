@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, cleanup } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import BillingAnalyticsPage from '../page';
 import { api } from '@/lib/api-client';
 
@@ -123,6 +124,19 @@ describe('BillingAnalyticsPage', () => {
     render(<BillingAnalyticsPage />);
 
     expect(await screen.findByText('Payment service unavailable')).toBeInTheDocument();
+  });
+
+  it('offers retry after an unavailable ledger and shows measured zero only after a successful read', async () => {
+    apiMock.getBillingAnalytics.mockRejectedValueOnce(new Error('Billing analytics unavailable'));
+    apiMock.getBillingAnalytics.mockResolvedValue({ ...sampleAnalytics, mrr_cents: 0, subscriber_count: 0, active_count: 0, plan_distribution: [] });
+    const user = userEvent.setup();
+    render(<BillingAnalyticsPage />);
+    await screen.findByText('Billing analytics unavailable');
+    expect(screen.queryByText('Subscribers')).toBeNull();
+    expect(screen.queryByText('$0.00/mo')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('$0.00/mo')).toBeInTheDocument();
+    expect(api.getBillingAnalytics).toHaveBeenCalledTimes(2);
   });
 
   it('renders plan distribution bars', async () => {

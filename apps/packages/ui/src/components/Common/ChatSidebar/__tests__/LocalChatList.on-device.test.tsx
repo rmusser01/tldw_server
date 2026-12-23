@@ -334,6 +334,8 @@ it("does not reuse a warm unqualified history page", async () => {
   expect(io.page.mock.calls.at(-1)?.[2]).toMatchObject({ profileId: "P" });
 });
 it("distinguishes an initial read failure and retries the same query", async () => {
+  // Keep account verification from changing the key during this local-only retry.
+  io.resolve.mockReturnValue(deferred<unknown>().promise);
   io.page.mockRejectedValue(new Error("storage unavailable"));
   mount();
   expect(await screen.findByRole("alert")).toHaveTextContent(

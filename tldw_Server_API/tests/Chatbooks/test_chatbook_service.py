@@ -131,6 +131,8 @@ def test_conversation_pipeline_omits_and_distrusts_local_startup(service: Chatbo
             assert forbidden not in json.dumps(content.conversations).encode()
 
         payload = json.loads(encoded)
+        # Import it as a chat from another device: with its own id it would be a conflict here.
+        payload["id"] = "startup-boundary-from-another-device"
         payload["name"] = "Imported startup boundary"
         payload["assistant_startup"] = {
             "schema_version": 1, "source": "workspace_default",
@@ -1985,6 +1987,7 @@ class TestGap6BinaryLimitTruncationMetadata:
     ("total", "successful", "failed", "skipped", "expected"),
     [
         (2, 1, 1, 0, (False, "Import incomplete: 1/2 items failed; 1 imported, 0 skipped")),
+        (2, 0, 1, 1, (False, "Import incomplete: 1/2 items failed; 0 imported, 1 skipped")),
         (2, 2, 0, 0, (True, "Successfully imported 2/2 items")),
         (0, 0, 0, 0, (True, "Import completed: No items to import")),
         (2, 0, 0, 2, (True, "Import completed: All 2 items were skipped")),

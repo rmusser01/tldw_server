@@ -40,7 +40,7 @@ import {
   getRouteCommandPaletteLabel
 } from "@/routes/route-metadata"
 import { ADMIN_MODULES } from "@/components/Option/Admin/admin-modules"
-import { CLAIMS_REVIEW_PATH, RESEARCH_WORKSPACE_PATH } from "@/routes/route-paths"
+import { CHAT_PATH, CLAIMS_REVIEW_PATH, RESEARCH_WORKSPACE_PATH } from "@/routes/route-paths"
 import { searchSettings } from "@/data/settings-index"
 import { NEW_NOTE_PATH, buildNewNotePath } from "@/routes/hooks/useNotesRouteAddress"
 import { cn } from "@/libs/utils"
@@ -51,6 +51,7 @@ import {
 } from "./command-palette-focus"
 import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
 import { requestSettingsNavigation } from "@/utils/settings-return"
+import { describeCommandPaletteSearchFailures } from "@/utils/server-error-message"
 import {
   type CommandPaletteContentProvider,
   useCommandPaletteContentResults
@@ -158,6 +159,10 @@ export function CommandPalette({
   const isSidepanel = scope === "sidepanel"
   const shortcutEnabled = location.pathname !== RESEARCH_WORKSPACE_PATH
   const { shortcuts: configuredShortcuts } = useShortcutConfig()
+  // Each surface advertises only its own keys (W5-9). Ctrl+E (chat with the
+  // current page) and Alt+W are bound in the side panel alone; on the full
+  // page /chat binds Mod+E to Switch model instead.
+  const switchModelKeyBound = !isSidepanel && location.pathname === CHAT_PATH
 
   const rememberFocusBeforeOpen = useCallback(
     (incoming?: PaletteFocusRequest) => {
@@ -313,6 +318,82 @@ export function CommandPalette({
         category: "navigation",
         keywords: ["playground", "conversation"],
       },
+      ...(!isSidepanel
+        ? [
+            {
+              id: "action-chat-agent-mode",
+              label: t("common:commandPalette.openAgentChat", "Open Chat in Agent Mode"),
+              description: t(
+                "common:commandPalette.openAgentChatDesc",
+                "Open /chat with workspace binding, changes, terminal, and fleet workbench"
+              ),
+              icon: <MessageSquare className="size-4" />,
+              action: () => navigate("/chat?mode=agent"),
+              category: "action" as const,
+              keywords: ["agent", "acp", "workspace", "console", "workbench"],
+            },
+            {
+              id: "action-chat-workbench-terminal",
+              label: t("common:commandPalette.openChatTerminal", "Open Workspace Terminal"),
+              description: t(
+                "common:commandPalette.openChatTerminalDesc",
+                "Open persistent User CLI terminal tab in /chat"
+              ),
+              icon: <MessageSquare className="size-4" />,
+              action: () => {
+                if (typeof window !== "undefined") {
+                  window.dispatchEvent(
+                    new CustomEvent("tldw:open-workbench-tab", {
+                      detail: { tab: "terminal" },
+                    })
+                  )
+                }
+              },
+              category: "action" as const,
+              keywords: ["terminal", "cli", "pty", "shell"],
+            },
+            {
+              id: "action-chat-workbench-changes",
+              label: t("common:commandPalette.openChatChanges", "View Agent Turn Changes"),
+              description: t(
+                "common:commandPalette.openChatChangesDesc",
+                "Inspect per-turn file diffs, feedback, and guarded undo"
+              ),
+              icon: <MessageSquare className="size-4" />,
+              action: () => {
+                if (typeof window !== "undefined") {
+                  window.dispatchEvent(
+                    new CustomEvent("tldw:open-workbench-tab", {
+                      detail: { tab: "changes" },
+                    })
+                  )
+                }
+              },
+              category: "action" as const,
+              keywords: ["changes", "diff", "undo", "review"],
+            },
+            {
+              id: "action-chat-workbench-fleet",
+              label: t("common:commandPalette.openChatFleet", "Open Subagent Fleet & Worktrees"),
+              description: t(
+                "common:commandPalette.openChatFleetDesc",
+                "Inspect parallel subagent runs, spend, and Git worktrees"
+              ),
+              icon: <MessageSquare className="size-4" />,
+              action: () => {
+                if (typeof window !== "undefined") {
+                  window.dispatchEvent(
+                    new CustomEvent("tldw:open-workbench-tab", {
+                      detail: { tab: "fleet" },
+                    })
+                  )
+                }
+              },
+              category: "action" as const,
+              keywords: ["fleet", "subagent", "worktree", "parallel"],
+            },
+          ]
+        : []),
       ...(!isSidepanel ? ([
         {
           id: "nav-knowledge",
@@ -493,7 +574,9 @@ export function CommandPalette({
               ) : (
                 <Search className="size-4" />
               ),
-              shortcut: toCommandShortcut(configuredShortcuts.toggleChatMode),
+              shortcut: isSidepanel
+                ? toCommandShortcut(configuredShortcuts.toggleChatMode)
+                : undefined,
               action: () => {
                 onToggleRag()
                 setOpen(false)
@@ -518,7 +601,9 @@ export function CommandPalette({
                 "Search the internet"
               ),
               icon: <Globe className="size-4" />,
-              shortcut: toCommandShortcut(configuredShortcuts.toggleWebSearch),
+              shortcut: isSidepanel
+                ? toCommandShortcut(configuredShortcuts.toggleWebSearch)
+                : undefined,
               action: () => {
                 onToggleWebSearch()
                 setOpen(false)
@@ -553,6 +638,9 @@ export function CommandPalette({
               id: "action-switch-model",
               label: t("common:commandPalette.switchModel", "Switch Model"),
               icon: <BrainCircuit className="size-4" />,
+              shortcut: switchModelKeyBound
+                ? buildShortcut("e", "meta")
+                : undefined,
               action: () => {
                 onSwitchModel()
                 setOpen(false)
@@ -633,7 +721,8 @@ export function CommandPalette({
     onSearchHistory,
     onSwitchChat,
     sidepanelChats,
-    isSidepanel
+    isSidepanel,
+    switchModelKeyBound
   ])
 
   // Convert settings to commands
@@ -907,12 +996,10 @@ export function CommandPalette({
     note: t("common:commandPalette.categoryNotes", "Notes"),
   }
 
-  // Chats and notes are still being searched, or could not be.
+  // Keep the recovery status below any results that came back.
   const contentStatus = contentResults.pending
     ? t("common:commandPalette.searchingContent", "Searching chats and notes…")
-    : contentResults.failed
-      ? t("common:commandPalette.contentSearchFailed", "Chats and notes could not be searched.")
-      : null
+    : describeCommandPaletteSearchFailures(contentResults.failures, t) || null
 
   const modalContent = (
     <div ref={paletteRootRef}>

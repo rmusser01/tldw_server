@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js"
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js"
+import type { HistorySelectionReference } from "@/hooks/chat/useHistorySelection"
 import type {
   CompareHistorySelectionV1, HistoryEditTargetV1, HistoryCursorV1, HistoryNodeV1, HistoryResolutionV1,
   HistorySelectedContentV1, HistorySelectionSnapshotV1, HistorySelectionV1, HistoryViewSelectionV1
@@ -10,6 +11,58 @@ export class HistorySelectionError extends Error {
     super(code)
     this.name = "HistorySelectionError"
   }
+}
+
+/** Only a scoped address crosses the extension full-page URL. */
+export type HistorySelectionHandoff = HistorySelectionReference & {
+  owner_kind: "local" | "native"
+}
+
+export const parseHistorySelectionHandoff = (
+  search: string
+): HistorySelectionHandoff | null => {
+  const value = new URLSearchParams(search.replace(/^.*\?/, "")).get(
+    "historySelection"
+  )
+  if (!value) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch {
+    throw new Error("invalid_history_reference")
+  }
+  const keys = [
+    "profile_id",
+    "client_session_id",
+    "owner_key",
+    "conversation_id",
+    "owner_kind"
+  ]
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+    throw new Error("invalid_history_reference")
+  const fields = parsed as Record<string, unknown>
+  if (
+    Object.keys(fields).some(
+      (key) => !keys.includes(key) && key !== "pending_confirmation_reference"
+    ) ||
+    keys.some((key) => typeof fields[key] !== "string" || !fields[key]) ||
+    (fields.owner_kind !== "local" && fields.owner_kind !== "native")
+  )
+    throw new Error("invalid_history_reference")
+  const pointer = (parsed as HistorySelectionReference)
+    .pending_confirmation_reference
+  if (
+    pointer !== undefined &&
+    (!pointer ||
+      typeof pointer !== "object" ||
+      Array.isArray(pointer) ||
+      Object.keys(pointer).length !== 3 ||
+      ["client_session_id", "view_session_id", "projection_id"].some(
+        (key) => typeof pointer[key] !== "string" || !pointer[key]
+      ))
+  )
+    throw new Error("invalid_history_reference")
+  return parsed as HistorySelectionHandoff
 }
 
 /** Owner keys minted by this client's local H1 authority (db/dexie/history-selection.ts). */
@@ -63,6 +116,64 @@ export const latestHistoryTipId = (
     if (!parents.has(nodes[index].id)) return nodes[index].id
   }
   return null
+}
+
+/**
+ * Resolve the latest leaf descendant of `nodeId` in owner order (descending
+ * through the subtree so switching sibling branches loads the full branch
+ * continuation instead of truncating descendants). Returns `nodeId` when it
+ * already has no children.
+ */
+export const latestDescendantLeafId = (
+  nodes: readonly Pick<HistoryNodeV1, "id" | "parent_id">[],
+  nodeId: string
+): string => {
+  const childrenByParent = new Map<string, string[]>()
+  for (const node of nodes) {
+    if (!node.parent_id) continue
+    const list = childrenByParent.get(node.parent_id)
+    if (list) list.push(node.id)
+    else childrenByParent.set(node.parent_id, [node.id])
+  }
+  const visited = new Set<string>([nodeId])
+  const stack: string[] = [nodeId]
+  const reachable = new Set<string>([nodeId])
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    const children = childrenByParent.get(current) || []
+    for (const childId of children) {
+      if (visited.has(childId)) continue
+      visited.add(childId)
+      reachable.add(childId)
+      stack.push(childId)
+    }
+  }
+  for (let index = nodes.length - 1; index >= 0; index--) {
+    const candidate = nodes[index]
+    if (!reachable.has(candidate.id)) continue
+    if ((childrenByParent.get(candidate.id)?.length ?? 0) === 0) {
+      return candidate.id
+    }
+  }
+  return nodeId
+}
+
+/**
+ * Determine whether the active history cursor is viewing a branch or rewind
+ * point earlier than the conversation's latest settled tip.
+ */
+export const isViewingNonLatestHistoryTip = (
+  nodes: readonly Pick<HistoryNodeV1, "id" | "parent_id">[],
+  cursor: HistoryCursorV1 | null | undefined
+): { isNonLatest: boolean; latestTipId: string | null } => {
+  const latestTipId = latestHistoryTipId(nodes)
+  if (!latestTipId || !cursor) {
+    return { isNonLatest: false, latestTipId }
+  }
+  if (cursor.kind === "after_message" && cursor.message_id === latestTipId) {
+    return { isNonLatest: false, latestTipId }
+  }
+  return { isNonLatest: true, latestTipId }
 }
 
 /** Resolve only explicit parent IDs. Source order, content and timestamps have no authority. */

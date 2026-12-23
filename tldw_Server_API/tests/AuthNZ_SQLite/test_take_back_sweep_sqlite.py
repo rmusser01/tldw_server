@@ -504,7 +504,7 @@ async def test_the_sweeps_loops_cross_pages_and_leave_other_owners_rows(lock_db,
 
     report = await _take_back(lock_db)
 
-    assert report.not_checked == set() and report.removed["webhook_retry"] == 6  # three retry rows, three dispatches
+    assert report.not_checked == set() and report.removed["webhook_retry"] == 7  # three retry rows, four dispatches
     kinds = [p.kind for p in report.paused]
     assert (kinds.count("workflow_schedule"), kinds.count("scheduled_task"), kinds.count("workflow_run")) == (2, 3, 3)
     assert [s.enabled for s in _schedules(uid)] == [False, False, False]
@@ -519,10 +519,12 @@ async def test_the_sweeps_loops_cross_pages_and_leave_other_owners_rows(lock_db,
     meetings = MeetingsDatabase.for_user(uid)
     try:
         after = sorted((was, meetings.get_integration_dispatch(dispatch_id=d)["status"]) for d, was in dispatches.items())
+        claimable = meetings.claim_due_integration_dispatches(user_id=uid)
     finally:
         meetings.close_connection()
-    # a dispatch a worker has claimed is left to it
-    assert after == [("processing", "processing"), ("queued", "failed"), ("queued", "failed"), ("retrying", "failed")]
+    # a claimed dispatch is failed too
+    assert after == [("processing", "failed"), ("queued", "failed"), ("queued", "failed"), ("retrying", "failed")]
+    assert claimable == []  # nothing is left for the webhook worker to send after the unlock
 
 
 def test_a_step_told_to_stop_changes_nothing(lock_db):
@@ -535,6 +537,14 @@ def test_a_step_told_to_stop_changes_nothing(lock_db):
         wf.enqueue_webhook_dlq(tenant_id="default", run_id="mine", url="https://hooks.example.test/x", body={})
     finally:
         wf.close()
+    meetings = MeetingsDatabase.for_user(uid)
+    try:
+        session_id = meetings.create_session(title="standup", meeting_type="standup")
+        dispatch = meetings.record_integration_dispatch(
+            session_id=session_id, integration_type="webhook", status="queued", payload_json={}
+        )
+    finally:
+        meetings.close_connection()
     stopped.set()
 
     for step in (take_back_sweep.pause_workflow_schedules, take_back_sweep.pause_scheduled_tasks,
@@ -547,7 +557,12 @@ def test_a_step_told_to_stop_changes_nothing(lock_db):
         left = (wf.get_run("mine").status, len(wf.list_webhook_dlq_all()))
     finally:
         wf.close()
-    assert (found, dropped, left) == ([], 0, ("running", 1))
+    meetings = MeetingsDatabase.for_user(uid)
+    try:
+        dispatch_status = meetings.get_integration_dispatch(dispatch_id=dispatch)["status"]
+    finally:
+        meetings.close_connection()
+    assert (found, dropped, left, dispatch_status) == ([], 0, ("running", 1), "queued")
     assert sorted(s.enabled for s in _schedules(uid)) == [False, True, True]
     assert (_definition(uid).lifecycle, _triggers(uid)[0]["enabled"]) == ("configured", 1)
 

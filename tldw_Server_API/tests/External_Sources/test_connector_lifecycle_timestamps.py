@@ -62,6 +62,7 @@ async def sync_lifecycle(db):
     app = FastAPI()
     app.include_router(api.router)
     app.dependency_overrides[api.get_db_transaction] = lambda: db
+    app.dependency_overrides[api.get_login_db_connection] = lambda: db
     app.dependency_overrides[api.get_auth_principal] = lambda: SimpleNamespace(user_id=42)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         result = await client.get("/connectors/sources/72/sync")

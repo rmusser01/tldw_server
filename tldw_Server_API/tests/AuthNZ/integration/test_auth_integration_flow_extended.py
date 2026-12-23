@@ -1,42 +1,19 @@
-import types
-import sys
-import importlib
-import json
+from contextlib import asynccontextmanager
 
 import pytest
 from fastapi.testclient import TestClient
 
-from tldw_Server_API.tests.helpers.app_main_state import reload_app_main
-
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture
-def stub_mfa_module(monkeypatch):
-    """A stub ``mfa_service`` in ``sys.modules`` for one test, removed at teardown.
-
-    Left in place it makes every later test's MFA lookup fail, so MFA sign-in never asks for a second
-    factor (TASK-15679).
-    """
-
-    class _StubMFA:
-        def generate_secret(self) -> str:
-            return "IGNORED"
-
-    mfa_stub_mod = types.ModuleType("mfa_service")
-    mfa_stub_mod.get_mfa_service = lambda: _StubMFA()
-    monkeypatch.setitem(sys.modules, "tldw_Server_API.app.core.AuthNZ.mfa_service", mfa_stub_mod)
-
-
 @pytest.mark.asyncio
-async def test_reset_password_integration_success(monkeypatch, stub_mfa_module):
-    """End-to-end reset-password via dependency overrides of JWT and DB.
+async def test_reset_password_integration_success(monkeypatch):
+    """End-to-end reset-password via dependency overrides of the DB and password service.
 
     - Uses the real JWTService to mint/verify a reset token
     - Overrides DB transaction to accept queries
     - Forces Postgres code path in the endpoint for simpler branches
     - Overrides password service to accept and hash new password
-    - The MFA import path is stubbed (stub_mfa_module) before the app reload
     """
     monkeypatch.setenv("AUTH_MODE", "multi_user")
     monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-for-testing-only-needs-32-chars-minimum")
@@ -45,13 +22,9 @@ async def test_reset_password_integration_success(monkeypatch, stub_mfa_module):
     reset_settings()
     app_services().jwt_service = None
 
-    # Reload a fresh app instance (router mounts use the stubbed module)
-    app = reload_app_main().app
-
     # Force Postgres branch inside endpoint
     import tldw_Server_API.app.api.v1.endpoints.auth as auth
-    # Ensure we have the freshest route definitions (reflecting any code changes)
-    auth = importlib.reload(auth)
+    from tldw_Server_API.app.main import app
 
     async def _is_pg() -> bool:
         return True
@@ -73,7 +46,7 @@ async def test_reset_password_integration_success(monkeypatch, stub_mfa_module):
 
         async def execute(self, *args, **kwargs):
             class _C:
-                rowcount = 1
+                rowcount = 1  # the reset's compare-and-set on the token claims one row
 
                 async def fetchone(self):
                     return (1, None)
@@ -81,6 +54,11 @@ async def test_reset_password_integration_success(monkeypatch, stub_mfa_module):
 
         async def commit(self):
             return True
+
+        @asynccontextmanager
+        async def transaction(self):
+            # The reset signs sessions out on the request's connection (TASK-15682).
+            yield self
 
     from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_db_transaction
 
@@ -129,7 +107,7 @@ async def test_reset_password_integration_success(monkeypatch, stub_mfa_module):
 async def test_mfa_setup_verify_disable_integration(isolated_test_environment, test_user, monkeypatch):
     """Integration test for MFA endpoints using stubbed MFA + email services.
 
-    - Stubs MFA service via sys.modules before reload (avoids optional deps)
+    - Stubs the MFA service through auth._get_mfa_service (avoids optional deps)
     - Stubs email service for verify step
     - Overrides get_auth_principal to provide the caller
     """
@@ -163,12 +141,12 @@ async def test_mfa_setup_verify_disable_integration(isolated_test_environment, t
             self.last_backup_codes = list(backup_codes)
             return True
 
-        async def disable_mfa(self, user_id: int) -> bool:
+        async def disable_mfa(self, user_id: int, *, conn=None) -> bool:
             return True
 
     # Patch email service used by verify
     class _StubEmail:
-        async def send_mfa_enabled_email(self, to_email: str, username: str, backup_codes, ip_address: str):
+        async def send_mfa_enabled_email(self, to_email: str, username: str, ip_address: str):
             return True
 
     import tldw_Server_API.app.api.v1.endpoints.auth as auth

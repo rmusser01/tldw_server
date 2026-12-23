@@ -10,6 +10,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from loguru import logger
 
+import tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo as _orgs_teams_repo
+import tldw_Server_API.app.core.Billing.subscription_service as _subscription_service
+import tldw_Server_API.app.services.admin_budgets_service as _admin_budgets_service
+import tldw_Server_API.app.services.budget_audit_service as _budget_audit_service
+import tldw_Server_API.app.services.org_invite_service as _org_invite_service
 from tldw_Server_API.app.api.v1.API_Deps.Audit_DB_Deps import (
     get_or_create_audit_service_for_user_id,
 )
@@ -25,7 +30,6 @@ from tldw_Server_API.app.api.v1.API_Deps.org_deps import (
     require_org_membership,
     require_org_owner,
 )
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas.admin_schemas import (
     OrgBudgetItem,
     OrgBudgetSelfUpdateRequest,
@@ -54,6 +58,7 @@ from tldw_Server_API.app.api.v1.schemas.org_team_schemas import (
     TeamResponse,
     TeamUpdateRequest,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
 from tldw_Server_API.app.core.AuthNZ.exceptions import (
@@ -81,11 +86,6 @@ from tldw_Server_API.app.services.admin_budgets_service import (
     list_org_budgets as svc_list_org_budgets,
 )
 from tldw_Server_API.app.services.registration_service import RegistrationService
-import tldw_Server_API.app.core.AuthNZ.repos.orgs_teams_repo as _orgs_teams_repo
-import tldw_Server_API.app.core.Billing.subscription_service as _subscription_service
-import tldw_Server_API.app.services.admin_budgets_service as _admin_budgets_service
-import tldw_Server_API.app.services.budget_audit_service as _budget_audit_service
-import tldw_Server_API.app.services.org_invite_service as _org_invite_service
 
 router = APIRouter(
     prefix="/orgs",
@@ -266,38 +266,13 @@ async def get_org(
     db_pool = await get_db_pool()
     repo = _orgs_teams_repo.AuthnzOrgsTeamsRepo(db_pool=db_pool)
 
-    # Get org
-    all_orgs, _ = await repo.list_organizations(limit=1000, offset=0)
-    org = next((o for o in all_orgs if o["id"] == ctx.org_id), None)
-
-    if not org:
+    org = await repo.get_organization_detail(ctx.org_id)
+    if org is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Organization not found",
         )
-
-    # Get member count
-    members = await repo.list_org_members(org_id=ctx.org_id, limit=1000)
-    member_count = len(members)
-
-    # Get team count (we need a method for this)
-    from tldw_Server_API.app.services.admin_orgs_service import list_teams_by_org as svc_list_teams
-
-    teams = await svc_list_teams(ctx.org_id)
-    team_count = len(teams) if teams else 0
-
-    return OrgDetailResponse(
-        id=org["id"],
-        name=org["name"],
-        slug=org.get("slug"),
-        owner_user_id=org.get("owner_user_id"),
-        is_active=org.get("is_active", True),
-        created_at=org.get("created_at"),
-        updated_at=org.get("updated_at"),
-        member_count=member_count,
-        team_count=team_count,
-        user_role=ctx.role,
-    )
+    return OrgDetailResponse(**org, user_role=ctx.role)
 
 
 @router.patch(

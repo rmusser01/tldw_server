@@ -192,7 +192,7 @@ const renderChatPane = () =>
     </MemoryRouter>
   )
 
-describe("ChatPane Stage 4 lorebook activity", () => {
+describe("ChatPane Stage 4 lorebook activity exclusion (ADR-145)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     connectionStoreState.state.phase = ConnectionPhase.CONNECTED
@@ -225,81 +225,13 @@ describe("ChatPane Stage 4 lorebook activity", () => {
     mockGetWorkspaceChatSession.mockReturnValue(null)
   })
 
-  it("renders turn-level lorebook activity from diagnostics data", async () => {
-    tldwClientMock.getChatLorebookDiagnostics.mockResolvedValueOnce({
-      chat_id: "server-chat-a",
-      total_turns_with_diagnostics: 5,
-      turns: [
-        {
-          turn_number: 12,
-          message_preview: "Assistant summary for turn 12",
-          diagnostics: [{ entry_id: 1 }, { entry_id: 2 }]
-        },
-        {
-          turn_number: 11,
-          message_preview: "Assistant summary for turn 11",
-          diagnostics: [{ entry_id: 3 }]
-        }
-      ],
-      page: 1,
-      size: 8
-    })
-
+  it("does not poll or render roleplay Lorebook Activity in Research Chat", () => {
     renderChatPane()
 
-    expect(await screen.findByText("Lorebook Activity")).toBeInTheDocument()
-    expect(await screen.findByText("Turn 12: 2 entries fired")).toBeInTheDocument()
-    expect(screen.getByText("Assistant summary for turn 12")).toBeInTheDocument()
+    expect(screen.queryByText("Lorebook Activity")).not.toBeInTheDocument()
     expect(
-      screen.getByText("Showing 2 of 5 turns with diagnostics.")
-    ).toBeInTheDocument()
-  })
-
-  it("hides detailed diagnostics when diagnostics API is forbidden", async () => {
-    tldwClientMock.getChatLorebookDiagnostics.mockRejectedValueOnce(
-      new Error("403 forbidden")
-    )
-
-    renderChatPane()
-
-    expect(
-      await screen.findByText("Lorebook activity is unavailable for this account.")
-    ).toBeInTheDocument()
-  })
-
-  it("caps rendered turn cards for long diagnostic responses", async () => {
-    const diagnosticsResponse = {
-      chat_id: "server-chat-a",
-      total_turns_with_diagnostics: 120,
-      turns: Array.from({ length: 120 }, (_, index) => ({
-        turn_number: index + 1,
-        message_preview: `Preview ${index + 1}`,
-        diagnostics: [{ entry_id: index + 1 }]
-      })),
-      page: 1,
-      size: 8
-    }
-    const diagnosticsDeferred = createDeferred<typeof diagnosticsResponse>()
-    tldwClientMock.getChatLorebookDiagnostics.mockReturnValueOnce(
-      diagnosticsDeferred.promise
-    )
-
-    renderChatPane()
-
-    expect(
-      await screen.findByText("Loading lorebook activity…")
-    ).toBeInTheDocument()
-    expect(screen.queryAllByText(/entries fired/)).toHaveLength(0)
-
-    diagnosticsDeferred.resolve(diagnosticsResponse)
-
-    const turnCards = await screen.findAllByText(/entries fired/)
-    expect(turnCards).toHaveLength(8)
-    expect(
-      screen.queryByText("Loading lorebook activity…")
+      screen.queryByRole("link", { name: "Open full lorebook diagnostics" })
     ).not.toBeInTheDocument()
-    expect(
-      screen.getByText("Showing 8 of 120 turns with diagnostics.")
-    ).toBeInTheDocument()
+    expect(tldwClientMock.getChatLorebookDiagnostics).not.toHaveBeenCalled()
   })
 })

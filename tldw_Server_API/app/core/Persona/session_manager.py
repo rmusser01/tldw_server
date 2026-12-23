@@ -1,10 +1,14 @@
-"""
-Persona Session Manager (scaffold)
+"""Track owned Persona session activity, pending plans and recent turns.
 
-Tracks persona sessions: session_id, user, persona, recent turns.
+Activity exactly one TTL old is still live, matching durable transcripts (ADR-091).
+Turn metadata defaults to 4,096 serialized ASCII JSON characters (minimum 32),
+plus at most 512 characters for retention diagnostics. Oversized inputs retain
+counts and up to 32 key names whose escaped list fits the payload budget.
 """
+
 from __future__ import annotations
 
+import heapq
 import json
 import uuid
 from dataclasses import dataclass, field
@@ -39,6 +43,11 @@ def _normalize_turn_metadata(
     *,
     max_chars: int,
 ) -> tuple[dict[str, Any], bool, int]:
+    """Keep ordinary metadata or summarize oversized payloads within the key budget.
+
+    The JSON-escaped list of retained names fits the payload limit. Counts and
+    retention flags share the fixed diagnostic allowance in ADR-091.
+    """
     if isinstance(metadata, dict):
         payload: dict[str, Any] = dict(metadata)
     elif metadata is None:
@@ -57,7 +66,15 @@ def _normalize_turn_metadata(
     if original_length <= safe_limit:
         return payload, False, original_length
 
-    retained_keys = sorted(str(key) for key in payload.keys())[:32]
+    retained_keys: list[str] = []
+    remaining = safe_limit - len("[]")
+    for key in heapq.nsmallest(32, (str(key) for key in payload)):
+        if len(key) > remaining:
+            continue
+        cost = len(json.dumps(key, ensure_ascii=True)) + (2 if retained_keys else 0)
+        if cost <= remaining:
+            retained_keys.append(key)
+            remaining -= cost
     return (
         {
             "_truncated": True,
@@ -141,6 +158,8 @@ class SessionManager:
         max_turn_metadata_chars: int = 4_096,
     ):
         self._sessions: dict[str, Session] = {}
+        self._by_owner: dict[str, dict[str, Session]] = {}
+        self._expiry_heap: list[tuple[datetime, str]] = []
         self._lock = RLock()
         self._max_turns_per_session = max(1, int(max_turns_per_session))
         self._max_pending_plans_per_session = max(1, int(max_pending_plans_per_session))
@@ -149,19 +168,56 @@ class SessionManager:
         self._max_turn_content_chars = max(16, int(max_turn_content_chars))
         self._max_turn_metadata_chars = max(32, int(max_turn_metadata_chars))
 
-    @staticmethod
-    def _touch_session(session: Session) -> None:
-        session.updated_at = datetime.now(timezone.utc)
+    def _bound_expiry_heap_locked(self) -> None:
+        """Discard stale checkpoints left by cap eviction, ID reuse or clock rollback."""
+        if len(self._expiry_heap) > 2 * len(self._sessions):
+            self._expiry_heap = [(s.updated_at, s.session_id) for s in self._sessions.values()]
+            heapq.heapify(self._expiry_heap)
 
-    def _prune_expired_sessions_locked(self) -> None:
+    def _touch_session(self, session: Session) -> None:
+        now = datetime.now(timezone.utc)
+        previous = session.updated_at
+        session.updated_at = now
+        # Forward activity can wait for the existing checkpoint. Only a clock
+        # rollback can bring the expiry deadline forward.
+        if now < previous:
+            heapq.heappush(self._expiry_heap, (now, session.session_id))
+            self._bound_expiry_heap_locked()
+
+    def _remove_session_locked(self, session: Session) -> None:
+        """Drop the runtime identity and its owner membership together."""
+        del self._sessions[session.session_id]
+        owned = self._by_owner[session.user_id]
+        del owned[session.session_id]
+        if not owned:
+            del self._by_owner[session.user_id]
+
+    def _prune_expired_sessions_locked(self) -> datetime:
+        """Revisit only due checkpoints and return the durable store's strict cutoff."""
         cutoff = datetime.now(timezone.utc) - timedelta(seconds=self._session_ttl_seconds)
-        expired = [
-            session_id
-            for session_id, session in self._sessions.items()
-            if session.updated_at < cutoff
-        ]
-        for session_id in expired:
-            self._sessions.pop(session_id, None)
+        while self._expiry_heap and self._expiry_heap[0][0] < cutoff:
+            _, session_id = heapq.heappop(self._expiry_heap)
+            session = self._sessions.get(session_id)
+            if session is None:
+                continue
+            if session.updated_at < cutoff:
+                self._remove_session_locked(session)
+            else:
+                # A turn, explicit resume or replacement advanced this session.
+                heapq.heappush(self._expiry_heap, (session.updated_at, session_id))
+        self._bound_expiry_heap_locked()
+        return cutoff
+
+    def _active_session_locked(self, session_id: str | None, *, cutoff: datetime | None = None) -> Session | None:
+        """Check the requested mutable session even if its checkpoint is still in the future."""
+        if cutoff is None:
+            cutoff = self._prune_expired_sessions_locked()
+        session = self._sessions.get(session_id) if session_id is not None else None
+        if session is not None and session.updated_at < cutoff:
+            self._remove_session_locked(session)
+            self._bound_expiry_heap_locked()
+            return None
+        return session
 
     def _trim_turns_locked(self, session: Session) -> None:
         if len(session.turns) > self._max_turns_per_session:
@@ -183,31 +239,22 @@ class SessionManager:
         for plan_id in drop_ids:
             session.pending_plans.pop(plan_id, None)
 
-    def _enforce_user_session_cap_locked(self, user_id: str) -> None:
-        user_sessions = [
-            session
-            for session in self._sessions.values()
-            if session.user_id == user_id
-        ]
-        if len(user_sessions) <= self._max_sessions_per_user:
+    def _enforce_user_session_cap_locked(self, user_id: str, *, keep_session_id: str) -> None:
+        owned = self._by_owner[user_id]
+        if len(owned) <= self._max_sessions_per_user:
             return
-        user_sessions.sort(key=lambda s: s.updated_at, reverse=True)
-        keep_ids = {session.session_id for session in user_sessions[: self._max_sessions_per_user]}
-        drop_ids = [
-            session.session_id
-            for session in user_sessions[self._max_sessions_per_user :]
-            if session.session_id not in keep_ids
-        ]
-        for session_id in drop_ids:
-            self._sessions.pop(session_id, None)
+        # Retain the newly admitted identity even when the clock ties or moves backward.
+        ordered = sorted(owned.values(), key=lambda s: (s.session_id == keep_session_id, s.updated_at), reverse=True)
+        for session in ordered[self._max_sessions_per_user :]:
+            self._remove_session_locked(session)
+        self._bound_expiry_heap_locked()
 
     def create(
         self, user_id: str, persona_id: str, resume_session_id: str | None = None, *, persisted: bool = False
     ) -> Session:
         with self._lock:
-            self._prune_expired_sessions_locked()
-            if resume_session_id and resume_session_id in self._sessions:
-                existing = self._sessions[resume_session_id]
+            existing = self._active_session_locked(resume_session_id)
+            if existing is not None:
                 if existing.user_id != user_id:
                     raise ValueError("session ownership mismatch")
                 if existing.persona_id != persona_id:
@@ -224,13 +271,14 @@ class SessionManager:
                 persisted=persisted,
             )
             self._sessions[sid] = sess
-            self._enforce_user_session_cap_locked(user_id)
+            self._by_owner.setdefault(user_id, {})[sid] = sess
+            heapq.heappush(self._expiry_heap, (sess.updated_at, sid))
+            self._enforce_user_session_cap_locked(user_id, keep_session_id=sid)
             return self._sessions[sid]
 
     def get(self, session_id: str) -> Session | None:
         with self._lock:
-            self._prune_expired_sessions_locked()
-            return self._sessions.get(session_id)
+            return self._active_session_locked(session_id)
 
     def put_plan(
         self,
@@ -247,7 +295,6 @@ class SessionManager:
         if not plan_id:
             raise ValueError("plan_id is required")
         with self._lock:
-            self._prune_expired_sessions_locked()
             session = self.create(user_id=user_id, persona_id=persona_id, resume_session_id=session_id)
             session.persisted = session.persisted or requires_persisted_session
             normalized_steps: list[PlanStep] = []
@@ -305,8 +352,7 @@ class SessionManager:
         consume: bool = False,
     ) -> PendingPlan | None:
         with self._lock:
-            self._prune_expired_sessions_locked()
-            session = self._sessions.get(session_id)
+            session = self._active_session_locked(session_id)
             if session is None:
                 return None
             if user_id is not None and session.user_id != user_id:
@@ -417,8 +463,7 @@ class SessionManager:
         authorization decisions. The caller must also check persisted lifecycle.
         """
         with self._lock:
-            self._prune_expired_sessions_locked()
-            session = self._sessions.get(session_id)
+            session = self._active_session_locked(session_id)
             if session is None or session.user_id != user_id or session.persona_id != persona_id:
                 return None
             if not session.pending_plans:
@@ -456,8 +501,7 @@ class SessionManager:
         user_id: str | None = None,
     ) -> int:
         with self._lock:
-            self._prune_expired_sessions_locked()
-            session = self._sessions.get(session_id)
+            session = self._active_session_locked(session_id)
             if session is None:
                 return 0
             if user_id is not None and session.user_id != user_id:
@@ -482,7 +526,6 @@ class SessionManager:
     ) -> dict[str, Any]:
         turn = self.prepare_turn(role=role, content=content, turn_type=turn_type, metadata=metadata)
         with self._lock:
-            self._prune_expired_sessions_locked()
             session = self.create(user_id=user_id, persona_id=persona_id, resume_session_id=session_id)
             if ephemeral_only and session.persisted:
                 raise ValueError("Saved Persona sessions require durable turn storage.")
@@ -550,8 +593,7 @@ class SessionManager:
     ) -> bool:
         """Publish only a current owned snapshot; retirement cannot recreate a session."""
         with self._lock:
-            self._prune_expired_sessions_locked()
-            session = self._sessions.get(str(snapshot["session_id"]))
+            session = self._active_session_locked(str(snapshot["session_id"]))
             if session is None or session.user_id != user_id or session.persona_id != snapshot["persona_id"]:
                 return False
             revision = int(snapshot["revision"])
@@ -581,23 +623,23 @@ class SessionManager:
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
         with self._lock:
-            self._prune_expired_sessions_locked()
-            session = self._sessions.get(session_id)
+            session = self._active_session_locked(session_id)
             if session is None:
                 return []
             if user_id is not None and session.user_id != user_id:
                 return []
-            turns = list(session.turns)
-            if limit is not None:
-                try:
-                    safe_limit = max(0, int(limit))
-                except (TypeError, ValueError):
-                    safe_limit = 0
-                if safe_limit:
-                    turns = turns[-safe_limit:]
-                else:
-                    turns = []
-            return turns
+            return self._recent_turns(session, limit)
+
+    @staticmethod
+    def _recent_turns(session: Session, limit: int | None) -> list[dict[str, Any]]:
+        """Copy the requested tail without another session lookup or activity update."""
+        if limit is None:
+            return list(session.turns)
+        try:
+            safe_limit = int(limit)
+        except (TypeError, ValueError):
+            return []
+        return session.turns[-safe_limit:] if safe_limit > 0 else []
 
     def update_preferences(
         self,
@@ -607,8 +649,7 @@ class SessionManager:
         preferences: dict[str, Any],
     ) -> dict[str, Any]:
         with self._lock:
-            self._prune_expired_sessions_locked()
-            session = self._sessions.get(session_id)
+            session = self._active_session_locked(session_id)
             if session is None or session.user_id != user_id:
                 raise ValueError("session not found or ownership mismatch")
             for key, value in (preferences or {}).items():
@@ -628,8 +669,7 @@ class SessionManager:
         user_id: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
-            self._prune_expired_sessions_locked()
-            session = self._sessions.get(session_id)
+            session = self._active_session_locked(session_id)
             if session is None:
                 return {}
             if user_id is not None and session.user_id != user_id:
@@ -644,12 +684,14 @@ class SessionManager:
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
         with self._lock:
-            self._prune_expired_sessions_locked()
-            sessions = [
-                session
-                for session in self._sessions.values()
-                if session.user_id == user_id and (persona_id is None or session.persona_id == persona_id)
-            ]
+            cutoff = self._prune_expired_sessions_locked()
+            sessions = []
+            for session_id in list(self._by_owner.get(user_id, {})):
+                session = self._active_session_locked(session_id, cutoff=cutoff)
+                if session is None or session.user_id != user_id:
+                    continue
+                if persona_id is None or session.persona_id == persona_id:
+                    sessions.append(session)
             sessions.sort(key=lambda s: s.updated_at, reverse=True)
             if limit is not None:
                 try:
@@ -678,11 +720,10 @@ class SessionManager:
         limit_turns: int | None = None,
     ) -> dict[str, Any] | None:
         with self._lock:
-            self._prune_expired_sessions_locked()
-            session = self._sessions.get(session_id)
+            session = self._active_session_locked(session_id)
             if session is None or session.user_id != user_id:
                 return None
-            turns = self.list_turns(session_id=session_id, user_id=user_id, limit=limit_turns)
+            turns = self._recent_turns(session, limit_turns)
             return {
                 "session_id": session.session_id,
                 "persona_id": session.persona_id,

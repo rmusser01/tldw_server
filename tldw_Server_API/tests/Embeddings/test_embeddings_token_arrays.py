@@ -126,7 +126,7 @@ def test_embeddings_endpoint_decode_failure_short_circuits_downstream_creation(c
 
     monkeypatch.setattr(emb_policy, "get_tokenizer", lambda _model: _BadEncoder())
     create_embeddings_mock = AsyncMock()
-    monkeypatch.setattr(emb_runtime, "create_embeddings_batch_async", create_embeddings_mock)
+    monkeypatch.setattr(emb_runtime, "create_embeddings_with_circuit_breaker", create_embeddings_mock)
 
     payload = {
         "model": "sentence-transformers/all-MiniLM-L6-v2",

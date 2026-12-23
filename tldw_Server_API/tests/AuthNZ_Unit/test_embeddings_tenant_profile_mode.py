@@ -215,6 +215,8 @@ async def test_tenant_quotas_flag_enabled_single_user_principal_http(monkeypatch
     monkeypatch.setenv("EMBEDDINGS_TENANT_RPS_PROFILE_AWARE", "1")
     monkeypatch.setattr(emb_requests, "TENANT_RPS", 5)
     reset_settings()
+    # The patch must be live, or limit_rps == 0 below proves nothing about the principal.
+    assert emb_requests._tenant_rps_runtime() == 5
 
     # Stub Redis so the endpoint can call into it if needed.
     class _FakeRedis:

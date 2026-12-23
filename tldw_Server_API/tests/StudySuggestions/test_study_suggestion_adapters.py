@@ -327,3 +327,25 @@ def test_flashcard_snapshot_assigns_source_refs_only_to_matching_topics(db: Char
 
     assert topics_by_label["Renal Basics"]["source_id"] == "note-7"  # nosec B101
     assert "source_id" not in topics_by_label["Grounded Audit Deck"]  # nosec B101
+
+
+def test_adapters_preserve_first_label_spelling_and_distinct_labeled_refs():
+    from tldw_Server_API.app.core.StudySuggestions.quiz_adapter import extract_quiz_suggestion_evidence
+
+    refs = [
+        {"source_type": " Note ", "source_id": " ID ", "label": " Straße "},
+        {"source_type": "NOTE", "source_id": "id", "label": "STRASSE"},
+        {"source_type": "Note", "source_id": "ID", "label": "Second"},
+        {"source_type": "Note", "source_id": "ID", "label": "  "},
+        {"source_type": "Note", "source_id": "ID"},
+        {"source_type": "Note"}, {}, None,
+    ]
+    quiz = extract_quiz_suggestion_evidence({"questions": [{"source_citations": refs}]})
+    flashcards = extract_flashcard_suggestion_evidence({"source_bundle": refs})
+    for evidence in (quiz, flashcards):
+        assert evidence["source_labels"] == ["Straße", "Second"]  # nosec B101
+        assert evidence["source_bundle"] == [  # nosec B101
+            {"source_type": "Note", "source_id": "ID", "label": "Straße"},
+            {"source_type": "Note", "source_id": "ID", "label": "Second"},
+            {"source_type": "Note", "source_id": "ID"},
+        ]

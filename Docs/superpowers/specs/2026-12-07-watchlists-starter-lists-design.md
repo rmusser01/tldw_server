@@ -1,8 +1,8 @@
 # Design Spec: Curated Watchlists Starter News & RSS Lists
 
-**Date:** 2026-12-07  
-**Status:** Implemented  
-**Backlog Task:** `TASK-16131` (renumbered from `TASK-16076`)  
+**Date:** 2026-12-07
+**Status:** Implemented
+**Backlog Task:** `TASK-16131` (renumbered from `TASK-16076`)
 **Series:** Part 3 of 3 linked Watchlists specs:
 1. **Watchlists MCP Tool Calling** (`Docs/superpowers/specs/2026-12-07-watchlists-mcp-tool-calling-design.md`, `TASK-16128` — Done)
 2. **In-Page Watchlists Discovery Chat** (`Docs/superpowers/specs/2026-12-07-watchlists-discovery-chat-design.md`, `TASK-16130` — Done)

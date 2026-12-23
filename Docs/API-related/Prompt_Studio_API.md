@@ -96,8 +96,10 @@ curl -X DELETE "http://localhost:8000/api/v1/prompt-studio/evaluations/501" -H "
 ```bash
 curl -X POST "http://localhost:8000/api/v1/prompt-studio/optimizations/cancel/701" \
   -H "Content-Type: application/json" -H "X-API-KEY: $API_KEY" \
-  -d '{"reason": "Stopping for manual review"}'
+  -d '"Stopping for manual review"'
 ```
+
+The request cancels the project owner's latest matching job before updating an active optimization. A rejected job cancellation returns HTTP 409. A Jobs storage failure returns HTTP 500. If the optimization has no job, its active record can still be cancelled. A completion already published by a newer attempt is preserved.
 
 ### Record an Optimization Iteration
 ```bash
@@ -116,6 +118,8 @@ curl -X GET "http://localhost:8000/api/v1/prompt-studio/optimizations/iterations
 ```bash
 curl -X GET "http://localhost:8000/api/v1/prompt-studio/optimizations/history/701" -H "X-API-KEY: $API_KEY"
 ```
+
+The `job` field contains the newest matching job. The `timeline` contains up to 50 matching jobs, oldest first. Both use the project owner's jobs for this optimization. Jobs that share a creation time follow numeric Jobs ID order.
 
 ## Endpoints
 
@@ -159,6 +163,12 @@ curl -X GET "http://localhost:8000/api/v1/prompt-studio/optimizations/history/70
 - History: `GET /api/v1/prompt-studio/prompts/history/{prompt_id}`
 - Revert (new version): `POST /api/v1/prompt-studio/prompts/revert/{prompt_id}/{version}`
 - Execute (simple): `POST /api/v1/prompt-studio/prompts/execute`
+
+The execute endpoint returns `output`, `tokens_used` and `execution_time` in seconds. An explicit empty output on a successful execution remains an empty string. A missing prompt returns HTTP 404. Provider failures, including malformed completions, return HTTP 502 without provider details.
+
+Legacy user templates accept `{name}`, `{{name}}`, `$name` and `<name>`. Values are inserted literally in one pass. Legacy system instructions remain literal during execution.
+
+The existing per-variable limit applies before assembly. Studio rejects requests over 500,000 characters across all message contents before contacting the provider. The total includes actual input substitutions, system instructions, rendered examples, modules and signature instructions. The execute endpoint returns HTTP 400 with `error_code` set to `prompt_length_limit`. Test runs use the same limit. Saving a revision counts inherited examples and modules unless the update explicitly clears them with an empty list.
 
 ### Test Cases
 - Create: `POST /api/v1/prompt-studio/test-cases/create`
@@ -298,6 +308,10 @@ curl -X POST "http://localhost:8000/api/v1/prompt-studio/test-cases/export/1" \
   -d '{"format": "json", "include_golden_only": false, "tag_filter": ["smoke"]}'
 ```
 
+JSON and CSV exports read one snapshot of the test cases matching the requested golden and tag filters, in the same order as the project list.
+
+Server-generated CSV files identify their rows with `tldw_csv_version` set to `tldw:2`. Every present `input.*` and `expected.*` cell contains a JSON value. A blank cell means that this case omits the field. For example, after CSV quoting is decoded, `""` is an empty string, `"123"` is a string, `123` is a number and `null` is JSON null. The `tags` cell contains a JSON array of strings, so a tag can contain a comma. Keep the version column when editing or reimporting a server export. Other `tldw:` versions return a row error. The importer ignores additional worksheet columns.
+
 ### Import Test Cases via CSV Upload (multipart/form-data)
 
 Sample CSV (save as `cases.csv`):
@@ -323,12 +337,13 @@ curl -L "http://localhost:8000/api/v1/prompt-studio/test-cases/import/template?s
   -H "X-API-KEY: $API_KEY" -o template.csv
 ```
 
-Notes:
-- Use `input.<field>` for inputs and `expected.<field>` for expected outputs. Values may be raw strings or JSON; JSON will be parsed when present.
+The importer uses the following conventions for unversioned sheets, including the manual example and downloaded templates.
+
+- Use `input.<field>` for inputs and `expected.<field>` for expected outputs. Values may be raw strings or JSON. JSON is parsed when present and a blank field becomes null.
 - Separate multiple tags with commas (`,`). The importer splits on commas.
 - `signature_id` is optional; provide when schema validation is desired.
 
-CSV column schema (conceptual JSON Schema):
+Manual CSV column schema (conceptual JSON Schema):
 ```
 {
   "type": "object",
@@ -370,6 +385,74 @@ Creation, detail and list responses include recorded public model settings. With
 `model_configs`, the first configuration drives execution. API key references and endpoint
 overrides are excluded from the recorded settings. Older records can have null names or
 descriptions.
+
+### Compare two revisions and save a reviewed answer
+
+In Chatbook, open **Library → Prompts → Open Prompt Studio**. Choose two saved Studio versions, enter the variables once and run Compare. Each side calls `POST /api/v1/prompt-studio/prompts/execute` with its own version ID and the same variables and model. Retry repeats the failed side with the original inputs.
+
+For clients, `GET /api/v1/prompt-studio/prompts/{prompt_id}/lineage` lists live versions in the project and returns `metadata.family_uuid`. Enable reviewed save when `metadata.reviewed_case_capture_v1` is true. A confirmed capture is an ordinary `POST /api/v1/prompt-studio/test-cases/create` request with a `review_capture` object. For example, if version 42 assigned an owner who never volunteered, the reviewer can save this case:
+
+```json
+{
+  "project_id": 7, "name": "Follow-up without an owner",
+  "description": "No speaker accepted ownership.",
+  "inputs": {"transcript": "We should arrange a follow-up."},
+  "expected_outputs": {"response": "Unassigned"},
+  "review_capture": {
+    "capture_uuid": "b27fe438-9a71-4af2-93d2-bb59ad9cbd0d",
+    "source_prompt_id": 42, "grading_mode": "exact_response",
+    "run_inputs": {"transcript": "We should arrange a follow-up."},
+    "observed_output": "Sam", "provider": "ollama", "model": "local-model"
+  }
+}
+```
+
+Generate a capture UUID for each confirmed draft and retry with the same body and key if the response is lost. Changed content under that key returns 409. A `human_review` case omits the reference answer. From a later version, pass its ID as `family_prompt_id` to the project case list. Get the original observed answer from authorized case detail. Rerun with `POST /api/v1/prompt-studio/test-cases/run`. Its `results[].scores` and the saved run detail distinguish an exact pass (1), an exact miss (0), and human review (null).
+
+### Preview and score a bootstrap candidate
+
+Send the detailed bootstrap create body to `POST /api/v1/prompt-studio/optimizations/bootstrap/preview`. Inspect `data.training_ids`, `held_out_ids`, `aliases` and `exclusions` before launching. Identical rendered requests share one vote. Conflicting expectations, ungradable cases and human-review cases appear as exclusions. When the source is a prior candidate, Studio also excludes its recorded training examples and cases that render to the same task. Launch requires at least three eligible groups.
+
+Studio follows saved parent links across renames and removal of visible examples. It excludes prior training case IDs and equivalent rendered tasks, including aliases with new IDs. A new preview or launch returns `422 incomplete_training_provenance` if a recorded example lacks its task fingerprint or the parent chain cannot be verified back to the family root. This can happen after an ancestor is deleted. Restore the missing version if possible or choose a version with a verifiable history. Previously accepted jobs retain their frozen split.
+
+Submit the same body and the returned `digest` as `preview_digest` to `POST /api/v1/prompt-studio/optimizations/create`. Set an `Idempotency-Key` per confirmed launch and keep it across retries. A new launch with stale evidence returns `409 preview_changed`. Reusing a key for different content returns `409 idempotency_conflict`. Retry a `503 dispatch_pending` response with the original key to recover the accepted job.
+
+When a measured candidate uses a signature, Studio saves a separate copy of the accepted signature with that candidate. This copy appears in the project signature list. Editing the original signature leaves the candidate’s output schema unchanged. Retries reuse the same candidate and signature.
+
+A running checkpoint can contain all the scores. Studio recommends a candidate only after successful completion. Cancellation or lost access keeps the original recommendation even if the last pair was already scored.
+
+Read `final_metrics.held_out` on the authorized optimization detail. Each pair identifies its representative case and each side's outcome, score, reason and run ID. Only fully graded pairs count toward coverage. A zero is a valid grade. A tie, missing pair or lack of usable training examples retains the source version. Use the graded-pair count and both means to interpret the result on this particular held-out set.
+
+### Compare a saved rewrite with and without examples
+
+The opt-in `studio_ablation_v1` protocol measures the original, a saved rewrite, and one copy of each with the same ordered training examples. The paired `bootstrap_holdout_v1` routes remain independent. Both ablation requests require project write access.
+
+Send a JSON body like this to `POST /api/v1/prompt-studio/optimizations/ablation/preview`. Replace the IDs with live records from one project. Both versions must belong to the same family, accept compatible inputs and have no explicit examples.
+
+```json
+{
+  "project_id": 8,
+  "initial_prompt_id": 18,
+  "rewrite_prompt_id": 35,
+  "test_case_ids": [1, 2, 3, 4, 5, 6],
+  "max_examples": 3,
+  "target_metric": "aggregate_score",
+  "model_config": {"provider": "ollama", "model": "your-model"}
+}
+```
+
+- Preview performs no inference and creates no experiment. Review `data.exclusions`, `aliases`, `training_ids`, `held_out_ids`, `skipped_training` and every pair in `examples`. Only eligible reviewed training cases supply examples. Recorded history cannot identify all manually copied text.
+- Select up to 1,000 cases and 1–20 examples (default 3). At least three distinct eligible groups and one demonstration are required. The held-out count is the larger of two and one fifth of eligible groups rounded up. Six eligible groups yield two held-out cases and eight evaluations before retries. Added examples can increase input cost.
+- When `ready` is true and the user has explicitly approved the displayed pairs, send the original request plus `preview_digest` from `data.digest` and `approved_examples_digest` from `data.examples_digest` to `POST /api/v1/prompt-studio/optimizations/ablation/create`. Generate one `Idempotency-Key` for that approval. Persist it with the request before sending. Avoid storing prompts, answers or credentials in recovery records.
+- A successful receipt contains `data.optimization.id` and `data.job_id`. Before clearing recovery state, compare the project, baseline, cases and settings with your request. Check `data.optimization.approval` for the matching `rewrite_prompt_id`, `preview_digest` and `approved_examples_digest`. History shows summary metrics only. Open an authorized detail view for the examples and individual results. For a lost response or `503 dispatch_pending`, repeat the exact request and key. A `409 preview_changed` requires another preview and approval. Resolve an idempotency conflict before attempting a new launch. For `413 experiment_too_large`, reduce the selection or shorten the text. Frozen inputs are limited to 8 MiB. Checkpoint and report each have a 1 MiB limit.
+- Read `GET /api/v1/prompt-studio/optimizations/get/{id}` and inspect `data.final_metrics.held_out`. List and receipt summaries omit examples and individual scores. Use each cell's `run_id` at `GET /api/v1/prompt-studio/test-cases/runs/{run_id}`. Verify the optimization UUID, protocol, role, case, prompt, digest, project and score before displaying the answer. A truncated prefix carries a grade computed on the full answer. Missing output or usage remains unavailable.
+- Only cases graded on all four variants enter means and contrasts. Recorded input tokens, latency and cost include observation counts and never affect ranking. The interaction is the example gain on the rewrite minus the example gain on the original. A unique higher score can win only after complete, authorized publication. Ties at the top, incomplete coverage, cancellation or stale sources retain the original. Choosing a saved version is explicit.
+- If an experiment loses its checkpoint, Studio stops publication. The detail endpoint returns HTTP 409 with `Experiment evidence is unavailable`. Check the stored evidence before starting another job.
+- Request cancellation with `POST /api/v1/prompt-studio/optimizations/cancel/{id}`, then refresh. The two saved versions can remain visible to authorized project members after cancellation. Their names identify the experiment and role. They leave the ordinary edit history unchanged.
+
+#### Deployment and rollback
+
+Keep `TLDW_PS_ABLATION_ENABLED` off (default) while deploying the server and every worker that can claim Studio jobs. Confirm schema initialization, worker compatibility and recovery on each active database before enabling new submissions. Deploy Chatbook after the compatible server. During rollback disable new submissions first. Preview and fresh creation then return `503 ablation_disabled`. Keep compatible servers and workers available for authorized receipt recovery, report reads and draining or cancelling pending jobs. Preserve private snapshot storage with the database. Older builds cannot resume new SQLite experiments using the separate snapshot table.
 
 ### Create Optimization Job
 ```bash

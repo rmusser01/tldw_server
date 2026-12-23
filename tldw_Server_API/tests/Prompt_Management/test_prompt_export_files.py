@@ -21,12 +21,13 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from tldw_Server_API.app.api.v1.endpoints import prompts
+from tldw_Server_API.app.core.DB_Management.prompt_export_files import markdown_member_names
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     PromptsDatabase,
     export_prompt_keywords_to_csv,
     export_prompts_formatted,
 )
-from tldw_Server_API.app.core.Prompt_Management.prompt_export_files import markdown_member_names
+from tldw_Server_API.app.core.Prompt_Management import Prompts_Interop
 
 
 @pytest.fixture
@@ -106,7 +107,7 @@ def test_overlapping_downloads_have_private_files_and_only_their_owners_bytes(
 
     monkeypatch.setattr(datetime, "datetime", FrozenTime)
     method = "db_export_prompt_keywords_to_csv" if kind == "keywords" else "db_export_prompts_formatted"
-    producer = getattr(prompts._Prompts_Interop, method)
+    producer = getattr(Prompts_Interop, method)
     ready = Barrier(len(owners))
     files = {}
     first_finished = Event()
@@ -120,7 +121,7 @@ def test_overlapping_downloads_have_private_files_and_only_their_owners_bytes(
             assert first_finished.wait(timeout=15)
         return result
 
-    monkeypatch.setattr(prompts._Prompts_Interop, method, hold_completed_file)
+    monkeypatch.setattr(Prompts_Interop, method, hold_completed_file)
     app = _app(stores)
 
     def read_owned_file(path, mode):
@@ -270,19 +271,22 @@ def test_response_failure_releases_its_completed_file(database, export_folder, m
     if stage == "read":
         monkeypatch.setattr(prompts, "open", interrupted, raising=False)
     else:
-        monkeypatch.setattr(prompts.base64, "b64encode", interrupted)
+        monkeypatch.setattr(base64, "b64encode", interrupted)
     route = (
         prompts.export_keywords_api(db=db)
         if kind == "keywords"
         else prompts.export_prompts_api(kind, None, True, True, True, True, True, "Basic Template", db)
     )
+    # The session-scoped sync Playwright fixture may own this thread's event loop.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        response = executor.submit(asyncio.run, route)
     if error is OSError:
         with pytest.raises(prompts.HTTPException) as caught:
-            asyncio.run(route)
+            response.result()
         assert caught.value.status_code == 500
     else:
         with pytest.raises(asyncio.CancelledError):
-            asyncio.run(route)
+            response.result()
     assert list(export_folder.iterdir()) == [other]
 
 
@@ -307,8 +311,7 @@ def test_markdown_formatting_failure_cleans_archive_and_creates_no_plaintext(dat
     db = database("writer")
     _add(db, "a", "first body")
     _add(db, "b", "second body")
-    keywords = iter((["tag"], [None]))
-    monkeypatch.setattr(db, "fetch_keywords_for_prompt", lambda *args, **kwargs: next(keywords))
+    monkeypatch.setattr(db, "fetch_keywords_for_prompts", lambda ids: {ids[0]: ["tag"], ids[1]: [None]})
     result, path = export_prompts_formatted(db, "markdown")
     assert path == "None", result
     assert list(export_folder.iterdir()) == []
@@ -324,3 +327,15 @@ def test_markdown_field_selection_keeps_identity_and_omits_excluded_fields(datab
         content = archive.read("Readable.md").decode()
     assert "Readable" in content and identity in content
     assert "private-body" not in content and "writer" not in content
+
+
+@pytest.mark.parametrize("populated", [False, True])
+def test_unsupported_export_format_is_independent_of_database_contents(database, export_folder, populated):
+    db = database("owner")
+    if populated:
+        _add(db, "sample", "content")
+    with TestClient(_app({"owner": db}), headers={"x-fixture-owner": "owner"}) as client:
+        response = client.get(_url("xml"))
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["query", "export_format"]
+    assert not list(export_folder.iterdir())

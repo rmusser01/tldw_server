@@ -8,7 +8,7 @@
     "reason": "TASK-15186 / TASK-13514: batched ChaCha store helpers"
   },
   "private_member_reaches": {
-    "count": 294,
+    "count": 289,
     "reason": null
   }
 }

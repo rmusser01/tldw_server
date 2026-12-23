@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -39,6 +40,9 @@ from tldw_Server_API.app.api.v1.API_Deps.jobs_admin_deps import (
 )
 from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext, AuditEventType
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.config_sections.jobs import jobs_db_url_env
+from tldw_Server_API.app.core.DB_Management.jobs_queue_stats_repository import JobsQueueStatsRepository
+from tldw_Server_API.app.core.DB_Management.jobs_sla_repository import list_sla_breach_candidates
 from tldw_Server_API.app.core.Jobs import admin_operations
 from tldw_Server_API.app.core.Jobs.manager import (
     JobManager,
@@ -50,6 +54,10 @@ from tldw_Server_API.app.core.testing import (
 from tldw_Server_API.app.core.testing import (
     is_truthy as _shared_is_truthy,
 )
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc as _parse_dt_safe
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Metrics.metrics_manager import MetricsRegistry
 
 _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS = (
     asyncio.TimeoutError,
@@ -108,7 +116,7 @@ class PruneRequest(BaseModel):
     @classmethod
     def _norm_statuses(cls, v):
         # Expect list; normalize each item to allowed set
-        allowed = {"queued", "processing", "completed", "failed", "cancelled"}
+        allowed = {"queued", "processing", "completed", "failed", "cancelled", "quarantined"}
         try:
             items = list(v) if isinstance(v, (list, tuple)) else [v]
         except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS:
@@ -418,12 +426,22 @@ def _normalize_attachment_item(item: dict[str, Any]) -> AttachmentItem:
     return AttachmentItem(**payload)
 
 
+def _attachment_job_uuid(jm: JobManager, job_id: int, domain: str | None, job_uuid: UUID | None) -> str:
+    job = jm.get_job_or_archived(job_id, domain=domain, job_uuid=str(job_uuid) if job_uuid else None)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if not job.get("uuid"):
+        raise HTTPException(status_code=409, detail="Job attachment identity unavailable")
+    return str(job["uuid"])
+
+
 @router.post("/jobs/{job_id}/attachments", response_model=AttachmentItem)
 async def add_job_attachment_endpoint(
     job_id: int,
     req: AttachmentRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
     domain: str | None = None,
+    job_uuid: UUID | None = None,
 ) -> AttachmentItem:
     admin_user = _enforce_domain_scope_unified(principal, domain)
     db_url = os.getenv("JOBS_DB_URL")
@@ -431,13 +449,15 @@ async def add_job_attachment_endpoint(
     if backend == "postgres":
         _set_pg_rls_for_user(admin_user, domain)
     jm = JobManager(backend=backend, db_url=db_url)
+    authorized_uuid = _attachment_job_uuid(jm, job_id, domain, job_uuid)
     try:
-        rid = jm.add_job_attachment(job_id, kind=req.kind, content_text=req.content_text, url=req.url)
-        items = jm.list_job_attachments(job_id, limit=1_000)
-        item = next((i for i in items if int(i.get('id')) == int(rid)), None)
-        if not item:
+        rid = jm.add_job_attachment(job_id, kind=req.kind, content_text=req.content_text, url=req.url, job_uuid=authorized_uuid)
+        if not rid:
+            raise HTTPException(status_code=404, detail="Job not found")
+        items = jm.list_job_attachments(job_id, limit=1, job_uuid=authorized_uuid, attachment_id=rid)
+        if not items:
             raise HTTPException(status_code=500, detail="Failed to read back attachment")
-        return _normalize_attachment_item(item)
+        return _normalize_attachment_item(items[0])
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve)) from ve
 
@@ -447,6 +467,7 @@ async def list_job_attachments_endpoint(
     job_id: int,
     principal: AuthPrincipal = Depends(get_auth_principal),
     domain: str | None = None,
+    job_uuid: UUID | None = None,
 ) -> list[AttachmentItem]:
     admin_user = _enforce_domain_scope_unified(principal, domain)
     db_url = os.getenv("JOBS_DB_URL")
@@ -454,7 +475,8 @@ async def list_job_attachments_endpoint(
     if backend == "postgres":
         _set_pg_rls_for_user(admin_user, domain)
     jm = JobManager(backend=backend, db_url=db_url)
-    items = jm.list_job_attachments(job_id, limit=500)
+    authorized_uuid = _attachment_job_uuid(jm, job_id, domain, job_uuid)
+    items = jm.list_job_attachments(job_id, limit=500, job_uuid=authorized_uuid)
     return [_normalize_attachment_item(i) for i in items]
 
 
@@ -521,9 +543,11 @@ async def delete_sla_policy_endpoint(
     req: SlaPolicyDeleteRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
 ) -> dict:
-    _enforce_domain_scope_unified(principal, req.domain)
+    admin_user = _enforce_domain_scope_unified(principal, req.domain)
     db_url = os.getenv("JOBS_DB_URL")
     backend = "postgres" if (db_url and db_url.startswith("postgres")) else None
+    if backend == "postgres":
+        _set_pg_rls_for_user(admin_user, req.domain)
     jm = JobManager(backend=backend, db_url=db_url)
     deleted = jm.delete_sla_policy(
         domain=req.domain,
@@ -536,7 +560,7 @@ async def delete_sla_policy_endpoint(
 
 
 @router.get("/jobs/sla/breaches")
-async def list_sla_breaches_endpoint(
+def list_sla_breaches_endpoint(
     domain: str | None = None,
     queue: str | None = None,
     job_type: str | None = None,
@@ -551,37 +575,17 @@ async def list_sla_breaches_endpoint(
     db_url = os.getenv("JOBS_DB_URL")
     backend = "postgres" if (db_url and db_url.startswith("postgres")) else None
     jm = JobManager(backend=backend, db_url=db_url)
-    if backend == "postgres":
-        _set_pg_rls_for_user(admin_user, domain)
-    # 1. Load enabled SLA policies
-    policies = admin_operations.list_enabled_sla_policies(jm)
-    if not policies:
-        return []
+    now = jm._clock.now_utc()
+    with jm.scoped_rls_context(is_admin=True, domain_allowlist=domain, owner_user_id=str(admin_user.get("id") or "")):
+        candidates = list_sla_breach_candidates(jm, now=now, domain=domain, queue=queue, job_type=job_type)
 
-    # Build lookup: (domain, queue, job_type) -> policy
-    policy_lookup: dict[tuple[str, str, str], dict] = {}
-    for pol in policies:
-        key = (str(pol.get("domain", "")), str(pol.get("queue", "")), str(pol.get("job_type", "")))
-        policy_lookup[key] = pol
-
-    # 2. Load active jobs (queued + processing)
-    active_jobs = admin_operations.list_active_jobs(jm, domain=domain, queue=queue, job_type=job_type)
-
-    now = datetime.utcnow()
     breaches: list[dict] = []
-    for job in active_jobs:
-        jd = str(job.get("domain", ""))
-        jq = str(job.get("queue", ""))
-        jjt = str(job.get("job_type", ""))
-        pol = policy_lookup.get((jd, jq, jjt))
-        if not pol:
-            continue
-
+    for job in candidates:
         breach_kinds: list[str] = []
         breach_details: dict[str, Any] = {}
 
         # Check wait time (time in queue before being acquired)
-        max_qlat = pol.get("max_queue_latency_seconds")
+        max_qlat = job.get("max_queue_latency_seconds")
         if max_qlat is not None:
             created_at = _parse_dt_safe(job.get("created_at"))
             if created_at:
@@ -596,7 +600,7 @@ async def list_sla_breaches_endpoint(
                     breach_details["max_wait_seconds"] = int(max_qlat)
 
         # Check processing duration
-        max_dur = pol.get("max_duration_seconds")
+        max_dur = job.get("max_duration_seconds")
         if max_dur is not None and job.get("status") == "processing":
             started_at = _parse_dt_safe(job.get("started_at")) or _parse_dt_safe(job.get("acquired_at"))
             if started_at:
@@ -607,29 +611,19 @@ async def list_sla_breaches_endpoint(
                     breach_details["max_processing_seconds"] = int(max_dur)
 
         if breach_kinds:
-            breaches.append({
-                "job_id": job.get("id"),
-                "domain": jd,
-                "queue": jq,
-                "job_type": jjt,
-                "status": job.get("status"),
-                "breach_kinds": breach_kinds,
-                **breach_details,
-            })
+            breaches.append(
+                {
+                    "job_id": job.get("id"),
+                    "domain": job["domain"],
+                    "queue": job["queue"],
+                    "job_type": job["job_type"],
+                    "status": job.get("status"),
+                    "breach_kinds": breach_kinds,
+                    **breach_details,
+                }
+            )
 
     return breaches
-
-
-def _parse_dt_safe(value: Any) -> datetime | None:
-    """Parse a datetime string safely, returning None on failure."""
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value
-    try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00").replace("+00:00", ""))
-    except (ValueError, TypeError):
-        return None
 
 
 # --- Maintenance: Encryption key rotation ---
@@ -640,16 +634,18 @@ class CryptoRotateRequest(BaseModel):
     queue: str | None = None
     job_type: str | None = None
     fields: list[str] = Field(default_factory=lambda: ["payload", "result"])
-    limit: int = 1000
+    limit: int = Field(default=1000, ge=1, le=100000)
+    after_id: int | None = Field(default=None, ge=-(2**63), le=2**63 - 1)
     dry_run: bool = False
 
 
 class CryptoRotateResponse(BaseModel):
     affected: int
+    next_after_id: int | None = None
 
 
 @router.post("/jobs/crypto/rotate", response_model=CryptoRotateResponse)
-async def rotate_crypto_endpoint(
+def rotate_crypto_endpoint(
     request: Request,
     body: CryptoRotateRequest,
     principal: AuthPrincipal = Depends(get_auth_principal),
@@ -666,19 +662,20 @@ async def rotate_crypto_endpoint(
         _set_pg_rls_for_user(admin_user, body.domain)
     jm = JobManager(backend=backend, db_url=db_url)
     try:
-        n = jm.rotate_encryption_keys(
+        affected, next_after_id = jm.rotate_encryption_keys_page(
             domain=body.domain,
             queue=body.queue,
             job_type=body.job_type,
             old_key_b64=body.old_key_b64,
             new_key_b64=body.new_key_b64,
             fields=body.fields,
-            limit=int(body.limit),
+            limit=body.limit,
+            after_id=body.after_id,
             dry_run=bool(body.dry_run),
         )
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve)) from ve
-    return CryptoRotateResponse(affected=int(n))
+    return CryptoRotateResponse(affected=affected, next_after_id=next_after_id)
 
 
 class TTLSweepRequest(BaseModel):
@@ -777,6 +774,27 @@ async def list_job_events(
     return events
 
 
+def _job_event_metrics(registry_provider: Callable[[], MetricsRegistry]) -> MetricsRegistry:
+    """Register the event timestamp gauge while preserving the registry retry policy."""
+    from tldw_Server_API.app.core.Metrics.metrics_manager import MetricDefinition, MetricType
+
+    # Register a lightweight gauge for the last event time (epoch seconds)
+    try:
+        registry = registry_provider()
+        registry.register_metric(
+            MetricDefinition(
+                name="jobs_events_last_ts_seconds",
+                type=MetricType.GAUGE,
+                description="Epoch seconds of the last emitted job event",
+                unit="s",
+                labels=["component", "endpoint"],
+            )
+        )
+    except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS:
+        registry = registry_provider()
+    return registry
+
+
 @router.get(
     "/jobs/events/stream",
     response_class=StreamingResponse,
@@ -809,30 +827,13 @@ async def stream_job_events(
 
     import time as _time
 
-    from tldw_Server_API.app.core.Metrics.metrics_manager import (
-        MetricDefinition,
-        MetricType,
-        get_metrics_registry,
-    )
+    from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
     from tldw_Server_API.app.core.Streaming.streams import SSEStream
 
     nonlocal_after_id = after_id  # keep compatibility with inner mutation
     poll_interval = float(os.getenv("JOBS_EVENTS_POLL_INTERVAL", "1.0") or "1.0")
 
-    # Register a lightweight gauge for the last event time (epoch seconds)
-    try:
-        _reg = get_metrics_registry()
-        _reg.register_metric(
-            MetricDefinition(
-                name="jobs_events_last_ts_seconds",
-                type=MetricType.GAUGE,
-                description="Epoch seconds of the last emitted job event",
-                unit="s",
-                labels=["component", "endpoint"],
-            )
-        )
-    except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS:
-        _reg = get_metrics_registry()
+    _reg = _job_event_metrics(get_metrics_registry)
 
     # In test mode, bound the stream duration to avoid teardown hangs in CI/sandbox
     try:
@@ -1168,11 +1169,38 @@ async def get_jobs_stats(
             _set_pg_rls_for_user(admin_user, domain)
         jm = JobManager(backend=backend, db_url=db_url)
         stats = jm.get_queue_stats(domain=domain, queue=queue, job_type=job_type)
-        return [QueueStatsResponse(**s) for s in stats]
+        rows = [QueueStatsResponse(**s) for s in stats]
+        if not any((domain, queue, job_type)):
+            from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
+
+            get_metrics_registry().set_gauge("jobs_queue_depth", sum(row.queued + row.scheduled for row in rows))
+        return rows
     except HTTPException:
         raise
     except _JOBS_ADMIN_NONCRITICAL_EXCEPTIONS as e:
         raise HTTPException(status_code=500, detail="Stats failed") from e
+
+
+class JobsThroughputResponse(BaseModel):
+    completed: int
+    average_processing_seconds: float | None
+
+
+@router.get("/jobs/throughput", response_model=JobsThroughputResponse)
+def get_jobs_throughput(
+    domain: str | None = None,
+    queue: str | None = None,
+    job_type: str | None = None,
+    principal: AuthPrincipal = Depends(get_auth_principal),
+) -> JobsThroughputResponse:
+    """Return last-day completions and mean measured processing time for the admitted scope."""
+    admin = _enforce_domain_scope_unified(principal, domain)
+    db_url = jobs_db_url_env()
+    backend = "postgres" if db_url and db_url.startswith("postgres") else None
+    if backend == "postgres":
+        _set_pg_rls_for_user(admin, domain)
+    repo = JobsQueueStatsRepository(JobManager(backend=backend, db_url=db_url))
+    return JobsThroughputResponse(**repo.daily_throughput(domain=domain, queue=queue, job_type=job_type))
 
 
 class ArchiveMetaResponse(BaseModel):
@@ -1345,6 +1373,7 @@ async def get_job_detail(
     job = jm.get_job_or_archived(job_id, domain=domain, job_uuid=str(job_uuid) if job_uuid is not None else None)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    job.pop("claim_count", None)
     return JobDetailResponse(**job)
 
 

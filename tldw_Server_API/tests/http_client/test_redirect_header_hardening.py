@@ -4,7 +4,7 @@ Regression coverage for the PR #2604 review finding (qodo "Option B"): the
 manual redirect loops in fetch/afetch (and the SSE streaming loops) reused
 the caller's headers across hops, so a cross-origin redirect would resend
 Authorization / x-api-key / cookies to the redirect target. The client now
-strips sensitive headers, drops explicit cookies, and clears ambient client
+strips sensitive headers, drops explicit cookies, and isolates ambient client
 cookie-jar state whenever a hop leaves the original origin.
 """
 
@@ -16,9 +16,9 @@ from hypothesis import given, settings as hyp_settings, strategies as st
 
 from tldw_Server_API.app.core.http_client import (
     SENSITIVE_REDIRECT_HEADERS,
-    _clear_client_cookie_jar,
     _cookies_for_hop,
     _is_cross_origin,
+    _redact_headers,
     _strip_sensitive_headers_for_cross_origin,
     _url_origin,
 )
@@ -33,6 +33,7 @@ ORIGIN_B = "http://example.com"
 SECRET_HEADERS = {
     "Authorization": "Bearer secret-token",
     "X-Api-Key": "sk-secret",
+    "Zotero-API-Key": "sample",
     "Cookie": "session=abc",
     "X-Custom": "keep-me",
 }
@@ -113,11 +114,17 @@ class TestHeaderStripping:
 
     def test_cross_origin_strips_sensitive_case_insensitively(self) -> None:
         """Header-name matching ignores case."""
-        headers = {"AUTHORIZATION": "x", "x-API-key": "y", "cookie": "z", "X-Custom": "keep"}
+        headers = {"AUTHORIZATION": "x", "x-API-key": "y", "zoTEro-api-KEY": "sample", "cookie": "z", "X-Custom": "keep"}
         result = _strip_sensitive_headers_for_cross_origin(
             headers, original_url=ORIGIN_A, target_url=ORIGIN_B
         )
         assert result == {"X-Custom": "keep"}
+
+    def test_zotero_header_value_is_redacted(self) -> None:
+        assert _redact_headers({"ZoTeRo-API-Key": "sample", "Accept": "application/pdf"}) == {
+            "ZoTeRo-API-Key": "<redacted>",
+            "Accept": "application/pdf",
+        }
 
     def test_every_documented_sensitive_header_is_stripped(self) -> None:
         """The full SENSITIVE_REDIRECT_HEADERS set is enforced."""
@@ -146,17 +153,6 @@ class TestHeaderStripping:
         )
         assert _cookies_for_hop(cookies, original_url=ORIGIN_A, target_url=ORIGIN_B) is None
         assert _cookies_for_hop(None, original_url=ORIGIN_A, target_url=ORIGIN_B) is None
-
-    def test_clear_client_cookie_jar_handles_httpx_clients(self) -> None:
-        """The jar-clear helper empties an httpx client's cookie store."""
-        client = httpx.Client()
-        try:
-            client.cookies.set("session", "abc", domain="93.184.216.34")
-            assert len(client.cookies) == 1
-            _clear_client_cookie_jar(client)
-            assert len(client.cookies) == 0
-        finally:
-            client.close()
 
 
 class TestRedirectFlows:
@@ -425,15 +421,16 @@ class TestRedirectFlows:
             assert name not in target_headers, f"{name} leaked to redirect target"
         assert target_headers.get("x-custom") == "keep-me"
 
-    async def test_afetch_clears_ambient_cookie_jar_on_cross_origin_redirect(self, origins_admitted_offline) -> None:
-        """Cookies accumulated in the client's jar are wiped at the origin boundary."""
+    async def test_afetch_isolates_ambient_cookie_jar_on_cross_origin_redirect(self, origins_admitted_offline) -> None:
+        """A redirect cannot send or erase the caller's shared cookies."""
         from tldw_Server_API.app.core.http_client import afetch, create_async_client
 
         seen: dict[str, dict[str, str]] = {}
         client = create_async_client(transport=httpx.MockTransport(self._handler(seen)))
         try:
             client.cookies.set("ambient", "jar-secret", domain="93.184.216.34")
-            assert len(client.cookies) == 1
+            client.cookies.set("unrelated", "preserve", domain="unrelated.example")
+            client.cookies.set("target", "sensitive", domain="example.com")
             resp = await afetch(
                 method="GET",
                 url=f"{ORIGIN_A}/cross-origin",
@@ -441,7 +438,7 @@ class TestRedirectFlows:
                 headers={"X-Custom": "keep-me"},
             )
             assert resp.status_code == 200
-            assert len(client.cookies) == 0, "cookie jar not cleared at origin boundary"
+            assert dict(client.cookies) == {"ambient": "jar-secret", "unrelated": "preserve", "target": "sensitive"}
         finally:
             await client.aclose()
         assert "cookie" not in seen["example.com"]

@@ -576,6 +576,57 @@ def test_unit_restore_character_db_error_from_lib(mock_restore: MagicMock, clien
     assert response.json()["detail"] == "Failed to restore character"
 
 
+@pytest.mark.parametrize("legacy_column", [False, True], ids=["entity_id", "entity_uuid"])
+def test_diff_and_revert_read_only_requested_retained_versions(client, test_db, monkeypatch, legacy_column):
+    created = client.post(f"{CHARACTERS_ENDPOINT_PREFIX}/", json=create_sample_character_payload("Retained"))
+    assert created.status_code == 201, created.text
+    card_id = int(created.json()["id"])
+    with test_db.transaction() as conn:
+        # A second change at the same version wins even after 500 newer versions.
+        conn.execute(
+            "INSERT INTO sync_log(entity, entity_id, operation, timestamp, client_id, version, payload) "
+            "SELECT entity, entity_id, operation, timestamp, client_id, version, "
+            "json_set(payload, '$.description', ?) FROM sync_log WHERE entity = ? AND entity_id = ?",
+            ("Corrected baseline", "character_cards", str(card_id)),
+        )
+        for version in range(2, 502):
+            conn.execute(
+                "UPDATE character_cards SET version = ?, description = ? WHERE id = ?",
+                (version, f"Revision {version}", card_id),
+            )
+    if legacy_column:
+        test_db.execute_query("ALTER TABLE sync_log RENAME COLUMN entity_id TO entity_uuid", commit=True)
+    reads = []
+    plans = []
+    execute = test_db.execute_query
+
+    def watch_selection(sql, params=(), **kwargs):
+        cursor = execute(sql, params, **kwargs)
+        if sql.upper().startswith("SELECT") and "FROM sync_log" in sql and "payload" in sql:
+            rows = cursor.fetchall()
+            reads.append(len(rows))
+            plans.extend(row["detail"] for row in execute("EXPLAIN QUERY PLAN " + sql, params).fetchall())
+            return SimpleNamespace(fetchall=lambda: rows)
+        return cursor
+
+    monkeypatch.setattr(test_db, "execute_query", watch_selection)
+    url = f"{CHARACTERS_ENDPOINT_PREFIX}/{card_id}"
+    diff = client.get(f"{url}/versions/diff?from_version=1&to_version=501")
+    assert diff.status_code == 200, diff.text
+    assert diff.json()["from_entry"]["payload"]["description"] == "Corrected baseline"
+    assert diff.json()["to_entry"]["payload"]["description"] == "Revision 501"
+    assert reads == [2]
+    assert any("idx_sync_log_entity" in plan for plan in plans)
+    assert client.get(f"{url}/versions/diff?from_version=1&to_version=502").status_code == 404
+    assert client.post(f"{url}/revert", json={"target_version": 502}).status_code == 404
+    reads.clear()
+    reverted = client.post(f"{url}/revert", json={"target_version": 1})
+    assert reverted.status_code == 200, reverted.text
+    assert reverted.json()["description"] == "Corrected baseline"
+    assert reverted.json()["version"] == 502
+    assert reads == [1]
+
+
 @patch(f"{UNIT_TEST_PATCH_PREFIX}.update_existing_character_details")
 @patch(f"{UNIT_TEST_PATCH_PREFIX}.get_character_details")
 def test_unit_revert_character_input_error_from_lib(
@@ -589,7 +640,7 @@ def test_unit_revert_character_input_error_from_lib(
     monkeypatch.setattr(
         test_db,
         "get_character_version_history",
-        lambda character_id, limit=500: [
+        lambda character_id, *, versions: [
             {"version": 1, "payload": {"name": "Snapshot Name", "description": "Baseline"}}
         ],
     )
@@ -617,7 +668,7 @@ def test_unit_revert_character_conflict_from_lib(
     monkeypatch.setattr(
         test_db,
         "get_character_version_history",
-        lambda character_id, limit=500: [
+        lambda character_id, *, versions: [
             {"version": 1, "payload": {"name": "Snapshot Name", "description": "Baseline"}}
         ],
     )
@@ -645,7 +696,7 @@ def test_unit_revert_character_db_error_from_lib(
     monkeypatch.setattr(
         test_db,
         "get_character_version_history",
-        lambda character_id, limit=500: [
+        lambda character_id, *, versions: [
             {"version": 1, "payload": {"name": "Snapshot Name", "description": "Baseline"}}
         ],
     )
@@ -669,7 +720,7 @@ def test_unit_get_character_version_diff_db_error_from_lib(
 ):
     mock_get_details.return_value = {"id": 1, "name": "Versioned", "version": 2}
 
-    def _raise_db_error(character_id: int, limit: int = 500):
+    def _raise_db_error(character_id: int, *, versions: tuple[int, ...]):
         raise CharactersRAGDBError("version diff backend unavailable")
 
     monkeypatch.setattr(test_db, "get_character_version_history", _raise_db_error)
@@ -1140,7 +1191,7 @@ def test_unit_import_world_book_input_error(
     client: TestClient,
 ):
     service = mock_world_book_service.return_value
-    service.import_world_book.side_effect = InputError("invalid import payload")
+    service.import_world_book_with_outcome.side_effect = InputError("invalid import payload")
 
     response = client.post(
         f"{CHARACTERS_ENDPOINT_PREFIX}/world-books/import",
@@ -1157,7 +1208,7 @@ def test_unit_import_world_book_conflict(
     client: TestClient,
 ):
     service = mock_world_book_service.return_value
-    service.import_world_book.side_effect = ConflictError("world book import conflict")
+    service.import_world_book_with_outcome.side_effect = ConflictError("world book import conflict")
 
     response = client.post(
         f"{CHARACTERS_ENDPOINT_PREFIX}/world-books/import",
@@ -1174,7 +1225,7 @@ def test_unit_import_world_book_db_error(
     client: TestClient,
 ):
     service = mock_world_book_service.return_value
-    service.import_world_book.side_effect = CharactersRAGDBError("world book import backend unavailable")
+    service.import_world_book_with_outcome.side_effect = CharactersRAGDBError("world book import backend unavailable")
 
     response = client.post(
         f"{CHARACTERS_ENDPOINT_PREFIX}/world-books/import",
@@ -1485,102 +1536,82 @@ def test_unit_select_character_exemplars_debug_db_error(
     assert response.json()["detail"] == "Failed to select character exemplars"
 
 
-def test_unit_import_character_conflict_returns_existing_payload(
-    client: TestClient,
-):
-    rate_limiter = build_import_rate_limiter_stub()
-    conflict_payload = MagicMock()
-    conflict_payload.model_dump.return_value = {
-        "id": 9,
-        "name": "Existing Import Character",
-        "message": "already exists",
-        "character": {
-            "id": 9,
-            "name": "Existing Import Character",
-            "description": "Existing description",
-            "personality": None,
-            "scenario": None,
-            "first_message": None,
-            "message_example": None,
-            "creator_notes": None,
-            "system_prompt": None,
-            "post_history_instructions": None,
-            "alternate_greetings": [],
-            "tags": [],
-            "creator": None,
-            "character_version": "1.0",
-            "extensions": {},
-            "image_base64": None,
-            "image_present": False,
-            "id_source": None,
-            "created_at": None,
-            "updated_at": None,
-            "last_modified": None,
-            "version": 1,
-            "is_deleted": False,
-        },
+@pytest.fixture
+def import_card() -> dict[str, str]:
+    """A complete V1 card that reaches persistence in import tests."""
+    return {
+        "name": "Import Test",
+        "description": "Original description",
+        "personality": "Friendly",
+        "scenario": "Meeting",
+        "first_mes": "Hello",
+        "mes_example": "Hi",
     }
 
-    with (
-        patch(
-            "tldw_Server_API.app.core.Character_Chat.character_limits.get_character_limits",
-            return_value=SimpleNamespace(max_import_size_mb=10),
-        ),
-        patch(
-            "tldw_Server_API.app.core.Character_Chat.character_rate_limiter.get_character_rate_limiter",
-            return_value=rate_limiter,
-        ),
-        patch(
-            "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.import_and_save_character_from_file",
-            side_effect=ConflictError("character already exists"),
-        ),
-        patch.object(
-            characters_api_module,
-            "_build_conflict_import_response",
-            return_value=conflict_payload,
-        ),
+
+@pytest.mark.parametrize("write_race", [False, True], ids=["preflight", "unique-constraint"])
+def test_import_character_conflict_returns_existing_payload(
+    client: TestClient, test_db: CharactersRAGDB, monkeypatch, write_race: bool, import_card
+):
+    """Both duplicate checks must return the stored card without rewriting it."""
+    url = f"{CHARACTERS_ENDPOINT_PREFIX}/import"
+    card = import_card
+    with patch(
+        "tldw_Server_API.app.core.Character_Chat.character_rate_limiter.get_character_rate_limiter",
+        return_value=build_import_rate_limiter_stub(),
     ):
-        response = client.post(
-            f"{CHARACTERS_ENDPOINT_PREFIX}/import",
-            files=build_character_import_files(),
-        )
+        created = client.post(url, files=build_character_import_files(content=json.dumps(card).encode()))
+        assert created.status_code == 201, created.text
+        existing_id = created.json()["id"]
+        original = test_db.get_character_card_by_id(existing_id)
+
+        if write_race:
+            # Another writer wins between the name check and the INSERT.
+            lookup = test_db.get_character_card_by_name
+            misses = iter([True])
+
+            def stale_lookup(name, **kwargs):
+                return None if next(misses, False) else lookup(name, **kwargs)
+
+            monkeypatch.setattr(test_db, "get_character_card_by_name", stale_lookup)
+
+        card["description"] = "Must not overwrite"
+        response = client.post(url, files=build_character_import_files(content=json.dumps(card).encode()))
 
     assert response.status_code == 200, response.text
-    assert response.json()["id"] == 9
-    assert response.json()["name"] == "Existing Import Character"
+    result = response.json()
+    assert result["id"] == result["character"]["id"] == existing_id
+    assert result["character"] == created.json()["character"]
+    for field in ("created_at", "updated_at", "last_modified"):
+        assert datetime.fromisoformat(result["character"][field]).utcoffset() == timedelta(0)
+    assert test_db.get_character_card_by_id(existing_id) == original
+    assert [row["id"] for row in test_db.list_character_cards() if row["name"] == card["name"]] == [existing_id]
 
 
+@pytest.mark.parametrize("entity_id", [None, "Import Test"])
 def test_unit_import_character_conflict_without_existing_payload_returns_409(
-    client: TestClient,
+    client: TestClient, test_db: CharactersRAGDB, entity_id: str | None, import_card
 ):
-    rate_limiter = build_import_rate_limiter_stub()
-
+    """An unidentified conflict or a winner that disappeared must remain a 409."""
+    conflict = ConflictError("character already exists", entity_id=entity_id)
     with (
         patch(
-            "tldw_Server_API.app.core.Character_Chat.character_limits.get_character_limits",
-            return_value=SimpleNamespace(max_import_size_mb=10),
-        ),
-        patch(
             "tldw_Server_API.app.core.Character_Chat.character_rate_limiter.get_character_rate_limiter",
-            return_value=rate_limiter,
-        ),
-        patch(
-            "tldw_Server_API.app.core.Character_Chat.Character_Chat_Lib_facade.import_and_save_character_from_file",
-            side_effect=ConflictError("character already exists"),
+            return_value=build_import_rate_limiter_stub(),
         ),
         patch.object(
-            characters_api_module,
-            "_build_conflict_import_response",
-            return_value=None,
+            test_db.character_store,
+            "add_character_card",
+            side_effect=conflict,
         ),
     ):
         response = client.post(
             f"{CHARACTERS_ENDPOINT_PREFIX}/import",
-            files=build_character_import_files(),
+            files=build_character_import_files(content=json.dumps(import_card).encode()),
         )
 
     assert response.status_code == 409, response.text
-    assert response.json()["detail"] == "character already exists"
+    assert response.json()["detail"] == str(conflict)
 
 
 def test_unit_import_character_input_error_maps_to_400(

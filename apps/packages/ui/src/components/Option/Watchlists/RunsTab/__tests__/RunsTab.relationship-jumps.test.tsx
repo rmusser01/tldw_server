@@ -70,6 +70,9 @@ vi.mock("antd", () => {
     Select,
     Button,
     Dropdown: ({ children }: any) => <>{children}</>,
+    Popconfirm: ({ onConfirm, children }: any) => (
+      <span onClick={() => onConfirm?.()}>{children}</span>
+    ),
     Table,
     Progress: () => <div />,
     Tag: ({ children }: any) => <span>{children}</span>,
@@ -164,5 +167,35 @@ describe("RunsTab relationship jump actions", () => {
     expect(mocks.storeStateRef.current.setOutputsJobFilter).toHaveBeenCalledWith(5)
     expect(mocks.storeStateRef.current.setOutputsRunFilter).toHaveBeenCalledWith(33)
     expect(mocks.storeStateRef.current.setActiveTab).toHaveBeenCalledWith("outputs")
+  })
+
+  it("only renders Included in briefing badge when a briefing output actually exists", async () => {
+    mocks.fetchWatchlistRunsMock.mockResolvedValue({
+      items: [
+        {
+          id: 33,
+          job_id: 5,
+          status: "completed",
+          started_at: "2026-02-18T00:00:00Z",
+          finished_at: "2026-02-18T00:05:00Z",
+          stats: { items_ingested: 8 }
+        },
+        {
+          id: 34,
+          job_id: 5,
+          status: "completed",
+          started_at: "2026-02-18T01:00:00Z",
+          finished_at: "2026-02-18T01:05:00Z",
+          stats: { items_ingested: 4, briefing_occurrence: { output_id: 99, artifact_status: "ready" } }
+        }
+      ],
+      total: 2,
+      has_more: false
+    })
+
+    render(<RunsTab />)
+
+    expect(await screen.findByTestId("watchlists-run-briefing-included-34")).toBeInTheDocument()
+    expect(screen.queryByTestId("watchlists-run-briefing-included-33")).not.toBeInTheDocument()
   })
 })

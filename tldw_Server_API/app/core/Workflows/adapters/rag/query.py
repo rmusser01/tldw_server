@@ -14,13 +14,14 @@ import contextlib
 import json
 from typing import Any
 
+from fastapi import HTTPException
 from loguru import logger
 
-from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
 from tldw_Server_API.app.core.Workflows.adapters._common import (
     extract_openai_content,
-    resolve_context_user_id,
+    resolve_workflow_cache_owner,
     workflow_chroma_manager,
 )
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
@@ -78,19 +79,20 @@ def _get_semantic_cache_collection(collection_name: str, user_id: str) -> tuple[
     return manager, collection
 
 
-def _build_semantic_cache_query_embedding(query: str, manager: Any) -> list[float]:
-    """Build query embedding for semantic cache lookup."""
-    from tldw_Server_API.app.core.Embeddings.Embeddings_Server.Embeddings_Create import create_embedding
+async def _build_semantic_cache_query_embedding(query: str, manager: Any) -> list[float]:
+    """Build query embedding for semantic cache lookup, through the embeddings runtime (admin policy applies)."""
+    from tldw_Server_API.app.core.Embeddings import provider_runtime
+    from tldw_Server_API.app.core.Embeddings.provider_resolution import embedding_call_target
 
     model_override = getattr(manager, "default_embedding_model_id", None)
     user_cfg = getattr(manager, "user_embedding_config", None)
     if not isinstance(user_cfg, dict):
         raise ValueError("Chroma manager is missing embedding configuration.")
-    return create_embedding(
-        text=query,
-        user_app_config=user_cfg,
-        model_id_override=model_override,
+    provider, model, api_key, api_url = embedding_call_target(user_cfg, model_override)
+    vectors = await provider_runtime.create_embeddings_batch_async(
+        [query], provider, model, api_key=api_key, api_url=api_url
     )
+    return vectors[0]
 
 
 @registry.register(
@@ -421,7 +423,8 @@ async def run_semantic_cache_check_adapter(config: dict[str, Any], context: dict
 
     Config:
       - query: str (required, templated) - Query to check
-      - cache_collection: str = "semantic_cache" - ChromaDB collection for cache
+      - cache_collection: str = "semantic_cache" - ChromaDB collection for cache.
+        Producers in the former default directory must tag owner_user_id as a string.
       - similarity_threshold: float = 0.9 - Minimum similarity for cache hit
       - max_age_seconds: int = 3600 - Maximum age of cached results
     Output:
@@ -439,10 +442,8 @@ async def run_semantic_cache_check_adapter(config: dict[str, Any], context: dict
     if not query:
         return {"cache_hit": False, "query": "", "error": "missing_query"}
 
-    user_id = resolve_context_user_id(context)
-    if not user_id:
-        # Without an account there is no cache partition to consult; the old
-        # default read and wrote user 1's store for everybody.
+    owner = resolve_workflow_cache_owner(context)
+    if owner is None:
         return {"cache_hit": False, "query": query, "error": "missing_user_id"}
 
     cache_collection = config.get("cache_collection", "semantic_cache")
@@ -452,15 +453,19 @@ async def run_semantic_cache_check_adapter(config: dict[str, Any], context: dict
     try:
         import time
 
-        manager, collection = _get_semantic_cache_collection(cache_collection, user_id)
+        manager, collection = _get_semantic_cache_collection(cache_collection, owner.user_id)
         if not collection:
             return {"cache_hit": False, "query": query, "error": "chroma_unavailable"}
 
-        query_embedding = _build_semantic_cache_query_embedding(query, manager)
+        query_embedding = await _build_semantic_cache_query_embedding(query, manager)
 
-        # Search for similar queries
+        # Any label in the retired default store could contain unowned answers.
+        # Apply ownership before nearest-neighbor selection so an unowned match
+        # cannot displace a valid hit. Other directories were always per account.
+        where = {"owner_user_id": owner.user_id} if owner.legacy_store else None
         results = collection.query(
             query_embeddings=[query_embedding],
+            where=where,
             n_results=1,
             include=["metadatas", "distances", "documents"],
         )
@@ -495,6 +500,15 @@ async def run_semantic_cache_check_adapter(config: dict[str, Any], context: dict
 
         return {"cache_hit": False, "query": query}
 
+    except HTTPException as exc:
+        from tldw_Server_API.app.core.Embeddings import provider_runtime
+
+        if provider_runtime.is_embeddings_refusal(exc):
+            code = provider_runtime.embeddings_refusal_code(exc)
+            logger.warning("Semantic cache embedding refused code={}", code)
+            return {"cache_hit": False, "query": query, "error": "embedding_refused", "error_code": code}
+        logger.warning("Semantic cache check error status={}", exc.status_code)
+        return {"cache_hit": False, "query": query, "error": "semantic_cache_error"}
     except _QUERY_ADAPTER_EXCEPTIONS:
         logger.exception("Semantic cache check error")
         return {"cache_hit": False, "query": query, "error": "semantic_cache_error"}

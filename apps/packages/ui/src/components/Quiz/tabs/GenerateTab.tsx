@@ -1,6 +1,5 @@
 import React from "react";
 import {
-  Alert,
   Button,
   Card,
   Checkbox,
@@ -17,13 +16,13 @@ import { useTranslation } from "react-i18next";
 import {
   CloseOutlined,
   InfoCircleOutlined,
-  ReloadOutlined,
   RocketOutlined,
   StopOutlined,
 } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { useGenerateQuizMutation } from "../hooks";
+import { Alert } from "@/components/ui/primitives";
 import { useDebounce } from "@/hooks/useDebounce";
 import { tldwClient } from "@/services/tldw";
 import {
@@ -1582,8 +1581,7 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
       {initialSourceReviewIntent?.error ? (
         <Alert
           className="mb-4"
-          type="warning"
-          showIcon
+          variant="warning"
           data-testid="generate-source-review-handoff-error"
           title={
             initialSourceReviewIntent.error === "missing_token"
@@ -1600,19 +1598,18 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
       ) : initialSourceReviewIntent?.payload ? (
         <Alert
           className="mb-4"
-          type="info"
-          showIcon
+          variant="info"
+          role="alert"
           data-testid="generate-source-review-handoff-summary"
           title={t("option:quiz.sourceReviewHandoffLoaded", {
             defaultValue: "Scheduled review sources loaded",
           })}
-          description={
-            initialSourceReviewIntent.payload.plan_title?.trim() ||
+        >
+          {initialSourceReviewIntent.payload.plan_title?.trim() ||
             t("option:quiz.sourceReviewHandoffDefaultTitle", {
               defaultValue: "Review the selected source context before generating.",
-            })
-          }
-        />
+            })}
+        </Alert>
       ) : null}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(22rem,0.85fr)] lg:items-start">
@@ -1626,30 +1623,27 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
             <div className="space-y-4">
               {!isLoadingList && loadedMediaItems.length === 0 && (
                 <Alert
-                  type="info"
-                  showIcon
+                  variant="info"
+                  role="alert"
                   data-testid="quiz-generate-no-media"
                   title={t("option:quiz.generate.noMedia", {
                     defaultValue: "No media content found",
                   })}
-                  description={
-                    <>
-                      {t("option:quiz.generate.noMediaHint", {
-                        defaultValue:
-                          "Import videos, articles, or documents in your ",
-                      })}
-                      <a href="/media">
-                        {t("option:quiz.generate.mediaLibrary", {
-                          defaultValue: "Media Library",
-                        })}
-                      </a>
-                      {t("option:quiz.generate.noMediaSuffix", {
-                        defaultValue: ", then return here to generate quizzes.",
-                      })}
-                    </>
-                  }
                   className="mb-4"
-                />
+                >
+                  {t("option:quiz.generate.noMediaHint", {
+                    defaultValue:
+                      "Import videos, articles, or documents in your ",
+                  })}
+                  <a href="/media" className="underline">
+                    {t("option:quiz.generate.mediaLibrary", {
+                      defaultValue: "Media Library",
+                    })}
+                  </a>
+                  {t("option:quiz.generate.noMediaSuffix", {
+                    defaultValue: ", then return here to generate quizzes.",
+                  })}
+                </Alert>
               )}
 
               <div
@@ -1748,20 +1742,15 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
                 </div>
                 {listError ? (
                   <Alert
-                    type="error"
+                    variant="error"
                     title={t(
                       "settings:chunkingPlayground.loadMediaListError",
                       "Failed to load media library",
                     )}
-                    action={
-                      <Button
-                        size="small"
-                        icon={<ReloadOutlined />}
-                        onClick={() => void refetchMedia()}
-                      >
-                        {t("common:retry", { defaultValue: "Retry" })}
-                      </Button>
-                    }
+                    action={{
+                      label: t("common:retry", { defaultValue: "Retry" }),
+                      onClick: () => void refetchMedia(),
+                    }}
                   />
                 ) : (
                   <>
@@ -1829,19 +1818,14 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
                 </div>
                 {notesError ? (
                   <Alert
-                    type="error"
+                    variant="error"
                     title={t("option:quiz.loadNotesError", {
                       defaultValue: "Failed to load notes",
                     })}
-                    action={
-                      <Button
-                        size="small"
-                        icon={<ReloadOutlined />}
-                        onClick={() => void refetchNotes()}
-                      >
-                        {t("common:retry", { defaultValue: "Retry" })}
-                      </Button>
-                    }
+                    action={{
+                      label: t("common:retry", { defaultValue: "Retry" }),
+                      onClick: () => void refetchNotes(),
+                    }}
                   />
                 ) : (
                   <Select
@@ -1880,19 +1864,14 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
                 </div>
                 {decksError ? (
                   <Alert
-                    type="error"
+                    variant="error"
                     title={t("option:quiz.loadDecksError", {
                       defaultValue: "Failed to load flashcard decks",
                     })}
-                    action={
-                      <Button
-                        size="small"
-                        icon={<ReloadOutlined />}
-                        onClick={() => void refetchDecks()}
-                      >
-                        {t("common:retry", { defaultValue: "Retry" })}
-                      </Button>
-                    }
+                    action={{
+                      label: t("common:retry", { defaultValue: "Retry" }),
+                      onClick: () => void refetchDecks(),
+                    }}
                   />
                 ) : (
                   <Select
@@ -1917,20 +1896,15 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
                 </div>
                 {cardsError ? (
                   <Alert
-                    type="warning"
+                    variant="warning"
                     title={t("option:quiz.loadCardsError", {
                       defaultValue:
                         "Failed to load flashcards for selected decks",
                     })}
-                    action={
-                      <Button
-                        size="small"
-                        icon={<ReloadOutlined />}
-                        onClick={() => void refetchCards()}
-                      >
-                        {t("common:retry", { defaultValue: "Retry" })}
-                      </Button>
-                    }
+                    action={{
+                      label: t("common:retry", { defaultValue: "Retry" }),
+                      onClick: () => void refetchCards(),
+                    }}
                   />
                 ) : (
                   <Select
@@ -2375,8 +2349,7 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
 
               {generateBlockReason ? (
                 <Alert
-                  type="warning"
-                  showIcon
+                  variant="warning"
                   data-testid="generate-blocking-reason"
                   title={generateBlockReason}
                 />
@@ -2463,7 +2436,8 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
                 {generatedPreview.flashcardsSummary ? (
                   <Alert
                     data-testid="generate-study-materials-summary"
-                    type={
+                    role="alert"
+                    variant={
                       generatedPreview.flashcardsSummary.status === "success"
                         ? "success"
                         : generatedPreview.flashcardsSummary.status ===
@@ -2471,7 +2445,6 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
                           ? "warning"
                           : "error"
                     }
-                    showIcon
                     title={t("option:quiz.generatedFlashcardsSummary", {
                       defaultValue:
                         generatedPreview.flashcardsSummary.status === "success"
@@ -2488,12 +2461,9 @@ export const GenerateTab: React.FC<GenerateTabProps> = ({
                           defaultValue: "generated deck",
                         }),
                     })}
-                    description={
-                      generatedPreview.flashcardsSummary.errorDetail
-                        ? generatedPreview.flashcardsSummary.errorDetail
-                        : undefined
-                    }
-                  />
+                  >
+                    {generatedPreview.flashcardsSummary.errorDetail}
+                  </Alert>
                 ) : null}
                 <Space wrap>
                   {onNavigateToManage ? (

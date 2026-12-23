@@ -7,6 +7,24 @@ Centralized rate limiting and concurrency control with policy-based configuratio
 - Architecture decision: `Docs/ADR/018-resource-governance-endpoint-policy-and-route-map.md`
 - Example policies YAML: `tldw_Server_API/Config_Files/resource_governor_policies.yaml`
 
+## Retry identity and accounting
+
+Use a fresh server-generated ID for every independently executed HTTP request. Keep
+`X-Request-ID` for tracing. Each audio job or stream owns its own concurrency slot.
+Callers can omit `op_id` when each `reserve` is a new charge.
+
+For a retry of the same logical operation, reuse the trusted `op_id`. The memory
+and Redis governors replay the first decision and handle within the record lifetime
+for the same entity and policy, even after settlement. Changing categories, units,
+service, endpoint or operation with the same ID raises `ValueError`. Commit and
+refund replay independently per handle. Redis workers coordinate concurrent
+reservations with a renewable, operation-scoped claim. During an outage the configured failure mode
+still applies, and local fallback cannot deduplicate across workers.
+
+The token ledger charges each `log_llm_usage` call independently by default.
+Pass the same server-issued `operation_id` only to retry a single ledger charge.
+The usage log still records each attempt.
+
 ## New endpoints checklist (RG-aware design)
 
 - When adding new API endpoints, first wire authentication/authorization via `get_auth_principal` together with `RequirePermission(...)` / `RequireRole(...)` (and `require_service_principal()` for service-only routes). Authorization should be claim-first; do not gate new behavior on `AUTH_MODE` or `is_single_user_mode()` / `is_multi_user_mode()` checks.
@@ -118,6 +136,8 @@ route_map:
 Notes
 - When `RG_POLICY_STORE=db` is active, the loader merges the file’s `route_map` into the snapshot containing DB policies. File `route_map` takes precedence on conflicts.
 - IMPORTANT: When `RG_POLICY_STORE=db` is active, YAML `policies:` are not used at runtime. Every `policy_id` referenced by `route_map` must exist in the DB store (`rg_policies`) or ingress enforcement will fail closed for that route (because missing request limits default to deny).
+- In-memory request and token buckets switch rates when the loader publishes a policy snapshot. Elapsed time before publication earns credit at the previous rate. A higher capacity grants the difference immediately, a lower capacity caps the available balance, and unchanged limits preserve accrued credit. This also applies to idle tenants.
+- With `RG_ENABLED=false`, diagnostics can still read the current policy. Each request releases its temporary governor when it finishes.
 - Durable daily caps can be specified with `daily_cap` under any category and are enforced via `ResourceDailyLedger` (e.g., `tokens.daily_cap`, `workflows_runs.daily_cap`).
 - A `streams`/`jobs` reservation can carry its own limit: `RGRequest(categories={"jobs": {"units": 1, "max_concurrent": 2, "ttl_sec": 120}})`. That limit and TTL replace the policy's `max_concurrent`/`ttl_sec` for the request, and only the caller's own bucket is charged (never `global`). Per-user concurrency quotas use this (`core/Usage/concurrency_quota.py`, ADR-076).
 - Proxy/IP scoping (opt-in env):
@@ -126,6 +146,8 @@ Notes
   - `X-Forwarded-For` is parsed as a complete chain from the trusted edge inward (right-to-left); a malformed chain falls back to the physical peer. Any other header must be one plain IP literal.
   - Invalid physical peers resolve to the safe `unknown` sentinel. If AuthNZ forwarding is also enabled, use equivalent trusted-proxy sets and compatible headers so login lockouts and RG derive the same client identity.
 - Metrics cardinality (env): `RG_METRICS_ENTITY_LABEL`: `true|false` (default `false`)
+
+A reservation acquires all configured request and token windows and stream and job slots together across the caller’s active scopes. A live capacity denial leaves the caller’s other limits available. Retries of an explicit operation on a functioning Redis backend return the published handle or denial while its receipt lives. If Redis loses the receipt, the daily ledger still recognizes that operation’s completed charge. A cancelled, unpublished admission releases its own charges so a later retry can spend normally.
 
 ## Simple Middleware (default‑on)
 
@@ -187,3 +209,9 @@ For a multi-worker deployment, configure the shared Redis governor and supply th
 - Route-map driven ingress:
   - Keep `route_map.by_path` in `resource_governor_policies.yaml` aligned with your primary ingress routes (for example `/api/v1/chat/* → chat.default`, `/api/v1/embeddings* → embeddings.default`).
   - Enable `RG_ENABLED=1` so `RGSimpleMiddleware` resolves `policy_id` from the route map and emits standard `Retry-After` / `X-RateLimit-*` headers on 429 responses.
+
+### Cost-unit event identity
+
+`record_cost_units_for_entity` returns the units newly inserted in the daily ledger. It returns zero for a duplicate, zero consumption, or an unavailable ledger. An omitted `op_id` identifies an independent charge. To retry a known charge, preserve its server-owned operation ID and original `occurred_at` timestamp. The database deduplicates within one UTC day, entity and category.
+
+Chat keeps one settlement per hosted-plan completion. HTTP transcription assigns an ID to the actual transcription. Streaming transcription assigns a separate ID to each periodic minute flush and the final fractional flush within a server-identified connection. Client correlation headers and socket query parameters remain available for tracing.

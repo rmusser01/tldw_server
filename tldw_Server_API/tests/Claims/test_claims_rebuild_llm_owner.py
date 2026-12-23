@@ -198,11 +198,12 @@ def test_rebuild_claims_hands_the_owner_to_the_legacy_queue(monkeypatch) -> None
     assert submissions == [(42, "/tmp/user-5/Media_DB_v2.db", "5")]
 
 
-def test_the_rebuild_helper_hands_the_owner_to_the_legacy_queue(monkeypatch) -> None:
+def test_the_rebuild_helper_hands_the_owner_to_the_legacy_queue(monkeypatch, tmp_path) -> None:
     """A claim edit's follow-up rebuild keeps the owner it was given when it falls back to the legacy queue."""
     svc = ClaimsRebuildService(worker_threads=1)  # not started: the task stays on its queue
     monkeypatch.setattr(ClaimsRebuildService, "_persist_health", lambda self, force=False: None)
     monkeypatch.setattr(claims_service.claims_jobs, "claims_jobs_enabled", lambda: False)
     monkeypatch.setattr(claims_service, "get_claims_rebuild_service", lambda: svc)
-    claims_service._enqueue_claim_rebuild_if_needed(media_id=42, db_path="/tmp/u.db", owner_user_id="5")
-    assert svc._queue.get_nowait() == ClaimsRebuildTask(media_id=42, db_path="/tmp/u.db", owner_user_id="5")
+    path = str(tmp_path / "media.db")
+    claims_service._enqueue_claim_rebuild_if_needed(media_id=42, db_path=path, owner_user_id="5")
+    assert svc._queue.get_nowait() == ClaimsRebuildTask(media_id=42, db_path=path, owner_user_id="5")

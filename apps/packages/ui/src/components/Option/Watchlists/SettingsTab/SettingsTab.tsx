@@ -1,401 +1,196 @@
-import React, { useEffect, useMemo, useState } from "react"
-import {
-  Button,
-  Card,
-  Descriptions,
-  Empty,
-  Input,
-  Select,
-  Skeleton,
-  Switch,
-  Table,
-  message
-} from "antd"
-import type { ColumnsType } from "antd/es/table"
-import { Clock, RefreshCw } from "lucide-react"
+import React, { useEffect } from "react"
+import { Button, Card, Descriptions, Skeleton } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
+import { Bell, Clock, ExternalLink, RefreshCw } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { useNavigate } from "react-router-dom"
 import { Alert } from "@/components/ui/primitives/Alert"
 import { useInvalidateWatchlists, useWatchlistsQuery } from "@/hooks/useWatchlistsQuery"
-import {
-  fetchClaimClusters,
-  fetchJobClaimClusters,
-  fetchWatchlistJobs,
-  getWatchlistSettings,
-  subscribeJobToCluster,
-  unsubscribeJobFromCluster
-} from "@/services/watchlists"
-import type { ClaimCluster, WatchlistJob, WatchlistClusterSubscription } from "@/types/watchlists"
+import { getWatchlistSettings } from "@/services/watchlists"
+import { useWatchlistsStore } from "@/store/watchlists"
 import { formatRetention } from "./retention-label"
-import { formatRelativeTime } from "@/utils/dateFormatters"
-import { useWatchlistsViewport, WatchlistsHelpTooltip } from "../shared"
+import { WatchlistsHelpTooltip } from "../shared"
 import { WATCHLISTS_HELP_DOCS } from "../shared/help-docs"
 
-const JOBS_PAGE = { page: 1, size: 200 }
-const EMPTY_JOBS: WatchlistJob[] = []
-const EMPTY_CLUSTERS: ClaimCluster[] = []
-const EMPTY_SUBSCRIPTIONS: WatchlistClusterSubscription[] = []
+const useSafeNavigate = () => {
+  try {
+    return useNavigate()
+  } catch {
+    return null
+  }
+}
 
 export const SettingsTab: React.FC = () => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
+  const navigate = useSafeNavigate()
   const showInternalDiagnostics = process.env.NEXT_PUBLIC_WATCHLISTS_SHOW_INTERNAL_DIAGNOSTICS === "true"
-  const { isConstrained } = useWatchlistsViewport()
+  const setActiveTab = useWatchlistsStore((s) => s.setActiveTab)
 
-  const [preferredJobId, setSelectedJobId] = useState<number | null>(null)
-  const [clusterSearch, setClusterSearch] = useState("")
-  const [clusterUpdates, setClusterUpdates] = useState<number[]>([])
   const settingsQuery = useWatchlistsQuery("settings", {}, ({ signal }) => getWatchlistSettings(signal))
   const settings = settingsQuery.data
   const settingsLoading = settingsQuery.isFetching
-  const jobsQuery = useWatchlistsQuery("jobs", JOBS_PAGE, ({ signal }) => fetchWatchlistJobs(JOBS_PAGE, signal))
-  const jobs = Array.isArray(jobsQuery.data?.items) ? jobsQuery.data.items : EMPTY_JOBS
-  const jobsLoading = jobsQuery.isFetching
-  const selectedJobId = jobs.some((job) => job.id === preferredJobId) ? preferredJobId : jobs[0]?.id ?? null
-  const clusterParams = { limit: 200, offset: 0, keyword: clusterSearch || undefined }
-  const clustersQuery = useWatchlistsQuery("claim-clusters", clusterParams,
-    ({ signal }) => fetchClaimClusters(clusterParams, signal))
-  const clusters = Array.isArray(clustersQuery.data) ? clustersQuery.data : EMPTY_CLUSTERS
-  const clustersLoading = clustersQuery.isFetching
-  const clustersError = clustersQuery.isError
-    ? clustersQuery.error?.message || t("watchlists:settings.clusters.fetchError", "Failed to load claim clusters")
-    : null
-  const jobClustersQuery = useWatchlistsQuery("job-clusters", selectedJobId,
-    ({ signal }) => selectedJobId == null ? Promise.resolve(EMPTY_SUBSCRIPTIONS) : fetchJobClaimClusters(selectedJobId, signal),
-    { enabled: selectedJobId != null })
-  const jobClusters = Array.isArray(jobClustersQuery.data) ? jobClustersQuery.data : EMPTY_SUBSCRIPTIONS
   const invalidate = useInvalidateWatchlists()
-  const loadClusters = () => { void clustersQuery.refetch() }
 
   useEffect(() => {
     if (settingsQuery.errorUpdatedAt) {
       message.error(t("watchlists:settings.fetchError", "Failed to load settings"))
     }
-  }, [settingsQuery.errorUpdatedAt, t])
+  }, [message, settingsQuery.errorUpdatedAt, t])
 
-  const subscribedClusterIds = useMemo(() => {
-    return new Set(jobClusters.map((entry) => entry.cluster_id))
-  }, [jobClusters])
-
-  const getClusterLabel = (cluster: ClaimCluster): string =>
-    cluster.summary || cluster.canonical_claim_text || `#${cluster.id}`
-
-  const handleToggleCluster = async (cluster: ClaimCluster, enabled: boolean) => {
-    if (!selectedJobId || clusterUpdates.includes(cluster.id)) return
-    setClusterUpdates((prev) => [...prev, cluster.id])
-    try {
-      if (enabled) {
-        await subscribeJobToCluster(selectedJobId, cluster.id)
-      } else {
-        await unsubscribeJobFromCluster(selectedJobId, cluster.id)
-      }
-      await invalidate("job-clusters")
-    } catch (err) {
-      console.error("Failed to update cluster subscription:", err)
-      message.error(t("watchlists:settings.clusters.updateError", "Failed to update cluster subscription"))
-    } finally {
-      setClusterUpdates((prev) => prev.filter((id) => id !== cluster.id))
+  const handleOpenNotifications = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (navigate) {
+      event.preventDefault()
+      navigate("/notifications")
     }
   }
 
-  const clusterColumns: ColumnsType<ClaimCluster> = [
-    {
-      title: t("watchlists:settings.clusters.columns.cluster", "Cluster"),
-      dataIndex: "id",
-      key: "id",
-      render: (_: number, record) => (
-        <div className="space-y-1">
-          <div className="font-medium text-sm">
-            {record.summary || record.canonical_claim_text || `#${record.id}`}
-          </div>
-          <div className="text-xs text-text-muted">
-            {t("watchlists:settings.clusters.idLabel", "ID {{id}}", { id: record.id })}
-          </div>
-        </div>
-      )
-    },
-    {
-      title: t("watchlists:settings.clusters.columns.members", "Members"),
-      dataIndex: "member_count",
-      key: "member_count",
-      width: 90,
-      render: (count: number | undefined) => count ?? "-"
-    },
-    {
-      title: t("watchlists:settings.clusters.columns.updated", "Updated"),
-      dataIndex: "updated_at",
-      key: "updated_at",
-      width: 140,
-      render: (date: string | null | undefined) =>
-        date ? (
-          <span className="text-sm text-text-muted">
-            {formatRelativeTime(date, t)}
-          </span>
-        ) : (
-          <span className="text-sm text-text-subtle">-</span>
-        )
-    },
-    {
-      title: t("watchlists:settings.clusters.columns.subscribed", "Subscribed"),
-      key: "subscribed",
-      width: 120,
-      render: (_: unknown, record) => (
-        <Switch
-          size="small"
-          checked={subscribedClusterIds.has(record.id)}
-          onChange={(checked) => handleToggleCluster(record, checked)}
-          disabled={!selectedJobId}
-          loading={clusterUpdates.includes(record.id)}
-          aria-label={t(
-            "watchlists:settings.clusters.toggleAria",
-            "Toggle subscription for {{cluster}}",
-            {
-              cluster:
-                getClusterLabel(record)
-            }
-          )}
-          checkedChildren={t("common:yes", "Yes")}
-          unCheckedChildren={t("common:no", "No")}
-        />
-      )
+  const handleOpenTrackedTopics = () => {
+    if (typeof window !== "undefined") {
+      ;(window as { __tldwWatchlistsOpenAlertsTopics?: boolean }).__tldwWatchlistsOpenAlertsTopics = true
+      window.dispatchEvent(new Event("tldw-watchlists-open-alerts-topics"))
     }
-  ]
-
-  const renderClusterSubscriptions = () => {
-    if (isConstrained) {
-      if (clustersLoading) {
-        return (
-          <div
-            className="space-y-2"
-            data-testid="settings-clusters-constrained-loading"
-          >
-            <Skeleton active paragraph={{ rows: 2 }} title={false} />
-            <Skeleton active paragraph={{ rows: 2 }} title={false} />
-          </div>
-        )
-      }
-
-      return (
-        <div
-          className="space-y-2"
-          data-testid="settings-clusters-constrained-list"
-        >
-          {clusters.map((cluster) => (
-            <div
-              key={cluster.id}
-              className="rounded-md border border-border bg-surface p-3"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="line-clamp-2 text-sm font-medium">
-                    {getClusterLabel(cluster)}
-                  </div>
-                  <div className="mt-1 flex flex-wrap gap-2 text-xs text-text-muted">
-                    <span>{t("watchlists:settings.clusters.idLabel", "ID {{id}}", { id: cluster.id })}</span>
-                    <span>
-                      {t("watchlists:settings.clusters.columns.members", "Members")}:{" "}
-                      {cluster.member_count ?? "-"}
-                    </span>
-                    <span>
-                      {t("watchlists:settings.clusters.columns.updated", "Updated")}:{" "}
-                      {cluster.updated_at ? formatRelativeTime(cluster.updated_at, t) : "-"}
-                    </span>
-                  </div>
-                </div>
-                <Switch
-                  size="small"
-                  checked={subscribedClusterIds.has(cluster.id)}
-                  onChange={(checked) => handleToggleCluster(cluster, checked)}
-                  disabled={!selectedJobId}
-                  loading={clusterUpdates.includes(cluster.id)}
-                  aria-label={t(
-                    "watchlists:settings.clusters.toggleAria",
-                    "Toggle subscription for {{cluster}}",
-                    { cluster: getClusterLabel(cluster) }
-                  )}
-                  checkedChildren={t("common:yes", "Yes")}
-                  unCheckedChildren={t("common:no", "No")}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
-      )
-    }
-
-    return (
-      <Table
-        data-testid="settings-clusters-table"
-        dataSource={clusters}
-        columns={clusterColumns}
-        rowKey="id"
-        loading={clustersLoading}
-        pagination={{ pageSize: 6 }}
-        size="small"
-      />
-    )
+    setActiveTab?.("alerts")
   }
 
   return (
     <div className="space-y-6">
       {/* Toolbar */}
-      <div className="flex justify-end">
-        <Button
-          icon={<RefreshCw className="h-4 w-4" />}
-          onClick={() => {
-            void invalidate("settings", "jobs", "claim-clusters", "job-clusters")
-          }}
-          loading={settingsLoading}
-        >
-          {t("common:refresh", "Refresh")}
-        </Button>
-      </div>
-
-      {/* Description */}
-      <div className="text-sm text-text-muted">
-        {t("watchlists:settings.description", "How long reports are kept, and which topics your briefings follow.")}
-      </div>
-
-      {settingsLoading && !settings ? (
-        <Card>
-          <Skeleton active />
-        </Card>
-      ) : settings ? (
-        <div className="grid gap-6">
-          {/* TTL Settings */}
-          <Card
-            title={
-              <span className="flex items-center gap-2">
-                <Clock className="h-4 w-4" />
-                {t("watchlists:settings.ttl.title", "How long reports are kept")}
-              </span>
-            }
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-sm text-text-muted">
+          {t("watchlists:settings.description", "How long reports are kept, notification preferences, and workspace defaults.")}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="#/notifications"
+            onClick={handleOpenNotifications}
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 text-sm font-medium text-primary hover:bg-surface2"
+            data-testid="settings-notifications-link"
           >
-            <Descriptions column={1} size="small">
-              <Descriptions.Item label={t("watchlists:settings.ttl.defaultOutput", "Reports")}>
-                {formatRetention(settings.default_output_ttl_seconds, t)}
-              </Descriptions.Item>
-              <Descriptions.Item label={t("watchlists:settings.ttl.temporaryOutput", "Temporary reports and previews")}>
-                {formatRetention(settings.temporary_output_ttl_seconds, t)}
-              </Descriptions.Item>
-            </Descriptions>
-            <Alert
-              className="mt-4"
-              variant="info"
-              title={t("watchlists:settings.ttl.note", "Set on the server by an administrator.")}
-            />
-          </Card>
+            <Bell className="h-4 w-4" aria-hidden="true" />
+            {t("watchlists:settings.notificationsLink", "Global notification inbox & run alerts")}
+          </a>
+          <Button
+            icon={<RefreshCw className="h-4 w-4" />}
+            onClick={() => {
+              void invalidate("settings")
+            }}
+            loading={settingsLoading}
+          >
+            {t("common:refresh", "Refresh")}
+          </Button>
+        </div>
+      </div>
 
-          {showInternalDiagnostics && (
+      <div className="grid gap-6">
+        {/* Server Retention & Diagnostics */}
+        {settingsLoading && !settings ? (
+          <Card>
+            <Skeleton active />
+          </Card>
+        ) : settings ? (
+          <>
             <Card
-              title={t("watchlists:settings.diagnostics.title", "Internal diagnostics")}
+              title={
+                <span className="flex items-center gap-2">
+                  <Clock className="h-4 w-4" />
+                  {t("watchlists:settings.ttl.title", "How long reports are kept")}
+                </span>
+              }
             >
               <Descriptions column={1} size="small">
-                <Descriptions.Item label={t("watchlists:settings.diagnostics.forumsEnabled", "Forums enabled")}>
-                  {settings.forums_enabled ? t("common:yes", "Yes") : t("common:no", "No")}
+                <Descriptions.Item label={t("watchlists:settings.ttl.defaultOutput", "Reports")}>
+                  {formatRetention(settings.default_output_ttl_seconds, t)}
                 </Descriptions.Item>
-                <Descriptions.Item label={t("watchlists:settings.diagnostics.forumsDefaultTopN", "Forum default top N")}>
-                  {typeof settings.forum_default_top_n === "number" ? settings.forum_default_top_n : 20}
-                </Descriptions.Item>
-                <Descriptions.Item label={t("watchlists:settings.diagnostics.sharingMode", "Sharing mode")}>
-                  {settings.sharing_mode || t("watchlists:settings.diagnostics.adminCrossUser", "admin_cross_user")}
-                </Descriptions.Item>
-                <Descriptions.Item label={t("watchlists:settings.diagnostics.backend", "Watchlists backend")}>
-                  {settings.watchlists_backend || "sqlite"}
+                <Descriptions.Item label={t("watchlists:settings.ttl.temporaryOutput", "Temporary reports and previews")}>
+                  {formatRetention(settings.temporary_output_ttl_seconds, t)}
                 </Descriptions.Item>
               </Descriptions>
               <Alert
                 className="mt-4"
                 variant="info"
-                title={t(
-                  "watchlists:settings.diagnostics.note",
-                  "Internal diagnostics are enabled for this environment."
-                )}
+                title={t("watchlists:settings.ttl.note", "Set on the server by an administrator.")}
               />
             </Card>
-          )}
 
-          {/* Claim Clusters */}
-          <Card
-            title={t("watchlists:settings.clusters.title", "Related topics")}
-          >
-            <div className="space-y-3">
-              <div className="text-sm text-text-muted">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span>
-                    {t(
-                      "watchlists:settings.clusters.help",
-                      "A topic groups similar statements found across your feeds. Turn a topic on for a monitor to include it in that monitor's briefings."
-                    )}
-                  </span>
-                  <a
-                    href={WATCHLISTS_HELP_DOCS.claimClusters}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-primary hover:underline"
-                  >
-                    {t("watchlists:help.learnMore", "Learn more")}
-                  </a>
-                  <WatchlistsHelpTooltip topic="claimClusters" />
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <Select
-                  aria-label={t("watchlists:settings.clusters.jobPlaceholder", "Select monitor")}
-                  placeholder={t("watchlists:settings.clusters.jobPlaceholder", "Select monitor")}
-                  value={selectedJobId ?? undefined}
-                  onChange={(value) => setSelectedJobId(value ?? null)}
-                  loading={jobsLoading}
-                  allowClear
-                  className={isConstrained ? "w-full" : "w-56"}
-                  options={jobs.map((job) => ({ label: job.name, value: job.id }))}
-                />
-                <Input.Search
-                  placeholder={t("watchlists:settings.clusters.searchPlaceholder", "Search topics")}
-                  value={clusterSearch}
-                  onChange={(e) => setClusterSearch(e.target.value)}
-                  onSearch={loadClusters}
-                  allowClear
-                  className={isConstrained ? "w-full" : "w-64"}
-                />
-                <Button
-                  icon={<RefreshCw className="h-4 w-4" />}
-                  onClick={loadClusters}
-                  loading={clustersLoading}
-                >
-                  {t("common:refresh", "Refresh")}
-                </Button>
-              </div>
-
-              {!selectedJobId && (
+            {showInternalDiagnostics && (
+              <Card
+                title={t("watchlists:settings.diagnostics.title", "Internal diagnostics")}
+              >
+                <Descriptions column={1} size="small">
+                  <Descriptions.Item label={t("watchlists:settings.diagnostics.forumsEnabled", "Forums enabled")}>
+                    {settings.forums_enabled ? t("common:yes", "Yes") : t("common:no", "No")}
+                  </Descriptions.Item>
+                  <Descriptions.Item label={t("watchlists:settings.diagnostics.forumsDefaultTopN", "Forum default top N")}>
+                    {typeof settings.forum_default_top_n === "number" ? settings.forum_default_top_n : 20}
+                  </Descriptions.Item>
+                  <Descriptions.Item label={t("watchlists:settings.diagnostics.sharingMode", "Sharing mode")}>
+                    {settings.sharing_mode || t("watchlists:settings.diagnostics.adminCrossUser", "admin_cross_user")}
+                  </Descriptions.Item>
+                  <Descriptions.Item label={t("watchlists:settings.diagnostics.backend", "Watchlists backend")}>
+                    {settings.watchlists_backend || "sqlite"}
+                  </Descriptions.Item>
+                </Descriptions>
                 <Alert
+                  className="mt-4"
                   variant="info"
                   title={t(
-                    "watchlists:settings.clusters.selectJob",
-                    "Choose a monitor to turn topics on or off."
+                    "watchlists:settings.diagnostics.note",
+                    "Internal diagnostics are enabled for this environment."
                   )}
                 />
-              )}
+              </Card>
+            )}
+          </>
+        ) : (
+          <Alert
+            variant="warning"
+            title={t("watchlists:settings.unavailable", "Settings unavailable")}
+            action={{
+              label: t("watchlists:errors.retry", "Retry"),
+              onClick: () => void settingsQuery.refetch(),
+              loading: settingsLoading
+            }}
+          >
+            {t("watchlists:settings.unavailableDesc", "Could not load server settings. Make sure the server is running.")}
+          </Alert>
+        )}
 
-              {clustersError ? (
-                <Alert variant="warning" title={clustersError} />
-              ) : clusters.length === 0 && !clustersLoading ? (
-                <Empty
-                  description={t("watchlists:settings.clusters.empty", "No topics yet. They appear as your monitors collect updates.")}
-                  image={Empty.PRESENTED_IMAGE_SIMPLE}
-                />
-              ) : (
-                renderClusterSubscriptions()
-              )}
-            </div>
-          </Card>
-        </div>
-      ) : (
-        <Alert
-          variant="warning"
-          title={t("watchlists:settings.unavailable", "Settings unavailable")}
+        {/* Canonical Tracked Topics redirect card (ADR-141 / A-01: single home in Alerts → Tracked topics) */}
+        <Card
+          title={t("watchlists:settings.clusters.trackedTopicsTitle", "Tracked topics")}
+          data-testid="settings-tracked-topics-link-card"
         >
-          {t("watchlists:settings.unavailableDesc", "Could not load server settings. Make sure the server is running.")}
-        </Alert>
-      )}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2 text-sm text-text-muted">
+              <span>
+                {t(
+                  "watchlists:settings.clusters.movedHint",
+                  "Manage tracked topic subscriptions per monitor under Alerts → Tracked topics."
+                )}
+              </span>
+              <a
+                href={WATCHLISTS_HELP_DOCS.claimClusters}
+                target="_blank"
+                rel="noreferrer"
+                className="text-primary hover:underline"
+              >
+                {t("watchlists:help.learnMore", "Learn more")}
+              </a>
+              <WatchlistsHelpTooltip topic="claimClusters" />
+            </div>
+            <div>
+              <Button
+                icon={<ExternalLink className="h-4 w-4" aria-hidden />}
+                onClick={handleOpenTrackedTopics}
+                data-testid="settings-open-tracked-topics"
+              >
+                {t("watchlists:settings.clusters.openInAlerts", "Open Tracked topics in Alerts")}
+              </Button>
+            </div>
+          </div>
+        </Card>
+      </div>
     </div>
   )
 }

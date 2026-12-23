@@ -8,6 +8,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
+
 MAX_DICTIONARY_TAGS = 20
 MAX_DICTIONARY_TAG_LENGTH = 40
 MAX_INCLUDED_DICTIONARIES = 50
@@ -55,7 +57,7 @@ def normalize_dictionary_tags(value: Any, *, stored: bool = False) -> list[str]:
                 raise ValueError(f"Tag '{tag[:20]}...' exceeds max length of {MAX_DICTIONARY_TAG_LENGTH} characters")
             tag = tag[:MAX_DICTIONARY_TAG_LENGTH]
         if tag:
-            tags.setdefault(tag.lower(), tag)
+            tags.setdefault(normalize_keyword_identity(tag), tag)
         if stored and len(tags) == MAX_DICTIONARY_TAGS:
             break
     if len(tags) > MAX_DICTIONARY_TAGS:

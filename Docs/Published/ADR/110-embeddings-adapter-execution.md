@@ -12,9 +12,9 @@ The default embeddings path runs every provider through the `EmbeddingsProviderR
 
 HTTP adapters (google, cohere, remote huggingface) call `core.http_client.afetch`, so egress policy applies. Engine adapters (openai, keyless huggingface, onnx, local_api) call `request["run_engine"]`, which the embeddings runtime injects, so `core.LLM_Calls` does not import `core.Embeddings`.
 
-On the embeddings endpoint the synchronous `embed` path runs only behind `LLM_EMBEDDINGS_ADAPTERS_ENABLED`. Adapters with no synchronous path (cohere, onnx, local_api) set `supports_sync_embed = False` and are skipped there. Notes semantic indexing (`core/Notes_Graph/semantic_embeddings.py`) calls `embed` directly, with no flag; that caller is outside this decision.
+The synchronous `embed` path is used only by Notes semantic indexing (`core/Notes_Graph/semantic_embeddings.py`); the embeddings endpoint never calls it (`LLM_EMBEDDINGS_ADAPTERS_ENABLED` and `LLM_EMBEDDINGS_L2_NORMALIZE` are retired, TASK-13950.228). Every adapter's `embed` posts through `http_client.fetch`, so the egress policy applies there too (TASK-13950.220).
 
-Providers that are known but have no execution path (voyage, mistral) and `mlx` on `POST /embeddings` are refused with 400 and a single message. Cache, request batching, circuit breaker, provider fallback and vector validation stay in `core/Embeddings/provider_runtime.py`. A malformed reply is validated outside the breaker and counts as a breaker success, as before.
+Providers that are known but have no execution path (voyage, mistral) are refused with 400 and a single message. `mlx` is served on `POST /embeddings` through its registry adapter. Cache, request batching, circuit breaker, provider fallback and vector validation stay in `core/Embeddings/provider_runtime.py`. A malformed reply is validated outside the breaker and counts as a breaker success, as before.
 
 Exactly one function is named `create_embeddings_batch_async`. The layers beneath it are `run_embeddings_batch` (engine) and `submit_texts` (batcher).
 
@@ -38,7 +38,7 @@ Provider execution was split between registry adapters used only behind a flag a
 
 A new provider needs:
 
-1. An adapter in `core/LLM_Calls/providers/` that implements `EmbeddingsProvider.aembed` (an HTTP provider calls `core.http_client.afetch`; an engine provider mixes in `EngineEmbeddingsMixin` and gets a branch in `core/Embeddings/engine_execution.run_engine_embeddings`). It implements `embed` too, or sets `supports_sync_embed = False`.
+1. An adapter in `core/LLM_Calls/providers/` that implements `EmbeddingsProvider.aembed` (an HTTP provider calls `core.http_client.afetch`; an engine provider mixes in `EngineEmbeddingsMixin` and gets a branch in `core/Embeddings/engine_execution.run_engine_embeddings`). It implements `embed` too if Notes semantic indexing should use it.
 2. Its entry in `embeddings_adapter_registry.DEFAULT_ADAPTERS`.
 3. A value in the `EmbeddingProvider` enum (`core/Embeddings/provider_runtime.py`); without it the request is a 400 "Unknown provider".
 4. Its name in `KNOWN_EMBEDDING_PROVIDERS` (`core/Embeddings/embedding_policy.py`) and `IMPLEMENTED_PROVIDERS` (`core/Embeddings/request_policy.py`).

@@ -12,6 +12,15 @@ except ImportError:  # pragma: no cover - defensive fallback
     logger = logging.getLogger("media_db_sqlite_post_core_structures")
 
 
+def ensure_sqlite_claims_delivery_receipts(db: Any, conn: sqlite3.Connection) -> None:
+    """Upgrade existing receipt stores; new tables include this column in their base DDL."""
+    with db.backend.transaction(conn):
+        for table in ("claims_notifications", "claims_monitoring_events"):
+            columns = {row[0] for row in conn.execute("SELECT name FROM pragma_table_info(?)", (table,))}
+            if columns and "delivery_receipts" not in columns:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN delivery_receipts TEXT NOT NULL DEFAULT '{{}}'")
+
+
 def ensure_sqlite_visibility_columns(db: Any, conn: sqlite3.Connection) -> None:
     """Ensure Media visibility/owner columns and indexes exist on SQLite."""
 

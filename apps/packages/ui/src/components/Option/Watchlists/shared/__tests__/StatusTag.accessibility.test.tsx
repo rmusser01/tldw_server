@@ -40,11 +40,24 @@ describe("StatusTag accessibility labels", () => {
     expect(badge).toHaveAttribute("data-ds-size", "sm")
   })
 
-  it("shows a partial run as a warning", () => {
+  it("shows a partial run as a warning with AlertTriangle icon", () => {
     const { container } = render(<StatusTag status="partial" />)
 
     expect(screen.getByLabelText("Run status: Partly completed")).toBeInTheDocument()
+    expect(screen.getByTestId("watchlists-status-icon-partial")).toBeInTheDocument()
     expect(container.querySelector('[data-ds-component="Badge"]')).toHaveAttribute("data-ds-variant", "warning")
+  })
+
+  it("distinguishes cancelled (neutral) from partial (warning) and failed (danger) per ADR-109", () => {
+    const { container, rerender } = render(<StatusTag status="cancelled" />)
+    expect(screen.getByLabelText("Run status: Cancelled")).toHaveTextContent("Cancelled")
+    expect(screen.getByTestId("watchlists-status-icon-cancelled")).toBeInTheDocument()
+    expect(container.querySelector('[data-ds-component="Badge"]')).toHaveAttribute("data-ds-variant", "secondary")
+
+    rerender(<StatusTag status="failed" />)
+    expect(screen.getByLabelText("Run status: Failed")).toHaveTextContent("Failed")
+    expect(screen.getByTestId("watchlists-status-icon-failed")).toBeInTheDocument()
+    expect(container.querySelector('[data-ds-component="Badge"]')).toHaveAttribute("data-ds-variant", "danger")
   })
 
   it("renders backend succeeded status as a successful completed run", () => {

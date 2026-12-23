@@ -21,7 +21,7 @@ This document outlines provider-specific paper search endpoints under `/api/v1/p
 - GET `/api/v1/paper-search/biorxiv`
   - Params: `q`, `server` (biorxiv|medrxiv), `from_date` (YYYY-MM-DD), `to_date` (YYYY-MM-DD), `category`, `page`, `results_per_page`
   - Response: `{ query_echo, items: BioRxivPaper[], total_results, page, results_per_page, total_pages }`
-  - Notes: The public API exposes date-window listing via `/details/{server}/{from}/{to}/{cursor}`; keyword and category filters are applied client-side over fetched batches (page fill guaranteed, but filtered totals are best-effort).
+  - Notes: The adapter reads `/details/{server}/{from}/{to}/{cursor}` and applies keyword and category filters across the bounded source window.
   - Optional intervals: `recent_days` (maps to `Nd`), `recent_count` (maps to `N`) via `/details/{server}/{interval}/{cursor}`.
   - Category query param is passed when provided and also enforced client-side for consistency.
 
@@ -94,8 +94,7 @@ This document outlines provider-specific paper search endpoints under `/api/v1/p
 
 - `core/Third_Party/BioRxiv.py` (new)
   - `search_biorxiv(q, server, from_date, to_date, category, offset, limit)` -> `(items, total, err)`
-  - Uses `/search/{server}/{q}/{from}/{to}/{cursor}` when `q` present, else `/details/{server}/{from}/{to}/{cursor}[/{category}]`.
-  - Batches in steps of 100; slices and optionally fetches the next batch once to fill the page.
+  - Uses `/details/{server}/{interval}/{cursor}` with an optional upstream `category` query parameter. Filtered pages count matches from cursor zero. Unfiltered pages start at the requested source offset.
 
 - `core/Third_Party/Semantic_Scholar.py` (existing)
   - `search_papers_semantic_scholar(...)` -> `({json}, err)`
@@ -105,6 +104,12 @@ This document outlines provider-specific paper search endpoints under `/api/v1/p
 - Provider timeouts -> HTTP 504
 - Provider HTTP/5xx/4xx -> HTTP 502 (best-effort mapping)
 - Unexpected internal -> HTTP 500
+
+### Batch ingestion outcomes
+
+`POST /api/v1/paper-search/ingest/batch` returns one result per submitted paper, in input order. Each successful result carries the committed Media ID and UUID. If a paper cannot be resolved, downloaded, parsed or saved, its result carries an error and the batch continues. Failed results omit PDF URLs, which can contain private provider query parameters.
+
+Retry the failed items, or resubmit the batch using the same source identifiers. The Media repository reuses existing matching records. Request validation and admission apply to the whole request. Explicit cancellation stops subsequent papers. Earlier commits remain available, and a storage operation already dispatched when a client cancels can finish.
 
 ## Notes
 
@@ -120,6 +125,10 @@ Published metadata (bioRxiv/medRxiv)
   - Params: `server`, `from_date`/`to_date` or `recent_days`/`recent_count`, optional `q` (client-side filter), `include_abstracts` (default true), `page`, `results_per_page`
   - Response: `{ query_echo, items: BioRxivPublishedRecord[], total_results, page, results_per_page, total_pages }`
   - Uses `/pubs/{server}/{interval}/{cursor}`; 100 items per page from source.
+
+All normalized bioRxiv and medRxiv listings return `total_results` and `total_pages` as integers when known. An incomplete scan or an ambiguous upstream count yields `null` for both fields and their nested `pagination` equivalents. `pagination.has_more` uses the known total or an observed next match. An empty page beyond a known interval keeps the interval total.
+
+Keyword searches and the details category filter page through matching papers in source order. Each request examines up to five upstream batches and 500 raw records. Matches beyond that prefix are outside the searchable window. The details endpoint serves 30 records per call under the current provider contract. The published and funder listings serve 100. [bioRxiv API documentation](https://api.biorxiv.org/)
 
 - GET `/api/v1/paper-search/biorxiv-pubs/by-doi`
   - Params: `server`, `doi`, `include_abstracts` (default true)

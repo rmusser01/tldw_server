@@ -259,7 +259,7 @@ describe("PromptSelect server prompt library (CC-05 #3112)", { timeout: 60_000 }
       system: props.setSelectedSystemPrompt.mock.calls,
       quick: props.setSelectedQuickPrompt.mock.calls
     }
-    expect(localCalls).toEqual({ system: [[undefined]], quick: [["Summarise this"]] })
+    expect(localCalls).toEqual({ system: [], quick: [["Summarise this"]] })
     props.setSelectedSystemPrompt.mockClear()
     props.setSelectedQuickPrompt.mockClear()
 
@@ -269,7 +269,7 @@ describe("PromptSelect server prompt library (CC-05 #3112)", { timeout: 60_000 }
     await waitFor(() =>
       expect(props.setSelectedQuickPrompt).toHaveBeenCalledWith("Rewrite this plainly")
     )
-    expect(props.setSelectedSystemPrompt.mock.calls).toEqual([[undefined]])
+    expect(props.setSelectedSystemPrompt.mock.calls).toEqual([])
     expect(api.detailRequests).toEqual(["5"])
     expect(mocks.upsertServerLibraryPromptCopy).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument())
@@ -446,5 +446,39 @@ describe("PromptSelect server prompt library (CC-05 #3112)", { timeout: 60_000 }
     expect(await screen.findByText("Socratic tutor")).toBeInTheDocument()
     expect(screen.queryByText("Release notes")).not.toBeInTheDocument()
     expect(screen.queryByText("No matching prompts")).not.toBeInTheDocument()
+  })
+
+  it("applies a dual server prompt (system + user) and closes the menu without hanging", async () => {
+    const dualPrompt = buildFakeServerPrompt(44, {
+      name: "Dual review prompt",
+      system_prompt: "You are a strict code reviewer.",
+      user_prompt: "Review this patch carefully."
+    })
+    serveServerPrompts([dualPrompt])
+    mocks.upsertServerLibraryPromptCopy.mockResolvedValue({
+      id: "local-dual-44",
+      title: dualPrompt.name,
+      content: dualPrompt.system_prompt,
+      system_prompt: dualPrompt.system_prompt,
+      user_prompt: dualPrompt.user_prompt,
+      is_system: true,
+      serverLibraryId: dualPrompt.id,
+      serverLibraryUuid: dualPrompt.uuid,
+      createdAt: 1
+    })
+    const user = userEvent.setup()
+    const props = renderPromptSelect()
+
+    await openPicker(user)
+    const menuItem = await screen.findByRole("menuitem", { name: /Dual review prompt/i })
+    await user.click(menuItem)
+
+    await waitFor(() => {
+      expect(props.setSelectedSystemPrompt).toHaveBeenCalledWith("local-dual-44")
+      expect(props.setSelectedQuickPrompt).toHaveBeenCalledWith("Review this patch carefully.")
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument()
+    })
   })
 })

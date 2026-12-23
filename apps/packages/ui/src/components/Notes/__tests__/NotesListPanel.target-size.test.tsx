@@ -98,6 +98,16 @@ describe("NotesListPanel row target sizes", () => {
     expect(onToggleBulkSelection).toHaveBeenCalledWith("n1", true, false)
   })
 
+  it("draws the bulk-select checkbox with theme colours, not the forms plugin's white (R2-VIS-04)", () => {
+    renderPanel()
+
+    expect(screen.getByRole("checkbox", { name: "Select note Alpha note for bulk actions" })).toHaveClass(
+      "bg-surface",
+      "border-border",
+      "text-primary"
+    )
+  })
+
   it("keeps the pin button at 24px or more and stops it shrinking", () => {
     renderPanel()
 

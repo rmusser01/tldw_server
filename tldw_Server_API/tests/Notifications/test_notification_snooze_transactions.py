@@ -2,7 +2,9 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -12,11 +14,12 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.api.v1.endpoints import notifications
 from tldw_Server_API.app.core.AuthNZ.permissions import NOTIFICATIONS_CONTROL, NOTIFICATIONS_READ
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig, DatabaseError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.backends.sqlite_backend import SQLiteBackend
 from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
 from tldw_Server_API.app.core.Reminders.reminder_jobs import handle_reminder_job
+from tldw_Server_API.app.core.Reminders.reminders_service import RemindersService
 
 ROOT = "/api/v1/notifications"
 WHEN = "2026-06-01T09:00:00+00:00"
@@ -54,7 +57,7 @@ def api(store, monkeypatch):
         async def unschedule_task(self, *, task_id):
             calls.append(("remove", task_id))
 
-    monkeypatch.setattr(notifications._reminders_scheduler, "get_reminders_scheduler", Scheduler)
+    monkeypatch.setattr("tldw_Server_API.app.services.reminders_scheduler.get_reminders_scheduler", Scheduler)
     return app, calls
 
 
@@ -68,10 +71,10 @@ def _snooze(client, source, minutes=15):
     return response.json()["task_id"]
 
 
-def _deliver(db, task_id):
+def _deliver(db, task_id, scheduled_for=WHEN):
     return asyncio.run(
         handle_reminder_job(
-            {"owner_user_id": db.user_id, "payload": {"task_id": task_id, "scheduled_for": WHEN}},
+            {"owner_user_id": db.user_id, "payload": {"task_id": task_id, "scheduled_for": scheduled_for}},
             collections_db=db,
         )
     )
@@ -184,7 +187,8 @@ def test_cancel_racing_worker_publishes_only_before_committed_cancellation(store
     monkeypatch.setattr(worker, "get_reminder_task", pause_after_read)
     with TestClient(app) as client, ThreadPoolExecutor(2) as pool:
         original = _snooze(client, source)
-        job = pool.submit(_deliver, worker, original)
+        scheduled_for = store.get_reminder_task(original).run_at
+        job = pool.submit(_deliver, worker, original, scheduled_for)
         assert loaded.wait(8)
         cancel = pool.submit(client.delete, f"{ROOT}/{source.id}/snooze")
         try:
@@ -308,6 +312,8 @@ def test_worker_reuses_legacy_delivered_notification_and_finishes_one_time_run(s
     source = _source(store)
     with TestClient(app) as client:
         task_id = _snooze(client, source)
+    scheduled_for = store.get_reminder_task(task_id).run_at
+    legacy_slot_key = datetime.fromisoformat(scheduled_for).replace(microsecond=0).isoformat()
     # A process running the earlier worker could stop after inserting the notification.
     previous = store.create_user_notification(
         kind="reminder_due",
@@ -315,11 +321,11 @@ def test_worker_reuses_legacy_delivered_notification_and_finishes_one_time_run(s
         message="Today",
         severity="info",
         source_task_id=task_id,
-        dedupe_key=f"task:{task_id}:{WHEN}",
+        dedupe_key=f"task:{task_id}:{legacy_slot_key}",
     )
-    result = _deliver(store, task_id)
+    result = _deliver(store, task_id, scheduled_for)
     assert result["notification_id"] == previous.id
-    assert _deliver(store, task_id)["deduped"] is True
+    assert _deliver(store, task_id, scheduled_for)["deduped"] is True
     assert store.list_user_notifications() == [previous]
     assert store.get_reminder_task(task_id).enabled is False
 
@@ -383,8 +389,6 @@ async def test_snooze_write_lock_is_acquired_off_the_request_loop(store, api, mo
 
 @pytest.mark.parametrize("change", ["delivery", "disable", "delete"])
 def test_legacy_task_change_and_cancellation_share_one_owner_assignment(store, api, monkeypatch, change):
-    from tldw_Server_API.app.core.Reminders.reminders_service import RemindersService
-
     first, second = _source(store), _source(store)
     for source in (first, second):
         store.dismiss_user_notification(source.id)
@@ -443,3 +447,87 @@ def test_legacy_task_change_and_cancellation_share_one_owner_assignment(store, a
     else:
         assert response.json()["deleted_tasks"] == 1
         assert other_handle.list_reminder_tasks(include_disabled=False) == []
+
+
+def test_current_snoozes_materialize_only_a_page_and_count(
+    store: CollectionsDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The archive size and unrelated active tasks must not affect the result size."""
+    with store.transaction() as conn:
+        store.backend.execute_many(
+            "INSERT INTO reminder_tasks (id, user_id, tenant_id, title, schedule_kind, run_at, created_at, updated_at) "
+            "VALUES (?, ?, 'default', 'Edited', 'one_time', ?, ?, ?)",
+            [(f"task-{index}", store.user_id, WHEN, WHEN, WHEN) for index in range(600)],
+            connection=conn,
+        )
+        store.backend.execute_many(
+            "INSERT INTO user_notifications (user_id, kind, title, message, severity, created_at, dismissed_at, "
+            "snooze_task_id, archived_at) VALUES (?, 'job_completed', ?, 'Ok', 'info', ?, ?, ?, ?)",
+            [
+                (
+                    store.user_id,
+                    str(index),
+                    WHEN,
+                    WHEN,
+                    f"task-{index}" if index < 100 else None,
+                    WHEN if index % 2 else None,
+                )
+                for index in range(10_000)
+            ],
+            connection=conn,
+        )
+    service = RemindersService(store.user_id, collections_db=store)
+    reads = []
+    execute = store.backend.execute
+
+    def observe(query: str, *args, **kwargs):
+        result = execute(query, *args, **kwargs)
+        if "user_notifications" in query.lower() or "reminder_tasks" in query.lower():
+            reads.append(len(result.rows))
+        return result
+
+    monkeypatch.setattr(store.backend, "execute", observe)
+    page, matches, total = service.list_snoozed_notifications(limit=10, offset=20)
+    assert total == 100  # nosec B101
+    assert [row.title for row in page] == [str(i) for i in range(79, 69, -1)]  # nosec B101
+    assert [matches[row.id].task_ids for row in page] == [(f"task-{row.title}",) for row in page]  # nosec B101
+    assert sorted(reads) == [1, 10]  # nosec B101
+    reads.clear()
+    assert service.list_notification_snoozes(notifications=page) == matches  # nosec B101
+    assert reads == [10]  # nosec B101
+    assert service.list_snoozed_notifications(limit=10, offset=110) == ([], {}, 100)  # nosec B101
+
+    # A single historical winner near the tail must not load unrelated dismissals.
+    store.create_reminder_task(
+        title="Snoozed: 9999", body="Ok", schedule_kind="one_time", run_at=WHEN, cron=None, timezone="UTC"
+    )
+    reads.clear()
+    page, _, total = service.list_snoozed_notifications(limit=10, offset=20)
+    assert total == 101  # nosec B101
+    assert [row.title for row in page] == [str(i) for i in range(80, 70, -1)]  # nosec B101
+    assert max(reads) <= 11 and len(reads) <= 4  # nosec B101
+
+
+def test_disabled_incomplete_and_foreign_snooze_links_do_not_own_an_inbox_slot(store: CollectionsDatabase) -> None:
+    service = RemindersService(store.user_id, collections_db=store)
+    other = CollectionsDatabase.from_backend(882, store.backend)
+    for db, enabled, run_at in ((store, False, WHEN), (store, True, None), (other, True, WHEN)):
+        task_id = db.create_reminder_task(
+            title="Snoozed: Review",
+            body="Today",
+            schedule_kind="one_time",
+            run_at=run_at,
+            cron=None,
+            timezone="UTC",
+            enabled=enabled,
+        )
+        source = _source(store)
+        store.set_user_notification_snooze_task(source.id, task_id, dismiss=True)
+    assert service.list_snoozed_notifications() == ([], {}, 0)  # nosec B101
+
+
+def test_missing_snooze_count_is_a_database_error(store, monkeypatch):
+    """An absent aggregate must not look like an empty inbox."""
+    monkeypatch.setattr(store.backend, "execute", lambda *args, **kwargs: SimpleNamespace(first=None))
+    with pytest.raises(DatabaseError, match="Missing notification snooze count"):
+        store.count_notification_snoozes(title_prefix="Reminder", connection=None)

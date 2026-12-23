@@ -42,6 +42,11 @@ beforeEach(async () => {
   localStorage.clear()
   sessionStorage.clear()
   mocks.bgRequest.mockReset().mockResolvedValue({ authenticated: false })
+  // The preference owner lookup verifies against the captured transport directly.
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (!String(input).endsWith("/api/v1/auth/me")) throw new Error("Unexpected fetch in logout fixture")
+    return Response.json({ id: 1 })
+  })
   vi.stubEnv("NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE", "extension")
   vi.stubEnv("NEXT_PUBLIC_X_API_KEY", "")
   let tail = Promise.resolve()
@@ -116,6 +121,7 @@ it.each([false, true])("settles cookie logout with remote failure=%s", async (fa
   const logout = await screen.findByRole("button", { name: "Logout" })
   fireEvent.click(logout)
   await waitFor(() => expect(logout).toHaveAttribute("aria-busy", "true"))
+  await waitFor(() => expect(release).toBeDefined())
   expect(await storage.get(COOKIE_SESSION_CONFIG_KEY)).toBeDefined()
   await act(async () => release())
   await screen.findByText(fail ? "Logout failed" : "Logged out successfully", { exact: true })

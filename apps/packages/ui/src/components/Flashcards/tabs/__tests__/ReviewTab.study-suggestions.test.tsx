@@ -100,6 +100,9 @@ vi.mock("@/hooks/useSpeechRecognition", () => ({
 }))
 
 vi.mock("../../hooks", () => ({
+  useUndoLastReviewMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFlashcardStateMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+
   useDecksQuery: vi.fn(),
   useCramQueueQuery: vi.fn(),
   useReviewQuery: vi.fn(),
@@ -644,6 +647,10 @@ describe("ReviewTab study suggestions", () => {
   })
 
   it("recent study sessions reopen the linked snapshot from ReviewTab", async () => {
+    vi.mocked(useReviewQuery).mockReturnValue({
+      data: null,
+      refetch: vi.fn().mockResolvedValue(undefined)
+    } as any)
     vi.mocked(useRecentFlashcardReviewSessionsQuery).mockReturnValue({
       data: [
         {
@@ -683,6 +690,10 @@ describe("ReviewTab study suggestions", () => {
   })
 
   it("labels recent sessions with direct-path deck names", () => {
+    vi.mocked(useReviewQuery).mockReturnValue({
+      data: null,
+      refetch: vi.fn().mockResolvedValue(undefined)
+    } as any)
     vi.mocked(useDecksQuery).mockImplementation((options?: { includeWorkspaceItems?: boolean }) => {
       if (options?.includeWorkspaceItems) {
         return {

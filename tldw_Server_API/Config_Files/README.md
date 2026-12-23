@@ -94,9 +94,12 @@ roots are not used for project-root writes.
 - `kept_video_retention_hours` (int): Retention: age cap for video temp files.
 
 ## [Chat-Dictionaries]
-- `enable_chat_dictionaries` (bool): Enable dictionary-based post-gen editing.
-- `post_gen_replacement` (bool): Apply post generation replacement list.
-- `post_gen_replacement_dict` (path): Markdown file with replacements.
+The configuration loader still accepts `enable_chat_dictionaries`,
+`post_gen_replacement` and `post_gen_replacement_dict` for compatibility.
+The retired chat wrapper used those settings to rewrite generated text.
+Changing them has no effect on replies from `/api/v1/chat/completions`.
+Dictionary assignments for native chat input are managed separately.
+
 - `chat_dictionary_chat_prompts` (path): Prompt dictionary for chat.
 - `chat_dictionary_RAG_prompts` (path): Prompt dictionary for RAG.
 - `strategy` (str): Application strategy, e.g., `character_lore_first`.
@@ -311,6 +314,14 @@ ooba_model = local-model
 
 The hostname must resolve from the `tldw_server` process or container. The scope does not authorize redirects to another scheme, hostname, or port, and it never permits metadata or other forbidden special-use targets.
 
+## [Diarization]
+
+Set `vad_backend` to `silero_hub` or `onnx_silero`. For ONNX, set `onnx_model_path` to the local Silero export. The default path is `models/silero_vad/silero_vad_v6.onnx`.
+
+Both paths consume mono audio in 32 ms windows at 8 or 16 kHz. Automatic commits measure speech and silence from the audio itself. Network delays do not count toward the silence interval. Streaming buffers partial windows, and file analysis pads the final window while clipping timestamps to the original duration.
+
+ONNX supports single-waveform exports and recurrent exports with `input`, optional integer `sr`, and either combined `state` or separate `h` and `c`. Explicit recurrent `context` is supported. Each stream starts with fresh state. Unsupported signatures disable automatic commits with reason `unsupported_onnx_signature`. Manual commits remain available. File analysis follows `allow_vad_fallback` when the graph is unavailable.
+
 ## [STT-Settings]
 - `default_batch_transcription_model` (str): batch/offline default model id when requests omit `model` (default: `auto`; resolves to `parakeet-mlx` on macOS and `parakeet-tdt-0.6b-v3-onnx` on Linux/Windows; legacy alias `parakeet-onnx` is still accepted).
 - `default_streaming_transcription_model` (str): WebSocket streaming default model id when clients omit `model` (default: `auto`; resolves to `parakeet-mlx` on macOS and `parakeet-tdt-0.6b-v3-onnx` on Linux/Windows; legacy alias `parakeet-onnx` is still accepted).
@@ -318,7 +329,9 @@ The hostname must resolve from the `tldw_server` process or container. The scope
 - `nemo_model_variant` (str), `nemo_device` (str), `nemo_cache_dir` (path)
 - `nemo_chunk_duration|nemo_overlap_duration` (sec)
 - `parakeet_onnx_model_id` (str): Hugging Face repository id used by Parakeet ONNX loader (default: `istupakov/parakeet-tdt-0.6b-v3-onnx`).
-- `parakeet_onnx_revision` (str|empty): optional pinned revision/commit for deterministic ONNX downloads.
+- `parakeet_onnx_revision` (str|empty): optional pinned revision/commit for deterministic ONNX downloads. Graphs, external data and tokenizer files are fetched together from that revision. A complete cached Hub snapshot works offline.
+  - A local standalone export needs exactly one top-level ONNX graph with a waveform or feature input and a primary output of token IDs or vocabulary logits. Install its matching `tokenizer.json`, `vocab.json` or `vocab.txt` beside it. A full Hugging Face tokenizer uses its exported decoder. When several vocabulary files are present, their token IDs must agree.
+  - A Parakeet TDT bundle uses onnx-asr and needs the matching encoder, joint decoder, preprocessor graph, `config.json` and `vocab.txt`. For an incomplete local installation, restore the whole export from the same revision before retrying. An older custom cache can also be selected explicitly by directory.
 - `streaming_fallback_to_whisper` (bool): opt-in fallback when streaming model init fails (default: `false`, fail-fast).
 - `mlx_model_id` (str): default `mlx-community/parakeet-tdt-0.6b-v3`
 - `mlx_cache_dir` (path): optional local cache override for model artifacts
@@ -340,8 +353,24 @@ The hostname must resolve from the `tldw_server` process or container. The scope
 - Runtime transcription requests do not auto-install `parakeet-mlx`; install dependencies during setup/deployment.
 - Design reference: `Docs/Design/STT_Parakeet_MLX_Parity.md`
 
-## [external_providers]
-- Reserved for plugging in external providers (YAML/INI sub-configs).
+## [external_providers.myapi]
+
+To select an OpenAI-compatible audio API with `external:myapi`, add the following named section to `config.txt`.
+
+```ini
+[external_providers.myapi]
+base_url = https://speech.example.test/v1/audio/transcriptions
+model = whisper-1
+timeout = 300
+max_retries = 3
+verify_ssl = true
+response_format = json
+temperature = 0
+```
+
+Set `EXTERNAL_TRANSCRIPTION_MYAPI_API_KEY` in the environment. The optional file keys are `api_key`, `language` and `prompt`. Each nonblank `EXTERNAL_TRANSCRIPTION_<UPPERCASE_NAME>_<UPPERCASE_KEY>` value overrides just its matching file option. For example, setting only `EXTERNAL_TRANSCRIPTION_MYAPI_BASE_URL` retains all other options, including credentials. Use a trusted destination.
+
+`timeout` is a positive number of seconds. `max_retries` follows the existing total-attempt limit with a minimum of one request. Set it to 0 or 1 to disable retries. `temperature` accepts 0 through 2. Invalid numbers and unrecognized `verify_ssl` flags prevent dispatch. Programmatic registrations take precedence until removed.
 
 ## [TTS-Settings]
 General and provider-specific:
@@ -452,8 +481,16 @@ VibeVoice:
 
 - Redirects & proxies
   - `HTTP_MAX_REDIRECTS` (int, default `5`)
+  - `HTTP_ALLOW_SCHEME_DOWNGRADE` defaults to false. HTTPS redirects to HTTP require an explicit opt-in.
+  - The request and SSE helpers recheck destination policy on each hop. A change of scheme, host or port drops original credentials, cookies and query parameters for the rest of the chain, including a return to the original URL. The shared client keeps its cookie jar.
+  - POST redirects with 301 or 302 and non-HEAD redirects with 303 become GET requests without a body. Same-origin 307 and 308 redirects preserve the method and body. Cross-origin redirects that require replaying a body or an unsafe method are refused.
   - `HTTP_TRUST_ENV` (bool, default `false`) — when false, system proxies are ignored
   - `PROXY_ALLOWLIST` (csv of hosts or URLs; deny-by-default)
+
+- Error diagnostics
+  - Pass `error_body_max_bytes` to `create_client()` or `create_async_client()` to limit both the wire prefix and the decoded sample retained for HTTPX 4xx and 5xx responses. The default is `2048` bytes per response. A value of `0` disables sampling. Error JSON can be incomplete.
+  - Each client has its own limit. The factory rejects values other than integers from `0` through `sys.maxsize`, including booleans.
+  - Downloads, bounded fetches, and byte and SSE streaming helpers skip capture. Successful streams retain their normal behavior. For streamed errors, the hook samples identity, gzip and deflate bodies and skips other encodings.
 
 - JSON & headers
   - `HTTP_JSON_MAX_BYTES` (int, optional) — maximum allowed JSON response size for helpers that enable this guard

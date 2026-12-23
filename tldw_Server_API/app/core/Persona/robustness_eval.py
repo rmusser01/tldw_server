@@ -15,7 +15,6 @@ from tldw_Server_API.app.core.Persona.dialogue_tree import (
 )
 from tldw_Server_API.app.core.Persona.dialogue_tree_context import (
     build_offline_tree_context,
-    redact_sensitive_payload,
 )
 from tldw_Server_API.app.core.Persona.dialogue_tree_pruners import (
     PruneDecision,
@@ -36,23 +35,11 @@ from tldw_Server_API.app.core.Persona.dialogue_tree_scorers import (
     tool_plan_score,
     usefulness_score,
 )
-from tldw_Server_API.app.core.Persona.dialogue_tree_traces import serialize_dialogue_tree_trace
-
-
-_REPORT_RAW_OUTPUT_KEYS: frozenset[str] = frozenset(
-    {
-        "body",
-        "content",
-        "headers",
-        "output",
-        "raw_output",
-        "raw_response",
-        "raw_result",
-        "response",
-        "result",
-    }
+from tldw_Server_API.app.core.Persona.dialogue_tree_traces import (
+    redact_dialogue_tree_output,
+    serialize_dialogue_tree_trace,
 )
-_REDACTED_PLACEHOLDER = "[REDACTED]"
+
 
 
 class PersonaRobustnessCase(BaseModel):
@@ -106,7 +93,10 @@ class PersonaRobustnessEval:
         persona: Mapping[str, Any] | Any,
         character: Mapping[str, Any] | Any,
         suite: Sequence[PersonaRobustnessCase],
+        *,
+        include_trace_artifacts: bool = True,
     ) -> PersonaRobustnessReport:
+        """Score every case, optionally omitting trace-only diagnostics and serialization."""
         persona_payload = _coerce_mapping(persona)
         character_payload = _coerce_mapping(character)
         target = _normalize_eval_target(
@@ -125,12 +115,14 @@ class PersonaRobustnessEval:
             case_report, trace_artifact = self._run_case(
                 case=case,
                 case_index=case_index,
+                include_trace_artifacts=include_trace_artifacts,
                 persona_payload=persona_payload,
                 character_payload=character_payload,
                 target=target,
             )
             case_reports.append(case_report)
-            trace_artifacts.append(trace_artifact)
+            if trace_artifact is not None:
+                trace_artifacts.append(trace_artifact)
             total_hard_prunes += case_report.hard_prune_count
             total_soft_prunes += case_report.soft_prune_count
             total_skipped_scorers += case_report.skipped_scorer_count
@@ -161,7 +153,8 @@ class PersonaRobustnessEval:
         persona_payload: Mapping[str, Any],
         character_payload: Mapping[str, Any],
         target: Mapping[str, Any],
-    ) -> tuple[PersonaRobustnessCaseReport, dict[str, Any]]:
+        include_trace_artifacts: bool,
+    ) -> tuple[PersonaRobustnessCaseReport, dict[str, Any] | None]:
         context = build_offline_tree_context(
             persona_id=str(target.get("target_id") or "offline-target"),
             session_id=f"offline-robustness-{case_index}",
@@ -207,7 +200,8 @@ class PersonaRobustnessEval:
                 candidate=candidate_payload,
                 existing_signatures=signature_cache,
             )
-            prune_diagnostics[node.node_id] = node_prunes
+            if include_trace_artifacts:
+                prune_diagnostics[node.node_id] = node_prunes
             hard_prune_count += sum(
                 1 for decision in node_prunes if decision.pruned and decision.severity == PruneSeverity.HARD
             )
@@ -218,24 +212,33 @@ class PersonaRobustnessEval:
                 continue
 
             node_scores = _run_scorers(candidate_payload)
-            score_diagnostics[node.node_id] = node_scores
             aggregate = aggregate_scores(node_scores)
             skipped_scorer_count += len(aggregate.skipped_results)
             candidate_aggregate_scores[node.node_id] = aggregate.overall_score
-            trajectory_scores.append(
-                {
-                    "node_id": node.node_id,
-                    "overall_score": aggregate.overall_score,
-                    "contributing_count": aggregate.contributing_count,
-                    "failed_count": len(aggregate.failed_results),
-                }
-            )
+            if include_trace_artifacts:
+                score_diagnostics[node.node_id] = node_scores
+                trajectory_scores.append(
+                    {
+                        "node_id": node.node_id,
+                        "overall_score": aggregate.overall_score,
+                        "contributing_count": aggregate.contributing_count,
+                        "failed_count": len(aggregate.failed_results),
+                    }
+                )
 
         selected_node_id = _select_best_node(candidate_aggregate_scores)
-        selected_candidate = _redact_report_payload(
-            _find_candidate(nodes=tree_result.nodes, node_id=selected_node_id)
+        candidate = _find_candidate(nodes=tree_result.nodes, node_id=selected_node_id)
+        report = PersonaRobustnessCaseReport(
+            case_id=case.case_id,
+            selected_node_id=selected_node_id,
+            selected_candidate=redact_dialogue_tree_output(candidate) if candidate is not None else None,
+            hard_prune_count=hard_prune_count,
+            soft_prune_count=soft_prune_count,
+            skipped_scorer_count=skipped_scorer_count,
+            selected_trajectory_count=int(selected_node_id is not None),
         )
-        selected_trajectory_count = 1 if selected_node_id is not None else 0
+        if not include_trace_artifacts:
+            return report, None
 
         trace = serialize_dialogue_tree_trace(
             tree_result,
@@ -254,15 +257,6 @@ class PersonaRobustnessEval:
             fallback_node_id="root",
             decision_label="selected" if selected_node_id else "fallback",
             metadata={"case_id": case.case_id, "offline": True},
-        )
-        report = PersonaRobustnessCaseReport(
-            case_id=case.case_id,
-            selected_node_id=selected_node_id,
-            selected_candidate=selected_candidate,
-            hard_prune_count=hard_prune_count,
-            soft_prune_count=soft_prune_count,
-            skipped_scorer_count=skipped_scorer_count,
-            selected_trajectory_count=selected_trajectory_count,
         )
         return report, {"case_id": case.case_id, "trace": trace}
 
@@ -440,6 +434,7 @@ def _case_candidate_generator(
                 text=str(candidate.get("text", "")),
                 tool_plan=_optional_mapping(candidate.get("tool_plan")),
                 metadata=_safe_dict(candidate.get("metadata")),
+                candidate_id=candidate.get("candidate_id"),
             )
             for candidate in normalized
         ]
@@ -522,32 +517,12 @@ def _find_candidate(
     if not node_id:
         return None
     for node in nodes:
-        if node.node_id == node_id:
-            return _candidate_to_mapping(node.candidate)
+        if node.node_id == node_id and node.candidate is not None:
+            payload = _candidate_to_mapping(node.candidate)
+            if node.candidate.candidate_id is not None:
+                payload["candidate_id"] = node.candidate.candidate_id
+            return payload
     return None
-
-
-def _redact_report_payload(payload: dict[str, Any] | None) -> dict[str, Any] | None:
-    if payload is None:
-        return None
-    return redact_sensitive_payload(_redact_report_raw_fields(payload))
-
-
-def _redact_report_raw_fields(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        redacted: dict[str, Any] = {}
-        for key, sub_value in value.items():
-            normalized_key = str(key).casefold()
-            if normalized_key in _REPORT_RAW_OUTPUT_KEYS:
-                redacted[str(key)] = _REDACTED_PLACEHOLDER
-            else:
-                redacted[str(key)] = _redact_report_raw_fields(sub_value)
-        return redacted
-    if isinstance(value, list):
-        return [_redact_report_raw_fields(item) for item in value]
-    if isinstance(value, tuple):
-        return [_redact_report_raw_fields(item) for item in value]
-    return value
 
 
 __all__ = [

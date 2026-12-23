@@ -22,19 +22,14 @@ def make_node_id(
     kind: str,
     qualified_name: str,
     start_line: int,
+    *,
+    collision_column: int | None = None,
 ) -> str:
-    """Build the stable node identifier used across repeated workspace indexes."""
-    identity = json.dumps(
-        [
-            workspace_key,
-            language,
-            file_path,
-            kind,
-            qualified_name,
-            int(start_line),
-        ],
-        separators=(",", ":"),
-    )
+    """Keep the original six fields unless a same-line declaration needs a tie-breaker."""
+    parts = [workspace_key, language, file_path, kind, qualified_name, int(start_line)]
+    if collision_column is not None:
+        parts.append(int(collision_column))
+    identity = json.dumps(parts, separators=(",", ":"))
     return stable_hash_id("node", identity)
 
 
@@ -82,6 +77,17 @@ class WorkspaceResolution:
     index_db_path: Path
     workspace_id: str | None = None
     source: str | None = None
+
+
+@dataclass(frozen=True)
+class CachedExtraction:
+    """Persisted inputs of an atomically published per-file graph."""
+
+    generation: str
+    stat_key: str
+    imports: str
+    content_hash: str
+    status: str
 
 
 @dataclass(frozen=True)

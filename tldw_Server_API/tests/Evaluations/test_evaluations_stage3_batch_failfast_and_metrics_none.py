@@ -455,7 +455,7 @@ def test_batch_parallel_sanitizes_item_failure(monkeypatch):
 async def test_execute_evaluation_handles_metrics_none(tmp_path, monkeypatch):
     runner = EvaluationRunner(str(tmp_path / "evals_stage3.db"), max_concurrent_evals=2, eval_timeout=10)
 
-    monkeypatch.setattr(runner.db, "update_run_status", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(runner.db, "update_run_status", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(runner.db, "update_run_progress", lambda *_args, **_kwargs: True)
 
     captured_results: dict[str, object] = {}
@@ -463,6 +463,7 @@ async def test_execute_evaluation_handles_metrics_none(tmp_path, monkeypatch):
     def _capture_store_results(_run_id, results, usage):
         captured_results["results"] = results
         captured_results["usage"] = usage
+        return True
 
     monkeypatch.setattr(runner.db, "store_run_results", _capture_store_results)
     monkeypatch.setattr(

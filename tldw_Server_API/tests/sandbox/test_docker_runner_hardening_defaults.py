@@ -3,12 +3,13 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import traceback
 from pathlib import Path
 
 import pytest
 
 import tldw_Server_API.app.core.Sandbox.runners.docker_runner as docker_module
-from tldw_Server_API.app.core.Sandbox.models import RunSpec, RuntimeType
+from tldw_Server_API.app.core.Sandbox.models import RunSpec, RuntimeType, TrustLevel
 from tldw_Server_API.app.core.Sandbox.runners.docker_runner import DockerRunner
 
 
@@ -25,16 +26,13 @@ class _FakeLogger:
         self.debug_messages: list[str] = []
 
     def info(self, message: str, *args: object, **kwargs: object) -> None:
-        del args, kwargs
-        self.info_messages.append(message)
+        self.info_messages.append(message.format(*args, **kwargs))
 
     def warning(self, message: str, *args: object, **kwargs: object) -> None:
-        del args, kwargs
-        self.warning_messages.append(message)
+        self.warning_messages.append(message.format(*args, **kwargs))
 
     def debug(self, message: str, *args: object, **kwargs: object) -> None:
-        del args, kwargs
-        self.debug_messages.append(message)
+        self.debug_messages.append(message.format(*args, **kwargs))
 
 
 def _capture_docker_create_command(monkeypatch: pytest.MonkeyPatch, spec: RunSpec) -> list[str]:
@@ -43,7 +41,7 @@ def _capture_docker_create_command(monkeypatch: pytest.MonkeyPatch, spec: RunSpe
     monkeypatch.delenv("TLDW_SANDBOX_DOCKER_FAKE_EXEC", raising=False)
     recorded_cmds: list[list[str]] = []
 
-    def _fake_check_output(cmd, text: bool = False, timeout: int | None = None) -> str:
+    def _fake_check_output(cmd, text: bool = False, timeout: int | None = None, *, stderr: int | None = None) -> str:
         cmd_list = list(cmd)
         recorded_cmds.append(cmd_list)
         if cmd_list[:3] == ["docker", "version", "--format"]:
@@ -62,6 +60,60 @@ def _capture_docker_create_command(monkeypatch: pytest.MonkeyPatch, spec: RunSpe
     return create_cmd
 
 
+@pytest.mark.parametrize(
+    ("trust", "admin_pids", "admin_workspace", "admin_nofile", "pids", "workspace", "nofile"),
+    [
+        (TrustLevel.untrusted, 1000, 1000, 10000, 64, 64, 256),
+        (TrustLevel.trusted, 32, 16, 128, 32, 16, 128),
+        (TrustLevel.standard, -1, 0, -1, 256, 256, 1024),
+    ],
+)
+def test_docker_create_clamps_resources_to_profile_and_positive_admin_limits(
+    monkeypatch: pytest.MonkeyPatch,
+    trust: TrustLevel,
+    admin_pids: int,
+    admin_workspace: int,
+    admin_nofile: int,
+    pids: int,
+    workspace: int,
+    nofile: int,
+) -> None:
+    monkeypatch.setattr(docker_module.app_settings, "SANDBOX_PIDS_LIMIT", admin_pids)
+    monkeypatch.setattr(docker_module.app_settings, "SANDBOX_WORKSPACE_CAP_MB", admin_workspace)
+    monkeypatch.setattr(docker_module.app_settings, "SANDBOX_ULIMIT_NOFILE", admin_nofile)
+    spec = RunSpec(None, RuntimeType.docker, "image", ["true"], trust_level=trust)
+
+    command = _capture_docker_create_command(monkeypatch, spec)
+
+    assert command[command.index("--pids-limit") + 1] == str(pids)
+    assert f"nofile={nofile}:{nofile}" in command
+    assert any(value.startswith("/workspace:") and f"size={workspace}m" in value for value in command)
+
+
+def test_docker_create_bounds_daemon_log_storage(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(docker_module.app_settings, "SANDBOX_MAX_LOG_BYTES", 12345)
+    command = _capture_docker_create_command(
+        monkeypatch, RunSpec(None, RuntimeType.docker, "image", ["true"])
+    )
+
+    assert command[command.index("--log-driver") + 1] == "local"
+    assert "max-size=12345" in command
+    assert "max-file=1" in command
+
+
+def test_docker_rejects_mutable_workspace_bind_without_quota(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("TLDW_SANDBOX_DOCKER_AVAILABLE", "1")
+    monkeypatch.delenv("TLDW_SANDBOX_DOCKER_FAKE_EXEC", raising=False)
+    monkeypatch.setenv("SANDBOX_DOCKER_BIND_WORKSPACE", "true")
+
+    with pytest.raises(RuntimeError, match="workspace_bind_quota_unsupported"):
+        DockerRunner().start_run(
+            "unbounded-workspace", RunSpec(None, RuntimeType.docker, "image", ["true"]), str(tmp_path)
+        )
+
+
 @pytest.mark.unit
 def test_docker_runner_fails_closed_when_configured_security_opt_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
@@ -72,7 +124,7 @@ def test_docker_runner_fails_closed_when_configured_security_opt_is_rejected(
     monkeypatch.setenv("SANDBOX_DOCKER_SECCOMP", "/tmp/tldw-test-seccomp.json")
     create_attempts: list[list[str]] = []
 
-    def _fake_check_output(cmd, text: bool = False, timeout: int | None = None) -> str:
+    def _fake_check_output(cmd, text: bool = False, timeout: int | None = None, *, stderr: int | None = None) -> str:
         del text, timeout
         cmd_list = list(cmd)
         if cmd_list[:3] == ["docker", "version", "--format"]:
@@ -124,7 +176,8 @@ def test_docker_runner_redacts_env_values_from_logged_create_command(monkeypatch
 
     logged = "\n".join(fake_logger.info_messages)
     assert "secret-token-value" not in logged
-    assert "API_TOKEN=<redacted>" in logged
+    assert "API_TOKEN" not in logged
+    assert "rid-hardening-1234" in logged
 
 
 @pytest.mark.unit
@@ -157,7 +210,7 @@ def test_docker_runner_redacts_env_values_from_create_failure(monkeypatch: pytes
     monkeypatch.delenv("TLDW_SANDBOX_DOCKER_FAKE_EXEC", raising=False)
     create_attempts: list[list[str]] = []
 
-    def _fake_check_output(cmd, text: bool = False, timeout: int | None = None) -> str:
+    def _fake_check_output(cmd, text: bool = False, timeout: int | None = None, *, stderr: int | None = None) -> str:
         del text, timeout
         cmd_list = list(cmd)
         if cmd_list[:3] == ["docker", "version", "--format"]:
@@ -186,25 +239,63 @@ def test_docker_runner_redacts_env_values_from_create_failure(monkeypatch: pytes
     message = str(exc_info.value)
     assert create_attempts
     assert "secret-token-value" not in message
-    assert "API_TOKEN=<redacted>" in message
+    assert "API_TOKEN" not in message
+    assert "exit 125" in message
+    assert "secret-token-value" not in "".join(traceback.format_exception(exc_info.value))
 
 
 @pytest.mark.unit
-def test_redact_docker_command_preserves_env_flag_without_assignment() -> None:
-    """Docker --env can name a host env var without an inline value."""
-    redacted = DockerRunner._redact_docker_command(
-        ["docker", "create", "-e", "PYTEST_ADDOPTS", "--env", "API_TOKEN=secret", "image"]
+def test_docker_create_keeps_private_inputs_out_of_service_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Exercise staging, the actual create argv and a Docker failure with private inputs."""
+    monkeypatch.setenv("TLDW_SANDBOX_DOCKER_AVAILABLE", "1")
+    monkeypatch.delenv("TLDW_SANDBOX_DOCKER_FAKE_EXEC", raising=False)
+    monkeypatch.setenv("SANDBOX_DOCKER_BIND_WORKSPACE", "false")
+    monkeypatch.setenv("SANDBOX_DOCKER_SECCOMP", "/private/profile-marker.json")
+    log = _FakeLogger()
+    monkeypatch.setattr(docker_module, "logger", log)
+    source = tmp_path / "workspace-marker"
+    source.mkdir()
+    (source / "input-marker").symlink_to(source / "absent")
+    spec = RunSpec(
+        None,
+        RuntimeType.docker,
+        "registry-marker/image",
+        ["printf", "%s", "argument-marker with spaces"],
+        env={"KEY_MARKER": "value-marker"},
     )
+    calls: list[list[str]] = []
+    sinks: list[object] = []
 
-    assert redacted == [
-        "docker",
-        "create",
-        "-e",
-        "PYTEST_ADDOPTS",
-        "--env",
-        "API_TOKEN=<redacted>",
-        "image",
-    ]
+    def fail_create(cmd: list[str], **options: object) -> str:
+        if cmd[:2] == ["docker", "version"]:
+            return "24.0.0"
+        calls.append(cmd)
+        sinks.append(options.get("stderr"))
+        raise subprocess.CalledProcessError(125, cmd, stderr="stderr-marker")
+
+    monkeypatch.setattr(subprocess, "check_output", fail_create)
+    with pytest.raises(RuntimeError, match="docker create failed") as error:
+        DockerRunner().start_run("job-123", spec, str(source))
+
+    (argv,) = calls
+    assert argv[:2] == ["docker", "create"]
+    assert argv[argv.index("-e") + 1] == "KEY_MARKER=value-marker"
+    assert argv[-4:-1] == ["registry-marker/image", "sh", "-lc"]
+    assert argv[-1].endswith("exec printf %s 'argument-marker with spaces'")
+    assert "seccomp=/private/profile-marker.json" in argv
+    mount = _staged_mount_source(argv)
+    assert mount and not Path(mount).exists()
+    messages = "\n".join(log.debug_messages + log.info_messages + log.warning_messages)
+    diagnostics = messages + "".join(traceback.format_exception(error.value))
+    assert "stage=create run_id=job-123" in messages
+    assert "image_ref_sha256=" in messages and "pids_limit=" in messages
+    assert "Skipping symlinked" in messages
+    assert "exit 125" in str(error.value)
+    assert "KEY_MARKER" not in diagnostics and "-marker" not in diagnostics
+    assert mount not in diagnostics
+    assert sinks == [subprocess.DEVNULL]
 
 
 def _staged_mount_source(create_cmd: list[str]) -> str:
@@ -230,7 +321,7 @@ def _capture_staged_input_dir(monkeypatch, spec: RunSpec, session_workspace: str
     monkeypatch.setenv("TLDW_SANDBOX_DOCKER_AVAILABLE", "1")
     monkeypatch.delenv("TLDW_SANDBOX_DOCKER_FAKE_EXEC", raising=False)
 
-    def _fake_check_output(cmd, text: bool = False, timeout: int | None = None) -> str:
+    def _fake_check_output(cmd, text: bool = False, timeout: int | None = None, *, stderr: int | None = None) -> str:
         cmd_list = list(cmd)
         if cmd_list[:3] == ["docker", "version", "--format"]:
             return "24.0.0"

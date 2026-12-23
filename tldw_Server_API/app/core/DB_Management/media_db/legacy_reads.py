@@ -132,7 +132,7 @@ def _resolve_latest_transcript_row(
             JOIN Media m ON t.media_id = m.id
             WHERE t.media_id = ? AND t.deleted = 0 AND m.deleted = 0
               AND m.system_operation_id IS NULL AND t.transcription_run_id = ?
-            ORDER BY t.created_at DESC
+            ORDER BY t.created_at DESC, t.id DESC
             LIMIT 1
             """,
             (media_id, latest_run_id),
@@ -155,6 +155,17 @@ def _resolve_latest_transcript_row(
             selected_run_id=fallback_row.get("transcription_run_id"),
         )
     return fallback_row
+
+
+def get_latest_transcript_row(db_instance: MediaDbLike, media_id: int) -> dict[str, Any] | None:
+    """Read the selected run, including its segments, in one database snapshot."""
+    db_instance = require_media_database_like(db_instance, error_message="db_instance required.")
+    try:
+        # Newer adapters expose a read transaction. Older adapters use their existing transaction.
+        with getattr(db_instance, "read_transaction", db_instance.transaction)() as conn:
+            return _resolve_latest_transcript_row(db_instance, conn, media_id)
+    except (DatabaseError, sqlite3.Error) as exc:
+        raise DatabaseError(f"Failed get latest transcript {media_id}") from exc
 
 
 def get_media_transcripts(

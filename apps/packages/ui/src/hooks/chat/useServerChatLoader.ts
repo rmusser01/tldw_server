@@ -1,3 +1,4 @@
+import { useSavedChatFileIndex } from "@/services/saved-chat-files"
 import { WORKSPACE_RAG_SOURCES_KEY, restoreWorkspaceRagSources } from "@/utils/workspace-rag-sources"
 import { serverChatActivePath } from "@/utils/newest-leaf-path"
 import { readSavedRoleplayPresentation } from "@/services/tldw/roleplay-resume"
@@ -19,6 +20,7 @@ import {
 } from "@/services/tldw/TldwApiClient"
 import { reconcileServerChatMessages, reconcileServerChatMirror, serverChatMirrorOwnerKey } from "@/db/dexie/server-chat-mirror"
 import { loadServicePromptSnapshot, type ServicePromptSnapshot } from "@/services/service-prompts"
+import { isExplicitRequestCancellation } from "@/services/request-events"
 import { watchServerChatLoadAuthority } from "@/services/server-chat-load-authority"
 import { getSelectedAssistantOperationRevision, useSelectedAssistant } from "@/hooks/useSelectedAssistant"
 import { syncChatSettingsForServerChat } from "@/services/chat-settings"
@@ -27,6 +29,7 @@ import type { ChatScope } from "@/types/chat-scope"
 import { normalizeConversationState } from "@/utils/conversation-state"
 import { normalizeChatRole } from "@/utils/normalize-chat-role"
 import { updatePageTitle } from "@/utils/update-page-title"
+import { describeChatHistoryLoadError } from "@/utils/server-error-message"
 import {
   effectiveAssistantStateToSelection,
   resolveEffectiveAssistantState
@@ -366,6 +369,7 @@ export const resolveServerChatAssistantIdentity = (
 }
 
 type MapServerMessagesArgs = {
+  fileOwnerKey?: string
   serverMessages: ServerChatMessage[]
   assistantName: string
   characterId: string | number | null
@@ -374,7 +378,7 @@ type MapServerMessagesArgs = {
 export const mapServerChatMessagesToPlaygroundMessages = ({
   serverMessages,
   assistantName,
-  characterId
+  characterId, fileOwnerKey
 }: MapServerMessagesArgs): Message[] => {
   let encounteredUserMessage = false
   return serverMessages.map((m) => {
@@ -469,6 +473,7 @@ export const mapServerChatMessagesToPlaygroundMessages = ({
         metadataExtra?.content_placeholder_reason === "image_attachment" && m.images?.length &&
         m.content === `<Image attachment x${m.images.length}>`) ? "" : m.content,
       sources: m.role === "assistant" ? restoreWorkspaceRagSources(metadataExtra?.[WORKSPACE_RAG_SOURCES_KEY]) : [],
+      ...(m.attachments?.length && fileOwnerKey ? { savedChatFiles: { ownerKey: fileOwnerKey, files: m.attachments } } : {}),
       images: mirroredImageDataUrl ? [mirroredImageDataUrl] : m.images || [],
       generationInfo,
       id: String(m.id),
@@ -632,6 +637,15 @@ const resolveDeferredCharacterId = (value: string | number | null): number | nul
   return null
 }
 
+// Loading is shared across loader instances; history-selection fences are not.
+let serverChatLoadingOwner: {
+  controller: AbortController
+  chatId: string | null
+  selectionIntent: ReturnType<typeof usePlaygroundSessionStore.getState>["serverChatSelectionIntent"]
+  deferredRelease?: true
+  stopWaitingForIdle?: () => void
+} | null = null
+
 export const useServerChatLoader = ({
   ensureServerChatHistoryId,
   notification,
@@ -651,6 +665,48 @@ export const useServerChatLoader = ({
     setMessages,
     setIsLoading
   } = useChatBaseState(useStoreMessageOption)
+  const clearOwnedLoading = React.useCallback((
+    controller: AbortController | null,
+    settledSelectionIntent?: ReturnType<typeof usePlaygroundSessionStore.getState>["serverChatSelectionIntent"]
+  ) => {
+    const owner = serverChatLoadingOwner
+    if (!controller || owner?.controller !== controller) return
+    const currentIntent = usePlaygroundSessionStore.getState().serverChatSelectionIntent
+    const current = useStoreMessageOption.getState()
+    const deferredTeardown = settledSelectionIntent === undefined && owner.deferredRelease
+    const expectedIntent = deferredTeardown ? owner.selectionIntent : settledSelectionIntent
+    // Keep cleanup ownership while a newer selection is still debounced.
+    if (expectedIntent !== undefined && currentIntent && currentIntent !== expectedIntent) return
+    if (deferredTeardown && current.serverChatId !== owner.chatId) return
+    const finish = () => {
+      owner.stopWaitingForIdle?.()
+      serverChatLoadingOwner = null
+      setIsLoading(false)
+    }
+    if (!current.streaming && !current.isProcessing) {
+      finish()
+    } else if (!owner.stopWaitingForIdle) {
+      // Keep the loader's cleanup owned until the overlapping send settles.
+      owner.deferredRelease = true
+      const stopWaiting = useStoreMessageOption.subscribe((next, previous) => {
+        if (next.streaming || next.isProcessing || (!previous.streaming && !previous.isProcessing)) return
+        // Selection can reset activity before publishing its replacement intent.
+        queueMicrotask(() => {
+          if (serverChatLoadingOwner !== owner || owner.stopWaitingForIdle !== stopWaiting) return
+          const idle = useStoreMessageOption.getState()
+          if (idle.streaming || idle.isProcessing) return
+          const intent = usePlaygroundSessionStore.getState().serverChatSelectionIntent
+          if (idle.serverChatId === owner.chatId && (!intent || intent === owner.selectionIntent)) {
+            finish()
+          } else {
+            stopWaiting()
+            owner.stopWaitingForIdle = undefined
+          }
+        })
+      })
+      owner.stopWaitingForIdle = stopWaiting
+    }
+  }, [setIsLoading])
   const messagesRef = React.useRef(messages)
   const streamingRef = React.useRef(streaming)
   const processingRef = React.useRef(isProcessing)
@@ -714,6 +770,7 @@ export const useServerChatLoader = ({
     inFlight: boolean
     loaded: boolean
   }>({ chatId: null, controller: null, inFlight: false, loaded: false })
+  const ownedLoadingControllerRef = React.useRef<AbortController | null>(null)
   const serverChatDebounceRef = React.useRef<{
     chatId: string | null
     timer: ReturnType<typeof setTimeout> | null
@@ -734,26 +791,28 @@ export const useServerChatLoader = ({
       if (serverChatLoadRef.current.controller) {
         serverChatLoadRef.current.controller.abort()
       }
+      clearOwnedLoading(ownedLoadingControllerRef.current)
     }
-  }, [])
+  }, [clearOwnedLoading])
 
   React.useEffect(() => {
     if (!enabled || !serverChatId) {
       serverChatLoadRef.current.controller?.abort()
-      serverChatLoadRef.current = { chatId: null, controller: null, inFlight: false, loaded: false }
+      clearOwnedLoading(ownedLoadingControllerRef.current)
+      serverChatLoadRef.current = {
+        chatId: null,
+        controller: null,
+        inFlight: false,
+        loaded: false
+      }
       return
     }
     if (assistantMeta?.isLoading) return
     const deliberateSelection = selectionIntent?.chatId === serverChatId &&
       selectionIntent !== handledSelectionIntent.current
-    // A failed history capture is settled for this chat until the user reopens it.
-    if (!deliberateSelection) {
-      const control = selectionRef.current
-      if (control?.canAutomaticallyLoad?.() === false) return
-      if (nativeHistoryUnavailableForChat(control?.getCurrent(), serverChatId)) return
-    }
     if (
       !deliberateSelection &&
+      serverChatMetaLoaded &&
       shouldSkipLoadedServerChatReload({
         activeServerChatId: serverChatId,
         loadedChatId: serverChatLoadRef.current.chatId,
@@ -780,17 +839,21 @@ export const useServerChatLoader = ({
     serverChatDebounceRef.current.chatId = serverChatId
     serverChatDebounceRef.current.timer = setTimeout(() => {
       const controller = new AbortController()
+      const previousLoadingController = ownedLoadingControllerRef.current
       let selectionCurrent = selectionRef.current?.fence() || (() => true)
       let ownedSelectionRevision = getSelectedAssistantOperationRevision()
-      const canCommitCurrentLoad = () =>
-        selectionCurrent() &&
-        useStoreMessageOption.getState().serverChatId === serverChatId &&
-        shouldCommitServerChatLoadResult({
-          requestedChatId: serverChatId,
-          activeServerChatId: serverChatLoadRef.current.chatId,
-          requestController: controller,
-          activeController: serverChatLoadRef.current.controller
-        })
+      const canCommitCurrentLoad = () => {
+        const currentIntent = usePlaygroundSessionStore.getState().serverChatSelectionIntent
+        return (!currentIntent || currentIntent === selectionIntent) &&
+          selectionCurrent() &&
+          useStoreMessageOption.getState().serverChatId === serverChatId &&
+          shouldCommitServerChatLoadResult({
+            requestedChatId: serverChatId,
+            activeServerChatId: serverChatLoadRef.current.chatId,
+            requestController: controller,
+            activeController: serverChatLoadRef.current.controller
+          })
+      }
       const applyOwnedAssistantSelection = async (selection: Parameters<typeof setSelectedAssistant>[0]) => {
         // setSelectedAssistant persists to extension storage; temporary reads make no
         // durable writes (H1), so they keep whatever assistant is already selected.
@@ -819,22 +882,34 @@ export const useServerChatLoader = ({
         loaded: false
       }
 
-      const rejectCurrentOwner = async (code: string) => {
+      const clearRejectedChat = () => {
+        // This loader, rather than a new selection, is clearing the chat ID.
+        if (serverChatLoadingOwner?.controller === controller) serverChatLoadingOwner.chatId = null
+        clearOwnedLoading(controller, selectionIntent)
+        setServerChatId(null)
+      }
+
+      const recordLoadFailure = (detail: string | null, error: unknown = detail) => {
+        const feedback = describeChatHistoryLoadError(error, t)
+        setServerChatLoadError(detail, feedback.description)
+        setServerChatLoadState("failed")
+        return feedback
+      }
+
+      const rejectCurrentOwner = async (code: string, error: unknown = code) => {
         if (!canCommitCurrentLoad()) return
         const control = selectionRef.current
         if (!control) {
-          setServerChatId(null)
+          clearRejectedChat()
           return
         }
         const owner = control.getCurrent().owner
         if (temporaryChat && owner?.kind === "unavailable") {
-          setServerChatLoadState("failed")
-          setServerChatLoadError(code)
+          recordLoadFailure(code, error)
           return
         }
         if (owner?.kind !== "native" || owner.conversation_id !== serverChatId) return
-        setServerChatLoadState("failed")
-        setServerChatLoadError(code)
+        recordLoadFailure(code, error)
         await control.open({ kind: "unavailable", code })
       }
 
@@ -843,8 +918,7 @@ export const useServerChatLoader = ({
         const selected = control?.getCurrent()
         if (!selected?.error || control?.canAutomaticallyLoad?.() === false ||
             !nativeHistoryUnavailableForChat(selected, serverChatId) || !canCommitCurrentLoad()) return false
-        setServerChatLoadState("failed")
-        setServerChatLoadError(selected.error)
+        recordLoadFailure(selected.error)
         return true
       }
 
@@ -854,8 +928,20 @@ export const useServerChatLoader = ({
         let stopWatchingAuthority: (() => void) | undefined
         let pendingAssistantPresentation: Promise<unknown> | undefined
         try {
+          if (controller.signal.aborted || useStoreMessageOption.getState().serverChatId !== serverChatId) return
           if (deliberateSelection) {
             if (usePlaygroundSessionStore.getState().serverChatSelectionIntent !== selectionIntent) return
+          } else {
+            // Refusing an automatic load still has to release an aborted predecessor.
+            const control = selectionRef.current
+            if (control?.canAutomaticallyLoad?.() === false ||
+                nativeHistoryUnavailableForChat(control?.getCurrent(), serverChatId)) return
+          }
+          serverChatLoadingOwner?.stopWaitingForIdle?.()
+          serverChatLoadingOwner = { controller, chatId: serverChatId, selectionIntent }
+          ownedLoadingControllerRef.current = controller
+          setIsLoading(true)
+          if (deliberateSelection) {
             handledSelectionIntent.current = selectionIntent
             const control = selectionRef.current
             let accepted = !selectionIntent?.onLoaded
@@ -879,8 +965,7 @@ export const useServerChatLoader = ({
             // callback while preserving this load's H1 lease until a new intent.
             selectionAccepted = true
             usePlaygroundSessionStore.getState().completeServerChatSelection(selectionIntent)
-          } else if (selectionRef.current?.canAutomaticallyLoad?.() === false) return
-          setIsLoading(true)
+          }
           setServerChatLoadState("loading")
           setServerChatLoadError(null)
           snapshot = await loadServicePromptSnapshot([], { signal: controller.signal })
@@ -898,8 +983,7 @@ export const useServerChatLoader = ({
           } else {
             const selectionState = control?.getCurrent()
             if (selectionState?.error === "unbound_server_mirror" || selectionState?.owner?.kind === "unavailable") {
-              setServerChatLoadState("failed")
-              setServerChatLoadError(selectionState.error || "history_owner_unavailable")
+              recordLoadFailure(selectionState.error || "history_owner_unavailable")
               return
             }
             if (control?.settingsMode?.(serverChatId, scope) === "pending") {
@@ -949,11 +1033,10 @@ export const useServerChatLoader = ({
               if (selectionRef.current) {
                 await rejectCurrentOwner("server_chat_scope_mismatch")
               } else {
-              setMessages([])
-              setHistory([])
-              setServerChatTitle(null)
-              setIsLoading(false)
-              setServerChatId(null)
+                setMessages([])
+                setHistory([])
+                setServerChatTitle(null)
+                clearRejectedChat()
               }
               return
             }
@@ -1170,9 +1253,6 @@ export const useServerChatLoader = ({
             }
           )
 
-          if (list.some(message => message.role === "user" && (message.images?.length ?? 0) > 1)) {
-            throw new Error("This conversation has multiple images in one user message. Chat currently supports one image per turn. Your local work has been kept; open a new conversation to continue.")
-          }
           if (!canCommitCurrentLoad()) return
           const currentSelection = selectionRef.current?.getCurrent()
           if (selectionRef.current && !temporaryChat && !(currentSelection?.owner?.kind === "native" && currentSelection.owner.conversation_id === serverChatId && currentSelection.capture)) {
@@ -1182,7 +1262,11 @@ export const useServerChatLoader = ({
           }
           const hasSelectedHistory = selectionRef.current?.getCurrent().capture?.status === "captured"
           // CM-N2: without a selected history, show the newest path, not every alternative reply.
+          const fileOwnerKey = serverChatMirrorOwnerKey(snapshot!)
+          useSavedChatFileIndex.setState({ ownerKey: fileOwnerKey, chatId: serverChatId,
+            files: Object.fromEntries(list.filter(row => row.attachments?.length).map(row => [row.id, row.attachments!])) })
           const mappedMessages = mapServerChatMessagesToPlaygroundMessages({
+            fileOwnerKey,
             serverMessages: serverChatActivePath(list).messages,
             assistantName,
             characterId
@@ -1204,7 +1288,7 @@ export const useServerChatLoader = ({
             : streamingRef.current || processingRef.current
           if (!hasSelectedHistory && !active) {
             const merged = reconcileServerChatMessages(useStoreMessageOption.getState().messages, mappedMessages)
-            setHistory(excludeLocalRagDiagnostics(merged).map(message => ({ role: message.role, content: message.message, image: message.images?.[0], messageType: message.messageType })))
+            setHistory(excludeLocalRagDiagnostics(merged).map(message => ({ role: message.role, content: message.message, image: message.images?.[0], images: message.images, messageType: message.messageType })))
             setMessages(merged)
           }
           const shouldApplyDeferredAssistantPresentation = !hasSelectedHistory && !active
@@ -1278,7 +1362,7 @@ export const useServerChatLoader = ({
                   const id = message.serverMessageId ? mirror.localIds.get(message.serverMessageId) : undefined
                   return id && message.id !== id ? { ...message, id } : message
                 })
-                setHistory(excludeLocalRagDiagnostics(merged).map(message => ({ role: message.role, content: message.message, image: message.images?.[0], messageType: message.messageType })))
+                setHistory(excludeLocalRagDiagnostics(merged).map(message => ({ role: message.role, content: message.message, image: message.images?.[0], images: message.images, messageType: message.messageType })))
                 setMessages(merged)
               }
             } catch {
@@ -1297,42 +1381,35 @@ export const useServerChatLoader = ({
           didLoadSuccessfully = true
           setServerChatLoadError(null)
           setServerChatLoadState("loaded")
-        } catch (e: unknown) {
-          const message = e instanceof Error ? e.message : String(e || "")
-          const isAbort =
-            e instanceof Error && e.name === "AbortError"
-              ? true
-              : message.toLowerCase().includes("abort")
-          if (!isAbort && canCommitCurrentLoad() &&
-            (isMissingServerChatReferenceError(e) || isDeniedServerChatError(e))) {
+        } catch (error: unknown) {
+          if (isExplicitRequestCancellation(error) || !canCommitCurrentLoad()) return
+          if (isMissingServerChatReferenceError(error) || isDeniedServerChatError(error)) {
             if (selectionRef.current) {
-              await rejectCurrentOwner(isMissingServerChatReferenceError(e) ? "server_chat_not_found" : "server_chat_access_denied")
+              await rejectCurrentOwner(
+                isMissingServerChatReferenceError(error) ? "server_chat_not_found" : "server_chat_access_denied",
+                error
+              )
             } else {
               setMessages([])
               setHistory([])
               setServerChatTitle(null)
               updatePageTitle()
-              setIsLoading(false)
-              setServerChatId(null)
+              clearRejectedChat()
             }
             return
           }
-          if (!isAbort && canCommitCurrentLoad()) {
-            const description =
-              message ||
-              t("common:serverChatLoadError", {
-                defaultValue:
-                  "Failed to load server chat. Check your connection and try again."
-              })
-            setServerChatLoadState("failed")
-            // Kept as the panel's technical detail, not shown as the message.
-            setServerChatLoadError(description)
-            notifyServerChatLoadFailure({ notification, t,
-              messagesShown: useStoreMessageOption.getState().messages.length })
-          }
+          const detail = error instanceof Error ? error.message : typeof error === "string" ? error : null
+          const feedback = recordLoadFailure(detail, error)
+          notifyServerChatLoadFailure({
+            notification, feedback, messagesShown: useStoreMessageOption.getState().messages.length
+          })
         } finally {
-          if (serverChatLoadRef.current.controller === controller &&
-              useStoreMessageOption.getState().serverChatId === serverChatId) setIsLoading(false)
+          clearOwnedLoading(controller, selectionIntent)
+          // An unqualified replacement must release the aborted predecessor,
+          // but the controller check still protects any successor that claimed it.
+          if (previousLoadingController?.signal.aborted) {
+            clearOwnedLoading(previousLoadingController, selectionIntent)
+          }
           // Messages are ready independently of optional profile enrichment.
           // Keep this load's authority alive until that guarded work settles.
           await pendingAssistantPresentation?.catch(() => undefined)
@@ -1359,6 +1436,7 @@ export const useServerChatLoader = ({
       }
     }
   }, [
+    clearOwnedLoading,
     enabled,
     selectionIntent,
     assistantMeta?.isLoading,

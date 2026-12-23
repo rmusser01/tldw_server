@@ -6,7 +6,7 @@ import json
 import os
 import re
 from html.parser import HTMLParser
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
@@ -17,6 +17,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.Collections.embedding_queue import enqueue_embeddings_job_for_item
 from tldw_Server_API.app.core.Collections.output_files import publish_output_text
+from tldw_Server_API.app.core.Collections.reading_copy_custody import describe as describe_copy
 from tldw_Server_API.app.core.Collections.reading_importers import ReadingImportItem, normalize_import_items
 from tldw_Server_API.app.core.Collections.utils import (
     hash_text_sha256,
@@ -227,6 +228,7 @@ class ReadingArchiveService:
             "canonical_url": url,
             "source": "save_url",
             "format": "md",
+            "archive_identity": describe_copy(content_bytes, "text/markdown"),
             "title": title,
         }
         register = partial(
@@ -256,6 +258,7 @@ class ReadingImportService:
         items: list[ReadingImportItem],
         merge_tags: bool = True,
         origin_type: str = "import",
+        connection: Any | None = None,
     ) -> ReadingImportResult:
         skipped = sum(
             1
@@ -312,12 +315,15 @@ class ReadingImportService:
                     tags=tags,
                     merge_tags=merge_tags,
                     preserve_existing_on_null=True,
+                    connection=connection,
                 )
                 if row.is_new:
                     imported += 1
                 else:
                     updated += 1
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
+                if connection is not None and not isinstance(exc, ValueError):
+                    raise
                 errors.append(f"{url}: {exc}")
         return ReadingImportResult(imported=imported, updated=updated, skipped=skipped, errors=errors)
 
@@ -707,6 +713,7 @@ class ReadingService:
             preserve_existing_on_null=True,
         )
 
+        saved_content_hash = item_row.content_hash
         archive_output_id: int | None = None
         archive_error: str | None = None
         if archive_requested:
@@ -730,10 +737,14 @@ class ReadingService:
                 meta_patch["has_archive_copy"] = True
                 meta_patch["archive_output_id"] = archive_output_id
                 meta_patch["archive_error"] = None
+                if archive_mode == "always":
+                    meta_patch["kept_archive_output_id"] = archive_output_id
+                    meta_patch["pending_kept_archive"] = None
             elif archive_error:
                 meta_patch["archive_error"] = archive_error
             try:
-                item_row = self.collections.update_content_item(item_row.id, metadata=meta_patch)
+                archived_item = self.collections.update_content_item(item_row.id, metadata=meta_patch, expected_item=item_row)
+                item_row = replace(archived_item, is_new=item_row.is_new, content_changed=item_row.content_changed)
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
                 update_error = f"archive_metadata_update_failed:{exc}"
                 logger.warning(f"reading_archive_metadata_update_failed item_id={item_row.id}: {exc}")
@@ -743,6 +754,7 @@ class ReadingService:
             embedding_metadata = {
                 "origin": "reading",
                 "item_id": item_row.id,
+                "linked_media_id": item_row.media_id,
                 "url": url,
                 "canonical_url": canonical_url,
                 "title": title,
@@ -762,7 +774,7 @@ class ReadingService:
                 self.collections.reanchor_highlights_for_item(
                     item_row.id,
                     content_text=content,
-                    content_hash=item_row.content_hash,
+                    content_hash=saved_content_hash,
                 )
             except _READING_SERVICE_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug(f"Highlight re-anchoring failed for item {item_row.id}: {exc}")
@@ -1002,9 +1014,11 @@ class ReadingService:
         items: list[ReadingImportItem],
         merge_tags: bool = True,
         origin_type: str = "import",
+        connection: Any | None = None,
     ) -> ReadingImportResult:
         return self._import_service.import_items(
             items=items,
             merge_tags=merge_tags,
             origin_type=origin_type,
+            connection=connection,
         )

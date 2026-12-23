@@ -5,7 +5,7 @@
     "reason": null
   },
   "api/v1/API_Deps/auth_deps.py": {
-    "reads": 5,
+    "reads": 4,
     "import_time": 0,
     "reason": null
   },
@@ -40,11 +40,6 @@
     "reason": null
   },
   "api/v1/endpoints/admin/admin_llm_providers.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
-  "api/v1/endpoints/admin/admin_monitoring.py": {
     "reads": 1,
     "import_time": 0,
     "reason": null
@@ -85,7 +80,7 @@
     "reason": null
   },
   "api/v1/endpoints/auth.py": {
-    "reads": 7,
+    "reads": 6,
     "import_time": 0,
     "reason": null
   },
@@ -100,8 +95,8 @@
     "reason": null
   },
   "api/v1/endpoints/chat.py": {
-    "reads": 15,
-    "import_time": 10,
+    "reads": 8,
+    "import_time": 3,
     "reason": null
   },
   "api/v1/endpoints/chat_documents.py": {
@@ -125,7 +120,7 @@
     "reason": null
   },
   "api/v1/endpoints/config_info.py": {
-    "reads": 21,
+    "reads": 20,
     "import_time": 0,
     "reason": null
   },
@@ -139,13 +134,8 @@
     "import_time": 0,
     "reason": null
   },
-  "api/v1/endpoints/data_tables.py": {
-    "reads": 3,
-    "import_time": 0,
-    "reason": null
-  },
   "api/v1/endpoints/embeddings_v5_production_enhanced.py": {
-    "reads": 8,
+    "reads": 7,
     "import_time": 0,
     "reason": null
   },
@@ -209,11 +199,6 @@
     "import_time": 0,
     "reason": null
   },
-  "api/v1/endpoints/monitoring.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
   "api/v1/endpoints/notifications.py": {
     "reads": 10,
     "import_time": 0,
@@ -239,11 +224,6 @@
     "import_time": 0,
     "reason": null
   },
-  "api/v1/endpoints/prompts.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
   "api/v1/endpoints/rag_unified.py": {
     "reads": 4,
     "import_time": 0,
@@ -260,7 +240,7 @@
     "reason": null
   },
   "api/v1/endpoints/resource_governor.py": {
-    "reads": 14,
+    "reads": 11,
     "import_time": 0,
     "reason": null
   },
@@ -304,13 +284,8 @@
     "import_time": 0,
     "reason": null
   },
-  "api/v1/endpoints/watchlist_alert_rules.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
   "api/v1/endpoints/watchlists.py": {
-    "reads": 17,
+    "reads": 15,
     "import_time": 8,
     "reason": "TASK-15181: perf remediation tuning knobs"
   },
@@ -360,7 +335,7 @@
     "reason": null
   },
   "api/v1/utils/embeddings_requests.py": {
-    "reads": 13,
+    "reads": 10,
     "import_time": 5,
     "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR E)"
   },
@@ -609,10 +584,20 @@
     "import_time": 0,
     "reason": "moved from api/v1/endpoints/chat.py (TASK-13950.26 PR J)"
   },
+  "core/Chat/completion_persona.py": {
+    "reads": 4,
+    "import_time": 4,
+    "reason": "moved persona exemplar-budget settings from api/v1/endpoints/chat.py (TASK-13950.214)"
+  },
   "core/Chat/completion_preparation.py": {
     "reads": 1,
     "import_time": 0,
     "reason": "moved from api/v1/endpoints/chat.py (TASK-13950.26 PR I)"
+  },
+  "core/Chat/completion_settings.py": {
+    "reads": 2,
+    "import_time": 2,
+    "reason": "moved the conversation-save default from api/v1/endpoints/chat.py (TASK-13950.214)"
   },
   "core/Chat/history_context.py": {
     "reads": 1,
@@ -765,7 +750,7 @@
     "reason": null
   },
   "core/DB_Management/Collections_DB.py": {
-    "reads": 2,
+    "reads": 1,
     "import_time": 0,
     "reason": null
   },
@@ -801,16 +786,6 @@
   },
   "core/DB_Management/PromptStudioDatabase.py": {
     "reads": 5,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/DB_Management/Sync_DB.py": {
-    "reads": 2,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/DB_Management/Watchlists_DB.py": {
-    "reads": 1,
     "import_time": 0,
     "reason": null
   },
@@ -895,7 +870,7 @@
     "reason": null
   },
   "core/Data_Tables/jobs_worker.py": {
-    "reads": 25,
+    "reads": 24,
     "import_time": 14,
     "reason": null
   },
@@ -950,12 +925,12 @@
     "reason": null
   },
   "core/Embeddings/request_execution.py": {
-    "reads": 2,
+    "reads": 1,
     "import_time": 0,
     "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR E)"
   },
   "core/Embeddings/request_policy.py": {
-    "reads": 4,
+    "reads": 3,
     "import_time": 0,
     "reason": "moved from api/v1/endpoints/embeddings_v5_production_enhanced.py (TASK-13950.28 PR D)"
   },
@@ -1184,11 +1159,6 @@
     "import_time": 0,
     "reason": null
   },
-  "core/Ingestion_Media_Processing/Audio/Audio_Transcription_External_Provider.py": {
-    "reads": 10,
-    "import_time": 0,
-    "reason": null
-  },
   "core/Ingestion_Media_Processing/Audio/Audio_Transcription_Lib.py": {
     "reads": 9,
     "import_time": 7,
@@ -1210,7 +1180,7 @@
     "reason": null
   },
   "core/Ingestion_Media_Processing/OCR/backends/chatllm_ocr.py": {
-    "reads": 34,
+    "reads": 33,
     "import_time": 0,
     "reason": null
   },
@@ -1220,12 +1190,12 @@
     "reason": null
   },
   "core/Ingestion_Media_Processing/OCR/backends/dolphin_ocr.py": {
-    "reads": 48,
+    "reads": 46,
     "import_time": 0,
     "reason": null
   },
   "core/Ingestion_Media_Processing/OCR/backends/dots_ocr.py": {
-    "reads": 22,
+    "reads": 21,
     "import_time": 0,
     "reason": null
   },
@@ -1340,7 +1310,7 @@
     "reason": null
   },
   "core/Jobs/manager.py": {
-    "reads": 124,
+    "reads": 119,
     "import_time": 0,
     "reason": null
   },
@@ -1569,17 +1539,12 @@
     "import_time": 0,
     "reason": null
   },
+  "core/MCP_unified/modules/health_probe.py": {
+    "reads": 1,
+    "import_time": 0,
+    "reason": "TASK-15721.3629: consolidated the 4 MCP_HEALTHCHECK_DB_WRITE_TEST reads from characters/chats/notes/prompts modules into one shared helper (net -3 reads)"
+  },
   "core/MCP_unified/modules/implementations/browser_cdp_module.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/MCP_unified/modules/implementations/characters_module.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/MCP_unified/modules/implementations/chats_module.py": {
     "reads": 1,
     "import_time": 0,
     "reason": null
@@ -1591,16 +1556,6 @@
   },
   "core/MCP_unified/modules/implementations/git_module.py": {
     "reads": 2,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/MCP_unified/modules/implementations/notes_module.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
-  "core/MCP_unified/modules/implementations/prompts_module.py": {
-    "reads": 1,
     "import_time": 0,
     "reason": null
   },
@@ -1618,6 +1573,11 @@
     "reads": 27,
     "import_time": 0,
     "reason": null
+  },
+  "core/Moderation/execution_runner.py": {
+    "reads": 1,
+    "import_time": 0,
+    "reason": "TASK-15477 / PR3437: copy only native Windows startup variables from the parent process into the isolated worker environment. These are OS values, not app configuration."
   },
   "core/Moderation/moderation_service.py": {
     "reads": 11,
@@ -1799,25 +1759,25 @@
     "import_time": 0,
     "reason": null
   },
-  "core/RAG/rag_service/pipeline/query_prep.py": {
-    "reads": 2,
-    "import_time": 0,
-    "reason": "TASK-13950.24 PR K: env reads moved from unified_pipeline.py"
-  },
-  "core/RAG/rag_service/pipeline/research.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": "TASK-13950.24 PR K: env read moved from unified_pipeline.py"
-  },
   "core/RAG/rag_service/pipeline/claims.py": {
     "reads": 2,
     "import_time": 0,
     "reason": "TASK-13950.24 PR F: RAG_NLI_MODEL(_PATH) reads moved from unified_pipeline.py"
   },
+  "core/RAG/rag_service/pipeline/query_prep.py": {
+    "reads": 2,
+    "import_time": 0,
+    "reason": "TASK-13950.24 PR K: env reads moved from unified_pipeline.py"
+  },
   "core/RAG/rag_service/pipeline/rerank.py": {
     "reads": 3,
     "import_time": 0,
     "reason": "TASK-13950.24 PR H: RAG_RERANK_CALIB_* and RAG_MIN_RELEVANCE_PROB reads moved from unified_pipeline.py"
+  },
+  "core/RAG/rag_service/pipeline/research.py": {
+    "reads": 1,
+    "import_time": 0,
+    "reason": "TASK-13950.24 PR K: env read moved from unified_pipeline.py"
   },
   "core/RAG/rag_service/pipeline/verification.py": {
     "reads": 1,
@@ -1970,12 +1930,12 @@
     "reason": null
   },
   "core/Sandbox/runners/lima_enforcer.py": {
-    "reads": 3,
+    "reads": 1,
     "import_time": 0,
     "reason": null
   },
   "core/Sandbox/runners/lima_runner.py": {
-    "reads": 5,
+    "reads": 4,
     "import_time": 0,
     "reason": null
   },
@@ -2015,7 +1975,7 @@
     "reason": null
   },
   "core/Sandbox/store.py": {
-    "reads": 5,
+    "reads": 4,
     "import_time": 0,
     "reason": null
   },
@@ -2119,11 +2079,6 @@
     "import_time": 0,
     "reason": null
   },
-  "core/Storage/__init__.py": {
-    "reads": 1,
-    "import_time": 0,
-    "reason": null
-  },
   "core/Storage/quota_enforcement.py": {
     "reads": 1,
     "import_time": 0,
@@ -2165,7 +2120,7 @@
     "reason": null
   },
   "core/Sync/v2/factory.py": {
-    "reads": 17,
+    "reads": 13,
     "import_time": 0,
     "reason": null
   },
@@ -2685,7 +2640,7 @@
     "reason": null
   },
   "services/audiobook_jobs_worker.py": {
-    "reads": 7,
+    "reads": 6,
     "import_time": 0,
     "reason": null
   },
@@ -2970,7 +2925,7 @@
     "reason": null
   },
   "services/startup_heavy_init.py": {
-    "reads": 3,
+    "reads": 2,
     "import_time": 0,
     "reason": null
   },
@@ -3000,7 +2955,7 @@
     "reason": null
   },
   "services/startup_primary_jobs_pollers.py": {
-    "reads": 12,
+    "reads": 7,
     "import_time": 0,
     "reason": null
   },
@@ -3095,7 +3050,7 @@
     "reason": null
   },
   "services/workflows_scheduler.py": {
-    "reads": 9,
+    "reads": 7,
     "import_time": 0,
     "reason": null
   },

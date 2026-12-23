@@ -19,7 +19,10 @@ async def test_storage_failure_after_successful_primary_generation_returns_stora
             self.user_id = user_id
             self.user_embedding_config = user_embedding_config
 
-        def store_in_chroma(self, *args, **kwargs):
+        def close(self):
+            pass
+
+        def publish_media_vectors(self, *args, **kwargs):
             raise RuntimeError("chroma write failed")
 
     monkeypatch.setattr(
@@ -70,8 +73,11 @@ async def test_generation_failure_can_fall_back_and_succeed(monkeypatch, tmp_pat
             self.user_id = user_id
             self.user_embedding_config = user_embedding_config
 
-        def store_in_chroma(self, *, collection_name, texts, embeddings, ids, metadatas, embedding_model_id_for_dim_check=None):
-            stores.append(embedding_model_id_for_dim_check)
+        def close(self):
+            pass
+
+        def publish_media_vectors(self, media_id, generation, *, texts, embeddings, metadatas, model):
+            stores.append(model)
 
     monkeypatch.setattr(
         emb_runtime,
@@ -162,7 +168,10 @@ async def test_generation_failure_sanitizes_fallback_storage_log(monkeypatch, tm
             self.user_id = user_id
             self.user_embedding_config = user_embedding_config
 
-        def store_in_chroma(self, *args, **kwargs):
+        def close(self):
+            pass
+
+        def publish_media_vectors(self, *args, **kwargs):
             raise RuntimeError("fallback chroma write failed at /private/chroma")
 
     monkeypatch.setattr(

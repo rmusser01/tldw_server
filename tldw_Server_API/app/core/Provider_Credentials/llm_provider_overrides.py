@@ -365,7 +365,6 @@ def _complete_override_refresh_success(
     """Publish only the latest-started successful refresh snapshot."""
     global _OVERRIDE_CACHE_HEALTHY
     global _OVERRIDE_CACHE_REFRESHED_AT
-    global _OVERRIDE_CACHE_TTL_DISABLED_FOR_TESTS
     global _OVERRIDE_COMPLETED_GENERATION
     global _OVERRIDE_RECOVERY_FAILURES
     global _OVERRIDE_RECOVERY_NEXT_RETRY_AT
@@ -376,7 +375,6 @@ def _complete_override_refresh_success(
             _OVERRIDE_CACHE.update(_copy_override_map(overrides))
             _OVERRIDE_CACHE_HEALTHY = True
             _OVERRIDE_CACHE_REFRESHED_AT = time.monotonic()
-            _OVERRIDE_CACHE_TTL_DISABLED_FOR_TESTS = False
             _OVERRIDE_COMPLETED_GENERATION = generation
             _OVERRIDE_RECOVERY_FAILURES = 0
             _OVERRIDE_RECOVERY_NEXT_RETRY_AT = 0.0
@@ -395,6 +393,14 @@ def _complete_override_refresh_success(
     raise LLMProviderOverridesRefreshError() from None
 
 
+_LOOPS_EXCLUDED_FROM_RECOVERY: weakref.WeakSet[asyncio.AbstractEventLoop] = weakref.WeakSet()
+
+
+def exclude_loop_from_recovery(loop: asyncio.AbstractEventLoop) -> None:
+    """Never refresh the store on ``loop``: the embeddings bridge's loop, whose AuthNZ pool would die with it."""
+    _LOOPS_EXCLUDED_FROM_RECOVERY.add(loop)
+
+
 def _schedule_override_recovery() -> None:
     """Schedule one owned, demand-driven refresh after the retry delay."""
     global _OVERRIDE_RECOVERY_IN_FLIGHT
@@ -403,6 +409,8 @@ def _schedule_override_recovery() -> None:
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
+        return
+    if loop in _LOOPS_EXCLUDED_FROM_RECOVERY:
         return
 
     with _OVERRIDE_LOCK:
@@ -547,19 +555,19 @@ async def shutdown_llm_provider_override_recovery() -> None:
         raise drain_failures[0]
 
 
-def start_llm_provider_override_refresh_service() -> None:
-    """Start the process-local periodic refresh loop once."""
+def start_llm_provider_override_refresh_service() -> asyncio.Task[None] | None:
+    """Return the newly started periodic refresh task to its first owner."""
     global _OVERRIDE_REFRESH_SERVICE_TASK
 
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        return
+        return None
 
     with _OVERRIDE_LOCK:
         existing = _OVERRIDE_REFRESH_SERVICE_TASK
         if existing is not None and not existing.done():
-            return
+            return None
         task_epoch = _OVERRIDE_TASK_EPOCH
 
     async def _run() -> None:
@@ -613,6 +621,19 @@ def start_llm_provider_override_refresh_service() -> None:
             cancel_task = True
     if cancel_task:
         _cancel_task_on_owning_loop(task)
+        return None
+    return task
+
+
+async def stop_llm_provider_override_refresh_service(task: asyncio.Task[None]) -> None:
+    """Release this startup's periodic task independently of other override recovery."""
+    global _OVERRIDE_REFRESH_SERVICE_TASK
+
+    with _OVERRIDE_LOCK:
+        if _OVERRIDE_REFRESH_SERVICE_TASK is task:
+            _OVERRIDE_REFRESH_SERVICE_TASK = None
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 @contextlib.asynccontextmanager

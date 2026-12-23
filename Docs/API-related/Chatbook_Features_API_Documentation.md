@@ -577,6 +577,8 @@ Creates structured documents from conversations. Supports multiple document type
 #### 1. Generate Document
 POST `/api/v1/chat/documents/generate`
 
+Both document generation endpoints accept a nonempty conversation ID string (including a UUID) or a positive JSON integer. Strings keep their spelling after surrounding whitespace is trimmed. Send numeric IDs as integers or quoted strings. Boolean and floating-point values, including `1.0`, return HTTP 422. Bulk generation validates every ID before creating any jobs.
+
 Request body (GenerateDocumentRequest):
 ```json
 {
@@ -591,6 +593,8 @@ Request body (GenerateDocumentRequest):
   "async_generation": false
 }
 ```
+
+A synchronous response identifies the row saved by that request, including its provider, model and creation time. Document history lists newer timestamps first and breaks ties by descending document ID.
 
 Response (synchronous):
 ```json
@@ -629,6 +633,8 @@ GET `/api/v1/chat/documents/{document_id}`
 #### 3. List Documents
 GET `/api/v1/chat/documents`
 
+List and detail responses return an empty `metadata` object for historical documents whose metadata cannot be decoded as a JSON object. Their content and other fields remain available. A successful read with no matches returns an empty list, and a missing document or generation job returns HTTP 404. A database failure returns a server error.
+
 #### 4. Delete Document
 DELETE `/api/v1/chat/documents/{document_id}`
 
@@ -637,6 +643,12 @@ GET `/api/v1/chat/documents/jobs/{job_id}`
 
 #### 6. Cancel Generation Job
 DELETE `/api/v1/chat/documents/jobs/{job_id}`
+
+A pending or in-progress job can be cancelled. HTTP 200 confirms the job is
+`cancelled`. Late worker updates cannot replace that state. If completion or
+failure wins the race, HTTP 400 reports the stored status and the original result
+or error remains available through GET. Repeating a successful cancellation also
+returns HTTP 400. Missing jobs and jobs owned by someone else return HTTP 404.
 
 #### 7. Save Prompt Configuration
 POST `/api/v1/chat/documents/prompts`
@@ -709,6 +721,8 @@ GET `/api/v1/chat/documents/prompts/{document_type}`
 
 #### 10. Get Statistics
 GET `/api/v1/chat/documents/statistics`
+
+Statistics cover all generated documents in the user's database. The response includes counts by type and provider, mean recorded generation time, total tokens when positive, the latest creation time, and the most frequently used model. Tied models are ordered by ascending model name. An empty database returns zero documents, empty count maps, a zero mean, and null values for tokens, timestamp, and model.
 
 ---
 

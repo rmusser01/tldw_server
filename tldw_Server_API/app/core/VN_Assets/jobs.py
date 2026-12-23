@@ -427,10 +427,11 @@ def create_generate_variant_job(
     variant_index: int,
     batch_id: int,
     user_id: int,
+    queue: str | None = None,
 ) -> dict[str, Any]:
     return jobs_manager.create_job(
         domain=VN_ASSETS_DOMAIN,
-        queue=vn_asset_generation_jobs_queue(),
+        queue=queue if queue is not None else vn_asset_generation_jobs_queue(),
         job_type=VN_ASSET_GENERATE_VARIANT_JOB_TYPE,
         payload=build_generate_variant_payload(
             pack_id=pack_id,

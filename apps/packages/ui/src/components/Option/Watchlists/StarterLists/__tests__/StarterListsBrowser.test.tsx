@@ -266,17 +266,17 @@ describe("StarterListsBrowser", () => {
     )
 
     const errorAlert = await screen.findByTestId("starter-lists-error")
-    expect(errorAlert).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("starter-lists-retry"))
+    expect(errorAlert).toHaveAttribute("data-ds-component", "Alert")
+    fireEvent.click(within(errorAlert).getByRole("button", { name: "Retry" }))
 
     await waitFor(() => {
       expect(screen.getByTestId("starter-pack-card-world-news")).toBeInTheDocument()
     })
 
     // Expect "N already added" badge using in_watchlist_count when activeWatchlist is set
-    expect(screen.getByTestId("starter-pack-added-badge-world-news")).toHaveTextContent(
-      "1 already added"
-    )
+    const addedBadge = screen.getByTestId("starter-pack-added-badge-world-news")
+    expect(addedBadge).toHaveAttribute("data-ds-component", "Badge")
+    expect(addedBadge).toHaveTextContent("1 already added")
     expect(
       screen.queryByTestId("starter-pack-added-badge-cybersecurity-osint")
     ).not.toBeInTheDocument()
@@ -322,8 +322,17 @@ describe("StarterListsBrowser", () => {
     expect(nprCheckbox.checked).toBe(true)
     expect(screen.getByTestId("starter-pack-selected-count")).toHaveTextContent("1 of 2 selected")
 
-    expect(screen.getByText("In this watchlist")).toBeInTheDocument()
-    expect(screen.getByText("In another watchlist")).toBeInTheDocument()
+    expect(screen.getByText("In this watchlist")).toHaveAttribute(
+      "data-ds-variant",
+      "secondary"
+    )
+    expect(screen.getByText("In another watchlist")).toHaveAttribute(
+      "data-ds-variant",
+      "info"
+    )
+    expect(
+      within(screen.getByTestId("starter-feed-row-0")).getByText("Paywall-free")
+    ).toHaveAttribute("data-ds-variant", "success")
 
     // Select all / Deselect all convenience controls
     fireEvent.click(screen.getByTestId("starter-pack-select-all"))
@@ -344,7 +353,9 @@ describe("StarterListsBrowser", () => {
 
     const applyButton = screen.getByTestId("starter-pack-apply-button")
     expect(applyButton).toBeDisabled()
-    expect(screen.getByTestId("starter-pack-all-added-note")).toHaveTextContent(
+    const allAddedNote = screen.getByTestId("starter-pack-all-added-note")
+    expect(allAddedNote).toHaveAttribute("data-ds-component", "Alert")
+    expect(allAddedNote).toHaveTextContent(
       "All feeds in this pack are already in this watchlist"
     )
 
@@ -476,7 +487,16 @@ describe("StarterListsBrowser", () => {
   it("omits Discover more with AI shortcut when onOpenDiscoveryChat is not provided", async () => {
     render(<StarterListsBrowser activeWatchlist={null} />)
 
-    fireEvent.click(await screen.findByTestId("starter-pack-card-world-news"))
+    await screen.findByTestId("starter-pack-card-world-news")
+    expect(screen.queryByTestId("starter-lists-footer-discover-ai")).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId("starter-lists-search"), {
+      target: { value: "nonexistent-topic-xyz" }
+    })
+    expect(screen.queryByTestId("starter-lists-empty-discover-ai")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Reset filters" }))
+
+    fireEvent.click(screen.getByTestId("starter-pack-card-world-news"))
     fireEvent.click(screen.getByTestId("starter-pack-apply-button"))
 
     await waitFor(() => {
@@ -487,6 +507,28 @@ describe("StarterListsBrowser", () => {
       actions?: React.ReactNode
     }
     expect(noticeConfig.actions).toBeUndefined()
+  })
+
+  it("offers direct Discover more with AI handoff from both catalog footer and empty-search state", async () => {
+    const onOpenDiscoveryChat = vi.fn()
+    render(
+      <StarterListsBrowser
+        activeWatchlist={null}
+        onOpenDiscoveryChat={onOpenDiscoveryChat}
+      />
+    )
+
+    await screen.findByTestId("starter-pack-card-world-news")
+    const footerDiscoverBtn = screen.getByTestId("starter-lists-footer-discover-ai")
+    fireEvent.click(footerDiscoverBtn)
+    expect(onOpenDiscoveryChat).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(screen.getByTestId("starter-lists-search"), {
+      target: { value: "quantum-biology-no-match" }
+    })
+    const emptyDiscoverBtn = screen.getByTestId("starter-lists-empty-discover-ai")
+    fireEvent.click(emptyDiscoverBtn)
+    expect(onOpenDiscoveryChat).toHaveBeenCalledTimes(2)
   })
 
   it("aborts post-apply side effects when account changes mid-request", async () => {
@@ -545,7 +587,10 @@ describe("StarterListsBrowser", () => {
 
     fireEvent.click(screen.getByTestId("starter-pack-apply-button"))
 
-    expect(await screen.findByTestId("starter-pack-apply-error")).toBeInTheDocument()
+    expect(await screen.findByTestId("starter-pack-apply-error")).toHaveAttribute(
+      "data-ds-component",
+      "Alert"
+    )
     expect(screen.getByTestId("starter-pack-watchlist-name")).toHaveValue(
       "My Custom World List"
     )

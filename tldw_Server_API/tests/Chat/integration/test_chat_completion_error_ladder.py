@@ -14,6 +14,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+import tldw_Server_API.app.core.LLM_Calls.gateway as _gateway
+import tldw_Server_API.app.core.Usage.usage_tracker as _usage_tracker
 from tldw_Server_API.app.api.v1.utils.chat_http_errors import chat_completion_error_response
 from tldw_Server_API.app.core.Audit.unified_audit_service import MandatoryAuditWriteError
 from tldw_Server_API.app.core.Chat import chat_service
@@ -151,7 +153,7 @@ def recorded_usage(monkeypatch):
     async def log_llm_usage(**kwargs):
         rows.append((kwargs["prompt_tokens"], kwargs["completion_tokens"]))
 
-    monkeypatch.setattr(chat_service, "log_llm_usage", log_llm_usage)
+    monkeypatch.setattr(_usage_tracker, "log_llm_usage", log_llm_usage)
     return rows
 
 
@@ -411,7 +413,7 @@ def test_mock_provider_detection_compares_the_endpoint_capture(
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "marker reply"}, "finish_reason": "stop"}],
         }
 
-    monkeypatch.setattr(chat_service, "perform_chat_api_call", marker_call)
+    monkeypatch.setattr(_gateway, "perform_chat_api_call", marker_call)
     patched = authenticated_client.post("/api/v1/chat/completions", json=body)
 
     assert patched.status_code == 200, patched.text

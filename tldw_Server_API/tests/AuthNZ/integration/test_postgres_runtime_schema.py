@@ -243,6 +243,7 @@ def test_migrated_authnz_serves_without_owner_authority(migrated_runtime, surfac
             "users",
             "ALTER TABLE public.users ALTER COLUMN is_superuser DROP DEFAULT; ALTER TABLE public.users ALTER COLUMN is_superuser TYPE TEXT USING is_superuser::text",
         ),
+        ("users", "ALTER TABLE public.users DROP COLUMN retained_media_bytes"),
         ("users", "ALTER TABLE public.storage_quotas DROP COLUMN soft_limit_pct"),
         ("users", "DROP INDEX public.idx_audio_studio_media_tickets_expiry"),
         ("users", "ALTER TABLE public.team_members DROP CONSTRAINT team_members_pkey"),
@@ -290,6 +291,7 @@ def test_migrated_authnz_serves_without_owner_authority(migrated_runtime, surfac
     ids=[
         "profile-default",
         "truthy-text-flag",
+        "retained-usage",
         "core-column",
         "audio-index",
         "candidate-primary-key",
@@ -398,10 +400,21 @@ def _grant_required_auth_runtime(owner, config):
 def test_migrated_authnz_startup_extras_serve_without_owner_authority(migrated_runtime, pg_restricted_backend):
     """Normal startup must admit a complete migrated schema without replaying owner DDL."""
     owner, runtime_dir, env, _ids = migrated_runtime
+    # setup_database alone must produce the schema before the owner runs server startup.
+    owner.execute("SELECT setting_key FROM public.admin_settings LIMIT 0")
+    owner.execute("SELECT checked_at FROM public.admin_dependency_health_history LIMIT 0")
+    # Simulate an upgrade where the history rows exist but their index is absent.
+    owner.execute("INSERT INTO public.admin_dependency_health_history(service_name, status) VALUES ('existing', 'healthy')")
+    owner.execute("DROP INDEX public.idx_admin_dep_health_service_checked")
     owner_dir = runtime_dir.parent / "startup-owner"
     owner_dir.mkdir()
     owner_env = _runtime_env(owner_dir, _dsn(owner.config), backend="postgres", mode="multi_user")
     assert _run_runtime(owner_dir, owner_env, _STARTUP_SCRIPT)["complete"]  # nosec B101 -- real owner provisioning precondition.
+    assert owner.execute("SELECT to_regclass('public.idx_admin_dep_health_service_checked') AS idx").first["idx"]
+    retained = pg_restricted_backend.execute(
+        "SELECT status FROM public.admin_dependency_health_history WHERE service_name = 'existing'"
+    )
+    assert retained.first["status"] == "healthy"
     _grant_required_auth_runtime(owner, pg_restricted_backend.config)
     before = _snapshot(owner)
     result = _run_runtime(runtime_dir, env, _STARTUP_SCRIPT)
@@ -472,6 +485,18 @@ def _startup_snapshot(owner):
             "DELETE FROM public.role_permissions WHERE role_id = (SELECT id FROM public.roles WHERE name='user') AND permission_id = (SELECT id FROM public.permissions WHERE name='prompts.read')",
             "AUTHNZ_CORE_SCHEMA_NOT_READY",
         ),
+        (
+            "DELETE FROM public.permissions WHERE name='calendar.admin'",
+            "AUTHNZ_CALENDAR_PERMISSIONS_NOT_READY",
+        ),
+        (
+            "DELETE FROM public.role_permissions WHERE role_id = (SELECT id FROM public.roles WHERE name='user') AND permission_id = (SELECT id FROM public.permissions WHERE name='calendar.sync')",
+            "AUTHNZ_CALENDAR_PERMISSIONS_NOT_READY",
+        ),
+        (
+            "DELETE FROM public.role_permissions WHERE role_id = (SELECT id FROM public.roles WHERE name='viewer') AND permission_id = (SELECT id FROM public.permissions WHERE name='calendar.read')",
+            "AUTHNZ_CALENDAR_PERMISSIONS_NOT_READY",
+        ),
     ],
     ids=[
         "session-refresh",
@@ -488,6 +513,9 @@ def _startup_snapshot(owner):
         "user-timestamp",
         "sharing",
         "mcp-default-grant",
+        "calendar-catalog",
+        "calendar-user-grant",
+        "calendar-viewer-grant",
     ],
 )
 @pytest.mark.asyncio
@@ -548,11 +576,23 @@ async def test_nonowner_serving_refuses_missing_users_security_locked_at(migrate
         "DROP TABLE public.password_reset_tokens",
         # Every column, but token_hash no longer unique: a hand-made table of another shape.
         "ALTER TABLE public.password_reset_tokens DROP CONSTRAINT password_reset_tokens_token_hash_key",
+        # A hand-made table whose time columns lack a time zone: the forgot-password flow fails without mail.
+        *(
+            f"ALTER TABLE public.password_reset_tokens ALTER COLUMN {c} TYPE TIMESTAMP USING {c} AT TIME ZONE 'UTC'"
+            + (", ALTER COLUMN created_at SET DEFAULT CURRENT_TIMESTAMP" if c == "created_at" else "")
+            for c in ("expires_at", "used_at", "created_at")
+        ),
     ],
-    ids=["missing", "token-hash-not-unique"],
+    ids=[
+        "missing",
+        "token-hash-not-unique",
+        "expires-at-without-time-zone",
+        "used-at-without-time-zone",
+        "created-at-without-time-zone",
+    ],
 )
 @pytest.mark.asyncio
-async def test_nonowner_serving_refuses_missing_password_reset_tokens(migrated_startup, drift):
+async def test_nonowner_serving_refuses_an_unusable_password_reset_tokens_table(migrated_startup, drift):
     owner, runtime_dir, env, _ids = migrated_startup
     async with unmanaged_authnz_pg_connection(owner.config.pg_database) as conn:
         await conn.execute(drift)

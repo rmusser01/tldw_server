@@ -8,29 +8,22 @@ from typing import Any, BinaryIO
 from fastapi import APIRouter, Depends, HTTPException, Path, status
 from loguru import logger
 
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.schemas.document_outline import (
     DocumentOutlineResponse,
     OutlineEntry,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
 from tldw_Server_API.app.core.Storage.storage_interface import StorageError
-import tldw_Server_API.app.core.Storage as _Storage
+from tldw_Server_API.app.services.media_pdf_original import MAX_PDF_FILE_SIZE as MAX_OUTLINE_FILE_SIZE
+from tldw_Server_API.app.services.media_pdf_original import (
+    OriginalLookupError,
+    OriginalTooLarge,
+    load_pdf_original,
+)
+from tldw_Server_API.app.services.media_pdf_original import pymupdf_available as _check_pymupdf_available
 
 router = APIRouter(tags=["Document Workspace"])
-
-# Maximum file size for outline extraction (500 MB)
-MAX_OUTLINE_FILE_SIZE = 500 * 1024 * 1024
-
-
-def _check_pymupdf_available() -> bool:
-    """Check if PyMuPDF is available for import."""
-    try:
-        import pymupdf  # noqa: F401
-
-        return True
-    except ImportError:
-        return False
 
 
 def _extract_pdf_outline(pdf_data: bytes | BinaryIO) -> tuple[list[OutlineEntry], int]:
@@ -57,8 +50,8 @@ def _extract_pdf_outline(pdf_data: bytes | BinaryIO) -> tuple[list[OutlineEntry]
 
     entries: list[OutlineEntry] = []
 
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
-        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         total_pages = doc.page_count
 
         # get_toc returns list of [level, title, page_number, ...]
@@ -79,17 +72,14 @@ def _extract_pdf_outline(pdf_data: bytes | BinaryIO) -> tuple[list[OutlineEntry]
                     if title_stripped:
                         entries.append(OutlineEntry(level=level, title=title_stripped, page=page))
 
-        doc.close()
         logger.debug(
             "Extracted {} outline entries from PDF with {} pages",
             len(entries),
             total_pages,
         )
         return entries, total_pages
-
-    except Exception:
-        logger.error("Error extracting PDF outline")
-        return [], 0
+    finally:
+        doc.close()
 
 
 @router.get(
@@ -158,7 +148,7 @@ async def get_document_outline(
 
     # 1. Verify media item exists
     try:
-        media = db.get_media_by_id(media_id, include_deleted=False, include_trash=False)
+        media = db.get_media_status_by_id(media_id, include_deleted=False, include_trash=False)
     except Exception as e:
         logger.error("Database error fetching media item")
         raise HTTPException(
@@ -177,112 +167,19 @@ async def get_document_outline(
             detail="Media not found or is inactive/trashed",
         )
 
-    # 2. Check media type - only PDFs supported for now
-    media_type = media.get("type", "").lower()
-    if media_type not in ("pdf", "document"):
-        # For non-PDF types, return empty outline gracefully
-        logger.debug(
-            "Media type '{}' does not support outline extraction (media_id={})",
-            media_type,
-            media_id,
-        )
-        return DocumentOutlineResponse(
-            media_id=media_id,
-            has_outline=False,
-            entries=[],
-            total_pages=0,
-        )
-
-    # 3. Get original file from storage
-    file_record = db.get_media_file(media_id, "original")
-    if not file_record:
-        logger.debug(
-            "No original file found for outline extraction (media_id={})",
-            media_id,
-        )
-        # Return empty outline if no file - document may have been processed without keeping original
-        return DocumentOutlineResponse(
-            media_id=media_id,
-            has_outline=False,
-            entries=[],
-            total_pages=0,
-        )
-
-    storage_path = file_record.get("storage_path")
-    mime_type = file_record.get("mime_type", "")
-
-    if not storage_path:
-        logger.error(
-            "File record exists but storage_path is empty for media_id={}",
-            media_id,
-        )
-        return DocumentOutlineResponse(
-            media_id=media_id,
-            has_outline=False,
-            entries=[],
-            total_pages=0,
-        )
-
-    # Verify it's a PDF - require application/pdf MIME type or .pdf extension
-    is_pdf_mime = mime_type.lower() == "application/pdf"
-    is_pdf_extension = storage_path.lower().endswith(".pdf")
-    if not is_pdf_mime and not is_pdf_extension:
-        logger.debug(
-            "File is not a PDF for outline extraction (media_id={}, mime={})",
-            media_id,
-            mime_type,
-        )
-        return DocumentOutlineResponse(
-            media_id=media_id,
-            has_outline=False,
-            entries=[],
-            total_pages=0,
-        )
-
-    # 4. Retrieve file from storage
-    storage = _Storage.get_storage_backend()
     try:
-        file_exists = await storage.exists(storage_path)
-        if not file_exists:
-            logger.warning(
-                "File missing from storage for outline extraction: {} (media_id={})",
-                storage_path,
-                media_id,
-            )
-            return DocumentOutlineResponse(
-                media_id=media_id,
-                has_outline=False,
-                entries=[],
-                total_pages=0,
-            )
-
-        # Check file size before loading into memory
-        try:
-            file_size = await storage.get_size(storage_path)
-            if file_size > MAX_OUTLINE_FILE_SIZE:
-                logger.warning(
-                    "File too large for outline extraction: {} bytes (max: {}) (media_id={})",
-                    file_size,
-                    MAX_OUTLINE_FILE_SIZE,
-                    media_id,
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                    detail=f"File too large for outline extraction. Maximum size is {MAX_OUTLINE_FILE_SIZE // (1024 * 1024)} MB.",
-                )
-        except FileNotFoundError:
-            # File was deleted between exists() and get_size() - rare race condition
-            return DocumentOutlineResponse(
-                media_id=media_id,
-                has_outline=False,
-                entries=[],
-                total_pages=0,
-            )
-
-        # Read file into memory for PyMuPDF processing
-        # storage.retrieve() returns a BinaryIO (file-like object)
-        pdf_file = await storage.retrieve(storage_path)
-
+        pdf_file = await load_pdf_original(db, media_id, media)
+    except OriginalLookupError as exc:
+        logger.error("Database error fetching original file for outline extraction")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Database error while fetching media item",
+        ) from exc
+    except OriginalTooLarge as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"File too large for outline extraction. Maximum size is {MAX_OUTLINE_FILE_SIZE // (1024 * 1024)} MB.",
+        ) from exc
     except StorageError as e:
         logger.error("Storage error retrieving file for outline")
         raise HTTPException(
@@ -290,9 +187,12 @@ async def get_document_outline(
             detail="Error accessing file storage",
         ) from e
 
-    # 5. Extract outline
+    if pdf_file is None:
+        return DocumentOutlineResponse(media_id=media_id, has_outline=False, entries=[], total_pages=0)
+
     try:
-        entries, total_pages = _extract_pdf_outline(pdf_file)
+        with pdf_file:
+            entries, total_pages = _extract_pdf_outline(pdf_file)
 
         return DocumentOutlineResponse(
             media_id=media_id,

@@ -504,6 +504,10 @@ class IdempotentOperationUnavailableError(RuntimeError):
     """A receipt-to-Job correlation cannot be proven safe."""
 
 
+class IdempotentOperationPayloadRejectedError(ValueError):
+    """Jobs admission policy does not allow storing the command's exact payload."""
+
+
 class SlidesArchiveNormalizationError(Exception):
     """A compressed Slides archive projection is invalid."""
 
@@ -1287,6 +1291,7 @@ class IdempotentOperationCommand:
     request_fingerprint: str
     operation_scope: str
     receipt_expires_at: datetime
+    require_exact_payload: bool = False
 
     def __post_init__(self) -> None:
         """Reject unowned, malformed, or unbounded receipt metadata."""
@@ -1474,6 +1479,15 @@ class ReleaseJobCommand:
     worker_id: str | None = None
     lease_id: str | None = None
     reason: str | None = None
+
+    # Delayed releases hand the row to a future worker and require a live, exact lease.
+    delay_seconds: int = 0
+
+    def __post_init__(self) -> None:
+        if self.delay_seconds < 0:
+            raise ValueError("delay_seconds must be non-negative")
+        if self.delay_seconds and not (self.enforce and self.worker_id and self.lease_id):
+            raise ValueError("delayed release requires a worker and lease")
 
 
 @dataclass(frozen=True)

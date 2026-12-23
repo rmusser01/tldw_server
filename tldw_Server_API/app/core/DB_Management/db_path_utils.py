@@ -16,10 +16,15 @@ from loguru import logger
 
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.config_sections.database import file_storage_path_env
 from tldw_Server_API.app.core.DB_Management.media_db.constants import (
     MEDIA_DB_FILENAME,
 )
-from tldw_Server_API.app.core.exceptions import InvalidStoragePathError, StorageUnavailableError
+from tldw_Server_API.app.core.exceptions import (
+    InvalidStoragePathError,
+    StoragePathValidationError,
+    StorageUnavailableError,
+)
 from tldw_Server_API.app.core.testing import is_test_context
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
 from tldw_Server_API.app.core.Utils.Utils import get_project_root
@@ -388,6 +393,25 @@ def normalize_output_storage_filename(
 class DatabasePaths:
     """Centralized database path management."""
 
+    @staticmethod
+    def resolve_file_storage_root() -> Path:
+        """Use the same live filesystem root for original storage and native catalog reads."""
+        from tldw_Server_API.app.core.config import settings as current_settings
+
+        storage_type = getattr(current_settings, "storage_backend", "filesystem")
+        if storage_type != "filesystem":
+            raise ValueError(f"Unknown storage backend: {storage_type}")
+        return DatabasePaths.media_storage_root()
+
+    @staticmethod
+    def media_storage_root() -> Path:
+        """Locate retained originals for quota scans, including explicit profile overrides."""
+        from tldw_Server_API.app.core.config import settings as current_settings
+
+        configured = file_storage_path_env() or getattr(current_settings, "file_storage_path", None)
+        root = Path(configured) if configured else DatabasePaths.get_user_db_base_dir() / "user_files"
+        return root.expanduser().resolve()
+
     # Database file names
     MEDIA_DB_NAME = MEDIA_DB_FILENAME
     CHACHA_DB_NAME = "ChaChaNotes.db"
@@ -424,6 +448,7 @@ class DatabasePaths:
     READING_IMPORTS_SUBDIR = "reading_imports"
     PERSONA_VISUALS_SUBDIR = "persona_visuals"
     VISUAL_IDENTITIES_SUBDIR = "visual_identities"
+    SECTION_AUDIO_SUBDIR = "audio_studio_section_audio"
 
     @staticmethod
     def resolve_user_db_base_dir(*, allow_legacy_alias: bool = False) -> Path:
@@ -494,6 +519,19 @@ class DatabasePaths:
         return base_path
 
     @staticmethod
+    def probe_user_db_storage() -> tuple[Path, bool, bool]:
+        """Check the active storage directory without touching existing files."""
+        base = DatabasePaths.get_user_db_base_dir()
+        if not base.is_dir():
+            return base, False, False
+        try:
+            with tempfile.NamedTemporaryFile(dir=base, prefix=".storage-health-") as probe:
+                probe.write(b"ok")
+        except OSError:
+            return base, True, False
+        return base, True, True
+
+    @staticmethod
     def get_user_base_directory(
         user_id: Optional[UserId],
         *,
@@ -547,6 +585,15 @@ class DatabasePaths:
         except ValueError as exc:
             raise ValueError(f"Computed user directory escapes base path: {user_dir!r}") from exc
         return user_dir
+
+    @staticmethod
+    def resolve_audio_studio_section_audio_dir(user_id: UserId) -> Path:
+        """Resolve an owner's private section-audio location without creating it."""
+        root = DatabasePaths.resolve_user_base_directory(user_id)
+        path = root / DatabasePaths.SECTION_AUDIO_SUBDIR
+        if path.resolve() != root.resolve() / DatabasePaths.SECTION_AUDIO_SUBDIR:
+            raise StoragePathValidationError("section_audio_storage_invalid")
+        return path
 
     @staticmethod
     def get_media_db_path(user_id: Optional[UserId]) -> Path:
@@ -638,6 +685,21 @@ class DatabasePaths:
         return candidate
 
     @staticmethod
+    def resolve_evaluations_db_path(user_id: UserId, *, allow_legacy_single_user: bool = False) -> Path:
+        """Locate an owner's evaluation file without provisioning an unused store."""
+        owner_dir = DatabasePaths.resolve_user_base_directory(user_id)
+        path = owner_dir / DatabasePaths.EVALUATIONS_SUBDIR / DatabasePaths.EVALUATIONS_DB_NAME
+        expected = DatabasePaths.resolve_user_db_base_dir() / _resolve_user_id_for_storage(user_id)
+        if owner_dir != expected or path.resolve() != path:
+            raise ValueError("Evaluation cleanup requires the owner's canonical database path")
+        if allow_legacy_single_user and not path.exists():
+            databases = Path(get_project_root()).resolve() / "Databases"
+            legacy = databases / DatabasePaths.EVALUATIONS_DB_NAME
+            if expected.parent == databases / "user_databases" and legacy.is_file() and legacy.resolve() == legacy:
+                return legacy
+        return path
+
+    @staticmethod
     def get_evaluations_db_path(user_id: Optional[UserId]) -> Path:
         """Get the path to the user's evaluations database."""
         user_dir = DatabasePaths.get_user_base_directory(user_id)
@@ -689,6 +751,12 @@ class DatabasePaths:
         return workflows_dir / DatabasePaths.WORKFLOWS_SCHEDULER_DB_NAME
 
     @staticmethod
+    def resolve_workflows_scheduler_db_path(user_id: Optional[UserId]) -> Path:
+        """Resolve the scheduler database path without creating directories."""
+        user_dir = DatabasePaths.resolve_user_base_directory(user_id)
+        return user_dir / DatabasePaths.WORKFLOWS_SUBDIR / DatabasePaths.WORKFLOWS_SCHEDULER_DB_NAME
+
+    @staticmethod
     def get_research_sessions_db_path(user_id: Optional[UserId]) -> Path:
         """Get the path to the user's research sessions database."""
         user_dir = DatabasePaths.get_user_base_directory(user_id)
@@ -700,6 +768,11 @@ class DatabasePaths:
         user_dir = DatabasePaths.get_user_base_directory(user_id)
         # Keep at root of user dir alongside ChaChaNotes for discoverability
         return user_dir / DatabasePaths.KANBAN_DB_NAME
+
+    @staticmethod
+    def resolve_kanban_db_path(user_id: Optional[UserId]) -> Path:
+        """Resolve the Kanban store without creating its owner directory."""
+        return DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.KANBAN_DB_NAME
 
     @staticmethod
     def get_slides_db_path(user_id: Optional[UserId]) -> Path:

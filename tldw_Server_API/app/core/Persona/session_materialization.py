@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -15,6 +15,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDBError,
     ConflictError,
 )
+from tldw_Server_API.app.core.Persona.live_claims import LIVE_CONTROL_PREFS_KEY, creation_claims
 from tldw_Server_API.app.core.Persona.policy_evaluator import normalize_policy_rules
 from tldw_Server_API.app.core.Persona.session_manager import SessionManager
 from tldw_Server_API.app.core.Personalization.companion_activity import normalize_persona_activity_surface
@@ -329,6 +330,28 @@ def materialize_persona_session(
     project_id: str | None = None,
     surface: str | None = None,
 ) -> MaterializedPersonaSession:
+    """Persist the owned row, then attach runtime state after the database commit."""
+    with db.persona_state_store.live_control_transaction(user_id):
+        materialized = persist_persona_session(
+            db, session_manager=session_manager, user_id=user_id, persona_id=persona_id,
+            resume_session_id=resume_session_id, project_id=project_id, surface=surface,
+        )
+    return activate_persona_session(
+        db, session_manager=session_manager, user_id=user_id, materialized=materialized, surface=surface,
+    )
+
+
+def persist_persona_session(
+    db: CharactersRAGDB,
+    *,
+    session_manager: SessionManager,
+    user_id: str,
+    persona_id: str | None,
+    resume_session_id: str | None = None,
+    project_id: str | None = None,
+    surface: str | None = None,
+) -> MaterializedPersonaSession:
+    """Resolve or create the session in the caller's owner-scoped transaction."""
     requested_persona_id = str(persona_id or "").strip() or DEFAULT_PERSONA_ID
     requested_activity_surface = normalize_persona_activity_surface(surface)
     local_session = None
@@ -378,7 +401,7 @@ def materialize_persona_session(
             user_id=user_id,
             include_deleted=False,
         )
-        scope_snapshot, scope_audit = build_scope_snapshot(scope_rules)
+        scope_snapshot, _ = build_scope_snapshot(scope_rules)
         create_data: dict[str, Any] = {
             "persona_id": resolved_persona_id,
             "user_id": user_id,
@@ -397,43 +420,66 @@ def materialize_persona_session(
         session_row = db.get_persona_session(session_id, user_id=user_id, include_deleted=False)
         if session_row is None:
             raise RuntimeError("Failed to load created persona session")
-    else:
-        scope_audit = scope_audit_from_snapshot(session_row.get("scope_snapshot") or {})
-        if surface is not None:
-            current_surface = normalize_persona_activity_surface(session_row.get("activity_surface"))
-            if current_surface != requested_activity_surface:
-                _ = db.update_persona_session(
-                    session_id=str(session_row.get("id") or resume_session_id or ""),
-                    user_id=user_id,
-                    update_data={"activity_surface": requested_activity_surface},
-                )
-                refreshed_row = db.get_persona_session(
-                    str(session_row.get("id") or resume_session_id or ""),
-                    user_id=user_id,
-                    include_deleted=False,
-                )
-                if refreshed_row is not None:
-                    session_row = refreshed_row
+    elif surface is not None:
+        current_surface = normalize_persona_activity_surface(session_row.get("activity_surface"))
+        if current_surface != requested_activity_surface:
+            changes: dict[str, Any] = {"activity_surface": requested_activity_surface}
+            preferences = dict(session_row.get("preferences") or {})
+            live = preferences.get(LIVE_CONTROL_PREFS_KEY)
+            if isinstance(live, dict) and live.get("create_idempotency_key") and "create_key_digests" not in live:
+                preferences[LIVE_CONTROL_PREFS_KEY] = {
+                    **live, "create_key_digests": sorted(creation_claims(live, current_surface)),
+                }
+                changes["preferences_json"] = preferences
+            session_id = str(session_row["id"])
+            updated = db.update_persona_session(
+                session_id=session_id,
+                user_id=user_id,
+                update_data=changes,
+                expected_version=session_row["version"],
+            )
+            refreshed_row = db.get_persona_session(session_id, user_id=user_id, include_deleted=False)
+            if not updated or refreshed_row is None:
+                raise ConflictError("Persona session changed during resume.", entity="persona_sessions", entity_id=session_id)
+            session_row = refreshed_row
 
     session_id = str(session_row.get("id") or resume_session_id or "").strip()
     if not session_id:
         raise RuntimeError("Persona session missing session_id")
 
+    return MaterializedPersonaSession(
+        session_id=session_id,
+        persona_id=resolved_persona_id,
+        profile=dict(profile),
+        session_row=session_row,
+        created_new_session=created_new_session,
+        scope_audit=scope_audit_from_snapshot(session_row.get("scope_snapshot") or {}),
+        activity_surface=normalize_persona_activity_surface(session_row.get("activity_surface")),
+    )
+
+
+def activate_persona_session(
+    db: CharactersRAGDB, *, session_manager: SessionManager, user_id: str,
+    materialized: MaterializedPersonaSession, surface: str | None,
+) -> MaterializedPersonaSession:
+    """Refresh process-local state only for a successfully persisted session."""
+    session_id = materialized.session_id
+    session_row = materialized.session_row
     try:
         _ = session_manager.create(
             user_id=user_id,
-            persona_id=resolved_persona_id,
+            persona_id=materialized.persona_id,
             resume_session_id=session_id,
             persisted=True,
         )
         persona_session_transcript_snapshot(
             db, session_manager=session_manager, session_id=session_id, user_id=user_id, renew=True,
         )
-        if created_new_session or surface is not None:
+        if materialized.created_new_session or surface is not None:
             session_manager.update_preferences(
                 session_id=session_id,
                 user_id=user_id,
-                preferences={"companion_activity_surface": requested_activity_surface},
+                preferences={"companion_activity_surface": materialized.activity_surface},
             )
     except ValueError as exc:
         raise PermissionError(str(exc)) from exc
@@ -445,12 +491,4 @@ def materialize_persona_session(
         persisted_preferences=session_row.get("preferences"),
         persisted_activity_surface=session_row.get("activity_surface"),
     )
-    return MaterializedPersonaSession(
-        session_id=session_id,
-        persona_id=resolved_persona_id,
-        profile=dict(profile),
-        session_row=session_row,
-        created_new_session=created_new_session,
-        scope_audit=scope_audit_from_snapshot(session_row.get("scope_snapshot") or {}),
-        activity_surface=activity_surface,
-    )
+    return replace(materialized, activity_surface=activity_surface)

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import zlib
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from starlette.requests import ClientDisconnect
 
 from tldw_Server_API.app.api.v1.endpoints import messages as messages_endpoint
 from tldw_Server_API.app.api.v1.schemas.anthropic_messages import AnthropicMessagesRequest
@@ -61,6 +64,11 @@ def _frames(start_usage: dict[str, Any], delta_usage: dict[str, Any]) -> list[st
 
 
 STREAM_FRAMES = _frames({"input_tokens": 17, "output_tokens": 1}, {"output_tokens": 9})
+STREAM_REQUEST = {
+    "model": "anthropic/claude-3-5-haiku-latest",
+    "messages": [{"role": "user", "content": "hello"}],
+    "stream": True,
+}
 
 
 class _Runtime:
@@ -151,6 +159,132 @@ def _native_reply(usage: dict[str, Any]) -> Any:
         return {**NATIVE_RESPONSE, "usage": usage}
 
     return _post
+
+
+@pytest.fixture
+def messages_app():
+    """Mount both real routes with an authenticated test user."""
+    app = FastAPI()
+    app.include_router(messages_endpoint.public_router)
+    app.include_router(messages_endpoint.router, prefix="/api/v1")
+    app.dependency_overrides[messages_endpoint.get_request_user] = lambda: SimpleNamespace(id_int=5)
+    app.dependency_overrides[messages_endpoint.check_rate_limit] = lambda: None
+    return app
+
+
+@pytest.mark.parametrize("path", ["/v1/messages", "/api/v1/messages"])
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])
+async def test_mounted_native_stream_delivers_decoded_frames_incrementally(
+    rows, monkeypatch, messages_app, path, encoding
+):
+    first_frame_sent = False
+    packets = [frame.encode() for frame in STREAM_FRAMES]
+    if encoding == "gzip":
+        compressor = zlib.compressobj(wbits=31)
+        packets = [compressor.compress(frame) + compressor.flush(zlib.Z_SYNC_FLUSH) for frame in packets]
+        packets[-1] += compressor.flush()
+
+    class ProviderStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield packets[0][:3]
+            yield packets[0][3:]
+            assert first_frame_sent
+            for packet in packets[1:]:
+                yield packet
+
+    provider = httpx.MockTransport(
+        lambda _: httpx.Response(200, headers={"Content-Encoding": encoding}, stream=ProviderStream())
+    )
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.http_client.create_async_client",
+        lambda **_: httpx.AsyncClient(transport=provider),
+    )
+    async def observe_send(scope, receive, send):
+        async def observe(message):
+            nonlocal first_frame_sent
+            if message.get("body") == STREAM_FRAMES[0].encode():
+                first_frame_sent = True
+            await send(message)
+
+        await messages_app(scope, receive, observe)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=observe_send), base_url="http://test") as client:
+        response = await client.post(path, json=STREAM_REQUEST)
+    assert response.status_code == 200
+    assert response.text == "".join(STREAM_FRAMES)
+    await llm_accounting.drain_accounting()
+
+
+@pytest.mark.parametrize("path", ["/v1/messages", "/api/v1/messages"])
+async def test_native_provider_rejection_precedes_sse_headers(rows, monkeypatch, messages_app, path):
+    provider = httpx.MockTransport(lambda _: httpx.Response(429))
+    monkeypatch.setattr(
+        "tldw_Server_API.app.core.http_client.create_async_client",
+        lambda **_: httpx.AsyncClient(transport=provider),
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=messages_app), base_url="http://test") as client:
+        response = await client.post(path, json=STREAM_REQUEST)
+    assert response.status_code == 429
+    assert response.headers["content-type"] == "application/json"
+
+
+@pytest.mark.parametrize("disconnect_after", ["http.response.start", "http.response.body", "upstream read"])
+@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+async def test_native_asgi_disconnect_releases_preflight_and_credentials(
+    rows, monkeypatch, disconnect_after, spec_version
+):
+    closed = []
+    reads = []
+    disconnect = asyncio.Event()
+
+    class ProviderStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            reads.append(True)
+            if disconnect_after == "upstream read":
+                disconnect.set()
+                await asyncio.Event().wait()
+            for frame in STREAM_FRAMES:
+                yield frame.encode()
+
+        async def aclose(self):
+            await asyncio.sleep(0)
+            closed.append("upstream")
+
+    async def close_credentials(_self):
+        closed.append("credentials")
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, stream=ProviderStream()))
+    client = httpx.AsyncClient(transport=transport)
+    monkeypatch.setattr("tldw_Server_API.app.core.http_client.create_async_client", lambda **_: client)
+    monkeypatch.setattr(_Runtime, "close", close_credentials)
+
+    async def send(message):
+        if message["type"] == disconnect_after:
+            disconnect.set()
+            if spec_version == "2.4":
+                raise OSError("downstream disconnected")
+            await asyncio.Event().wait()
+
+    async def receive():
+        await disconnect.wait()
+        return {"type": "http.disconnect"}
+
+    response = await _call("anthropic/claude-3-5-haiku-latest", stream=True)
+    task = asyncio.create_task(response({"type": "http", "asgi": {"spec_version": spec_version}}, receive, send))
+    await asyncio.wait_for(disconnect.wait(), timeout=3)
+    if spec_version == "2.3":
+        await asyncio.wait_for(task, timeout=3)
+    elif disconnect_after == "upstream read":
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        with pytest.raises(ClientDisconnect):
+            await task
+    assert reads == ([] if disconnect_after == "http.response.start" else [True])
+    assert sorted(closed) == ["credentials", "upstream"]
+    assert client.is_closed
+    await llm_accounting.drain_accounting()
 
 
 def _native_stream(frames: list[str]) -> Any:

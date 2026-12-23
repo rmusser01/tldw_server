@@ -354,16 +354,20 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py \
             tldw_Server_API/tests/RAG_NEW/property/test_rag_properties.py \
             tldw_Server_API/tests/RAG_NEW/test_prf_and_spans.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_batch_round2_flags.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain_provider_isolation.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_generation_executor.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_hyde.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_learned_fusion_simple.py \
@@ -376,6 +380,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_metrics.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_pipeline.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_query_classifier.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_query_expansion_contracts.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_quick_wins_spell_check_compat.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_endpoint_contract_cleanup.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_pipeline_types.py \
@@ -387,6 +392,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_transport_helpers.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_unified_response_mapping.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_unified_search_agent_defaults.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_research_dispatch_and_results.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_retrieval_plan_usage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_retrieval.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py \
@@ -405,9 +411,9 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_structured_writer.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline.py \
             tldw_Server_API/tests/RAG/test_unified_pipeline_document_serialization.py \
-            tldw_Server_API/tests/RAG/test_document_table_processing.py \
             tldw_Server_API/tests/RAG/test_unified_schema_and_pipeline.py \
             tldw_Server_API/tests/RAG/test_doc_researcher_features.py \
+            tldw_Server_API/tests/RAG/test_document_table_processing.py \
             tldw_Server_API/tests/RAG/test_knowledge_qa_live_regressions.py \
             tldw_Server_API/tests/RAG/test_restricted_postgres_media_retrieval.py \
             tldw_Server_API/tests/RAG/test_sql_retriever_integration.py \
@@ -420,16 +426,20 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_batch_resume_api.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_convenience_endpoint_credentials.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_doc_researcher_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_document_view_audit.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_integration.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_request_contract_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_retrieval_owner.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_rag_source_health_endpoint.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_stream_parity.py \
             tldw_Server_API/tests/RAG_NEW/integration/test_rag_strict_extractive_nli_api.py \
+            tldw_Server_API/tests/RAG_NEW/integration/test_research_planner_outcomes.py \
             tldw_Server_API/tests/RAG_NEW/property/test_rag_properties.py \
             tldw_Server_API/tests/RAG_NEW/test_prf_and_spans.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_batch_round2_flags.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_evidence_chain_provider_isolation.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_generation_executor.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_guardrail_evidence.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_hyde.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_knowledge_source_retrieval_coverage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_learned_fusion_simple.py \
@@ -442,6 +452,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_metrics.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_pre_retrieval_clarification_pipeline.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_query_classifier.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_query_expansion_contracts.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_quick_wins_spell_check_compat.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_endpoint_contract_cleanup.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_pipeline_types.py \
@@ -453,6 +464,7 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_transport_helpers.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_unified_response_mapping.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_rag_unified_search_agent_defaults.py \
+            tldw_Server_API/tests/RAG_NEW/unit/test_research_dispatch_and_results.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_retrieval_plan_usage.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_retrieval.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_search_depth_explicit_overrides.py \
@@ -471,9 +483,9 @@ jobs:
             tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline_structured_writer.py \
             tldw_Server_API/tests/RAG_NEW/unit/test_unified_pipeline.py \
             tldw_Server_API/tests/RAG/test_unified_pipeline_document_serialization.py \
-            tldw_Server_API/tests/RAG/test_document_table_processing.py \
             tldw_Server_API/tests/RAG/test_unified_schema_and_pipeline.py \
             tldw_Server_API/tests/RAG/test_doc_researcher_features.py \
+            tldw_Server_API/tests/RAG/test_document_table_processing.py \
             tldw_Server_API/tests/RAG/test_knowledge_qa_live_regressions.py \
             tldw_Server_API/tests/RAG/test_restricted_postgres_media_retrieval.py \
             tldw_Server_API/tests/RAG/test_sql_retriever_integration.py \
@@ -571,8 +583,6 @@ jobs:
             --durations=15 \
             --junitxml="$report" \
             '--deselect=tldw_Server_API/tests/Chat/integration/test_chat_endpoint_simplified.py::test_chat_completion_streaming' \
-            '--deselect=tldw_Server_API/tests/DB_Management/test_chat_retry_system_messages.py::test_retry_context_does_not_expose_another_owners_instructions[postgres]' \
-            '--deselect=tldw_Server_API/tests/DB_Management/test_chat_queued_resume_history.py::test_foreign_conversation_is_not_used_as_history_evidence[postgres]' \
             tldw_Server_API/tests/Chat/unit/test_chat_executors_golden.py \
             tldw_Server_API/tests/Chat/unit/test_chat_service_fallback.py \
             tldw_Server_API/tests/Chat/unit/test_chat_service_fallback_credential_taxonomy.py \
@@ -665,11 +675,28 @@ jobs:
               sys.exit(1)
           PY
 
+  outbound-backend:
+    name: Backend outbound privacy
+    runs-on: ubuntu-latest
+    if: >-
+      github.base_ref != 'dev' &&
+      inputs.backend_changed == 'true'
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/outbound-privacy
+        with:
+          profile: backend
+
   backend-required:
     name: backend-required
     runs-on: ubuntu-latest
-    needs: [non-utc-tests, chacha-owner-isolation, rag-pipeline, chat-executors]
-    # always(): it judges its four main-only test jobs below, so it must run when one failed.
+    needs: [non-utc-tests, chacha-owner-isolation, rag-pipeline, chat-executors, outbound-backend]
+    # always(): it judges its five main-only test jobs below, so it must run when one failed.
     if: always() && !cancelled()
     # A passing run took 28 minutes on 2026-11-03, and #3412 hit 30 twice at the non-UTC step.
     timeout-minutes: 45
@@ -699,6 +726,21 @@ jobs:
             true:success|false:skipped) ;;
             *)
               echo "::error::Non-UTC timestamp tests ended as '$TIMEZONE_RESULT' for backend_changed='$BACKEND_CHANGED'."
+              exit 1
+              ;;
+          esac
+
+      - name: Require outbound privacy to have passed
+        if: github.base_ref != 'dev'
+        shell: bash
+        env:
+          OUTBOUND_DUE: ${{ inputs.backend_changed }}
+          OUTBOUND_RESULT: ${{ needs.outbound-backend.result }}
+        run: |
+          case "$OUTBOUND_DUE:$OUTBOUND_RESULT" in
+            true:success|false:skipped) ;;
+            *)
+              echo "::error::Backend outbound privacy ended as '$OUTBOUND_RESULT' with backend_changed='$OUTBOUND_DUE'."
               exit 1
               ;;
           esac
@@ -818,9 +860,28 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install lightweight backend static tools
+        if: github.base_ref == 'dev' && inputs.backend_changed == 'true'
+        run: |
+          python -m pip install --disable-pip-version-check \
+            "pytest>=9.0.3,<9.1" \
+            "ruff==0.15.10" \
+            "mypy==1.20.1" \
+            "types-cachetools==7.0.0.20260713" \
+            "types-bleach==6.4.0.20260728"
+
       - name: Check HTTP client patching
         if: github.base_ref == 'dev' && inputs.backend_changed == 'true'
         run: python Helper_Scripts/checks/guard_http_client_patching.py
+
+      - name: Check sync embedding calls stay off the event loop
+        if: inputs.backend_changed == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python -I Helper_Scripts/ci/embeddings_call_graph.py --selftest
+          python -I Helper_Scripts/ci/embeddings_call_graph.py --worktree --enforce --only-if-changed "$BASE_SHA" "$HEAD_SHA"
 
       - name: Compile backend modules
         if: inputs.backend_changed == 'true'
@@ -832,10 +893,31 @@ jobs:
           sys.exit(0 if ok else 1)
           PY
 
+      - name: Lint changed backend modules (ruff ratchet)
+        if: inputs.backend_changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_SHA="${{ github.event.pull_request.base.sha || github.event.before }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
+          if [[ -z "${BASE_SHA:-}" || "${BASE_SHA:-}" == "0000000000000000000000000000000000000000" ]]; then
+            BASE_SHA="$(git rev-parse HEAD^ 2>/dev/null || true)"
+          fi
+          if [[ -n "${BASE_SHA:-}" ]]; then
+            if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            fi
+            if ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$HEAD_SHA"
+            fi
+            python Helper_Scripts/ci/check_python_static_ratchet.py --tool ruff --base "$BASE_SHA" --head "$HEAD_SHA"
+          else
+            python Helper_Scripts/ci/check_python_static_ratchet.py --tool ruff
+          fi
+
       - name: Type check changed backend modules
-        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
+        if: inputs.backend_changed == 'true'
         id: mypy_changed
-        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
@@ -856,21 +938,18 @@ jobs:
             fi
             git cat-file -e "${BASE_SHA}^{commit}"
             git cat-file -e "${HEAD_SHA}^{commit}"
-            # --diff-filter=d: a file the PR deletes cannot be type-checked.
-            git diff --name-only --diff-filter=d "$BASE_SHA" "$HEAD_SHA" > "${RUNNER_TEMP}/backend-required-changed-files.txt"
-            mapfile -t CHANGED_PY < <(grep -E '^tldw_Server_API/.*\.py$' "${RUNNER_TEMP}/backend-required-changed-files.txt" || true)
+            python Helper_Scripts/ci/check_python_static_ratchet.py --tool mypy --base "$BASE_SHA" --head "$HEAD_SHA"
           else
-            mapfile -t CHANGED_PY < <(git ls-files | grep -E '^tldw_Server_API/.*\.py$' || true)
+            python Helper_Scripts/ci/check_python_static_ratchet.py --tool mypy
           fi
 
-          if [[ "${#CHANGED_PY[@]}" -eq 0 ]]; then
-            echo "No backend Python files changed; skipping mypy."
-            exit 0
-          fi
-
-          python -m pip install --upgrade pip
-          pip install mypy
-          mypy --follow-imports=silent --ignore-missing-imports "${CHANGED_PY[@]}"
+      - name: Enforce dev static architecture ratchets
+        if: github.base_ref == 'dev' && inputs.backend_changed == 'true'
+        env:
+          BACKLOG_TASK_FORMAT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PYTHONPATH: .
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: python Helper_Scripts/ci/static_lint_suite.py --run
 
       - name: Enforce tenant isolation ratchets
         if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
@@ -966,8 +1045,14 @@ jobs:
             tldw_Server_API/tests/lint/test_chat_executor_structure_pins.py \
             tldw_Server_API/tests/lint/test_embeddings_structure_pins.py \
             tldw_Server_API/tests/lint/test_live_network_baseline_ratchet.py \
+            tldw_Server_API/tests/lint/test_no_import_time_env_writes.py \
             tldw_Server_API/tests/DB_Management/test_owner_isolation_skip_fails.py \
             tldw_Server_API/tests/CI/test_path_classifier.py \
+            tldw_Server_API/tests/CI/test_outbound_inventory.py \
+            tldw_Server_API/tests/CI/test_outbound_check.py \
+            tldw_Server_API/tests/CI/test_outbound_isolation.py \
+            tldw_Server_API/tests/CI/test_outbound_backend_smoke.py \
+            tldw_Server_API/tests/CI/test_outbound_browser_smoke.py \
             tldw_Server_API/tests/lint/test_env_vars_docs_ratchet.py \
             tldw_Server_API/tests/Config/test_config_precedence_contract.py \
             tldw_Server_API/tests/lint/test_keyword_identity_ratchet.py \
@@ -989,6 +1074,18 @@ jobs:
             -p pytest_timeout -o timeout_method=signal \
             tldw_Server_API/tests/lint/test_auth_token_parsing_ratchet.py \
             tldw_Server_API/tests/AuthNZ/test_websocket_route_auth_matrix.py
+
+      # TASK-13950.85: keep the required Workspaces suite on full backend runs.
+      - name: Workspaces API tests
+        if: github.base_ref != 'dev' && inputs.backend_changed == 'true'
+        env:
+          PYTHONPATH: .
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+          TEST_MODE: "true"
+          DISABLE_HEAVY_STARTUP: "1"
+        run: |
+          pytest -q --disable-warnings -p pytest_asyncio.plugin \
+            tldw_Server_API/tests/Workspaces/test_workspaces_api.py
 
       - name: Backend unit smoke
         if: github.base_ref != 'dev' && inputs.backend_changed == 'true'

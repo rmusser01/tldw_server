@@ -24,15 +24,23 @@ describe("scrubTokens", () => {
     expect(data.url).toBe("/auth/magic-link?token=abc")
   })
 
-  it("redacts a value stored under a token key", () => {
-    expect(scrubTokens({ query: { token: "abc" }, access_token: "keep", extra: [{ token: 42 }] })).toEqual({
-      query: { token: "[redacted]" }, access_token: "[redacted]", extra: [{ token: "[redacted]" }]
+  it("redacts credential fields in objects and pairs regardless of spelling", () => {
+    expect(scrubTokens({
+      query: { token: "synthetic-link", token_count: 4 },
+      New_Password: "synthetic-password",
+      extra: [{ accessToken: "synthetic-access", refresh_token: "synthetic-refresh" }],
+      pairs: [["mfa_token", 123456], ["current_password", "synthetic-current"], ["purpose", "sign-in"]]
+    })).toEqual({
+      query: { token: "[redacted]", token_count: 4 },
+      New_Password: "[redacted]",
+      extra: [{ accessToken: "[redacted]", refresh_token: "[redacted]" }],
+      pairs: [["mfa_token", "[redacted]"], ["current_password", "[redacted]"], ["purpose", "sign-in"]]
     })
   })
 
-  it("redacts a token in a JSON string, in a list of pairs and in other letter cases", () => {
+  it("redacts sensitive JSON fields, query pairs and mixed-case link parameters", () => {
     expect(scrubTokens({
-      body: '{"token":"abc","new_password":"x"}',
+      body: '{"token":"synthetic-link","new_password":"synthetic-password"}',
       query_string: [["token", "abc"], ["x", "1"]],
       url: "/auth/magic-link?Token=abc&TOKEN=def"
     })).toEqual({
@@ -43,6 +51,61 @@ describe("scrubTokens", () => {
     expect(scrubTokens('{"access_token":"keep","accessToken":"keep"}')).toBe(
       '{"access_token":"[redacted]","accessToken":"[redacted]"}'
     )
+  })
+
+  it("redacts credential fields within nested serialized JSON", () => {
+    const body = JSON.stringify({ details: JSON.stringify([
+      { access_token: "synthetic-access", note: "Check the token: pending" }
+    ]) })
+    expect(scrubTokens(body)).toBe(JSON.stringify({ details: JSON.stringify([
+      { access_token: "[redacted]", note: "Check the token: [redacted]" }
+    ]) }))
+  })
+
+  it("redacts standard form data, including percent-encoded field names and nested JSON", () => {
+    const form = new URLSearchParams({
+      new_password: "synthetic password with spaces",
+      data: JSON.stringify({ session_token: "synthetic-session", status: "expected result" }),
+      note: "example note"
+    })
+    const scrubbed = new URLSearchParams(scrubTokens(`%74oken=synthetic-link&${form}`))
+    expect(Object.fromEntries(scrubbed)).toEqual({
+      token: "[redacted]",
+      new_password: "[redacted]",
+      data: '{"session_token":"[redacted]","status":"expected result"}',
+      note: "example note"
+    })
+  })
+
+  it("redacts a percent-encoded form pair as a whole", () => {
+    const pair = encodeURIComponent("token=synthetic-link")
+    expect(decodeURIComponent(scrubTokens(pair))).toBe("token=[redacted]")
+  })
+
+  it("keeps ordinary diagnostics and fields with similar names", () => {
+    for (const note of ["Check the token", "access_token_type=Bearer", ' "Check the token" ', "token_count: 4"]) {
+      expect(scrubTokens(note)).toBe(note)
+    }
+  })
+
+  it("keeps credential assignments redacted in formatted diagnostic messages", () => {
+    expect(scrubTokens("Form submitted with token=synthetic-link and method=POST"))
+      .toBe("Form submitted with token=[redacted] and method=POST")
+    expect(scrubTokens('Refresh details {"refresh_token":"synthetic-refresh","stage":"fixture"}'))
+      .toBe('Refresh details {"refresh_token":"[redacted]","stage":"fixture"}')
+  })
+
+  it("omits diagnostics beyond the supported nesting depth", () => {
+    let details: unknown = { token: "synthetic-link" }
+    for (let depth = 0; depth < 64; depth++) details = { details }
+
+    const scrubbed = scrubTokens(JSON.stringify(details))
+    expect(scrubbed).not.toContain('"token"')
+  })
+
+  it("omits an oversized serialized diagnostic", () => {
+    const body = JSON.stringify({ token: "synthetic-link", details: "x".repeat(100_000) })
+    expect(scrubTokens(body).length).toBe("[redacted]".length)
   })
 
   it("redacts credentials in URLs, headers and request bodies while preserving counters", () => {
@@ -57,6 +120,34 @@ describe("scrubTokens", () => {
       data: [["refreshToken", "[redacted]"], ["token_count", 20]],
       message: "Authorization: [redacted]"
     })
+  })
+
+  it("redacts text written as `name: value`, since headers use that form", () => {
+    expect(scrubTokens("Check the token: pending")).toBe("Check the token: [redacted]")
+    expect(scrubTokens(' "Check the token: pending" ')).toBe('"Check the token: [redacted]"')
+  })
+
+  it("leaves no secret in any credential spelling, quoting or container", () => {
+    const names = ["token", "access_token", "refresh-token", "idToken", "mfa_token", "session_token", "password",
+      "new_password", "oldPassword", "current_password", "api_key", "X-API-Key", "api_bearer", "Authorization",
+      "Cookie", "Set-Cookie", "x-csrf-token"]
+    for (const name of names) {
+      for (const text of [
+        `${name}=s3cret`, `${name}: s3cret`, `${name}=Bearer s3cret`, `sent ${name}="a s3cret"`, `sent ${name}='a s3cret'`,
+        `sent {"${name}":"s3cret`, `/page?x=1&${name}=s3cret#end`, `x=1&${name}=s3cret`,
+        `next=${encodeURIComponent(`/login?${name}=s3cret`)}`, encodeURIComponent(`${name}=s3cret`),
+        JSON.stringify({ body: JSON.stringify({ [name]: "s3cret" }) })
+      ]) {
+        expect(scrubTokens(text), text).not.toContain("s3cret")
+      }
+      expect(JSON.stringify(scrubTokens([{ [name]: "s3cret" }, [name, "s3cret"]])), name).not.toContain("s3cret")
+    }
+    for (const path of ["/knowledge/shared/", "/api/v1/sharing/public/", "/api/v1/chats/shared/conversations/",
+      "/api/v1/audio-studio/media-tickets/", "/api/v1/websub/callback/7/"]) {
+      for (const text of [`${path}s3cret?x=1`, `next=${encodeURIComponent(`${path}s3cret`)}`, JSON.stringify({ url: `${path}s3cret` })]) {
+        expect(scrubTokens(text), text).not.toContain("s3cret")
+      }
+    }
   })
 
   it.each([

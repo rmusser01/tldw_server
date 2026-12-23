@@ -6,8 +6,10 @@ text readability, and context window sizes.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import sys
+from decimal import Decimal
 from typing import Any
 
 from loguru import logger
@@ -20,9 +22,7 @@ from tldw_Server_API.app.core.Utils.template_render import apply_template_to_str
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.exceptions import LLMQuotaExceededError
 from tldw_Server_API.app.core.testing import is_test_mode
-from tldw_Server_API.app.core.Workflows.adapters._common import (
-    resolve_context_user_id,
-)
+from tldw_Server_API.app.core.Evaluations.identity import evaluations_identity_from_user
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.evaluation._config import (
     ContextWindowCheckConfig,
@@ -36,42 +36,43 @@ from tldw_Server_API.app.core.Workflows.adapters.evaluation._config import (
 @registry.register(
     "evaluations",
     category="evaluation",
-    description="Run LLM evaluations (geval, rag, response_quality)",
+    description="Run GEval, RAG or response quality evaluations, or read evaluation runs",
     parallelizable=True,
     tags=["evaluation", "testing"],
     config_model=EvaluationsConfig,
 )
 async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Run LLM evaluations (geval, rag, response_quality) within a workflow step.
-
-    Config:
-      - action: Literal["geval", "rag", "response_quality", "get_run", "list_runs"]
-      - response: Optional[str] (templated, defaults to last.text) - for geval/rag/response_quality
-      - context: Optional[str] (templated) - source text for geval, context for response_quality
-      - criteria: Optional[List[str]] - e.g., ["relevance", "coherence", "fluency"]
-      - question: Optional[str] (templated) - for rag
-      - retrieved_contexts: Optional[List[str]] - from last.documents or explicit
-      - reference_answer: Optional[str] (templated) - for rag
-      - run_id: Optional[str] - for get_run
-      - api_name: Optional[str] - LLM provider for evaluation
-      - limit: int = 20 (for list_runs)
-    Output:
-      - {"score": float, "metrics": {...}, "passed": bool, "details": {...}}
-    """
+    """Evaluate a response or read runs in the workflow owner's evaluation store."""
     if callable(context.get("is_cancelled")) and context["is_cancelled"]():
         return {"__status__": "cancelled"}
 
-    user_id = resolve_context_user_id(context)
-    if not user_id:
-        try:
-            user_id = str(DatabasePaths.get_single_user_id())
-        except Exception:
-            return {"error": "missing_user_id"}
-    user_id = str(user_id)
+    # Only the engine's top-level user_id comes from the saved workflow run.
+    # Inputs are caller-controlled and cannot select an evaluation owner.
+    owner = context.get("user_id")
+    try:
+        if owner is None or not str(owner).strip():
+            from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
 
-    action = str(config.get("action") or "").strip().lower()
-    if not action:
+            if not is_single_user_mode():
+                return {"error": "missing_user_id"}
+            owner = DatabasePaths.get_single_user_id()
+        identity = evaluations_identity_from_user(owner)
+    except (TypeError, ValueError):
+        return {"error": "missing_user_id"}
+
+    action = str(config.get("action", config.get("eval_type", "geval")) or "").strip().lower()
+    if not config or not action:
         return {"error": "missing_action"}
+    try:
+        options = EvaluationsConfig.model_validate({**config, "action": action})
+    except ValidationError as exc:
+        if any(error["loc"] == ("action",) for error in exc.errors()):
+            return {"error": f"unknown_action:{action}"}
+        return {"error": "invalid_evaluations_config"}
+
+    criteria = options.criteria
+    if isinstance(criteria, str):
+        criteria = [name.strip() for name in criteria.split(",") if name.strip()]
 
     def _render(value: Any) -> Any:
         if isinstance(value, str):
@@ -81,18 +82,14 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
     # Test mode simulation
     if is_test_mode():
         if action == "geval":
-            criteria = config.get("criteria") or config.get("metrics")
-            if isinstance(criteria, str):
-                criteria = [c.strip() for c in criteria.split(",") if c.strip()]
-            elif not isinstance(criteria, list):
-                criteria = ["coherence", "relevance", "fluency"]
+            criteria = criteria or ["coherence", "relevance", "fluency"]
             simulated_metrics = {c: 0.8 + (hash(c) % 15) / 100 for c in criteria}
             avg_score = sum(simulated_metrics.values()) / len(simulated_metrics) if simulated_metrics else 0.85
             return {
                 "evaluation_id": "test-eval-geval",
                 "score": round(avg_score, 2),
                 "metrics": simulated_metrics,
-                "passed": avg_score >= float(config.get("threshold", 0.6)),
+                "passed": avg_score >= options.threshold,
                 "evaluation_time": 0.5,
                 "simulated": True,
             }
@@ -101,7 +98,7 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
                 "evaluation_id": "test-eval-rag",
                 "score": 0.82,
                 "metrics": {"faithfulness": 0.85, "answer_relevance": 0.80, "context_relevance": 0.81},
-                "passed": True,
+                "passed": options.threshold <= 0.82,
                 "evaluation_time": 0.6,
                 "simulated": True,
             }
@@ -110,13 +107,13 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
                 "evaluation_id": "test-eval-quality",
                 "score": 0.88,
                 "metrics": {"clarity": 0.9, "completeness": 0.85, "accuracy": 0.89},
-                "passed": True,
+                "passed": options.threshold <= 0.88,
                 "evaluation_time": 0.4,
                 "simulated": True,
             }
         if action == "get_run":
             return {
-                "run": {"id": config.get("run_id"), "status": "completed", "score": 0.85},
+                "run": {"id": options.run_id, "status": "completed", "score": 0.85},
                 "simulated": True,
             }
         if action == "list_runs":
@@ -126,40 +123,51 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
     try:
         from tldw_Server_API.app.core.Evaluations.unified_evaluation_service import UnifiedEvaluationService
 
-        service = UnifiedEvaluationService(enable_webhooks=False)
+        # Use the CRUD service's owner path without enabling its webhook deliveries.
+        service = UnifiedEvaluationService(
+            db_path=str(DatabasePaths.get_evaluations_db_path(identity.user_scope)),
+            enable_webhooks=False,
+        )
         await service.initialize()
 
-        api_name = _render(config.get("api_name") or config.get("api_provider") or "openai")
+        if action == "get_run":
+            if not options.run_id:
+                return {"error": "missing_run_id"}
+            run = await service.get_run(str(_render(options.run_id)), created_by=identity.created_by)
+            if run is None:
+                return {"error": "run_not_found", "run_id": options.run_id}
+            return {"run": run}
+
+        if action == "list_runs":
+            runs, has_more = await service.list_runs(
+                eval_id=_render(options.eval_id),
+                status=_render(options.status),
+                limit=options.limit,
+                created_by=identity.created_by,
+            )
+            return {"runs": runs, "has_more": has_more}
+
+        api_name = _render(options.api_name or "openai")
+        model = _render(options.model)
+        last = context.get("last")
+        last = last if isinstance(last, dict) else {}
+        response = _render(options.response)
+        if response is None:
+            response = last.get("text") or last.get("content")
+            if action == "geval" and not response:
+                response = last.get("summary")
 
         if action == "geval":
-            response = config.get("response") or config.get("summary")
-            if response is not None:
-                response = _render(response)
-            else:
-                last = context.get("last") or {}
-                if isinstance(last, dict):
-                    response = last.get("text") or last.get("content") or last.get("summary") or ""
-                else:
-                    response = ""
-
-            source_text = config.get("context") or config.get("source_text")
-            source_text = _render(source_text) if source_text is not None else ""
-
             if not response:
                 return {"error": "missing_response_for_geval"}
 
-            criteria = config.get("criteria") or config.get("metrics")
-            if isinstance(criteria, str):
-                criteria = [c.strip() for c in criteria.split(",") if c.strip()]
-            elif not isinstance(criteria, list):
-                criteria = None
-
             result = await service.evaluate_geval(
-                source_text=source_text,
+                source_text=_render(options.context or options.input_text or ""),
                 summary=response,
                 metrics=criteria,
                 api_name=api_name,
-                user_id=user_id,
+                model=model,
+                user_id=identity.user_scope,
             )
 
             results = result.get("results") or {}
@@ -168,42 +176,26 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
                 "evaluation_id": result.get("evaluation_id"),
                 "score": avg_score,
                 "metrics": results.get("scores") or results,
-                "passed": avg_score >= float(config.get("threshold", 0.6)),
+                "passed": avg_score >= options.threshold,
                 "evaluation_time": result.get("evaluation_time"),
                 "details": results,
             }
 
         if action == "rag":
-            question = config.get("question") or config.get("query")
-            question = _render(question) if question is not None else ""
-
-            response = config.get("response")
-            if response is not None:
-                response = _render(response)
+            question = _render(options.question or options.input_text)
+            if options.retrieved_contexts is not None:
+                retrieved_contexts = [_render(text) for text in options.retrieved_contexts]
+            elif options.context:
+                retrieved_contexts = [_render(options.context)]
             else:
-                last = context.get("last") or {}
-                response = last.get("text") or last.get("content") or "" if isinstance(last, dict) else ""
-
-            retrieved_contexts = config.get("retrieved_contexts") or config.get("contexts")
-            if retrieved_contexts is None:
-                last = context.get("last") or {}
-                if isinstance(last, dict):
-                    docs = last.get("documents") or last.get("results") or []
-                    if isinstance(docs, list):
-                        retrieved_contexts = []
-                        for d in docs:
-                            if isinstance(d, dict):
-                                txt = d.get("content") or d.get("text") or d.get("snippet") or ""
-                                if txt:
-                                    retrieved_contexts.append(txt)
-                            elif isinstance(d, str):
-                                retrieved_contexts.append(d)
-            if not isinstance(retrieved_contexts, list):
+                docs = last.get("documents") or last.get("results") or []
                 retrieved_contexts = []
-
-            reference_answer = config.get("reference_answer") or config.get("ground_truth")
-            if reference_answer is not None:
-                reference_answer = _render(reference_answer)
+                if isinstance(docs, list):
+                    for doc in docs:
+                        if isinstance(doc, dict):
+                            doc = doc.get("content") or doc.get("text") or doc.get("snippet")
+                        if isinstance(doc, str) and doc:
+                            retrieved_contexts.append(doc)
 
             if not question or not response:
                 return {"error": "missing_question_or_response_for_rag"}
@@ -212,78 +204,48 @@ async def run_evaluations_adapter(config: dict[str, Any], context: dict[str, Any
                 query=question,
                 contexts=retrieved_contexts,
                 response=response,
-                ground_truth=reference_answer,
+                ground_truth=_render(options.reference_answer),
+                metrics=criteria,
                 api_name=api_name,
-                user_id=user_id,
+                model=model,
+                user_id=identity.user_scope,
             )
 
             results = result.get("results") or {}
-            overall_score = results.get("overall_score", 0.0)
+            overall_score = results.get("overall_score")
             return {
                 "evaluation_id": result.get("evaluation_id"),
                 "score": overall_score,
-                "metrics": results.get("metrics") or results,
-                "passed": overall_score >= float(config.get("threshold", 0.6)),
+                "metrics": results.get("metrics", {}),
+                "passed": overall_score is not None and overall_score >= options.threshold,
                 "evaluation_time": result.get("evaluation_time"),
                 "details": results,
             }
 
         if action == "response_quality":
-            prompt = config.get("prompt") or config.get("question")
-            prompt = _render(prompt) if prompt is not None else ""
-
-            response = config.get("response")
-            if response is not None:
-                response = _render(response)
-            else:
-                last = context.get("last") or {}
-                response = last.get("text") or last.get("content") or "" if isinstance(last, dict) else ""
-
             if not response:
                 return {"error": "missing_response_for_quality_eval"}
 
-            expected_format = config.get("expected_format")
-            custom_criteria = config.get("custom_criteria")
-
             result = await service.evaluate_response_quality(
-                prompt=prompt,
+                prompt=_render(options.prompt or options.question or options.input_text or ""),
                 response=response,
-                expected_format=expected_format,
-                custom_criteria=custom_criteria,
+                expected_format=_render(options.expected_format),
+                custom_criteria=options.custom_criteria,
                 api_name=api_name,
-                user_id=user_id,
+                model=model,
+                user_id=identity.user_scope,
             )
 
             results = result.get("results") or {}
-            overall_score = results.get("overall_score", results.get("score", 0.0))
+            overall_score = results.get("overall_quality", results.get("overall_score", results.get("score", 0.0)))
             return {
                 "evaluation_id": result.get("evaluation_id"),
                 "score": overall_score,
                 "metrics": results.get("metrics") or results,
-                "passed": overall_score >= float(config.get("threshold", 0.6)),
+                "passed": overall_score >= options.threshold,
                 "evaluation_time": result.get("evaluation_time"),
                 "details": results,
             }
-
-        if action == "get_run":
-            run_id = config.get("run_id")
-            if not run_id:
-                return {"error": "missing_run_id"}
-            run = await service.get_run(str(run_id))
-            if run is None:
-                return {"error": "run_not_found", "run_id": run_id}
-            return {"run": run}
-
-        if action == "list_runs":
-            limit = int(config.get("limit") or 20)
-            eval_id = config.get("eval_id")
-            status = config.get("status")
-            runs, has_more = await service.list_runs(
-                eval_id=eval_id,
-                status=status,
-                limit=limit,
-            )
-            return {"runs": runs, "has_more": has_more}
 
         return {"error": f"unknown_action:{action}"}
 
@@ -367,7 +329,9 @@ async def run_quiz_evaluate_adapter(config: dict[str, Any], context: dict[str, A
         else:
             by_position[position] = entry.get("user_answer", entry) if isinstance(entry, dict) else entry
 
-    results, points_earned, points_possible = [], 0, 0
+    results = []
+    points_earned: float = 0
+    points_possible: float = 0
     for i, q in enumerate(questions):
         if not isinstance(q, dict):
             continue
@@ -382,7 +346,7 @@ async def run_quiz_evaluate_adapter(config: dict[str, Any], context: dict[str, A
         points_possible += pts
         if points_possible > sys.float_info.max:
             return {"error": "invalid_quiz_points", "score": 0, "results": []}
-        credit = 0
+        credit: float = 0
         if _missing_quiz_answer(correct):
             explanation = "Missing answer key."
         elif _missing_quiz_answer(user_ans):
@@ -431,44 +395,92 @@ async def run_eval_readability_adapter(config: dict[str, Any], context: dict[str
     text = str(text).strip()
     if not text:
         prev = context.get("prev") or context.get("last") or {}
-        text = str(prev.get("text") or prev.get("content") or "") if isinstance(prev, dict) else ""
+        text = str(prev.get("text") or prev.get("content") or "").strip() if isinstance(prev, dict) else ""
 
     if not text:
         return {"error": "missing_text", "scores": {}}
 
-    words = text.split()
+    try:
+        options = EvalReadabilityConfig.model_validate({**config, "text": text})
+    except ValidationError:
+        return {"error": "invalid_readability_config", "scores": {}}
+
+    return await asyncio.to_thread(_readability_report, options)
+
+
+def _syllables(word: str) -> int:
+    """Retain the workflow's local vowel-group estimate for English syllables."""
+    word = word.lower()
+    if len(word) <= 3:
+        return 1
+    if word.endswith("e"):
+        word = word[:-1]
+    return max(1, len(re.findall(r"[aeiouy]+", word)))
+
+
+def _readability_report(options: EvalReadabilityConfig) -> dict[str, Any]:
+    """Preserve both Flesch outputs while scoring only the additional requested metrics."""
+    words = options.text.split()
     word_count = len(words)
-    sentences = [s for s in re.split(r'[.!?]+', text) if s.strip()]
-    sentence_count = len(sentences) or 1
+    sentence_count = sum(bool(s.strip()) for s in re.split(r"[.!?]+", options.text)) or 1
+    syllable_count = polysyllables = 0
+    for word in words:
+        count = _syllables(word)
+        syllable_count += count
+        polysyllables += count >= 3
 
-    def count_syllables(word: str) -> int:
-        word = word.lower()
-        if len(word) <= 3:
-            return 1
-        if word.endswith('e'):
-            word = word[:-1]
-        count, prev_vowel = 0, False
-        for c in word:
-            is_v = c in "aeiouy"
-            if is_v and not prev_vowel:
-                count += 1
-            prev_vowel = is_v
-        return max(1, count)
-
-    syllable_count = sum(count_syllables(w) for w in words)
-    scores: dict[str, float] = {}
-
-    if word_count > 0:
-        scores["flesch_reading_ease"] = 206.835 - 1.015 * (word_count / sentence_count) - 84.6 * (syllable_count / word_count)
-        scores["flesch_kincaid_grade"] = 0.39 * (word_count / sentence_count) + 11.8 * (syllable_count / word_count) - 15.59
-
-    return {
-        "scores": {k: round(v, 2) for k, v in scores.items()},
-        "grade_level": round(scores.get("flesch_kincaid_grade", 0), 1),
-        "reading_ease": round(scores.get("flesch_reading_ease", 50), 1),
+    per_sentence = word_count / sentence_count
+    per_word = syllable_count / word_count
+    ease = 206.835 - 1.015 * per_sentence - 84.6 * per_word
+    grade = 0.39 * per_sentence + 11.8 * per_word - 15.59
+    scores = {"flesch_reading_ease": ease, "flesch_kincaid_grade": grade}
+    report: dict[str, Any] = {
+        "grade_level": round(grade, 1),
+        "reading_ease": round(ease, 1),
         "word_count": word_count,
         "sentence_count": sentence_count,
     }
+    metrics = set(options.metrics)
+    if "flesch_kincaid" in metrics:
+        scores["flesch_kincaid"] = grade
+    if "gunning_fog" in metrics:
+        scores["gunning_fog"] = 0.4 * (per_sentence + 100 * polysyllables / word_count)
+    if "smog" in metrics:
+        scores["smog"] = 1.043 * (30 * polysyllables / sentence_count) ** 0.5 + 3.1291
+    if "ari" in metrics:
+        characters = sum(c.isalnum() for c in options.text)
+        scores["ari"] = 4.71 * characters / word_count + 0.5 * per_sentence - 21.43
+    if "coleman_liau" in metrics:
+        letters = sum(c.isalpha() for c in options.text)
+        scores["coleman_liau"] = 5.88 * letters / word_count - 29.6 * sentence_count / word_count - 15.8
+    if "dale_chall" in metrics:
+        # The familiar-word vocabulary is supplied by the optional evaluation extra.
+        try:
+            import textstat
+
+            scores["dale_chall"] = textstat.dale_chall_readability_score(options.text)
+        except (ImportError, LookupError, OSError, RuntimeError, ValueError):
+            report.update(error="readability_metric_unavailable", unavailable_metrics=["dale_chall"])
+    if options.target_grade_level is not None:
+        report["target_grade_level"] = options.target_grade_level
+        report["meets_target"] = report["grade_level"] <= options.target_grade_level
+    report["scores"] = {key: round(value, 2) for key, value in scores.items()}
+    return report
+
+
+def _count_context_tokens(text: str, model: str, encoding_name: str | None) -> tuple[int, str | None]:
+    """Prefer the requested encoding and keep the offline four-character estimate."""
+    try:
+        import tiktoken
+
+        if encoding_name is not None:
+            encoding = tiktoken.get_encoding(encoding_name.strip())
+        else:
+            encoding = resolve_tiktoken_encoding_or_default(model)
+        # A workflow document can contain literal special-token strings.
+        return len(encoding.encode(text, disallowed_special=())), encoding.name
+    except (ImportError, OSError):
+        return (max(1, len(text) // 4) if text else 0), None
 
 
 @registry.register(
@@ -485,7 +497,9 @@ async def run_context_window_check_adapter(config: dict[str, Any], context: dict
     Config:
       - text: str - Text to check
       - model: str - Model name (default: "gpt-4")
-      - reserve_tokens: int - Tokens to reserve for response (default: 1000)
+      - max_percentage: float - Maximum prompt share (default: 90)
+      - reserve_tokens: int - Optional minimum response headroom
+      - encoding: str - Optional tiktoken encoding name
     Output:
       - fits: bool
       - token_count: int
@@ -504,8 +518,12 @@ async def run_context_window_check_adapter(config: dict[str, Any], context: dict
         if isinstance(prev, dict):
             text = prev.get("text") or prev.get("content") or ""
 
-    model = config.get("model", "gpt-4")
-    reserve_tokens = int(config.get("reserve_tokens", 1000))
+    try:
+        options = ContextWindowCheckConfig.model_validate(
+            {**config, "text": text, "model": str(config.get("model") or "gpt-4").strip()}
+        )
+    except ValidationError:
+        return {"error": "invalid_context_window_config", "fits": False}
 
     # Model context limits (common models)
     context_limits = {
@@ -519,24 +537,22 @@ async def run_context_window_check_adapter(config: dict[str, Any], context: dict
         "llama-3": 8192,
         "mistral": 32768,
     }
-    context_limit = context_limits.get(model, 8192)
-
-    # Count tokens
-    token_count = 0
+    context_limit = context_limits.get(options.model, 8192)
+    # Decimal boundaries such as 16.15% of 128000 must not lose a token to binary rounding.
+    percentage_budget = int(context_limit * Decimal(str(options.max_percentage)) / 100)
+    available = max(0, min(percentage_budget, context_limit - options.reserve_tokens))
     try:
-        import tiktoken  # noqa: F401 - probe so a missing dep still hits except ImportError
-
-        encoding = resolve_tiktoken_encoding_or_default(model)
-        token_count = len(encoding.encode(text))
-    except ImportError:
-        token_count = int(len(text) / 4)
-
-    available = context_limit - reserve_tokens
-    fits = token_count <= available
+        token_count, encoding = await asyncio.to_thread(
+            _count_context_tokens, options.text, options.model, options.encoding
+        )
+    except (KeyError, ValueError):
+        return {"error": "invalid_encoding", "fits": False}
 
     return {
-        "fits": fits,
+        "fits": token_count <= available,
         "token_count": token_count,
+        "encoding": encoding,
+        "approximate": encoding is None,
         "context_limit": context_limit,
         "available_tokens": available,
         "excess_tokens": max(0, token_count - available),

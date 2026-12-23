@@ -45,7 +45,6 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import (
 from tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib import analyze
 from tldw_Server_API.app.core.Metrics import get_metrics_registry
 from tldw_Server_API.app.core.testing import is_truthy
-from tldw_Server_API.app.core.Web_Scraping.Article_Extractor_Lib import is_content_page
 from tldw_Server_API.app.core.Web_Scraping.content import ContentMetadataHandler
 from tldw_Server_API.app.core.Web_Scraping.contracts.conversion import to_legacy_crawl
 from tldw_Server_API.app.core.Web_Scraping.contracts.execution import CrawlReport, successful_article
@@ -58,8 +57,10 @@ from tldw_Server_API.app.core.Web_Scraping.enhanced_web_scraping import (
     ScrapingJob,
     create_enhanced_scraper,
 )
+from tldw_Server_API.app.core.Web_Scraping.filters import is_content_page
 from tldw_Server_API.app.core.Web_Scraping.jobs.projections import public_crawl_outcome, public_job
 from tldw_Server_API.app.core.Web_Scraping.runtime.controls import PhysicalWork, owned_to_thread, physical_work
+from tldw_Server_API.app.core.Web_Scraping.summary_execution import record_web_summary, run_web_summary
 
 # Import existing components
 from tldw_Server_API.app.services.ephemeral_store import ephemeral_storage
@@ -244,7 +245,8 @@ async def _draining_media_database(**kwargs: Any):
 
 def _content_with_crawl_metadata(article: dict[str, Any], body_text: str) -> tuple[str, Any, Any, Any]:
     """Retain nested/legacy traversal metadata precedence and normalization."""
-    md = article.get("metadata") if isinstance(article.get("metadata"), dict) else {}
+    metadata = article.get("metadata")
+    md = metadata if isinstance(metadata, dict) else {}
     depth = md.get("depth") if md.get("depth") is not None else md.get("crawl_depth")
     if depth is None:
         depth = article.get("crawl_depth")
@@ -277,6 +279,32 @@ def _content_with_crawl_metadata(article: dict[str, Any], body_text: str) -> tup
         },
     )
     return content, depth, parent, score
+
+
+def _as_bool(v: Any, d: bool) -> bool:
+    try:
+        s = str(v).strip().lower()
+        if is_truthy(s):
+            return True
+        if s in {"0", "false", "no", "off", "n"}:
+            return False
+    except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
+        pass
+    return d
+
+
+def _as_int(v: Any, d: int) -> int:
+    try:
+        return int(v)
+    except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
+        return d
+
+
+def _as_float(v: Any, d: float) -> float:
+    try:
+        return float(v)
+    except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
+        return d
 
 
 class WebScrapingService:
@@ -344,10 +372,11 @@ class WebScrapingService:
             cleanup = self._shutdown_task
             # Retry a finished unsuccessful attempt, never shadow live cleanup.
             if cleanup is None or (cleanup.done() and (cleanup.cancelled() or cleanup.exception() is not None)):
-                self._shutdown_task = asyncio.create_task(self._shutdown_scraper())
-                self._shutdown_task.add_done_callback(_observe_lifecycle_task)
+                cleanup = asyncio.create_task(self._shutdown_scraper())
+                cleanup.add_done_callback(_observe_lifecycle_task)
+                self._shutdown_task = cleanup
             # Request cancellation must not cancel the resource owner's cleanup.
-            await asyncio.shield(self._shutdown_task)
+            await asyncio.shield(cleanup)
             if self._finish_shutdown_if_drained():
                 logger.info("Web scraping service shutdown")
 
@@ -425,6 +454,7 @@ class WebScrapingService:
         auto_chunking_use_llm: bool = False,
         summary_prompt_overrides: Mapping[str, str] | None = None,
         include_extracted_content: bool = False,
+        recursive_summarization: bool = False,
     ) -> dict[str, Any]:
         """
         Process web scraping task with enhanced features.
@@ -446,29 +476,6 @@ class WebScrapingService:
             # Read crawl feature flags (env > config.txt); keep behavior unchanged if params provided
             cfg = load_and_log_configs() or {}
             wc = cfg.get("web_scraper", {}) if isinstance(cfg, dict) else {}
-
-            def _as_bool(v: Any, d: bool) -> bool:
-                try:
-                    s = str(v).strip().lower()
-                    if is_truthy(s):
-                        return True
-                    if s in {"0", "false", "no", "off", "n"}:
-                        return False
-                except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
-                    pass
-                return d
-
-            def _as_int(v: Any, d: int) -> int:
-                try:
-                    return int(v)
-                except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
-                    return d
-
-            def _as_float(v: Any, d: float) -> float:
-                try:
-                    return float(v)
-                except _WEB_SCRAPE_CONFIG_PARSE_EXCEPTIONS:
-                    return d
 
             crawl_strategy_cfg: str = str(wc.get("web_crawl_strategy", "default"))
             include_external_cfg: bool = _as_bool(wc.get("web_crawl_include_external", False), False)
@@ -534,6 +541,7 @@ class WebScrapingService:
                     custom_headers,
                     user_id=user_id,
                     summary_prompt_overrides=summary_prompt_overrides,
+                    recursive_summarization=recursive_summarization,
                     task_id=task_id,
                 )
 
@@ -555,6 +563,7 @@ class WebScrapingService:
                     user_id=user_id,
                     task_id=task_id,
                     summary_prompt_overrides=summary_prompt_overrides,
+                    recursive_summarization=recursive_summarization,
                 )
 
             elif scrape_method == "URL Level":
@@ -581,6 +590,7 @@ class WebScrapingService:
                     crawl_strategy=eff_strategy,
                     task_id=task_id,
                     summary_prompt_overrides=summary_prompt_overrides,
+                    recursive_summarization=recursive_summarization,
                 )
 
             elif scrape_method == "Recursive Scraping":
@@ -605,6 +615,7 @@ class WebScrapingService:
                     crawl_strategy=eff_strategy,
                     task_id=task_id,
                     summary_prompt_overrides=summary_prompt_overrides,
+                    recursive_summarization=recursive_summarization,
                 )
 
             else:
@@ -711,6 +722,7 @@ class WebScrapingService:
         user_id: Optional[int] = None,
         summary_prompt_overrides: Mapping[str, str] | None = None,
         task_id: Optional[str] = None,
+        recursive_summarization: bool = False,
     ) -> dict[str, Any]:
         """Scrape individual URLs with enhanced features"""
         # Parse URLs and titles
@@ -740,15 +752,17 @@ class WebScrapingService:
             for result in results:
                 if successful_article(result):
                     _check_service_active()
-                    result["summary"] = await self.scraper._summarize_content(
+                    summary = await self.scraper._summarize_content(
                         result["content"],
                         custom_prompt=custom_prompt,
                         api_name=api_name,
                         api_key=api_key,
                         system_prompt=system_prompt,
                         summary_prompt_overrides=summary_prompt_overrides,
+                        recursive_summarization=recursive_summarization,
                         temperature=temperature,
                     )
+                    record_web_summary(result, "summary", summary)
 
         logger.info(f"Scraping completed, got {len(results)} results")
         for i, result in enumerate(results):
@@ -790,6 +804,7 @@ class WebScrapingService:
         user_id: Optional[int] = None,
         task_id: Optional[str] = None,
         summary_prompt_overrides: Mapping[str, str] | None = None,
+        recursive_summarization: bool = False,
     ) -> dict[str, Any]:
         """Scrape from sitemap with filtering"""
         # Check if scraper is available
@@ -824,8 +839,9 @@ class WebScrapingService:
                         system_prompt,
                         temperature,
                         summary_prompt_overrides=summary_prompt_overrides,
+                        recursive_summarization=recursive_summarization,
                     )
-                    result["summary"] = summary
+                    record_web_summary(result, "summary", summary)
 
         return {
             "method": "Sitemap",
@@ -859,6 +875,7 @@ class WebScrapingService:
         crawl_strategy: Optional[str] = None,
         task_id: Optional[str] = None,
         summary_prompt_overrides: Mapping[str, str] | None = None,
+        recursive_summarization: bool = False,
     ) -> dict[str, Any]:
         """Scrape by URL level"""
 
@@ -903,8 +920,9 @@ class WebScrapingService:
                         system_prompt,
                         temperature,
                         summary_prompt_overrides=summary_prompt_overrides,
+                        recursive_summarization=recursive_summarization,
                     )
-                    result["summary"] = summary
+                    record_web_summary(result, "summary", summary)
 
         return {
             "method": "URL Level",
@@ -938,6 +956,7 @@ class WebScrapingService:
         crawl_strategy: Optional[str] = None,
         task_id: Optional[str] = None,
         summary_prompt_overrides: Mapping[str, str] | None = None,
+        recursive_summarization: bool = False,
     ) -> dict[str, Any]:
         """Recursive scraping with progress tracking"""
         # Progress is an observation snapshot, not a resumable engine checkpoint.
@@ -979,8 +998,9 @@ class WebScrapingService:
                             system_prompt,
                             temperature,
                             summary_prompt_overrides=summary_prompt_overrides,
+                            recursive_summarization=recursive_summarization,
                         )
-                        result["summary"] = summary
+                        record_web_summary(result, "summary", summary)
 
             # Save final progress
             await self._save_progress_snapshot(progress_key, progress_file)
@@ -1018,6 +1038,7 @@ class WebScrapingService:
         temperature: float,
         *,
         summary_prompt_overrides: Mapping[str, str] | None = None,
+        recursive_summarization: bool = False,
     ) -> str:
         """Summarize content using LLM"""
         try:
@@ -1041,9 +1062,10 @@ class WebScrapingService:
                     or "You are a professional summarizer."
                 )
             )
-            summary = await asyncio.to_thread(
+            summary = await run_web_summary(
                 analyze,
                 input_data=content,
+                recursive_summarization=recursive_summarization,
                 custom_prompt_arg=custom_prompt,
                 api_name=api_name or "openai",
                 api_key=api_key,

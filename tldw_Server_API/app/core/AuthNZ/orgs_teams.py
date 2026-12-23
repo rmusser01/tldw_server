@@ -234,12 +234,20 @@ async def get_team(team_id: int) -> dict[str, Any] | None:
     return await repo.get_team(team_id)
 
 
-async def list_memberships_for_user(user_id: int) -> list[dict[str, Any]]:
+async def list_active_scope_memberships_for_user(user_id: int) -> list[dict[str, Any]]:
+    """List active organization and optional team IDs for credentials and JWT scopes."""
+    repo = await _get_orgs_teams_repo()
+    return await repo.list_active_scope_memberships_for_user(user_id)
+
+
+async def list_memberships_for_user(user_id: int, *, conn: Any | None = None) -> list[dict[str, Any]]:
     """List team memberships (and org_id) for a given user.
 
     Returns: list of {team_id, org_id, role}
     """
     repo = await _get_orgs_teams_repo()
+    if conn is not None:
+        return await repo.list_memberships_for_user(user_id, conn=conn)
     return await repo.list_memberships_for_user(user_id)
 
 
@@ -392,13 +400,17 @@ async def update_team_member_role(
     )
 
 
-async def active_admin_scope_roles(user_id: int) -> tuple[dict[int, str], dict[int, str]]:
+async def active_admin_scope_roles(
+    user_id: int, *, conn: Any | None = None
+) -> tuple[dict[int, str], dict[int, str]]:
     """Return organization and team roles that can participate in admin checks."""
     repo = await _get_orgs_teams_repo()
+    if conn is not None:
+        return await repo.active_admin_scope_roles(user_id, conn=conn)
     return await repo.active_admin_scope_roles(user_id)
 
 
-async def list_org_memberships_for_user(user_id: int) -> list[dict[str, Any]]:
+async def list_org_memberships_for_user(user_id: int, *, conn: Any | None = None) -> list[dict[str, Any]]:
     """
     List organization memberships for a given user.
 
@@ -409,6 +421,8 @@ async def list_org_memberships_for_user(user_id: int) -> list[dict[str, Any]]:
         A list of dicts describing memberships, each containing at least ``org_id`` and ``role``.
     """
     repo = await _get_orgs_teams_repo()
+    if conn is not None:
+        return await repo.list_org_memberships_for_user(user_id, conn=conn)
     return await repo.list_org_memberships_for_user(user_id)
 
 

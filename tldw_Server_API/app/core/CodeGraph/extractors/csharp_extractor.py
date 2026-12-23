@@ -36,6 +36,7 @@ _TYPE_KINDS = {
 class CSharpTreeSitterExtractor:
     """Extract conservative C# symbols and same-file calls with Tree-sitter."""
 
+    extraction_version = 2
     language_id = "csharp"
 
     def extract(self, *, workspace_key: str, file_path: str, source: bytes) -> ExtractionResult:
@@ -68,6 +69,7 @@ class _CSharpGraphBuilder:
         self.source = source
         self.source_text = source_text
         self.nodes: list[CodeGraphNode] = []
+        self._seen_identities: set[str] = set()
         self.unresolved_refs: list[CodeGraphUnresolvedRef] = []
         self._namespace_name = ""
         self._scope_stack: list[CodeGraphNode] = []
@@ -240,7 +242,7 @@ class _CSharpGraphBuilder:
         )
 
     def _visit_callable_body(self, node: Any, callable_node: CodeGraphNode) -> None:
-        body = first_named_child_of_type(node, "block")
+        body = node.child_by_field_name("body")
         if body is None:
             return
         self._scope_stack.append(callable_node)
@@ -310,6 +312,7 @@ class _CSharpGraphBuilder:
         metadata: dict[str, Any] | None = None,
     ) -> CodeGraphNode:
         return make_jvm_node(
+            seen_identities=self._seen_identities,
             workspace_key=self.workspace_key,
             language_id=CSharpTreeSitterExtractor.language_id,
             file_path=self.file_path,

@@ -5,7 +5,8 @@
 
 import { getWatchlistsAccountGeneration } from "@/services/watchlists-account-boundary"
 import { bgRequest, bgUpload } from "@/services/background-proxy"
-import { getTldwTTSModel, getTldwTTSVoice } from "@/services/tts"
+import type { ClientPathRuntimeWithQuery } from "@/services/tldw/openapi-guard"
+import { getTldwTTSSelection } from "@/services/tts"
 import type {
   ClaimCluster,
   JobPreviewResult,
@@ -27,21 +28,24 @@ import type {
   StarterListApplyResponse,
   StarterListsResponse,
   WatchlistClusterSubscription,
+  WatchlistDeleteResponse,
   WatchlistDomain,
   WatchlistFilter,
+  WatchlistFiltersPayload,
   WatchlistGroup,
   WatchlistGroupCreate,
   WatchlistsOnboardingTelemetryPayload,
   WatchlistsOnboardingTelemetryResponse,
-  WatchlistsOnboardingTelemetrySummaryResponse,
+  WatchlistsOverviewApiSummary,
   WatchlistsIaExperimentTelemetryPayload,
   WatchlistsIaExperimentTelemetryResponse,
-  WatchlistsIaExperimentTelemetrySummaryResponse,
-  WatchlistsRcTelemetrySummaryResponse,
   WatchlistContainer,
   WatchlistContentAlert,
+  WatchlistContentAlertMarkAllReadRequest,
+  WatchlistContentAlertMarkAllReadResponse,
   WatchlistContentAlertRule,
   WatchlistContentAlertRuleCreate,
+  WatchlistContentAlertRuleKind,
   WatchlistContentAlertRuleUpdate,
   WatchlistContentAlertSeverity,
   WatchlistContentAlertStatus,
@@ -57,6 +61,7 @@ import type {
   WatchlistJobUpdate,
   WatchlistOutput,
   WatchlistOutputCreate,
+  WatchlistOutputDeleteResponse,
   WatchlistOutputEvidenceResponse,
   WatchlistOutputPreset,
   WatchlistOutputPresetApplyRequest,
@@ -72,14 +77,26 @@ import type {
   WatchlistSchedulePreviewResponse,
   WatchlistSettings,
   WatchlistSource,
+  WatchlistSourceHealthFilter,
+  WatchlistSourcesListResponse,
+  WatchlistSourceWriteResult,
   WatchlistSourceCreate,
   WatchlistSourceUpdate,
   WatchlistTag,
   WatchlistTemplate,
   WatchlistTemplateCreate,
   WatchlistTemplateVersionSummary,
-  WatchlistUpdate
+  WatchlistUpdate,
+  WebSubStatus,
+  WebSubUnsubscribeResponse
 } from "@/types/watchlists"
+
+export type {
+  WatchlistDeleteResponse,
+  WatchlistsOverviewApiSummary,
+  WebSubStatus,
+  WebSubUnsubscribeResponse
+}
 
 // Helper to build query string (supports array params)
 const buildQuery = (params?: Record<string, unknown> | object | null): string => {
@@ -104,7 +121,7 @@ const buildQuery = (params?: Record<string, unknown> | object | null): string =>
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface FetchWatchlistsParams {
-  status?: "active" | "paused" | "archived"
+  status?: string
   include_deleted?: boolean
   include_summary?: boolean
   page?: number
@@ -118,6 +135,18 @@ export const fetchWatchlists = async (
   const qs = buildQuery(params || {})
   return bgRequest<PaginatedResponse<WatchlistContainer>>({
     path: `/api/v1/watchlists${qs}` as any,
+    ...(signal && { abortSignal: signal }),
+    method: "GET"
+  })
+}
+
+export const fetchWatchlistsOverviewSummary = async (
+  params?: { watchlist_id?: number },
+  signal?: AbortSignal
+): Promise<WatchlistsOverviewApiSummary> => {
+  const qs = buildQuery(params || {})
+  return bgRequest<WatchlistsOverviewApiSummary>({
+    path: `/api/v1/watchlists/overview${qs}` as ClientPathRuntimeWithQuery,
     ...(signal && { abortSignal: signal }),
     method: "GET"
   })
@@ -158,6 +187,9 @@ export interface FetchSourcesParams {
   q?: string
   tags?: string[]
   groups?: number[]
+  source_type?: string
+  type?: string
+  health_status?: WatchlistSourceHealthFilter
   watchlist_id?: number
   page?: number
   size?: number
@@ -171,10 +203,6 @@ export interface ReversibleDeleteResponse {
 
 export interface SourceDeleteResponse extends ReversibleDeleteResponse {
   source_id: number
-}
-
-export interface WatchlistDeleteResponse extends ReversibleDeleteResponse {
-  watchlist_id: number
 }
 
 export const deleteWatchlist = async (
@@ -210,8 +238,11 @@ export const fetchWatchlistStarterLists = async (
   signal?: AbortSignal
 ): Promise<StarterListsResponse> => {
   const qs = buildQuery(params || {})
+  const path: ClientPathRuntimeWithQuery = qs
+    ? `/api/v1/watchlists/starter-lists?${qs.slice(1)}`
+    : "/api/v1/watchlists/starter-lists"
   return bgRequest<StarterListsResponse>({
-    path: `/api/v1/watchlists/starter-lists${qs}` as any,
+    path,
     ...(signal && { abortSignal: signal }),
     method: "GET"
   })
@@ -221,8 +252,9 @@ export const applyWatchlistStarterList = async (
   packId: string,
   payload: StarterListApplyRequest
 ): Promise<StarterListApplyResponse> => {
+  const path: ClientPathRuntimeWithQuery = `/api/v1/watchlists/starter-lists/${encodeURIComponent(packId)}/apply`
   return bgRequest<StarterListApplyResponse>({
-    path: `/api/v1/watchlists/starter-lists/${encodeURIComponent(packId)}/apply` as any,
+    path,
     method: "POST",
     body: payload
   })
@@ -234,6 +266,9 @@ export const applyWatchlistStarterList = async (
 
 export interface FetchContentAlertRulesParams {
   enabled?: boolean
+  kind?: WatchlistContentAlertRuleKind
+  severity?: WatchlistContentAlertSeverity
+  q?: string
   page?: number
   size?: number
 }
@@ -243,6 +278,7 @@ export interface FetchContentAlertsParams {
   severity?: WatchlistContentAlertSeverity
   rule_id?: number
   source_id?: number
+  item_id?: number
   q?: string
   page?: number
   size?: number
@@ -311,6 +347,29 @@ export const fetchWatchlistContentAlerts = async (
   })
 }
 
+export const fetchAllWatchlistContentAlerts = async (
+  params?: FetchContentAlertsParams & { watchlist_id?: number },
+  signal?: AbortSignal
+): Promise<PaginatedResponse<WatchlistContentAlert>> => {
+  const qs = buildQuery(params || {})
+  return bgRequest<PaginatedResponse<WatchlistContentAlert>>({
+    path: `/api/v1/watchlists/alerts${qs}` as ClientPathRuntimeWithQuery,
+    ...(signal && { abortSignal: signal }),
+    method: "GET"
+  })
+}
+
+export const markAllWatchlistContentAlertsRead = async (
+  watchlistId: number,
+  payload?: WatchlistContentAlertMarkAllReadRequest
+): Promise<WatchlistContentAlertMarkAllReadResponse> => {
+  return bgRequest<WatchlistContentAlertMarkAllReadResponse>({
+    path: `/api/v1/watchlists/${watchlistId}/alerts/mark-all-read` as ClientPathRuntimeWithQuery,
+    method: "POST",
+    body: payload || {}
+  })
+}
+
 export const getWatchlistContentAlert = async (
   watchlistId: number,
   alertId: number
@@ -340,9 +399,14 @@ export const updateWatchlistContentAlert = async (
 export const fetchWatchlistSources = async (
   params?: FetchSourcesParams,
   signal?: AbortSignal
-): Promise<PaginatedResponse<WatchlistSource>> => {
-  const qs = buildQuery(params || {})
-  return bgRequest<PaginatedResponse<WatchlistSource>>({
+): Promise<WatchlistSourcesListResponse> => {
+  const queryParams: Record<string, unknown> = { ...(params || {}) }
+  if (queryParams.source_type == null && queryParams.type != null) {
+    queryParams.source_type = queryParams.type
+  }
+  delete queryParams.type
+  const qs = buildQuery(queryParams)
+  return bgRequest<WatchlistSourcesListResponse>({
     path: `/api/v1/watchlists/sources${qs}` as any,
     ...(signal && { abortSignal: signal }),
     method: "GET"
@@ -356,12 +420,17 @@ export const getWatchlistSource = async (sourceId: number): Promise<WatchlistSou
   })
 }
 
+// The server can spend eight seconds on each group of eight feed probes.
+const feedValidationTimeoutMs = (feedCount: number): number =>
+  30_000 + 10_000 * Math.ceil(feedCount / 8)
+
 export const createWatchlistSource = async (
   source: WatchlistSourceCreate
-): Promise<WatchlistSource> => {
-  return bgRequest<WatchlistSource>({
+): Promise<WatchlistSource & WatchlistSourceWriteResult> => {
+  return bgRequest<WatchlistSource & WatchlistSourceWriteResult>({
     path: "/api/v1/watchlists/sources",
     method: "POST",
+    ...(source.source_type === "rss" ? { timeoutMs: feedValidationTimeoutMs(1) } : {}),
     body: source
   })
 }
@@ -373,6 +442,7 @@ export const updateWatchlistSource = async (
   return bgRequest<WatchlistSource>({
     path: `/api/v1/watchlists/sources/${sourceId}` as any,
     method: "PATCH",
+    ...(updates.url || updates.source_type === "rss" ? { timeoutMs: feedValidationTimeoutMs(1) } : {}),
     body: updates
   })
 }
@@ -382,6 +452,13 @@ export const deleteWatchlistSource = async (
 ): Promise<SourceDeleteResponse> => {
   return bgRequest<SourceDeleteResponse>({
     path: `/api/v1/watchlists/sources/${sourceId}` as any,
+    method: "DELETE"
+  })
+}
+
+export const detachWatchlistSource = async (watchlistId: number, sourceId: number): Promise<void> => {
+  return bgRequest<void>({
+    path: `/api/v1/watchlists/${watchlistId}/sources/${sourceId}`,
     method: "DELETE"
   })
 }
@@ -401,13 +478,14 @@ export const bulkCreateSources = async (
   return bgRequest<SourcesBulkCreateResponse>({
     path: "/api/v1/watchlists/sources/bulk",
     method: "POST",
+    timeoutMs: feedValidationTimeoutMs(sources.filter((source) => source.source_type === "rss").length),
     body: { sources }
   })
 }
 
 export const importOpml = async (
   file: File,
-  options?: { active?: boolean; tags?: string[]; group_id?: number; watchlist_id?: number }
+  options?: { active?: boolean; tags?: string[]; group_id?: number; watchlist_id?: number; feedCount?: number }
 ): Promise<SourcesImportResponse> => {
   const data = await file.arrayBuffer()
   const fields: Record<string, unknown> = {}
@@ -418,6 +496,7 @@ export const importOpml = async (
   return bgUpload<SourcesImportResponse>({
     path: "/api/v1/watchlists/sources/import",
     method: "POST",
+    timeoutMs: feedValidationTimeoutMs(options?.feedCount ?? 1),
     file: { name: file.name, type: file.type || "text/xml", data },
     fields: Object.keys(fields).length ? fields : undefined
   })
@@ -427,6 +506,7 @@ export const exportOpml = async (params?: {
   tag?: string[]
   group?: number[]
   type?: string
+  watchlist_id?: number
 }): Promise<string> => {
   const qs = buildQuery(params || {})
   return bgRequest<string>({
@@ -460,13 +540,18 @@ export const clearSourceSeen = async (
 }
 
 export const checkWatchlistSourcesNow = async (
-  sourceIds: number[]
+  sourceIds: number[],
+  options?: { watchlist_id?: number }
 ): Promise<SourcesCheckNowResponse> => {
+  const body: { source_ids: number[]; watchlist_id?: number } = { source_ids: sourceIds }
+  if (options?.watchlist_id != null) {
+    body.watchlist_id = options.watchlist_id
+  }
   return bgRequest<SourcesCheckNowResponse>({
     path: "/api/v1/watchlists/sources/check-now" as any,
     method: "POST",
     timeoutMs: 600000,
-    body: { source_ids: sourceIds }
+    body
   })
 }
 
@@ -504,7 +589,7 @@ export const testWatchlistSourceDraft = async (
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const fetchWatchlistGroups = async (
-  params?: { q?: string; page?: number; size?: number },
+  params?: { q?: string; watchlist_id?: number; page?: number; size?: number },
   signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistGroup>> => {
   const qs = buildQuery(params || {})
@@ -566,6 +651,7 @@ export const fetchWatchlistTags = async (
 export interface FetchJobsParams {
   q?: string
   watchlist_id?: number
+  active?: boolean
   page?: number
   size?: number
 }
@@ -663,8 +749,9 @@ export interface WatchlistAudioSettingsTestRequest {
 export const testWatchlistAudioSettings = async (
   payload: WatchlistAudioSettingsTestRequest
 ): Promise<ArrayBuffer> => {
-  const model = payload.model || (await getTldwTTSModel())
-  const voice = payload.voice || (await getTldwTTSVoice())
+  const legacy = !payload.model || !payload.voice ? await getTldwTTSSelection("legacy") : undefined
+  const model = payload.model || legacy?.model
+  const voice = payload.voice || legacy?.voice
 
   return bgRequest<ArrayBuffer>({
     path: "/api/v1/audio/speech",
@@ -686,23 +773,41 @@ export const testWatchlistAudioSettings = async (
 
 export const updateJobFilters = async (
   jobId: number,
-  filters: WatchlistFilter[]
-): Promise<WatchlistJob> => {
-  return bgRequest<WatchlistJob>({
+  filtersOrPayload: WatchlistFilter[] | WatchlistFiltersPayload,
+  options?: { require_include?: boolean | null }
+): Promise<WatchlistFiltersPayload> => {
+  const body: WatchlistFiltersPayload = Array.isArray(filtersOrPayload)
+    ? {
+        filters: filtersOrPayload,
+        ...(options && "require_include" in options
+          ? { require_include: options.require_include }
+          : {})
+      }
+    : filtersOrPayload
+  return bgRequest<WatchlistFiltersPayload>({
     path: `/api/v1/watchlists/jobs/${jobId}/filters` as any,
     method: "PATCH",
-    body: { filters }
+    body
   })
 }
 
 export const addJobFilters = async (
   jobId: number,
-  filters: WatchlistFilter[]
-): Promise<WatchlistJob> => {
-  return bgRequest<WatchlistJob>({
+  filtersOrPayload: WatchlistFilter[] | WatchlistFiltersPayload,
+  options?: { require_include?: boolean | null }
+): Promise<WatchlistFiltersPayload> => {
+  const body: WatchlistFiltersPayload = Array.isArray(filtersOrPayload)
+    ? {
+        filters: filtersOrPayload,
+        ...(options && "require_include" in options
+          ? { require_include: options.require_include }
+          : {})
+      }
+    : filtersOrPayload
+  return bgRequest<WatchlistFiltersPayload>({
     path: `/api/v1/watchlists/jobs/${jobId}/filters:add` as any,
     method: "POST",
-    body: { filters }
+    body
   })
 }
 
@@ -714,6 +819,7 @@ export interface FetchRunsParams {
   /** Admin-only: inspect another user's data (backend-gated). */
   target_user_id?: number
   q?: string
+  status?: string
   watchlist_id?: number
   page?: number
   size?: number
@@ -740,7 +846,7 @@ export const fetchWatchlistRuns = async (
 
 export const fetchJobRuns = async (
   jobId: number,
-  params?: { page?: number; size?: number },
+  params?: { page?: number; size?: number; status?: string },
   signal?: AbortSignal
 ): Promise<PaginatedResponse<WatchlistRun>> => {
   const qs = buildQuery(params || {})
@@ -911,12 +1017,14 @@ export interface FetchItemsParams extends ScrapedItemAlertFilterParams {
   run_id?: number
   job_id?: number
   source_id?: number
+  group_id?: number
   watchlist_id?: number
   status?: string
   reviewed?: boolean
   queued_for_briefing?: boolean
   sort?: ScrapedItemSortMode
   include_alert_summary?: boolean
+  include_noise?: boolean
   q?: string
   since?: string
   until?: string
@@ -952,12 +1060,15 @@ export interface FetchItemSmartCountsParams extends ScrapedItemAlertFilterParams
   run_id?: number
   job_id?: number
   source_id?: number
+  group_id?: number
   watchlist_id?: number
   status?: string
   q?: string
   since?: string
   until?: string
   queue_run_id?: number
+  today_since?: string
+  include_noise?: boolean
 }
 
 export const fetchScrapedItemSmartCounts = async (
@@ -968,13 +1079,6 @@ export const fetchScrapedItemSmartCounts = async (
   return bgRequest<ScrapedItemSmartCounts>({
     path: `/api/v1/watchlists/items/smart-counts${qs}` as any,
     ...(signal && { abortSignal: signal }),
-    method: "GET"
-  })
-}
-
-export const getScrapedItem = async (itemId: number): Promise<ScrapedItem> => {
-  return bgRequest<ScrapedItem>({
-    path: `/api/v1/watchlists/items/${itemId}` as any,
     method: "GET"
   })
 }
@@ -1108,6 +1212,7 @@ export interface FetchOutputsParams {
   job_id?: number
   run_id?: number
   watchlist_id?: number
+  delivery_status?: string
   page?: number
   size?: number
 }
@@ -1140,6 +1245,27 @@ export const createWatchlistOutput = async (
     body: output
   })
 }
+
+export const deleteWatchlistOutput = async (
+  outputId: number
+): Promise<WatchlistOutputDeleteResponse> => {
+  return bgRequest<WatchlistOutputDeleteResponse>({
+    path: `/api/v1/watchlists/outputs/${outputId}` as ClientPathRuntimeWithQuery,
+    method: "DELETE"
+  })
+}
+
+export const restoreWatchlistOutput = async (
+  outputId: number
+): Promise<WatchlistOutput> => {
+  return bgRequest<WatchlistOutput>({
+    path: `/api/v1/watchlists/outputs/${outputId}/restore` as ClientPathRuntimeWithQuery,
+    method: "POST"
+  })
+}
+
+export const getWatchlistOutputDownloadPath = (outputId: number): ClientPathRuntimeWithQuery =>
+  `/api/v1/watchlists/outputs/${outputId}/download` as ClientPathRuntimeWithQuery
 
 export const downloadWatchlistOutput = async (outputId: number, signal?: AbortSignal): Promise<string> => {
   return bgRequest<string>({
@@ -1285,28 +1411,6 @@ export const recordWatchlistsOnboardingTelemetry = async (
   })
 }
 
-export const fetchWatchlistsOnboardingTelemetrySummary = async (params?: {
-  since?: string
-  until?: string
-}): Promise<WatchlistsOnboardingTelemetrySummaryResponse> => {
-  const qs = buildQuery(params || {})
-  return bgRequest<WatchlistsOnboardingTelemetrySummaryResponse>({
-    path: `/api/v1/watchlists/telemetry/onboarding/summary${qs}` as any,
-    method: "GET"
-  })
-}
-
-export const fetchWatchlistsRcTelemetrySummary = async (params?: {
-  since?: string
-  until?: string
-}): Promise<WatchlistsRcTelemetrySummaryResponse> => {
-  const qs = buildQuery(params || {})
-  return bgRequest<WatchlistsRcTelemetrySummaryResponse>({
-    path: `/api/v1/watchlists/telemetry/rc-summary${qs}` as any,
-    method: "GET"
-  })
-}
-
 export const recordWatchlistsIaExperimentTelemetry = async (
   payload: WatchlistsIaExperimentTelemetryPayload
 ): Promise<WatchlistsIaExperimentTelemetryResponse> => {
@@ -1314,17 +1418,6 @@ export const recordWatchlistsIaExperimentTelemetry = async (
     path: "/api/v1/watchlists/telemetry/ia-experiment" as any,
     method: "POST",
     body: payload
-  })
-}
-
-export const fetchWatchlistsIaExperimentTelemetrySummary = async (params?: {
-  since?: string
-  until?: string
-}): Promise<WatchlistsIaExperimentTelemetrySummaryResponse> => {
-  const qs = buildQuery(params || {})
-  return bgRequest<WatchlistsIaExperimentTelemetrySummaryResponse>({
-    path: `/api/v1/watchlists/telemetry/ia-experiment/summary${qs}` as any,
-    method: "GET"
   })
 }
 
@@ -1337,7 +1430,7 @@ export const fetchJobClaimClusters = async (
   signal?: AbortSignal
 ): Promise<WatchlistClusterSubscription[]> => {
   const response = await bgRequest<{ clusters: WatchlistClusterSubscription[] }>({
-    path: `/api/v1/watchlists/${jobId}/clusters` as any,
+    path: `/api/v1/watchlists/jobs/${jobId}/clusters` as ClientPathRuntimeWithQuery,
     ...(signal && { abortSignal: signal }),
     method: "GET"
   })
@@ -1349,7 +1442,7 @@ export const subscribeJobToCluster = async (
   clusterId: number
 ): Promise<void> => {
   return bgRequest<void>({
-    path: `/api/v1/watchlists/${jobId}/clusters` as any,
+    path: `/api/v1/watchlists/jobs/${jobId}/clusters` as ClientPathRuntimeWithQuery,
     method: "POST",
     body: { cluster_id: clusterId }
   })
@@ -1360,7 +1453,7 @@ export const unsubscribeJobFromCluster = async (
   clusterId: number
 ): Promise<void> => {
   return bgRequest<void>({
-    path: `/api/v1/watchlists/${jobId}/clusters/${clusterId}` as any,
+    path: `/api/v1/watchlists/jobs/${jobId}/clusters/${clusterId}` as ClientPathRuntimeWithQuery,
     method: "DELETE"
   })
 }
@@ -1482,5 +1575,98 @@ export const flowCheckWatchlistTemplateSections = async (payload: {
     path: "/api/v1/watchlists/templates/compose/flow-check" as any,
     method: "POST",
     body: payload
+  })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// WebSub & Reading List Integration API
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const getFeedWebSubStatus = async (
+  feedId: number,
+  signal?: AbortSignal
+): Promise<WebSubStatus | null> => {
+  try {
+    return await bgRequest<WebSubStatus>({
+      path: `/api/v1/collections/feeds/${feedId}/websub` as ClientPathRuntimeWithQuery,
+      ...(signal && { abortSignal: signal }),
+      method: "GET"
+    })
+  } catch (error) {
+    if ((error as { status?: number } | null)?.status === 404) return null
+    throw error
+  }
+}
+
+export const subscribeFeedWebSub = async (
+  feedId: number,
+  options?: { lease_seconds?: number }
+): Promise<WebSubStatus> => {
+  return bgRequest<WebSubStatus>({
+    path: `/api/v1/collections/feeds/${feedId}/websub/subscribe` as ClientPathRuntimeWithQuery,
+    method: "POST",
+    body: options?.lease_seconds != null ? { lease_seconds: options.lease_seconds } : {}
+  })
+}
+
+export const unsubscribeFeedWebSub = async (
+  feedId: number
+): Promise<WebSubUnsubscribeResponse> => {
+  return bgRequest<WebSubUnsubscribeResponse>({
+    path: `/api/v1/collections/feeds/${feedId}/websub` as ClientPathRuntimeWithQuery,
+    method: "DELETE"
+  })
+}
+
+export interface SaveWatchlistItemToReadingListPayload {
+  url: string
+  title?: string | null
+  tags?: string[]
+  notes?: string
+  summary?: string | null
+  content?: string | null
+  favorite?: boolean
+  status?: string
+}
+
+export interface ReadingListSavedItem {
+  id: number | string
+  url?: string | null
+  title?: string | null
+  status?: string | null
+  favorite?: boolean
+  tags?: string[]
+  [key: string]: unknown
+}
+
+export const saveWatchlistItemToReadingList = async (
+  item:
+    | Pick<ScrapedItem, "url" | "title" | "summary" | "content" | "tags">
+    | SaveWatchlistItemToReadingListPayload,
+  options?: { notes?: string; favorite?: boolean; status?: string }
+): Promise<ReadingListSavedItem> => {
+  const url = String(item.url || "").trim()
+  if (!url) {
+    throw new Error("Cannot save item without a URL to Reading List")
+  }
+  const body: Record<string, unknown> = {
+    url,
+    ...(item.title ? { title: item.title } : {}),
+    ...(Array.isArray(item.tags) && item.tags.length > 0 ? { tags: item.tags } : {}),
+    ...(item.summary ? { summary: item.summary } : {}),
+    ...(item.content ? { content: item.content } : {}),
+    ...("notes" in item && item.notes ? { notes: item.notes } : {}),
+    ...(options?.notes ? { notes: options.notes } : {}),
+    ...("favorite" in item && typeof item.favorite === "boolean"
+      ? { favorite: item.favorite }
+      : {}),
+    ...(typeof options?.favorite === "boolean" ? { favorite: options.favorite } : {}),
+    ...("status" in item && item.status ? { status: item.status } : {}),
+    ...(options?.status ? { status: options.status } : {})
+  }
+  return bgRequest<ReadingListSavedItem>({
+    path: "/api/v1/reading/save" as ClientPathRuntimeWithQuery,
+    method: "POST",
+    body
   })
 }

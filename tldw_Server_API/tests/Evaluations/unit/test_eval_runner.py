@@ -199,8 +199,11 @@ async def test_rag_pipeline_extracts_metric_scores(monkeypatch, tmp_path):
     }
     samples = [{"input": {"question": "q"}, "expected": {"answer": "a"}}]
 
+    evaluation = runner.db.create_evaluation("rag metrics", "model_graded", eval_spec)
+    run_id = runner.db.create_run(evaluation)
+    runner.db.update_run_status(run_id, "running")
     results, usage = await runner._execute_rag_pipeline_run(
-        run_id="run_000001",
+        run_id=run_id,
         samples=samples,
         eval_spec=eval_spec,
         eval_config={},
@@ -567,9 +570,13 @@ async def test_every_judge_evaluator_of_a_run_gets_the_users_handle(monkeypatch,
         async def evaluate(self, **kwargs):
             if "provider_credentials" in kwargs:
                 seen.append(kwargs["provider_credentials"])
-            return {"metrics": {}}
+            return {"metrics": {"relevance": {"score": 0.5}}}
 
-    monkeypatch.setattr(eval_runner, "run_geval", lambda **kwargs: seen.append(kwargs["provider_credentials"]) or {})
+    def judge(**kwargs):
+        seen.append(kwargs["provider_credentials"])
+        return {"metrics": {"coherence": 2}}
+
+    monkeypatch.setattr(eval_runner, "run_geval", judge)
     monkeypatch.setattr(eval_runner, "RAGEvaluator", _Evaluator)
     monkeypatch.setattr(eval_runner, "ResponseQualityEvaluator", _Evaluator)
     fn = {"summarization": runner._eval_summarization, "rag": runner._eval_rag,
@@ -697,6 +704,74 @@ def test_an_all_unscored_run_reports_every_sample_failed(tmp_path):
         ("mean_score", "std_dev", "min_score", "max_score", "pass_rate")
     )
     assert (aggregate["total_samples"], aggregate["failed_samples"]) == (2, 2)
+    assert runner._calculate_metric_stats([{"error": "a"}, {"error": "b"}], ["accuracy"]) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sub_type", "replies", "status"),
+    [
+        ("summarization", ["unreadable", "unreadable"], "failed"),
+        (None, ["unreadable"], "failed"),
+        ("summarization", ["unreadable", "1"], "completed"),
+        (None, ["1"], "completed"),
+    ],
+    ids=["all-unavailable", "default-unavailable", "partial", "measured-minimum"],
+)
+async def test_dataset_geval_terminal_status_requires_a_measurement(tmp_path, monkeypatch, sub_type, replies, status):
+    from tldw_Server_API.app.core.Evaluations import ms_g_eval
+
+    runner = EvaluationRunner(str(tmp_path / "dataset-geval.db"))
+    samples = [{"input": {"source_text": f"Source {index}", "summary": "Summary."}} for index in range(len(replies))]
+    dataset_id = runner.db.create_dataset(name="Summaries", samples=samples, created_by="owner")
+    spec = {"metrics": ["coherence"], "evaluator_model": "ollama", "model": "judge"}
+    if sub_type is not None:
+        spec["sub_type"] = sub_type
+    evaluation_id = runner.db.create_evaluation(
+        name="Summary quality", eval_type="model_graded", dataset_id=dataset_id, created_by="owner", eval_spec=spec
+    )
+    run_id = runner.db.create_run(evaluation_id, target_model="judge")
+    pending_replies = iter(replies)
+    provider_calls = 0
+
+    def record_provider(**_kwargs):
+        nonlocal provider_calls
+        provider_calls += 1
+        return next(pending_replies)
+
+    monkeypatch.setattr(ms_g_eval, "perform_chat_api_call", record_provider)
+    webhook_calls = []
+
+    async def record_webhook(*args):
+        webhook_calls.append(args)
+
+    monkeypatch.setattr(runner, "_send_webhook", record_webhook)
+    url = "https://receiver.invalid/eval"
+    execution = runner.run_evaluation(
+        run_id, evaluation_id, {"created_by": "owner", "config": {"batch_size": 1}, "webhook_url": url},
+        background=False,
+    )
+
+    if status == "failed":
+        with pytest.raises(RuntimeError, match="G-Eval"):
+            await execution
+    else:
+        await execution
+
+    saved = runner.db.get_run(run_id, created_by="owner")
+    results = saved["results"]
+    assert saved["status"] == status
+    assert provider_calls == len(samples)
+    assert results["aggregate"]["failed_samples"] == replies.count("unreadable")
+    assert results["aggregate"]["mean_score"] == (None if status == "failed" else 0.0)
+    assert results["failed_samples"] == [row for row in results["sample_results"] if row.get("error")]
+    for row, reply in zip(results["sample_results"], replies, strict=True):
+        if reply == "unreadable":
+            assert "error" in row and "scores" not in row and "avg_score" not in row
+        else:
+            assert row["scores"] == {"coherence": 0.0} and row["passed"] is False
+    event_data = {"error": saved["error_message"]} if status == "failed" else results
+    assert webhook_calls == [(url, run_id, evaluation_id, status, event_data)]
 
 
 @pytest.mark.parametrize("spec,want", [
@@ -752,15 +827,16 @@ async def test_an_unparseable_reply_from_a_successful_call_is_a_wrong_answer(mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("eval_type", ["label_choice", "nli_factcheck"])
+@pytest.mark.parametrize("message", [
+    {"content": ""}, {"content": None}, {},
+], ids=["empty", "null", "missing"])
 async def test_an_empty_reply_from_a_successful_call_is_a_wrong_answer_not_a_label_in_its_repr(
-    monkeypatch, tmp_path, eval_type
+    monkeypatch, tmp_path, eval_type, message
 ):
     """A reasoning model that spends max_tokens thinking returns empty content; the repr of that response is not read."""
     from types import SimpleNamespace
 
-    from tldw_Server_API.app.core.Evaluations import eval_runner
-
-    empty = {"choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "length"}]}
+    empty = {"choices": [{"message": {"role": "assistant", **message}, "finish_reason": "length"}]}
     route_gateway_adapters(monkeypatch, lambda _provider: SimpleNamespace(chat=lambda _r, timeout=None: empty))
     runner = EvaluationRunner(db_path=str(tmp_path / "evals.db"))
     fn = {"label_choice": runner._eval_label_choice, "nli_factcheck": runner._eval_nli_factcheck}[eval_type]
@@ -768,3 +844,58 @@ async def test_an_empty_reply_from_a_successful_call_is_a_wrong_answer_not_a_lab
     result = await fn(_SAMPLE, _SPEC, {"config": {"api_name": "openai", "model": "m"}}, "s1")
 
     assert (result["scores"], result["passed"], result["avg_score"]) == ({"accuracy": 0.0}, False, 0.0), result
+
+
+@pytest.mark.parametrize("spec,expected", [
+    ({"evaluator_model": "anthropic:claude-for-eval"}, ("anthropic", "claude-for-eval")),
+    ({"provider": "openrouter", "evaluator_model": "anthropic/claude-for-eval"}, ("openrouter", "anthropic/claude-for-eval")),
+    ({"api_name": "ollama", "model": "qwen:14b"}, ("ollama", "qwen:14b")),
+    ({"api_name": "  ", "provider": "anthropic", "model": "claude-for-eval"}, ("anthropic", "claude-for-eval")),
+    ({}, ("openai", "gpt-3.5-turbo")),
+])
+def test_created_evaluation_preserves_judge_selection_for_run_routing(spec, expected):
+    from tldw_Server_API.app.api.v1.schemas.evaluation_schemas_unified import CreateEvaluationRequest
+    from tldw_Server_API.app.core.Evaluations.eval_runner import run_llm_provider
+    from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
+
+    created = CreateEvaluationRequest(name="finite-eval", eval_type="label_choice", eval_spec=spec)
+    persisted = {"eval_type": created.eval_type, "eval_spec": model_dump_compat(created.eval_spec)}
+    assert run_llm_provider(persisted, {}) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("eval_type", ["label_choice", "nli_factcheck"])
+@pytest.mark.parametrize("reply,score", [
+    ('{"metadata":"A"}', 0.0), ('{"label":"A"}', 1.0),
+])
+async def test_structured_prediction_scores_only_its_label_field(monkeypatch, tmp_path, eval_type, reply, score):
+    from tldw_Server_API.app.core.Evaluations import eval_runner
+
+    monkeypatch.setattr(eval_runner, "_call_adapter_text", lambda **_kwargs: reply)
+    runner = EvaluationRunner(db_path=str(tmp_path / "evals.db"))
+    fn = {"label_choice": runner._eval_label_choice, "nli_factcheck": runner._eval_nli_factcheck}[eval_type]
+    result = await fn(_SAMPLE, {**_SPEC, "structured_output": True}, {"config": {"api_name": "openai", "model": "m"}}, "s1")
+
+    assert (result["scores"], result["avg_score"]) == ({"accuracy": score}, score)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("eval_type", ["rag", "response_quality"])
+@pytest.mark.parametrize("observed", [False, True])
+async def test_null_metric_is_not_counted_but_a_real_zero_is(monkeypatch, tmp_path, eval_type, observed):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    runner = EvaluationRunner(db_path=str(tmp_path / "evals.db"))
+    metrics = {"absent": {"score": None}}
+    if observed:
+        metrics["measured"] = {"score": 0.0}
+    evaluator = SimpleNamespace(evaluate=AsyncMock(return_value={"metrics": metrics, "overall_quality": None}))
+    monkeypatch.setattr(runner, "_rag_evaluator" if eval_type == "rag" else "_quality_evaluator", evaluator)
+    fn = runner._eval_rag if eval_type == "rag" else runner._eval_response_quality
+    result = await fn(_SAMPLE, {}, {"config": {}}, "s1")
+
+    if observed:
+        assert result["scores"] == {"measured": 0.0} and result["avg_score"] == 0.0
+    else:
+        assert "error" in result and "avg_score" not in result and not result.get("scores")

@@ -273,13 +273,15 @@ describe("TemplateEditor authoring mode contract", () => {
     expect(
       screen.getByText("Basic mode is no-code: pick a recipe, edit text, and preview your output.")
     ).toBeInTheDocument()
+    // New template starts cleanly in sync with Visual blocks (no false out-of-sync banner)
+    expect(screen.queryByText("Visual layout may be out of sync")).not.toBeInTheDocument()
     openEditorTab()
     expect(screen.getByTestId("template-recipe-builder")).toBeInTheDocument()
     expect(screen.queryByRole("tab", { name: "Variables & Snippets" })).not.toBeInTheDocument()
     expect(screen.queryByText("Version tools")).not.toBeInTheDocument()
   }, 15_000)
 
-  it("defaults to advanced mode for edit and exposes docs plus version tools", async () => {
+  it("defaults to advanced mode for edit and exposes docs sidebar plus version tools", async () => {
     render(<TemplateEditor open template={buildTemplate()} onClose={vi.fn()} />)
 
     await waitFor(() => {
@@ -290,11 +292,13 @@ describe("TemplateEditor authoring mode contract", () => {
     expect(
       screen.getByText("Advanced mode adds Jinja2 snippets, variable docs, and version tools.")
     ).toBeInTheDocument()
-    expect(screen.getByRole("tab", { name: "Variables & Snippets" })).toBeInTheDocument()
     expect(screen.getByText("Version tools")).toBeInTheDocument()
+    openEditorTab()
+    expect(screen.getByTestId("template-editor-reference-sidebar")).toBeInTheDocument()
+    expect(screen.getByTestId("template-variables-panel")).toBeInTheDocument()
   }, 15_000)
 
-  it("warns and reroutes to editor when switching from advanced docs to basic", async () => {
+  it("warns and hides advanced sidebar when switching from advanced to basic", async () => {
     const infoSpy = vi.spyOn(message, "info").mockImplementation(() => createMessageType())
 
     render(<TemplateEditor open template={buildTemplate()} onClose={vi.fn()} />)
@@ -303,7 +307,7 @@ describe("TemplateEditor authoring mode contract", () => {
       expect(screen.getByText("Version tools")).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByRole("tab", { name: "Variables & Snippets" }))
+    openEditorTab()
     expect(screen.getByTestId("template-variables-panel")).toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("template-editor-mode-basic"))
@@ -314,7 +318,7 @@ describe("TemplateEditor authoring mode contract", () => {
       )
     })
 
-    expect(screen.queryByRole("tab", { name: "Variables & Snippets" })).not.toBeInTheDocument()
+    expect(screen.queryByTestId("template-editor-reference-sidebar")).not.toBeInTheDocument()
     expect(screen.getByText("Version tools are available in Advanced mode.")).toBeInTheDocument()
     expect(screen.getByRole("tab", { name: "Editor" })).toHaveAttribute("aria-selected", "true")
 
@@ -596,6 +600,37 @@ describe("TemplateEditor authoring mode contract", () => {
     )
 
     errorSpy.mockRestore()
+  }, 15_000)
+
+  it("shows Read-only default banner and Save as copy action for published read-only templates", async () => {
+    serviceMocks.getWatchlistTemplate.mockResolvedValueOnce({
+      name: "default_daily_brief",
+      description: "Published default",
+      content: "# {{ title }}",
+      format: "md",
+      version: 1,
+      is_published: true,
+      read_only: true
+    })
+
+    render(
+      <TemplateEditor
+        open
+        template={buildTemplate({ name: "default_daily_brief", read_only: true, is_published: true })}
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByTestId("template-editor-readonly-banner")).toBeInTheDocument()
+    // Hand-written template opens directly on Editor tab
+    expect(screen.getByTestId("template-code-editor")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("template-editor-save-as-copy"))
+    await waitFor(() => {
+      expect(screen.getByLabelText("Template Name")).toHaveValue("default_daily_brief-copy")
+    })
+    expect(screen.queryByTestId("template-editor-readonly-banner")).not.toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Save copy" })).toBeInTheDocument()
   }, 15_000)
 
   it("emits authoring telemetry for start, mode change, recipe apply, and save", async () => {

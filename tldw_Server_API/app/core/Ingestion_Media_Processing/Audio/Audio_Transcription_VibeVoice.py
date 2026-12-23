@@ -34,6 +34,9 @@ from tldw_Server_API.app.core.exceptions import (
     STTTranscriptionError,
     TranscriptionCancelled,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.audio_file_metadata import (
+    audio_duration_seconds as _audio_duration_seconds,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_contract import (
     PLANNED_STT_TRANSCRIPTION_FAILURE,
     SttAudioEgress,
@@ -43,14 +46,18 @@ from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_execution_con
     actual_execution_from_route,
     raise_for_planned_stt_sentinel,
 )
+from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.stt_local_waveform import (
+    load_mono_waveform,
+    maybe_resample_waveform,
+)
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
     resolve_safe_local_path,
 )
 from tldw_Server_API.app.core.testing import is_truthy
 
-# Global cache for local model components
-_MODEL_CACHE: dict[str, tuple[Any, Any, str]] = {}
+# Retain the latest successful configuration. Active requests keep their own references.
+_MODEL_CACHE: dict[tuple[str, str | None, str, str, bool, Path], tuple[Any, Any, str]] = {}
 _MODEL_LOCK = threading.Lock()
 
 _VIBEVOICE_PARSE_EXCEPTIONS = (TypeError, ValueError, json.JSONDecodeError)
@@ -154,47 +161,19 @@ def _load_audio(
     *,
     target_sample_rate: int,
 ) -> tuple[np.ndarray, int, float]:
-    try:
-        audio_np, sample_rate = sf.read(str(audio_path))
-    except Exception as exc:
-        raise BadRequestError(f"Failed to read audio file {audio_path}: {exc}") from exc
-
-    if not isinstance(audio_np, np.ndarray):
-        audio_np = np.array(audio_np, dtype="float32")
-
-    # Fold stereo/multi-channel to mono
-    if audio_np.ndim > 1:
-        audio_np = np.mean(audio_np, axis=1)
-
-    audio_np = np.asarray(audio_np, dtype="float32")
-    duration_seconds = float(len(audio_np)) / float(sample_rate or 1)
-
-    if sample_rate != target_sample_rate and target_sample_rate > 0:
-        resampled, sr_out = _maybe_resample(audio_np, sample_rate, target_sample_rate)
-        audio_np, sample_rate = resampled, sr_out
-        duration_seconds = float(len(audio_np)) / float(sample_rate or 1)
-
-    return audio_np, int(sample_rate), duration_seconds
+    """Load mono float32 audio for VibeVoice."""
+    return load_mono_waveform(audio_path, target_sample_rate, read=sf.read, resample=_maybe_resample)
 
 
 def _maybe_resample(audio_np: np.ndarray, sample_rate: int, target_sample_rate: int) -> tuple[np.ndarray, int]:
-    if sample_rate == target_sample_rate:
-        return audio_np, sample_rate
-    try:
-        import torch
-        import torchaudio.functional as F  # type: ignore  # noqa: N812
-
-        wav = torch.from_numpy(np.asarray(audio_np, dtype="float32")).unsqueeze(0)
-        resampled = F.resample(wav, sample_rate, target_sample_rate)
-        return resampled.squeeze(0).cpu().numpy().astype("float32"), target_sample_rate
-    except _VIBEVOICE_INFERENCE_EXCEPTIONS as exc:
-        logger.warning(
-            'VibeVoice: resampling from {} Hz to {} Hz failed; proceeding at original rate. Error: {}',
-            sample_rate,
-            target_sample_rate,
-            exc,
-        )
-        return audio_np, sample_rate
+    """Apply VibeVoice's optional resampling policy."""
+    return maybe_resample_waveform(
+        audio_np,
+        sample_rate,
+        target_sample_rate,
+        provider="VibeVoice",
+        recoverable_errors=_VIBEVOICE_INFERENCE_EXCEPTIONS,
+    )
 
 
 def _coerce_hotwords(hotwords: Sequence[str] | str | None) -> list[str]:
@@ -448,10 +427,7 @@ def _load_local_components(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             "VibeVoice loaded device does not match the execution plan"
         )
 
-    cache_key = (
-        f"{model_id}|{model_revision}|{device}|{dtype_name}|"
-        f"{allow_download}"
-    )
+    cache_key = (model_id, model_revision, device, dtype_name, allow_download, cache_dir)
     with _MODEL_LOCK:
         cached = _MODEL_CACHE.get(cache_key)
         if cached is not None:
@@ -492,6 +468,7 @@ def _load_local_components(settings: dict[str, Any]) -> tuple[Any, Any, str]:
             model = model.to(device)
         model.eval()
 
+        _MODEL_CACHE.clear()
         _MODEL_CACHE[cache_key] = (processor, model, device)
         logger.info("VibeVoice: loaded local model on device '{}'", device)
         return processor, model, device
@@ -711,16 +688,6 @@ def _resolve_vllm_endpoint(base_url: str) -> str:
         base_url.rstrip("/") + "/",
         "v1/audio/transcriptions",
     )
-
-
-def _audio_duration_seconds(audio_path: Path) -> float:
-    try:
-        info = sf.info(str(audio_path))
-        if info.samplerate and info.frames:
-            return float(info.frames) / float(info.samplerate)
-    except (OSError, RuntimeError, TypeError, ValueError):
-        pass
-    return 0.0
 
 
 def _transcribe_via_vllm_http(

@@ -46,6 +46,7 @@ async def enforce_admin_user_scope(
     target_user_id: int,
     *,
     require_hierarchy: bool,
+    conn: Any | None = None,
 ) -> None:
     """Enforce shared org/team membership and optional role hierarchy for admin actions."""
     if is_platform_admin(principal):
@@ -57,8 +58,9 @@ async def enforce_admin_user_scope(
             detail="Not authorized to manage users",
         )
 
-    admin_org_roles, admin_team_roles = await active_admin_scope_roles(principal.user_id)
-    target_org_roles, target_team_roles = await active_admin_scope_roles(target_user_id)
+    scope = {"conn": conn} if conn is not None else {}
+    admin_org_roles, admin_team_roles = await active_admin_scope_roles(principal.user_id, **scope)
+    target_org_roles, target_team_roles = await active_admin_scope_roles(target_user_id, **scope)
 
     shared_orgs = set(admin_org_roles) & set(target_org_roles)
     if shared_orgs and not require_hierarchy:
@@ -93,7 +95,10 @@ async def enforce_admin_user_scope(
     )
 
 
-async def get_admin_org_ids(principal: AuthPrincipal) -> list[int] | None:
+async def get_admin_org_ids(
+    principal: AuthPrincipal, *, active_only: bool = False, conn: Any | None = None,
+) -> list[int] | None:
+    """Return readable organizations. Only active memberships ever count, whatever ``active_only`` says."""
     if is_platform_admin(principal):
         return None
     if principal.user_id is None:
@@ -101,7 +106,8 @@ async def get_admin_org_ids(principal: AuthPrincipal) -> list[int] | None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not authorized to access organization data",
         )
-    org_roles, _ = await active_admin_scope_roles(principal.user_id)
+    scope = {"conn": conn} if conn is not None else {}
+    org_roles, _ = await active_admin_scope_roles(principal.user_id, **scope)
     return sorted(org_roles)
 
 

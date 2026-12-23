@@ -74,23 +74,20 @@ KEYWORD_NORMALIZATION_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/api/v1/endpoints/notes.py": 1,  # YAML front-matter key match, not identity
     "tldw_Server_API/app/api/v1/endpoints/paper_search.py": 1,
     "tldw_Server_API/app/api/v1/endpoints/vector_stores_openai.py": 1,
-    "tldw_Server_API/app/api/v1/schemas/chat_dictionary_schemas.py": 1,
     "tldw_Server_API/app/api/v1/schemas/persona.py": 1,
     "tldw_Server_API/app/core/AuthNZ/email_service.py": 2,
-    "tldw_Server_API/app/core/Character_Chat/chat_dictionary.py": 1,
     "tldw_Server_API/app/core/Character_Chat/modules/persona_exemplar_selector.py": 1,
     "tldw_Server_API/app/core/Character_Chat/world_book_manager.py": 2,
-    "tldw_Server_API/app/core/Chat/conversation_enrichment.py": 4,
+    "tldw_Server_API/app/core/Chat/conversation_enrichment.py": 2,
     "tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py": 1,
     "tldw_Server_API/app/core/DB_Management/chacha/character_store.py": 4,
     "tldw_Server_API/app/core/DB_Management/chacha/conversation_store.py": 1,
     "tldw_Server_API/app/core/DB_Management/chacha/flashcard_store.py": 1,  # bump: moved from ChaChaNotes_DB (TASK-13950.22 T13)
     "tldw_Server_API/app/core/DB_Management/chacha/note_graph_suggestion_store.py": 5,
     "tldw_Server_API/app/core/DB_Management/chacha/note_semantic_store.py": 1,
-    "tldw_Server_API/app/core/DB_Management/chacha/note_store.py": 1,  # "tag:" prefix check in _normalize_graph_tag_filter, not identity
+    "tldw_Server_API/app/core/DB_Management/chacha/note_store.py": 2,  # bump: graph tag prefix and search_notes_with_keywords sort option
     "tldw_Server_API/app/core/DB_Management/chacha/persona_state_store.py": 2,
     "tldw_Server_API/app/core/DB_Management/media_db/repositories/clone_snapshot_repository.py": 1,
-    "tldw_Server_API/app/core/DB_Management/media_db/repositories/media_repository.py": 1,  # bump: chunk_type in add_media_with_keywords, not identity
     "tldw_Server_API/app/core/Ingestion_Media_Processing/Books/Book_Processing_Lib.py": 1,
     "tldw_Server_API/app/core/Ingestion_Media_Processing/Upload_Sink.py": 1,
     "tldw_Server_API/app/core/LLM_Calls/structured_output.py": 1,
@@ -112,6 +109,7 @@ KEYWORD_NORMALIZATION_BASELINE: dict[str, int] = {
     "tldw_Server_API/app/core/Research/planner.py": 1,
     "tldw_Server_API/app/core/Sync/v2/notes_organization_coordinator.py": 3,
     "tldw_Server_API/app/core/Sync_Contracts/notes_task_contract.py": 2,  # bump: moved from tldw_Server_API/app/core/Sync/v2/notes_task_contract.py (TASK-13950.16 PR C)
+    "tldw_Server_API/app/core/Sync_Contracts/prompt_artifacts.py": 1,  # bump: canonical_keywords sorts exact spellings with a casefold key
     "tldw_Server_API/app/core/Third_Party/RePEc.py": 1,
     "tldw_Server_API/app/core/Utils/keyword_identity.py": 1,  # the identity rule itself
     "tldw_Server_API/app/core/Watchlists/fetchers.py": 2,

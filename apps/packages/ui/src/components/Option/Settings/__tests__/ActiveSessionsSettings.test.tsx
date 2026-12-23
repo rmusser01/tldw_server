@@ -163,14 +163,14 @@ describe("ActiveSessionsSettings", () => {
       throw new Error("blocked")
     })
     await renderPage()
-    expect(await screen.findByRole("heading", { name: "Active sessions" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { name: "Signed-in devices" })).toBeInTheDocument()
     await screen.findByText("Safari on iOS")
     expect(screen.queryByText(/Your account is unlocked/)).toBeNull()
   })
 
-  it("titles the page with an h2 under the settings layout's h1", async () => {
+  it("titles the session list independently of the settings layout's h1", async () => {
     await renderPage()
-    expect(await screen.findByRole("heading", { level: 2, name: "Active sessions" })).toBeInTheDocument()
+    expect(await screen.findByRole("heading", { level: 2, name: "Signed-in devices" })).toBeInTheDocument()
     expect(screen.queryByRole("heading", { level: 1 })).toBeNull()
   })
 
@@ -339,7 +339,7 @@ describe("ActiveSessionsSettings", () => {
       )
     )
     expect(list).toHaveBeenCalledTimes(2)
-    expect(screen.getByRole("heading", { level: 2, name: "Active sessions" })).toHaveFocus()
+    expect(screen.getByRole("heading", { level: 2, name: "Signed-in devices" })).toHaveFocus()
   })
 
   it("Sign out all other sessions asks for confirmation with the count; Cancel calls nothing", async () => {
@@ -367,7 +367,7 @@ describe("ActiveSessionsSettings", () => {
     )
     // jsdom never finishes antd's close animation, so afterClose is invoked by hand: this pins
     // that the heading takes focus only once the modal has closed (after its focus restore).
-    const heading = screen.getByRole("heading", { level: 2, name: "Active sessions" })
+    const heading = screen.getByRole("heading", { level: 2, name: "Signed-in devices" })
     expect(heading).not.toHaveFocus()
     confirm.mock.calls[0][0].afterClose?.()
     expect(heading).toHaveFocus()

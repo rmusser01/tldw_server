@@ -19,16 +19,13 @@ export class ChatPage {
     lastAssistantText: string
   } | null = null
 
+  // Count outer rows in the chat log, not role-marked descendants.
   private allMessages(): Locator {
-    return this.page.locator(
-      "article[aria-label*='message'], [data-role], [data-message-role], .message"
-    )
+    return this.messageList.getByTestId("chat-message")
   }
 
   private assistantMessages(): Locator {
-    return this.page.locator(
-      "article[aria-label*='Assistant message'], [data-role='assistant'], [data-message-role='assistant'], .assistant-message"
-    )
+    return this.messageList.locator('[data-testid="chat-message"][data-role="assistant"]')
   }
 
   private normalizeMessageText(text: string): string {
@@ -40,7 +37,11 @@ export class ChatPage {
   }
 
   private async getMessageBodyText(message: Locator): Promise<string> {
-    const contentCandidates = message.locator(
+    // Speaker headings label the article for assistive technology. Only the
+    // message body belongs in the transcript, including its own Markdown headings.
+    const body = message.locator('[data-message-body="true"]').first()
+    const content = (await body.count()) > 0 ? body : message
+    const contentCandidates = content.locator(
       "p, pre, li, blockquote, h1, h2, h3, h4, h5, h6"
     )
     const candidateTexts = (await contentCandidates.allTextContents().catch(() => []))
@@ -51,7 +52,7 @@ export class ChatPage {
       return candidateTexts.join("\n")
     }
 
-    return (((await message.textContent().catch(() => "")) || "")
+    return (((await content.textContent().catch(() => "")) || "")
       .split(/\n+/)
       .map((text) => this.normalizeMessageText(text))
       .filter((text) => Boolean(text) && !this.isMessageChrome(text))
@@ -271,6 +272,16 @@ export class ChatPage {
     await expect(tools).toHaveAttribute("aria-expanded", "true")
   }
 
+  /** Character & scene: Tools, then the Character row. Its picker stages a pick until Apply. */
+  async openCharacterScene(): Promise<Locator> {
+    const sheet = this.page.getByRole("dialog", { name: "Character & scene" })
+    if (await sheet.isVisible().catch(() => false)) return sheet
+    await this.openConversationControls()
+    await this.page.getByTestId("composer-role-play-setup").click()
+    await expect(sheet).toBeVisible()
+    return sheet
+  }
+
   async selectCharacter(name: string): Promise<void> {
     const triggerCandidates = [
       this.page.getByTestId("character-select").first(),
@@ -280,7 +291,7 @@ export class ChatPage {
     ]
 
     if (!(await Promise.all(triggerCandidates.map(candidate => candidate.isVisible().catch(() => false)))).some(Boolean)) {
-      await this.openConversationControls()
+      await this.openCharacterScene()
     }
 
     let trigger: Locator | null = null
@@ -413,6 +424,13 @@ export class ChatPage {
         }
       )
       .toBe(true)
+
+    // A pick in Character & scene takes effect on Apply.
+    const sheet = this.page.getByRole("dialog", { name: "Character & scene" })
+    if (await sheet.isVisible().catch(() => false)) {
+      await sheet.getByRole("button", { name: "Apply", exact: true }).click()
+      await expect(sheet).toBeHidden({ timeout: 15_000 })
+    }
   }
 
   /**
@@ -489,23 +507,12 @@ export class ChatPage {
   async getMessages(): Promise<Array<{ role: string; content: string }>> {
     const messages: Array<{ role: string; content: string }> = []
 
-    const messageElements = this.page.locator(
-      "article[aria-label*='message'], [data-role], [data-message-role], .message"
-    )
+    const messageElements = this.allMessages()
     const count = await messageElements.count()
 
     for (let i = 0; i < count; i++) {
       const el = messageElements.nth(i)
-      const ariaLabel = (await el.getAttribute("aria-label")) || ""
-      const role =
-        /assistant message/i.test(ariaLabel)
-          ? "assistant"
-          : /user message/i.test(ariaLabel)
-            ? "user"
-            : ((await el.getAttribute("data-role")) ||
-              (await el.getAttribute("data-message-role")) ||
-        "unknown"
-            )
+      const role = (await el.getAttribute("data-role")) ?? "unknown"
       const content = await this.getMessageBodyText(el)
       messages.push({ role, content })
     }

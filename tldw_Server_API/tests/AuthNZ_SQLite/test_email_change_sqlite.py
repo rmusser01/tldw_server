@@ -1,6 +1,7 @@
 """TASK-15640: self-service email change needs the current password, keeps the previous address, notifies it."""
 
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from io import StringIO
 from types import SimpleNamespace
 
@@ -20,6 +21,7 @@ from tldw_Server_API.app.core.AuthNZ.settings import reset_settings
 from tldw_Server_API.app.core.DB_Management.user_profile_writes import update_user_email
 from tldw_Server_API.app.core.UserProfiles.overrides_repo import UserProfileOverridesRepo
 from tldw_Server_API.app.core.UserProfiles.update_service import UserProfileUpdateService
+from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.tests.AuthNZ_SQLite._user_fixtures import create_authnz_test_user
 
 OWNER_EMAIL = "owner@example.com"
@@ -100,7 +102,9 @@ async def test_change_after_seven_days_records_the_immediately_previous_address(
     await _change(owner_db, "second@example.com")
     _raw(owner_db, "UPDATE users SET email_changed_at = datetime('now', '-8 days') WHERE id = ?")
     await _change(owner_db, "third@example.com")
-    assert (await _columns(owner_db))[:2] == ("third@example.com", "second@example.com")
+    cols = await _columns(owner_db)
+    assert cols[:2] == ("third@example.com", "second@example.com")
+    assert parse_iso_utc(cols[2]) > datetime.now(timezone.utc) - timedelta(days=1)  # a new chain starts its own time
 
 
 @pytest.mark.asyncio

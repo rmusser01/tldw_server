@@ -1,4 +1,5 @@
 import React from "react"
+import { Modal } from "antd"
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { HashRouter, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom"
@@ -24,13 +25,15 @@ vi.mock("@/services/tldw/deployment-mode", () => ({ isHostedTldwDeployment: () =
 vi.mock("@/services/tldw/TldwApiClient", () => ({ tldwClient: {
   initialize: async () => {},
   listMedia: mocks.listMedia,
-  ensureConfigForRequest: async () => JSON.parse(window.localStorage.getItem("tldwConfig") || "null")
+  ensureConfigForRequest: async () => configFor(mocks.user)
 } }))
 vi.mock("@/services/tldw/TldwAuth", () => ({ tldwAuth: { getCurrentUser: (...args: unknown[]) => mocks.resolveUser(...args) } }))
 vi.mock("@/services/background-proxy", () => ({ bgRequest: (...args: unknown[]) => mocks.request(...args), bgUpload: vi.fn() }))
 vi.mock("@/services/prompt-studio", () => ({ getLlmProviders: async () => ({ providers: ["local"] }) }))
 vi.mock("@/hooks/useAntdMessage", () => ({ useAntdMessage: () => mocks.messages }))
 vi.mock("../hooks", async (original) => ({
+  useDeleteDeckMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+
   ...await original<typeof import("../hooks")>(),
   useDecksQuery: () => ({ data: [{ id: 7, name: "Owned deck" }], isSuccess: true }),
   useImportLimitsQuery: () => ({ data: null })
@@ -49,7 +52,11 @@ vi.mock("../tabs", async () => ({
   TemplatesTab: () => null,
   ImportExportTab: (await import("../tabs/ImportExportTab")).ImportExportTab
 }))
-vi.mock("../components", () => ({ KeyboardShortcutsModal: () => null }))
+vi.mock("../components", () => ({
+  DeckShareModal: () => null,
+  StudyPacksLibraryPanel: () => null,
+  SourceReviewPlansPanel: () => null,
+ KeyboardShortcutsModal: () => null }))
 vi.mock("../tabs/ImportExport/ImportPanel", () => ({ ImportPanel: () => null }))
 vi.mock("../tabs/ImportExport/ExportPanel", () => ({ ExportPanel: () => null }))
 vi.mock("../tabs/ImageOcclusionTransferPanel", () => ({ ImageOcclusionTransferPanel: () => null }))
@@ -70,11 +77,16 @@ vi.mock("react-i18next", () => ({ useTranslation: () => ({
 }) }))
 
 const tokenFor = (user: number) => `eyJhbGciOiJub25lIn0.${btoa(JSON.stringify({ sub: String(user) }))}.signature`
+const configFor = (user: number) => ({
+  serverUrl: "https://server.test", authMode: "multi-user", accessToken: tokenFor(user), refreshToken: `refresh-${user}`
+})
+const changeUser = (user: number) => {
+  const oldValue = JSON.stringify(configFor(mocks.user))
+  mocks.user = user
+  return { oldValue, newValue: JSON.stringify(configFor(user)) }
+}
 const setUser = (user: number) => {
   mocks.user = user
-  window.localStorage.setItem("tldwConfig", JSON.stringify({
-    serverUrl: "https://server.test", authMode: "multi-user", accessToken: tokenFor(user), refreshToken: `refresh-${user}`
-  }))
   window.dispatchEvent(new Event("tldw:auth-credentials-changed"))
 }
 const deferred = <T,>() => {
@@ -127,7 +139,10 @@ describe("actual Flashcards generation private handoff", () => {
       get: (target, key) => key === "locks" ? locks : Reflect.get(target, key, target)
     }))
   })
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    Modal.destroyAll()
+    vi.unstubAllGlobals()
+  })
 
   it("delivers a Study Pack into the actual drawer after its source unmounts", async () => {
     const failures = vi.fn()
@@ -160,7 +175,7 @@ describe("actual Flashcards generation private handoff", () => {
       { id: 7, title: "Alice private selected source" }
     ] })
 
-    mount("/flashcards?tab=importExport")
+    mount("/flashcards?tab=create")
     await waitFor(() => expect(screen.getAllByText(
       "Sign in to the intended account, then reopen the transfer from its source."
     )).toHaveLength(2))
@@ -173,13 +188,10 @@ describe("actual Flashcards generation private handoff", () => {
     if (picker.getAttribute("aria-expanded") === "false") fireEvent.mouseDown(picker)
     expect(await screen.findByText("Alice private option")).toBeInTheDocument()
 
-    const previous = window.localStorage.getItem("tldwConfig")!
-    const next = JSON.stringify({ ...JSON.parse(previous), accessToken: tokenFor(2), refreshToken: "refresh-2" })
-    mocks.user = 2
-    window.localStorage.setItem("tldwConfig", next)
     act(() => {
+      const tldwConfig = changeUser(2)
       for (const listener of storageListeners) {
-        listener({ tldwConfig: { oldValue: previous, newValue: next } }, "local")
+        listener({ tldwConfig }, "local")
       }
     })
     await waitFor(() => {
@@ -194,7 +206,7 @@ describe("actual Flashcards generation private handoff", () => {
     const view = mount(route, true)
     expect(await screen.findByDisplayValue(studyIntent.title)).toBeVisible()
     const cleanRoute = screen.getByTestId("location").textContent!
-    expect(cleanRoute).toBe("/flashcards?tab=importExport")
+    expect(cleanRoute).toBe("/flashcards?tab=create")
     view.unmount()
     const reload = mount(cleanRoute)
     await act(async () => {})
@@ -210,11 +222,7 @@ describe("actual Flashcards generation private handoff", () => {
     expect(await screen.findByDisplayValue(studyIntent.title)).toBeVisible()
     act(() => {
       if (boundary === "cross-tab") {
-        const previous = window.localStorage.getItem("tldwConfig")!
-        const next = JSON.stringify({ ...JSON.parse(previous), accessToken: tokenFor(2), refreshToken: "refresh-2" })
-        mocks.user = 2
-        window.localStorage.setItem("tldwConfig", next)
-        window.dispatchEvent(new StorageEvent("storage", { key: "tldwConfig", oldValue: previous, newValue: next }))
+        window.dispatchEvent(new StorageEvent("storage", { key: "tldwConfig", ...changeUser(2) }))
       } else {
         setUser(2)
         if (boundary === "A-B-A") setUser(1)
@@ -274,8 +282,17 @@ describe("actual Flashcards generation private handoff", () => {
     await waitFor(() => expect(screen.getByTestId("flashcards-generate-text")).toHaveValue(privateIntent.text))
     expect(screen.queryByRole("button", { name: "Generate from source" })).not.toBeInTheDocument()
     expect(failures).not.toHaveBeenCalled()
-    expect(screen.getByTestId("location")).not.toHaveTextContent("generate_handoff")
+    await waitFor(() => expect(screen.getByTestId("location")).not.toHaveTextContent("generate_handoff"))
+    // 2026-12-11 /media review F4: the source must stay in view after the token is consumed.
+    expect(screen.getByRole("tab", { name: "Create" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByTestId("flashcards-generate-text")).toBeVisible()
     expect(screen.getByTestId("location")).not.toHaveTextContent("Alice")
+    expect(screen.getByRole("tab", { name: "Create" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByTestId("flashcards-generate-source-context")).toHaveTextContent(privateIntent.sourceTitle)
+    const count = screen.getByTestId("flashcards-generate-count")
+    expect(count).toBeVisible()
+    fireEvent.change(count, { target: { value: "5" } })
+    expect(count).toHaveValue(5)
   })
 
   it("consumes once under StrictMode, removes the token, and preserves later editor changes", async () => {
@@ -283,7 +300,7 @@ describe("actual Flashcards generation private handoff", () => {
     mount(route, true)
     await waitFor(() => expect(screen.getByTestId("flashcards-generate-text")).toHaveValue(privateIntent.text))
     const input = screen.getByTestId("flashcards-generate-text")
-    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/flashcards?tab=importExport"))
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/flashcards?tab=create&tool=generate"))
     expect(screen.getByTestId("location")).not.toHaveTextContent("generate_handoff")
     fireEvent.change(input, { target: { value: "My later edit" } })
     await act(async () => {})
@@ -298,7 +315,7 @@ describe("actual Flashcards generation private handoff", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Study" }))
     expect.soft(screen.getByTestId("location")).toHaveTextContent("tab=review")
     const reloadRoute = screen.getByTestId("location").textContent!
-    fireEvent.click(screen.getByRole("tab", { name: "Import / Export" }))
+    fireEvent.click(screen.getByRole("tab", { name: "Create" }))
     expect(screen.getByTestId("flashcards-generate-text")).toHaveValue("Edited private source")
     expect(screen.getByTestId("location")).not.toHaveTextContent(/Alice|Edited|generate_handoff/)
     fireEvent.click(screen.getByRole("button", { name: "Browser Back" }))
@@ -312,32 +329,33 @@ describe("actual Flashcards generation private handoff", () => {
     mount("/flashcards?tab=review&deck_id=9&quiz_id=3&attempt_id=4&include_workspace_items=1&other=kept#anchor")
     expect(screen.getByTestId("review-deck")).toHaveTextContent("9")
     fireEvent.click(screen.getByRole("button", { name: "Select live deck" }))
-    fireEvent.click(screen.getByRole("tab", { name: "Manage" }))
+    fireEvent.click(screen.getByRole("tab", { name: "Library" }))
     expect.soft(screen.getByTestId("location")).toHaveTextContent("tab=cards")
     expect(screen.getByTestId("location")).toHaveTextContent("deck_id=9&quiz_id=3&attempt_id=4&include_workspace_items=1&other=kept#anchor")
     fireEvent.click(screen.getByRole("tab", { name: "Study" }))
     expect.soft(screen.getByTestId("review-deck")).toHaveTextContent("12")
     fireEvent.click(screen.getByRole("button", { name: "Clear live deck" }))
-    fireEvent.click(screen.getByRole("tab", { name: "Templates" }))
+    fireEvent.click(screen.getByRole("tab", { name: "Create" }))
     fireEvent.click(screen.getByRole("tab", { name: "Study" }))
     expect.soft(screen.getByTestId("review-deck")).toHaveTextContent("all")
     fireEvent.click(screen.getByRole("button", { name: "Open external deck" }))
     expect(screen.getByTestId("review-deck")).toHaveTextContent("21")
   })
 
-  it("changes a dirty Scheduler route only after discard is accepted", () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+  it("changes a dirty Scheduler route only after discard is accepted", async () => {
     mount("/flashcards?tab=scheduler&deck_id=7#policy")
     fireEvent.click(screen.getByRole("button", { name: "Edit scheduler" }))
     fireEvent.click(screen.getByRole("tab", { name: "Study" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }))
     expect(screen.getByTestId("location")).toHaveTextContent("tab=scheduler&deck_id=7#policy")
-    expect(screen.getByRole("tab", { name: "Scheduler" })).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByRole("tab", { name: "Library" })).toHaveAttribute("aria-selected", "true")
     expect(screen.getByTestId("scheduler-discard")).toHaveTextContent("0")
-    confirm.mockReturnValue(true)
     fireEvent.click(screen.getByRole("tab", { name: "Study" }))
-    expect.soft(screen.getByTestId("location")).toHaveTextContent("tab=review&deck_id=7#policy")
+    fireEvent.click(await screen.findByRole("button", { name: "Discard" }))
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent("tab=review&deck_id=7#policy")
+    })
     expect(screen.getByTestId("scheduler-discard")).toHaveTextContent("1")
-    expect(confirm).toHaveBeenCalledTimes(2)
   })
 
   it("finishes a pending private handoff without replacing the newly selected tab", async () => {
@@ -358,13 +376,13 @@ describe("actual Flashcards generation private handoff", () => {
     await act(async () => { release.resolve() })
     await waitFor(() => expect(screen.getByTestId("location")).not.toHaveTextContent("generate_handoff"))
     expect(screen.getByRole("tab", { name: "Study" })).toHaveAttribute("aria-selected", "true")
-    fireEvent.click(screen.getByRole("tab", { name: "Import / Export" }))
+    fireEvent.click(screen.getByRole("tab", { name: "Create" }))
     await waitFor(() => expect(screen.getByTestId("flashcards-generate-text")).toHaveValue(privateIntent.text))
     expect(screen.queryByText(/missing, expired, or already consumed/)).not.toBeInTheDocument()
   })
 
   it.each([
-    ["Manage", "cards"], ["Templates", "templates"], ["Scheduler", "scheduler"]
+    ["Library", "cards"], ["Create", "create"], ["Transfer", "importExport"]
   ])("restores the accepted %s tab on remount", (label, key) => {
     const view = mount("/flashcards?tab=review&other=kept#anchor")
     fireEvent.click(screen.getByRole("tab", { name: label }))
@@ -472,7 +490,7 @@ describe("actual Flashcards generation private handoff", () => {
 
   it("cleans an old private history entry when Bob goes Back", async () => {
     setUser(2)
-    mount(["/flashcards?tab=importExport&generate_text=AlicePrivate&generate_source_title=AliceTitle", "/flashcards?tab=importExport"])
+    mount(["/flashcards?tab=create&generate_text=AlicePrivate&generate_source_title=AliceTitle", "/flashcards?tab=create"])
     await waitFor(() => expect(screen.getByTestId("flashcards-generate-text")).toHaveValue(""))
     fireEvent.click(screen.getByRole("button", { name: "Browser Back" }))
     expect(await screen.findByText(/old link contains unbound/)).toBeInTheDocument()
@@ -481,7 +499,7 @@ describe("actual Flashcards generation private handoff", () => {
   })
 
   it("preserves manual direct-entry text during same-principal token rotation", async () => {
-    mount("/flashcards?tab=importExport")
+    mount("/flashcards?tab=create")
     const input = screen.getByTestId("flashcards-generate-text")
     fireEvent.change(input, { target: { value: "Manual source" } })
     act(() => window.dispatchEvent(new CustomEvent("tldw:config-updated", { detail: { authorityChanged: false } })))

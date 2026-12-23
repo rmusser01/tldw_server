@@ -367,14 +367,14 @@ async def test_watchlists_groups_lifecycle_isolation_cycles_and_tags_list(tmp_pa
     assert unnested["name"] == "World Root"
 
     # Duplicate rename collides cleanly without leaking SQL or DB paths
-    with pytest.raises(ValueError, match="group_name_already_exists") as dup_exc:
+    with pytest.raises(ValueError, match="group_name_already_exists") as exc:
         await mod.execute_tool(
             "watchlists.groups.update",
             {"group_id": child["id"], "name": "News"},
             ctx1,
         )
-    assert "sqlite" not in str(dup_exc.value).lower()
-    assert "UPDATE " not in str(dup_exc.value)
+    assert "sqlite" not in str(exc.value).lower()
+    assert "UPDATE " not in str(exc.value)
 
     deleted = await mod.execute_tool("watchlists.groups.delete", {"group_id": child["id"]}, ctx1)
     assert deleted == {"deleted": True, "group_id": child["id"]}
@@ -540,7 +540,7 @@ def test_open_and_close_db_sqlite_and_postgres_lifecycle(
     # owns_backend=False leaves pool open
     mock_pool = MagicMock()
     fake_db = SimpleNamespace(backend=SimpleNamespace(get_pool=lambda: mock_pool))
-    mod._close_db(fake_db, False)  # type: ignore[arg-type]
+    mod._close_db(fake_db, False)  # type: ignore[arg-type]  # Pool spy models a caller-owned database.
     mock_pool.close_all.assert_not_called()
 
     # PostgreSQL content-backend mode via env opens WatchlistsDatabase.for_user,
@@ -689,6 +689,58 @@ def test_watchlists_config_bounds_and_clamping() -> None:
     )
     assert inf_mod._preview_timeout_seconds() == 8.0
     assert inf_mod._max_settings_bytes() == 16384
+
+
+async def _assert_source_deletion_and_restore(
+    mod: WatchlistsModule,
+    sid: int,
+    ctx1: SimpleNamespace,
+    ctx2: SimpleNamespace,
+    telemetry_calls: list[str],
+) -> None:
+    # Cross-user delete & restore rejected
+    with pytest.raises(ValueError, match="source_not_found"):
+        await mod.execute_tool("watchlists.sources.delete", {"source_id": sid}, ctx2)
+
+    # Reversible delete and restore
+    deleted = await mod.execute_tool("watchlists.sources.delete", {"source_id": sid}, ctx1)
+    assert deleted["deleted"] is True
+    assert deleted["source_id"] == sid
+    assert deleted["restore_expires_at"] is not None
+    assert f"delete:{sid}" in telemetry_calls
+
+    with pytest.raises(ValueError, match="source_not_found"):
+        await mod.execute_tool("watchlists.sources.get", {"source_id": sid}, ctx1)
+    with pytest.raises(ValueError, match="source_not_found"):
+        await mod.execute_tool("watchlists.sources.restore", {"source_id": sid}, ctx2)
+
+    restored = await mod.execute_tool("watchlists.sources.restore", {"source_id": sid}, ctx1)
+    assert restored["id"] == sid
+    assert set(restored["tags"]) == {"tech", "ai", "batch", "shared"}
+    assert f"restore:{sid}" in telemetry_calls
+
+    # Clearing settings on update works cleanly
+    cleared_settings = await mod.execute_tool(
+        "watchlists.sources.update", {"source_id": sid, "settings": {}}, ctx1
+    )
+    assert cleared_settings["settings"] == {}
+
+    # Restoring active source raises source_not_found; expired window raises source_restore_expired
+    with pytest.raises(ValueError, match="source_not_found"):
+        await mod.execute_tool("watchlists.sources.restore", {"source_id": sid}, ctx1)
+
+    await mod.execute_tool("watchlists.sources.delete", {"source_id": sid, "undo_window_seconds": 60}, ctx1)
+    db, owns = mod._open_db(ctx1)
+    try:
+        expired_iso = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+        db.backend.execute(
+            "UPDATE deleted_sources SET expires_at = ? WHERE source_id = ? AND user_id = ?",
+            (expired_iso, sid, "1"),
+        )
+    finally:
+        mod._close_db(db, owns)
+    with pytest.raises(ValueError, match="source_restore_expired"):
+        await mod.execute_tool("watchlists.sources.restore", {"source_id": sid}, ctx1)
 
 
 @pytest.mark.asyncio
@@ -961,49 +1013,7 @@ async def test_sources_create_list_get_merge_bulk_update_delete_restore_and_isol
     assert resumed["defer_until"] is None
     assert resumed["status"] is None
 
-    # Cross-user delete & restore rejected
-    with pytest.raises(ValueError, match="source_not_found"):
-        await mod.execute_tool("watchlists.sources.delete", {"source_id": sid}, ctx2)
-
-    # Reversible delete and restore
-    deleted = await mod.execute_tool("watchlists.sources.delete", {"source_id": sid}, ctx1)
-    assert deleted["deleted"] is True
-    assert deleted["source_id"] == sid
-    assert deleted["restore_expires_at"] is not None
-    assert f"delete:{sid}" in telemetry_calls
-
-    with pytest.raises(ValueError, match="source_not_found"):
-        await mod.execute_tool("watchlists.sources.get", {"source_id": sid}, ctx1)
-    with pytest.raises(ValueError, match="source_not_found"):
-        await mod.execute_tool("watchlists.sources.restore", {"source_id": sid}, ctx2)
-
-    restored = await mod.execute_tool("watchlists.sources.restore", {"source_id": sid}, ctx1)
-    assert restored["id"] == sid
-    assert set(restored["tags"]) == {"tech", "ai", "batch", "shared"}
-    assert f"restore:{sid}" in telemetry_calls
-
-    # Clearing settings on update works cleanly
-    cleared_settings = await mod.execute_tool(
-        "watchlists.sources.update", {"source_id": sid, "settings": {}}, ctx1
-    )
-    assert cleared_settings["settings"] == {}
-
-    # Restoring active source raises source_not_found; expired window raises source_restore_expired
-    with pytest.raises(ValueError, match="source_not_found"):
-        await mod.execute_tool("watchlists.sources.restore", {"source_id": sid}, ctx1)
-
-    await mod.execute_tool("watchlists.sources.delete", {"source_id": sid, "undo_window_seconds": 60}, ctx1)
-    db, owns = mod._open_db(ctx1)
-    try:
-        expired_iso = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
-        db.backend.execute(
-            "UPDATE deleted_sources SET expires_at = ? WHERE source_id = ? AND user_id = ?",
-            (expired_iso, sid, "1"),
-        )
-    finally:
-        mod._close_db(db, owns)
-    with pytest.raises(ValueError, match="source_restore_expired"):
-        await mod.execute_tool("watchlists.sources.restore", {"source_id": sid}, ctx1)
+    await _assert_source_deletion_and_restore(mod, sid, ctx1, ctx2, telemetry_calls)
 
     # Best-effort telemetry: failing telemetry hook never fails DB mutation
     monkeypatch.setattr(
@@ -1623,5 +1633,3 @@ async def test_watchlists_starter_lists_tool_filters_annotates_and_isolates_user
     with pytest.raises(ValueError, match="starter_lists_unavailable"):
         await mod.execute_tool("watchlists.starter_lists.list", {}, ctx1)
     clear_starter_lists_cache()
-
-

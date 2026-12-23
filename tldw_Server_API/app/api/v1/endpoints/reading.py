@@ -2,38 +2,44 @@ from __future__ import annotations
 
 import asyncio
 import html
+import io
 import json
 import os
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from functools import partial
+from uuid import uuid4
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from loguru import logger
 
 try:
-    import bleach  # type: ignore
+    import bleach
 except ImportError:  # pragma: no cover - optional dependency fallback
     bleach = None
+import tldw_Server_API.app.core.Collections.reading_import_jobs as _reading_import_jobs
+import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as _Summarization_General_Lib
+import tldw_Server_API.app.core.TTS.tts_service_v2 as _tts_service_v2
+import tldw_Server_API.app.services.outputs_service as _outputs_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     User,
     get_request_user,
     rbac_rate_limit,
     require_expected_user_if_present,
 )
-
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.Collections_DB_Deps import get_collections_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import get_job_manager
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.endpoints.items import bulk_update_items as bulk_update_items_handler
 from tldw_Server_API.app.api.v1.schemas.audio_schemas import OpenAISpeechRequest
-from tldw_Server_API.app.core.config_llm_providers import get_default_provider
 from tldw_Server_API.app.api.v1.schemas.items_schemas import ItemsBulkRequest, ItemsBulkResponse
 from tldw_Server_API.app.api.v1.schemas.reading_schemas import (
     ReadingArchiveCreateRequest,
     ReadingArchiveResponse,
+    ReadingArchiveSelectRequest,
+    ReadingArchiveSelectResponse,
     ReadingCitation,
     ReadingDeleteResponse,
     ReadingDigestOutput,
@@ -48,6 +54,7 @@ from tldw_Server_API.app.api.v1.schemas.reading_schemas import (
     ReadingImportResponse,
     ReadingItem,
     ReadingItemDetail,
+    ReadingItemsListResponse,
     ReadingNoteLinkCreateRequest,
     ReadingNoteLinkResponse,
     ReadingNoteLinksListResponse,
@@ -55,28 +62,35 @@ from tldw_Server_API.app.api.v1.schemas.reading_schemas import (
     ReadingSavedSearchListResponse,
     ReadingSavedSearchResponse,
     ReadingSavedSearchUpdateRequest,
-    ReadingItemsListResponse,
     ReadingSaveRequest,
     ReadingSummarizeRequest,
     ReadingSummaryResponse,
     ReadingTTSRequest,
     ReadingUpdateRequest,
 )
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
+from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, publish_output_text
+from tldw_Server_API.app.core.Collections.reading_copy_custody import (
+    CopyUnavailable,
+    kept_archive_metadata,
+    select_existing_archive,
+)
+from tldw_Server_API.app.core.Collections.reading_copy_custody import describe as describe_copy
 from tldw_Server_API.app.core.Collections.reading_import_jobs import (
     MAX_READING_IMPORT_BYTES,
     READING_IMPORT_DOMAIN,
     READING_IMPORT_JOB_TYPE,
     reading_import_queue,
 )
-from tldw_Server_API.app.core.Collections.output_files import OutputFileWriteError, publish_output_text
 from tldw_Server_API.app.core.Collections.reading_service import ReadingService
+from tldw_Server_API.app.core.config_llm_providers import get_default_provider
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.DB_Management.Collections_DB import (
     ContentItemNoteLinkRow,
     ContentItemRow,
     SavedSearchRow,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.feature_flags import (
     is_collections_reading_archive_controls_enabled,
     is_collections_reading_note_links_enabled,
@@ -87,9 +101,9 @@ from tldw_Server_API.app.core.Personalization.companion_activity import (
     record_reading_item_archived,
     record_reading_item_deleted,
     record_reading_item_saved,
+    record_reading_item_updated,
     record_reading_note_linked,
     record_reading_note_unlinked,
-    record_reading_item_updated,
 )
 from tldw_Server_API.app.core.TTS.tts_config import get_tts_config
 from tldw_Server_API.app.core.TTS.tts_exceptions import (
@@ -106,10 +120,6 @@ from tldw_Server_API.app.services.outputs_service import (
     _sanitize_title_for_filename,
 )
 from tldw_Server_API.app.services.reading_digest_scheduler import get_reading_digest_scheduler
-import tldw_Server_API.app.core.Collections.reading_import_jobs as _reading_import_jobs
-import tldw_Server_API.app.core.LLM_Calls.Summarization_General_Lib as _Summarization_General_Lib
-import tldw_Server_API.app.core.TTS.tts_service_v2 as _tts_service_v2
-import tldw_Server_API.app.services.outputs_service as _outputs_service
 
 READING_ARCHIVE_MAX_BYTES = int(os.getenv("READING_ARCHIVE_MAX_BYTES", str(5 * 1024 * 1024)))
 READING_ARCHIVE_RETENTION_DAYS = int(os.getenv("READING_ARCHIVE_RETENTION_DAYS", "30") or "30")
@@ -145,7 +155,9 @@ _ARCHIVE_ALLOWED_ATTRS = {
 _ARCHIVE_ALLOWED_PROTOCOLS = ["http", "https", "mailto"]
 
 
-router = APIRouter(prefix="/reading", tags=["reading"])
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+
+router = APIRouter(prefix="/reading", tags=["reading"], route_class=NotesPublicationRoute)
 
 _READING_NONCRITICAL_EXCEPTIONS = (
     AssertionError,
@@ -164,6 +176,22 @@ _READING_NONCRITICAL_EXCEPTIONS = (
     TypeError,
     UnicodeDecodeError,
     ValueError,
+)
+
+try:
+    import psycopg
+
+    _READING_DB_BACKEND_EXCEPTIONS: tuple[type[BaseException], ...] = (
+        DatabaseError,
+        sqlite3.Error,
+        psycopg.Error,
+    )
+except ImportError:
+    _READING_DB_BACKEND_EXCEPTIONS = (DatabaseError, sqlite3.Error)
+
+_READING_IMPORT_ENQUEUE_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    *_READING_NONCRITICAL_EXCEPTIONS,
+    *_READING_DB_BACKEND_EXCEPTIONS,
 )
 
 
@@ -196,10 +224,11 @@ def _derive_processing_status(row: ContentItemRow, metadata: dict[str, object]) 
 def _to_reading_item(row) -> ReadingItem:
     metadata = _parse_metadata(row)
     fetch_error = metadata.get("last_fetch_error") or metadata.get("fetch_error")
+    media_uuid = metadata.get("media_uuid")
     return ReadingItem(
         id=int(row.id),
         media_id=row.media_id,
-        media_uuid=metadata.get("media_uuid") if metadata else None,
+        media_uuid=media_uuid if isinstance(media_uuid, str) else None,
         title=row.title or "Untitled",
         url=row.url or row.canonical_url,
         canonical_url=row.canonical_url,
@@ -259,6 +288,9 @@ def _to_note_link_response(row: ContentItemNoteLinkRow) -> ReadingNoteLinkRespon
 
 
 def _ensure_note_exists_or_404(notes_db: CharactersRAGDB, note_id: str) -> None:
+    from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+    require_existing_product_owner(notes_db)
     note_data = notes_db.get_note_by_id(note_id=str(note_id))
     if not note_data:
         raise HTTPException(status_code=404, detail="note_not_found")
@@ -831,7 +863,16 @@ async def import_reading_items(
     jm: JobManager = Depends(get_job_manager),
 ) -> ReadingImportJobResponse:
     try:
-        raw = await file.read()
+        # Uploads can return short chunks. Probe one extra byte before staging.
+        remaining = MAX_READING_IMPORT_BYTES + 1
+        with io.BytesIO() as buffer:
+            while remaining > 0:
+                chunk = await file.read(min(remaining, 64 * 1024))
+                if not chunk:
+                    break
+                buffer.write(chunk)
+                remaining -= len(chunk)
+            raw = buffer.getvalue()
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("reading_import_read_failed")
         raise HTTPException(status_code=400, detail="reading_import_failed") from exc
@@ -841,11 +882,13 @@ async def import_reading_items(
         raise HTTPException(status_code=413, detail="reading_import_too_large")
 
     staged_path = None
+    job_uuid = uuid4()
     try:
         staged_path = _reading_import_jobs.stage_reading_import_file(
             user_id=current_user.id,
             filename=file.filename,
             raw_bytes=raw,
+            job_uuid=job_uuid,
         )
         payload = {
             "file_token": staged_path.name,
@@ -857,20 +900,30 @@ async def import_reading_items(
             domain=READING_IMPORT_DOMAIN,
             queue=reading_import_queue(),
             job_type=READING_IMPORT_JOB_TYPE,
+            job_uuid=job_uuid,
             payload=payload,
             owner_user_id=str(current_user.id),
             priority=5,
             max_retries=3,
         )
-    except _READING_NONCRITICAL_EXCEPTIONS as exc:
+    except _READING_IMPORT_ENQUEUE_EXCEPTIONS as exc:
         logger.error("reading_import_job_create_failed")
-        if staged_path is not None:
+        if staged_path is None:
+            raise HTTPException(status_code=500, detail="reading_import_failed") from exc
+        try:
+            job = await asyncio.to_thread(
+                jm.get_job_or_archived_by_uuid, str(job_uuid),
+                domain=READING_IMPORT_DOMAIN, owner_user_id=str(current_user.id),
+            )
+        except Exception:  # noqa: BLE001 - an ambiguous admission must retain its input
+            raise HTTPException(status_code=500, detail="reading_import_failed") from exc
+        if job is None:
             try:
-                # lgtm[py/path-injection] staged_path is produced by stage_reading_import_file under the user's import dir.
+                # The scoped Jobs lookup confirmed that this upload was never accepted.
                 staged_path.unlink(missing_ok=True)
             except OSError:
                 logger.debug("reading_import_staged_file_cleanup_failed")
-        raise HTTPException(status_code=500, detail="reading_import_failed") from exc
+            raise HTTPException(status_code=500, detail="reading_import_failed") from exc
 
     return ReadingImportJobResponse(
         job_id=int(job.get("id")),
@@ -1151,18 +1204,17 @@ async def tts_reading_item(
     if payload.stream:
         return StreamingResponse(_stream_chunks(), media_type=content_type, headers=headers)
 
-    audio_bytes = b""
+    audio_bytes = bytearray()
     try:
         async for chunk in speech_iter:
             if chunk:
-                audio_bytes += chunk
+                audio_bytes.extend(chunk)
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
         _raise_for_tts_error(exc)
 
-    audio_bytes = audio_bytes.replace(b"--final_boundary_for_non_streamed--", b"")
     if not audio_bytes:
         raise HTTPException(status_code=500, detail="reading_tts_no_audio")
-    return Response(content=audio_bytes, media_type=content_type, headers=headers)
+    return Response(content=bytes(audio_bytes), media_type=content_type, headers=headers)
 
 
 @router.patch(
@@ -1199,6 +1251,9 @@ async def update_reading_item(
         return item
     except KeyError:
         raise HTTPException(status_code=404, detail="reading_item_not_found") from None
+    except DatabaseError:
+        logger.error("reading_update_failed")
+        raise HTTPException(status_code=500, detail="reading_update_failed") from None
     except _READING_NONCRITICAL_EXCEPTIONS as exc:
         logger.error("reading_update_failed")
         raise HTTPException(status_code=400, detail="reading_update_failed") from exc
@@ -1324,10 +1379,12 @@ async def create_reading_archive(
 
     meta = {
         "item_id": row.id,
+        "item_created_at": row.created_at,
         "url": row.url,
         "canonical_url": row.canonical_url,
         "source": source,
         "format": format_value,
+        "archive_identity": describe_copy(content_bytes, "text/html" if format_value == "html" else "text/markdown"),
         "title": row.title,
     }
     register = partial(
@@ -1342,6 +1399,14 @@ async def create_reading_archive(
     )
     try:
         output_row = await asyncio.to_thread(publish_output_text, path, content, register)
+        await asyncio.to_thread(
+            service.collections.update_content_item,
+            item_id,
+            expected_item=row,
+            metadata=kept_archive_metadata(output_row.id),
+        )
+    except KeyError:
+        raise HTTPException(status_code=409, detail="reading_archive_item_changed") from None
     except OutputFileWriteError as exc:
         logger.error("reading_archive_write_failed")
         raise HTTPException(status_code=500, detail="reading_archive_write_failed") from exc
@@ -1357,6 +1422,31 @@ async def create_reading_archive(
         created_at=output_row.created_at,
         retention_until=retention_until,
         download_url=f"/api/v1/outputs/{output_row.id}/download",
+    )
+
+
+@router.post(
+    "/items/{item_id}/archive/select",
+    response_model=ReadingArchiveSelectResponse,
+    summary="Keep an existing Reading archive for this item",
+    dependencies=[Depends(rbac_rate_limit("reading.archive"))],
+)
+def select_reading_archive(
+    item_id: int,
+    payload: ReadingArchiveSelectRequest,
+    current_user: User = Depends(get_request_user),
+) -> ReadingArchiveSelectResponse:
+    db = _service_for_user(current_user).collections
+    if db.user_id != str(current_user.id):
+        raise HTTPException(status_code=403, detail="reading_archive_owner_mismatch")
+    try:
+        fields = select_existing_archive(db, item_id, payload.output_id, payload.expected_item_created_at)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="reading_item_or_archive_not_found") from None
+    except CopyUnavailable:
+        raise HTTPException(status_code=409, detail="reading_archive_selection_unavailable") from None
+    return ReadingArchiveSelectResponse(
+        output_id=payload.output_id, download_url=f"/api/v1/outputs/{payload.output_id}/download", **fields
     )
 
 
@@ -1554,7 +1644,7 @@ async def get_reading_digest_schedule(
     current_user: User = Depends(get_request_user),
 ) -> ReadingDigestScheduleResponse:
     svc = get_reading_digest_scheduler()
-    schedule = svc.get(schedule_id)
+    schedule = svc.get(schedule_id, user_id=int(current_user.id))
     if not schedule or str(schedule.user_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
     return _digest_schedule_response(schedule)
@@ -1572,7 +1662,7 @@ async def update_reading_digest_schedule(
     collections_db=Depends(get_collections_db_for_user),
 ) -> ReadingDigestScheduleResponse:
     svc = get_reading_digest_scheduler()
-    schedule = svc.get(schedule_id)
+    schedule = svc.get(schedule_id, user_id=int(current_user.id))
     if not schedule or str(schedule.user_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
     if body.cron:
@@ -1585,7 +1675,7 @@ async def update_reading_digest_schedule(
         patch["filters"] = filters_payload
     if not patch:
         return _digest_schedule_response(schedule)
-    svc.update(schedule_id, patch)
+    svc.update(schedule_id, patch, user_id=int(current_user.id))
     updated = collections_db.get_reading_digest_schedule(schedule_id)
     return _digest_schedule_response(updated)
 
@@ -1600,10 +1690,10 @@ async def delete_reading_digest_schedule(
     current_user: User = Depends(get_request_user),
 ) -> dict[str, bool]:
     svc = get_reading_digest_scheduler()
-    schedule = svc.get(schedule_id)
+    schedule = svc.get(schedule_id, user_id=int(current_user.id))
     if not schedule or str(schedule.user_id) != str(current_user.id):
         raise HTTPException(status_code=404, detail="reading_digest_schedule_not_found")
-    ok = svc.delete(schedule_id)
+    ok = svc.delete(schedule_id, user_id=int(current_user.id))
     return {"ok": bool(ok)}
 
 

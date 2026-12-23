@@ -407,7 +407,7 @@ SIGNATURES = {
         True,
     ),
     f"{SERVICE}._scrape_by_url_level": (
-        "base_url url_level max_pages summarize custom_prompt api_name api_key keywords system_prompt temperature priority custom_cookies user_agent custom_headers user_id include_external score_threshold crawl_strategy task_id summary_prompt_overrides",
+        "base_url url_level max_pages summarize custom_prompt api_name api_key keywords system_prompt temperature priority custom_cookies user_agent custom_headers user_id include_external score_threshold crawl_strategy task_id summary_prompt_overrides recursive_summarization",
         {
             "user_id": None,
             "include_external": None,
@@ -415,8 +415,9 @@ SIGNATURES = {
             "crawl_strategy": None,
             "task_id": None,
             "summary_prompt_overrides": None,
+            "recursive_summarization": False,
         },
-        ("user_id", "include_external", "score_threshold", "crawl_strategy", "task_id", "summary_prompt_overrides"),
+        ("user_id", "include_external", "score_threshold", "crawl_strategy", "task_id", "summary_prompt_overrides", "recursive_summarization"),
         True,
     ),
 }

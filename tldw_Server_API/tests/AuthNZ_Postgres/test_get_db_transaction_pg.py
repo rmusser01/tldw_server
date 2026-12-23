@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncpg
 import httpx
 import pytest
 from fastapi import Depends, FastAPI
@@ -11,6 +12,25 @@ from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.core.AuthNZ.exceptions import TransactionError
 
 pytestmark = pytest.mark.postgres
+
+
+@pytest.mark.asyncio
+async def test_read_only_transaction_keeps_snapshot_while_writer_commits(test_db_pool) -> None:
+    async with test_db_pool.transaction() as setup:
+        await setup.execute("CREATE TABLE read_snapshot_probe (value INTEGER)")
+        await setup.execute("INSERT INTO read_snapshot_probe VALUES (1)")
+
+    async with test_db_pool.transaction(read_only=True) as reader:
+        assert await reader.fetchval("SELECT current_setting('transaction_isolation')") == "repeatable read"
+        assert await reader.fetchval("SELECT value FROM read_snapshot_probe") == 1
+        async with test_db_pool.transaction() as writer:
+            await writer.execute("UPDATE read_snapshot_probe SET value = 2")
+        assert await reader.fetchval("SELECT value FROM read_snapshot_probe") == 1
+        with pytest.raises(asyncpg.ReadOnlySQLTransactionError):
+            await reader.execute("UPDATE read_snapshot_probe SET value = 3")
+
+    async with test_db_pool.acquire() as check:
+        assert await check.fetchval("SELECT value FROM read_snapshot_probe") == 2
 
 
 async def _run_request(label: str, *, fail: bool) -> None:

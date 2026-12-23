@@ -21,7 +21,8 @@ from starlette.websockets import WebSocketDisconnect
 if "torch" not in sys.modules:
     _fake_torch = types.ModuleType("torch")
     _fake_torch.__spec__ = importlib.machinery.ModuleSpec("torch", loader=None)
-    _fake_torch.Tensor = object
+    # Other suites share this stub. Matplotlib checks isinstance(value, torch.Tensor).
+    _fake_torch.Tensor = type("Tensor", (), {})
     _fake_torch.nn = SimpleNamespace(Module=object)
     sys.modules["torch"] = _fake_torch
 
@@ -88,6 +89,7 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     ConflictError,
     InputError,
 )
+from tldw_Server_API.tests.unit.test_moderation_execution_incidents import store as store
 
 _AUDIO_LABEL_TO_SAMPLE = {
     "abc": 100,
@@ -958,6 +960,47 @@ async def test_audio_chat_ws_streams_llm_and_tts(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("reason", ["deadline_exceeded", "capacity_exhausted", "size_exceeded", "worker_unavailable", "worker_crashed", "invalid_response", "cleanup_failed"])
+async def test_audio_chat_moderation_failure_never_dispatches_llm_or_emits_tts(monkeypatch, store, reason):
+    from tldw_Server_API.app.core.exception_types import ModerationExecutionError
+    from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio import stt_policy
+
+    monkeypatch.setenv("STT_REDACT_PII", "1")
+    downstream_calls = 0
+
+    def forbidden_dispatch(*args, **kwargs):
+        nonlocal downstream_calls
+        downstream_calls += 1
+        raise AssertionError("failed moderation must stop downstream dispatch")
+
+    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call_async", forbidden_dispatch)
+
+    def redact(text, *, policy, is_partial):
+        if is_partial:
+            return "safe prefix"
+        raise ModerationExecutionError(reason)
+
+    monkeypatch.setattr(stt_policy, "apply_transcript_text_policy", redact)
+    ws = DummyWebSocket([
+        {"type": "config", "stt": {"model": "parakeet"}, "llm": {"provider": "stub", "model": "stub-model"}, "tts": {"voice": "af_heart", "format": "pcm"}},
+        {"type": "audio", "data": _pcm16_audio([_AUDIO_LABEL_TO_SAMPLE["abc"]])},
+        {"type": "commit"}, {"type": "stop"},
+    ])
+    await audio.websocket_audio_chat_stream(ws, token=None)
+    assert any(frame.get("code") == "moderation_unavailable" for frame in ws.sent_json)
+    assert not any(frame.get("type") in {"full_transcript", "assistant_summary", "llm_delta", "tts_start", "tts_done", "done"} for frame in ws.sent_json)
+    assert ws.sent_bytes == []
+    assert ws.closed
+    assert ws.close_code == 1011
+    assert downstream_calls == 0
+    [item] = store.list_items()["items"]
+    assert item["context"]["reason"] == reason
+    assert item["context"]["operation"] == "redact"
+    assert item["context"]["input_chars"] == 11
+    assert "hello world" not in json.dumps(item)
+
+
+@pytest.mark.integration
 async def test_audio_chat_ws_tts_keeps_two_user_runtime_snapshots_isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1403,7 +1446,9 @@ async def test_audio_chat_ws_sync_stream_runs_off_loop_and_closes_before_runtime
     next_thread_ids: list[int] = []
     bounded_calls: list[tuple[str, float, str]] = []
     loop_thread_id = threading.get_ident()
-    real_bounded_call = audio_streaming_module.await_bounded_daemon_with_timeout
+    from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_bounded_daemon_with_timeout
+
+    real_bounded_call = await_bounded_daemon_with_timeout
 
     async def _bounded_call(
         call,
@@ -3902,7 +3947,7 @@ async def test_audio_chat_ws_quota_exceeded(monkeypatch: pytest.MonkeyPatch) -> 
         ]
     )
 
-    async def _check_minutes(uid: int, minutes: float, **_kwargs: Any) -> tuple[bool, Optional[float]]:  # noqa: ARG002
+    async def _check_minutes(uid: int, minutes: float, **_kwargs: Any) -> tuple[bool, Optional[float]]:
         return False, None
 
     monkeypatch.setattr("tldw_Server_API.app.core.Usage.audio_quota.consume_daily_minutes", _check_minutes)
@@ -3991,7 +4036,7 @@ async def test_audio_chat_ws_records_metrics(monkeypatch: pytest.MonkeyPatch) ->
 
     reg = Registry()
 
-    async def _allow_minutes(uid: int, minutes: float, **_kwargs: Any) -> tuple[bool, float]:  # noqa: ARG002
+    async def _allow_minutes(uid: int, minutes: float, **_kwargs: Any) -> tuple[bool, float]:
         return True, 10.0
 
     async def _get_tts_service():

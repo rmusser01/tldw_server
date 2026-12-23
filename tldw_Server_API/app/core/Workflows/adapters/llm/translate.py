@@ -54,17 +54,22 @@ async def run_translate_adapter(config: dict[str, Any], context: dict[str, Any])
         from tldw_Server_API.app.core.LLM_Calls.adapter_utils import ensure_app_config, resolve_provider_model
 
         system = f"You are a professional translator. Translate the user text to {target}. Preserve meaning and tone. Output only the translation."
+        source = config.get("source_language")
+        if source:
+            system += f" The source language is {source}."
+        provider = config.get("provider") or "openai"
+        model = config.get("model") or resolve_provider_model(provider, ensure_app_config())
         resp = await perform_chat_api_call_async(
-            api_provider="openai",
+            api_provider=provider,
             messages=[{"role": "user", "content": text}],
             system_message=system,
-            model=resolve_provider_model("openai", ensure_app_config()),
+            model=model,
             llm_surface="workflows.step",
         )
         out = extract_openai_content(resp)
         if not out:
-            return {"text": text, "target_lang": target, "provider": "openai", "fallback": True}
-        return {"text": out, "target_lang": target, "provider": "openai"}
+            return {"text": text, "target_lang": target, "provider": provider, "fallback": True}
+        return {"text": out, "target_lang": target, "provider": provider}
     except (LLMQuotaExceededError, LLMPolicyRefusal):
         raise
     except Exception:

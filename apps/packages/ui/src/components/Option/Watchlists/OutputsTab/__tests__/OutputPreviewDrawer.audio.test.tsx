@@ -21,6 +21,7 @@ const artifactMocks = vi.hoisted(() => ({
 
 vi.mock("@/services/watchlists-artifacts", () => ({
   fetchWatchlistArtifactBlob: (...args: unknown[]) => artifactMocks.fetchBlob(...args),
+  fetchWatchlistArtifactText: vi.fn().mockResolvedValue(""),
   createWatchlistArtifactObjectUrl: (...args: unknown[]) => artifactMocks.createUrl(...args),
   revokeWatchlistArtifactObjectUrl: (...args: unknown[]) => artifactMocks.revokeUrl(...args)
 }))
@@ -57,7 +58,9 @@ vi.mock("@/services/watchlists", () => ({
   downloadWatchlistOutputBinary: (...args: unknown[]) =>
     serviceMocks.downloadWatchlistOutputBinary(...args),
   getWatchlistRunAudio: (...args: unknown[]) =>
-    serviceMocks.getWatchlistRunAudio(...args)
+    serviceMocks.getWatchlistRunAudio(...args),
+  getWatchlistRunBriefing: vi.fn().mockResolvedValue(null),
+  retryWatchlistBriefingStage: vi.fn().mockResolvedValue({})
 }))
 
 const buildOutput = (overrides: Partial<WatchlistOutput> = {}): WatchlistOutput => ({
@@ -121,12 +124,23 @@ describe("OutputPreviewDrawer audio support", () => {
 
     expect(serviceMocks.downloadWatchlistOutput).not.toHaveBeenCalled()
     expect(await screen.findByText("Audio playback")).toBeInTheDocument()
+    expect(screen.getByTestId("output-preview-audio-skip-back")).toBeInTheDocument()
+    expect(screen.getByTestId("output-preview-audio-skip-forward")).toBeInTheDocument()
+    expect(screen.getByTestId("output-preview-audio-speed-1.5")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("output-preview-audio-speed-1.5"))
     expect(screen.getByTestId("output-preview-provenance")).toHaveTextContent(
       "Monitor #7 • Run #9 • Artifact: Audio briefing"
     )
     const audioElement = document.querySelector("audio")
     expect(audioElement).not.toBeNull()
     expect(audioElement?.getAttribute("src")).toBe("blob:audio-output")
+    expect(audioElement?.playbackRate).toBe(1.5)
+    // Download reuses already-fetched audioBlob instead of double-fetching binary
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined)
+    fireEvent.click(screen.getByRole("button", { name: "Download Daily Brief" }))
+    await waitFor(() => expect(clickSpy).toHaveBeenCalled())
+    expect(artifactMocks.fetchBlob).toHaveBeenCalledTimes(1)
+    clickSpy.mockRestore()
     const drawer = document.querySelector(".ant-drawer-content-wrapper")
     expect(drawer).not.toHaveStyle({ width: "700px" })
     expect(audioElement).toHaveClass("w-full")
@@ -187,7 +201,13 @@ describe("OutputPreviewDrawer audio support", () => {
       )
     })
 
+    // Audio tab shows a single deduplicated Review script button
+    expect(await screen.findAllByRole("button", { name: "Review script" })).toHaveLength(1)
+    // Switch to Delivery & Stages tab for audio artifacts graph & fallback metadata
+    fireEvent.click(screen.getByTestId("output-preview-tab-delivery"))
+
     expect(await screen.findByText("Audio artifacts")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Review script" })).not.toBeInTheDocument()
     expect(screen.getByText("Completed")).toBeInTheDocument()
     expect(screen.getByText("Stale")).toBeInTheDocument()
     expect(screen.getByText("Superseded by wla_new")).toBeInTheDocument()
@@ -245,11 +265,13 @@ describe("OutputPreviewDrawer audio support", () => {
     expect(await screen.findByTestId("output-preview-provenance")).toHaveTextContent(
       "Monitor #7 • Run #9 • Artifact: Markdown"
     )
+    // Report narrative renders first on the default Report tab
+    expect(await screen.findByRole("heading", { name: "Briefing" })).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("output-preview-tab-delivery"))
     expect(screen.getByText("Audio artifacts")).toBeInTheDocument()
     expect(screen.getByText("Queued")).toBeInTheDocument()
     expect(screen.getByText("Queue: workflows")).toBeInTheDocument()
     expect(screen.getByText(/task_audio_pending/)).toBeInTheDocument()
-    expect(await screen.findByText("# Briefing")).toBeInTheDocument()
   })
 
   it("merges completed live audio status into text output preview", async () => {
@@ -287,6 +309,7 @@ describe("OutputPreviewDrawer audio support", () => {
       expect(serviceMocks.getWatchlistRunAudio).toHaveBeenCalledWith(9, expect.any(AbortSignal))
     })
 
+    fireEvent.click(await screen.findByTestId("output-preview-tab-delivery"))
     expect(await screen.findByText("Completed")).toBeInTheDocument()
     expect(screen.getByText("Final mix")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Download Final mix" })).toBeEnabled()
@@ -320,6 +343,7 @@ describe("OutputPreviewDrawer audio support", () => {
       />
     )
 
+    fireEvent.click(await screen.findByTestId("output-preview-tab-delivery"))
     fireEvent.click(await screen.findByRole("button", { name: "Download Final mix" }))
     await waitFor(() => expect(downloadedName).toBe("Final mix.mp3"))
   })
@@ -399,6 +423,7 @@ describe("OutputPreviewDrawer audio support", () => {
       expect(serviceMocks.getWatchlistRunAudio).toHaveBeenCalledWith(9, expect.any(AbortSignal))
     })
 
+    fireEvent.click(await screen.findByTestId("output-preview-tab-delivery"))
     expect(await screen.findByText("Running")).toBeInTheDocument()
     expect(screen.getByText("Briefing script")).toBeInTheDocument()
     expect(screen.getByText(/Speaker B voice is still pending/)).toBeInTheDocument()
@@ -439,6 +464,7 @@ describe("OutputPreviewDrawer audio support", () => {
       expect(serviceMocks.getWatchlistRunAudio).toHaveBeenCalledTimes(1)
       await act(async () => { await vi.advanceTimersByTimeAsync(3001) })
       expect(serviceMocks.getWatchlistRunAudio).toHaveBeenCalledTimes(2)
+      fireEvent.click(screen.getByTestId("output-preview-tab-delivery"))
       expect(screen.getByText("Queue: workflows")).toBeInTheDocument()
 
       await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
@@ -536,6 +562,7 @@ describe("OutputPreviewDrawer audio support", () => {
       expect(serviceMocks.downloadWatchlistOutput).toHaveBeenCalledWith(42, expect.any(AbortSignal))
     })
 
+    fireEvent.click(await screen.findByTestId("output-preview-tab-delivery"))
     expect(await screen.findByText("Queue unavailable")).toBeInTheDocument()
     expect(screen.getByText("Fallback: workflows_queue_has_no_workers")).toBeInTheDocument()
     expect(serviceMocks.getWatchlistRunAudio).not.toHaveBeenCalled()

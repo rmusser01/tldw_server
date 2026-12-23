@@ -103,6 +103,12 @@ Remote capability reporting defaults to conservative values until `capability_ov
 
 See `TTS-DEPLOYMENT.md` for Apple Silicon smoke-test steps.
 
+### PocketTTS.cpp CLI and custom voices
+
+The CLI drains diagnostics concurrently with audio and retains at most 4 KiB without exposing the diagnostics in errors. Cancelled requests and closed streams stop and reap the child. A failed or timed-out streaming probe falls back for that request and retries on later requests.
+
+Uploaded custom voices reuse a normalized WAV in the owner's runtime directory. The cache checks the source content, conversion settings, output checksum and configured expiry. A changed upload gets a separate file while the previous revision is in use. Direct references remain transient by default.
+
 ### IndexTTS2 Adapter
 
 IndexTTS2 extends the local pipeline with expressive zero-shot voice cloning and optional emotion conditioning.
@@ -132,6 +138,15 @@ providers:
 ### EchoTTS Adapter
 
 EchoTTS provides local voice cloning with a required reference clip and optional text chunking for long inputs.
+
+Echo accepts two inference limits in request `extra_params`. Each applies to each text chunk, including streamed speech.
+
+| Parameter | Units | Range | Default |
+| --- | --- | --- | --- |
+| `sequence_length` | Output latent frames per text chunk (640 frames is about 30 seconds at 44.1 kHz) | 1–640 | 640 |
+| `num_steps` | Euler diffusion steps per synthesis pass or streaming block | 1–80 | 40 |
+
+Values outside these ranges raise a validation error before inference. The frame ceiling follows the model's training window. The step ceiling follows the upstream interface. [Echo sampler](https://github.com/jordandare/echo-tts/blob/2ed95fce62d33bf7b56f835fd9ec0f0b6fb9155e/inference.py#L291-L314) · [Echo step settings](https://github.com/jordandare/echo-tts/blob/2ed95fce62d33bf7b56f835fd9ec0f0b6fb9155e/gradio_app.py#L626-L634)
 
 - **Chunking controls** live under `extra_params` in requests (or `providers.echo_tts.extra_params` in config):
   - `chunk_text` (bool, default auto): enable/disable chunking.
@@ -638,6 +653,7 @@ The registry automatically aliases common, generic keys from your YAML to the pr
 - VibeVoice
   - Generic: `device`, `sample_rate`, `variant`, `model_path`, `model_dir`, `cache_dir`, `voices_dir`, `background_music`, `enable_singing`, `use_quantization`, `auto_cleanup`, `auto_download`, `enable_sage`, `attention_type`, `cfg_scale`, `diffusion_steps`, `temperature`, `top_p`, `top_k`, `stream_chunk_size`, `stream_buffer_size`
   - Aliased to the corresponding `vibevoice_*` fields
+  - Buffered and streamed requests apply the same sampling controls. Each generation sets the effective `diffusion_steps` (5–100, default 20) on its model before synthesis. An explicit `seed` of zero is reproducible.
 
 Notes
 - Environment variables still work and may override YAML (e.g., `OPENAI_API_KEY`, `ELEVENLABS_API_KEY`).

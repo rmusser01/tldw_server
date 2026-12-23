@@ -54,7 +54,7 @@ import type {
   ChatWorkflowTranscriptMessage,
   ChatWorkflowTranscriptRole
 } from "@/types/chat-workflows"
-import { SETTINGS_SERVER_CHAT_ID_PARAM } from "@/utils/settings-return"
+import { buildServerChatPath } from "@/hooks/chat/server-chat-route"
 
 const { Text, Title } = Typography
 const { TextArea } = Input
@@ -815,10 +815,7 @@ export const ChatWorkflowsPage: React.FC = () => {
 
     try {
       const response = await continueRunMutation.mutateAsync()
-      const params = new URLSearchParams({
-        [SETTINGS_SERVER_CHAT_ID_PARAM]: response.conversation_id
-      })
-      navigate(`${CHAT_PATH}?${params.toString()}`)
+      navigate(buildServerChatPath(response.conversation_id, CHAT_PATH))
     } catch (error) {
       notification.error({
         message: t("common:error", "Error"),

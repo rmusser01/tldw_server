@@ -504,6 +504,19 @@ describe("saved Roleplay transport authority", () => {
     expect(mocks.bgRequest).not.toHaveBeenCalled()
   })
 
+  it.each(["true", "false", undefined])("recognizes a fresh Roleplay write only from explicit replay headers (%s)", async (header) => {
+    const onFreshCompletion = vi.fn()
+    mocks.bgRequest.mockImplementationOnce(async (options) => {
+      options.onResponseHeaders?.(header ? { "idempotency-replayed": header } : {})
+      return savedReply
+    })
+    const result = await new TldwApiClient().completeCharacterChatTurn(
+      "saved-roleplay", completion, { requestScope, onFreshCompletion }
+    )
+    expect(result).toEqual(savedReply)
+    expect(onFreshCompletion).toHaveBeenCalledTimes(header === "false" ? 1 : 0)
+  })
+
   it("validates a saved completion before returning its receipt", async () => {
     mocks.bgRequest.mockResolvedValue(savedReply)
     const result = await new TldwApiClient().completeCharacterChatTurn(

@@ -18,7 +18,7 @@ from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.profile_version import VersionedUserWriteGateway
 from tldw_Server_API.app.core.AuthNZ.session_manager import SessionManager
 from tldw_Server_API.app.core.AuthNZ.exceptions import SessionError
-from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import assert_locked, lockable, unlock_token_from  # noqa: F401
+from tldw_Server_API.tests.AuthNZ_SQLite._account_lock_fixtures import assert_locked, lockable, unlock_token_from  # noqa: F401 -- Register the imported fixture for pytest discovery.
 from tldw_Server_API.tests.AuthNZ_SQLite._sessions_http_fixtures import api_key_for, bearer, login
 
 pytestmark = pytest.mark.asyncio
@@ -129,10 +129,17 @@ async def test_lock_holds_when_mail_fails(two_user_client, lockable, monkeypatch
     def _fail(self, message) -> None:
         raise smtplib.SMTPException("down")
 
+    events: list[str] = []
+
+    async def _record(event_type, **kwargs) -> None:
+        events.append(event_type.value)
+
     monkeypatch.setattr(email_service.EmailService, "_deliver_smtp_message", _fail)
+    monkeypatch.setattr(account_lock, "write_account_audit", _record)
     response = ctx.client.post(LOCK, headers=bearer(tokens))
     assert response.json() == {"locked": True, "email_sent": False, "sent_to": []}
     assert_locked(ctx.client.post(LOGIN, data={"username": "alice", "password": ctx.password}))
+    assert events == ["auth.account.locked"]
 
 
 async def test_lock_holds_when_session_revoke_fails(two_user_client, lockable, monkeypatch):

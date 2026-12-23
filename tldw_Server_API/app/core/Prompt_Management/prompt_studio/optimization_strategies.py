@@ -6,8 +6,7 @@ import random
 import secrets
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
-from typing import Any, Optional
-from uuid import uuid4
+from typing import Any, Optional, TypedDict
 
 import numpy as np
 from loguru import logger
@@ -15,15 +14,39 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import PromptStudioDatabase
 from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Logging.log_context import log_context
+from tldw_Server_API.app.core.Prompt_Management.prompt_studio.comparison_scores import (
+    CaseScores,
+    collect_evaluation_failures,
+    report_evaluation_failures,
+    reviewed_grading_mode,
+)
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
 )
 
+from .optimization_budget import OptimizationBudgetExhausted
 from .prompt_executor import PromptExecutor
 from .test_runner import TestRunner
 
 ########################################################################################################################
 # Hyperparameter Optimizer
+
+class _TestArguments(TypedDict, total=False):
+    prompt_id: int
+    test_case_id: int
+    model_config: dict[str, Any]
+    provider_credentials: ProviderCallCredentials
+    on_provider_success: Callable[[], Awaitable[None]]
+    strict_provider_errors: bool
+
+
+class _Refinement(TypedDict):
+    iteration: int
+    prompt_id: int
+    score: float
+    errors_addressed: int
+    refinement: str
+
 
 class HyperparameterOptimizer:
     """
@@ -47,6 +70,7 @@ class HyperparameterOptimizer:
             "presence_penalty": (0.0, 2.0)
         }
 
+    @report_evaluation_failures
     async def optimize(
         self,
         prompt_id: int,
@@ -69,6 +93,8 @@ class HyperparameterOptimizer:
         Returns:
             Optimization results with best parameters
         """
+        if max_iterations <= 0:
+            raise ValueError("max_iterations must be positive")
         # Populate optional context for logging/observability
         with contextlib.suppress(Exception):
             self.optimization_id = optimization_id
@@ -78,45 +104,23 @@ class HyperparameterOptimizer:
             if params_to_optimize is None:
                 params_to_optimize = ["temperature", "max_tokens", "top_p"]
 
-            # Initialize with random samples
-            observations = []
-
-            # Random exploration phase
-            for i in range(min(5, max_iterations)):
-                params = self._sample_random_params(params_to_optimize)
-                score = await self._evaluate_params(
-                    prompt_id, test_case_ids, base_model_config, params
-                )
+            observations: list[tuple[dict, float]] = []
+            for i in range(max_iterations):
+                if i < 5:
+                    params = self._sample_random_params(params_to_optimize)
+                else:
+                    params = self._get_next_params(observations, params_to_optimize)
+                with collect_evaluation_failures(trial=i + 1):
+                    score = await self._evaluate_params(
+                        prompt_id, test_case_ids, base_model_config, params
+                    )
                 observations.append((params, score))
-                logger.info("Random sample {}: score={:.3f}, params={}", i + 1, score, params)
-
-            # Bayesian optimization phase
-            best_params = observations[0][0]
-            best_score = observations[0][1]
-
-            for i in range(5, max_iterations):
-                # Use Gaussian Process to predict next point
-                next_params = self._get_next_params(observations, params_to_optimize)
-
-                # Evaluate
-                score = await self._evaluate_params(
-                    prompt_id, test_case_ids, base_model_config, next_params
-                )
-
-                observations.append((next_params, score))
-                logger.info("Iteration {}: score={:.3f}, params={}", i + 1, score, next_params)
-
-                # Update best
-                if score > best_score:
-                    best_score = score
-                    best_params = next_params
-                    logger.info("New best score: {:.3f}", best_score)
-
-                # Early stopping if converged
-                if self._has_converged(observations):
+                logger.info("Iteration {}: score={:.3f}, params={}", i + 1, score, params)
+                if i >= 5 and self._has_converged(observations):
                     logger.info("Convergence detected")
                     break
 
+            best_params, best_score = max(observations, key=lambda observation: observation[1])
             return {
                 "best_params": best_params,
                 "best_score": best_score,
@@ -127,7 +131,7 @@ class HyperparameterOptimizer:
 
     def _sample_random_params(self, params_to_optimize: list[str]) -> dict[str, Any]:
         """Sample random parameters from search space."""
-        params = {}
+        params: dict[str, int | float] = {}
 
         for param in params_to_optimize:
             if param in self.param_spaces:
@@ -200,7 +204,7 @@ class HyperparameterOptimizer:
         model_config["parameters"] = params
 
         # Run evaluation
-        scores = []
+        scores = CaseScores(prompt_id)
         for test_case_id in test_case_ids[:5]:  # Limit for speed
             result = await self.test_runner.run_single_test(
                 prompt_id=prompt_id,
@@ -208,10 +212,9 @@ class HyperparameterOptimizer:
                 model_config=model_config
             )
 
-            if result.get("success") and "scores" in result:
-                scores.append(result["scores"].get("aggregate_score", 0))
+            scores.add(test_case_id, result)
 
-        return np.mean(scores) if scores else 0.0
+        return scores.mean
 
     def _has_converged(self, observations: list[tuple[dict, float]]) -> bool:
         """Check if optimization has converged."""
@@ -220,7 +223,7 @@ class HyperparameterOptimizer:
 
         # Check if recent scores are stable
         recent_scores = [score for _, score in observations[-5:]]
-        return np.std(recent_scores) < 0.01
+        return bool(np.std(recent_scores) < 0.01)
 
 ########################################################################################################################
 # Iterative Refinement Optimizer
@@ -237,6 +240,7 @@ class IterativeRefinementOptimizer:
         self.executor = PromptExecutor(db)
         self.optimization_id: Optional[int] = None
 
+    @report_evaluation_failures
     async def optimize(
         self,
         prompt_id: int,
@@ -266,7 +270,8 @@ class IterativeRefinementOptimizer:
             logger.info("Starting iterative refinement for prompt {}", prompt_id)
 
             current_prompt_id = prompt_id
-            iteration_history = []
+            iteration_history: list[_Refinement] = []
+            partial_refinement = False
 
             for iteration in range(max_iterations):
                 logger.info(f"Refinement iteration {iteration + 1}")
@@ -274,7 +279,7 @@ class IterativeRefinementOptimizer:
                 # Run evaluation
                 test_runs = []
                 for test_case_id in test_case_ids:
-                    runner_kwargs = {
+                    runner_kwargs: _TestArguments = {
                         "prompt_id": current_prompt_id,
                         "test_case_id": test_case_id,
                         "model_config": model_config,
@@ -282,10 +287,8 @@ class IterativeRefinementOptimizer:
                     if provider_credentials is not None:
                         runner_kwargs["provider_credentials"] = provider_credentials
                     if on_provider_success is not None:
-                        runner_kwargs.update(
-                            strict_provider_errors=True,
-                            on_provider_success=on_provider_success,
-                        )
+                        runner_kwargs["strict_provider_errors"] = True
+                        runner_kwargs["on_provider_success"] = on_provider_success
                     result = await self.test_runner.run_single_test(**runner_kwargs)
                     test_runs.append(result)
 
@@ -315,13 +318,15 @@ class IterativeRefinementOptimizer:
                 )
 
                 # Evaluate refined prompt
-                new_score = await self._evaluate_prompt(
-                    new_prompt_id,
-                    test_case_ids,
-                    model_config,
-                    provider_credentials=provider_credentials,
-                    on_provider_success=on_provider_success,
-                )
+                with collect_evaluation_failures() as failures:
+                    new_score = await self._evaluate_prompt(
+                        new_prompt_id,
+                        test_case_ids,
+                        model_config,
+                        provider_credentials=provider_credentials,
+                        on_provider_success=on_provider_success,
+                    )
+                partial_refinement = bool(failures)
 
                 iteration_history.append({
                     "iteration": iteration + 1,
@@ -347,6 +352,13 @@ class IterativeRefinementOptimizer:
                 on_provider_success=on_provider_success,
             )
             final_score = iteration_history[-1]["score"] if iteration_history else initial_score
+            if partial_refinement:
+                # A partial last refinement must still beat the earlier evaluated prompts.
+                best = max(iteration_history, key=lambda item: item["score"])
+                if initial_score > best["score"]:
+                    current_prompt_id, final_score = prompt_id, initial_score
+                elif best["score"] > final_score:
+                    current_prompt_id, final_score = best["prompt_id"], best["score"]
 
             return {
                 "initial_prompt_id": prompt_id,
@@ -363,6 +375,8 @@ class IterativeRefinementOptimizer:
         errors = []
 
         for run in test_runs:
+            if reviewed_grading_mode(run) == "human_review":
+                continue
             if not run.get("success") or run.get("scores", {}).get("aggregate_score", 0) < 0.8:
                 error_info = {
                     "test_case": run.get("test_case_name"),
@@ -410,7 +424,7 @@ Suggest specific refinements to fix these errors:"""
             parameters = dict(model_config.get("parameters") or {})
             parameters.update({"temperature": 0.7, "max_tokens": 500})
             result = await self.executor._call_llm(
-                provider=str(model_config.get("provider") or "openai"),
+                provider=str(model_config.get("provider") or model_config.get("api_name") or "openai"),
                 model=str(model_config.get("model") or "gpt-3.5-turbo"),
                 prompt=refinement_prompt,
                 parameters=parameters,
@@ -424,8 +438,8 @@ Suggest specific refinements to fix these errors:"""
                 on_provider_success=on_provider_success,
             )
             return result["content"].strip()
-        except LLMPolicyRefusal:
-            raise  # a refusal is not a fallback prompt or a score
+        except (LLMPolicyRefusal, OptimizationBudgetExhausted):
+            raise
         except Exception as e:
             if on_provider_success is not None:
                 raise
@@ -445,31 +459,16 @@ Suggest specific refinements to fix these errors:"""
         base_system = prompt.get("system_prompt") or ""
         new_system = (base_system + ("\n\n" if base_system and refinement else "") + (refinement or "")).strip()
 
-        # Create new prompt
-        conn = self.db.get_connection()
-        cursor = conn.cursor()
-
-        cursor.execute("""
-            INSERT INTO prompt_studio_prompts (
-                uuid, project_id, signature_id, name, system_prompt,
-                user_prompt, version_number, parent_version_id, client_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            str(uuid4()),
+        candidate = self.db.create_prompt(
             prompt["project_id"],
-            prompt.get("signature_id"),
             f"{prompt['name']} (Refined)",
-            new_system,
-            prompt.get("user_prompt"),
-            (prompt.get("version_number") or 0) + 1,
-            base_prompt_id,
-            self.db.client_id
-        ))
-
-        new_prompt_id = cursor.lastrowid
-        conn.commit()
-
-        return new_prompt_id
+            signature_id=prompt.get("signature_id"),
+            system_prompt=new_system,
+            user_prompt=prompt.get("user_prompt"),
+            version_number=(prompt.get("version_number") or 0) + 1,
+            parent_version_id=base_prompt_id,
+        )
+        return candidate["id"]
 
     async def _evaluate_prompt(self, prompt_id: int, test_case_ids: list[int],
                               model_config: dict[str, Any],
@@ -478,10 +477,10 @@ Suggest specific refinements to fix these errors:"""
                               on_provider_success: Callable[[], Awaitable[None]] | None = None,
                               ) -> float:
         """Evaluate prompt and return average score."""
-        scores = []
+        scores = CaseScores(prompt_id)
 
         for test_case_id in test_case_ids:
-            runner_kwargs = {
+            runner_kwargs: _TestArguments = {
                 "prompt_id": prompt_id,
                 "test_case_id": test_case_id,
                 "model_config": model_config,
@@ -489,18 +488,15 @@ Suggest specific refinements to fix these errors:"""
             if provider_credentials is not None:
                 runner_kwargs["provider_credentials"] = provider_credentials
             if on_provider_success is not None:
-                runner_kwargs.update(
-                    strict_provider_errors=True,
-                    on_provider_success=on_provider_success,
-                )
+                runner_kwargs["strict_provider_errors"] = True
+                runner_kwargs["on_provider_success"] = on_provider_success
             result = await self.test_runner.run_single_test(**runner_kwargs)
 
-            if result.get("success") and "scores" in result:
-                scores.append(result["scores"].get("aggregate_score", 0))
+            scores.add(test_case_id, result)
 
-        if not scores and on_provider_success is not None:
+        if not scores.validated and on_provider_success is not None:
             raise ValueError("Optimization requires one validated baseline result")
-        return np.mean(scores) if scores else 0.0
+        return scores.mean
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
         """Get prompt from database."""
@@ -528,6 +524,7 @@ class GeneticOptimizer:
         self.test_runner = test_runner
         self.executor = PromptExecutor(db)
 
+    @report_evaluation_failures
     async def optimize(self, prompt_id: int, test_case_ids: list[int],
                        model_config: dict[str, Any],
                        population_size: int = 10,
@@ -553,7 +550,7 @@ class GeneticOptimizer:
         population = await self._initialize_population(prompt_id, population_size)
 
         best_individual = None
-        best_score = -1
+        best_score = -1.0
         generation_history = []
 
         for generation in range(generations):
@@ -679,7 +676,7 @@ Variation:"""
         prompt_id = await self._individual_to_prompt(individual, base_prompt_id)
 
         # Evaluate
-        scores = []
+        scores = CaseScores(prompt_id)
         for test_case_id in test_case_ids[:3]:  # Limit for speed
             result = await self.test_runner.run_single_test(
                 prompt_id=prompt_id,
@@ -687,10 +684,9 @@ Variation:"""
                 model_config=model_config
             )
 
-            if result.get("success") and "scores" in result:
-                scores.append(result["scores"].get("aggregate_score", 0))
+            scores.add(test_case_id, result)
 
-        return np.mean(scores) if scores else 0.0
+        return scores.mean
 
     def _tournament_select(self, fitness_scores: list[tuple[dict, float]],
                           tournament_size: int = 3) -> dict[str, Any]:
@@ -801,27 +797,14 @@ Mutated user prompt:"""
         unique_suffix = f"{int(datetime.now(timezone.utc).timestamp() * 1000)}-{secrets.randbelow(100_000):05d}"
         prompt_name = f"Genetic Prompt {unique_suffix}"
 
-        # Create prompt
-        cursor.execute("""
-            INSERT INTO prompt_studio_prompts (
-                uuid, project_id, name, system_prompt,
-                user_prompt, version_number, parent_version_id, client_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            str(uuid4()),
+        candidate = self.db.create_prompt(
             project_id,
             prompt_name,
-            individual.get("system_prompt"),
-            individual.get("user_prompt", ""),
-            1,
-            base_prompt_id,
-            self.db.client_id
-        ))
-
-        prompt_id = cursor.lastrowid
-        conn.commit()
-
-        return prompt_id
+            system_prompt=individual.get("system_prompt"),
+            user_prompt=individual.get("user_prompt", ""),
+            parent_version_id=base_prompt_id,
+        )
+        return candidate["id"]
 
     def _get_prompt(self, prompt_id: int) -> dict[str, Any]:
         """Get prompt from database."""

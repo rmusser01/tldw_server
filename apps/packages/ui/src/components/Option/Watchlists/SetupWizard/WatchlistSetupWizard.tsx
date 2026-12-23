@@ -3,6 +3,8 @@ import { Button, Input, Modal, Select } from "antd"
 import { useTranslation } from "react-i18next"
 import { useAssertCurrentWatchlistsAccount } from "@/hooks/useWatchlistsQuery"
 import { Alert } from "@/components/ui/primitives"
+import { buildWatchlistsModalChrome, useWatchlistsViewport } from "../shared"
+import { useRestoreFocusOnClose } from "../shared/focus-management"
 import {
   getWatchlistRunBriefing,
   previewWatchlistSchedule,
@@ -32,7 +34,11 @@ import {
   type PipelineWizardSourceBinding,
   type PipelineWizardDraft
 } from "../OverviewTab/pipeline-wizard-state"
-import { syncPipelineWizardSources, testPipelineWizardSources } from "../OverviewTab/pipeline-wizard-sources"
+import {
+  syncPipelineWizardSources,
+  testPipelineWizardSources,
+  type RecordCreatedSource
+} from "../OverviewTab/pipeline-wizard-sources"
 import {
   toPipelineJobCreatePayload,
   toPipelineTestJobCreatePayload
@@ -50,6 +56,7 @@ export interface WatchlistSetupCompleteResult {
   watchlist: WatchlistContainer
   sourceIds: number[]
   job?: WatchlistJob
+  openOpmlImport?: boolean
   suppressCreatedNotification?: boolean
 }
 
@@ -57,17 +64,27 @@ export interface WatchlistSetupWizardProps {
   open: boolean
   submitting?: boolean
   sources?: WatchlistSource[]
+  initialPreset?: WatchlistSetupPreset
+  initialIncludeAudio?: boolean
+  initialImportOpml?: boolean
   onCancel: () => void
   onCreateWatchlist: (payload: WatchlistCreate) => Promise<WatchlistContainer>
-  onCreateSources: (watchlistId: number, sources: WatchlistSourceCreate[]) => Promise<number[]>
+  onCreateSources: (
+    watchlistId: number,
+    newSources: WatchlistSourceCreate[],
+    recordCreated: RecordCreatedSource
+  ) => Promise<number[]>
   onUpdateSource: (sourceId: number, source: WatchlistSourceUpdate) => Promise<WatchlistSource>
   onCreateJob: (watchlistId: number, job: WatchlistJobCreate) => Promise<WatchlistJob>
   onUpdateJob: (jobId: number, job: WatchlistJobUpdate) => Promise<WatchlistJob>
   onComplete: (result: WatchlistSetupCompleteResult) => void
 }
 
-const initialValues = (): WatchlistSetupValues => ({
-  preset: "general",
+const initialValues = (
+  preset: WatchlistSetupPreset = "general",
+  includeAudioBriefing = false
+): WatchlistSetupValues => ({
+  preset,
   startMode: "sources",
   name: "",
   objective: "",
@@ -77,7 +94,7 @@ const initialValues = (): WatchlistSetupValues => ({
   sourceType: "rss",
   monitorName: "",
   reportGoal: "",
-  includeAudioBriefing: false,
+  includeAudioBriefing,
   schedulePreset: "daily"
 })
 
@@ -85,6 +102,9 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
   open,
   submitting = false,
   sources = [],
+  initialPreset = "general",
+  initialIncludeAudio = false,
+  initialImportOpml = false,
   onCancel,
   onCreateWatchlist,
   onCreateSources,
@@ -94,8 +114,10 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
   onComplete
 }) => {
   const { t } = useTranslation("watchlists")
+  useRestoreFocusOnClose(open)
+  const { isConstrained } = useWatchlistsViewport()
   const assertCurrentAccount = useAssertCurrentWatchlistsAccount()
-  const [values, setValues] = useState<WatchlistSetupValues>(() => initialValues())
+  const [values, setValues] = useState<WatchlistSetupValues>(() => initialValues(initialPreset, initialIncludeAudio))
   const [wizardStartView, setWizardStartView] = useState<"custom" | "starter_pack">("custom")
   const [pipelineDraft, setPipelineDraft] = useState<Partial<PipelineWizardDraft>>()
   const [error, setError] = useState<string | null>(null)
@@ -106,7 +128,7 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
 
   useEffect(() => {
     if (!open) return
-    setValues(initialValues())
+    setValues(initialValues(initialPreset, initialIncludeAudio))
     setWizardStartView("custom")
     watchlistRef.current = null
     setPipelineDraft(undefined)
@@ -114,7 +136,7 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
     setBusy(false)
     sourceBindingRef.current = null
     jobRef.current = null
-  }, [open])
+  }, [initialIncludeAudio, initialPreset, open])
 
   const handleStarterPackApplied = useCallback(
     (response: StarterListApplyResponse) => {
@@ -151,7 +173,12 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
       assertCurrentAccount()
       const watchlist = await ensureWatchlist()
       assertCurrentAccount()
-      onComplete({ destination: "sources", watchlist, sourceIds: [] })
+      onComplete({
+        destination: "sources",
+        watchlist,
+        sourceIds: [],
+        ...(initialImportOpml ? { openOpmlImport: true } : {})
+      })
     } catch (cause) {
       setError(
         cause instanceof Error && cause.message
@@ -168,7 +195,8 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
     setPipelineDraft({
       sourceMode: "new",
       monitorName: `${values.name.trim()} monitor`,
-      templateName: "briefing_markdown"
+      templateName: "briefing_markdown",
+      audioEnabled: Boolean(values.includeAudioBriefing)
     })
   }
 
@@ -193,8 +221,9 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
       watchlistId: watchlist.id,
       sessionKey: watchlist.id,
       binding: sourceBindingRef.current,
-      create: (payloads) => onCreateSources(watchlist.id, payloads),
-      update: onUpdateSource
+      create: (payloads, recordCreated) => onCreateSources(watchlist.id, payloads, recordCreated),
+      update: onUpdateSource,
+      savePartial: (partial) => { sourceBindingRef.current = partial }
     })
     sourceBindingRef.current = binding
     assertCurrentAccount(testOptions?.signal)
@@ -286,6 +315,7 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
           }
           onCancel()
         }}
+        onBackFromFirstStep={() => setPipelineDraft(undefined)}
         onSaveDraft={setPipelineDraft}
         onTest={testPipeline}
         onActivate={activatePipeline}
@@ -296,13 +326,21 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
   }
 
   const preset = applyWatchlistSetupPreset(values.preset)
+  const modalChrome = buildWatchlistsModalChrome(
+    isConstrained,
+    wizardStartView === "starter_pack" ? 760 : 640
+  )
   return (
     <Modal
+      rootClassName="watchlists-portal"
       open={open}
       title={t("watchlists:setupWizard.containerTitle", "Create Watchlist")}
       onCancel={onCancel}
       destroyOnHidden
-      width={wizardStartView === "starter_pack" ? 760 : 640}
+      data-testid="watchlist-setup-wizard-modal"
+      width={modalChrome.width}
+      style={modalChrome.style}
+      styles={modalChrome.styles}
       footer={
         wizardStartView === "starter_pack"
           ? null
@@ -310,38 +348,58 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
               <Button key="cancel" className="min-h-11" onClick={onCancel}>
                 {t("common:cancel", "Cancel")}
               </Button>,
-              <Button key="create-only" className="min-h-11" onClick={() => void createWithoutBriefing()} loading={busy}>
-                {t("watchlists:setupWizard.actions.createOnly", "Create without a briefing")}
+              <Button
+                key="create-only"
+                type={initialImportOpml ? "primary" : "default"}
+                className="min-h-11"
+                onClick={() => void createWithoutBriefing()}
+                loading={busy}
+              >
+                {initialImportOpml
+                  ? t("watchlists:overview.firstRun.importFeeds", "Import feeds")
+                  : t("watchlists:setupWizard.actions.createOnly", "Create without a briefing")}
               </Button>,
-              <Button key="continue" type="primary" className="min-h-11" onClick={continueToSources}>
-                {t("watchlists:setupWizard.actions.continue", "Continue to Sources")}
-              </Button>
+              !initialImportOpml ? (
+                <Button key="continue" type="primary" className="min-h-11" onClick={continueToSources}>
+                  {t("watchlists:setupWizard.actions.continue", "Continue to feeds")}
+                </Button>
+              ) : null
             ]
       }
     >
       <div className="space-y-4">
         <div
-          className="flex flex-wrap items-center gap-2"
+          className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-surface2 p-1"
           role="group"
           aria-label={t("watchlists:setupWizard.containerTitle", "Create Watchlist")}
           data-testid="setup-wizard-start-mode"
         >
-          <Button
-            type={wizardStartView === "custom" ? "primary" : "default"}
+          <button
+            type="button"
             aria-pressed={wizardStartView === "custom"}
             onClick={() => setWizardStartView("custom")}
             data-testid="setup-wizard-mode-custom"
+            className={`min-h-9 rounded-md px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+              wizardStartView === "custom"
+                ? "bg-surface text-text shadow-sm"
+                : "text-text-muted hover:text-text"
+            }`}
           >
             {t("watchlists:setupWizard.startModes.custom", "Custom Watchlist")}
-          </Button>
-          <Button
-            type={wizardStartView === "starter_pack" ? "primary" : "default"}
+          </button>
+          <button
+            type="button"
             aria-pressed={wizardStartView === "starter_pack"}
             onClick={() => setWizardStartView("starter_pack")}
             data-testid="setup-wizard-mode-starter-pack"
+            className={`min-h-9 rounded-md px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+              wizardStartView === "starter_pack"
+                ? "bg-surface text-text shadow-sm"
+                : "text-text-muted hover:text-text"
+            }`}
           >
             {t("watchlists:setupWizard.startModes.starterPack", "Start from a Starter Pack")}
-          </Button>
+          </button>
         </div>
         {wizardStartView === "starter_pack" ? (
           <StarterListsBrowser
@@ -354,16 +412,18 @@ export const WatchlistSetupWizard: React.FC<WatchlistSetupWizardProps> = ({
         ) : (
           <>
             {error && <Alert title={error} variant="error" />}
-            <p className="text-sm text-text-muted">
-              {t("watchlists:setupWizard.containerHelp", "Name it, then choose sources, schedule, format and delivery. Nothing is saved until you test or activate.")}
-            </p>
-            <Button className="min-h-11" onClick={() => {
-              const name = values.name.trim() || t("watchlists:setupWizard.dailyName", "Daily briefing")
-              updateValue("name", name)
-              setPipelineDraft({ sourceMode: "new", monitorName: name, scheduleMode: "daily", templateName: "briefing_markdown" })
-            }}>
-              {t("watchlists:setupWizard.startDaily", "Start a daily briefing")}
-            </Button>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface2/50 px-3 py-2">
+              <p className="m-0 text-sm text-text-muted">
+                {t("watchlists:setupWizard.containerHelp", "Name it, then choose feeds, schedule, format and delivery. Nothing is saved until you test or activate.")}
+              </p>
+              <Button size="small" onClick={() => {
+                const name = values.name.trim() || t("watchlists:setupWizard.dailyName", "Daily briefing")
+                updateValue("name", name)
+                setPipelineDraft({ sourceMode: "new", monitorName: name, scheduleMode: "daily", templateName: "briefing_markdown" })
+              }}>
+                {t("watchlists:setupWizard.startDaily", "Start a daily briefing")}
+              </Button>
+            </div>
             <label className="block text-sm font-medium" htmlFor="watchlist-setup-name">
               {t("watchlists:setupWizard.fields.name", "Watchlist name")}
             </label>

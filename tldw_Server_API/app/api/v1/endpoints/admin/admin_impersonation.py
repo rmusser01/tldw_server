@@ -8,12 +8,15 @@ audit traceability.
 
 from __future__ import annotations
 
-from datetime import timedelta
+import time
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
 from pydantic import BaseModel
 
+import tldw_Server_API.app.core.AuthNZ.repos.users_repo as _users_repo
+import tldw_Server_API.app.services.admin_audit_service as _admin_audit_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditEventCategory,
@@ -23,8 +26,6 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
 from tldw_Server_API.app.core.AuthNZ.account_lock import assert_account_not_locked
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-import tldw_Server_API.app.core.AuthNZ.repos.users_repo as _users_repo
-import tldw_Server_API.app.services.admin_audit_service as _admin_audit_service
 
 router = APIRouter(prefix="/impersonate", tags=["admin-impersonation"])
 
@@ -72,6 +73,8 @@ async def create_impersonation_token(
             )
 
         users_repo = await _users_repo.AuthnzUsersRepo.from_pool()
+        # The token's iat: a take-back completed after this read refuses it.
+        checked_at = datetime.fromtimestamp(int(time.time()), tz=timezone.utc)
         target_user = await users_repo.get_user_by_id(user_id)
         if not target_user:
             raise HTTPException(
@@ -109,6 +112,7 @@ async def create_impersonation_token(
                 "impersonated_by": actor_id,
                 "impersonation": True,
             },
+            issued_at=checked_at,
         )
 
         await _admin_audit_service.emit_admin_account_audit_event(

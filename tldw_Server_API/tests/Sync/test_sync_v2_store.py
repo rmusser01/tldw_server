@@ -7278,6 +7278,10 @@ def _check_revocation_survives_retry(sync_store: SyncV2Store, previously_approve
         receipt = approve("a1", user_id="user-1", dataset_id="dataset-1")
         assert approve("a1", user_id="user-1", dataset_id="dataset-1") == receipt
     revoked = sync_store.revoke_device(user_id="user-1", device_id="device-1")
-    with pytest.raises(SyncStoreError, match="revoked"):
-        approve("a1", user_id="user-1", dataset_id="dataset-1")
+    if previously_approved:
+        # The original decision stays readable; only a fresh request may reauthorize.
+        assert approve("a1", user_id="user-1", dataset_id="dataset-1") == receipt
+    else:
+        with pytest.raises(SyncStoreError, match="rejected"):
+            approve("a1", user_id="user-1", dataset_id="dataset-1")
     assert sync_store.get_device("user-1", "device-1") == revoked

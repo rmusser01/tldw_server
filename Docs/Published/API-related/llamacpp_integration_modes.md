@@ -61,6 +61,10 @@ The managed plane now stores durable llama.cpp runtime profiles. A profile is a 
 
 Profile state is persisted in `llamacpp_profiles.json` next to the active tldw config file resolved by setup configuration. Treat this as a server-owned file: use the Admin UI or `/api/v1/llamacpp/profiles*` endpoints instead of editing it while the API server is running.
 
+Use `POST /api/v1/llamacpp/profiles` to create a profile. Omit `profile_id` for a generated ID. Reusing an existing ID returns HTTP 409 and leaves the original definition intact. To change selected fields, send them to `PUT /api/v1/llamacpp/profiles/{profile_id}`.
+
+Server processes sharing a profile file coordinate writes through a sibling lock file. Leave that file in place. If concurrent edits keep changing the same profile and an update returns HTTP 409, reload it before retrying.
+
 The legacy one-server API remains a compatibility wrapper around the reserved `default` profile:
 
 - `POST /api/v1/llamacpp/start_server`
@@ -70,6 +74,13 @@ The legacy one-server API remains a compatibility wrapper around the reserved `d
 - `POST /api/v1/llamacpp/use-in-chat`
 
 Those endpoints target only the default profile. Multi-profile operators should use `/api/v1/llamacpp/profiles` for desired service definitions and `/api/v1/llamacpp/instances` for observed runtime state across all profiles.
+
+Each asset inventory, legacy model inventory, or folder preview examines at most
+`max(1000, 20 × limit)` directory entries across its configured roots, plus one
+entry to detect truncation. A response sets `scan_limited` when another distinct
+output would exceed the item cap or the directory budget prevents a complete scan.
+Matches in the examined prefix remain eligible. Explicitly registered legacy
+models remain visible even when they fill or exceed the scan cap.
 
 Profiles can reference assets discovered by the asset inventory or direct model paths that pass the configured allowlist. Local registration and folder import are the preferred ways to make files visible before profile creation. Remote download and future catalog workflows belong to the acquisition path; they do not automatically create profiles, start runtimes, or rewire Chat.
 
@@ -87,6 +98,10 @@ Local acquisition has two paths:
 2. **Import local asset folder**: `POST /api/v1/llamacpp/assets/import-folder/preview` scans a folder first and returns counts, warnings, candidate assets, and `will_persist=false`. The preview does not mutate config. `POST /api/v1/llamacpp/assets/import-folder` is the explicit confirmation step that persists the folder in the managed asset inventory.
 
 Remote acquisition is Jobs-backed. `POST /api/v1/llamacpp/assets/downloads` validates a remote GGUF download request and creates an acquisition job. The worker downloads to a partial file, enforces size/checksum validation when requested, promotes the file atomically, then registers the completed asset. A queued or running download does not appear in normal asset inventory until the worker finishes validation and registration; the WebUI refreshes assets after it observes a newly completed download job.
+
+Concurrent downloads to the same filename preserve the first complete file unless the request explicitly sets `overwrite=true`. The worker checkpoints the owning Jobs UUID, verified size, and SHA-256 before publication. After a worker interruption or a temporary registry error, a retry verifies the same local file, resumes registration or completion, and avoids another transfer. A changed or missing published file requires operator review. Cancellation after publication leaves the verified model on disk.
+
+The worker normally pins the published inode with a sibling `.published` hard link until Jobs confirms a terminal outcome. If the worker stops after Jobs commits but before cleanup, the link can remain. Operators can match the sibling’s filename token to the `acquisition_publication.stage` field in the stored Jobs payload and remove the link after confirming that job is terminal. On a volume without hard links, the worker uses an atomic no-replace rename when supported and an ownership attribute when available. A clean first attempt can also finish on a volume without attributes. If it is interrupted after publication there, the job reports `publication_ownership_unavailable` and preserves the file for manual verification. A volume with neither hard links nor an exclusive rename reports `atomic_publication_unavailable` for a new no-overwrite publication. Explicit overwrite uses the platform's atomic replacement.
 
 Acquisition is intentionally not a launch workflow. Registering, importing, or downloading an asset never creates a profile, starts a runtime, or wires the asset into Chat. Operators must still create or update a profile, start the desired runtime, and explicitly use **Use this in Chat** when they want provider-plane routing to change.
 

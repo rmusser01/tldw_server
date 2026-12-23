@@ -23,12 +23,14 @@ import {
   summarizeConversationContextPieces
 } from "./conversation-context-utils"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
+import { isExplicitRequestCancellation } from "@/services/request-events"
 import { normalizeConversationContextIdList } from "@/services/conversation-context/conversationContextSettings"
 import type {
   ConversationContextComposition,
   ConversationContextSelection
 } from "@/types/conversation-context"
 import type { ConversationContextCompositionStatus } from "@/hooks/chat/useConversationContextComposition"
+import { formatServerRequestErrorToast } from "@/utils/server-error-message"
 
 export type ConversationContextAssetOption = {
   id: number
@@ -56,7 +58,7 @@ type ConversationContextPopoverProps = {
 }
 
 const triggerBaseClass =
-  "flex min-w-[44px] sm:min-w-[104px] min-h-[44px] sm:min-h-0 h-9 items-center justify-center gap-2 rounded px-2 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+  "flex min-w-[44px] sm:min-w-[104px] min-h-[44px] sm:min-h-0 h-9 items-center justify-center gap-2 rounded px-2 text-body font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 
 const toneClass = {
   ready: "text-text-muted hover:bg-surface2 hover:text-text",
@@ -138,15 +140,15 @@ const Section = ({
   detail?: React.ReactNode
 }) => (
   <div className="border-t border-border py-2 first:border-t-0">
-    <div className="flex items-center justify-between gap-3">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <div className="flex min-w-0 items-center gap-2">
-        <span className="text-text-subtle">{icon}</span>
-        <span className="truncate text-sm font-medium text-text">{title}</span>
+        <span className="shrink-0 text-text-subtle">{icon}</span>
+        <span className="min-w-0 text-body font-medium text-text">{title}</span>
       </div>
-      <span className="shrink-0 text-xs text-text-subtle">{value}</span>
+      <span className="ml-auto min-w-0 text-right text-text-subtle">{value}</span>
     </div>
     {detail ? (
-      <div className="mt-2 text-xs text-text-subtle">{detail}</div>
+      <div className="mt-2 text-text-subtle">{detail}</div>
     ) : null}
   </div>
 )
@@ -175,10 +177,36 @@ export const ConversationContextPopover: React.FC<
     ConversationContextAssetOption[]
   >([])
   const [assetOptionsLoading, setAssetOptionsLoading] = React.useState(false)
-  const [assetOptionsError, setAssetOptionsError] = React.useState<
-    string | null
+  // The side-panel shell remounts for each account. Within it, feedback follows the chat.
+  const contextScope = React.useMemo(() => ({ chatId }), [chatId])
+  const [assetOptionsFailure, setAssetOptionsFailure] = React.useState<
+    { scope: typeof contextScope; error: unknown } | null
   >(null)
-  const [saving, setSaving] = React.useState(false)
+  const [assetSave, setAssetSave] = React.useState<
+    | { scope: typeof contextScope; status: "saving" }
+    | { scope: typeof contextScope; status: "failed"; error: unknown }
+    | null
+  >(null)
+  const currentAssetSave = assetSave?.scope === contextScope ? assetSave : null
+  const saving = currentAssetSave?.status === "saving"
+  const assetOptionsErrorText = currentAssetSave?.status === "failed"
+    ? formatServerRequestErrorToast(
+        currentAssetSave.error,
+        t("common:requestError.contextSelectionUnconfirmed", "Could not confirm the context changes."),
+        t,
+        "reviewContextSelection",
+        { connectionRecovery: "reviewContextSelection" }
+      )
+    : assetOptionsFailure?.scope === contextScope
+      ? formatServerRequestErrorToast(
+          assetOptionsFailure.error,
+          t("common:requestError.contextOptionsLoadFailed", "Could not load context options."),
+          t
+        )
+      : null
+  const assetOptionsError = assetOptionsErrorText
+    ? <span role="alert">{assetOptionsErrorText}</span>
+    : null
   const [assistantSelectOpenRequest, setAssistantSelectOpenRequest] =
     React.useState<{
       id: number
@@ -258,7 +286,7 @@ export const ConversationContextPopover: React.FC<
     if (worldBookOptions && dictionaryOptions) return
     let cancelled = false
     setAssetOptionsLoading(true)
-    setAssetOptionsError(null)
+    setAssetOptionsFailure(null)
 
     const load = async () => {
       try {
@@ -289,10 +317,8 @@ export const ConversationContextPopover: React.FC<
           )
         }
       } catch (error) {
-        if (!cancelled) {
-          setAssetOptionsError(
-            error instanceof Error ? error.message : String(error)
-          )
+        if (!cancelled && !isExplicitRequestCancellation(error)) {
+          setAssetOptionsFailure({ scope: contextScope, error })
         }
       } finally {
         if (!cancelled) setAssetOptionsLoading(false)
@@ -304,7 +330,7 @@ export const ConversationContextPopover: React.FC<
     return () => {
       cancelled = true
     }
-  }, [dictionaryOptions, open, worldBookOptions])
+  }, [contextScope, dictionaryOptions, open, worldBookOptions])
 
   const saveAssetSelection = React.useCallback(
     async (
@@ -314,18 +340,22 @@ export const ConversationContextPopover: React.FC<
       >
     ) => {
       if (!canEditAssets || !saveSelection) return
-      setSaving(true)
+      const pending = { scope: contextScope, status: "saving" } as const
+      setAssetSave(pending)
       try {
         await saveSelection(nextSelection)
       } catch (error) {
-        setAssetOptionsError(
-          error instanceof Error ? error.message : String(error)
-        )
-      } finally {
-        setSaving(false)
+        setAssetSave((current) => {
+          if (current !== pending) return current
+          return isExplicitRequestCancellation(error)
+            ? null
+            : { scope: contextScope, status: "failed", error }
+        })
+        return
       }
+      setAssetSave((current) => current === pending ? null : current)
     },
-    [canEditAssets, saveSelection]
+    [canEditAssets, contextScope, saveSelection]
   )
 
   const handleWorldBookToggle = React.useCallback(
@@ -356,7 +386,7 @@ export const ConversationContextPopover: React.FC<
   ) => {
     if (options.length === 0) {
       return (
-        <div className="text-xs text-text-subtle">
+        <div className="text-text-subtle">
           {assetOptionsLoading
             ? t("sidepanel:conversationContext.loadingAssets", "Loading...")
             : emptyLabel}
@@ -371,7 +401,7 @@ export const ConversationContextPopover: React.FC<
           return (
             <label
               key={option.id}
-              className="flex min-h-7 items-center gap-2 text-xs text-text">
+              className="flex min-h-7 items-center gap-2 text-text">
               <input
                 type="checkbox"
                 checked={checked}
@@ -388,19 +418,19 @@ export const ConversationContextPopover: React.FC<
 
   const content = (
     <div
-      className="w-[320px] max-w-[calc(100vw-32px)] p-3"
+      className="w-[320px] max-w-[calc(100vw-32px)] break-words p-3 text-caption"
       onKeyDown={(event) => {
         if (event.key === "Escape") setOpen(false)
       }}>
-      <div className="mb-3 flex items-center justify-between gap-3">
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
         <div className="flex min-w-0 items-center gap-2">
-          <Layers className="size-4 text-text-subtle" />
-          <span className="truncate text-sm font-semibold text-text">
+          <Layers className="size-4 shrink-0 text-text-subtle" />
+          <span className="min-w-0 text-body font-semibold text-text">
             {t("sidepanel:conversationContext.title", "Conversation context")}
           </span>
         </div>
         <span
-          className={`shrink-0 rounded px-2 py-0.5 text-xs ${
+          className={`ml-auto min-w-0 rounded px-2 py-0.5 ${
             readiness.tone === "ready"
               ? "bg-success/10 text-success"
               : readiness.tone === "partial" || readiness.tone === "loading"
@@ -499,13 +529,13 @@ export const ConversationContextPopover: React.FC<
       />
 
       {assetOptionsError ? (
-        <div className="border-t border-border py-2 text-xs text-error">
+        <div className="border-t border-border py-2 text-error">
           {assetOptionsError}
         </div>
       ) : null}
 
       {!hasOptionalContext && !selectedCharacterId ? (
-        <div className="border-t border-border py-2 text-xs text-text-subtle">
+        <div className="border-t border-border py-2 text-text-subtle">
           {t(
             "sidepanel:conversationContext.noOptionalContext",
             "No optional context"
@@ -515,16 +545,16 @@ export const ConversationContextPopover: React.FC<
 
       {previewSections.length > 0 ? (
         <div className="border-t border-border pt-2">
-          <div className="mb-1 text-xs font-medium text-text-subtle">
+          <div className="mb-1 text-label font-semibold uppercase text-text-subtle">
             {t("sidepanel:conversationContext.preview", "Preview")}
           </div>
           <div className="max-h-32 space-y-2 overflow-auto pr-1">
             {previewSections.map((section, index) => (
               <div key={`${section.name}-${index}`}>
-                <div className="text-xs font-medium text-text">
+                <div className="text-body font-medium text-text">
                   {section.name}
                 </div>
-                <div className="line-clamp-3 whitespace-pre-wrap text-xs text-text-subtle">
+                <div className="line-clamp-3 whitespace-pre-wrap text-text-subtle">
                   {section.content}
                 </div>
               </div>
@@ -538,7 +568,7 @@ export const ConversationContextPopover: React.FC<
           {sources.map((source) => (
             <span
               key={source}
-              className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] text-text-subtle">
+              className="rounded bg-surface2 px-1.5 py-0.5 text-text-subtle">
               {source}
             </span>
           ))}
@@ -546,7 +576,7 @@ export const ConversationContextPopover: React.FC<
       ) : null}
 
       {!chatId ? (
-        <div className="mt-2 border-t border-border pt-2 text-xs text-text-subtle">
+        <div className="mt-2 border-t border-border pt-2 text-text-subtle">
           {t(
             "sidepanel:conversationContext.unsavedChat",
             "Edits are available after the chat is created."

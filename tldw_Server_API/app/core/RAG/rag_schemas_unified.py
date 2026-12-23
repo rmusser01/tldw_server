@@ -1,7 +1,7 @@
 """Core-owned RAG models, re-exported by the API schemas package (TASK-13950.15)."""
 
 from dataclasses import asdict
-from functools import lru_cache
+from functools import cache
 from typing import Annotated, Any, Literal, Optional
 
 from loguru import logger
@@ -9,7 +9,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 
 try:
     # Pydantic v2
-    from pydantic import field_validator, model_validator  # type: ignore
+    from pydantic import field_validator, model_validator
 except Exception:
     model_validator = None  # type: ignore
     from pydantic import validator as field_validator  # type: ignore
@@ -48,7 +48,7 @@ def _warn_once(message: str) -> None:
         logger.warning(message)
 
 
-@lru_cache(maxsize=None)
+@cache
 def _field_adapter(model: type[BaseModel], name: str) -> TypeAdapter:
     field = model.model_fields[name]
     return TypeAdapter(Annotated[(field.annotation, *field.metadata)] if field.metadata else field.annotation)
@@ -128,7 +128,7 @@ class UnifiedRAGRequest(BaseModel):
 
     if model_validator is not None:
         @model_validator(mode="before")
-        def _map_legacy_min_relevance(cls, values):  # type: ignore
+        def _map_legacy_min_relevance(cls, values):
             if isinstance(values, dict) and "min_relevance_score" in values and "min_score" not in values:
                 values["min_score"] = values.get("min_relevance_score")
             return values
@@ -176,7 +176,7 @@ class UnifiedRAGRequest(BaseModel):
     # Map corpus -> index_namespace at model-level (before validation)
     if model_validator is not None:
         @model_validator(mode="before")
-        def _alias_corpus_namespace(cls, values):  # type: ignore
+        def _alias_corpus_namespace(cls, values):
             if isinstance(values, dict):
                 v = values.get("index_namespace")
                 corpus = values.get("corpus")
@@ -280,7 +280,11 @@ class UnifiedRAGRequest(BaseModel):
 
     expansion_strategies: Optional[list[str]] = Field(
         default=None,
-        description="Expansion strategies: acronym, synonym, domain, entity",
+        description=(
+            "Enable acronym, synonym, domain, entity, or semantic query expansion. "
+            "Entity expands dates, versions, and email addresses. Semantic adds a broader "
+            "WordNet concept when the corpus is installed. Defaults to acronym and synonym."
+        ),
         example=["acronym", "synonym"]
     )
 
@@ -747,6 +751,11 @@ class UnifiedRAGRequest(BaseModel):
         default=False,
         description="Generate a structured JSON verification report in the response",
         example=False,
+    )
+    answer_override: Optional[str] = Field(
+        default=None,
+        max_length=50000,
+        description="Existing answer text to verify via the claims stage when generation is disabled",
     )
 
     # ========== DOC-RESEARCHER FEATURES ==========
@@ -1675,7 +1684,7 @@ class UnifiedRAGRequest(BaseModel):
 
     if model_validator is not None:
         @model_validator(mode="after")
-        def _validate_research_loop_contract(self):  # type: ignore
+        def _validate_research_loop_contract(self):
             if bool(getattr(self, "enable_research_loop", False)) and not bool(
                 getattr(self, "enable_query_classification", False)
             ):
@@ -1685,7 +1694,7 @@ class UnifiedRAGRequest(BaseModel):
             return self
 
         @model_validator(mode="after")
-        def _apply_configured_contextual_defaults(self):  # type: ignore
+        def _apply_configured_contextual_defaults(self):
             _apply_contextual_defaults(
                 self, ("include_sibling_chunks", "sibling_window", "include_parent_document", "parent_max_tokens")
             )
@@ -2171,14 +2180,14 @@ class UnifiedBatchRequest(BaseModel):
 
     if model_validator is not None:
         @model_validator(mode="before")
-        def _map_legacy_min_relevance_batch(cls, values):  # type: ignore
+        def _map_legacy_min_relevance_batch(cls, values):
             if isinstance(values, dict) and "min_relevance_score" in values and "min_score" not in values:
                 values["min_score"] = values.get("min_relevance_score")
             return values
     # Batch: Map corpus -> index_namespace at model-level
     if model_validator is not None:
         @model_validator(mode="before")
-        def _alias_corpus_namespace_batch(cls, values):  # type: ignore
+        def _alias_corpus_namespace_batch(cls, values):
             if isinstance(values, dict):
                 v = values.get("index_namespace")
                 corpus = values.get("corpus")
@@ -2187,7 +2196,7 @@ class UnifiedBatchRequest(BaseModel):
             return values
 
         @model_validator(mode="after")
-        def _apply_configured_contextual_defaults_batch(self):  # type: ignore
+        def _apply_configured_contextual_defaults_batch(self):
             _apply_contextual_defaults(self, ("sibling_window", "include_parent_document", "parent_max_tokens"))
             return self
 

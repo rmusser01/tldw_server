@@ -147,10 +147,10 @@
     "message": "Discover Search & Context, file uploads, and advanced tools"
   },
   "playground_tools_toolsButtonTitle": {
-    "message": "Tools & Attachments"
+    "message": "More tools"
   },
   "playground_tools_toolsButtonContent": {
-    "message": "Open Search & Context, upload files, configure MCP tools, and more advanced features here."
+    "message": "More tools holds image generation, OCR for attached images, web search settings, voice settings and the raw chat view."
   },
   "playground_tools_knowledgeTitle": {
     "message": "Search & Context"
@@ -177,10 +177,10 @@
     "message": "Use Quick Ingest to add web pages, PDFs, or other content to your knowledge base for later reference."
   },
   "playground_tools_mcpTitle": {
-    "message": "MCP Tools"
+    "message": "Model tools"
   },
   "playground_tools_mcpContent": {
-    "message": "MCP (Model Context Protocol) tools let the AI interact with external services and execute actions on your behalf."
+    "message": "Model tools let the model call tools from your connected MCP servers. Choose Off, Auto or Always."
   },
   "playground_voice_label": {
     "message": "Voice Chat"
@@ -212,6 +212,30 @@
   "playground_voice_settingsContent": {
     "message": "Configure voice chat settings including the voice model, auto-send timing, and trigger phrases."
   },
+  "chatWorkspace_basics_label": {
+    "message": "Chat Workspace Basics"
+  },
+  "chatWorkspace_basics_description": {
+    "message": "Prepare workspace chat, stage sources, and check send status"
+  },
+  "chatWorkspace_basics_scopeTitle": {
+    "message": "Workspace and Assistant"
+  },
+  "chatWorkspace_basics_scopeContent": {
+    "message": "Use the active workspace from Research Workspace and choose a model in Chat before returning here. Inspector reports the workspace, model, and persona, including inherited defaults. On narrow screens, switch between Chat, Sources, and Inspector."
+  },
+  "chatWorkspace_basics_sourcesTitle": {
+    "message": "Review Staged Sources"
+  },
+  "chatWorkspace_basics_sourcesContent": {
+    "message": "Browse opens a bounded read-only preview without staging or sending. Stage adds a ready source to the next send; review it in Chat first. Ready media is sent as retrieval context. Insert summary instead adds a text list of source names and clears staging, not the source contents."
+  },
+  "chatWorkspace_basics_statusTitle": {
+    "message": "Send Status and Recovery"
+  },
+  "chatWorkspace_basics_statusContent": {
+    "message": "The status strip and Inspector show readiness, streaming, and errors. Offline or failed sends keep the current draft and staged context for retry while this page stays open. Stop cancels generation. Switching workspaces or leaving this page can discard unsent work."
+  },
   "researchWorkspace_basics_label": {
     "message": "Research Workspace Basics"
   },
@@ -231,7 +255,7 @@
     "message": "Add and select sources here. Your selected source set controls what the chat and studio use."
   },
   "researchWorkspace_basics_chatTitle": {
-    "message": "Chat Workspace"
+    "message": "Source Chat"
   },
   "researchWorkspace_basics_chatContent": {
     "message": "Ask questions against your selected sources and review grounded answers before generating outputs."
@@ -690,7 +714,7 @@
     "message": "Customize Responses"
   },
   "playground_basics_customizeContent": {
-    "message": "A system prompt guides how the assistant replies. Use chat customization controls to choose one or adjust the response; create reusable prompts in the Prompts workspace."
+    "message": "Tools holds what this chat uses: Sources, Web search, Instructions, Character, Style and Model tools, plus Interactive answer for your next message. Create reusable instructions in the Prompts workspace."
   },
   "playground_basics_newChatContentV2": {
     "message": "Start a new conversation from the sidebar or with the New chat shortcut listed in keyboard help. Saved conversations can be reopened with Find conversations. A Temporary conversation asks before you discard it."

@@ -29,6 +29,7 @@ import json
 import os
 import queue
 import smtplib
+import ssl
 import stat
 import tempfile
 import threading
@@ -43,6 +44,7 @@ from tenacity import RetryError, retry, stop_after_attempt, wait_exponential
 from tldw_Server_API.app.core.config import load_and_log_configs
 from tldw_Server_API.app.core.DB_Management.TopicMonitoring_DB import TopicAlert
 from tldw_Server_API.app.core.testing import is_explicit_pytest_runtime, is_test_mode, is_truthy
+from tldw_Server_API.app.core.Utils.coercion import parse_bool
 
 _SEVERITY_ORDER = {"info": 0, "warning": 1, "critical": 2}
 _REDACTED_VALUE = "[REDACTED]"
@@ -232,7 +234,11 @@ class NotificationService:
         self.smtp_host = os.getenv("MONITORING_NOTIFY_SMTP_HOST", (ncfg or {}).get("smtp_host", ""))
         raw_smtp_port = os.getenv("MONITORING_NOTIFY_SMTP_PORT", (ncfg or {}).get("smtp_port", "587"))
         self.smtp_port = self._coerce_int(raw_smtp_port, 587, "MONITORING_NOTIFY_SMTP_PORT")
-        self.smtp_starttls = is_truthy(os.getenv("MONITORING_NOTIFY_SMTP_STARTTLS", (ncfg or {}).get("smtp_starttls", "true")))
+        self.smtp_starttls = parse_bool(
+            os.getenv("MONITORING_NOTIFY_SMTP_STARTTLS", (ncfg or {}).get("smtp_starttls")),
+            default=True,
+            key="MONITORING_NOTIFY_SMTP_STARTTLS",
+        )
         self.smtp_user = os.getenv("MONITORING_NOTIFY_SMTP_USER", (ncfg or {}).get("smtp_user", ""))
         self.smtp_password = os.getenv("MONITORING_NOTIFY_SMTP_PASSWORD", (ncfg or {}).get("smtp_password", ""))
         self.email_from = os.getenv("MONITORING_NOTIFY_EMAIL_FROM", (ncfg or {}).get("email_from", self.smtp_user or ""))
@@ -576,7 +582,7 @@ class NotificationService:
         with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=10) as server:
             if self.smtp_starttls:
                 try:
-                    server.starttls()
+                    server.starttls(context=ssl.create_default_context())
                 except (OSError, RuntimeError, smtplib.SMTPException) as exc:
                     raise RuntimeError("SMTP STARTTLS failed") from exc
             if self.smtp_user:

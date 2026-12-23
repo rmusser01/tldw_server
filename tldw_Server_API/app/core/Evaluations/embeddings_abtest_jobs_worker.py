@@ -30,18 +30,16 @@ from typing import Any
 
 from loguru import logger
 
-from tldw_Server_API.app.core.Evaluations.embeddings_abtest_schemas import (
-    ABTestChunking,
-    EmbeddingsABTestConfig,
-)
-from tldw_Server_API.app.core.DB_Management.DB_Manager import get_content_backend_instance
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import resolve_user_id_value
+from tldw_Server_API.app.core.DB_Management.DB_Manager import get_content_backend_instance
 from tldw_Server_API.app.core.DB_Management.db_path_utils import (
     DatabasePaths,
     get_user_media_db_path,
 )
+from tldw_Server_API.app.core.DB_Management.embeddings_abtest_schemas import (
+    EmbeddingsABTestConfig,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.api import create_media_database
-from tldw_Server_API.app.core.Evaluations.identity import canonical_evaluations_user_scope
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import (
     ABTEST_JOBS_CLEANUP_TYPE,
     ABTEST_JOBS_DOMAIN,
@@ -52,13 +50,16 @@ from tldw_Server_API.app.core.Evaluations.embeddings_abtest_jobs import (
 from tldw_Server_API.app.core.Evaluations.embeddings_abtest_service import (
     EmbeddingsABTestPolicyError,
     EmbeddingsABTestRunError,
+    abtest_result_prefix,
     cleanup_abtest_resources,
     run_abtest_full,
 )
+from tldw_Server_API.app.core.Evaluations.identity import canonical_evaluations_user_scope
 from tldw_Server_API.app.core.Evaluations.unified_evaluation_service import (
     get_unified_evaluation_service_for_user,
 )
 from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
+from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 
 
 class EmbeddingsABTestJobError(RuntimeError):
@@ -67,13 +68,6 @@ class EmbeddingsABTestJobError(RuntimeError):
         self.retryable = retryable
         if backoff_seconds is not None:
             self.backoff_seconds = backoff_seconds
-
-
-def _coerce_int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return int(default)
 
 
 def _normalize_user_id(value: Any) -> str:
@@ -99,51 +93,6 @@ def _normalize_payload(raw: Any) -> dict[str, Any]:
             return {}
         return parsed if isinstance(parsed, dict) else {}
     return {}
-
-
-def _load_config_from_payload(payload: dict[str, Any]) -> dict[str, Any] | None:
-    cfg = payload.get("config")
-    if cfg is None:
-        return None
-    if isinstance(cfg, str):
-        try:
-            parsed = json.loads(cfg)
-        except json.JSONDecodeError:
-            return None
-        return parsed if isinstance(parsed, dict) else None
-    if isinstance(cfg, dict):
-        return cfg
-    return None
-
-
-def _stored_config(row: dict[str, Any], test_id: str) -> dict[str, Any]:
-    """Decode the configuration from an already authorized test."""
-    raw = row.get("config_json")
-    if raw is None:
-        raise EmbeddingsABTestJobError(f"A/B test config missing for {test_id}", retryable=False)
-    if isinstance(raw, dict):
-        return raw
-    try:
-        parsed = json.loads(raw)
-    except Exception as exc:
-        raise EmbeddingsABTestJobError(f"Failed to parse A/B config for {test_id}: {exc}", retryable=False) from exc
-    if not isinstance(parsed, dict):
-        raise EmbeddingsABTestJobError(f"A/B config is not a dict for {test_id}", retryable=False)
-    return parsed
-
-
-def _normalize_config(cfg: dict[str, Any]) -> EmbeddingsABTestConfig:
-    try:
-        if hasattr(EmbeddingsABTestConfig, "model_validate"):
-            config = EmbeddingsABTestConfig.model_validate(cfg)  # type: ignore[attr-defined]
-        else:
-            config = EmbeddingsABTestConfig.parse_obj(cfg)  # type: ignore[attr-defined]
-    except Exception as exc:
-        raise EmbeddingsABTestJobError(f"Invalid A/B config payload: {exc}", retryable=False) from exc
-
-    if getattr(config, "chunking", None) is None:
-        config.chunking = ABTestChunking(method="sentences", size=200, overlap=20, language=None)
-    return config
 
 
 def _build_media_db(user_id: str) -> Any:
@@ -183,12 +132,13 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
 
     svc = get_unified_evaluation_service_for_user(user_id_str)
     if job_type == ABTEST_JOBS_CLEANUP_TYPE:
-        cleanup_abtest_resources(
+        await asyncio.to_thread(
+            cleanup_abtest_resources,
             svc.db,
             user_id_str,
             str(test_id),
-            delete_db=True,
-            delete_idempotency=True,
+            delete_db=False,
+            delete_idempotency=False,
             created_by=user_id_str,
         )
         job_logger.info("Embeddings A/B cleanup job completed")
@@ -196,15 +146,23 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
 
     row = svc.db.get_abtest(str(test_id), created_by=user_id_str)
     if not row:
-        raise EmbeddingsABTestJobError("A/B test not found", retryable=False)
-    config_payload = _load_config_from_payload(payload)
-    if config_payload is None:
-        config_payload = _stored_config(row, str(test_id))
-    config = _normalize_config(config_payload)
+        raise EmbeddingsABTestJobError(f"A/B test not found: {test_id}")
+    raw = payload.get("config")
+    try:
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        requested = EmbeddingsABTestConfig.model_validate(raw) if raw is not None else None
+        config = svc.db.resolve_abtest_run_config(row, requested)
+    except ValueError as exc:
+        raise EmbeddingsABTestJobError(f"Invalid A/B job definition: {exc}") from exc
 
     media_db = _build_media_db(user_id_str)
+    execution_id = f"job:{job_id}" if job_id is not None else None
     try:
-        await run_abtest_full(svc.db, config, str(test_id), user_id_str, media_db)
+        await run_abtest_full(
+            svc.db, config, str(test_id), user_id_str, media_db,
+            execution_id=execution_id,
+        )
         job_logger.info("Embeddings A/B job completed")
         return {"test_id": str(test_id), "cleanup": False}
     except Exception as exc:
@@ -221,6 +179,7 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
                     "status_code": exc.status_code,
                 }
             )
+        guard = abtest_result_prefix(execution_id) if execution_id else None
         if not will_retry:
             with contextlib.suppress(Exception):
                 svc.db.set_abtest_status(
@@ -228,6 +187,7 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
                     "failed",
                     created_by=user_id_str,
                     stats_json=error_payload,
+                    score_run=guard, admit_run=True,
                 )
         else:
             with contextlib.suppress(Exception):
@@ -236,6 +196,7 @@ async def handle_abtest_job(job: dict[str, Any]) -> dict[str, Any]:
                     "running",
                     created_by=user_id_str,
                     stats_json={"last_error": str(exc), "retry_count": retry_count + 1, "max_retries": max_retries},
+                    score_run=guard, admit_run=True,
                 )
         job_logger.warning(f"Embeddings A/B job failed: {exc} (retryable={retryable}, will_retry={will_retry})")
         if isinstance(exc, EmbeddingsABTestRunError):
@@ -282,11 +243,10 @@ async def run_embeddings_abtest_jobs_worker(stop_event: asyncio.Event | None = N
 
 async def main() -> None:
     """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
     from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
-    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
-
-    register_moderation_gateway_hooks()
+    await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
     async with standalone_llm_provider_overrides():
         await run_embeddings_abtest_jobs_worker()
 

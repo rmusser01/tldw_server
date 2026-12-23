@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react"
 import {
-  Alert,
   Button,
   Checkbox,
   Empty,
@@ -8,8 +7,7 @@ import {
   Radio,
   Select,
   Spin,
-  Switch,
-  Tag
+  Switch
 } from "antd"
 import {
   ArrowLeft,
@@ -26,10 +24,12 @@ import {
   Rss,
   Search,
   Shield,
-  Sparkles,
+  Compass,
   type LucideIcon
 } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Alert } from "@/components/ui/primitives/Alert"
+import { Badge } from "@/components/ui/primitives/Badge"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import {
   useAssertCurrentWatchlistsAccount,
@@ -72,7 +72,7 @@ const PACK_ICON_MAP: Record<string, LucideIcon> = {
   newspaper: Newspaper,
   rss: Rss,
   "book-open": BookOpen,
-  sparkles: Sparkles,
+  sparkles: Compass,
   radio: RadioIcon
 }
 
@@ -346,7 +346,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
       >
         <Spin />
         <span className="text-xs text-text-muted">
-          {t("watchlists:starterLists.loading", "Loading starter feed lists...")}
+          {t("watchlists:starterLists.loading", "Loading starter packs...")}
         </span>
       </div>
     )
@@ -354,27 +354,23 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
 
   if (starterListsQuery.isError) {
     const mapped = mapWatchlistsError(starterListsQuery.error, {
-      context: t("watchlists:starterLists.errorContext", "starter feed lists"),
+      context: t("watchlists:starterLists.errorContext", "starter packs"),
       t
     })
     return (
       <div className="space-y-3">
         <Alert
-          type="error"
-          showIcon
+          variant="error"
           title={mapped.title}
-          description={mapped.description}
           data-testid="starter-lists-error"
-          action={
-            <Button
-              size="small"
-              onClick={() => void starterListsQuery.refetch()}
-              data-testid="starter-lists-retry"
-            >
-              {t("common:retry", "Retry")}
-            </Button>
-          }
-        />
+          action={{
+            label: t("common:retry", "Retry"),
+            onClick: () => void starterListsQuery.refetch(),
+            "data-testid": "starter-lists-retry"
+          }}
+        >
+          {mapped.description}
+        </Alert>
         {onCancel && (
           <div className="flex justify-end">
             <Button onClick={onCancel}>{t("common:cancel", "Cancel")}</Button>
@@ -390,7 +386,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
         <Empty
           description={t(
             "watchlists:starterLists.emptyCatalog",
-            "No starter feed lists are available."
+            "No starter packs are available."
           )}
         />
         {onCancel && (
@@ -544,7 +540,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
               className="px-0 h-auto"
               data-testid="starter-pack-back"
             >
-              {t("watchlists:starterLists.backToLists", "Back to starter lists")}
+              {t("watchlists:starterLists.backToLists", "Back to starter packs")}
             </Button>
             <div className="flex items-center gap-2">
               {renderPackIcon(selectedPack.icon)}
@@ -702,21 +698,44 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                   >
                     {t("watchlists:starterLists.timezoneLabel", "Timezone")}
                   </label>
-                  <Input
+                  <select
                     id={timezoneId}
                     disabled={applying}
                     value={timezone}
                     onChange={(event) => setTimezone(event.target.value)}
-                    placeholder={t(
-                      "watchlists:starterLists.timezonePlaceholder",
-                      "UTC"
-                    )}
                     aria-label={t(
                       "watchlists:starterLists.timezoneLabel",
                       "Timezone"
                     )}
                     data-testid="starter-pack-timezone"
-                  />
+                    className="h-8 w-full rounded-md border border-border bg-surface px-2.5 text-sm text-text focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {Array.from(
+                      new Set([
+                        timezone || "UTC",
+                        "UTC",
+                        ...((typeof Intl !== "undefined" &&
+                        typeof (Intl as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf === "function")
+                          ? (Intl as { supportedValuesOf: (key: string) => string[] }).supportedValuesOf("timeZone")
+                          : [
+                              "America/New_York",
+                              "America/Chicago",
+                              "America/Denver",
+                              "America/Los_Angeles",
+                              "Europe/London",
+                              "Europe/Berlin",
+                              "Europe/Paris",
+                              "Asia/Tokyo",
+                              "Asia/Singapore",
+                              "Australia/Sydney"
+                            ])
+                      ])
+                    ).map((tz) => (
+                      <option key={tz} value={tz}>
+                        {tz}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
             )}
@@ -791,30 +810,30 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                     </Checkbox>
                     <div className="flex flex-wrap items-center gap-1">
                       {feed.already_in_watchlist ? (
-                        <Tag color="default" className="m-0 text-xs">
+                        <Badge variant="secondary">
                           {t(
                             "watchlists:starterLists.inThisWatchlist",
                             "In this watchlist"
                           )}
-                        </Tag>
+                        </Badge>
                       ) : feed.already_subscribed ? (
-                        <Tag color="processing" className="m-0 text-xs">
+                        <Badge variant="info">
                           {t(
                             "watchlists:starterLists.inAnotherWatchlist",
                             "In another watchlist"
                           )}
-                        </Tag>
+                        </Badge>
                       ) : null}
                       {feed.paywall_free && (
-                        <Tag color="success" className="m-0 text-xs">
+                        <Badge variant="success">
                           {t(
                             "watchlists:starterLists.paywallFree",
                             "Paywall-free"
                           )}
-                        </Tag>
+                        </Badge>
                       )}
                       {feed.region && (
-                        <Tag className="m-0 text-xs">{feed.region}</Tag>
+                        <Badge variant="secondary" size="sm">{feed.region}</Badge>
                       )}
                     </div>
                   </div>
@@ -845,8 +864,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
 
         {showAllAlreadyAddedNote && (
           <Alert
-            type="info"
-            showIcon
+            variant="info"
             title={t(
               "watchlists:starterLists.allFeedsAlreadyAdded",
               "All feeds in this pack are already in this watchlist"
@@ -857,8 +875,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
 
         {applyError && (
           <Alert
-            type="error"
-            showIcon
+            variant="error"
             title={applyError}
             data-testid="starter-pack-apply-error"
           />
@@ -902,11 +919,11 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
           prefix={<Search className="h-4 w-4 text-text-muted" aria-hidden />}
           placeholder={t(
             "watchlists:starterLists.searchPlaceholder",
-            "Search starter lists or feeds..."
+            "Search starter packs or feeds..."
           )}
           aria-label={t(
             "watchlists:starterLists.searchLabel",
-            "Search starter lists"
+            "Search starter packs"
           )}
           data-testid="starter-lists-search"
         />
@@ -942,18 +959,34 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
           <Empty
             description={t(
               "watchlists:starterLists.noMatchingPacks",
-              "No starter lists match your filter."
+              "No starter packs match your filter."
             )}
           >
-            <Button
-              size="small"
-              onClick={() => {
-                setDomainFilter("all")
-                setSearchQuery("")
-              }}
-            >
-              {t("watchlists:starterLists.resetFilters", "Reset filters")}
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button
+                size="small"
+                onClick={() => {
+                  setDomainFilter("all")
+                  setSearchQuery("")
+                }}
+              >
+                {t("watchlists:starterLists.resetFilters", "Reset filters")}
+              </Button>
+              {onOpenDiscoveryChat && (
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<Compass className="h-3.5 w-3.5" aria-hidden />}
+                  onClick={onOpenDiscoveryChat}
+                  data-testid="starter-lists-empty-discover-ai"
+                >
+                  {t(
+                    "watchlists:starterLists.discoverMoreWithAi",
+                    "Discover more with AI"
+                  )}
+                </Button>
+              )}
+            </div>
           </Empty>
         </div>
       ) : (
@@ -978,7 +1011,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                         {pack.name}
                       </span>
                     </div>
-                    <Tag className="m-0 shrink-0 text-xs">
+                    <Badge variant="secondary" size="sm" className="shrink-0">
                       {t(
                         "watchlists:starterLists.feedCount",
                         pack.feed_count === 1
@@ -986,7 +1019,7 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                           : "{{count}} feeds",
                         { count: pack.feed_count }
                       )}
-                    </Tag>
+                    </Badge>
                   </div>
                   <p className="m-0 text-xs text-text-muted line-clamp-2">
                     {pack.description}
@@ -995,9 +1028,8 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
 
                 <div className="flex flex-wrap items-center gap-1 pt-1">
                   {addedCount > 0 && (
-                    <Tag
-                      color="blue"
-                      className="m-0 text-xs"
+                    <Badge
+                      variant="info"
                       data-testid={`starter-pack-added-badge-${pack.id}`}
                     >
                       {t(
@@ -1005,12 +1037,12 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
                         "{{count}} already added",
                         { count: addedCount }
                       )}
-                    </Tag>
+                    </Badge>
                   )}
                   {pack.tags.map((tag) => (
-                    <Tag key={tag} className="m-0 text-xs">
+                    <Badge key={tag} variant="secondary" size="sm">
                       {tag}
-                    </Tag>
+                    </Badge>
                   ))}
                 </div>
               </button>
@@ -1019,9 +1051,27 @@ export const StarterListsBrowser: React.FC<StarterListsBrowserProps> = ({
         </div>
       )}
 
-      {onCancel && (
-        <div className="flex justify-end pt-1">
-          <Button onClick={onCancel}>{t("common:cancel", "Cancel")}</Button>
+      {(onOpenDiscoveryChat || onCancel) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div>
+            {onOpenDiscoveryChat && (
+              <Button
+                type="link"
+                size="small"
+                icon={<Compass className="h-3.5 w-3.5" aria-hidden />}
+                onClick={onOpenDiscoveryChat}
+                data-testid="starter-lists-footer-discover-ai"
+              >
+                {t(
+                  "watchlists:starterLists.discoverMoreWithAi",
+                  "Discover more with AI"
+                )}
+              </Button>
+            )}
+          </div>
+          {onCancel && (
+            <Button onClick={onCancel}>{t("common:cancel", "Cancel")}</Button>
+          )}
         </div>
       )}
     </div>

@@ -1,3 +1,4 @@
+import sys
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -26,6 +27,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.legacy_wrappers import (
     ingest_article_to_db_new,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
+from tldw_Server_API.app.core.DB_Management.media_db.repositories import media_lookup_repository
 from tldw_Server_API.app.core.DB_Management.media_db.repositories.chunks_repository import (
     ChunksRepository,
 )
@@ -41,7 +43,14 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_reposito
 
 
 @pytest.mark.unit
-def test_media_database_add_media_with_keywords_delegates_to_media_repository(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("options", "expected_touch"),
+    [pytest.param({}, True, id="default"), pytest.param({"touch_existing": False}, False, id="replay")],
+)
+def test_media_database_add_media_with_keywords_delegates_to_media_repository(
+    monkeypatch: pytest.MonkeyPatch, options: dict[str, bool], expected_touch: bool
+) -> None:
+    """Forward normal write and MediaWiki replay behavior without changing any other arguments."""
     db = MediaDatabase(db_path=":memory:", client_id="media-delegate")
     sentinel = (321, "repo-uuid", "delegated")
     captured: dict[str, object] = {}
@@ -65,6 +74,7 @@ def test_media_database_add_media_with_keywords_delegates_to_media_repository(mo
             media_type="text",
             keywords=["alpha", "beta"],
             visibility="personal",
+            **options,
         )
 
         assert result == sentinel
@@ -83,6 +93,7 @@ def test_media_database_add_media_with_keywords_delegates_to_media_repository(mo
             "author": None,
             "ingestion_date": None,
             "overwrite": False,
+            "touch_existing": expected_touch,
             "chunk_options": None,
             "chunks": None,
             "visibility": "personal",
@@ -526,6 +537,7 @@ def test_media_source_projection_is_explicit_bounded_and_uses_current_precedence
 
         assert row == {
             "id": media_id,
+            "version": 2,
             "source_text": "short transcript",
             "source_invalid": False,
         }
@@ -596,6 +608,7 @@ def test_sqlite_media_source_projection_matches_legacy_transcript_normalization(
         assert get_latest_transcription(db, media_id) == legacy_text
         assert lookup_repo.source_projection_by_id(media_id, max_chars=100) == {
             "id": media_id,
+            "version": 2,
             "source_text": projected_text,
             "source_invalid": False,
         }
@@ -743,6 +756,7 @@ def test_sqlite_media_source_projection_marks_missing_text_valid() -> None:
 
         assert lookup_repo.source_projection_by_id(media_id, max_chars=20) == {
             "id": media_id,
+            "version": 2,
             "source_text": None,
             "source_invalid": False,
         }
@@ -827,22 +841,39 @@ def test_media_source_projection_repository_failure_is_fixed_and_redacted() -> N
 
 
 @pytest.mark.integration
-def test_media_listing_keeps_rows_with_unreadable_metadata() -> None:
-    """Deeply nested metadata does not prevent the source file from being listed."""
+def test_media_listing_keeps_rows_with_unreadable_metadata(monkeypatch) -> None:
+    """Malformed or undecodable metadata keeps its file alongside readable files."""
     db = MediaDatabase(db_path=":memory:", client_id="media-listing")
     try:
-        # Too deep for every supported CPython's JSON decoder: since 3.12 the C scanner ignores
-        # sys.getrecursionlimit() (3.12 stops near 8,000 levels; 3.14 parses 100,000).
-        depth = 1_000_000
-        media_id, _, _ = db.add_media_with_keywords(
-            title="Media with unreadable metadata",
-            content="body",
-            media_type="audio",
-            safe_metadata='{"nested":' + "[" * depth + "]" * depth + "}",
-        )
-        files, _, _, _ = MediaLookupRepository(db).paginated_files()
+        depth = sys.getrecursionlimit() + 1
+        nested = '{"nested":' + "[" * depth + "]" * depth + "}"
+        expected = {}
+        for title, raw, decoded in (
+            ("Malformed", '{"broken":', None),
+            ("Too deeply nested", nested, None),
+            ("Readable", '{"edition":2}', {"edition": 2}),
+        ):
+            media_id, _, _ = db.add_media_with_keywords(
+                title=title, content=title, media_type="audio", safe_metadata=raw
+            )
+            stored = db.execute_query("SELECT safe_metadata FROM DocumentVersions WHERE media_id=?", (media_id,))
+            assert stored.fetchone()["safe_metadata"] == raw  # nosec B101
+            expected[media_id] = decoded
 
-        assert [(row["id"], row["safe_metadata"]) for row in files] == [(media_id, None)]
+        # The native JSON decoder's nesting limit differs across supported Python versions.
+        loads = media_lookup_repository.json.loads
+        recursion_errors = []
+
+        def decode(raw):
+            if raw == nested:
+                recursion_errors.append(raw)
+                raise RecursionError("Stored metadata exceeds the decoder's nesting limit")
+            return loads(raw)
+
+        monkeypatch.setattr(media_lookup_repository, "json", SimpleNamespace(loads=decode))
+        files, _, _, _ = MediaLookupRepository(db).paginated_files()
+        assert {row["id"]: row["safe_metadata"] for row in files} == expected  # nosec B101
+        assert recursion_errors == [nested]  # nosec B101
     finally:
         db.close_connection()
 

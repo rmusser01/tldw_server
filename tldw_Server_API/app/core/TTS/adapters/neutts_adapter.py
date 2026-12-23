@@ -15,11 +15,11 @@ Reference upstream: https://github.com/neuphonic/neutts-air
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import os
 import tempfile
 from collections.abc import AsyncGenerator, Callable
-from typing import Any
+from contextlib import aclosing
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from loguru import logger
@@ -40,6 +40,9 @@ from .base import (
     TTSRequest,
     TTSResponse,
 )
+
+if TYPE_CHECKING:
+    from ..vendors.neuttsair.neutts import NeuTTSAir
 
 
 def _safe_exception_label(exc: BaseException) -> str:
@@ -65,12 +68,15 @@ class NeuTTSAdapter(TTSAdapter):
         self.codec_device: str = str(self.config.get("codec_device", "cpu"))
 
         # Will be set after init
-        self._engine = None
+        self._engine: NeuTTSAir | None = None
         # Engine calls run on worker threads; one at a time, as a llama-cpp context is not thread-safe.
         self._engine_lock = asyncio.Lock()
         self._is_quantized_model = False
         self._supports_streaming = False
         self.audio_normalizer = None
+
+    async def _cleanup_resources(self) -> None:
+        self._engine = None
 
     async def initialize(self) -> bool:
         """Initialize NeuTTS Air engine and dependencies."""
@@ -80,24 +86,26 @@ class NeuTTSAdapter(TTSAdapter):
             )
             load_lock = tts_model_load_lock(self.provider_key, f"{self.backbone_repo}:{self.codec_repo}")
             async with hold_tts_engine(load_lock) as run:
-                self._engine = await run(self._load_engine)
+                engine = await run(self._load_engine)
+                self._engine = engine
             try:
                 from ..tts_resource_manager import get_resource_manager
                 resource_manager = await get_resource_manager()
-                register_result = resource_manager.register_model(
+                await self._register_managed_model(
+                    resource_manager,
                     provider=self.provider_name.lower(),
-                    model_instance=self._engine,
-                    cleanup_callback=lambda: setattr(self, "_engine", None),
+                    model_instance=engine,
+                    cleanup_callback=self._model_slot_cleanup("_engine", self._release_evicted_model),
                     model_key=f"{self.backbone_repo}:{self.codec_repo}",
                 )
-                if asyncio.iscoroutine(register_result):
-                    await register_result
             except Exception as registration_error:
                 logger.debug(
                     "NeuTTS provider registration failed; continuing; exception_type={}",
                     _safe_exception_label(registration_error),
                 )
 
+            if self._engine is not engine:
+                return False
             # Detect capabilities from engine flags
             self._is_quantized_model = getattr(self._engine, "_is_quantized_model", False)
             self._supports_streaming = bool(self._is_quantized_model)
@@ -208,7 +216,7 @@ class NeuTTSAdapter(TTSAdapter):
                     details={"format": request.format.value},
                 )
             return TTSResponse(
-                audio_stream=self.generate_stream(request),
+                audio_stream=self._stream_with_engine(request, self._engine),
                 format=request.format,
                 sample_rate=self.sample_rate,
                 text_processed=request.text,
@@ -238,7 +246,9 @@ class NeuTTSAdapter(TTSAdapter):
             )
 
         # If ref codes not provided, use voice_reference audio to encode
-        temp_path = None
+        engine = self._engine
+        if engine is None:
+            raise TTSGenerationError("NeuTTS engine is not loaded", provider=self.provider_name)
         try:
             if ref_codes is None:
                 if not request.voice_reference:
@@ -246,14 +256,7 @@ class NeuTTSAdapter(TTSAdapter):
                         "NeuTTS requires voice_reference audio or pre-encoded ref_codes",
                         details={"hint": "pass base64 voice_reference or extra_params.ref_codes"},
                     )
-                # Write bytes to a temporary file (librosa can auto-detect format)
-                temp_fd, temp_path = tempfile.mkstemp(suffix=".wav")
-                os.close(temp_fd)
-                with open(temp_path, "wb") as f:
-                    f.write(request.voice_reference)
-                # Encode reference
-                logger.info("NeuTTS: encoding reference audio")
-                ref_codes = await self._engine_call(self._engine.encode_reference, temp_path)  # type: ignore
+                ref_codes = await self._engine_call(self._encode_reference, engine.encode_reference, request.voice_reference)
 
             if not ref_text or not isinstance(ref_text, str) or not ref_text.strip():
                 raise TTSValidationError(
@@ -263,7 +266,7 @@ class NeuTTSAdapter(TTSAdapter):
 
             # Generate waveform
             logger.info("NeuTTS: generating waveform")
-            wav = await self._engine_call(self._engine.infer, request.text, ref_codes, ref_text)  # type: ignore
+            wav = await self._engine_call(engine.infer, request.text, ref_codes, ref_text)
             # Normalize to int16
             from tldw_Server_API.app.core.TTS.streaming_audio_writer import AudioNormalizer
             normalizer = self.audio_normalizer or AudioNormalizer()
@@ -293,10 +296,6 @@ class NeuTTSAdapter(TTSAdapter):
                 provider=self.provider_name,
                 details={"error": str(e)},
             ) from e
-        finally:
-            if temp_path and os.path.exists(temp_path):
-                with contextlib.suppress(Exception):
-                    os.remove(temp_path)
 
     async def generate_stream(self, request: TTSRequest) -> AsyncGenerator[bytes, None]:
         if not await self.ensure_initialized():
@@ -326,6 +325,12 @@ class NeuTTSAdapter(TTSAdapter):
             )
             raise
 
+        async with aclosing(self._stream_with_engine(request, self._engine)) as stream:
+            async for chunk in stream:
+                yield chunk
+
+    async def _stream_with_engine(self, request: TTSRequest, engine: Any) -> AsyncGenerator[bytes, None]:
+        """Keep the selected engine even if the stream is first consumed after a reload."""
         # Resolve reference inputs
         extras = request.extra_params or {}
         ref_text = (
@@ -335,7 +340,6 @@ class NeuTTSAdapter(TTSAdapter):
         )
         ref_codes = extras.get("ref_codes")
 
-        temp_path = None
         try:
             if ref_codes is None:
                 if not request.voice_reference:
@@ -343,11 +347,7 @@ class NeuTTSAdapter(TTSAdapter):
                         "NeuTTS streaming requires voice_reference audio or pre-encoded ref_codes",
                         details={"hint": "pass base64 voice_reference or extra_params.ref_codes"},
                     )
-                temp_fd, temp_path = tempfile.mkstemp(suffix=".wav")
-                os.close(temp_fd)
-                with open(temp_path, "wb") as f:
-                    f.write(request.voice_reference)
-                ref_codes = await self._engine_call(self._engine.encode_reference, temp_path)  # type: ignore
+                ref_codes = await self._engine_call(self._encode_reference, engine.encode_reference, request.voice_reference)
 
             if not ref_text or not isinstance(ref_text, str) or not ref_text.strip():
                 raise TTSValidationError(
@@ -356,33 +356,43 @@ class NeuTTSAdapter(TTSAdapter):
                 )
 
             # Set up streaming writer for target format
-            from tldw_Server_API.app.core.TTS.streaming_audio_writer import StreamingAudioWriter
+            from tldw_Server_API.app.core.TTS.streaming_audio_writer import AudioNormalizer, StreamingAudioWriter
+            from tldw_Server_API.app.core.TTS.waveform_streamer import stream_audio_chunks
             writer = StreamingAudioWriter(
                 format=request.format.value,
                 sample_rate=self.sample_rate,
                 channels=1,
             )
+            normalizer = self.audio_normalizer or AudioNormalizer()
             chunk_idx = 0
             try:
-                # The generator drives the engine between chunks, so the stream holds the lock until it ends.
-                async with hold_tts_engine(self._engine_lock) as run:
-                    chunks = self._engine.infer_stream(request.text, ref_codes, ref_text)  # type: ignore
-                    done = object()
+                chunks = None
+                done = object()
+
+                def next_chunk():
+                    nonlocal chunks
+                    if chunks is None:
+                        chunks = engine.infer_stream(request.text, ref_codes, ref_text)
+                    return next(chunks, done)
+
+                def close_chunks():
+                    close = getattr(chunks, "close", None)
+                    if close is not None:
+                        close()
+
+                async with hold_tts_engine(self._engine_lock, close=close_chunks) as run:
                     while True:
-                        chunk = await run(next, chunks, done)
+                        chunk = await run(next_chunk)
                         if chunk is done:
                             break
                         if chunk is None or len(chunk) == 0:
                             continue
                         chunk_idx += 1
-                        # Normalize float32 -> int16, then encode
-                        normalized = self.audio_normalizer.normalize(chunk, target_dtype=np.int16)
-                        encoded = writer.write_chunk(normalized)
-                        if encoded:
+                        normalized = normalizer.normalize(chunk, target_dtype=np.int16)
+                        async for encoded in stream_audio_chunks(writer, normalized):
                             yield encoded
                 # Finalize
-                final_bytes = writer.write_chunk(finalize=True)
-                if final_bytes:
+                async for final_bytes in stream_audio_chunks(writer, finalize=True):
                     yield final_bytes
                 logger.info(f"NeuTTS streamed {chunk_idx} chunks")
             finally:
@@ -400,10 +410,14 @@ class NeuTTSAdapter(TTSAdapter):
                 provider=self.provider_name,
                 details={"error": str(e)},
             ) from e
-        finally:
-            if temp_path and os.path.exists(temp_path):
-                with contextlib.suppress(Exception):
-                    os.remove(temp_path)
+
+    @staticmethod
+    def _encode_reference(encode: Callable[[str], Any], audio: bytes) -> Any:
+        """Keep the reference on disk until the native worker finishes reading it."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "reference.wav"
+            path.write_bytes(audio)
+            return encode(str(path))
 
     async def _engine_call(self, func: Callable[..., Any], *args: Any) -> Any:
         """Run one engine call on a worker thread, holding the engine lock until it returns."""

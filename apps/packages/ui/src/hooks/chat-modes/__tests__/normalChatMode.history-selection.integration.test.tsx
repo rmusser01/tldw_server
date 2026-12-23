@@ -42,7 +42,7 @@ const storage = vi.hoisted(() => {
     beforeHistoryAdd: undefined as (() => Promise<void>) | undefined,
     beforeMessageAdd: undefined as (() => Promise<void>) | undefined
   }
-  for (const name of ["chatHistories", "messages", "userSettings", "sessionFiles", "compareStates", "historySelections", "historyProjections", "forkOperations", "modelNickname", "prompts", "searchTokens"]) {
+  for (const name of ["chatHistories", "messages", "userSettings", "sessionFiles", "compareStates", "chatToolStates", "historySelections", "historyProjections", "forkOperations", "modelNickname", "prompts", "searchTokens"]) {
     const rows = new Map<string, Row>()
     const key = (row: Row) => JSON.stringify(name === "historySelections"
       ? [row.profile_id, row.client_session_id, row.owner_key, row.conversation_id]
@@ -118,11 +118,11 @@ vi.mock("@/models", async () => {
       const actual = await vi.importActual<typeof import("@/models")>("@/models")
       return actual.pageAssistModel(options as unknown as Parameters<typeof actual.pageAssistModel>[0])
     }
-    return new ChatTldw({ ...options, streaming: true, apiProvider: "openai", supportsMultimodal: preparation.multimodal })
+    return new ChatTldw({ ...options, streaming: true, apiProvider: preparation.apiProvider, supportsMultimodal: preparation.multimodal })
   } }
 })
 
-const preparation = vi.hoisted(() => ({ beforeModel: vi.fn(), defaultPrompt: vi.fn(async () => ""), multimodal: false, realFactory: false }))
+const preparation = vi.hoisted(() => ({ beforeModel: vi.fn(), defaultPrompt: vi.fn(async () => ""), multimodal: false, realFactory: false, apiProvider: "openai" }))
 
 import { normalChatMode } from "../normalChatMode"
 import { ragMode } from "../ragMode"
@@ -375,6 +375,7 @@ beforeEach(async () => {
   preparation.beforeModel.mockReset()
   preparation.multimodal = false
   preparation.realFactory = false
+  preparation.apiProvider = "openai"
   preparation.defaultPrompt.mockReset().mockResolvedValue("")
   resetHistoryTurnRegistry()
   useStoreChatModelSettings.getState().reset()
@@ -1253,6 +1254,7 @@ describe("normal Chat owned history creation and H1 admission", () => {
   })
 
   it("continues a verified linked document through ragMode", async () => {
+    const persist = vi.fn(saveMessageOnSuccess)
     const target = { mediaId: 77, mediaUuid: "b679f16d-b053-4f9d-9f39-a6153d2d3cab" }
     const citation = { media_uuid: target.mediaUuid, title: "Sample PDF", excerpt: "A quoted passage.", page: 2 }
     const definitions = Object.fromEntries(["chat.rag.answer", "chat.rag.question_rewrite"].map(id => [id, {
@@ -1278,13 +1280,14 @@ describe("normal Chat owned history creation and H1 admission", () => {
     })
     await act(async () => {
       await expect(send(mounted.result.current, {
-        serverChatId: newServerId, documentRag: true, snapshot: { ...snapshot(), definitions }
+        serverChatId: newServerId, documentRag: true, saveOnSuccess: persist, snapshot: { ...snapshot(), definitions }
       })).resolves.toEqual({ status: "submitted" })
     })
     expect(capture.mock.calls[0][2]).toMatchObject({ documentTarget: target })
     expect(retrieve.mock.calls[0][1]).toMatchObject({ include_media_ids: [target.mediaId], sources: ["media_db"] })
     expect(write.mock.calls[0][1]).toMatchObject({ tldw_history_branch: false })
     expect(write.mock.calls[0][2]).toMatchObject({ documentTarget: target })
+    expect(persist.mock.calls[0][0].assistantMetadataExtra).toEqual({ document_chat_sources_v1: [citation] })
     expect(write.mock.calls[1][1]).toMatchObject({ document_chat_sources_v1: [citation] })
     mounted.unmount()
   })
@@ -3479,6 +3482,7 @@ describe("real full and compact Scene consumers across persistence and steering"
       draftAccount,
       receipts,
       acceptedLoads,
+      notification,
       get selection() {
         return selection
       },
@@ -3779,6 +3783,81 @@ describe("real full and compact Scene consumers across persistence and steering"
     }
   })
 
+  // W8-4: a Stop the user asked for is not a scope change; an account switch still is.
+  const stopDuringRead = async (
+    boundary: "selection read" | "branch read",
+    check: (consumer: ReturnType<typeof mountConsumer>, outcome: ChatSubmitResult | void) => void,
+    accountSwitch?: AbortController
+  ) => {
+    const scoped = accountSwitch
+      ? { ...answerSnapshot(), scopeInvalidatedSignal: accountSwitch.signal }
+      : answerSnapshot()
+    vi.spyOn(servicePrompts, "loadServicePromptSnapshot").mockImplementation(async (_ids, options) =>
+      ({ ...scoped, scopeSignal: options!.signal! }))
+    declareNativeMirrorTransport(false)
+    const initialConnection = useConnectionStore.getState().state
+    useConnectionStore.setState({ state: { ...initialConnection, isConnected: true,
+      phase: ConnectionPhase.CONNECTED, mode: "normal", offlineBypass: false } })
+    const consumer = mountConsumer("full", scoped)
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    try {
+      await act(async () => {
+        const first = await consumer.mounted.result.current.onSubmit({ message: "First question", image: "" })
+        expect(normalizeChatSubmitResult(first)).toEqual({ status: "submitted" })
+      })
+      let entered!: () => void
+      const reading = new Promise<void>(resolve => { entered = resolve })
+      if (boundary === "selection read") {
+        const read = vi.mocked(tldwClient.captureHistorySelection).getMockImplementation()!
+        vi.mocked(tldwClient.captureHistorySelection).mockImplementation(async (...args) => {
+          entered()
+          await held
+          return read(...args)
+        })
+      } else {
+        vi.spyOn(tldwClient, "getOpenAPISpec").mockImplementation(async () => {
+          entered()
+          await held
+          return null as never
+        })
+      }
+      vi.mocked(tldwChat.streamMessage).mockClear()
+      let pending!: Promise<ChatSubmitResult | void>
+      act(() => { pending = consumer.mounted.result.current.onSubmit({ message: "Second question", image: "" }) })
+      await Promise.race([reading, pending.then(result => {
+        throw new Error("Send settled before its read: " + JSON.stringify(result))
+      })])
+      let outcome: ChatSubmitResult | void
+      await act(async () => {
+        accountSwitch?.abort()
+        consumer.mounted.result.current.stopStreamingRequest()
+        release()
+        outcome = await pending
+      })
+      check(consumer, outcome!)
+      expect(tldwChat.streamMessage).not.toHaveBeenCalled()
+    } finally {
+      release()
+      consumer.unmount()
+      useConnectionStore.setState({ state: initialConnection })
+    }
+  }
+
+  it.each(["selection read", "branch read"] as const)("a Stop during the turn's %s is quiet", async boundary => {
+    await stopDuringRead(boundary, (consumer, outcome) => {
+      expect(consumer.notification.error).not.toHaveBeenCalled()
+      // Skipped, so the composer gets the unsent question back.
+      expect(normalizeChatSubmitResult(outcome).status).toBe("skipped")
+    })
+  })
+
+  it("an account switch during the selection read still reports, Stop or not", async () => {
+    await stopDuringRead("selection read", consumer => {
+      expect(consumer.notification.error).toHaveBeenCalled()
+    }, new AbortController())
+  })
+
   it.each((["full", "compact"] as const).flatMap(surface =>
     (["complete", "duplicate", "provider partial", "drop after saved", "missing admission", "missing final", "foreign CID", "foreign user", "conflicting admission", "conflicting final", "final before admission", "Stop before admission", "Stop after admission"] as const)
       .map(boundary => ({ surface, boundary }))))(
@@ -3865,7 +3944,15 @@ describe("real full and compact Scene consumers across persistence and steering"
           expect(recovery).toMatchObject({ persistence: "server" })
           expect(recovery?.settled_message_id).toBeUndefined()
           // An uncertain server outcome must remain visible in guarded recovery.
-          if (stopped) expect(recovery?.stopped_before_reply).toBeUndefined()
+          if (stopped) {
+            expect(recovery?.stopped_before_reply).toBeUndefined()
+            // The saved input and the unconfirmed reply are separate decisions.
+            const stoppedResult = normalizeChatSubmitResult(result!)
+            if (boundary === "Stop after admission")
+              expect(stoppedResult).toMatchObject({ status: "skipped", questionKept: true })
+            else
+              expect(stoppedResult).not.toHaveProperty("questionKept")
+          }
           expect(getServerChatSaveStatus(newServerId)).toBe("unconfirmed")
         }
       } finally { consumer.unmount(); useConnectionStore.setState({ state: initialConnection }) }
@@ -7375,4 +7462,111 @@ it.each(["navigation", "selection"])("a no-output provider failure does not move
   } finally {
     mounted.unmount()
   }
+})
+
+describe("0-token historyTurn provider failures preserve provider and recovery action", () => {
+  it("persists failure_provider for a local 502 provider_unavailable failure and renders its live endpoint origin", async () => {
+    vi.spyOn(tldwClient, "initialize").mockResolvedValue(undefined as never)
+    vi.spyOn(tldwClient, "getProviders").mockResolvedValue({
+      providers: [
+        { name: "ollama", type: "local", endpoint: "http://127.0.0.1:11434/v1/chat/completions" }
+      ]
+    } as never)
+
+    preparation.apiProvider = "ollama"
+    const mounted = renderHook(() => useHistorySelection())
+    vi.mocked(tldwChat.streamMessage).mockImplementationOnce(async function* () {
+      const err = Object.assign(new Error("Bad Gateway"), {
+        status: 502,
+        details: { detail: { error_code: "provider_unavailable" } }
+      })
+      yield await Promise.reject(err)
+    })
+    const queryClient = new QueryClient()
+    try {
+      await act(async () => {
+        expect((await send(mounted.result.current, { model: "gemma3:1b" })).status).toBe("failed")
+      })
+      const current = mounted.result.current.getCurrent()
+      const [recovery] = await loadHistoryTurnRecoveries(current.bookmarkScope!, current.view!)
+      expect(recovery?.turn).toMatchObject({
+        state: "accepted_unsent",
+        result_text: "",
+        failure_provider: "ollama",
+        failure_action: "open-model-selector"
+      })
+      expect(JSON.stringify(recovery?.turn)).not.toContain("11434")
+
+      const review = render(
+        <QueryClientProvider client={queryClient}>
+          <HistorySelectionReview selection={mounted.result.current} />
+        </QueryClientProvider>
+      )
+      try {
+        fireEvent.click(screen.getByText("Earlier messages to review (1)"))
+        expect(await screen.findByText("http://127.0.0.1:11434")).toBeVisible()
+        expect(screen.getByRole("button", { name: "Switch model" })).toBeVisible()
+      } finally {
+        review.unmount()
+      }
+    } finally {
+      mounted.unmount()
+      queryClient.clear()
+    }
+  })
+
+  it("persists open-model-settings for a 0-token provider credential refusal and dispatches model settings", async () => {
+    vi.spyOn(tldwClient, "initialize").mockResolvedValue(undefined as never)
+    vi.spyOn(tldwClient, "getProviders").mockResolvedValue({
+      providers: [
+        { name: "openai", type: "commercial", endpoint: "https://api.openai.com/v1" }
+      ]
+    } as never)
+
+    preparation.apiProvider = "openai"
+    const mounted = renderHook(() => useHistorySelection())
+    vi.mocked(tldwChat.streamMessage).mockImplementationOnce(async function* () {
+      const err = Object.assign(new Error("Forbidden"), {
+        status: 403,
+        details: { detail: { error_code: "provider_authentication_failed" } }
+      })
+      yield await Promise.reject(err)
+    })
+    const queryClient = new QueryClient()
+    const settingsOpened = vi.fn()
+    window.addEventListener("tldw:open-model-settings", settingsOpened)
+    try {
+      await act(async () => {
+        expect((await send(mounted.result.current, { model: "gpt-4o" })).status).toBe("failed")
+      })
+      const current = mounted.result.current.getCurrent()
+      const [recovery] = await loadHistoryTurnRecoveries(current.bookmarkScope!, current.view!)
+      expect(recovery?.turn).toMatchObject({
+        state: "accepted_unsent",
+        result_text: "",
+        failure_provider: "openai",
+        failure_action: "open-model-settings"
+      })
+
+      const review = render(
+        <QueryClientProvider client={queryClient}>
+          <HistorySelectionReview selection={mounted.result.current} />
+        </QueryClientProvider>
+      )
+      try {
+        fireEvent.click(screen.getByText("Earlier messages to review (1)"))
+        const settingsButton = screen.getByRole("button", { name: "Open model settings" })
+        expect(settingsButton).toBeVisible()
+        expect(screen.queryByRole("button", { name: "Switch model" })).toBeNull()
+        fireEvent.click(settingsButton)
+        expect(settingsOpened).toHaveBeenCalledTimes(1)
+      } finally {
+        review.unmount()
+      }
+    } finally {
+      window.removeEventListener("tldw:open-model-settings", settingsOpened)
+      mounted.unmount()
+      queryClient.clear()
+    }
+  })
 })

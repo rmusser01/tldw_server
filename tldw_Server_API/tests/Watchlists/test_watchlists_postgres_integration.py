@@ -65,6 +65,28 @@ def test_watchlists_postgres_round_trip(request: pytest.FixtureRequest):
     run = db.create_run(job.id, status="queued")
     assert run.id > 0
 
+    # Both production adapters use this Media target. Check both row locks and a
+    # stale retry across separate facade instances against PostgreSQL.
+    from tldw_Server_API.app.core.DB_Management.Collections_DB import CollectionsDatabase
+    from tldw_Server_API.app.core.Watchlists.audio_artifact_projection import mirror_audio_projection
+
+    outputs = CollectionsDatabase.from_backend(user_id="1", backend=backend)
+    output = outputs.create_output_artifact(
+        run_id=run.id, type_="briefing_markdown", title="Daily", format_="md", storage_path="daily.md",
+        metadata_json=json.dumps({"audio_request_id": "A", "delivery": "sent"}),
+    )
+    captured = db.update_run(run.id, stats_json=json.dumps({"audio_request_id": "A"}))
+    graph = {"run_id": run.id, "audio_request_id": "A", "status": "running"}
+    db.update_run(run.id, stats_json=json.dumps({"audio_request_id": "A", "count": 3}))
+    assert mirror_audio_projection(db, outputs, captured, graph, user_id=1)
+    assert json.loads(db.get_run(run.id).stats_json)["count"] == 3
+    mirrored = outputs.get_output_artifact(output.id).metadata_json
+    assert json.loads(mirrored)["audio"] == graph
+    assert json.loads(mirrored)["delivery"] == "sent"
+    db.update_run(run.id, stats_json=json.dumps({"audio_request_id": "B"}))
+    assert not mirror_audio_projection(db, outputs, captured, graph, user_id=1)
+    assert outputs.get_output_artifact(output.id).metadata_json == mirrored
+
     item = db.record_scraped_item(
         run_id=run.id,
         job_id=job.id,
@@ -380,7 +402,7 @@ def test_watchlists_postgres_briefing_occurrence_round_trip(request: pytest.Fixt
 def test_watchlists_postgres_summaries(request: pytest.FixtureRequest):
     from tldw_Server_API.tests.Watchlists.test_watchlist_summaries import expected, seed
 
-    _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
+    _client, db_name = request.getfixturevalue("isolated_test_environment")
     db = WatchlistsDatabase(user_id="1", backend=_pg_backend(db_name))
     ids = seed(db)
 
@@ -388,7 +410,7 @@ def test_watchlists_postgres_summaries(request: pytest.FixtureRequest):
 
 
 def test_watchlists_postgres_labels_paused_feeds(request: pytest.FixtureRequest):
-    _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
+    _client, db_name = request.getfixturevalue("isolated_test_environment")
     db = WatchlistsDatabase(user_id="1", backend=_pg_backend(db_name))
     source = db.create_source(
         name="Gone", url="https://example.com/gone", source_type="rss", active=True, settings_json=None, tags=[]
@@ -404,7 +426,7 @@ def test_watchlists_postgres_labels_paused_feeds(request: pytest.FixtureRequest)
 def test_watchlists_postgres_counts_articles_once(request: pytest.FixtureRequest):
     from tldw_Server_API.tests.Watchlists.test_watchlist_unread_counts import CHECKS, Feed, unread
 
-    _client, db_name = request.getfixturevalue("isolated_test_environment")  # type: ignore[assignment]
+    _client, db_name = request.getfixturevalue("isolated_test_environment")
     for user, check in enumerate(CHECKS, start=1):
         check(Feed(WatchlistsDatabase(user_id=str(user), backend=_pg_backend(db_name))))
     feed = Feed(WatchlistsDatabase(user_id="9", backend=_pg_backend(db_name)))

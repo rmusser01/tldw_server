@@ -6,11 +6,11 @@ from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
-from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
-from tldw_Server_API.app.core.VN_Assets.constants import (
+from tldw_Server_API.app.core.DB_Management.vn_asset_constants import (
     DEFAULT_VN_ASSET_PACK_ITEM_LIMIT,
     DEFAULT_VN_ASSET_SLOT_VARIANT_LIMIT,
 )
+from tldw_Server_API.app.core.Utils.fastapi_routes import iter_served_routes
 
 VN_BASE_PATH = "/api/v1/vn"
 VN_SCRIPTED_GENERATION_OUTPUT_SCHEMAS = ["narrative_dialogue", "choice_set", "scene_update"]
@@ -40,7 +40,12 @@ VN_SUPPORTED_IMAGE_MEDIA_TYPES = ["image/png", "image/jpeg", "image/webp"]
 VN_SUPPORTED_AUDIO_MEDIA_TYPES = ["audio/mpeg", "audio/wav", "audio/ogg"]
 
 
-def build_vn_capabilities(routes: Iterable[Any]) -> dict[str, Any]:
+def build_vn_capabilities(
+    routes: Iterable[Any],
+    *,
+    policy_profiles: Iterable[tuple[str, str]],
+    generation_profiles: Iterable[tuple[str, str]],
+) -> dict[str, Any]:
     """Build a route-aware capabilities payload for the current FastAPI app."""
     route_paths = _route_paths(routes)
     route_methods = _route_methods(routes)
@@ -89,11 +94,10 @@ def build_vn_capabilities(routes: Iterable[Any]) -> dict[str, Any]:
         },
         "supported_content_ratings": ["general", "teen", "suggestive", "mature"],
         "visible_policy_profiles": [
-            {"id": "local_default", "name": "Local Default", "visible": True},
-            {"id": "strict_hosted", "name": "Strict Hosted", "visible": True},
+            {"id": profile_id, "name": name, "visible": True} for profile_id, name in policy_profiles
         ],
         "visible_generation_profiles": [
-            {"id": "story_default", "name": "Story Default", "visible": True},
+            {"id": profile_id, "name": name, "visible": True} for profile_id, name in generation_profiles
         ],
         "supported_media_types": {
             "image": list(VN_SUPPORTED_IMAGE_MEDIA_TYPES),

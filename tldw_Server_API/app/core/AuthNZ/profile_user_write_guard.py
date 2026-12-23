@@ -18,7 +18,7 @@ from tldw_Server_API.app.core.AuthNZ.profile_user_fields import (
     PROFILE_VISIBLE_USER_FIELDS,
     RAW_SAFE_USER_UPDATE_FIELDS,
 )
-from tldw_Server_API.app.core.DB_Management.evaluation_ledger_schema import (
+from tldw_Server_API.app.core.Security.evaluation_ledger_guard_sql import (
     PG_EVAL_GUARD_FUNCTION,
     PG_EVAL_GUARD_TRIGGER,
     SQLITE_EVAL_GUARD,

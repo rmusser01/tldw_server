@@ -10,7 +10,7 @@ def test_search_articles_sanitizes_fetch_failures(monkeypatch):
     def fail_fetch_json(**_kwargs):
         raise RuntimeError("figshare token at /private/figshare.key")
 
-    monkeypatch.setattr(figshare, "fetch_json", fail_fetch_json)
+    monkeypatch.setattr(figshare, "fetch_json_checked", fail_fetch_json)
 
     items, total, error = figshare.search_articles("climate", 1, 10)
 
@@ -25,7 +25,7 @@ def test_search_articles_preserves_timeout_classification(monkeypatch):
     def fail_fetch_json(**_kwargs):
         raise TimeoutError("timed out at /private/figshare-timeout.key")
 
-    monkeypatch.setattr(figshare, "fetch_json", fail_fetch_json)
+    monkeypatch.setattr(figshare, "fetch_json_checked", fail_fetch_json)
 
     items, total, error = figshare.search_articles("climate", 1, 10)
 
@@ -40,7 +40,7 @@ def test_get_article_by_id_sanitizes_fetch_failures(monkeypatch):
     def fail_fetch(**_kwargs):
         raise RuntimeError("figshare article token at /private/figshare-id.key")
 
-    monkeypatch.setattr(figshare, "fetch", fail_fetch)
+    monkeypatch.setattr(figshare, "fetch_json_checked", fail_fetch)
 
     item, error = figshare.get_article_by_id("42")
 
@@ -55,7 +55,7 @@ def test_get_article_by_id_preserves_timeout_classification(monkeypatch):
     def fail_fetch(**_kwargs):
         raise TimeoutError("timed out at /private/figshare-id-timeout.key")
 
-    monkeypatch.setattr(figshare, "fetch", fail_fetch)
+    monkeypatch.setattr(figshare, "fetch_json_checked", fail_fetch)
 
     item, error = figshare.get_article_by_id("42")
 

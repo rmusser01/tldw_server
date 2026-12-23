@@ -7,6 +7,7 @@ from typing import Any
 from tldw_Server_API.app.core.CodeGraph.extractors.jvm_common import (
     JvmCallSite,
     column,
+    end_line_number,
     first_named_child_of_type,
     line,
     make_jvm_node,
@@ -29,7 +30,8 @@ _TYPE_KINDS = {
     "enum_specifier": "enum",
     "union_specifier": "union",
 }
-_DECLARATION_CONTAINERS = {
+_CONDITIONAL_ARMS = {"preproc_if", "preproc_ifdef", "preproc_elif", "preproc_elifdef", "preproc_else"}
+_DECLARATION_CONTAINERS = _CONDITIONAL_ARMS | {
     "declaration",
     "declaration_list",
     "field_declaration",
@@ -47,6 +49,7 @@ _NAME_NODE_TYPES = {
 class CTreeSitterExtractor:
     """Extract conservative C symbols and same-file calls with Tree-sitter."""
 
+    extraction_version = 2
     language_id = "c"
     display_name = "C"
     provenance = "tree_sitter_c"
@@ -66,6 +69,7 @@ class CTreeSitterExtractor:
 class CppTreeSitterExtractor:
     """Extract conservative C++ symbols and same-file calls with Tree-sitter."""
 
+    extraction_version = 2
     language_id = "cpp"
     display_name = "C++"
     provenance = "tree_sitter_cpp"
@@ -137,7 +141,9 @@ class _CFamilyGraphBuilder:
         self.source = source
         self.source_text = source_text
         self.nodes: list[CodeGraphNode] = []
+        self._seen_identities: set[str] = set()
         self.unresolved_refs: list[CodeGraphUnresolvedRef] = []
+        self._conditional_lines: dict[str, range] = {}
         self._namespace_name = ""
         self._scope_stack: list[CodeGraphNode] = []
         self._type_stack: list[str] = []
@@ -165,6 +171,7 @@ class _CFamilyGraphBuilder:
             file_path=self.file_path,
             language_id=self.language_id,
             provenance=self.provenance,
+            target_visible=self._call_target_visible,
         )
         return ExtractionResult(
             nodes=tuple(self.nodes),
@@ -270,6 +277,14 @@ class _CFamilyGraphBuilder:
         )
         self.nodes.append(function_node)
         remember_callable(self._callable_by_name, function_node)
+        arm = node.parent
+        while arm is not None and arm.type not in _CONDITIONAL_ARMS:
+            arm = arm.parent
+        if arm is not None:
+            # A target is guaranteed available only in this arm. The grammar nests subsequent arms.
+            alternative = arm.child_by_field_name("alternative")
+            stop = line(alternative) if alternative is not None else end_line_number(arm) + 1
+            self._conditional_lines[function_node.id] = range(line(arm), stop)
 
         body = first_named_child_of_type(node, "compound_statement")
         if body is None:
@@ -277,6 +292,11 @@ class _CFamilyGraphBuilder:
         self._scope_stack.append(function_node)
         self._visit_executable(body)
         self._scope_stack.pop()
+
+    def _call_target_visible(self, call: JvmCallSite, target: CodeGraphNode) -> bool:
+        """Accept an unconditional target or a call inside its preprocessor arm."""
+        scope = self._conditional_lines.get(target.id)
+        return scope is None or call.line in scope
 
     def _visit_executable(self, node: Any) -> None:
         if node.type == "call_expression":
@@ -332,6 +352,7 @@ class _CFamilyGraphBuilder:
         metadata: dict[str, Any] | None = None,
     ) -> CodeGraphNode:
         return make_jvm_node(
+            seen_identities=self._seen_identities,
             workspace_key=self.workspace_key,
             language_id=self.language_id,
             file_path=self.file_path,

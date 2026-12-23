@@ -428,3 +428,210 @@ def test_document_generation_does_not_borrow_ambient_admin_access(publication_st
                 db, backend, tmp_path, monkeypatch, modern=True, document_source=True, source_owner=402
             )
         assert get_scope() is parent  # nosec B101 -- failed source reads restore the caller's exact content context.
+
+
+def test_workspace_table_reservation_commits_sources_once(publication_store):
+    db, _, _ = publication_store
+    table_uuid = str(uuid4())
+
+    def reserve():
+        with scoped_context(user_id=401, is_admin=False), db.transaction():
+            created = db.create_data_table(
+                table_uuid=table_uuid, name="Concurrent generation", prompt="Extract facts",
+                owner_user_id=401, if_absent=True,
+            )
+            if created:
+                assert db.insert_data_table_sources(
+                    created["id"], [{"source_type": "document", "source_id": "11"}], owner_user_id=401,
+                ) == 1
+            return created
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: reserve(), range(2)))
+    [created] = [row for row in results if row]
+    with scoped_context(user_id=401, is_admin=False):
+        assert db.get_data_table_by_uuid(table_uuid, owner_user_id=401)["id"] == created["id"]
+        assert len(db.list_data_table_sources(created["id"], owner_user_id=401)) == 1
+
+
+def _run_workspace_generation(
+    db, backend, tmp_path, monkeypatch, *, source_owner=401, ambient_scope=(None, False)
+):
+    if backend is None:
+        jm = JobManager(tmp_path / "workspace-jobs.db")
+    else:
+        c = backend.config
+        dsn = f"postgresql://{quote(c.pg_user, safe='')}:{quote(c.pg_password, safe='')}@{c.pg_host}:{c.pg_port}/{quote(c.pg_database, safe='')}"
+        jm = JobManager(backend="postgres", db_url=dsn)
+    reservation = {"key": str(uuid4()), "owner": "401", "queue": "default"}
+    with scoped_context(user_id=401, is_admin=False):
+        table = db.create_data_table(
+            name="Workspace background completion",
+            prompt="Extract facts",
+            status="ready",
+            generation_job=reservation,
+        )
+        _replace(db, table["id"], "Selene")
+    with scoped_context(user_id=source_owner, is_admin=False):
+        source_path = tmp_path / (
+            "media.db" if backend is not None or source_owner == 401 else f"media-{source_owner}.db"
+        )
+        source_db = MediaDatabase(
+            db_path=str(source_path),
+            client_id=str(source_owner),
+            backend=backend,
+            existing_only=backend is not None or source_owner == 401,
+        )
+        try:
+            media_id, _media_uuid, _content_hash = source_db.add_media_with_keywords(
+                title="Workspace background source",
+                media_type="document",
+                content="The workspace observatory is named Selene.",
+                owner_user_id=source_owner,
+                author="Rowan curator",
+                ingestion_date="2026-10-27T12:00:00",
+                keywords=[],
+            )
+            media_version = source_db.get_media_by_id(media_id)["version"]
+            _, fingerprint = jobs_worker.read_workspace_table_media(
+                source_db, media_id, media_version, str(source_owner)
+            )
+        finally:
+            source_db.close_connection()
+
+    payload = {
+        "table_id": table["id"],
+        "table_uuid": table["uuid"],
+        "user_id": "401",
+        "data_table_publication_version": 1,
+        "generation_key": reservation["key"],
+        "prompt": "Extract facts",
+        "model": "orchid-model",
+        "workspace_provider": "ollama",
+        "sources": [
+            {
+                "source_type": "document",
+                "source_id": str(media_id),
+                "media_version": media_version,
+                "retrieval_params_json": {"workspace_source_sha256": fingerprint},
+            }
+        ],
+    }
+    jm.create_job(
+        domain="data_tables",
+        queue="default",
+        job_type="data_table_generate",
+        owner_user_id="401",
+        payload=payload,
+        idempotency_key=reservation["key"],
+    )
+    job = jm.acquire_next_job(domain="data_tables", queue="default", worker_id="ws-publication-test", lease_seconds=60)
+
+    class Adapter:
+        def chat(self, _request, **_kwargs):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {"columns": [{"name": "Fact", "type": "text"}], "rows": [["WorkspaceFact"]]}
+                            )
+                        }
+                    }
+                ]
+            }
+
+    monkeypatch.setattr(jobs_worker, "_get_media_db", lambda owner: db if owner == "401" else None)
+    route_gateway_adapters(monkeypatch, lambda _provider: Adapter())
+    monkeypatch.setattr(jobs_worker, "load_and_log_configs", lambda: {"ollama_api": {"model": "orchid-model"}})
+    monkeypatch.setenv("USAGE_QUOTAS_ENABLED", "0")
+    ambient_user_id, ambient_is_admin = ambient_scope
+    with scoped_context(user_id=ambient_user_id, is_admin=ambient_is_admin):
+        result = asyncio.run(jobs_worker._handle_job(job, jm))
+    assert jm.complete_job(
+        job["id"],
+        result=result,
+        expected_uuid=job["uuid"],
+        worker_id=job["worker_id"],
+        lease_id=job["lease_id"],
+        completion_token=job["lease_id"],
+        enforce=True,
+    )  # nosec B101 -- exact real completion.
+    return jm, job, table
+
+
+def test_workspace_background_generation_opens_only_the_admitted_owner_scope(
+    publication_store, tmp_path, monkeypatch
+):
+    """Workspace background workers succeed with no ambient HTTP scope on SQLite and PostgreSQL RLS."""
+    db, backend, _path = publication_store
+    jm, job, table = _run_workspace_generation(
+        db, backend, tmp_path, monkeypatch, source_owner=401, ambient_scope=(None, False)
+    )
+    with scoped_context(user_id=None, is_admin=False):
+        state = jobs_worker.publish_completed_generation(jm, job["id"], expected_uuid=job["uuid"], db=db)
+    with scoped_context(user_id=401, is_admin=False):
+        columns, rows = _contents(db, table["id"])
+        assert (
+            state == "ready"
+            and len(columns) == len(rows) == 1
+            and json.loads(rows[0]["row_json"]) == {columns[0]["column_id"]: "WorkspaceFact"}
+        )  # nosec B101 -- background workspace generation publishes without foreground scope.
+
+
+def test_workspace_document_generation_does_not_borrow_ambient_admin_access(
+    publication_store, tmp_path, monkeypatch
+):
+    from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+    from tldw_Server_API.app.core.exceptions import DataTablesJobError
+
+    db, backend, _path = publication_store
+    with scoped_context(user_id=999, is_admin=True) as parent:
+        with pytest.raises(DataTablesJobError, match="workspace_table_source_changed"):
+            _run_workspace_generation(
+                db, backend, tmp_path, monkeypatch, source_owner=402, ambient_scope=(999, True)
+            )
+        assert get_scope() is parent  # nosec B101 -- failed workspace read restores caller scope.
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("ambient", [(None, False), (999, True)], ids=["no_scope", "ambient_admin"])
+def test_read_admitted_workspace_source_enters_strict_owner_scope_and_validates_inputs(
+    monkeypatch, ambient
+):
+    import hashlib
+
+    from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+    from tldw_Server_API.app.core.exceptions import DataTablesJobError
+
+    observed_scopes: list[tuple[int | None, bool]] = []
+    source_text = "Bounded workspace evidence"
+    expected_sha = hashlib.sha256(source_text.encode()).hexdigest()
+
+    def fake_projection(_db, media_id, *, max_chars, owner_user_id):
+        scope = get_scope()
+        observed_scopes.append((scope.user_id if scope else None, bool(scope.is_admin) if scope else False))
+        assert media_id == 77 and max_chars >= 1 and owner_user_id == "401"  # nosec B101
+        return {"id": 77, "version": 3, "source_text": source_text, "source_invalid": False}
+
+    monkeypatch.setattr(jobs_worker, "get_media_source_projection", fake_projection)
+    source = {"media_version": 3, "retrieval_params_json": {"workspace_source_sha256": expected_sha}}
+
+    with scoped_context(user_id=ambient[0], is_admin=ambient[1]) as parent:
+        text, params = jobs_worker._read_admitted_workspace_source(
+            object(), source, source_type="document", source_id="77", owner="401"
+        )
+        assert text == source_text and params == {"workspace_source_sha256": expected_sha}  # nosec B101
+        assert observed_scopes == [(401, False)]  # nosec B101 -- strict non-admin owner scope entered.
+        assert get_scope() is parent  # nosec B101 -- parent scope restored cleanly.
+
+        for bad_owner in ("", "abc", "0", "-5", "0401"):
+            with pytest.raises(DataTablesJobError, match="invalid_media_owner"):
+                jobs_worker._read_admitted_workspace_source(
+                    object(), source, source_type="document", source_id="77", owner=bad_owner
+                )
+        with pytest.raises(DataTablesJobError, match="invalid_media_id"):
+            jobs_worker._read_admitted_workspace_source(
+                object(), source, source_type="document", source_id="not-an-int", owner="401"
+            )
+        assert observed_scopes == [(401, False)]  # nosec B101 -- invalid inputs rejected before DB read.

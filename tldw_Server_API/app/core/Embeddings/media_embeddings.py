@@ -3,19 +3,27 @@
 # worker, ingestion persistence and the media-ingest worker. Moved verbatim from
 # api/v1/endpoints/media_embeddings.py (TASK-13950.20).
 
+import asyncio
 import json
 import os
+from collections.abc import Callable
+from concurrent.futures import Future
 from typing import Any, Optional
 
 from fastapi import HTTPException
 from fastapi import status as http_status
 from loguru import logger
 
-from tldw_Server_API.app.core.Chunking.base import ChunkerConfig
+from tldw_Server_API.app.core.Chunking.base import ChunkerConfig, ChunkingMethod
 from tldw_Server_API.app.core.Chunking.chunker import Chunker
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
+from tldw_Server_API.app.core.DB_Management.media_vector_publication import (
+    MediaGenerationSuperseded,
+    media_status_current,
+    reserve_media_generation,
+)
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
 from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 
@@ -43,17 +51,20 @@ _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS = (
 
 def _policy_refusal_result(exc: HTTPException, chunks_processed: int) -> dict[str, Any]:
     """The error result for an admin denial: its code and message, as POST /embeddings answers (ADR-086)."""
+    detail: object = exc.detail
+    if not isinstance(detail, dict):
+        raise exc
     return {
         "status": "error",
-        "message": exc.detail["message"],
-        "error": exc.detail["error_code"],
+        "message": detail["message"],
+        "error": detail["error_code"],
         "embedding_count": 0,
         "chunks_processed": chunks_processed,
     }
 
 
 def _user_embedding_config() -> dict[str, Any]:
-    cfg = settings.get("EMBEDDING_CONFIG", {}).copy()
+    cfg: dict[str, Any] = settings.get("EMBEDDING_CONFIG", {}).copy()
     try:
         user_db_base_dir = str(DatabasePaths.get_user_db_base_dir())
     except Exception:
@@ -61,6 +72,14 @@ def _user_embedding_config() -> dict[str, Any]:
         user_db_base_dir = settings.get("USER_DB_BASE_DIR")
     cfg["USER_DB_BASE_DIR"] = user_db_base_dir
     return cfg
+
+
+def admitted_media_payload(root_job: dict, requested: dict) -> dict:
+    """Recover the generation from the actual idempotent Jobs admission."""
+    persisted = root_job.get("payload")
+    if persisted is None:
+        return dict(requested)
+    return dict(json.loads(persisted) if isinstance(persisted, str) else persisted)
 
 
 def _safe_int(value: Any) -> Optional[int]:
@@ -188,12 +207,15 @@ def chunk_media_content(text: str, chunk_size: int = 1000, overlap: int = 200, m
     Returns:
         List of chunk dictionaries with text and metadata
     """
-    # Initialize chunker with configuration
+    try:
+        default_method = ChunkingMethod(method)
+    except ValueError:
+        default_method = ChunkingMethod.WORDS
     config = ChunkerConfig(
-        default_method=method,
+        default_method=default_method,
         default_max_size=chunk_size,
         default_overlap=overlap,
-        language="en"  # TODO: Detect language from content
+        language="en"
     )
 
     chunker = Chunker(config=config)
@@ -224,6 +246,33 @@ def chunk_media_content(text: str, chunk_size: int = 1000, overlap: int = 200, m
     return chunks
 
 
+async def _publish_off_loop(operation: Callable[..., None], **kwargs: Any) -> None:
+    """Cancel queued publication or drain a running native writer before returning."""
+    admitted: Future[None] = Future()
+
+    def run() -> None:
+        if admitted.set_running_or_notify_cancel():
+            operation(**kwargs)
+
+    work = asyncio.create_task(asyncio.to_thread(run))
+    try:
+        await asyncio.shield(work)
+    except asyncio.CancelledError:
+        if admitted.cancel():
+            work.cancel()
+        else:
+            while not work.done():
+                try:
+                    await asyncio.shield(work)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not work.cancelled() and work.exception() is not None:
+                logger.warning("Media embedding publication failed while draining a cancelled request")
+        raise
+
+
 async def generate_embeddings_for_media(
     media_id: int,
     media_content: dict[str, Any],
@@ -231,7 +280,11 @@ async def generate_embeddings_for_media(
     embedding_provider: str,
     chunk_size: int,
     chunk_overlap: int,
-    user_id: str = "1"
+    user_id: str = "1",
+    *,
+    media_generation: int | None = None,
+    replace_media: bool = True,
+    collection_item: bool = False,
 ) -> dict[str, Any]:
     """Generate embeddings for media content"""
     unimplemented = unimplemented_provider_message(embedding_provider, embedding_model)
@@ -244,7 +297,6 @@ async def generate_embeddings_for_media(
             "chunks_processed": 0,
         }
     from tldw_Server_API.app.core.Embeddings.provider_runtime import (
-        _is_embeddings_credential_http_exception,
         _refuse_admin_denied_provider,
     )
 
@@ -252,9 +304,76 @@ async def generate_embeddings_for_media(
         _refuse_admin_denied_provider(embedding_provider, embedding_model)
     except HTTPException as exc:
         return _policy_refusal_result(exc, 0)
+    config = _user_embedding_config()
+    if collection_item and (replace_media or media_generation is not None):
+        raise ValueError("Collection items cannot publish a Media generation")
+    if replace_media and media_generation is None:
+        media_generation = reserve_media_generation(user_id, config)
+    result: dict[str, Any] = await _generate_media_vectors(
+        media_id, media_content, embedding_model, embedding_provider, chunk_size, chunk_overlap,
+        user_id, config, media_generation, collection_item)
+    if media_generation is not None and result.get("status") == "error":
+        with media_status_current(user_id, config, media_id, media_generation) as superseded:
+            if superseded is not None:
+                replacement: dict[str, Any] = superseded
+                return replacement
+    return result
+
+
+def _store_collection_item(
+    manager: ChromaDBManager, user_id: str, item_id: int, texts: list[str],
+    embeddings: list[list[float]], metadatas: list[dict[str, Any]], model: str,
+) -> None:
+    """Upsert only this item's chunks. A Media link is descriptive, never a write target."""
+    if not texts:
+        return
+    for metadata in metadatas:
+        metadata.pop("media_id")
+        metadata["item_id"] = str(item_id)
+        extra = metadata.get("extra", {})
+        for key in ("origin", "source", "url", "canonical_url", "linked_media_id"):
+            if extra.get(key) is not None:
+                metadata[key] = extra[key]
+    ids = [f"item_{item_id}_chunk_{i}" for i in range(len(texts))]
+    collection = manager.store_in_chroma(
+        f"user_{user_id}_collection_items", texts, embeddings, ids, metadatas, model
+    )
+    # Retire old tail chunks only after the replacement upsert succeeded.
+    previous = collection.get(where={"item_id": str(item_id)}, include=[])["ids"]
+    stale = set(previous).difference(ids)
+    if stale:
+        collection.delete(ids=list(stale))
+
+
+async def _generate_media_vectors(media_id, media_content, embedding_model, embedding_provider, chunk_size,
+                                  chunk_overlap, user_id, config, media_generation, collection_item=False):
     request_metadata = {"user_id": str(user_id)}
     try:
-        from tldw_Server_API.app.core.Embeddings.provider_runtime import create_embeddings_batch_async
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+            _is_embeddings_credential_http_exception,
+            create_embeddings_batch_async,
+        )
+
+        def publish(*, texts, embeddings, metadatas, model):
+            manager = ChromaDBManager(user_id=str(user_id), user_embedding_config=config)
+            try:
+                if collection_item:
+                    _store_collection_item(manager, user_id, media_id, texts, embeddings, metadatas, model)
+                    return
+                if media_generation is None:
+                    # Preserve legacy generic content jobs without a Collections identity.
+                    if texts:
+                        manager.store_in_chroma(f"user_{user_id}_media_embeddings", texts, embeddings,
+                                                [f"media_{media_id}_chunk_{i}" for i in range(len(texts))], metadatas, model)
+                    return
+                manager.publish_media_vectors(media_id, media_generation, texts=texts, embeddings=embeddings,
+                                              metadatas=metadatas, model=model)
+            finally:
+                manager.close()
+            # Complete cache retirement even when the awaiting request is cancelled.
+            from tldw_Server_API.app.core.RAG.rag_service.cache_invalidation import invalidate_rag_caches
+
+            invalidate_rag_caches(None, namespaces=[str(user_id)], media_id=media_id)
 
         # Extract text content
         allow_zero_embeddings = _allow_zero_embeddings_for_media(media_content.get("media_item", {}))
@@ -265,67 +384,20 @@ async def generate_embeddings_for_media(
             content_text = content_payload
         else:
             content_text = ""
-        if not content_text or not content_text.strip():
-            msg = "No text content to generate embeddings from"
-            if allow_zero_embeddings:
-                return {
-                    "status": "success",
-                    "message": msg,
-                    "embedding_count": 0,
-                    "chunks_processed": 0,
-                    "allow_zero_embeddings": True,
-                }
-            return {
-                "status": "error",
-                "message": msg,
-                "error": msg,
-                "embedding_count": 0,
-                "chunks_processed": 0,
-            }
-
-        # Chunk the text using the Chunking module
-        chunks = chunk_media_content(content_text, chunk_size, chunk_overlap)
-        logger.info(f"Created {len(chunks)} chunks for media {media_id}")
+        chunks = chunk_media_content(content_text, chunk_size, chunk_overlap) if content_text.strip() else []
         if not chunks:
-            msg = "No chunks produced from media content"
+            msg = "No chunks produced from media content" if content_text.strip() else "No text content to generate embeddings from"
             if allow_zero_embeddings:
-                return {
-                    "status": "success",
-                    "message": msg,
-                    "embedding_count": 0,
-                    "chunks_processed": 0,
-                    "allow_zero_embeddings": True,
-                }
-            return {
-                "status": "error",
-                "message": msg,
-                "error": msg,
-                "embedding_count": 0,
-                "chunks_processed": 0,
-            }
-
-        # Extract chunk texts for embedding
+                await _publish_off_loop(publish, texts=[], embeddings=[], metadatas=[], model=embedding_model)
+                return {"status": "success", "message": msg, "embedding_count": 0,
+                        "chunks_processed": 0, "allow_zero_embeddings": True}
+            return {"status": "error", "message": msg, "error": msg, "embedding_count": 0, "chunks_processed": 0}
         chunk_texts = [chunk["text"] for chunk in chunks]
-        if not chunk_texts:
-            msg = "No chunk text available to embed"
-            if allow_zero_embeddings:
-                return {
-                    "status": "success",
-                    "message": msg,
-                    "embedding_count": 0,
-                    "chunks_processed": 0,
-                    "allow_zero_embeddings": True,
-                }
-            return {
-                "status": "error",
-                "message": msg,
-                "error": msg,
-                "embedding_count": 0,
-                "chunks_processed": 0,
-            }
 
         def _chunk_type_for_metadata(chunk: dict[str, Any]) -> str:
-            chunk_metadata = chunk.get("metadata") if isinstance(chunk.get("metadata"), dict) else {}
+            chunk_metadata = chunk.get("metadata")
+            if not isinstance(chunk_metadata, dict):
+                chunk_metadata = {}
             raw_chunk_type = (
                 chunk.get("chunk_type")
                 or chunk_metadata.get("chunk_type")
@@ -354,6 +426,8 @@ async def generate_embeddings_for_media(
             return None
 
         def _storage_failure_result(exc: Exception, embedding_count: int) -> dict[str, Any]:
+            if isinstance(exc, MediaGenerationSuperseded):
+                return exc.result
             message = f"Storage failure while saving embeddings to ChromaDB: {exc}"
             return {
                 "status": "error",
@@ -369,9 +443,7 @@ async def generate_embeddings_for_media(
             provider_name: str,
             embeddings_to_store: list[Any],
         ) -> None:
-            collection_name = f"user_{user_id}_media_embeddings"
-
-            extra_metadata = {}
+            extra_metadata: dict[str, object] = {}
             try:
                 media_item_meta = media_content.get("media_item", {})
                 if isinstance(media_item_meta, dict):
@@ -396,8 +468,6 @@ async def generate_embeddings_for_media(
                     metadata["extra"] = dict(extra_metadata)
                 metadatas.append(metadata)
 
-            ids = [f"media_{media_id}_chunk_{i}" for i in range(len(chunks))]
-
             logger.info(
                 f"Embeddings type: {type(embeddings_to_store)}, first item type: {type(embeddings_to_store[0]) if embeddings_to_store else 'None'}"
             )
@@ -413,18 +483,7 @@ async def generate_embeddings_for_media(
                 f"First embedding length: {len(embeddings_list[0]) if embeddings_list and embeddings_list[0] else 0}"
             )
 
-            manager = ChromaDBManager(
-                user_id=str(user_id),
-                user_embedding_config=_user_embedding_config(),
-            )
-            manager.store_in_chroma(
-                collection_name=collection_name,
-                texts=chunk_texts,
-                embeddings=embeddings_list,
-                ids=ids,
-                metadatas=metadatas,
-                embedding_model_id_for_dim_check=model_name,
-            )
+            publish(texts=chunk_texts, embeddings=embeddings_list, metadatas=metadatas, model=model_name)
 
         try:
             embeddings = await create_embeddings_batch_async(
@@ -466,7 +525,8 @@ async def generate_embeddings_for_media(
                     }
 
                 try:
-                    _store_embeddings(
+                    await _publish_off_loop(
+                        _store_embeddings,
                         model_name=FALLBACK_EMBEDDING_MODEL,
                         provider_name="huggingface",
                         embeddings_to_store=embeddings,
@@ -494,11 +554,12 @@ async def generate_embeddings_for_media(
             }
 
         try:
-            _store_embeddings(
+            await _publish_off_loop(
+                _store_embeddings,
                 model_name=embedding_model,
                 provider_name=embedding_provider,
-            embeddings_to_store=embeddings,
-        )
+                embeddings_to_store=embeddings,
+            )
         except Exception as exc:
             logger.error("Error storing primary embeddings")
             return _storage_failure_result(exc, len(embeddings) if embeddings else 0)
@@ -510,6 +571,8 @@ async def generate_embeddings_for_media(
             "chunks_processed": len(chunks),
         }
 
+    except MediaGenerationSuperseded as exc:
+        return exc.result
     except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
         logger.error("Error generating embeddings")
         return {

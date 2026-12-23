@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
-from dataclasses import replace
-from typing import Literal
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
+from copy import copy
+from dataclasses import is_dataclass, replace
+from typing import Any, Literal
 from uuid import UUID
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
@@ -17,6 +19,8 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
 from tldw_Server_API.app.core.Sync.v2 import server_origin
 from tldw_Server_API.app.core.Sync.v2.errors import SyncStoreError
 from tldw_Server_API.app.core.Sync.v2.materializers.guarded_product_mutation import GuardedProductMutation
+from tldw_Server_API.app.core.Sync.v2.models import NOTE_CREATE_ONLY_ROUTING_KEY, SyncDomain
+from tldw_Server_API.app.core.Sync.v2.notes_first_link import capture_existing_note_head
 from tldw_Server_API.app.core.Sync.v2.notes_organization_coordinator import (
     NotesOrganizationCoordinator,
     PlannedNotesMutation,
@@ -28,6 +32,9 @@ from tldw_Server_API.app.core.Sync.v2.notes_provenance import (
 from tldw_Server_API.app.core.Sync.v2.server_origin import server_origin_stable_key
 from tldw_Server_API.app.core.Sync.v2.server_origin_batch import (
     ServerOriginMutationStep,
+    SyncServerOriginBatchIdempotencyConflictError,
+    resume_server_origin_mutation_group,
+    server_origin_mutation_batch_group_id,
 )
 from tldw_Server_API.app.core.Utils.keyword_identity import normalize_keyword_identity
 
@@ -115,13 +122,25 @@ def plan_compound_note(
     expected_provenance_version: int | None = None,
     expected_note_version: int = 0,
     restore: bool = False,
+    create_only: bool = False,
+    note_client_envelope_id: str | None = None,
 ) -> PlannedNotesMutation:
     """Build one request-bound note-and-organization mutation plan."""
 
-    if keywords is not None or folder_paths is not None:
-        coordinator.require_ready()
-    parent_base = {}
+    dataset = coordinator.require_ready() if keywords is not None or folder_paths is not None else None
+    parent_revision = parent_hash = None
     child_step = None
+    if expected_note_version:
+        dataset = dataset or coordinator.active_dataset()
+        note = coordinator.note_db.get_note_by_id(note_id, include_deleted=True)
+        if note is None or note["version"] != expected_note_version:
+            raise ConflictError("Note version mismatch")
+        outcome = capture_existing_note_head(
+            service=coordinator.service, note_db=coordinator.note_db, dataset=dataset,
+            user_id=coordinator.user_id, note=note,
+        )
+        if outcome not in {"captured", "projected"}:
+            raise ConflictError("The Note changed or requires first-link review")
     if provenance is not None:
         dataset = ensure_notes_provenance_ready(
             service=coordinator.service,
@@ -129,17 +148,20 @@ def plan_compound_note(
             user_id=coordinator.user_id,
             required_note_id=note_id,
         )
+    if expected_note_version or provenance is not None:
+        if dataset is None:
+            raise SyncStoreError("Missing Notes mutation dataset")
         parent = coordinator.service.store.get_current_head(dataset.dataset_id, "notes.note", note_id)
         if (parent.object_revision if parent else 0) != expected_note_version:
             raise ConflictError("Note version mismatch")
-        parent_base = {
-            "object_revision": expected_note_version + 1,
-            "base_object_revision": expected_note_version or None,
-            "base_object_hash": parent.payload_hash if parent else None,
-        }
+        parent_revision = expected_note_version + 1
+        parent_hash = parent.payload_hash if parent else None
+    if provenance is not None and dataset is not None:
         child_head = coordinator.service.store.get_current_head(dataset.dataset_id, "notes.provenance", note_id)
         if child_head is not None and child_head.operation == "tombstone" and not restore:
             raise ConflictError("Explicit Knowledge provenance restore required")
+        if expected_provenance_version is None:
+            raise SyncStoreError("notes_provenance_expected_version_invalid")
         child_step = provenance_step(
             service=coordinator.service,
             dataset=dataset,
@@ -154,7 +176,11 @@ def plan_compound_note(
             operation="upsert",
             object_id=note_id,
             payload=dict(note_payload),
-            **parent_base,
+            object_revision=parent_revision,
+            base_object_revision=expected_note_version or None,
+            base_object_hash=parent_hash,
+            client_envelope_id=note_client_envelope_id,
+            routing_metadata={NOTE_CREATE_ONLY_ROUTING_KEY: True} if create_only else {},
             stable_key=server_origin_stable_key(
                 source="notes-api",
                 domain="notes.note",
@@ -285,6 +311,146 @@ def capture_note_upsert(
     return result
 
 
+@contextmanager
+def _conversation_keyword_transaction(
+    db: CharactersRAGDB,
+    coordinator: NotesOrganizationCoordinator | None,
+    source: str,
+    key: str,
+    intent: dict[str, Any],
+) -> Iterator[NotesOrganizationCoordinator | None]:
+    """Serialize the product CAS and all keyword projections under the owner's existing authority."""
+    if coordinator is None:
+        with db.transaction():
+            yield None
+        return
+    dataset = coordinator.require_ready()
+    domains: tuple[SyncDomain, ...] = ("notes.keyword", "notes.keyword_link")
+    group_id = server_origin_mutation_batch_group_id(dataset_id=dataset.dataset_id, source=source, idempotency_key=key)
+    service = copy(coordinator.service)
+    # The factory may open another product handle for the same owner. All projections
+    # must join the transaction that owns this conversation's checked version.
+    service.materializers = dict(service.materializers)
+    for domain, materializer in service.materializers.items():
+        if domain in domains:
+            if not is_dataclass(materializer):
+                raise SyncStoreError("Cannot bind keyword materializer to the product transaction")
+            service.materializers[domain] = replace(materializer, note_db=db)
+    try:
+        with ExitStack() as product:
+            # Acquire Sync before the product writer. Keep the product transaction open
+            # until Sync has durably accepted a replayable group with pending checkpoints.
+            with service.store.projection_fence(
+                dataset.dataset_id, domains, defer_projection_checkpoints=True,
+            ) as guarded_store:
+                product.enter_context(db.transaction())
+                previous = guarded_store.get_conversation_keyword_intent(dataset.dataset_id, group_id)
+                if previous is not None:
+                    # An exact retry uses the original generated timestamp. The stored
+                    # request fingerprint still checks the incoming caller's actual fields.
+                    intent["fields"] = previous["fields"]
+                staged = copy(service)
+                staged.store = guarded_store
+                yield replace(coordinator, service=staged)
+                has_group = bool(guarded_store.list_mutation_group(dataset.dataset_id, group_id))
+                if has_group:
+                    # Record the stored form, including DB-normalized nullable fields
+                    # and timestamps returned by the active backend.
+                    row = db.conversation_store.get_conversation_by_id(intent["conversation_id"])
+                    if row is None:
+                        raise ConflictError("Conversation changed during keyword replacement")
+                    intent["fields"] = {name: row[name] for name in intent["fields"]}
+                    intent["keyword_ids"] = sorted(
+                        str(row["sync_id"]) for row in db.keyword_store.get_keywords_for_conversation(intent["conversation_id"])
+                    )
+                    guarded_store.put_conversation_keyword_intent(dataset.dataset_id, group_id, intent)
+    except SyncServerOriginBatchIdempotencyConflictError as exc:
+        if intent["source"] != "conversation-enrichment":
+            raise
+        if not service.store.get_conversation_keyword_intent(dataset.dataset_id, group_id):
+            raise
+        # More turns arrived before the interrupted automatic write was retried.
+        # Recover its frozen cutoff and let the caller derive again from fresh rows.
+        resume_server_origin_mutation_group(service=service, dataset_id=dataset.dataset_id, mutation_group_id=group_id)
+        raise ConflictError("Conversation recovered an earlier keyword update") from exc
+
+    if has_group:
+        # Product commit succeeded. Ordinary journal replay also finishes this step
+        # if the process stops between the product commit and the acknowledgement.
+        resume_server_origin_mutation_group(service=service, dataset_id=dataset.dataset_id, mutation_group_id=group_id)
+
+
+def replace_conversation_keywords(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    keywords: Sequence[str],
+    *,
+    coordinator: NotesOrganizationCoordinator | None,
+    source: str,
+    key: str | None = None,
+    request_fields: Mapping[str, object] | None = None,
+) -> None:
+    """Apply a complete replacement using the active authority or the local keyword store."""
+    if coordinator is not None:
+        replace_keywords(
+            coordinator, subject_type="conversation", subject_id=conversation_id,
+            keywords=keywords, source=source, key=key, request_fields=request_fields,
+        )
+        return
+    desired: dict[str, str] = {}
+    for keyword in keywords:
+        if keyword and keyword.strip():
+            desired.setdefault(normalize_keyword_identity(keyword), keyword.strip())
+    # Older or renamed keywords can have separate IDs with the same Unicode identity.
+    # Keep the lowest linked keyword ID for each desired identity and remove the rest.
+    for row in sorted(db.keyword_store.get_keywords_for_conversation(conversation_id), key=lambda row: row["id"]):
+        folded = normalize_keyword_identity(row["keyword"])
+        if folded in desired:
+            del desired[folded]
+        elif not db.keyword_store.unlink_conversation_from_keyword(conversation_id, row["id"]):
+            raise ConflictError("Conversation keyword changed during replacement")
+    for value in desired.values():
+        keyword_row = db.keyword_store.get_keyword_by_text(value)
+        keyword_id = keyword_row["id"] if keyword_row else db.keyword_store.add_keyword(value)
+        if keyword_id is None or not db.keyword_store.link_conversation_to_keyword(conversation_id, keyword_id):
+            raise ConflictError("Conversation keyword changed during replacement")
+
+
+@contextmanager
+def conversation_keyword_update(
+    db: CharactersRAGDB,
+    conversation_id: str,
+    fields: dict[str, Any],
+    expected_version: int,
+    keywords: Sequence[str],
+    *,
+    owner_user_id: int | str,
+    source: str,
+) -> Iterator[None]:
+    """Apply a versioned edit and keep its complete result readable until commit."""
+    coordinator = active_coordinator(db, user_id=owner_user_id)
+    key = f"{conversation_id}:{expected_version}"
+    # Both automatic and manual edits compete for the same conversation version.
+    journal_source = "conversation-keyword-update"
+    intent: dict[str, Any] = {
+        "conversation_id": conversation_id,
+        "expected_version": expected_version,
+        "fields": fields,
+        "source": source,
+    }
+    with _conversation_keyword_transaction(db, coordinator, journal_source, key, intent) as scoped:
+        if not db.conversation_store.update_conversation(conversation_id, intent["fields"], expected_version):
+            raise ConflictError("Conversation changed during keyword replacement")
+        replace_conversation_keywords(
+            db, conversation_id, keywords, coordinator=scoped, source=journal_source, key=key,
+            request_fields={
+                "source": source,
+                **{name: value for name, value in fields.items() if name != "topic_last_tagged_at"},
+            },
+        )
+        yield
+
+
 def replace_keywords(
     coordinator: NotesOrganizationCoordinator,
     *,
@@ -293,6 +459,7 @@ def replace_keywords(
     keywords: Sequence[str],
     source: str,
     key: str | None = None,
+    request_fields: Mapping[str, object] | None = None,
 ) -> None:
     """Capture replacement of a note or conversation keyword set."""
 
@@ -309,6 +476,8 @@ def replace_keywords(
         "subject_id": subject_id,
         "keywords": [value for _, value in desired],
     }
+    if request_fields is not None:
+        fields["conversation_update"] = dict(request_fields)
     fingerprint = coordinator.request_fingerprint("keywords.replace", fields)
     capture_key = key or fingerprint
     replay = coordinator.replay_request_plan(
@@ -324,14 +493,20 @@ def replace_keywords(
     current_rows = (
         coordinator.note_db.get_keywords_for_note(subject_id)
         if subject_type == "note"
-        else coordinator.note_db.get_keywords_for_conversation(subject_id)
+        else coordinator.note_db.keyword_store.get_keywords_for_conversation(subject_id)
     )
-    current = {normalize_keyword_identity(str(row["keyword"])): str(row["sync_id"]) for row in current_rows}
+    current_ids = {str(row["sync_id"]) for row in current_rows}
+    first_link: dict[str, str] = {}
+    for row in sorted(current_rows, key=lambda row: row["id"]):
+        first_link.setdefault(normalize_keyword_identity(str(row["keyword"])), str(row["sync_id"]))
     desired_ids: dict[str, str] = {}
     steps: list[ServerOriginMutationStep] = []
     for folded, value in desired:
-        row = coordinator.note_db.get_keyword_by_text(value)
-        if row is None:
+        if folded in first_link:
+            desired_ids[folded] = first_link[folded]
+            continue
+        keyword_row = coordinator.note_db.keyword_store.get_keyword_by_text(value)
+        if keyword_row is None:
             keyword_plan = coordinator.plan_keyword_create(
                 value,
                 idempotency_key=f"{capture_key}:keyword:{folded}",
@@ -339,21 +514,21 @@ def replace_keywords(
             steps.extend(keyword_plan.steps)
             desired_ids[folded] = keyword_plan.steps[0].object_id
         else:
-            desired_ids[folded] = str(row["sync_id"])
-    for folded in sorted(set(current) - set(desired_ids)):
+            desired_ids[folded] = str(keyword_row["sync_id"])
+    for keyword_sync_id in sorted(current_ids - set(desired_ids.values())):
         steps.extend(
             coordinator.plan_relationship(
                 "notes.keyword_link",
                 {
                     "subject_type": subject_type,
                     "subject_id": subject_id,
-                    "keyword_sync_id": current[folded],
+                    "keyword_sync_id": keyword_sync_id,
                 },
                 False,
             ).steps
         )
     for folded, _ in desired:
-        if folded in current:
+        if desired_ids[folded] in current_ids:
             continue
         steps.extend(
             coordinator.plan_relationship(

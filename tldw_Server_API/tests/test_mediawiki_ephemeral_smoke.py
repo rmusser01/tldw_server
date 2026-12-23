@@ -167,11 +167,13 @@ def test_mediawiki_process_dump_ephemeral_stream(monkeypatch, tmp_path: Path):
             obj = json.loads(raw)
             # Typed events
             if isinstance(obj, dict) and obj.get("type") == "progress_total":
-                assert isinstance(obj.get("total_pages"), int)
-                assert obj["total_pages"] >= 1
+                # A streaming import does not know its page count up front (TASK-15181).
+                assert obj["total_pages"] is None
                 progress_seen = True
                 continue
             if isinstance(obj, dict) and obj.get("type") == "summary":
+                assert isinstance(obj.get("total_pages"), int)
+                assert obj["total_pages"] >= 1
                 assert "Processed" in obj.get("message", "")
                 summary_seen = True
                 continue
@@ -307,3 +309,28 @@ def test_mediawiki_ingest_passes_request_writer_and_checkpoint_scope(
     assert captured_kwargs["media_writer"] is fake_repo
     assert captured_kwargs["vector_user_id"] == "42"
     assert captured_kwargs["checkpoint_identity_scope"] == '{"org_id":7,"team_id":9,"user_id":"42"}'
+
+
+@pytest.mark.integration
+def test_mediawiki_stream_preserves_plain_page_and_chunk_labels(monkeypatch, tmp_path: Path):
+    """Nested headings should label each body once without changing the NDJSON page."""
+    markup = "Preface\n== [[Harbor|Past]] ==\n1234567890\n=== Present ===\nToday"
+    xml = _mini_mediawiki_xml().replace("Alan '''Mathison''' Turing was a mathematician.", markup)
+    with _build_mediawiki_client(monkeypatch, tmp_path) as client:
+        response = client.post(
+            "/api/v1/media/mediawiki/process-dump",
+            files={"dump_file": ("sections.xml.gz", _gz_bytes(xml), "application/gzip")},
+            data={"wiki_name": "TestWiki", "chunk_max_size": "7"},
+        )
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.iter_lines() if line]
+    page, = [event for event in events if "type" not in event]
+    assert set(page) == {
+        "title", "content", "namespace", "page_id", "revision_id", "timestamp", "chunks",
+        "media_id", "message", "status", "error_message",
+    }
+    assert page["title"] == "Alan Turing"
+    assert page["content"] == "Preface\n Past \n1234567890\n Present \nToday"
+    assert [(chunk["metadata"]["section"], chunk["text"]) for chunk in page["chunks"]] == [
+        ("Introduction", "Preface"), ("Past", "1234567"), ("Past", "890"), ("Present", "Today"),
+    ]

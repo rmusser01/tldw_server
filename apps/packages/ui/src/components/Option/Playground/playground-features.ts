@@ -34,10 +34,7 @@ export {
 
 // System Prompt Templates
 export {
-  SystemPromptTemplatesModal,
-  SystemPromptTemplatesButton,
   PROMPT_TEMPLATES,
-  CATEGORY_INFO,
   type PromptTemplate,
   type PromptCategory
 } from "./SystemPromptTemplates"
@@ -48,12 +45,6 @@ export {
   QuickBranchButton,
   BranchIndicator
 } from "./ConversationBranching"
-
-// Enhanced Toolbar (combines all features)
-export {
-  PlaygroundEnhancedToolbar,
-  PlaygroundQuickSettings
-} from "./PlaygroundEnhancedToolbar"
 
 // Model Pricing Utils
 export {

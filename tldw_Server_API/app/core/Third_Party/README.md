@@ -16,10 +16,14 @@ Provider adapters for external scholarly/metadata services used by the Paper Sea
   - IEEE Xplore (keyed): search + DOI/ID lookup — `IEEE_Xplore.py`
   - Springer Nature (keyed): search + DOI lookup — `Springer_Nature.py`
   - Elsevier Scopus (keyed): search + DOI lookup — `Elsevier_Scopus.py`
-  - OSF/EarthArXiv, Figshare, Zenodo, IACR, RePEc, Vixra — dedicated adapters following the same pattern.
+  - OSF/EarthArXiv, Figshare, Zenodo, IACR and RePEc have dedicated provider adapters.
+  - viXra reads each abstract once during ID lookup. It checks the declared download first and verifies a five-byte PDF signature before returning the link. A known paper with missing title metadata uses its viXra identifier as the display title.
 - Inputs/Outputs:
   - Inputs: query strings, pagination/filters, optional provider API keys.
   - Outputs: lists of normalized paper dicts or single‑record lookups; on error: `(None, ..., error_message)`.
+  - Figshare accepts article arrays and wrappers with `items` or `results`. The search endpoint checks at most one following page when an array fills the requested page. Use `pagination.has_more` to navigate. `total_results` and `total_pages` are null until a count or a page boundary establishes the exact total.
+  - Zenodo search accepts integer hit counts and objects with a numeric `value`, including zero. For legacy envelopes without a count, the adapter retains its page-length fallback.
+  - Normalized Crossref, OpenAlex, Scopus, Figshare and Zenodo lookups distinguish missing records from upstream HTTP failures. ACM and Wiley venue searches log upstream failures and return an empty result page.
 - Related Endpoints (primary):
   - Paper Search router: tldw_Server_API/app/api/v1/endpoints/paper_search.py:64
   - arXiv search: tldw_Server_API/app/api/v1/endpoints/paper_search.py:67
@@ -58,6 +62,7 @@ Provider adapters for external scholarly/metadata services used by the Paper Sea
 - Concurrency & Performance:
   - Endpoints use `run_in_executor` to avoid blocking the event loop; batching handled by providers where supported.
   - Retries/backoff configured per adapter; endpoints accept OK/timeout/gateway errors to avoid flakiness in CI when providers throttle.
+- Document reference enrichment (`GET /api/v1/media/{media_id}/references?enrich=true`) caches successful lookups and confirmed misses for one hour when Redis is available. If a provider returns HTTP 429, its lookups pause for `Retry-After`, or five minutes when the deadline is unavailable. Other providers continue. If Redis is unavailable, the endpoint can still return fresh metadata.
 - Error Handling:
   - All adapters map network/HTTP errors to informative `error_message` strings; endpoints convert to HTTP 502/504 or 404 when appropriate.
   - Raw passthrough endpoints (BioRxiv) return provider content and media types directly when requested.
@@ -95,3 +100,14 @@ Provider adapters for external scholarly/metadata services used by the Paper Sea
   - XML/HTML parsing can be brittle (arXiv/PMC); prefer small, defensive transformations.
 - Follow-up candidates:
   - Expand provider parity (additional OSF preprint servers), add cache hints, and consider adapter‑level metrics (success rate/latency per provider).
+
+## Publication year filters
+
+The IEEE Xplore, Springer Nature, Scopus and PubMed search routes accept independent, inclusive `from_year` and `to_year` limits. For example, `from_year=2020` includes papers from 2020 onward. Supplying only `to_year=2020` includes earlier publications, even those predating the earliest year the form accepts as input.
+
+- IEEE uses the separate `start_year` and `end_year` filters. [IEEE filtering parameters](https://developer.ieee.org/docs/read/metadata_api_details/Filtering_Parameters)
+- Springer uses `datefrom` and `dateto` on the publication date, from January 1 through December 31 of the specified years. [Springer query parameters](https://dev.springernature.com/docs/supported-query-params/)
+- Scopus accepts an inclusive `date` range. A single bound uses a strict `PUBYEAR` comparison against the adjacent year. [Scopus Search API](https://dev.elsevier.com/documentation/ScopusSearchAPI.wadl) and [Scopus search syntax](https://dev.elsevier.com/sc_search_tips.html)
+- PubMed ESearch requires both date parameters for a range. An omitted side uses the first or last four-digit calendar year, preserving historical and future publications. [NCBI ESearch date parameters](https://www.ncbi.nlm.nih.gov/sites/books/NBK25499/#chapter4.ESearch)
+
+IEEE, Springer and Scopus put a reversed pair in chronological order. PubMed retains the supplied order, which yields an empty result for a reversed pair.

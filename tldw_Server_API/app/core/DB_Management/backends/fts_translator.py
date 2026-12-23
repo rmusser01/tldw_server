@@ -523,6 +523,97 @@ class FTSRankNormalizer:
 
 
 # Example usage and testing
+
+
+# A quoted phrase (the closing quote may still be untyped) or a bare chunk: the
+# split the WebUI uses to highlight hits (useRevealFirstSearchHit.ts).
+_NOTE_SEARCH_PART_RE = re.compile(r'"([^"]*)("?)|([^\s"]+)')
+_NOTE_SEARCH_MAX_PHRASES = 64
+
+
+def note_search_phrases(term: str) -> tuple[list[list[str]], bool]:
+    """Split search box text into phrases and say whether the last is a prefix.
+
+    Notes search uses these rules for all text; flashcard and chat search use
+    them for plain text (see ``uses_search_operators``).
+
+    Quoted text is one phrase; every other whitespace-separated chunk is its
+    own, and a note must hold every phrase, in any order. A phrase is a list of
+    words (runs of letters, digits and underscores, as the index splits text),
+    so quotes and punctuation never reach MATCH or tsquery syntax. The last
+    phrase is a prefix unless a closing quote ends it, so the box matches while
+    the reader types: 'videogame n' finds 'videogame notes'.
+    """
+    phrases: list[list[str]] = []
+    prefix = False
+    for match in _NOTE_SEARCH_PART_RE.finditer(str(term or "")[:MAX_FTS_QUERY_LENGTH]):
+        quoted, closed, bare = match.groups()
+        words = re.findall(r"\w+", bare if quoted is None else quoted)
+        if words:
+            phrases.append(words)
+            prefix = quoted is None or not closed
+            if len(phrases) == _NOTE_SEARCH_MAX_PHRASES:
+                break
+    return phrases, prefix
+
+
+def sqlite_note_search_match(term: str) -> str:
+    """Return the FTS5 MATCH string every SQLite notes text search uses (see ``note_search_phrases``)."""
+    phrases, prefix = note_search_phrases(term)
+    if not phrases:
+        return '""'  # An empty phrase matches no note.
+    parts = ['"' + " ".join(words) + '"' for words in phrases]
+    if prefix:
+        parts[-1] += "*"
+    return " ".join(parts)
+
+
+def postgres_note_search_tsquery(term: str) -> str:
+    """Return the ``to_tsquery`` text every PostgreSQL notes text search uses; empty when there are no words."""
+    phrases, prefix = note_search_phrases(term)
+    lexemes = [[f"'{word}'" for word in words] for words in phrases]
+    if lexemes and prefix:
+        lexemes[-1][-1] += ":*"
+    return " & ".join("(" + " <-> ".join(words) + ")" for words in lexemes)
+
+
+# FTS syntax a search box passes through: upper-case boolean and proximity
+# operators, -word, column:word, word*, parentheses and the tsquery operators.
+_SEARCH_OPERATOR_RE = re.compile(r"[*()^&|]|<->|(?:^|\s)-\S|\b[A-Za-z_]\w*:\S|\b(?:AND|OR|NOT|NEAR)\b")
+
+
+def uses_search_operators(term: str) -> bool:
+    """Whether search box text uses FTS operators rather than plain words.
+
+    Prose punctuation (``it's``, ``c++``, ``hello!``, ``re: budget``) and quotes
+    are plain text, which follows ``note_search_phrases``. ``!`` alone is not an
+    operator here, although tsquery reads it as NOT: people type it in prose.
+    """
+    return _SEARCH_OPERATOR_RE.search(str(term or "")) is not None
+
+
+def sqlite_fts_rejected(query: str, error: Exception) -> bool:
+    """Whether ``error`` is SQLite FTS5 rejecting the syntax of ``query``, not a locked or broken database."""
+    message = str(error)
+    unknown_column = message.removeprefix("no such column: ")
+    return (
+        message.startswith(("fts5: syntax error near ", "unknown special query"))
+        or message == "unterminated string"
+        or (message.startswith("no such column: ") and bool(unknown_column) and unknown_column in query)
+    )
+
+
+def postgres_search_tsquery(term: str) -> str:
+    """Return ``to_tsquery`` text for a search box that also takes FTS operators.
+
+    Plain text follows the search box rules (``postgres_note_search_tsquery``);
+    text with operators is translated as before (``FTSQueryTranslator.normalize_query``).
+    """
+    if uses_search_operators(term):
+        return FTSQueryTranslator.normalize_query(term, "postgresql")
+    return postgres_note_search_tsquery(term)
+
+
 if __name__ == "__main__":
     # Test query translations
     translator = FTSQueryTranslator()

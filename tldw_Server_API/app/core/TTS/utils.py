@@ -67,14 +67,13 @@ def contains_tts_credential_fields(value: Any) -> bool:
 def tts_jobs_queue() -> str:
     """The Jobs queue for long-form TTS jobs, shared by the enqueueing endpoint and the TTS worker.
 
-    The audio pipeline workers read the audio domain's ``default`` and ``transcribe`` queues
-    without a job-type filter, so a TTS job there would be taken and failed as an unknown job
-    type. Those two names are refused rather than silently reviving that collision.
+    Reserve the pipeline queues for conversion and transcription. The worker
+    drains old speech rows on default separately during upgrades.
     """
     queue = (os.getenv("TTS_JOBS_QUEUE") or "").strip() or "tts"
     if queue in {"default", "transcribe"}:
         raise ValueError(
-            f"TTS_JOBS_QUEUE must not be {queue!r}: the audio pipeline workers read it without a job-type filter"
+            f"TTS_JOBS_QUEUE must not be {queue!r}: reserved for the audio pipeline"
         )
     return queue
 
@@ -129,13 +128,16 @@ async def run_tts_blocking_next(iterator: Iterator[Any], sentinel: Any) -> Any:
 
 
 @contextlib.asynccontextmanager
-async def hold_tts_engine(lock: asyncio.Lock) -> AsyncIterator[Callable[..., Awaitable[Any]]]:
+async def hold_tts_engine(
+    lock: asyncio.Lock, *, close: Callable[[], None] | None = None
+) -> AsyncIterator[Callable[..., Awaitable[Any]]]:
     """Hold a local TTS engine's lock, yielding ``run``, which makes one engine call on a worker thread.
 
     ``asyncio.to_thread`` cannot stop a thread, so when the holder is cancelled mid-call (a client
     disconnect), the lock passes to the next caller only once that call returns. Waiting for the
     thread inside the cancelled holder does not work: anyio re-cancels the wait. A stream holds the
     lock across chunks by pulling each one with ``await run(next, iterator, sentinel)``.
+    An optional synchronous closer runs on a worker after the last call and before unlocking.
     """
     await lock.acquire()
     last_call: asyncio.Future | None = None
@@ -152,7 +154,21 @@ async def hold_tts_engine(lock: asyncio.Lock) -> AsyncIterator[Callable[..., Awa
     try:
         yield run
     finally:
-        if last_call is None:
+        if close is not None:
+            # The disconnected request can return immediately while its call and closer retain the lock.
+            async def finish(previous: asyncio.Future | None) -> None:
+                if previous is not None:
+                    await asyncio.wait({previous})
+                    if not previous.cancelled():
+                        previous.exception()
+                await run_tts_blocking_call(close)
+
+            closer = asyncio.create_task(finish(last_call))
+            closer.add_done_callback(functools.partial(_release_engine_lock, lock))
+            if last_call is None or last_call.done():
+                await asyncio.wait({closer})
+                closer.result()
+        elif last_call is None:
             lock.release()
         elif last_call.done():
             _release_engine_lock(lock, last_call)
@@ -334,46 +350,46 @@ def build_tts_segments_payload(
 
 
 def _truncate_segments_payload(payload: dict[str, Any], *, max_bytes: int) -> dict[str, Any]:
+    """Budget compact Media DB JSON without serializing a list for every candidate."""
     segments = payload.get("segments")
     if not isinstance(segments, list):
         return payload
 
     def _size_bytes(obj: dict[str, Any]) -> int:
         try:
-            return len(json.dumps(obj, separators=(",", ":"), ensure_ascii=True).encode("utf-8"))
+            # ASCII escapes match create_tts_history_entry, so every character is one byte.
+            return len(json.dumps(obj, separators=(",", ":"), ensure_ascii=True))
         except (OverflowError, TypeError, UnicodeError, ValueError):
             return max_bytes + 1
 
-    if _size_bytes(payload) <= max_bytes:
+    sizes = [_size_bytes(segment) for segment in segments]
+    overhead = _size_bytes({**payload, "segments": []})
+    if overhead + sum(sizes) + max(0, len(sizes) - 1) <= max_bytes:
         return payload
 
-    indices = list(range(len(segments)))
-    failed_indices = [i for i in indices if segments[i].get("status") == "failed"]
-    keep_indices = failed_indices[-256:]
+    candidate: dict[str, Any] = {"segments": [], "summary": payload.get("summary"), "truncated": True}
+    remaining = max_bytes - _size_bytes(candidate)
+    kept: set[int] = set()
 
-    def _build(indices_to_keep: list[int]) -> dict[str, Any]:
-        kept = [segments[i] for i in indices_to_keep]
-        return {
-            "segments": kept,
-            "summary": payload.get("summary"),
-            "truncated": True,
-        }
+    def _try_keep(index: int) -> bool:
+        nonlocal remaining
+        cost = sizes[index] + (1 if kept else 0)  # comma between entries
+        if cost > remaining:
+            return False
+        remaining -= cost
+        kept.add(index)
+        return True
 
-    keep_indices = sorted(keep_indices)
-    candidate = _build(keep_indices)
-    if _size_bytes(candidate) > max_bytes:
-        while keep_indices and _size_bytes(candidate) > max_bytes:
-            keep_indices.pop(0)
-            candidate = _build(keep_indices)
-        return candidate
+    failures = [i for i, segment in enumerate(segments) if segment.get("status") == "failed"]
+    for i in reversed(failures[-256:]):
+        if not _try_keep(i):
+            # Overflow keeps only a contiguous suffix of the latest failures.
+            break
+    else:
+        # A large success can be skipped in favor of an older, smaller one.
+        for i in reversed(range(len(segments))):
+            if segments[i].get("status") != "failed":
+                _try_keep(i)
 
-    success_indices = [i for i in indices if segments[i].get("status") != "failed"]
-    for idx in reversed(success_indices):
-        if idx in keep_indices:
-            continue
-        trial_indices = sorted(keep_indices + [idx])
-        trial = _build(trial_indices)
-        if _size_bytes(trial) <= max_bytes:
-            keep_indices = trial_indices
-            candidate = trial
+    candidate["segments"] = [segment for i, segment in enumerate(segments) if i in kept]
     return candidate

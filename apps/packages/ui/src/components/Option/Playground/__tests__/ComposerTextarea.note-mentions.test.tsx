@@ -114,7 +114,11 @@ beforeEach(() => {
   io.getNote.mockClear()
   io.searchNotes.mockClear()
   useStoreMessageOption.setState({ ragPinnedResults: [] })
+  // Another account: forgets a Notes refusal an earlier test recorded.
+  window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed"))
 })
+
+const NOTES_DENIED = "Notes are unavailable for this account. Ask an administrator for access."
 
 describe("ComposerTextarea note mentions", () => {
   it("lists matching notes as the textarea's suggestions when @ is typed", async () => {
@@ -252,6 +256,48 @@ describe("ComposerTextarea note mentions", () => {
     typedAtEnd()
     await screen.findByRole("listbox", { name: "Notes" })
     expect(screen.queryByRole("listbox", { name: "Tab mention suggestions" })).toBeNull()
+  })
+
+  // W7-9b: as on the Notes page, one refusal (403) answers for the whole account.
+  it("says why when the account can't read Notes, and stops searching until the account changes", async () => {
+    io.searchNotes.mockRejectedValueOnce(Object.assign(new Error("Forbidden"), { status: 403 }))
+    const { props, rerender } = renderComposer({ value: "@reb", displayValue: "@reb" })
+    typedAtEnd()
+    expect((await screen.findAllByText(NOTES_DENIED)).length).toBeGreaterThan(0)
+    rerender(<MemoryRouter><ComposerTextarea {...({ ...props, value: "/note rel", displayValue: "/note rel" } as any)} /></MemoryRouter>)
+    typedAtEnd()
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)) })
+    expect(screen.getAllByText(NOTES_DENIED).length).toBeGreaterThan(0)
+    expect(io.searchNotes).toHaveBeenCalledOnce()
+    await act(async () => { window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed")) })
+    await screen.findByRole("option", { name: /Rebase notes/ })
+    expect(io.searchNotes).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps searching after a failure that isn't a refusal", async () => {
+    io.searchNotes.mockRejectedValueOnce(Object.assign(new Error("Unavailable"), { status: 503 }))
+    const { props, rerender } = renderComposer({ value: "@reb", displayValue: "@reb" })
+    typedAtEnd()
+    expect((await screen.findAllByText("Couldn't search your notes.")).length).toBeGreaterThan(0)
+    rerender(<MemoryRouter><ComposerTextarea {...({ ...props, value: "@rel", displayValue: "@rel" } as any)} /></MemoryRouter>)
+    typedAtEnd()
+    await screen.findByRole("option", { name: /Rebase notes/ })
+    expect(screen.queryByText(NOTES_DENIED)).toBeNull()
+  })
+
+  // W7-9b review: only the picker's own search speaks for the account.
+  it("keeps searching after one note is refused", async () => {
+    io.getNote.mockRejectedValueOnce(Object.assign(new Error("Forbidden"), { status: 403 }))
+    const { props, rerender } = renderComposer({ value: "@reb", displayValue: "@reb" })
+    const textarea = typedAtEnd()
+    await screen.findByRole("option", { name: /Rebase notes/ })
+    await act(async () => { fireEvent.keyDown(textarea, { key: "Enter" }) })
+    expect((await screen.findAllByText("Couldn't search your notes.")).length).toBeGreaterThan(0)
+    rerender(<MemoryRouter><ComposerTextarea {...({ ...props, value: "@rel", displayValue: "@rel" } as any)} /></MemoryRouter>)
+    typedAtEnd()
+    await screen.findByRole("option", { name: /Release checklist/ })
+    await waitFor(() => expect(io.searchNotes).toHaveBeenCalledWith("rel", expect.anything(), expect.anything()))
+    expect(screen.queryByText(NOTES_DENIED)).toBeNull()
   })
 
   it("is off when the server has no Notes", async () => {

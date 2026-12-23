@@ -15,6 +15,7 @@ import urllib.parse as _url
 import weakref
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager, suppress
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -22,6 +23,7 @@ from loguru import logger as _loguru_logger
 
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 from tldw_Server_API.app.core.Utils.backoff import is_sqlite_locked_error
+from tldw_Server_API.app.core.Utils.iso_datetime import utc_iso_sort_key
 
 from ..sqlite_policy import configure_sqlite_connection, execute_sqlite_schema
 from .base import (
@@ -188,6 +190,8 @@ class SQLiteConnectionPool(ConnectionPool):
 
             # Register once on the real handle before any statement can use it.
             conn.create_function("h1_sha256", 1, history_sha256, deterministic=True)
+            # Built-in SQLite date functions round timestamps to milliseconds.
+            conn.create_function("tldw_utc_timestamp", 1, utc_iso_sort_key, deterministic=True)
             # SQLite's built-in LOWER handles ASCII only.
             conn.create_function(
                 "tldw_unicode_lower", 1, lambda s: s.lower() if s is not None else None, deterministic=True
@@ -322,6 +326,25 @@ class SQLiteBackend(DatabaseBackend):
         super().__init__(config)
         self._pool_lock = threading.Lock()
         self._retired = False
+
+    @classmethod
+    @contextmanager
+    def open_existing(cls, config: DatabaseConfig) -> Generator["SQLiteBackend | None", None, None]:
+        """Borrow a file-backed database without creating it or bootstrapping its schema."""
+        path = Path(config.sqlite_path).absolute() if config.sqlite_path else None
+        if path is None or not path.is_file():
+            yield None
+            return
+        backend = cls(replace(config, sqlite_path=f"{path.as_uri()}?mode=rw"))
+        pool = backend.get_pool()
+        try:
+            try:
+                pool.get_connection()
+            except sqlite3.Error as exc:
+                raise DatabaseError("Could not open existing SQLite database") from exc
+            yield backend
+        finally:
+            pool.close_all()
 
     @property
     def backend_type(self) -> BackendType:
@@ -801,15 +824,20 @@ class SQLiteBackend(DatabaseBackend):
         """Vacuum the SQLite database."""
         self.execute("VACUUM", connection=connection)
 
+    @property
+    def database_file_path(self) -> Optional[Path]:
+        """Resolve the configured file or URI without opening a connection or creating a WAL."""
+        raw = self.config.sqlite_path
+        if not raw:
+            return None
+        is_memory, use_uri = _classify_sqlite_path(raw)
+        if is_memory:
+            return None
+        return _sqlite_file_path_from_uri(raw) if use_uri else Path(raw).resolve()
+
     def get_database_size(self, connection: Optional[sqlite3.Connection] = None) -> int:
         """Get the database size in bytes."""
-        if not self.config.sqlite_path:
-            return 0
-
-        is_memory, use_uri = _classify_sqlite_path(self.config.sqlite_path)
-        if is_memory:
-            return 0
-        db_path = _sqlite_file_path_from_uri(self.config.sqlite_path) if use_uri else Path(self.config.sqlite_path)
+        db_path = self.database_file_path
         if db_path and db_path.exists():
             return db_path.stat().st_size
         return 0

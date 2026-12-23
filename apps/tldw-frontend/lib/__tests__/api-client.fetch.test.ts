@@ -541,6 +541,20 @@ describe("fetch-backed WebUI api client", () => {
     expect(window.location.href).toBe("http://localhost:3000/chat")
   })
 
+  it("preserves the public provider quota code using client-owned text", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(
+      { detail: { error_code: "provider_rate_limited", message: "private-upstream-diagnostic" } },
+      { status: 429, statusText: "Too Many Requests" }
+    )))
+    const { apiClient } = await loadApiModule()
+    await expect(apiClient.post("/chat/completions", {})).rejects.toMatchObject({
+      status: 429,
+      errorCode: "provider_rate_limited",
+      message: "The selected provider reached a rate limit or quota."
+    })
+    expect(JSON.stringify(storedRequestHistory()[0])).not.toContain("private-upstream-diagnostic")
+  })
+
   it.each([
     {
       label: "status-incompatible provider code",

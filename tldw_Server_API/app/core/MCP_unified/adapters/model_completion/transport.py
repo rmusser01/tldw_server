@@ -22,8 +22,8 @@ from tldw_Server_API.app.core.MCP_unified.interfaces.model_completion import (
     ModelFailureDomain,
 )
 from tldw_Server_API.app.core.Moderation.gateway_hooks import (
-    moderate_input_messages_for_surface,
-    moderate_output_text_for_surface,
+    moderate_input_messages_for_surface_async,
+    moderate_output_text_for_surface_async,
 )
 from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
@@ -277,12 +277,13 @@ class OpenAICompletionTransport:
             _fail("model_transport_uncertified", ModelFailureDomain.SHARED_INFRASTRUCTURE)
         request = snapshot_model_completion_request(request)
         headers = _credential_headers(credentials, self._policy)
+        input_messages = [
+            {"role": "system", "content": request.system_prompt},
+            {"role": "user", "content": request.user_prompt},
+        ]
         payload = {
             "model": self._policy.model,
-            "messages": [
-                {"role": "system", "content": request.system_prompt},
-                {"role": "user", "content": request.user_prompt},
-            ],
+            "messages": input_messages,
             "stream": False,
             "n": 1,
             "tools": None,
@@ -291,8 +292,8 @@ class OpenAICompletionTransport:
         # No gateway here (R7): the user prompt is moderated before the POST. A refusal is a request-local
         # failure like a quota refusal, so it cannot count against the shared transport.
         try:
-            messages = moderate_input_messages_for_surface(
-                payload["messages"], surface=_SURFACE, user_id=current_llm_user_id()
+            messages = await moderate_input_messages_for_surface_async(
+                input_messages, surface=_SURFACE, user_id=current_llm_user_id()
             )
         except LLMPolicyRefusal:
             _fail("model_policy_refused", ModelFailureDomain.REQUEST)
@@ -391,7 +392,7 @@ class OpenAICompletionTransport:
             phase = "normalize"
             result = normalization.normalize_model_completion_response(envelope, request)
             phase = "moderate"
-            content, action = moderate_output_text_for_surface(
+            content, action = await moderate_output_text_for_surface_async(
                 result.content, surface=_SURFACE, user_id=current_llm_user_id()
             )
             phase = "normalize"

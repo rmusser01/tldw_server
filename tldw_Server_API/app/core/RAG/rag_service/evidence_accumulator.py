@@ -11,9 +11,9 @@ Design:
 - Deduplicates and merges results across rounds
 """
 
+import asyncio
 import hashlib
 import re
-import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -45,31 +45,6 @@ class AccumulationResult:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
-# Prompts for gap assessment
-GAP_ASSESSMENT_PROMPT = """You are assessing whether the retrieved evidence is sufficient to answer the query.
-
-Query: {query}
-
-Retrieved Evidence:
-{evidence}
-
-Instructions:
-1. Determine if the evidence is SUFFICIENT or INSUFFICIENT to answer the query.
-2. If INSUFFICIENT, identify 1-3 specific gaps in the evidence.
-3. For each gap, generate a focused follow-up query to fill that gap.
-
-Respond in this exact format:
-STATUS: [SUFFICIENT or INSUFFICIENT]
-REASON: [Brief explanation]
-GAP_QUERIES:
-- [Follow-up query 1]
-- [Follow-up query 2]
-- [Follow-up query 3]
-
-If SUFFICIENT, omit the GAP_QUERIES section.
-"""
-
-
 def _compute_document_hash(doc: Document) -> str:
     """Compute a hash for document deduplication."""
     content = doc.content or ""
@@ -77,41 +52,24 @@ def _compute_document_hash(doc: Document) -> str:
     return hashlib.sha256(f"{doc_id}:{content[:500]}".encode()).hexdigest()[:16]
 
 
-def _parse_gap_assessment(response: str) -> tuple[bool, str, list[str]]:
-    """
-    Parse the LLM's gap assessment response.
+def _parse_gap_assessment(response: str) -> Optional[tuple[bool, str, list[str]]]:
+    """Parse the required assessment sections, returning None for incomplete output."""
+    response = "\n".join(line.strip() for line in response.splitlines())
+    status = re.search(r"^STATUS:[ \t]*(SUFFICIENT|INSUFFICIENT)[ \t]*$", response, re.I | re.M)
+    reason = re.search(r"^REASON:[ \t]*(.+?)(?=^GAP_QUERIES:|\Z)", response, re.I | re.M | re.S)
+    if not status or not reason or not reason.group(1).strip():
+        return None
 
-    Returns:
-        Tuple of (is_sufficient, reason, gap_queries)
-    """
-    is_sufficient = False
-    reason = "Unable to parse response"
+    is_sufficient = status.group(1).upper() == "SUFFICIENT"
     gap_queries = []
+    if not is_sufficient:
+        gaps = re.search(r"^GAP_QUERIES:(.*)", response, re.I | re.M | re.S)
+        if gaps:
+            gap_queries = re.findall(r"^[-*][ \t]+(\S.*)$", gaps.group(1), re.M)
+        if not gap_queries:
+            return None
 
-    if not response:
-        return False, "Empty response", []
-
-    response = response.strip()
-
-    # Extract status
-    status_match = re.search(r"STATUS:\s*(SUFFICIENT|INSUFFICIENT)", response, re.IGNORECASE)
-    if status_match:
-        is_sufficient = status_match.group(1).upper() == "SUFFICIENT"
-
-    # Extract reason
-    reason_match = re.search(r"REASON:\s*(.+?)(?=GAP_QUERIES:|$)", response, re.IGNORECASE | re.DOTALL)
-    if reason_match:
-        reason = reason_match.group(1).strip()
-
-    # Extract gap queries
-    gap_section = re.search(r"GAP_QUERIES:\s*(.+)", response, re.IGNORECASE | re.DOTALL)
-    if gap_section:
-        gap_text = gap_section.group(1)
-        # Parse bullet points
-        queries = re.findall(r"[-*]\s*(.+?)(?=\n[-*]|\n\n|$)", gap_text, re.DOTALL)
-        gap_queries = [q.strip() for q in queries if q.strip()]
-
-    return is_sufficient, reason, gap_queries
+    return is_sufficient, reason.group(1).strip(), gap_queries
 
 
 class EvidenceAccumulator:
@@ -154,17 +112,17 @@ class EvidenceAccumulator:
         self.llm_provider = llm_provider
         self.llm_model = llm_model
         self.credential_runtime = credential_runtime
-        self._verification_available = True
+        self._verification_failure: Optional[str] = None
 
     def _trust_metadata(self) -> dict[str, Any]:
         """Return bounded provider availability metadata for runtime-bound calls."""
         if self.credential_runtime is None:
             return {}
         metadata: dict[str, Any] = {
-            "verification_available": self._verification_available,
+            "verification_available": self._verification_failure is None,
         }
-        if not self._verification_available:
-            metadata["failure_code"] = "provider_unavailable"
+        if self._verification_failure:
+            metadata["failure_code"] = self._verification_failure
         return metadata
 
     async def accumulate(
@@ -182,133 +140,92 @@ class EvidenceAccumulator:
             initial_results: Documents from initial retrieval
             retrieval_fn: Async function to call for additional retrieval
                          Signature: async (query: str, exclude_ids: Set[str]) -> List[Document]
-            time_budget_sec: Optional time budget for accumulation
+            time_budget_sec: Shared budget in seconds, including the first assessment.
+                None means unlimited. A nonpositive value admits no evidence.
 
         Returns:
-            AccumulationResult with all accumulated evidence
+            Unique documents in retrieval order. When a limit stops accumulation,
+            metadata['stop_reason'] is 'time_budget' or 'max_docs_total'.
         """
-        start_time = time.time()
-        self._verification_available = True
-        deadline = start_time + time_budget_sec if time_budget_sec else None
+        clock = asyncio.get_running_loop().time
+        start_time = clock()
+        deadline = None if time_budget_sec is None else start_time + time_budget_sec
+        self._verification_failure = None
+        documents: list[Document] = []
+        seen: set[str] = set()
+        rounds = [AccumulationRound(1, query, [], 0.0)]
+        is_sufficient = False
+        reason = ""
+        gap_queries: list[str] = []
 
-        # Track all documents and their hashes
-        all_documents: list[Document] = []
-        seen_hashes: set[str] = set()
-        rounds: list[AccumulationRound] = []
+        def limit_reached() -> Optional[str]:
+            if len(documents) >= self.max_docs_total:
+                return "max_docs_total"
+            if deadline is not None and clock() >= deadline:
+                return "time_budget"
+            return None
 
-        # Add initial results
-        for doc in initial_results:
-            doc_hash = _compute_document_hash(doc)
-            if doc_hash not in seen_hashes:
-                seen_hashes.add(doc_hash)
-                all_documents.append(doc)
-
-        rounds.append(AccumulationRound(
-            round_number=1,
-            query=query,
-            documents=initial_results,
-            duration_sec=0.0,
-            gap_queries=[],
-        ))
-
-        # Check if we already have sufficient evidence
-        is_sufficient, reason, gap_queries = await self._assess_evidence(
-            query, all_documents
-        )
-
-        if is_sufficient or len(all_documents) >= self.max_docs_total:
-            return AccumulationResult(
-                query=query,
-                documents=all_documents,
-                rounds=rounds,
-                total_rounds=1,
-                is_sufficient=is_sufficient,
-                sufficiency_reason=reason,
-                total_duration_sec=time.time() - start_time,
-                metadata={
-                    "initial_docs": len(initial_results),
-                    **self._trust_metadata(),
-                },
-            )
-
-        # Iterative accumulation
-        current_round = 1
-        while current_round < self.max_rounds:
-            # Check time budget
-            if deadline and time.time() >= deadline:
-                logger.debug("Evidence accumulation stopped: time budget exhausted")
-                break
-
-            # Check document budget
-            if len(all_documents) >= self.max_docs_total:
-                logger.debug("Evidence accumulation stopped: max docs reached")
-                break
-
-            current_round += 1
-            round_start = time.time()
-
-            # Use gap queries or variations of original query
-            queries_to_try = gap_queries if gap_queries else [self._generate_variation(query, current_round)]
-
-            round_documents: list[Document] = []
-            exclude_ids = {doc.id for doc in all_documents}
-
-            for gap_query in queries_to_try[:3]:  # Max 3 gap queries per round
-                try:
-                    new_docs = await retrieval_fn(gap_query, exclude_ids)
-                    for doc in new_docs:
-                        doc_hash = _compute_document_hash(doc)
-                        if doc_hash not in seen_hashes:
-                            seen_hashes.add(doc_hash)
-                            all_documents.append(doc)
-                            round_documents.append(doc)
-                            exclude_ids.add(doc.id)
-
-                        if len(all_documents) >= self.max_docs_total:
-                            break
-                except Exception:
-                    logger.warning("Retrieval error during evidence accumulation round")
-                    continue
-
-                if len(all_documents) >= self.max_docs_total:
+        def admit(candidates: list[Document]) -> None:
+            for doc in candidates:
+                if limit_reached():
                     break
+                key = _compute_document_hash(doc)
+                if key not in seen:
+                    seen.add(key)
+                    documents.append(doc)
+                    rounds[-1].documents.append(doc)
 
-            round_duration = time.time() - round_start
-            rounds.append(AccumulationRound(
-                round_number=current_round,
-                query=queries_to_try[0] if queries_to_try else query,
-                documents=round_documents,
-                duration_sec=round_duration,
-                gap_queries=gap_queries,
-            ))
+        admit(initial_results)
+        # A single cancellation scope also covers partial rounds. Explicit checks
+        # guard synchronous work and coroutines which finish without suspending.
+        budget = asyncio.timeout_at(deadline)
+        try:
+            async with budget:
+                while not limit_reached():
+                    is_sufficient, reason, gap_queries = await self._assess_evidence(query, documents)
+                    if is_sufficient or len(rounds) >= self.max_rounds or limit_reached():
+                        break
 
-            # Check if we found enough new documents
-            if len(round_documents) < self.min_docs_per_round:
-                logger.debug(f"Evidence accumulation stopped: insufficient new docs in round {current_round}")
-                break
+                    number = len(rounds) + 1
+                    queries = gap_queries or [self._generate_variation(query, number)]
+                    current = AccumulationRound(number, queries[0], [], 0.0, gap_queries)
+                    rounds.append(current)
+                    started = clock()
+                    try:
+                        for gap_query in queries[:3]:
+                            if limit_reached():
+                                break
+                            try:
+                                admit(await retrieval_fn(gap_query, {doc.id for doc in documents}))
+                            except Exception:
+                                logger.warning("Retrieval error during evidence accumulation round")
+                    finally:
+                        current.duration_sec = clock() - started
+                    if len(current.documents) < self.min_docs_per_round:
+                        break
+        except TimeoutError:
+            if not budget.expired():
+                raise
 
-            # Re-assess evidence
-            is_sufficient, reason, gap_queries = await self._assess_evidence(
-                query, all_documents
+        stop_reason = limit_reached() or ("time_budget" if budget.expired() else None)
+        if stop_reason:
+            is_sufficient = False
+            reason = (
+                "Document limit reached" if stop_reason == "max_docs_total" else "Time budget exhausted"
             )
-
-            if is_sufficient:
-                break
-
-        # Final result
-        total_duration = time.time() - start_time
         return AccumulationResult(
             query=query,
-            documents=all_documents,
+            documents=documents,
             rounds=rounds,
             total_rounds=len(rounds),
             is_sufficient=is_sufficient,
             sufficiency_reason=reason,
-            total_duration_sec=total_duration,
+            total_duration_sec=clock() - start_time,
             metadata={
                 "initial_docs": len(initial_results),
-                "final_docs": len(all_documents),
-                "docs_added": len(all_documents) - len(initial_results),
+                "final_docs": len(documents),
+                "docs_added": len(documents) - len(rounds[0].documents),
+                **({"stop_reason": stop_reason} if stop_reason else {}),
                 **self._trust_metadata(),
             },
         )
@@ -336,12 +253,14 @@ class EvidenceAccumulator:
 
         try:
             response = await self._call_llm_for_assessment(query, evidence_summary)
-            return _parse_gap_assessment(response)
+            assessment = _parse_gap_assessment(response)
+            if assessment is not None:
+                return assessment
+            self._verification_failure = self._verification_failure or "invalid_response"
         except Exception:
             logger.warning("LLM gap assessment failed, using heuristic")
-            if self.credential_runtime is not None:
-                self._verification_available = False
-            return self._heuristic_assessment(query, documents)
+            self._verification_failure = "provider_unavailable"
+        return self._heuristic_assessment(query, documents)
 
     def _heuristic_assessment(
         self,
@@ -426,16 +345,16 @@ class EvidenceAccumulator:
                 **runtime_kwargs,
             )
 
-            prompt = GAP_ASSESSMENT_PROMPT.format(query=query, evidence=evidence)
-
             result = await generator.generate(
                 query=query,
                 context=evidence,
-                prompt_template=prompt,
+                prompt_template="evidence_gap_assessment",
                 max_tokens=300,
             )
 
             if isinstance(result, dict):
+                if result.get("provider") == "fallback":
+                    raise ValueError("Provider returned a local fallback answer")
                 return str(result.get("answer", ""))
             return str(result)
 

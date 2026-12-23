@@ -40,6 +40,7 @@ import shutil
 import stat
 import tempfile
 import zipfile
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional, Union
@@ -53,7 +54,6 @@ import html2text
 from bs4 import BeautifulSoup
 from ebooklib import epub
 
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Chunking import ChunkingError, InvalidChunkingMethodError, improved_chunking_process
 
 #
@@ -62,6 +62,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.api import (
     get_media_repository,
     managed_media_database,
 )
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal
 from tldw_Server_API.app.core.Ingestion_Media_Processing.path_utils import (
     open_safe_local_path,
     resolve_safe_local_path,
@@ -179,14 +180,51 @@ def slugify(text: str) -> str:
 #
 # File Conversion Functions
 
+class _BookReader(epub.EpubReader):
+    """Allow the manifest to supply reading order when a legacy package omits its spine."""
+
+    def _load_spine(self) -> None:
+        # EbookLib iterates the missing XML element before returning the parsed book.
+        if self.container.find(f"{{{epub.NAMESPACES['OPF']}}}spine") is not None:
+            super()._load_spine()
+
+
+def _read_epub_book(path: str) -> epub.EpubBook:
+    """Load and process an EPUB using EbookLib's standard read sequence."""
+    reader = _BookReader(path)
+    book = reader.load()
+    reader.process()
+    return book
+
+
+def _iter_epub_chapters(book: epub.EpubBook) -> Iterator[epub.EpubHtml]:
+    """Yield spine chapters once, salvaging an unusable or dangling spine in manifest order."""
+    manifest = {item.get_id(): item for item in book.get_items()}
+    remaining = {
+        uid: item for uid, item in manifest.items()
+        if item.get_type() == ebooklib.ITEM_DOCUMENT and not isinstance(item, epub.EpubNav)
+    }
+    found_chapter = False
+    missing_reference = False
+    for uid, _linear in book.spine:
+        if uid not in manifest:
+            missing_reference = True
+        chapter = remaining.pop(uid, None)
+        if chapter is not None:
+            found_chapter = True
+            yield chapter
+
+    if missing_reference or not found_chapter:
+        yield from remaining.values()
+
+
 def epub_to_markdown(epub_path: str) -> tuple[str, Optional[epub.EpubBook]]:
     """
     Converts an EPUB file to Markdown format.
 
     The output includes a generated Table of Contents (TOC) based on the EPUB's
-    TOC structure, followed by the content of each document item (chapter)
-    in the EPUB. HTML elements like headings, paragraphs, and lists are
-    converted to their Markdown equivalents.
+    TOC structure, followed by the chapter documents in reading order. Headings,
+    paragraphs, and lists are converted to their Markdown equivalents.
 
     Args:
         epub_path (str): Path to the EPUB file.
@@ -203,7 +241,7 @@ def epub_to_markdown(epub_path: str) -> tuple[str, Optional[epub.EpubBook]]:
     book = None # Initialize book
     try:
         logging.info(f"Converting EPUB to Markdown from {epub_path}")
-        book = epub.read_epub(epub_path)
+        book = _read_epub_book(epub_path)
         markdown_parts: list[str] = ["# Table of Contents\n\n"]
 
         # Extract and format the table of contents
@@ -221,31 +259,24 @@ def epub_to_markdown(epub_path: str) -> tuple[str, Optional[epub.EpubBook]]:
         markdown_parts.append("\n---\n\n")
 
         # Process each chapter
-        for item in book.get_items():
-            if item.get_type() == ebooklib.ITEM_DOCUMENT:
-                chapter_content = item.get_content().decode('utf-8')
-                soup = BeautifulSoup(chapter_content, 'html.parser')
+        for item in _iter_epub_chapters(book):
+            chapter_content = item.get_content().decode('utf-8')
+            soup = BeautifulSoup(chapter_content, 'html.parser')
 
-                # Extract chapter title
-                title = soup.find(['h1', 'h2', 'h3'])
-                if title:
-                    chapter_title = title.get_text()
-                    markdown_parts.append(f"# {chapter_title}\n\n")
+            # Process chapter content
+            for elem in soup.find_all(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol']):
+                if elem.name.startswith('h'):
+                    level = int(elem.name[1])
+                    markdown_parts.append(f"{'#' * level} {elem.get_text()}\n\n")
+                elif elem.name == 'p':
+                    markdown_parts.append(f"{elem.get_text()}\n\n")
+                elif elem.name in ['ul', 'ol']:
+                    for li in elem.find_all('li'):
+                        prefix = '-' if elem.name == 'ul' else '1.'
+                        markdown_parts.append(f"{prefix} {li.get_text()}\n")
+                    markdown_parts.append("\n")
 
-                # Process chapter content
-                for elem in soup.find_all(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol']):
-                    if elem.name.startswith('h'):
-                        level = int(elem.name[1])
-                        markdown_parts.append(f"{'#' * level} {elem.get_text()}\n\n")
-                    elif elem.name == 'p':
-                        markdown_parts.append(f"{elem.get_text()}\n\n")
-                    elif elem.name in ['ul', 'ol']:
-                        for li in elem.find_all('li'):
-                            prefix = '-' if elem.name == 'ul' else '1.'
-                            markdown_parts.append(f"{prefix} {li.get_text()}\n")
-                        markdown_parts.append("\n")
-
-                markdown_parts.append("---\n\n")
+            markdown_parts.append("---\n\n")
 
         logging.debug("EPUB to Markdown conversion completed.")
         return "".join(markdown_parts), book # Return book object too
@@ -307,8 +338,8 @@ def read_epub_filtered(epub_path) -> tuple[str, Optional[epub.EpubBook]]:
     This function aims to extract the main content of the book by iterating
     through the EPUB's spine (reading order). It uses a predefined list of
     common front matter filenames (e.g., "cover", "titlepage", "copyright")
-    to skip these sections. The Table of Contents (TOC) is generally preserved
-    if not explicitly in the skip list.
+    to skip these sections. A contents page authored as an ordinary spine
+    chapter is retained. All extractors skip the EPUB navigation resource.
     Extracted text from HTML content is cleaned to minimize empty whitespace and
     format headings and lists into a readable plain text/markdown-like structure.
 
@@ -324,7 +355,7 @@ def read_epub_filtered(epub_path) -> tuple[str, Optional[epub.EpubBook]]:
     """
     book = None
     try:
-        book = epub.read_epub(epub_path)
+        book = _read_epub_book(epub_path)
 
         # Known front-matter filenames to skip, except we want to keep
         # the actual "toc" if it is meaningful. Adjust as needed.
@@ -337,25 +368,14 @@ def read_epub_filtered(epub_path) -> tuple[str, Optional[epub.EpubBook]]:
             "copyright",
             "colophon",
             "upgrade",
-            # "toc",    # Do NOT skip if you want to keep the TOC
             "notice",
             "legal",
             "license",
-            #"nav"
         }
 
         all_text_segments = []
 
-        # The spine is the main reading order of the EPUB.
-        for itemref in book.spine:
-            # itemref is typically ('idref', {})
-            item_id = itemref[0]
-            item = book.get_item_with_id(item_id)
-
-            if item.get_type() != ebooklib.ITEM_DOCUMENT:
-                # Not an HTML/xHTML document, skip
-                continue
-
+        for item in _iter_epub_chapters(book):
             # Check if filename suggests front matter we want to skip
             filename_lower = item.file_name.lower()
             if any(name in filename_lower for name in skip_front_matter):
@@ -417,7 +437,7 @@ def read_epub(file_path) -> tuple[str, Optional[epub.EpubBook]]:
     """
     Reads and extracts text from an EPUB file, cleaning up messy spacing.
 
-    This function iterates through all document items in the EPUB, extracts
+    This function follows the chapter documents in reading order, extracts
     text from headings (h1-h6) and paragraphs (p), and formats them into
     a single string. Headings are prefixed with Markdown-style '#' characters.
     The resulting text undergoes whitespace normalization.
@@ -440,29 +460,28 @@ def read_epub(file_path) -> tuple[str, Optional[epub.EpubBook]]:
     book = None
     try:
         logging.info(f"Reading EPUB file from {file_path}")
-        book = epub.read_epub(file_path)
+        book = _read_epub_book(file_path)
 
         all_paragraphs = []
 
-        for item in book.get_items():
-            if item.get_type() == ebooklib.ITEM_DOCUMENT:
-                html_content = item.get_content().decode('utf-8', errors='replace')
-                soup = BeautifulSoup(html_content, 'html.parser')
+        for item in _iter_epub_chapters(book):
+            html_content = item.get_content().decode('utf-8', errors='replace')
+            soup = BeautifulSoup(html_content, 'html.parser')
 
-                # Extract headings and paragraphs (no nested loop!)
-                for elem in soup.find_all(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p']):
-                    raw_text = ' '.join(elem.stripped_strings)
-                    if not raw_text.strip():
-                        continue
+            # Extract headings and paragraphs (no nested loop!)
+            for elem in soup.find_all(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p']):
+                raw_text = ' '.join(elem.stripped_strings)
+                if not raw_text.strip():
+                    continue
 
-                    if elem.name.startswith('h'):
-                        # e.g. 'h2' -> level=2
-                        level = int(elem.name[-1])
-                        cleaned = f"{'#' * level} {raw_text}"
-                    else:
-                        cleaned = raw_text
+                if elem.name.startswith('h'):
+                    # e.g. 'h2' -> level=2
+                    level = int(elem.name[-1])
+                    cleaned = f"{'#' * level} {raw_text}"
+                else:
+                    cleaned = raw_text
 
-                    all_paragraphs.append(cleaned)
+                all_paragraphs.append(cleaned)
 
         # Join all paragraphs with two newlines
         text = "\n\n".join(all_paragraphs)

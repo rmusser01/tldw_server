@@ -467,7 +467,7 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
               {" "}
               <Badge variant="danger">{t("settings:admin.users.lockedLabel", "Locked")}</Badge>
               <span className="sr-only">
-                {t("settings:admin.users.lockedSince", "since {{time}}", {
+                {t("settings:admin.users.lockedSince", "since {time}", {
                   // Intl's formatter throws on an invalid date: an unreadable time is shown as it is.
                   time: Number.isNaN(Date.parse(record.security_locked_at))
                     ? record.security_locked_at
@@ -1187,7 +1187,7 @@ const ServerAdminWorkspace: React.FC<{ config: TldwConfig }> = ({ config }) => {
             {"role" in userChange.patch ? " → " + userChange.patch.role : ""}
           </p>
           {"security_unlock" in userChange.patch && (
-            <p>{t("settings:admin.users.unlockBody", "Unlocking lets the account sign in again. Sessions and tokens from before the lock stay dead, and API keys created in the 7 days before the lock stay suspended until the user restores them.")}</p>
+            <p>{t("settings:admin.users.unlockBody", "An account its owner locked may have been compromised. After unlocking, any existing password can be used again. Earlier sessions and tokens stay invalid. API keys created in the 7 days before the lock stay suspended until the user restores them.")}</p>
           )}
           <Form form={userChangeForm} name="admin-user-change" layout="vertical" onFinish={confirmUserChange} disabled={updatingUserId !== null}>
             {userChangeError && <Alert variant="error" title={userChangeError} />}

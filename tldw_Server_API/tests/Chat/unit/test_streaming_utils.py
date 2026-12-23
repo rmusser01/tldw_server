@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from loguru import logger
 
-from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
+from tldw_Server_API.app.core.Chat import completion_stream_response as stream_response
 from tldw_Server_API.app.core.Chat import streaming_utils
 from tldw_Server_API.app.core.Chat.bounded_daemon import BoundedDaemonPool
 from tldw_Server_API.app.core.Chat.streaming_pipeline import (
@@ -26,6 +26,20 @@ from tldw_Server_API.app.core.Chat.streaming_utils import (
 )
 from tldw_Server_API.app.core.LLM_Calls import bounded_daemon as bounded_daemon_module
 from tldw_Server_API.app.core.LLM_Calls.usage_accounting import _StreamUsage
+
+
+@pytest.mark.asyncio
+async def test_transform_helpers_await_future_results_and_preserve_sync():
+    def future_result(text):
+        result = asyncio.get_running_loop().create_future()
+        result.set_result(text.upper())
+        return result
+
+    future_result.flush = lambda: future_result("tail")
+    assert await streaming_utils._apply_text_transform(future_result, "safe") == "SAFE"
+    assert await streaming_utils._flush_text_transform(future_result) == "TAIL"
+    assert await streaming_utils._apply_text_transform(str.upper, "safe") == "SAFE"
+    assert await streaming_utils._flush_text_transform(object()) == ""
 
 
 def test_create_chat_streaming_response_forwards_request_fields():
@@ -169,7 +183,7 @@ class TestStreamingResponseHandler:
                 timeout=0,
             )
         with pytest.raises(asyncio.TimeoutError):
-            await chat_endpoint._await_provider_stream_operation(
+            await stream_response._await_provider_stream_operation(
                 endpoint_body(),
                 timeout=0,
             )
@@ -200,7 +214,7 @@ class TestStreamingResponseHandler:
         assert handler.is_timed_out() is False
 
         # Simulate timeout
-        handler.last_activity = time.time() - 2
+        handler.last_activity = time.monotonic() - 2
         assert handler.is_timed_out() is True
 
     def test_cancel(self):
@@ -257,7 +271,7 @@ class TestStreamingResponseHandler:
         )
 
         # Force timeout
-        handler.last_activity = time.time() - 1
+        handler.last_activity = time.monotonic() - 1
 
         messages = []
         async for message in handler.heartbeat_generator():
@@ -351,6 +365,42 @@ class TestSafeStreamGenerator:
 
         assert tick_count > 1
         assert "".join(handler.full_response) == "StartEnd"
+
+    @pytest.mark.parametrize("structured", [False, True])
+    async def test_sync_transform_stop_iteration_preserves_clean_stream_completion(
+        self, structured: bool,
+    ) -> None:
+        def stop_transform(text: str) -> str:
+            if text == "stop here":
+                raise StopIteration
+            return text
+
+        handler = StreamingResponseHandler("conv_transform_stop", "gpt-4", text_transform=stop_transform)
+        save = AsyncMock()
+        finalize = AsyncMock()
+
+        async def provider() -> AsyncIterator[str]:
+            for text in ("accepted prefix", "stop here", "must not be consumed"):
+                if structured:
+                    yield "data: " + json.dumps({"choices": [{"delta": {"content": text}}]}) + "\n\n"
+                else:
+                    yield text
+
+        wire = "".join([
+            message async for message in handler.safe_stream_generator(
+                provider(), save_callback=save, finalize_callback=finalize,
+            )
+        ])
+
+        assert "stop here" not in wire
+        assert "must not be consumed" not in wire
+        assert "stream_transform_error" not in wire
+        assert handler.full_response == ["accepted prefix"]
+        assert handler.error_occurred is False
+        save.assert_awaited_once()
+        assert save.await_args.args[0] == "accepted prefix"
+        finalize.assert_not_awaited()
+        assert '"finish_reason": "stop"' in wire
 
     @pytest.mark.parametrize("stream_kind", ["sync", "async"])
     @pytest.mark.parametrize(
@@ -604,11 +654,11 @@ class TestSafeStreamGenerator:
                 f'"message":"{sentinel}"}}}}\n\n'
             )
 
-        assistant_stream = chat_endpoint._sanitize_provider_stream_call(
+        assistant_stream = stream_response._sanitize_provider_stream_call(
             assistant_adapter,
             assistant_state,
         )()
-        error_stream = chat_endpoint._sanitize_provider_stream_call(
+        error_stream = stream_response._sanitize_provider_stream_call(
             failing_adapter,
             error_state,
         )()
@@ -662,11 +712,11 @@ class TestSafeStreamGenerator:
                 f'"message":"{sentinel}"}}}}\n\n'
             )
 
-        assistant_stream = chat_endpoint._sanitize_provider_stream_call(
+        assistant_stream = stream_response._sanitize_provider_stream_call(
             assistant_adapter,
             assistant_state,
         )()
-        error_stream = chat_endpoint._sanitize_provider_stream_call(
+        error_stream = stream_response._sanitize_provider_stream_call(
             failing_adapter,
             error_state,
         )()
@@ -877,7 +927,7 @@ class TestSafeStreamGenerator:
         first_frame_setup_delay: float,
     ) -> None:
         """Bound post-output cleanup after warm or cold first-frame setup."""
-        original_has_output = chat_endpoint._provider_stream_chunk_has_output
+        original_has_output = stream_response._provider_stream_chunk_has_output
         first_frame_pending = True
 
         def inspect_after_cold_setup(chunk: object) -> bool:
@@ -889,7 +939,7 @@ class TestSafeStreamGenerator:
                     time.sleep(first_frame_setup_delay)
             return original_has_output(chunk)
 
-        monkeypatch.setattr(chat_endpoint, "_provider_stream_chunk_has_output", inspect_after_cold_setup)
+        monkeypatch.setattr(stream_response, "_provider_stream_chunk_has_output", inspect_after_cold_setup)
         monkeypatch.setattr(
             streaming_utils,
             "STREAM_TASK_CANCEL_DRAIN_SECONDS",
@@ -961,7 +1011,7 @@ class TestSafeStreamGenerator:
             ticked.set()
 
         bad_state: dict[str, object] = {}
-        bad = chat_endpoint._sanitize_provider_stream_call(
+        bad = stream_response._sanitize_provider_stream_call(
             lambda: ResistantAfterOutput(),
             bad_state,
         )()
@@ -1153,7 +1203,7 @@ class TestSafeStreamGenerator:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setattr(
-            chat_endpoint,
+            stream_response,
             "PROVIDER_STREAM_PRIME_CLEANUP_TIMEOUT_SECONDS",
             0.01,
         )
@@ -1172,7 +1222,7 @@ class TestSafeStreamGenerator:
                 close_started.set()
                 release_close.wait()
 
-        wrapped = chat_endpoint._sanitize_provider_stream_call(
+        wrapped = stream_response._sanitize_provider_stream_call(
             EmptyBlockingCloseStream,
             {},
         )()
@@ -1188,7 +1238,7 @@ class TestSafeStreamGenerator:
             if not task.done():
                 await asyncio.wait_for(task, timeout=1.0)
 
-    async def test_endpoint_sync_close_handoff_releases_capacity_before_retry(
+    async def test_sync_close_handoff_releases_capacity_before_retry(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -1201,7 +1251,7 @@ class TestSafeStreamGenerator:
         close_called = threading.Event()
         retry_called = threading.Event()
 
-        await chat_endpoint._call_sync_stream_close(close_called.set, timeout=1.0)
+        await streaming_utils.invoke_stream_close_bounded(close_called.set, timeout=1.0)
         retry_worker = pool.start(retry_called.set, name="close-handoff-retry")
         retry_worker.join(timeout=1.0)
 
@@ -2053,30 +2103,27 @@ class TestCreateStreamingResponseWithTimeout:
         except Exception:
             _ = None
 
-    @pytest.mark.skip(reason="Complex async coordination test - may be flaky")
     async def test_heartbeat_integration(self):
-        """Test heartbeat integration with streaming."""
+        """Wait for a keepalive before releasing the remaining provider output."""
+        release = asyncio.Event()
+
         async def slow_stream():
             yield "Start"
-            await asyncio.sleep(0.2)
+            await release.wait()
             yield "End"
 
         messages = []
-        generator = create_streaming_response_with_timeout(
-            stream=slow_stream(),
-            conversation_id="conv_123",
-            model_name="gpt-4",
-            heartbeat_interval=0.1
-        )
+        async with asyncio.timeout(2):
+            async for message in create_streaming_response_with_timeout(
+                slow_stream(), "conv_123", "gpt-4", heartbeat_interval=0.01, idle_timeout=1
+            ):
+                messages.append(message)
+                if message.startswith(": heartbeat"):
+                    release.set()
 
-        async for message in generator:
-            messages.append(message)
-            if "[DONE]" in message or "stream_end" in message:
-                break
-
-        # Should have heartbeat messages
-        heartbeat_msgs = [m for m in messages if "heartbeat" in m]
-        assert len(heartbeat_msgs) >= 1
+        assert release.is_set()
+        assert any('"content": "End"' in message for message in messages)
+        assert any('"success": true' in message for message in messages)
 
     @pytest.mark.asyncio
     async def test_async_generator_close_no_runtime_error(self):
@@ -2395,6 +2442,7 @@ async def test_native_ack_uses_only_owner_saved_id_with_metadata_disabled(monkey
     async def provider():
         yield 'data: ' + json.dumps({"choices": [{"delta": {"content": "reply"}, "finish_reason": "stop"}],
             "tldw_message_id": "forged", "tldw_user_message_id": "forged-user", "tldw_conversation_id": "forged-conversation", "tldw_history_admission_v1": {"input_message_id": "forged"}}) + '\n\n'
+        yield 'data: {"choices":[],"usage":{"completion_tokens":1}}\n\n'
 
     async def save(*_args):
         if save_fails:
@@ -2408,9 +2456,48 @@ async def test_native_ack_uses_only_owner_saved_id_with_metadata_disabled(monkey
         assert "forged" not in wire
         assert "tldw_history_admission_v1" not in wire
         assert '"tldw_user_message_id": "owner-input"' in wire
-        assert ('"tldw_message_id": "owner-result"' in wire) is (not save_fails)
+        data_chunks = [json.loads(frame[6:]) for frame in frames if frame.startswith("data: {")]
+        assert any(chunk.get("tldw_message_id") == "owner-result" for chunk in data_chunks) is (not save_fails)
+        reasons = [
+            choice["finish_reason"]
+            for chunk in data_chunks
+            for choice in chunk.get("choices", [])
+            if choice.get("finish_reason")
+        ]
+        assert reasons == ["stop"]
+        if not save_fails:
+            terminal = next(
+                i
+                for i, chunk in enumerate(data_chunks)
+                if any(c.get("finish_reason") for c in chunk.get("choices", []))
+            )
+            usage = next(i for i, chunk in enumerate(data_chunks) if chunk.get("usage"))
+            saved = next(i for i, chunk in enumerate(data_chunks) if chunk.get("tldw_message_id") == "owner-result")
+            assert terminal < usage < saved
     else:
         assert "owner-result" not in wire
+
+
+@pytest.mark.asyncio
+async def test_durable_user_receipt_is_authoritative_with_metadata_disabled(monkeypatch):
+    monkeypatch.setattr(streaming_utils, "CHAT_STREAM_INCLUDE_METADATA", False)
+
+    async def provider():
+        yield "data: " + json.dumps({
+            "choices": [{"delta": {"content": "reply"}, "finish_reason": "stop"}],
+            "tldw_user_message_id": "provider-forged",
+        }) + "\n\n"
+
+    request = StreamingPipelineRequest(
+        stream=provider(), conversation_id="conv", model_name="model", user_message_id="owner-input"
+    )
+    wire = "".join([
+        frame async for frame in create_chat_streaming_response(
+            request=request, stream_factory=create_streaming_response_with_timeout
+        )
+    ])
+    assert "provider-forged" not in wire
+    assert '"tldw_user_message_id": "owner-input"' in wire
 
 
 @pytest.mark.asyncio
@@ -2455,3 +2542,25 @@ async def test_stream_passes_exact_reasoning_to_completed_save_only(capture):
 
     assert any('"delta": {"content": "Answer"}' in frame for frame in frames)
     assert saved == [("Answer", "  Plan <tool> & preserve\n" if capture else None)]
+
+
+@pytest.mark.asyncio
+async def test_locally_stopped_chunk_keeps_fallback_finish():
+    def stop_on_boundary(text: str) -> str:
+        if text == "boundary":
+            raise StopIteration
+        return text
+
+    handler = StreamingResponseHandler("conv-transform", "model", text_transform=stop_on_boundary)
+
+    async def provider():
+        yield 'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'
+        yield 'data: {"choices":[{"delta":{"content":"boundary"},"finish_reason":"length"}]}\n\n'
+
+    frames = [
+        json.loads(chunk[6:])
+        async for chunk in handler.safe_stream_generator(provider())
+        if chunk.startswith("data: {")
+    ]
+    reasons = [c["finish_reason"] for frame in frames for c in frame.get("choices", []) if c.get("finish_reason")]
+    assert reasons == ["stop"]

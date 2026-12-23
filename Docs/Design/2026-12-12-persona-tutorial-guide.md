@@ -1,4 +1,4 @@
-# Avatar-guided tutorials (TASK-16350)
+# Avatar-guided tutorials (TASK-16371)
 
 An avatar accompanies the current Joyride step. The existing localized tooltip
 is its speech bubble, with the same controls, focus handling, progress and

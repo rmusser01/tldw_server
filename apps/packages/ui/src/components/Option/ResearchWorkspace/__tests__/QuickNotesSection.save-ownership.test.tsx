@@ -26,7 +26,7 @@ import { QuickNotesSection } from "../StudioPane/QuickNotesSection";
 import { useWorkspaceStore, buildWorkspaceSnapshot, flushWorkspacePersistence } from "@/store/workspace";
 import userEvent from "@testing-library/user-event"
 import type { WorkspaceNote } from "@/types/workspace"
-import { knowledgeNoteHead, readKnowledgeNoteProvenance, retainKnowledgeNoteProvenance } from "@/utils/knowledge-note-provenance"
+import { knowledgeNoteHead, readKnowledgeNoteProvenance, retainKnowledgeNoteProvenance, type KnowledgeNoteSource } from "@/utils/knowledge-note-provenance"
 
 const mocks = vi.hoisted(() => ({
   serverUrl: "https://research-a.example",
@@ -839,6 +839,182 @@ it("retains explicit capture history when the acknowledgment does not confirm it
   ).toEqual(replacement)
   expect(mocks.success).not.toHaveBeenCalled()
 })
+
+const sourceHistory = (id: string): KnowledgeNoteSource => ({
+  originalId: id, excerpt: `Excerpt ${id}`, mediaId: 71,
+  title: id, type: "website", sourceType: "web_capture",
+  url: "https://article.example/story", snapshotMediaId: 71, originalVersion: 9
+})
+const originalHistory = {
+  origin: "knowledge_qa" as const, question: "Original question",
+  trust_state: "uncited_degraded_answer", trust_reason_codes: ["missing_citations"],
+  sources: [sourceHistory("A"), sourceHistory("removed")]
+}
+const pendingHistory = { ...originalHistory, sources: [...originalHistory.sources, sourceHistory("C")] }
+const remoteHistory = {
+  ...originalHistory, question: "Remote question", trust_reason_codes: ["remote_review"],
+  sources: [sourceHistory("A"), sourceHistory("B")]
+}
+const reconciledHistory = { ...remoteHistory, sources: [...remoteHistory.sources, sourceHistory("C")] }
+const prepareCaptureConflict = async () => {
+  useWorkspaceStore.setState({ currentNote: {
+    ...draft(), content: "Unsaved captured message", version: 40,
+    knowledge_provenance_state: "active", knowledge_provenance_version: 2,
+    knowledge_provenance: originalHistory, pendingKnowledgeProvenance: pendingHistory
+  } })
+  mocks.request.mockImplementation(async (request: BgRequestInit) => {
+    if (request.path.includes("/search/")) return []
+    if (request.method === "GET") return {
+      ...draft(), title: "Remote title", content: "Remote body", version: 41,
+      knowledge_provenance_state: "active", knowledge_provenance_version: 3,
+      knowledge_provenance: remoteHistory
+    }
+    if (writes().length === 1) throw { status: 409, message: "version conflict" }
+    return { ...request.body, id: noteId, version: 42,
+      knowledge_provenance_state: "active", knowledge_provenance_version: 4,
+      knowledge_provenance: request.body.knowledge_provenance || remoteHistory }
+  })
+  render(<QuickNotesSection />)
+  fireEvent.click(screen.getByRole("button", { name: "Update" }))
+  await waitFor(() => expect(mocks.open).toHaveBeenCalled())
+  await waitFor(() => expect(screen.getByRole("button", { name: "Update" })).not.toBeDisabled())
+}
+const reloadCaptureConflict = () => {
+  render(mocks.open.mock.calls.at(-1)![0].content)
+  fireEvent.click(screen.getByRole("button", { name: "Reload latest" }))
+}
+it("capture conflict retry reconciles whole canonical history without resurrecting removed references", async () => {
+  await prepareCaptureConflict()
+  fireEvent.click(screen.getByRole("button", { name: "Update" }))
+  await waitFor(() => expect(mocks.success).toHaveBeenCalled())
+  const retry = writes()[1][0]
+  expect(retry.body.knowledge_provenance).toEqual(reconciledHistory)
+  expect(retry.body.expected_provenance_version).toBe(3)
+  expect(retry.headers["expected-version"]).toBe("41")
+  expect(retry.headers["Idempotency-Key"]).not.toBe(writes()[0][0].headers["Idempotency-Key"])
+  expect(readKnowledgeNoteProvenance(retry.body.content)).toEqual(reconciledHistory)
+})
+it("reload latest retains unsaved capture provenance through the next explicit save", async () => {
+  await prepareCaptureConflict()
+  reloadCaptureConflict()
+  await waitFor(() => expect(mocks.success).toHaveBeenCalled())
+  const current = useWorkspaceStore.getState().currentNote
+  expect(current.content).toContain("Remote body")
+  expect(current.content).toContain("Unsaved captured message")
+  expect(current.pendingKnowledgeProvenance).toEqual(reconciledHistory)
+  expect(current.isDirty).toBe(true)
+  const reload = mocks.request.mock.calls.filter(([request]) => request.method === "GET" && request.path === `/api/v1/notes/${noteId}`).at(-1)![0]
+  expect(reload.servicePromptConfig).toMatchObject({ serverUrl: "https://research-a.example", expectedUserId: "alice" })
+  fireEvent.click(screen.getByRole("button", { name: "Update" }))
+  await waitFor(() => expect(writes()).toHaveLength(2))
+  expect(writes()[1][0].body.knowledge_provenance).toEqual(reconciledHistory)
+  await waitFor(() => expect(useWorkspaceStore.getState().currentNote.pendingKnowledgeProvenance).toBeUndefined())
+})
+it.each(["workspace", "workspace-return", "note", "note-return", "clear", "account", "server", "edit"])(
+  "reload latest cannot replace a retired %s capture draft",
+  async (change) => {
+    await prepareCaptureConflict()
+    const gate = deferred()
+    mocks.request.mockImplementation(async (request: BgRequestInit) => {
+      if (request.path.includes("/search/")) return []
+      await gate.promise
+      return { ...draft(), content: "Late remote body", version: 42,
+        knowledge_provenance_state: "active", knowledge_provenance_version: 3,
+        knowledge_provenance: remoteHistory }
+    })
+    const callsBefore = mocks.request.mock.calls.length
+    reloadCaptureConflict()
+    await waitFor(() => expect(mocks.request.mock.calls.length).toBeGreaterThan(callsBefore))
+    await act(async () => {
+      if (change === "edit")
+        useWorkspaceStore.getState().updateNoteContent("Newer local capture draft")
+      else changeContext(change)
+    })
+    const replacement = useWorkspaceStore.getState().currentNote
+    await act(async () => { gate.resolve(); await gate.promise })
+    expect(useWorkspaceStore.getState().currentNote).toBe(replacement)
+    expect(mocks.success).not.toHaveBeenCalled()
+  }
+)
+
+it.each([
+  ["GET", "body"], ["PUT", "body"],
+  ["GET", "capture-D"], ["PUT", "capture-D"]
+] as const)(
+  "rebased save acknowledgment retains remote history through a %s %s edit and second save",
+  async (boundary, change) => {
+    const localHistory = { ...originalHistory, sources: [sourceHistory("A")] }
+    const localPending = { ...localHistory, sources: [...localHistory.sources, sourceHistory("C")] }
+    const freshHistory = { ...remoteHistory, sources: [sourceHistory("B")] }
+    const acceptedHistory = { ...freshHistory, sources: [...freshHistory.sources, sourceHistory("C")] }
+    const nextHistory = change === "body" ? acceptedHistory
+      : { ...acceptedHistory, sources: [...acceptedHistory.sources, sourceHistory("D")] }
+    const getGate = deferred()
+    const putGate = deferred()
+    if (boundary === "PUT") getGate.resolve()
+    useWorkspaceStore.setState({ currentNote: {
+      ...draft(), version: undefined,
+      knowledge_provenance_state: "active", knowledge_provenance_version: 2,
+      knowledge_provenance: localHistory, pendingKnowledgeProvenance: localPending
+    } })
+    mocks.request.mockImplementation(async (request: BgRequestInit) => {
+      if (request.path.includes("/search/")) return []
+      if (request.method === "GET") {
+        await getGate.promise
+        return { ...draft(), version: 41, knowledge_provenance_state: "active",
+          knowledge_provenance_version: 3, knowledge_provenance: freshHistory }
+      }
+      const first = writes().length === 1
+      if (first) await putGate.promise
+      return { ...request.body, id: noteId, version: first ? 42 : 43,
+        knowledge_provenance_state: "active", knowledge_provenance_version: first ? 4 : 5,
+        knowledge_provenance: request.body.knowledge_provenance || acceptedHistory }
+    })
+    render(<QuickNotesSection />)
+    fireEvent.click(screen.getByRole("button", { name: "Update" }))
+    await waitFor(() => expect(mocks.request.mock.calls.some(([request]) =>
+      request.method === boundary && request.path === `/api/v1/notes/${noteId}`
+    )).toBe(true))
+    await act(async () => {
+      const state = useWorkspaceStore.getState()
+      if (change === "body") state.updateNoteContent("Later human body")
+      else state.captureToCurrentNote({
+        content: "New capture D", title: "New capture D",
+        provenance: { ...localPending, sources: [...localPending.sources, sourceHistory("D")] }
+      })
+    })
+    const newerBody = useWorkspaceStore.getState().currentNote.content
+    await act(async () => { getGate.resolve(); await getGate.promise })
+    await waitFor(() => expect(writes()).toHaveLength(1))
+    const firstBody = structuredClone(writes()[0][0].body)
+    expect(firstBody.knowledge_provenance).toEqual(acceptedHistory)
+    expect(firstBody.expected_provenance_version).toBe(3)
+    expect(writes()[0][0].headers["expected-version"]).toBe("41")
+    await act(async () => { putGate.resolve(); await putGate.promise })
+    await waitFor(() => expect(mocks.success).toHaveBeenCalledTimes(1))
+    const afterAck = structuredClone(useWorkspaceStore.getState().currentNote)
+    expect(afterAck.content).toBe(newerBody)
+    expect(afterAck.knowledge_provenance).toEqual(acceptedHistory)
+    expect(afterAck.knowledge_provenance_version).toBe(4)
+    expect(afterAck.version).toBe(42)
+    expect(afterAck.isDirty).toBe(true)
+    expect(writes()[0][0].body).toEqual(firstBody)
+    await waitFor(() => expect(screen.getByRole("button", { name: "Update" })).not.toBeDisabled())
+    fireEvent.click(screen.getByRole("button", { name: "Update" }))
+    await waitFor(() => expect(mocks.success).toHaveBeenCalledTimes(2))
+    const second = writes()[1][0]
+    if (change === "body") expect(second.body.knowledge_provenance).toBeUndefined()
+    else expect(second.body.knowledge_provenance).toEqual(nextHistory)
+    expect(readKnowledgeNoteProvenance(second.body.content)).toEqual(nextHistory)
+    expect(second.headers["expected-version"]).toBe("42")
+    expect(second.headers["Idempotency-Key"]).not.toBe(writes()[0][0].headers["Idempotency-Key"])
+    expect(afterAck.pendingKnowledgeProvenance).toEqual(change === "body" ? undefined : nextHistory)
+    expect(useWorkspaceStore.getState().currentNote.knowledge_provenance).toEqual(nextHistory)
+    expect(useWorkspaceStore.getState().currentNote.pendingKnowledgeProvenance).toBeUndefined()
+    expect(useWorkspaceStore.getState().currentNote.knowledge_provenance?.sources?.map(source => source.originalId))
+      .toEqual(change === "body" ? ["B", "C"] : ["B", "C", "D"])
+  }
+)
 
 function CollapsibleQuickNotes() {
   const [expanded, setExpanded] = React.useState(true)
@@ -3338,6 +3514,97 @@ describe("Quick Notes conflict base and owned detail reads", () => {
 })
 
 
+it("keeps a linked Note's observed tags within the account that supplied its list", async () => {
+  const current = { ...draft(), isDirty: false };
+  useWorkspaceStore.setState({ currentNote: current });
+  mocks.request.mockImplementation(async (request: BgRequestInit) => {
+    if (request.path.includes("/notes/research-workspace/")) return [{
+      id: otherId, title: "Listed by Alice", workspace_note_id: 14,
+      membership_version: 7, workspace_tags: ["Alice tag"], workspace_link_version: 3,
+    }];
+    return { id: otherId, title: "Bob's Note", content: "Bob's body", version: 2 };
+  });
+  render(<QuickNotesSection serverWorkspaceId="workspace-a" />);
+  const chip = await screen.findByRole("button", { name: "Listed by Alice" });
+  mocks.userId = "bob";
+  await act(async () => { fireEvent.click(chip); });
+  expect(mocks.request).not.toHaveBeenCalledWith(expect.objectContaining({ path: `/api/v1/notes/${otherId}` }));
+  expect(useWorkspaceStore.getState().currentNote).toBe(current);
+});
+
+it.each(["account", "capability"])("retains an open linked draft when its %s changes before Save", async boundary => {
+  const workspaceId = "workspace-a";
+  const row = { ...draft(), id: otherId, title: "Alice's linked Note", version: 2 };
+  useWorkspaceStore.setState({ currentNote: { ...draft(), isDirty: false } });
+  mocks.request.mockImplementation(async (request: BgRequestInit) => request.path.includes("/notes/research-workspace/")
+    ? [{ ...row, workspace_note_id: 14, membership_version: 4, workspace_tags: ["evidence"], workspace_link_version: 3 }] : row);
+  const view = render(<QuickNotesSection serverWorkspaceId={workspaceId} />);
+  fireEvent.click(await screen.findByRole("button", { name: row.title }));
+  await waitFor(() => expect(useWorkspaceStore.getState().currentNote.id).toBe(otherId));
+  if (boundary === "account") mocks.userId = "bob";
+  else view.rerender(<QuickNotesSection serverWorkspaceId={null} noteWriteWorkspaceId={workspaceId} />);
+  fireEvent.change(screen.getByRole("textbox", { name: "Note content" }), { target: { value: "Alice's local edit" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Update" })); });
+  await waitFor(() => expect(mocks.error).toHaveBeenCalled());
+  expect(writes()).toEqual([]);
+  expect(useWorkspaceStore.getState().currentNote).toMatchObject({ content: "Alice's local edit", isDirty: true });
+});
+
+it.each([false, true])("unlinks an open Quick Note and retains only its unsaved draft (dirty=%s)", async dirty => {
+  const workspaceId = "workspace-a";
+  const saved = { ...draft(), id: noteId, version: 2, isDirty: false };
+  useWorkspaceStore.setState({ currentNote: saved });
+  const gate = deferred();
+  let removed = false;
+  mocks.request.mockImplementation(async (request: BgRequestInit) => {
+    if (request.method === "DELETE") { await gate.promise; removed = true; return undefined; }
+    if (!removed && request.path.includes("/notes/research-workspace/")) return [{
+      ...saved, workspace_note_id: 14, workspace_tags: ["evidence"], workspace_link_version: 3, membership_version: 4
+    }];
+    return [];
+  });
+  render(<QuickNotesSection serverWorkspaceId={workspaceId} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Remove Alice draft from workspace" }));
+  fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove from workspace" }));
+  await waitFor(() => expect(mocks.request).toHaveBeenCalledWith(expect.objectContaining({ method: "DELETE" })));
+  if (dirty) fireEvent.change(screen.getByRole("textbox", { name: "Note content" }), { target: { value: "Unsaved edits" } });
+  await act(async () => { gate.resolve(); await gate.promise; });
+  await waitFor(() => expect(useWorkspaceStore.getState().currentNote.id).toBeUndefined());
+  expect(useWorkspaceStore.getState().currentNote).toMatchObject(dirty
+    ? { title: saved.title, content: "Unsaved edits", keywords: ["evidence"], isDirty: true }
+    : { title: "", content: "", isDirty: false });
+  expect(writes()).toEqual([]);
+});
+
+it("preserves exactly the shared relation tags on a body-only linked save", async () => {
+  const tags = ["mineral", "workspace:geology"];
+  const full = { id: noteId, title: "Basalt", content: "Initial body", keywords: ["library-only"], version: 7 };
+  const workspaceId = "workspace-a";
+  useWorkspaceStore.setState({ currentNote: { ...draft(), id: undefined, isDirty: false } });
+  mocks.request.mockImplementation(async (request: BgRequestInit) => {
+    if (request.path.includes("/notes/research-workspace/")) return [{
+      ...full, workspace_note_id: 14, workspace_tags: tags, workspace_link_version: 4, membership_version: 10
+    }];
+    if (request.method === "GET" && request.path === `/api/v1/notes/${noteId}`) return full;
+    if (request.method === "PUT") return {
+      ...full, version: 8, content: "Revised body", research_workspace_link: { workspace_id: workspaceId, version: 4, tags },
+    };
+    return [];
+  });
+  render(<QuickNotesSection serverWorkspaceId={workspaceId} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Basalt" }));
+  await waitFor(() => expect(useWorkspaceStore.getState().currentNote.id).toBe(noteId));
+  fireEvent.change(screen.getByRole("textbox", { name: "Note content" }), { target: { value: "Revised body" } });
+  fireEvent.click(screen.getByRole("button", { name: "Update" }));
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  const request = writes()[0][0];
+  expect(request.body).toMatchObject({
+    content: "Revised body", research_workspace_tags: tags, expected_workspace_link_version: 4,
+  });
+  expect(request.body).not.toHaveProperty("keywords");
+  await waitFor(() => expect(useWorkspaceStore.getState().currentNote.keywords).toEqual(tags));
+});
+
 describe("Quick Notes native provenance typing", () => {
   it.each(["canonical", "legacy-marker"] as const)("preserves spaced multiline typing and %s history through Save", async (kind) => {
     const history = { origin: "knowledge_qa" as const, question: "Retained typing evidence" }
@@ -3546,3 +3813,29 @@ it.each([
     }
   },
 );
+
+it("appends each server message reference once on the current workspace link", async () => {
+  const workspaceId = "workspace-a"
+  useWorkspaceStore.setState({ workspaceId, currentNote: { ...draft(), id: undefined, isDirty: false } })
+  mocks.request.mockImplementation(async (request: BgRequestInit) => {
+    if (request.method !== "POST") return []
+    return {
+      ...draft(), id: noteId, version: 1, ...request.body as object,
+      research_workspace_link: {
+        workspace_id: workspaceId, tags: ["evidence"], version: 1, message_ids: ["first", "second"]
+      }
+    }
+  })
+  for (const messageId of ["first", "first", "second"]) {
+    useWorkspaceStore.getState().captureToCurrentNote({
+      content: "Captured text", messageRef: { workspaceId, messageId }
+    })
+  }
+  render(<QuickNotesSection serverWorkspaceId={workspaceId} />)
+  fireEvent.click(await screen.findByRole("button", { name: "Save" }))
+  await waitFor(() => expect(writes()).toHaveLength(1))
+  expect(writes()[0][0].body).toMatchObject({
+    research_workspace_id: workspaceId, research_workspace_message_ids: ["first", "second"]
+  })
+  await waitFor(() => expect(useWorkspaceStore.getState().currentNote.pendingMessageRefs).toBeUndefined())
+})

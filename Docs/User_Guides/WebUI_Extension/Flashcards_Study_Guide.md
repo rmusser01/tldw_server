@@ -1,6 +1,6 @@
 # Flashcards Study Guide
 
-_Last updated: 2026-11-17_
+_Last updated: 2026-12-10_
 
 This guide explains the Flashcards flow in `Study`, `Manage`, `Create & Import`, `Templates`, and `Scheduler`, including extension selected-text capture, scheduling basics, queue states, cloze syntax, and import/export formats.
 
@@ -14,6 +14,8 @@ How to add images:
 - The uploaded image is stored as a managed flashcard asset.
 - The text field keeps a lightweight markdown reference instead of raw image bytes.
 - Previews and read views resolve that reference through an authenticated image fetch.
+
+A managed image belongs to one card. You can use it in several fields on that card. To move it to another card, remove every reference from the first card and save before adding the image reference to the second.
 
 Why the 8 KB field limit did not increase:
 
@@ -88,6 +90,10 @@ Retry labels:
 ## Review Session History
 
 Simultaneous first reviews in the same deck, all-decks or tag-filtered queue share one active session. A completed session stays in history. After 30 minutes of inactivity, the next review starts a new session.
+
+You can retry `POST /api/v1/flashcards/review-sessions/end` with the same session ID after a timeout. It returns the original completion and recovers a missing study-suggestions refresh. The first completion selects the Jobs queue from `STUDY_SUGGESTIONS_JOBS_QUEUE`. If you change that setting, keep the previous queue allowed and its workers available until its pending sessions have dispatched and finished.
+
+For sessions completed before this change, the first retry records whether an initial suggestion job or snapshot still exists. If retention removed both before the retry, the server schedules one refresh. Later cleanup preserves the recorded decision. Upgrade all API processes that accept completion requests before relying on replay protection. Earlier versions still enqueue without a receipt.
 
 When upgrading older storage, the server combines reviews that were split across duplicate active sessions. The most recently active receipt holds the combined history and counts. Previously completed and abandoned sessions keep their own histories.
 
@@ -315,14 +321,15 @@ The `flashcards.export` MCP tool returns CSV, TSV, or APKG as base64. Its defaul
 
 ### APKG Export
 
-APKG export is available from `Create & Import` and preserves scheduling metadata for Anki import.
+APKG export is available from `Create & Import`. New, learning, relearning, review and suspended cards retain their queue across transfers. Review dates use Anki’s day precision. Learning cards can retain a due time to the second. Import copies the primary card’s schedule for each note and preserves its interval, review count and lapses. It does not create review history.
 
 Image-backed cards:
 
 - Managed flashcard image references are converted into packaged Anki media on export.
-- APKG import rewrites packaged media back into managed flashcard asset references.
+- APKG import rewrites packaged media into managed flashcard asset references. When several cards use the same image, each card gets its own asset, and the importer reads the packaged image once.
 - `Notes` are included in `tldw` APKG round-trips even though that is not part of Anki's default basic/cloze field set.
-- Large media-heavy APKG imports or exports can be rejected if they exceed the configured total media cap.
+- The total media cap includes every mapped attachment in the archive. Import reads image contents only for references in accepted notes and applies the individual image size limit to each one.
+- The uploaded package can be up to 512 MiB, or twice the configured total media limit if that is larger. The expanded collection database can be up to 128 MiB.
 
 ## Troubleshooting
 

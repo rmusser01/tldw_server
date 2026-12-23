@@ -24,7 +24,7 @@ import {
 } from "@/tutorials"
 import { VIEWPORT_CONSTRAINED_PATHS } from "@/routes/route-paths"
 import { isHiddenBySelfOrAncestor } from "@/utils/focus-return"
-import { isElementAvailable, resolveTargetElement } from "./tutorial-target"
+import { resolveGuideTarget, resolveTargetElement } from "./tutorial-target"
 import { TutorialGuide, type GuideOrigin } from "./TutorialGuide"
 
 const TARGET_RETRY_DELAY_MS = 350
@@ -212,7 +212,25 @@ export const TutorialRunner: React.FC = () => {
   const shownRunIdRef = React.useRef<number | null>(null)
   const [shownStep, setShownStep] = React.useState<string | null>(null)
   const [spokenRun, setSpokenRun] = React.useState<number | null>(null)
-  const stopNarration = React.useCallback(() => setSpokenRun(null), [])
+  const narrating = spokenRun === activeRun?.id
+
+  // Consent belongs to the run, including gaps while a target or speech loads.
+  React.useLayoutEffect(() => {
+    if (!narrating) return
+    const onVisibility = () => {
+      if (document.hidden) setSpokenRun(null)
+    }
+    const stopWatching = watchChatAccountChanges((changed) => {
+      if (changed) setSpokenRun(null)
+    })
+    document.addEventListener("visibilitychange", onVisibility)
+    onVisibility()
+    return () => {
+      stopWatching()
+      document.removeEventListener("visibilitychange", onVisibility)
+    }
+  }, [narrating])
+
   const guideOrigin: GuideOrigin = React.useRef(null)
   React.useLayoutEffect(() => {
     guideOrigin.current = null
@@ -279,47 +297,44 @@ export const TutorialRunner: React.FC = () => {
   const point = activeRun?.point
   const pointedStep = point && tutorial?.steps[point.stepIndex]
   const expired =
-    !!point &&
-    (!pointedStep ||
-      !isElementAvailable(point.element) ||
-      resolveTargetElement(pointedStep.target) !== point.element)
+    !!point && (!pointedStep || resolveGuideTarget(pointedStep) !== point.element)
+  const retirePoint = React.useCallback(() => {
+    if (!activeRun?.point || useTutorialStore.getState().activeRun !== activeRun) return
+    clearRetryState()
+    const intent = activeRun.focusReturn
+    if (!intent || (intent.route === routeRef.current && intent.isCurrent())) {
+      restoreScrollOrigin()
+      returnTourFocus()
+    }
+    endTutorial(activeRun)
+  }, [activeRun, clearRetryState, endTutorial, restoreScrollOrigin, returnTourFocus])
+
   React.useLayoutEffect(() => {
     if (!activeRun || !point) return
-    const retire = () => endTutorial(activeRun)
-    if (expired) {
-      retire()
+    if (expired || !pointedStep) {
+      retirePoint()
       return
     }
     const stop = watchChatAccountChanges((invalidated) => {
-      if (invalidated) retire()
+      if (invalidated) endTutorial(activeRun)
     })
     // Track the offered control and its containers, not unrelated page updates.
     const observer = new MutationObserver(() => {
-      if (!isElementAvailable(point.element)) retire()
+      if (resolveGuideTarget(pointedStep) !== point.element) retirePoint()
     })
     for (
       let node: HTMLElement | null = point.element;
       node;
       node = node.parentElement
     ) {
-      observer.observe(node, {
-        childList: true,
-        attributeFilter: [
-          "hidden",
-          "inert",
-          "disabled",
-          "aria-hidden",
-          "aria-disabled",
-          "class",
-          "style"
-        ]
-      })
+      // A reused node can change selector identity without becoming hidden.
+      observer.observe(node, { childList: true, attributes: true })
     }
     return () => {
       observer.disconnect()
       stop()
     }
-  }, [activeRun, endTutorial, expired, point])
+  }, [activeRun, endTutorial, expired, point, pointedStep, retirePoint])
 
   // Chosen once per run so step indices stay stable while it is active.
   const runSteps = React.useMemo(
@@ -351,7 +366,6 @@ export const TutorialRunner: React.FC = () => {
       ? t(guide.key, guide.fallback)
       : t(step.contentKey, step.contentFallback)
     const presenting = guideEnabled && index === activeStepIndex && shownStep === key
-    const narrating = spokenRun === activeRun?.id
     const expression =
       point?.expression ??
       (index === 0
@@ -391,7 +405,7 @@ export const TutorialRunner: React.FC = () => {
           </button>
           {narrating && (
             <React.Suspense fallback={null}>
-              <GuideSpeech key={key} text={content} onStop={stopNarration} />
+              <GuideSpeech key={key} text={content} />
             </React.Suspense>
           )}
         </div>
@@ -479,7 +493,7 @@ export const TutorialRunner: React.FC = () => {
       if (type === EVENTS.TARGET_NOT_FOUND) {
         const run = activeRun!
         if (run.point) {
-          endTutorial(run)
+          retirePoint()
           return
         }
         const retryKey = `${run.id}:${index}`
@@ -538,6 +552,7 @@ export const TutorialRunner: React.FC = () => {
       guideEnabled,
       activeRun,
       returnTourFocus,
+      retirePoint,
       restoreScrollOrigin,
       clearRetryState,
       endTutorial,

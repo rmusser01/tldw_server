@@ -1,11 +1,12 @@
 import type { NotesGraphEdge } from "@/services/note-graph-suggestions"
-import { bgRequest } from "@/services/background-proxy"
+import { fetchGraphOrphanNoteIds } from "@/services/notes-workspace"
 import { useDebounce } from "@/hooks/useDebounce"
 import { useQuery } from "@tanstack/react-query"
 import { Tooltip } from "antd"
 import { PanelLeftOpen } from "lucide-react"
 import React from "react"
 import { useTranslation } from "react-i18next"
+import { LiveRegion, useLiveAnnouncement } from "@/components/a11y/LiveAnnouncer"
 
 import { NotesEditorEmptyState } from "./NotesEditorPane"
 import NotesGraphCanvas, {
@@ -169,10 +170,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
   const [selectedEdgeId, setSelectedEdgeId] = React.useState<string | null>(
     null
   )
-  const [announcement, setAnnouncement] = React.useState({
-    id: 0,
-    message: ""
-  })
+  const [announcements, announce] = useLiveAnnouncement()
   const [actionError, setActionError] = React.useState<string | null>(null)
   const [requestedInspectorTab, setRequestedInspectorTab] = React.useState<{
     tab: "details" | "semantic" | "suggestions"
@@ -191,29 +189,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
     retry: false,
     refetchOnWindowFocus: false,
     staleTime: 30_000,
-    queryFn: async () => {
-      const response = await bgRequest<{
-        items?: Array<{ id?: string | number; note_id?: string | number }>
-        notes?: Array<{ id?: string | number; note_id?: string | number }>
-        orphan_note_ids?: Array<string | number>
-      }>({
-        path: "/api/v1/notes/graph/orphans?limit=200",
-        method: "GET"
-      })
-      const ids = new Set<string>()
-      const rows = response?.items ?? response?.notes ?? []
-      for (const row of rows) {
-        const raw = normalizeGraphNoteId(row?.note_id ?? row?.id)
-        if (raw) ids.add(`note:${raw}`)
-      }
-      if (Array.isArray(response?.orphan_note_ids)) {
-        for (const rawId of response.orphan_note_ids) {
-          const raw = normalizeGraphNoteId(rawId)
-          if (raw) ids.add(`note:${raw}`)
-        }
-      }
-      return ids
-    }
+    queryFn: () => fetchGraphOrphanNoteIds(200)
   })
 
   React.useEffect(() => {
@@ -269,7 +245,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
       }
       const orphanNodes = workspace.graph.nodes.filter((node) => {
         if (node.type !== "note") return false
-        if (serverOrphanIds && serverOrphanIds.size > 0) {
+        if (serverOrphanIds != null) {
           return serverOrphanIds.has(node.id)
         }
         return !linkedNoteIds.has(node.id)
@@ -337,7 +313,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
   }, [deliverPendingPick])
   React.useEffect(() => {
     setPickOutsideView(null)
-  }, [workspaceScope, workspace.tagFilter])
+  }, [workspaceScope, workspace.tagFilter, workspace.recencyFilter])
   // A note picked in the notes list while in Graph re-centres the graph on it
   // (NL-11): All notes pans to it, a focused graph refocuses on it.
   const focusWorkspaceNote = workspace.focus
@@ -403,9 +379,6 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
     suggestions.mutations?.acceptance?.isPending ||
       suggestions.mutations?.rejection?.isPending
   )
-  const announce = React.useCallback((message: string) => {
-    setAnnouncement((current) => ({ id: current.id + 1, message }))
-  }, [])
 
   const handleSelectNode = React.useCallback(
     (nodeId: string) => {
@@ -549,8 +522,15 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
   }
 
   const tagFilter = workspace.tagFilter ?? null
+  const recencyFilter = workspace.recencyFilter ?? null
+  const recencyUnsupported = Boolean(workspace.recencyUnsupported)
+  // The Updated filter (#3558) shows only when the hook offers it.
+  const recencyAvailable = Boolean(workspace.filterByRecency) && !recencyUnsupported
   const disabledReason =
-    workspace.graph && !workspace.allNotes.eligible && !tagFilter ? (
+    workspace.graph &&
+    !workspace.allNotes.eligible &&
+    !tagFilter &&
+    !recencyFilter ? (
       <p
         className="border-b border-border bg-surface px-3 py-2 text-xs text-text-muted"
         data-testid="notes-graph-all-disabled-reason">
@@ -560,11 +540,26 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
           cap: workspace.allNotes.effectiveNoteCap,
           count: workspace.allNotes.activeNoteCount
         })}{" "}
-        {t("option:notesSearch.graphAllNotesFilterHint", {
-          defaultValue: "Pick a tag to see part of it."
-        })}
+        {recencyAvailable
+          ? t("option:notesSearch.graphAllNotesFilterHintRecency", {
+              defaultValue: "Pick a tag or an Updated range to see part of it."
+            })
+          : t("option:notesSearch.graphAllNotesFilterHint", {
+              defaultValue: "Pick a tag under Filters to see part of it."
+            })}
       </p>
     ) : null
+  const recencyUnsupportedNotice = recencyUnsupported ? (
+    <p
+      className="border-b border-border bg-surface px-3 py-2 text-xs text-text-muted"
+      data-testid="notes-graph-recency-unsupported"
+      role="status">
+      {t("option:notesSearch.graphFilterRecencyUnsupported", {
+        defaultValue:
+          "This server can't filter the graph by date, so the Updated filter is off."
+      })}
+    </p>
+  ) : null
   const canvasLayout = displayGraph
     ? resolveNotesGraphCanvasLayout(
         workspace.layout,
@@ -710,7 +705,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
           maxNodes={maxNodesInput}
           maxNodeCap={maxNodeCap}
           layout={layoutChosen ? workspace.layout : canvasLayout}
-          scope={tagFilter ? "tag" : workspace.scope}
+          scope={tagFilter || recencyFilter ? "filtered" : workspace.scope}
           allNotes={workspace.allNotes}
           visibleEdgeTypes={workspace.visibleEdgeTypes}
           showProvisional={showProvisional}
@@ -722,6 +717,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
           semanticThreshold={workspace.semantic.threshold}
           canExpand={workspace.canExpand}
           isRefreshing={workspace.graphQuery.isFetching}
+          activeFilterCount={(tagFilter ? 1 : 0) + (linkedOnly || orphansOnly ? 1 : 0)}
           filterControls={
             <NotesGraphFilters
               tagOptions={tagOptions ?? []}
@@ -732,6 +728,15 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
               onLinkedOnlyChange={setLinkedOnly}
               onOrphansOnlyChange={setOrphansOnly}
             />
+          }
+          recency={recencyFilter}
+          recencyUnsupported={recencyUnsupported}
+          onRecencyChange={
+            workspace.filterByRecency
+              ? (value) => {
+                  workspace.filterByRecency?.(value)
+                }
+              : undefined
           }
           onSearchChange={workspace.setSearch}
           onViewModeChange={setViewMode}
@@ -780,6 +785,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
         </div>
       ) : null}
       {disabledReason}
+      {recencyUnsupportedNotice}
       {focusFallbackHint}
       {pickOutsideViewNotice}
       {layoutFallbackNotice}
@@ -925,11 +931,7 @@ const NotesGraphWorkspace: React.FC<NotesGraphWorkspaceProps> = ({
           </div>
         </div>
       ) : null}
-      <p className="sr-only" aria-live="polite" aria-atomic="true">
-        {announcement.message ? (
-          <span key={announcement.id}>{announcement.message}</span>
-        ) : null}
-      </p>
+      <LiveRegion announcements={announcements} />
     </section>
   )
 }

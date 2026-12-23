@@ -7,6 +7,8 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
+from tldw_Server_API.app.core.Sync_Contracts.native_note_edits import ProjectionFailure
+
 from .adapters import (
     AdapterAccepted,
     AdapterConflict,
@@ -19,10 +21,13 @@ from .attachment_refs_v2 import attachment_ref_v2_object_hash
 from .errors import (
     SyncIdempotencyConflictError,
     SyncMaterializationPredecessorError,
+    SyncNoteAlreadyExistsError,
     SyncStoreError,
 )
 from .materializers.guarded_product_mutation import (
     GUARD_REQUIRED_ROUTING_KEY,
+    RESEARCH_MEMBERSHIP_CHANGED,
+    RESEARCH_PLACEMENT_ROUTING_KEY,
     GuardedProductMutation,
     GuardedProductMutationIdentityError,
     has_guard_required_routing_key,
@@ -35,6 +40,7 @@ from .models import (
     SyncEnvelope,
     SyncEnvelopeCreate,
     SyncOperation,
+    is_server_note_create,
     server_frontend_mutation_enabled_for_policy,
 )
 from .mutation_group_validation import (
@@ -99,7 +105,7 @@ class SyncServerOriginBatchIdempotencyConflictError(SyncIdempotencyConflictError
         self.mutation_group_id = mutation_group_id
 
 
-class SyncServerOriginBatchMaterializationError(SyncStoreError):
+class SyncServerOriginBatchMaterializationError(ProjectionFailure):
     """Raised when a durable group has an incomplete product projection."""
 
     error_code = "sync_server_origin_batch_materialization_failed"
@@ -213,6 +219,11 @@ def capture_server_origin_mutation_batch(
         guarded_mutation=guarded_mutation,
         guarded_mutations=guarded_mutations,
     )
+    if source in {"notes-api", "research-workspace-note-edit"} and any(guard.expected_domain == "notes.note" for guard in guards):
+        canonical_steps = tuple(
+            replace(step, routing_metadata={**step.routing_metadata, RESEARCH_PLACEMENT_ROUTING_KEY: True})
+            for step in canonical_steps
+        )
     canonical_steps = _bind_guard_requirements(canonical_steps, ())
     guarded_canonical_steps = _bind_guard_requirements(canonical_steps, guards)
     mutation_group_id = _mutation_group_id(
@@ -301,6 +312,8 @@ def capture_server_origin_mutation_batch(
             )
     except SyncIdempotencyConflictError as exc:
         raise SyncServerOriginBatchIdempotencyConflictError(mutation_group_id) from exc
+    except SyncNoteAlreadyExistsError:
+        raise
     except SyncStoreError as exc:
         raise SyncServerOriginBatchAppendError(mutation_group_id) from exc
     return _materialize_group(
@@ -338,6 +351,10 @@ def load_server_origin_mutation_batch_manifest(
         source=source,
         idempotency_key=normalized_key,
     )
+    if service.notes_deletion_home is not None:
+        dataset = service.store.get_dataset(dataset_id)
+        if dataset is not None and dataset.scope_type == "personal":
+            service.notes_deletion_home.require_ready(dataset.owner_user_id, dataset_id)
     existing = service.store.list_mutation_group(dataset_id, mutation_group_id)
     if not existing:
         return None
@@ -379,6 +396,8 @@ def resume_server_origin_mutation_group(
     dataset = service.store.get_dataset(dataset_id)
     if dataset is None or dataset.archived_at is not None:
         raise SyncStoreError("Sync dataset was not found or is not accessible")
+    if service.notes_deletion_home is not None and dataset.scope_type == "personal":
+        service.notes_deletion_home.require_ready(dataset.owner_user_id, dataset_id)
     envelopes = service.store.list_mutation_group(dataset_id, mutation_group_id)
     if not envelopes:
         raise SyncStoreError("Sync server-origin mutation group was not found")
@@ -559,8 +578,6 @@ def _evaluate_plan(
             if step.object_revision is None
             else step.object_revision
         )
-        if bootstrap_id is None and step.domain in {"notes.note", "notes.provenance"} and step.object_revision is not None and step.object_revision != _next_object_revision(prior_head):
-            raise SyncStoreError("notes_version_conflict")
         payload_hash, payload_size = canonical_payload_hash(dict(step.payload))
         if step.domain == "notes.provenance":
             from .notes_provenance_contract import notes_provenance_object_hash
@@ -653,6 +670,10 @@ def _evaluate_plan(
             mutation_step_count=step_count,
             mutation_plan_hash=mutation_plan_hash,
         )
+        if prior_head is not None and is_server_note_create(envelope, dataset.owner_user_id):
+            raise SyncNoteAlreadyExistsError()
+        if bootstrap_id is None and step.domain in {"notes.note", "notes.provenance"} and step.object_revision is not None and step.object_revision != _next_object_revision(prior_head):
+            raise SyncStoreError("notes_version_conflict")
         if service._payload_exceeds_size_limit(envelope):
             raise SyncStoreError("Sync envelope payload exceeds the server size limit")
         history = service.store.list_envelopes_for_entity(
@@ -708,6 +729,10 @@ def _evaluate_plan(
         if isinstance(outcome, AdapterRejected | AdapterDeferred):
             raise SyncStoreError(outcome.message)
         if isinstance(outcome, AdapterConflict):
+            if is_server_note_create(envelope, dataset.owner_user_id) and service.store.get_current_head(
+                dataset.dataset_id, step.domain, step.object_id
+            ) is not None:
+                raise SyncNoteAlreadyExistsError()
             raise SyncStoreError(outcome.message or "Sync server-origin mutation conflicted")
         if not isinstance(outcome, AdapterAccepted):
             raise SyncStoreError("Sync server-origin mutation was not accepted")
@@ -824,6 +849,12 @@ def _bind_guard_requirements(
         # A core note can accompany guarded keyword/link steps without its own sidecar.
         if step.domain == "notes.note" and identity not in supplied:
             continue
+        # A Research guard on the parent Note covers its workspace placement.
+        # Ordinary Notes API organization steps carry no placement side effect.
+        if step.routing_metadata.get("source") == "notes-api" and identity not in supplied and any(
+            guard.expected_domain == "notes.note" for guard in guards
+        ):
+            continue
         if GuardedProductMutation.supports_step(step.domain, step.operation, step.routing_metadata):
             eligible.setdefault(identity, []).append(index)
     missing = set(eligible).difference(supplied)
@@ -934,6 +965,8 @@ def _materialize_group_guarded(
 ) -> tuple[ServerOriginBatchResult, bool | None]:
     """Project a complete group while the caller retains all object locks."""
 
+    if all(member.apply_status == "superseded" and member.apply_error_code == RESEARCH_MEMBERSHIP_CHANGED for member in group):
+        return _materialization_result(dataset, group), False
     for index, envelope in enumerate(materialization_group_view(group)):
         envelope_guard = guard_by_identity.get((envelope.domain, envelope.object_id))
         if envelope.apply_status in {"applied", "superseded"} and envelope_guard is None:
@@ -975,6 +1008,16 @@ def _materialize_group_guarded(
             envelope.mutation_group_id or "",
         )
         current = group[index]
+        if (
+            index == 0 and envelope_guard is not None and current.domain == "notes.note"
+            and current.apply_error_code == RESEARCH_MEMBERSHIP_CHANGED
+            and all(item.routing_metadata.get(RESEARCH_PLACEMENT_ROUTING_KEY) is True for item in group)
+        ):
+            # The parent and its placement rolled back. No child has run. Retire
+            # the whole rejected plan so replicas and subsequent authors keep
+            # the previous applied head, including on an exact request retry.
+            group = store.retire_unprojected_research_group(group)
+            return _materialization_result(dataset, group), False
         if materialization.status == "skipped" and current.apply_status != "applied":
             if current.server_cursor is None:
                 raise SyncIdempotencyConflictError(

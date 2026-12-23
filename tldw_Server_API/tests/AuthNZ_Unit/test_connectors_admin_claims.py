@@ -75,6 +75,7 @@ def _build_app(
         return _FakeDB()
 
     app.dependency_overrides[auth_deps.get_db_transaction] = _fake_get_db
+    app.dependency_overrides[auth_deps.get_login_db_connection] = _fake_get_db
 
     @app.get("/api/v1/test/org-policy")
     async def _test_org_policy_endpoint(

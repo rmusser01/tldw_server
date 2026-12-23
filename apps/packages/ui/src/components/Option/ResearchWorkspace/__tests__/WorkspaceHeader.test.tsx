@@ -107,7 +107,7 @@ const installAcpHistory = (resultPreview = "Retained owned result.") => {
   })
 }
 const openAcpHistory = async () => {
-  fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+  await openSettingsSubmenu("Agent & Runtime")
   fireEvent.click(await screen.findByRole("menuitem", { name: "ACP run history" }))
   const modal = await screen.findByRole("dialog", { name: "ACP run history" })
   await within(modal).findByText("Owned history")
@@ -375,7 +375,8 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("react-router-dom", () => ({
-  useNavigate: () => mockNavigate
+  useNavigate: () => mockNavigate,
+  useInRouterContext: () => false
 }))
 
 vi.mock("antd", async () => {
@@ -563,6 +564,19 @@ const ensureLocalStorage = () => {
       }
     }
   })
+}
+
+const openSettingsSubmenu = async (submenuLabel: string) => {
+  fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+  const submenuText = await screen.findByText(submenuLabel)
+  const trigger =
+    submenuText.closest(".ant-dropdown-menu-submenu-title") ??
+    submenuText.closest("[role='menuitem']") ??
+    submenuText.parentElement ??
+    submenuText
+  fireEvent.mouseEnter(trigger)
+  fireEvent.mouseOver(trigger)
+  fireEvent.click(trigger)
 }
 
 describe("WorkspaceHeader workspace browser modal", () => {
@@ -844,7 +858,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     vi.stubGlobal("fetch", fetchMockState.fetch)
   })
 
-  it("stacks compact context and actions into bounded mobile rows", () => {
+  it("keeps header single-row compact with Sync Pill popover details", async () => {
     render(
       <WorkspaceHeader
         leftPaneOpen={true}
@@ -856,8 +870,10 @@ describe("WorkspaceHeader workspace browser modal", () => {
     )
 
     expect(screen.getByTestId("workspace-header")).toHaveClass(
+      "flex",
+      "h-12",
       "min-w-0",
-      "flex-wrap"
+      "shrink-0"
     )
     expect(screen.getByRole("heading", { name: "Alpha Research" })).toHaveClass(
       "truncate"
@@ -865,35 +881,19 @@ describe("WorkspaceHeader workspace browser modal", () => {
     const serverContext = screen.getByTestId(
       "workspace-server-context-indicator"
     )
-    expect(serverContext).toHaveClass(
-      "order-last",
-      "basis-full",
-      "lg:order-none",
-      "lg:basis-auto"
-    )
-    expect(within(serverContext).getByText("Server Workspace")).toHaveClass(
-      "sr-only",
-      "lg:not-sr-only",
-      "lg:inline"
-    )
-    expect(within(serverContext).getByText("Canonical Alpha")).toHaveClass(
-      "sr-only",
-      "lg:not-sr-only",
-      "lg:inline"
-    )
+    expect(serverContext).toBeInTheDocument()
+    fireEvent.click(serverContext)
+    expect(await screen.findByText(/Server Workspace/)).toBeInTheDocument()
+    expect(screen.getByText(/Canonical Alpha/)).toBeInTheDocument()
     expect(screen.getByTestId("workspace-header-actions")).toHaveClass(
-      "min-w-0",
-      "basis-full",
-      "flex-none",
-      "flex-nowrap",
-      "lg:basis-auto",
-      "lg:flex-1",
-      "lg:flex-wrap",
-      "overflow-hidden"
+      "flex",
+      "shrink-0",
+      "items-center"
     )
     expect(screen.getByTestId("workspace-workspaces-button")).toHaveClass(
-      "min-w-0",
-      "max-w-full"
+      "inline-flex",
+      "h-8",
+      "shrink-0"
     )
   })
 
@@ -957,10 +957,11 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
+    fireEvent.click(screen.getByTestId("workspace-server-context-indicator"))
     expect(
-      await screen.findByText("Server Workspace")
+      await screen.findByText(/Server Workspace/)
     ).toBeInTheDocument()
-    expect(screen.getByText("Canonical Alpha")).toBeInTheDocument()
+    expect(screen.getByText(/Canonical Alpha/)).toBeInTheDocument()
     expect(screen.getByText("Server context ready")).toBeInTheDocument()
     expect(translationMock.keys).toContain(
       "playground:workspace.serverContextReady"
@@ -984,8 +985,9 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
+    fireEvent.click(screen.getByTestId("workspace-server-context-indicator"))
     expect(
-      await screen.findByText("Server Workspace")
+      await screen.findByText(/Server Workspace/)
     ).toBeInTheDocument()
     expect(workspaceContextMocks.useActiveWorkspaceContext).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1020,14 +1022,11 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
+    fireEvent.click(screen.getByTestId("workspace-server-context-indicator"))
     const recoveryMessage = await screen.findByText(
       "Server Workspace context is unavailable right now."
     )
-    expect(recoveryMessage).toHaveClass(
-      "sr-only",
-      "lg:not-sr-only",
-      "lg:inline"
-    )
+    expect(recoveryMessage).toBeInTheDocument()
     expect(
       screen.getByRole("link", { name: "Open Workspaces" })
     ).toHaveAttribute("href", "#/workspaces")
@@ -1062,6 +1061,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
+    fireEvent.click(screen.getByTestId("workspace-server-context-indicator"))
     expect(await screen.findByText("Server context archived")).toBeInTheDocument()
     expect(screen.queryByText("Server context ready")).not.toBeInTheDocument()
   })
@@ -1161,7 +1161,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       name: "All Workspaces"
     })
     const targetWorkspaceRow = await within(modal).findByRole("button", {
-      name: /Beta Deep Dive/
+      name: /^Beta Deep Dive/
     })
     fireEvent.click(targetWorkspaceRow)
 
@@ -1254,7 +1254,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Export & Import")
     fireEvent.click(await screen.findByText("Export Workspace"))
 
     await waitFor(() => {
@@ -1280,8 +1280,8 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
-    fireEvent.click(await screen.findByText("Manage in Workspaces"))
+    fireEvent.click(screen.getByRole("button", { name: "Workspaces" }))
+    fireEvent.click(await screen.findByText("Manage server Workspaces"))
 
     expect(mockSaveCurrentWorkspace).toHaveBeenCalledTimes(1)
     expect(mockNavigate).toHaveBeenCalledWith("/workspaces")
@@ -1297,7 +1297,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("Default assistant"))
 
     const modal = await screen.findByTestId("workspace-default-assistant-modal")
@@ -1350,7 +1350,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     )
     const { rerender } = render(header)
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("Default assistant"))
     const modal = await screen.findByTestId("workspace-default-assistant-modal")
 
@@ -1416,7 +1416,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("Default assistant"))
 
     const modal = await screen.findByTestId("workspace-default-assistant-modal")
@@ -1427,7 +1427,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     })
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     const defaultAssistantItems = await screen.findAllByText("Default assistant")
     const reopenedDefaultAssistantItem =
       defaultAssistantItems.find((item) =>
@@ -1462,7 +1462,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("Default assistant"))
 
     const modal = await screen.findByTestId("workspace-default-assistant-modal")
@@ -1543,7 +1543,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("Default assistant"))
 
     await screen.findByTestId("workspace-default-assistant-modal")
@@ -1614,7 +1614,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("Default assistant"))
 
     const modal = await screen.findByTestId("workspace-default-assistant-modal")
@@ -1664,7 +1664,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     )
 
     fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
-    fireEvent.click(await screen.findByText("Duplicate Current Workspace"))
+    fireEvent.click(await screen.findByText("Duplicate workspace"))
 
     expect(mockDuplicateWorkspace).toHaveBeenCalledWith("workspace-alpha")
     expect(mockMessageApi.open).toHaveBeenCalledWith(
@@ -1700,7 +1700,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Workspaces" }))
     expect(await screen.findByText("View all workspaces")).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Export & Import")
     expect(await screen.findByText("Import Workspace")).toBeInTheDocument()
 
     await waitFor(() => {
@@ -1746,7 +1746,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Export & Import")
     fireEvent.click(await screen.findByText("Export Workspace"))
 
     await waitFor(() => {
@@ -1775,7 +1775,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Export & Import")
     fireEvent.click(await screen.findByText("Export Citations (BibTeX)"))
 
     expect(createObjectUrlSpy).toHaveBeenCalledTimes(1)
@@ -1797,7 +1797,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Start from Template")
     fireEvent.click(await screen.findByText("Literature Review"))
 
     expect(mockCreateNewWorkspace).toHaveBeenCalledWith(
@@ -1848,7 +1848,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
         />
       )
 
-      fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+      await openSettingsSubmenu("Start from Template")
       fireEvent.click(await screen.findByText(label))
 
       expect(mockCreateNewWorkspace).toHaveBeenCalledWith(workspaceName)
@@ -1903,9 +1903,9 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Start from Template")
     fireEvent.click(await screen.findByText("Literature Review"))
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Start from Template")
     fireEvent.click(await screen.findByText("Product Brief"))
 
     expect(mockCreateNewWorkspace).toHaveBeenNthCalledWith(
@@ -1936,7 +1936,9 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    const input = screen.getByTestId("workspace-import-input")
+    await openSettingsSubmenu("Export & Import")
+    fireEvent.click(await screen.findByText("Import Workspace"))
+    const input = await screen.findByTestId("workspace-import-input")
     const file = new File(["{}"], "workspace.json", {
       type: "application/json"
     })
@@ -1959,7 +1961,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Export & Import")
     fireEvent.click(await screen.findByText("Import Workspace"))
 
     const modal = await screen.findByRole("dialog", {
@@ -2125,7 +2127,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     )
 
     fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
-    fireEvent.click(await screen.findByText("Archive Current Workspace"))
+    fireEvent.click(await screen.findByText("Archive workspace"))
 
     expect(confirmSpy).toHaveBeenCalled()
     expect(mockArchiveWorkspace).toHaveBeenCalledWith("workspace-alpha")
@@ -2154,7 +2156,9 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    const input = screen.getByTestId("workspace-import-input")
+    await openSettingsSubmenu("Export & Import")
+    fireEvent.click(await screen.findByText("Import Workspace"))
+    const input = await screen.findByTestId("workspace-import-input")
     expect(input).toHaveAttribute(
       "accept",
       ".json,.workspace.json,.zip,.workspace.zip"
@@ -2195,6 +2199,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
   })
 
   it("opens telemetry summary modal from settings menu", async () => {
+    window.localStorage.setItem("tldw_dev_tools", "true")
     render(
       <WorkspaceHeader
         leftPaneOpen={true}
@@ -2225,6 +2230,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
   })
 
   it("resets telemetry summary state from the telemetry modal", async () => {
+    window.localStorage.setItem("tldw_dev_tools", "true")
     render(
       <WorkspaceHeader
         leftPaneOpen={true}
@@ -2256,6 +2262,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       .spyOn(URL, "revokeObjectURL")
       .mockImplementation(() => undefined)
 
+    window.localStorage.setItem("tldw_dev_tools", "true")
     render(
       <WorkspaceHeader
         leftPaneOpen={true}
@@ -2366,6 +2373,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       "50"
     )
 
+    window.localStorage.setItem("tldw_dev_tools", "true")
     render(
       <WorkspaceHeader
         leftPaneOpen={true}
@@ -2397,6 +2405,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
   })
 
   it("persists rollout preset updates from telemetry modal controls", async () => {
+    window.localStorage.setItem("tldw_dev_tools", "true")
     render(
       <WorkspaceHeader
         leftPaneOpen={true}
@@ -2434,6 +2443,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
   // Storage and connection indicators moved to WorkspaceStatusBar component
 
   it("hides telemetry menu when rollout flags are disabled", async () => {
+    window.localStorage.setItem("tldw_dev_tools", "true")
     render(
       <WorkspaceHeader
         leftPaneOpen={true}
@@ -2551,7 +2561,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("Create agent task"))
 
     const modal = await screen.findByRole("dialog", {
@@ -2820,7 +2830,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
 
     const modal = await screen.findByRole("dialog", {
@@ -2970,7 +2980,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
 
     const modal = await screen.findByRole("dialog", {
@@ -3149,7 +3159,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
 
     const modal = await screen.findByRole("dialog", {
@@ -3271,7 +3281,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
 
     const modal = await screen.findByRole("dialog", {
@@ -3381,7 +3391,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     acpPersistence.scope = { ...acpPersistence.scope, scopeSignal: controller.signal, scopeInvalidatedSignal: controller.signal }
     acpPersistence.loadScope.mockImplementation(async () => delayed)
     renderAcpHeader()
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
     await screen.findByRole("dialog", { name: "ACP run history" })
     controller.abort()
@@ -3516,7 +3526,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       return request(input)
     })
     renderAcpHeader()
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
     const modal = await screen.findByRole("dialog", { name: "ACP run history" })
     await waitFor(() => expect(acpPersistence.request).toHaveBeenCalled())
@@ -3546,7 +3556,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
         return request(input)
       })
       renderAcpHeader()
-      fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+      await openSettingsSubmenu("Agent & Runtime")
       fireEvent.click(await screen.findByText("ACP run history"))
       const modal = await screen.findByRole("dialog", { name: "ACP run history" })
       // WP-44: task details load lazily, so "task history succeeded" means
@@ -3627,7 +3637,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
 
     const modal = await screen.findByRole("dialog", {
@@ -3684,7 +3694,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
 
     const modal = await screen.findByRole("dialog", {
@@ -3707,7 +3717,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("Sandbox diagnostics"))
 
     const modal = await screen.findByRole("dialog", {
@@ -3737,7 +3747,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
 
     const modal = await screen.findByRole("dialog", {
@@ -3860,7 +3870,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
 
     const modal = await screen.findByRole("dialog", {
@@ -3898,7 +3908,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
 
     const modal = await screen.findByRole("dialog", {
@@ -3930,7 +3940,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
 
     const modal = await screen.findByRole("dialog", {
@@ -4021,7 +4031,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
 
     const modal = await screen.findByRole("dialog", {
@@ -4054,7 +4064,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("ACP run history"))
 
     const modal = await screen.findByRole("dialog", {
@@ -4091,7 +4101,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("Create agent task"))
 
     const modal = await screen.findByRole("dialog", {
@@ -4123,7 +4133,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("Create agent task"))
 
     const modal = await screen.findByRole("dialog", {
@@ -4209,7 +4219,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("Create agent task"))
 
     const modal = await screen.findByRole("dialog", {
@@ -4293,7 +4303,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       />
     )
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(await screen.findByText("Create agent task"))
 
     const modal = await screen.findByRole("dialog", {
@@ -4367,7 +4377,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
       expect(dialog).toHaveClass("ant-zoom-leave")
     })
 
-    fireEvent.click(screen.getByRole("button", { name: "Workspace settings" }))
+    await openSettingsSubmenu("Agent & Runtime")
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "Create agent task" })
     )

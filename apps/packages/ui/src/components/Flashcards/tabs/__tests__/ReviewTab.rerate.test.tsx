@@ -95,6 +95,9 @@ vi.mock("@/hooks/useSpeechRecognition", () => ({
 }))
 
 vi.mock("../../hooks", () => ({
+  useUndoLastReviewMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useFlashcardStateMutation: () => ({ mutateAsync: vi.fn(), isPending: false }),
+
   useDecksQuery: vi.fn(),
   useCramQueueQuery: vi.fn(),
   useReviewQuery: vi.fn(),
@@ -293,7 +296,7 @@ describe("ReviewTab re-rate action", () => {
     expect(screen.queryByText("Answer two")).not.toBeInTheDocument()
 
     const rerateButton = screen.getByRole("button", {
-      name: /Re-rate last card, \d+ seconds remaining/
+      name: /Undo last rating/i
     })
     expect(rerateButton).toBeInTheDocument()
     expect(within(rerateButton).getByRole("timer")).toHaveTextContent(/\d+s/)

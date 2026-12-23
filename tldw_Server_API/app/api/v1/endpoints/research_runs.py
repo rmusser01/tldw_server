@@ -10,6 +10,9 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi.responses import StreamingResponse
 from loguru import logger
 
+import tldw_Server_API.app.core.Workflows.research_wait_bridge as _research_wait_bridge
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user, require_expected_user_if_present
+from tldw_Server_API.app.api.v1.API_Deps.research_deps import get_research_service
 from tldw_Server_API.app.api.v1.schemas.research_runs_schemas import (
     ResearchArtifactResponse,
     ResearchCheckpointPatchApproveRequest,
@@ -17,8 +20,13 @@ from tldw_Server_API.app.api.v1.schemas.research_runs_schemas import (
     ResearchRunDeleteResponse,
     ResearchRunListItemResponse,
     ResearchRunResponse,
+    ResearchWorkspaceRunResponse,
 )
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_request_user, User
+from tldw_Server_API.app.core.config_sections.server import stream_queue_maxsize
+from tldw_Server_API.app.core.DB_Management.ResearchSessionsDB import ResearchCheckpointConflict
+from tldw_Server_API.app.core.Infrastructure.distributed_lock import LockAcquisitionError
+from tldw_Server_API.app.core.Research.artifact_store import ResearchCleanupPending
+from tldw_Server_API.app.core.Research.service import ResearchService
 from tldw_Server_API.app.core.Research.streaming import (
     diff_stream_events,
     initial_stream_events,
@@ -26,19 +34,12 @@ from tldw_Server_API.app.core.Research.streaming import (
     persisted_event_to_stream_event,
     synthetic_terminal_payload,
 )
-from tldw_Server_API.app.core.Research.service import ResearchService
 from tldw_Server_API.app.core.Streaming.streams import SSEStream
 from tldw_Server_API.app.core.testing import is_test_mode
-import tldw_Server_API.app.core.Workflows.research_wait_bridge as _research_wait_bridge
 
 router = APIRouter(prefix="/research", tags=["research-runs"])
 _RESEARCH_STREAM_PAGE_SIZE = 64
 _RESEARCH_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
-
-
-def get_research_service() -> ResearchService:
-    """Return the default deep research service."""
-    return ResearchService(research_db_path=None, outputs_dir=None, job_manager=None)
 
 
 def _raise_research_http_error(exc: Exception) -> None:
@@ -102,12 +103,17 @@ async def list_research_runs(
     return [ResearchRunListItemResponse.model_validate(session) for session in sessions]
 
 
-@router.get("/runs/{session_id}", response_model=ResearchRunResponse, summary="Get a deep research run")
+@router.get(
+    "/runs/{session_id}",
+    response_model=ResearchWorkspaceRunResponse,
+    summary="Get a deep research run",
+    dependencies=[Depends(require_expected_user_if_present)],
+)
 async def get_research_run(
     session_id: str = Path(..., min_length=1),
     current_user: User = Depends(get_request_user),
     service: ResearchService = Depends(get_research_service),
-) -> ResearchRunResponse:
+) -> ResearchWorkspaceRunResponse:
     try:
         session = await asyncio.to_thread(
             service.get_session,
@@ -116,7 +122,7 @@ async def get_research_run(
         )
     except (KeyError, ValueError) as exc:
         _raise_research_http_error(exc)
-    return ResearchRunResponse.model_validate(session)
+    return ResearchWorkspaceRunResponse.model_validate(session)
 
 
 @router.delete("/runs/{session_id}", response_model=ResearchRunDeleteResponse, summary="Delete a deep research run")
@@ -131,6 +137,10 @@ async def delete_research_run(
             owner_user_id=str(current_user.id),
             session_id=session_id,
         )
+    except ResearchCleanupPending:
+        raise HTTPException(status_code=503, detail="research_output_cleanup_pending") from None
+    except LockAcquisitionError:
+        raise HTTPException(status_code=503, detail="research_artifact_store_busy") from None
     except (KeyError, ValueError) as exc:
         _raise_research_http_error(exc)
     return ResearchRunDeleteResponse(deleted=bool(deleted))
@@ -175,7 +185,7 @@ async def stream_research_run_events(
     stream = SSEStream(
         heartbeat_interval_s=poll_interval,
         heartbeat_mode="data",
-        queue_maxsize=max(1, int(os.getenv("STREAM_QUEUE_MAXSIZE", "256"))),
+        queue_maxsize=stream_queue_maxsize(),
         max_duration_s=max_duration_s,
         labels={"component": "research", "endpoint": "research_run_events_sse"},
     )
@@ -331,7 +341,11 @@ async def cancel_research_run(
     return ResearchRunResponse.model_validate(session)
 
 
-@router.get("/runs/{session_id}/bundle", summary="Get the final deep research bundle")
+@router.get(
+    "/runs/{session_id}/bundle",
+    summary="Get the final deep research bundle",
+    dependencies=[Depends(require_expected_user_if_present)],
+)
 async def get_research_bundle(
     session_id: str = Path(..., min_length=1),
     current_user: User = Depends(get_request_user),
@@ -374,6 +388,11 @@ async def get_research_artifact(
     "/runs/{session_id}/checkpoints/{checkpoint_id}/patch-and-approve",
     response_model=ResearchRunResponse,
     summary="Patch and approve a deep research checkpoint",
+    description=(
+        "Repeat the same approval to recover its phase job while that decision remains current. "
+        "A different patch or an obsolete decision returns a conflict."
+    ),
+    responses={409: {"description": "The checkpoint is no longer current or already has a different decision."}},
 )
 async def patch_and_approve_research_checkpoint(
     session_id: str = Path(..., min_length=1),
@@ -390,16 +409,15 @@ async def patch_and_approve_research_checkpoint(
             checkpoint_id=checkpoint_id,
             patch_payload=payload.patch_payload,
         )
+    except LockAcquisitionError:
+        raise HTTPException(status_code=503, detail="research_artifact_store_busy") from None
+    except ResearchCheckpointConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     except (KeyError, ValueError) as exc:
         _raise_research_http_error(exc)
     with contextlib.suppress(Exception):
-        asyncio.create_task(
-            _research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(
-                research_run_id=session_id,
-                checkpoint_id=checkpoint_id,
-                tenant_id=str(getattr(current_user, "tenant_id", None) or "").strip() or "default",
-                user_id=str(current_user.id),
-            )
+        await _research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(
+            research_run_id=session_id, checkpoint_id=checkpoint_id, owner_user_id=str(current_user.id),
+            tenant_id=str(getattr(current_user, "tenant_id", None) or "").strip() or "default",
         )
-        await asyncio.sleep(0)
     return ResearchRunResponse.model_validate(session)

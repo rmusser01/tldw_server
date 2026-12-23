@@ -23,6 +23,12 @@ vi.mock("wxt/browser", () => ({
     },
     tabs: {
       create: (...args: unknown[]) => mockTabsCreate(...(args as [object]))
+    },
+    storage: {
+      onChanged: {
+        addListener: vi.fn(),
+        removeListener: vi.fn()
+      }
     }
   }
 }))
@@ -43,19 +49,12 @@ function Wrapper({ children }: { children: React.ReactNode }) {
 }
 
 describe("CompanionHomeShell", () => {
-  it("renders functional quick actions for the options surface", () => {
+  it("renders the WebUI Control Center on options without duplicating sidepanel quick actions", () => {
     render(<CompanionHomeShell surface="options" />, { wrapper: Wrapper })
 
     expect(screen.getByTestId("companion-home-shell")).toBeInTheDocument()
     expect(screen.getByTestId("companion-home-page")).toHaveTextContent("options")
-    expect(screen.getByRole("link", { name: /Open Chat/i })).toHaveAttribute(
-      "href",
-      "/chat"
-    )
-    expect(screen.getByRole("link", { name: /Open Knowledge/i })).toHaveAttribute(
-      "href",
-      "/knowledge"
-    )
+    expect(screen.queryByTestId("companion-home-quick-actions")).not.toBeInTheDocument()
   })
 
   it("offers a forced-chat escape hatch on the sidepanel surface", () => {

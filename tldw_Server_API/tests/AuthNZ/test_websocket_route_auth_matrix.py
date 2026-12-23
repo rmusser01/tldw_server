@@ -88,6 +88,10 @@ ROUTES: dict[str, tuple[str, str]] = {
     "/api/v1/voice/assistant": ("/api/v1/voice/assistant", FIRST_FRAME),
     "/api/v1/watchlists/runs/{run_id}/stream": ("/api/v1/watchlists/runs/1/stream", HANDSHAKE),
     "/api/v1/workflows/ws": ("/api/v1/workflows/ws?run_id=matrix-run", HANDSHAKE),
+    "/api/v1/workspaces/{workspace_id}/terminals/{terminal_id}/stream": (
+        "/api/v1/workspaces/ws1/terminals/t1/stream",
+        HANDSHAKE,
+    ),
     "/v1/realtime": ("/v1/realtime", HANDSHAKE),
 }
 
@@ -601,6 +605,11 @@ def test_lets_a_valid_authnz_access_token_through(env: SimpleNamespace, route: s
         outcome = _outcome(env.client, url, headers={"Authorization": f"Bearer {env.valid}"})
     else:
         outcome = _outcome(env.client, url, frame={"type": "auth", "token": env.valid}, timeout=ADMITTED_AFTER_S)
+    if route == "/api/v1/workspaces/{workspace_id}/terminals/{terminal_id}/stream":
+        # Host PTY terminals are opt-in + admin-only: valid regular user clears auth (not 4401)
+        # and is explicitly refused by the server opt-in / admin authorization gate (4403).
+        assert outcome == "close 4403", outcome
+        return
     assert _past_auth(outcome), outcome
 
 
@@ -865,7 +874,7 @@ def first_work_started(route: str, monkeypatch: pytest.MonkeyPatch) -> list[str]
 
         async def first_work_async(websocket: WebSocket, **kwargs: object) -> bool:
             started.append(route)
-            allowed = await guard(websocket, **kwargs)  # type: ignore[arg-type]
+            allowed = await guard(websocket, **kwargs)  # type: ignore[arg-type]  # Forward keyword arguments unchanged to the actual work-start guard.
             if allowed:
                 # Acknowledge the real work boundary before the control disconnects.
                 await websocket.send_json({"type": "matrix_work_started"})
@@ -913,7 +922,7 @@ def test_first_work_control_waits_for_delayed_real_auth(
     async def delayed_verify(*args: object, **kwargs: object) -> websocket_principal.AuthPrincipal:
         auth_waiting.set()
         await release_auth.wait()
-        return await verify(*args, **kwargs)  # type: ignore[arg-type]
+        return await verify(*args, **kwargs)  # type: ignore[arg-type]  # The delay wrapper passes the original verifier arguments through unchanged.
 
     receive = _receive
 
@@ -922,7 +931,7 @@ def test_first_work_control_waits_for_delayed_real_auth(
         # Silence while the real verifier is pending is not evidence of admission.
         if timeout == ADMITTED_AFTER_S:
             return None
-        ws.portal.call(release_auth.set)  # type: ignore[attr-defined]
+        ws.portal.call(release_auth.set)  # type: ignore[attr-defined]  # The test client supplies the portal for waking the async verifier.
         return receive(ws, timeout)
 
     monkeypatch.setattr(websocket_principal, "verify_ws_credential", delayed_verify)

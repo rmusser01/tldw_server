@@ -1,5 +1,6 @@
+import React from "react"
 import { describe, expect, it, vi, beforeEach } from "vitest"
-import { waitFor } from "@testing-library/react"
+import { fireEvent, screen, waitFor } from "@testing-library/react"
 import { render } from "../../shared/__tests__/render-with-watchlists-query"
 import { ScopeSelector } from "../ScopeSelector"
 
@@ -13,23 +14,60 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (
       key: string,
-      fallbackOrOptions?: string | { defaultValue?: string }
+      fallbackOrOptions?: string | { defaultValue?: string },
+      maybeOptions?: Record<string, unknown>
     ) => {
-      if (typeof fallbackOrOptions === "string") return fallbackOrOptions
-      if (fallbackOrOptions && typeof fallbackOrOptions === "object") {
-        if (typeof fallbackOrOptions.defaultValue === "string") {
-          return fallbackOrOptions.defaultValue
-        }
-      }
-      return key
+      const raw =
+        typeof fallbackOrOptions === "string"
+          ? fallbackOrOptions
+          : fallbackOrOptions && typeof fallbackOrOptions === "object" && typeof fallbackOrOptions.defaultValue === "string"
+            ? fallbackOrOptions.defaultValue
+            : key
+      if (!maybeOptions) return raw
+      return raw.replace(/\{\{(\w+)\}\}/g, (_match, token) =>
+        maybeOptions[token] == null ? "" : String(maybeOptions[token])
+      )
     }
   })
 }))
 
 vi.mock("antd", () => ({
-  Select: ({ options }: { options: unknown[] }) => <div data-testid="select">{options.length}</div>,
-  Tabs: ({ items }: { items?: Array<{ key: string; children?: unknown }> }) => (
-    <div>{items?.find((item) => item.key === "sources")?.children as any}</div>
+  Select: ({ placeholder, value = [], onChange, options = [] }: any) => (
+    <div>
+      <select
+        aria-label={placeholder}
+        data-testid="select"
+        value={Array.isArray(value) ? (value[0] ?? "") : ""}
+        onChange={(e) => {
+          const val = e.currentTarget.value
+          onChange?.(val ? [Number.isNaN(Number(val)) ? val : Number(val)] : [])
+        }}
+      >
+        <option value="" />
+        {options.map((opt: any) => (
+          <option key={String(opt.value)} value={String(opt.value)} disabled={Boolean(opt.disabled)}>
+            {String(opt.label)}
+          </option>
+        ))}
+      </select>
+    </div>
+  ),
+  Tabs: ({ activeKey, onChange, items }: any) => (
+    <div data-testid="scope-tabs" data-active-key={activeKey}>
+      <div>
+        {items?.map((item: any) => (
+          <button
+            key={item.key}
+            type="button"
+            data-testid={`tab-btn-${item.key}`}
+            onClick={() => onChange?.(item.key)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <div>{items?.find((item: any) => item.key === activeKey)?.children}</div>
+    </div>
   ),
   Tag: ({ children }: { children: unknown }) => <span>{children as any}</span>
 }))
@@ -70,7 +108,7 @@ describe("ScopeSelector source pagination", () => {
       .mockResolvedValueOnce({ items: makeSources(200, 201), total: 501 })
       .mockResolvedValueOnce({ items: makeSources(101, 401), total: 501 })
     const view = render(<ScopeSelector watchlistId={9} value={{}} onChange={vi.fn()} />)
-    await waitFor(() => expect(view.getByTestId("select")).toHaveTextContent("501"))
+    await waitFor(() => expect(view.getByTestId("select")).toHaveTextContent("Source 501"))
     expect(servicesMock.fetchWatchlistSources).toHaveBeenLastCalledWith(
       { page: 3, size: 200, watchlist_id: 9 }, expect.any(AbortSignal)
     )
@@ -110,5 +148,45 @@ describe("ScopeSelector source pagination", () => {
       { watchlist_id: 4, page: 1, size: 200 },
       expect.any(AbortSignal)
     )
+  })
+
+  it("keeps active tab when editing selections, shows selection counts, and explains inactive feeds", async () => {
+    servicesMock.fetchWatchlistSources.mockResolvedValue({
+      items: [
+        ...makeSources(1, 1),
+        { ...makeSources(1, 2)[0], active: false, name: "Paused Feed" }
+      ],
+      total: 2
+    })
+    servicesMock.fetchWatchlistGroups.mockResolvedValue({
+      items: [{ id: 10, name: "Security" }],
+      total: 1
+    })
+
+    const Harness = () => {
+      const [scope, setScope] = React.useState<{ sources?: number[]; groups?: number[]; tags?: string[] }>({
+        sources: [1]
+      })
+      return <ScopeSelector value={scope} onChange={setScope} />
+    }
+
+    render(<Harness />)
+
+    expect(await screen.findByTestId("scope-inactive-feeds-hint")).toHaveTextContent(
+      /Inactive or paused feeds are disabled/
+    )
+    expect(screen.getByTestId("scope-count-sources")).toHaveTextContent("(1)")
+
+    // Switch to Groups tab and select a group — active tab MUST remain "groups", never snap back to "sources"
+    fireEvent.click(screen.getByTestId("tab-btn-groups"))
+    expect(screen.getByTestId("scope-tabs")).toHaveAttribute("data-active-key", "groups")
+
+    const groupSelect = screen.getByLabelText("Select groups to include")
+    fireEvent.change(groupSelect, { target: { value: "10" } })
+
+    expect(screen.getByTestId("scope-tabs")).toHaveAttribute("data-active-key", "groups")
+    expect(screen.getByTestId("scope-count-groups")).toHaveTextContent("(1)")
+    expect(screen.getByTestId("scope-union-explainer")).toHaveTextContent(/combined \(OR\)/i)
+    expect(screen.getByTestId("scope-resolved-feed-count")).toHaveTextContent("1 unique feeds matched")
   })
 })

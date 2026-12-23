@@ -31,6 +31,7 @@ export const PagesTab: React.FC = () => {
 
   const [numPages, setNumPages] = React.useState<number>(0)
   const [loadError, setLoadError] = React.useState<string | null>(null)
+  const [windowStart, setWindowStart] = React.useState<number | null>(null)
 
   // Prefer the locally loaded page count from this tab's Document instance.
   const pageCount = numPages > 0 ? numPages : totalPages
@@ -38,10 +39,18 @@ export const PagesTab: React.FC = () => {
   React.useEffect(() => {
     setNumPages(0)
     setLoadError(null)
+    setWindowStart(null)
   }, [documentUrl])
 
   const safeCurrentPage =
     typeof currentPage === "number" && currentPage > 0 ? currentPage : 1
+
+  React.useEffect(() => {
+    if (windowStart === null) return
+    if (safeCurrentPage < windowStart || safeCurrentPage >= windowStart + MAX_THUMBNAILS) {
+      setWindowStart(null)
+    }
+  }, [safeCurrentPage, windowStart])
 
   const thumbnailRange = React.useMemo(() => {
     if (pageCount <= 0) return null
@@ -50,7 +59,9 @@ export const PagesTab: React.FC = () => {
     }
 
     const halfWindow = Math.floor(MAX_THUMBNAILS / 2)
-    let start = Math.max(1, safeCurrentPage - halfWindow)
+    let start = windowStart !== null
+      ? Math.max(1, Math.min(windowStart, pageCount - MAX_THUMBNAILS + 1))
+      : Math.max(1, safeCurrentPage - halfWindow)
     let end = start + MAX_THUMBNAILS - 1
 
     if (end > pageCount) {
@@ -59,7 +70,7 @@ export const PagesTab: React.FC = () => {
     }
 
     return { start, end, truncated: true }
-  }, [pageCount, safeCurrentPage])
+  }, [pageCount, safeCurrentPage, windowStart])
 
   const handleThumbnailClick = (page: number) => {
     setCurrentPage(page)
@@ -139,20 +150,44 @@ export const PagesTab: React.FC = () => {
       >
         {pageCount > 0 ? (
           <>
-            <div className="mb-2 text-xs text-muted">
-              {t("option:documentWorkspace.pagesCount", "{{count}} pages", {
-                count: pageCount,
-              })}
-              {thumbnailRange?.truncated
-                ? t(
-                    "option:documentWorkspace.pagesWindow",
-                    " · Showing {{start}}–{{end}}",
-                    {
-                      start: thumbnailRange.start,
-                      end: thumbnailRange.end,
-                    }
-                  )
-                : null}
+            <div className="mb-2 flex items-center justify-between gap-2 text-xs text-text-muted">
+              <span>
+                {t("option:documentWorkspace.pagesCount", "{{count}} pages", {
+                  count: pageCount,
+                })}
+                {thumbnailRange?.truncated
+                  ? t(
+                      "option:documentWorkspace.pagesWindow",
+                      " · Showing {{start}}–{{end}}",
+                      {
+                        start: thumbnailRange.start,
+                        end: thumbnailRange.end,
+                      }
+                    )
+                  : null}
+              </span>
+              {thumbnailRange?.truncated && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={thumbnailRange.start <= 1}
+                    onClick={() => setWindowStart(Math.max(1, thumbnailRange.start - MAX_THUMBNAILS))}
+                    className="rounded border border-border px-1.5 py-0.5 text-[11px] text-text hover:bg-surface2 disabled:opacity-40"
+                    aria-label={t("option:documentWorkspace.previousPagesWindow", "Previous pages")}
+                  >
+                    {t("common:prev", "Prev")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={thumbnailRange.end >= pageCount}
+                    onClick={() => setWindowStart(Math.min(pageCount - MAX_THUMBNAILS + 1, thumbnailRange.start + MAX_THUMBNAILS))}
+                    className="rounded border border-border px-1.5 py-0.5 text-[11px] text-text hover:bg-surface2 disabled:opacity-40"
+                    aria-label={t("option:documentWorkspace.nextPagesWindow", "Next pages")}
+                  >
+                    {t("common:next", "Next")}
+                  </button>
+                </div>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-3">
               {thumbnailRange
@@ -184,7 +219,7 @@ export const PagesTab: React.FC = () => {
                             renderAnnotationLayer={false}
                             loading=""
                           />
-                          <span className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded bg-black/70 px-2 py-0.5 text-xs text-white">
+                          <span className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded border border-border bg-bg/90 px-2 py-0.5 text-xs font-medium text-text">
                             {pageNumber}
                           </span>
                         </button>

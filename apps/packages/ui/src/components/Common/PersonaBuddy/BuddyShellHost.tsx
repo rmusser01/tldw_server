@@ -51,7 +51,12 @@ import {
   type PersonaVisualDiagnosticCode
 } from "./personaVisualDiagnostics"
 import { resolvePersonaVisualState } from "./personaVisualState"
+import { getAssetsById, resolveSpriteAnimationForState, videoManifestFor } from "./personaVisualAssets"
+import type { PersonaVisualVideoPresentation } from "./personaVisualTypes"
 import { resolveEffectiveAmbientMode } from "./personaCompanionPolicy"
+import { PersonaVisualRequestContext } from "./PersonaVisualRequestContext"
+import { hasLinkedAssetPaths, isLinkedShellPack } from "./shellCharacterArtwork"
+import { useShellCharacterBinding, type ShellCharacterBinding } from "./shellCharacterBinding"
 import { usePersonaCompanion } from "./usePersonaCompanion"
 
 type BuddyShellHostProps = {
@@ -201,12 +206,14 @@ type BuddyShellHostInnerProps = {
   root: "web" | "sidepanel"
   renderContext: NonNullable<ReturnType<typeof useBuddyShellRenderContext>>
   selectedAssistant: unknown
+  binding: ShellCharacterBinding | null
 }
 
 const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
   root,
   renderContext,
-  selectedAssistant
+  selectedAssistant,
+  binding
 }) => {
   const dockRef = React.useRef<HTMLDivElement | null>(null)
   const dragStateRef = React.useRef<DragState | null>(null)
@@ -266,14 +273,6 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     window.addEventListener("keydown", closeOnEscape)
     return () => window.removeEventListener("keydown", closeOnEscape)
   }, [closeControls, isOpen])
-
-  React.useEffect(() => {
-    const handleVisibility = () => setVisibility(
-      document.visibilityState === "hidden" ? "hidden" : "visible"
-    )
-    document.addEventListener("visibilitychange", handleVisibility)
-    return () => document.removeEventListener("visibilitychange", handleVisibility)
-  }, [])
 
   React.useLayoutEffect(() => {
     const clampPersistedPosition = () => {
@@ -568,27 +567,38 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
 
   React.useEffect(() => {
     if (typeof window === "undefined") return undefined
+    const refreshPack = () => {
+      visualPackRequestRef.current = null
+      setVisualPack(null)
+      setVisualPackRefreshNonce((current) => current + 1)
+    }
+    const handleVisibility = () => {
+      const hidden = document.visibilityState === "hidden"
+      setVisibility(hidden ? "hidden" : "visible")
+      // Another tab can change the active pack without a local activation event.
+      if (binding && !hidden) refreshPack()
+    }
     const handlePackActivated = (event: Event) => {
       const detail = (event as CustomEvent<{ personaId?: unknown }>).detail
       const eventPersonaId = String(detail?.personaId ?? "").trim()
       const activePersonaId = String(
         resolvedPersona.activePersonaId ?? ""
       ).trim()
-      if (eventPersonaId && eventPersonaId === activePersonaId) {
-        setVisualPackRefreshNonce((current) => current + 1)
-      }
+      if (eventPersonaId && eventPersonaId === activePersonaId) refreshPack()
     }
+    document.addEventListener("visibilitychange", handleVisibility)
     window.addEventListener(
       PERSONA_VISUAL_PACK_ACTIVATED_EVENT,
       handlePackActivated
     )
     return () => {
+      document.removeEventListener("visibilitychange", handleVisibility)
       window.removeEventListener(
         PERSONA_VISUAL_PACK_ACTIVATED_EVENT,
         handlePackActivated
       )
     }
-  }, [resolvedPersona.activePersonaId])
+  }, [binding, resolvedPersona.activePersonaId])
 
   React.useEffect(() => {
     const activePersonaId = String(resolvedPersona.activePersonaId || "").trim()
@@ -613,17 +623,24 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
         personaId: activePersonaId,
         refreshNonce: visualPackRefreshNonce,
         promise: (async () => {
-          const response = await listPersonaVisualPacks(activePersonaId)
-          let activePack =
+          if (binding && !binding.isCurrent()) return null
+          const response = binding
+            ? await listPersonaVisualPacks(activePersonaId, binding.requestScope)
+            : await listPersonaVisualPacks(activePersonaId)
+          const listed =
             response.active_pack ??
             response.packs.find((pack) => pack.status === "active") ??
             null
-          if (activePack && !hasVisualPackAssetMap(activePack)) {
-            activePack = await getPersonaVisualPack(
-              activePersonaId,
-              activePack.id
-            )
-          }
+          if (!listed || (binding && !isLinkedShellPack(listed, binding))) return null
+          const activePack = hasVisualPackAssetMap(listed)
+            ? listed
+            : binding
+              ? await getPersonaVisualPack(activePersonaId, listed.id, undefined, binding.requestScope)
+              : await getPersonaVisualPack(activePersonaId, listed.id)
+          if (binding && (!activePack || !isLinkedShellPack(activePack, binding) ||
+            activePack.id !== listed.id || activePack.user_id !== listed.user_id ||
+            activePack.revision_number !== listed.revision_number ||
+            activePack.version !== listed.version || !hasLinkedAssetPaths(activePack))) return null
           return activePack
         })()
       }
@@ -635,13 +652,13 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     let cancelled = false
     void request.promise.then(
       (activePack) => {
-        if (!cancelled) {
+        if (!cancelled && visualPackRequestRef.current === request) {
           setVisualPack(activePack)
           setVisualPackLoadStatus("loaded")
         }
       },
       (error) => {
-        if (!cancelled) {
+        if (!cancelled && visualPackRequestRef.current === request) {
           setVisualPack(null)
           setVisualPackLoadStatus("error")
           setVisualPackLoadError(error)
@@ -653,6 +670,7 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
       cancelled = true
     }
   }, [
+    binding,
     resolvedPersona.activePersonaId,
     resolvedPersona.hasTargetPersona,
     visualPackRefreshNonce
@@ -668,16 +686,23 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
       runtimeOverride.sessionId === renderContext.live_session_id)
       ? runtimeOverride
       : null
+  const videoManifest = videoManifestFor(visualPack)
+  const spriteManifest = videoManifest?.fallback_manifest ?? visualPack?.manifest
+  const availableStates = React.useMemo(
+    () => Array.from(new Set([
+      ...Object.keys(spriteManifest?.states ?? {}),
+      ...Object.keys(videoManifest?.states ?? {})
+    ])) as PersonaVisualStateId[],
+    [spriteManifest, videoManifest]
+  )
   const runtimeStateIds = React.useMemo(() => {
-    const states = visualPack?.manifest?.states
-    const stateCatalog = visualPack?.manifest?.state_catalog
     return Array.from(
       new Set([
-        ...Object.keys(states || {}),
-        ...Object.keys(stateCatalog || {})
+        ...availableStates,
+        ...Object.keys(spriteManifest?.state_catalog ?? {})
       ])
     ).filter(isPersonaVisualCustomStateIdText)
-  }, [visualPack])
+  }, [availableStates, spriteManifest])
   const visualState =
     renderContext.visual_state ??
     resolvePersonaVisualState({
@@ -690,13 +715,29 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
         renderContext.recovery_mode !== "none",
       runtimeOverride: applicableRuntimeOverride,
       runtimeStateIds,
-      authoredTriggers: visualPack?.manifest?.authored_triggers,
+      authoredTriggers: spriteManifest?.authored_triggers,
       mcpRuntimeReason: applicableRuntimeOverride?.reason
     })
-  const availableStates = React.useMemo(
-    () => Object.keys(visualPack?.manifest?.states ?? {}) as PersonaVisualStateId[],
-    [visualPack?.manifest?.states]
-  )
+  const videoTiming = React.useMemo(() => {
+    const mirrorSafeStates: PersonaVisualStateId[] = []
+    const videoDurations: Partial<Record<PersonaVisualStateId, number>> = {}
+    const videoRasterStates: PersonaVisualStateId[] = []
+    if (!videoManifest) return { mirrorSafeStates, videoDurations, videoRasterStates }
+    const assets = getAssetsById(visualPack)
+    for (const state of availableStates) {
+      const mapping = videoManifest.states[state]
+      if (!mapping) continue
+      const clip = videoManifest.animations[mapping.animation_id]
+      if (!clip) continue
+      if (clip.mirror_safe) mirrorSafeStates.push(state)
+      const asset = assets[clip.asset_id]
+      if (asset?.mime_type === "video/webm") {
+        videoDurations[state] = asset.duration_ms ?? 0
+        if (resolveSpriteAnimationForState(videoManifest.fallback_manifest, state, false)) videoRasterStates.push(state)
+      }
+    }
+    return { mirrorSafeStates, videoDurations, videoRasterStates }
+  }, [availableStates, videoManifest, visualPack])
   const companion = usePersonaCompanion({
     personaId: resolvedPersona.activePersonaId,
     packId: visualPack?.id ?? null,
@@ -711,7 +752,7 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     reducedMotion,
     behavior: visualPack?.companion_behavior ?? null,
     availableStates,
-    mirrorSafeStates: [],
+    ...videoTiming,
     horizontalBounds: {
       min: 16 - position.x,
       max: Math.max(16 - position.x, viewport.width - position.x - 80)
@@ -720,7 +761,10 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
   const {
     snapshot: companionSnapshot,
     react: companionReact,
-    completeAction: completeCompanionAction
+    completeAction: completeCompanionAction,
+    videoActionPresented,
+    videoActionRetrying,
+    videoActionUsingFallback
   } = companion
   const dragInteractionIdentity = `${activePreferencePersonaId}:${visualPack?.id ?? ""}:${
     visualPack?.revision_number ?? visualPack?.version ?? ""
@@ -938,20 +982,37 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     [visualRenderKey]
   )
   const rendererActionToken = companionSnapshot.actionToken
+  const rendererGeneration = companionSnapshot.generation
+  const handleVideoPresented = React.useCallback(
+    (presentation: PersonaVisualVideoPresentation) => {
+      if (rendererActionToken === null || companionGenerationRef.current !== rendererGeneration) return
+      videoActionPresented(rendererGeneration, rendererActionToken, presentation)
+    },
+    [rendererActionToken, rendererGeneration, videoActionPresented]
+  )
+  const handleVideoRetry = React.useCallback(() => {
+    if (rendererActionToken === null || companionGenerationRef.current !== rendererGeneration) return
+    videoActionRetrying(rendererGeneration, rendererActionToken)
+  }, [rendererActionToken, rendererGeneration, videoActionRetrying])
+  const handleVideoFallback = React.useCallback(() => {
+    if (rendererActionToken === null || companionGenerationRef.current !== rendererGeneration) return
+    videoActionUsingFallback(rendererGeneration, rendererActionToken)
+  }, [rendererActionToken, rendererGeneration, videoActionUsingFallback])
   const handleVisualFailure = React.useCallback(
     (error: PersonaVisualDiagnosticCode) => {
+      if (companionGenerationRef.current !== rendererGeneration) return
       handleVisualRenderError(error)
       if (rendererActionToken !== null) {
         completeCompanionAction(rendererActionToken, false)
       }
     },
-    [completeCompanionAction, handleVisualRenderError, rendererActionToken]
+    [completeCompanionAction, handleVisualRenderError, rendererActionToken, rendererGeneration]
   )
   const handleVisualComplete = React.useCallback(() => {
-    if (rendererActionToken !== null) {
+    if (rendererActionToken !== null && companionGenerationRef.current === rendererGeneration) {
       completeCompanionAction(rendererActionToken, true)
     }
-  }, [completeCompanionAction, rendererActionToken])
+  }, [completeCompanionAction, rendererActionToken, rendererGeneration])
   const visualDiagnostic: PersonaVisualDiagnostic | null = React.useMemo(
     () =>
       getPrimaryPersonaVisualDiagnostic({
@@ -1034,9 +1095,25 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
     x: position.x + companionSnapshot.transientOffsetX,
     y: position.y
   }
+  const requestedState = companionSnapshot.requestedState
+  const visualFacing = videoManifest && (
+    requestedState === "ambient.turn.left" ||
+    requestedState === "ambient.turn.right" ||
+    !videoTiming.mirrorSafeStates.includes(requestedState)
+  ) ? "right" : companionSnapshot.turnPresentationFacing ?? companionSnapshot.facing
+
+  const allowCharacterCue =
+    visualState === "idle" && !applicableRuntimeOverride &&
+    !renderContext.live_voice_is_listening &&
+    (!renderContext.live_voice_state || renderContext.live_voice_state === "idle") &&
+    !renderContext.active_tool_name && !renderContext.active_tool_status &&
+    !renderContext.wake_armed && (!renderContext.recovery_mode || renderContext.recovery_mode === "none") &&
+    !focusWithin && !isDragging && !nudgeActive
 
   return createPortal(
     <BuddyShellDock
+      characterBinding={visibility === "visible" && binding?.personaId === resolvedPersona.activePersonaId ? binding : null}
+      characterBusy={!allowCharacterCue}
       buddySummary={dockSummary}
       personaId={resolvedPersona.activePersonaId}
       isOpen={isOpen}
@@ -1044,15 +1121,20 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
       visualPack={visualPack}
       visualState={companionSnapshot.requestedState}
       visualGeneration={companionSnapshot.generation}
+      visualActionToken={companionSnapshot.actionToken}
+      visualRasterFallback={companionSnapshot.rasterFallback}
       companionPhase={companionSnapshot.phase}
       companionSuspension={companionSnapshot.suspension}
       companionTransientOffsetX={companionSnapshot.transientOffsetX}
       reducedMotion={reducedMotion}
-      visualFacing={companionSnapshot.facing}
+      visualFacing={visualFacing}
       nudgeActive={nudgeActive}
       visualDiagnostic={visualDiagnostic}
       liveControl={liveControlView}
       onVisualRenderError={handleVisualRenderError}
+      onVideoPresented={handleVideoPresented}
+      onVideoRetry={handleVideoRetry}
+      onVideoFallback={handleVideoFallback}
       onVisualFailure={handleVisualFailure}
       onVisualComplete={handleVisualComplete}
       position={dockPosition}
@@ -1110,7 +1192,21 @@ const BuddyShellHostInner: React.FC<BuddyShellHostInnerProps> = ({
 
 export const BuddyShellHost: React.FC<BuddyShellHostProps> = ({ root }) => {
   const independentAttached = useBuddyManagementStore((s) => s.attached)
-  const renderContext = useBuddyShellRenderContext()
+  const route = useBuddyShellRenderContext()
+  const link = useShellCharacterBinding()
+  const binding = root === "web" && (!route || route.active_persona_id === link?.personaId) &&
+    link?.isCurrent() ? link : null
+  const renderContext = React.useMemo<PersonaBuddyRenderContext | null>(() => {
+    if (route || !binding) return route
+    return {
+      surface_id: "linked-character",
+      surface_active: true,
+      active_persona_id: binding.personaId,
+      position_bucket: "web-desktop",
+      persona_source: "route-local",
+      buddy_summary: binding.buddySummary
+    }
+  }, [route, binding])
   const [selectedAssistant] = useSelectedAssistant()
   const [buddyShellEnabled] = useSetting(PERSONA_BUDDY_SHELL_ENABLED_SETTING)
 
@@ -1123,11 +1219,15 @@ export const BuddyShellHost: React.FC<BuddyShellHostProps> = ({ root }) => {
   }
 
   return (
-    <BuddyShellHostInner
-      root={root}
-      renderContext={renderContext}
-      selectedAssistant={selectedAssistant}
-    />
+    <PersonaVisualRequestContext.Provider value={{ requestScope: binding?.requestScope }}>
+      <BuddyShellHostInner
+        key={binding?.revision}
+        binding={binding}
+        root={root}
+        renderContext={renderContext}
+        selectedAssistant={selectedAssistant}
+      />
+    </PersonaVisualRequestContext.Provider>
   )
 }
 

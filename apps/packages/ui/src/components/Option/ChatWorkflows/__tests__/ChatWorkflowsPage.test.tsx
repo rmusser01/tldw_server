@@ -506,7 +506,7 @@ describe("ChatWorkflowsPage", () => {
       expect(state.continueRunMutateAsync).toHaveBeenCalled()
     })
     expect(state.navigate).toHaveBeenCalledWith(
-      "/chat?settingsServerChatId=server-chat-456"
+      "/chat?chat=server-chat-456"
     )
   })
 

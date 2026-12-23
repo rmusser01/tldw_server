@@ -187,7 +187,7 @@ class StorageError(UserRegistrationException):
 
 class QuotaExceededError(StorageError):
     """Storage quota exceeded"""
-    def __init__(self, used_mb: float, quota_mb: int):
+    def __init__(self, used_mb: float, quota_mb: int | float):
         self.used_mb = used_mb
         self.quota_mb = quota_mb
         super().__init__(
@@ -229,6 +229,19 @@ class TransactionError(DatabaseError):
         if detail:
             message = f"{message} - {detail}"
         super().__init__(message)
+
+
+class TransactionCleanupAfterCommitError(TransactionError):
+    """The database confirmed the commit, then connection cleanup failed."""
+
+
+class TokenRevocationError(DatabaseError):
+    """Signing a user out everywhere did not complete: sessions were not marked or tokens not listed (TASK-15682)."""
+
+    def __init__(self, *, revoked: int, failed: int):
+        self.revoked = revoked
+        self.failed = failed
+        super().__init__(f"Signing the user out did not complete ({revoked} tokens listed, {failed} not listed)")
 
 
 #######################################################################################################################

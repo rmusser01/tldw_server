@@ -1,5 +1,5 @@
 import React from "react"
-import { AlertTriangle, Ban, CheckCircle2, Circle, Clock3, LoaderCircle, type LucideIcon } from "lucide-react"
+import { AlertTriangle, Ban, CheckCircle2, Circle, Clock3, LoaderCircle, XCircle, type LucideIcon } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { getDesignSystemState, type DesignSystemStateKey } from "@/design-system"
 import { Badge, type BadgeVariant } from "@/components/ui/primitives"
@@ -60,10 +60,10 @@ const STATUS_CONFIG: Record<string, {
     labelKey: "watchlists:runs.statusLabels.failed",
     fallbackLabel: "Failed",
     iconToken: "failed",
-    icon: AlertTriangle
+    icon: XCircle
   },
   cancelled: {
-    stateKey: "degraded",
+    stateKey: "empty",
     labelKey: "watchlists:runs.statusLabels.cancelled",
     fallbackLabel: "Cancelled",
     iconToken: "cancelled",
@@ -88,6 +88,24 @@ const SEVERITY_BADGE_VARIANTS = {
   info: "info",
   neutral: "secondary",
 } satisfies Record<ReturnType<typeof getDesignSystemState>["severity"], BadgeVariant>
+
+export const tagColorToBadgeVariant = (color?: string | null): BadgeVariant => {
+  const normalized = String(color || "").trim().toLowerCase()
+  if (normalized === "green" || normalized === "success") return "success"
+  if (normalized === "red" || normalized === "error") return "danger"
+  if (normalized === "gold" || normalized === "orange" || normalized === "warning") return "warning"
+  if (
+    normalized === "blue" ||
+    normalized === "cyan" ||
+    normalized === "geekblue" ||
+    normalized === "purple" ||
+    normalized === "processing" ||
+    normalized === "info"
+  ) {
+    return "info"
+  }
+  return "secondary"
+}
 
 const toTitleCase = (value: string): string =>
   value
@@ -115,6 +133,7 @@ export const StatusTag: React.FC<StatusTagProps> = ({ status, size = "default" }
     <Badge
       variant={SEVERITY_BADGE_VARIANTS[state.severity]}
       size={size === "small" ? "sm" : "md"}
+      className="whitespace-nowrap"
       aria-label={ariaLabel}
       title={ariaLabel}
     >

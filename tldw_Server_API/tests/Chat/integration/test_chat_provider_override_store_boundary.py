@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+import tldw_Server_API.app.core.Chat.request_queue as _request_queue
 from tldw_Server_API.app.api.v1.endpoints import chat as chat_endpoint
 from tldw_Server_API.app.core import config_llm_providers
 from tldw_Server_API.app.core.AuthNZ import byok_runtime
@@ -54,10 +55,10 @@ def _configure_no_dispatch_boundary(
     monkeypatch.setenv("CHAT_FORCE_MOCK", "false")
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr(chat_endpoint, "resolve_provider_api_key", static_fallback)
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", dispatch)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', dispatch)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", lambda: None)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     monkeypatch.setattr(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", False)
     monkeypatch.setattr(chat_endpoint, "QUEUED_EXECUTION", False)
 
@@ -284,10 +285,10 @@ def test_late_override_after_structured_absence_cannot_mix_chat_adapter_credenti
         "resolve_static_server_fallback_from_snapshot",
         gated_static_lookup,
     )
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", adapter_boundary)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', adapter_boundary)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", lambda: None)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     monkeypatch.setattr(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", False)
     monkeypatch.setattr(chat_endpoint, "QUEUED_EXECUTION", False)
     overrides_module.set_llm_provider_overrides_cache_for_tests({})
@@ -406,10 +407,10 @@ def test_chat_static_fallback_freezes_one_config_generation_at_adapter_boundary(
     )
     monkeypatch.setattr(byok_runtime, "loaded_config_data", initial_config)
     monkeypatch.setattr(config_llm_providers, "get_api_keys", legacy_dynamic_keys)
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", adapter_boundary)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', adapter_boundary)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", lambda: None)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     monkeypatch.setattr(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", False)
     monkeypatch.setattr(chat_endpoint, "QUEUED_EXECUTION", False)
     overrides_module.set_llm_provider_overrides_cache_for_tests({})
@@ -452,7 +453,9 @@ def test_late_chat_override_policy_change_blocks_provider_dispatch(
     validation_complete = threading.Event()
     release_validation = threading.Event()
     dispatch_calls: list[str] = []
-    original_validate = chat_endpoint.validate_provider_override
+    from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import validate_provider_override
+
+    original_validate = validate_provider_override
 
     def gated_validate(provider: str, model: str | None, **kwargs: Any):
         decision = original_validate(provider, model, **kwargs)
@@ -481,10 +484,10 @@ def test_late_chat_override_policy_change_blocks_provider_dispatch(
     monkeypatch.setenv("CHAT_FORCE_MOCK", "false")
     monkeypatch.setattr(byok_runtime, "is_byok_enabled", lambda: False)
     monkeypatch.setattr("tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides.validate_provider_override", gated_validate)
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", adapter_boundary)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', adapter_boundary)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.provider_manager.get_provider_manager", lambda: None)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.request_queue.get_request_queue", lambda: None)
-    monkeypatch.setattr(chat_service, "get_request_queue", lambda: None)
+    monkeypatch.setattr(_request_queue, "get_request_queue", lambda: None)
     monkeypatch.setattr(chat_endpoint, "ENABLE_PROVIDER_FALLBACK", False)
     monkeypatch.setattr(chat_endpoint, "QUEUED_EXECUTION", False)
     overrides_module.set_llm_provider_overrides_cache_for_tests(
@@ -601,7 +604,7 @@ def test_chat_refuses_before_moderation_what_the_key_may_not_run(
         moderated.append("input")
 
     _configure_no_dispatch_boundary(monkeypatch, static_calls=[], dispatch_calls=[])
-    monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.perform_chat_api_call", dispatch)
+    monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', dispatch)
     monkeypatch.setattr("tldw_Server_API.app.core.Chat.chat_service.moderate_input_messages", moderate)
     if own_key:
         users_own_key(monkeypatch, "openai")

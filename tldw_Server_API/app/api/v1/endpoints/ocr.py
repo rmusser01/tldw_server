@@ -4,10 +4,16 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from tldw_Server_API.app.api.v1.API_Deps.auth_deps import check_rate_limit, get_request_user
-from tldw_Server_API.app.api.v1.schemas.ocr_schemas import OCRBackendsResponse
 import tldw_Server_API.app.core.Ingestion_Media_Processing.OCR.registry as _registry
 import tldw_Server_API.app.core.Utils.Utils as _Utils
+from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
+    RequirePermission,
+    RequireRole,
+    check_rate_limit,
+    get_request_user,
+)
+from tldw_Server_API.app.api.v1.schemas.ocr_schemas import OCRBackendsResponse
+from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_CONFIGURE
 
 # Applied at the router rather than per route: both routes need it, and a
 # route added here later inherits it instead of being public by omission.
@@ -63,13 +69,21 @@ def _record_backend_discovery_error(
     out[backend_name]["error"] = f"{backend_name} backend discovery failed"
 
 
+def _use_data_url(description: dict[str, Any], *, prefix: str = "") -> bool | None:
+    """Read the effective image_url setting only for a configured HTTP endpoint."""
+    url = description.get(f"{prefix}url")
+    flag = description.get(f"{prefix}use_data_url")
+    return flag == "true" if url and flag is not None else None
+
+
 @router.get("/backends", response_model=OCRBackendsResponse)
 def list_ocr_backends() -> dict[str, Any]:
     """List available OCR backends with lightweight health information."""
-    out = _registry.list_backends()
+    out: dict[str, dict[str, Any]] = _registry.list_backends()
     try:
         out["mineru"] = _describe_mineru_backend()
     except _OCR_NONCRITICAL_EXCEPTIONS as exc:
+        _Utils.logging.error("OCR backend discovery failed for {}", "mineru")
         out["mineru"] = _describe_mineru_backend_error(exc)
 
     # Enrich with backend-specific details without heavy loading
@@ -78,9 +92,11 @@ def list_ocr_backends() -> dict[str, Any]:
             PointsReaderBackend,
         )
         out.setdefault("points", {})
-        out["points"]["mode"] = PointsReaderBackend().describe().get("mode")
+        points_desc = PointsReaderBackend().describe()
+        out["points"]["mode"] = points_desc.get("mode")
+        out["points"]["use_data_url"] = _use_data_url(points_desc)
         # If SGLang configured, attempt a quick availability check
-        url = PointsReaderBackend().describe().get("url")
+        url = points_desc.get("url")
         if url:
             try:
                 from tldw_Server_API.app.core.http_client import create_client as _create_client
@@ -97,7 +113,9 @@ def list_ocr_backends() -> dict[str, Any]:
             DotsOCRBackend,
         )
         dots_desc = DotsOCRBackend().describe()
-        out.setdefault("dots", {}).update({"prompt": dots_desc.get("prompt")})
+        out.setdefault("dots", {}).update(
+            {"prompt": dots_desc.get("prompt"), "use_data_url": _use_data_url(dots_desc, prefix="vllm_")}
+        )
         vllm = dots_desc.get("vllm_url")
         if vllm:
             try:
@@ -118,6 +136,7 @@ def list_ocr_backends() -> dict[str, Any]:
         out.setdefault("hunyuan", {}).update(
             {
                 "mode": hun_desc.get("mode"),
+                "use_data_url": _use_data_url(hun_desc),
                 "prompt_preset": hun_desc.get("prompt_preset"),
             }
         )
@@ -196,6 +215,7 @@ def list_ocr_backends() -> dict[str, Any]:
         out.setdefault("nemotron_parse", {}).update(
             {
                 "mode": nemo_desc.get("mode"),
+                "use_data_url": _use_data_url(nemo_desc),
                 "prompt": nemo_desc.get("prompt"),
                 "text_format": nemo_desc.get("text_format"),
                 "table_format": nemo_desc.get("table_format"),
@@ -221,6 +241,7 @@ def list_ocr_backends() -> dict[str, Any]:
         out.setdefault("dolphin", {}).update(
             {
                 "mode": dolph_desc.get("mode"),
+                "use_data_url": _use_data_url(dolph_desc),
                 "remote_mode": dolph_desc.get("remote_mode"),
                 "prompt_preset": dolph_desc.get("prompt_preset"),
             }
@@ -252,7 +273,10 @@ def list_ocr_backends() -> dict[str, Any]:
     return out
 
 
-@router.post("/points/preload")
+@router.post(
+    "/points/preload",
+    dependencies=[Depends(RequireRole("admin")), Depends(RequirePermission(SYSTEM_CONFIGURE))],
+)
 def preload_points_transformers() -> dict[str, Any]:
     """Preload POINTS transformers model to surface errors early."""
     try:

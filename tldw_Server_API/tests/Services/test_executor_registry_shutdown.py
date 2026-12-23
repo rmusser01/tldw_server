@@ -65,3 +65,73 @@ async def test_shutdown_all_registered_executors_shuts_db_pool_down_last() -> No
         unregister_executor("db_thread_pool")
         unregister_executor("cpu_thread_pool")
         unregister_executor("cpu_process_pool")
+
+
+class _RebuiltDuringShutdown(Executor):
+    """An executor that work arriving mid-shutdown builds again, registering it under the same name."""
+
+    def __init__(self, name: str, replacement: Executor | None = None) -> None:
+        self._name = name
+        self._replacement = replacement
+
+    def shutdown(self, wait: bool = True, cancel_futures: bool = True) -> None:
+        from tldw_Server_API.app.core.Utils.executor_registry import register_executor
+
+        del wait, cancel_futures
+        register_executor(self._name, self._replacement or self)
+
+
+@pytest.mark.parametrize("rebuilt_as", ["the-same-object", "a-new-executor"])
+def test_an_executor_registered_again_during_its_shutdown_stays_registered(
+    monkeypatch: pytest.MonkeyPatch, rebuilt_as: str
+) -> None:
+    """A pool that a request rebuilds while the app shuts it down must be shut down by the next shutdown too.
+
+    The registry used to unregister the name after the shutdown, dropping
+    whatever had been registered under it meanwhile.
+    """
+    from tldw_Server_API.app.core.Utils import executor_registry
+
+    monkeypatch.setattr(executor_registry, "_executors", {})
+    replacement = _RecordingExecutor("rebuilt", []) if rebuilt_as == "a-new-executor" else None
+    executor = _RebuiltDuringShutdown("drains", replacement)
+    executor_registry.register_executor("drains", executor)
+
+    executor_registry.shutdown_executor_sync("drains")
+
+    assert dict(executor_registry.snapshot_registered_executors()) == {"drains": replacement or executor}
+
+
+def test_an_executor_shut_down_without_a_rebuild_is_unregistered(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tldw_Server_API.app.core.Utils import executor_registry
+
+    monkeypatch.setattr(executor_registry, "_executors", {})
+    executor_registry.register_executor("alpha", _RecordingExecutor("alpha", []))
+
+    executor_registry.shutdown_executor_sync("alpha")
+
+    assert executor_registry.snapshot_registered_executors() == ()
+
+
+def test_the_drain_pool_rebuilt_by_a_drain_during_its_shutdown_is_registered_for_the_next_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tldw_Server_API.app.core.Sync.v2.outbox_drainer import REQUEST_DRAIN_POOL_NAME, _RequestDrainPool
+    from tldw_Server_API.app.core.Utils import executor_registry
+
+    monkeypatch.setattr(executor_registry, "_executors", {})
+    pool = _RequestDrainPool()
+    assert pool.submit(lambda: "before").result(timeout=5) == "before"
+    shut_down = pool.shutdown
+
+    def shutdown_then_a_drain_arrives(wait: bool = True, *, cancel_futures: bool = False) -> None:
+        shut_down(wait, cancel_futures=cancel_futures)
+        assert pool.submit(lambda: "during").result(timeout=5) == "during"
+
+    pool.shutdown = shutdown_then_a_drain_arrives
+    try:
+        executor_registry.shutdown_executor_sync(REQUEST_DRAIN_POOL_NAME)
+
+        assert dict(executor_registry.snapshot_registered_executors()) == {REQUEST_DRAIN_POOL_NAME: pool}
+    finally:
+        shut_down()

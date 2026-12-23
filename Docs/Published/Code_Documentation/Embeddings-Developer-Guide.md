@@ -203,7 +203,7 @@ See `tldw_Server_API/tests/Embeddings/test_media_embedding_jobs.py` for a comple
 
 A new provider needs all of these (ADR-110); the steps below show the configuration parts in detail.
 
-1. An adapter in `core/LLM_Calls/providers/` that implements `EmbeddingsProvider.aembed` (an HTTP provider calls `core.http_client.afetch`; an engine provider mixes in `EngineEmbeddingsMixin` and gets a branch in `core/Embeddings/engine_execution.run_engine_embeddings`). It implements `embed` too, or sets `supports_sync_embed = False`.
+1. An adapter in `core/LLM_Calls/providers/` that implements `EmbeddingsProvider.aembed` (an HTTP provider calls `core.http_client.afetch`; an engine provider mixes in `EngineEmbeddingsMixin` and gets a branch in `core/Embeddings/engine_execution.run_engine_embeddings`). It implements `embed` too if Notes semantic indexing should use it.
 2. Its entry in `embeddings_adapter_registry.DEFAULT_ADAPTERS`.
 3. A value in the `EmbeddingProvider` enum (`core/Embeddings/provider_runtime.py`); without it the request is a 400 "Unknown provider".
 4. Its name in `KNOWN_EMBEDDING_PROVIDERS` (`core/Embeddings/embedding_policy.py`) and `IMPLEMENTED_PROVIDERS` (`core/Embeddings/request_policy.py`).

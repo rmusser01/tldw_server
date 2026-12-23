@@ -5,6 +5,8 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -243,6 +245,255 @@ def test_sync_scope_only_move_preserves_origin_but_rebinding_clears_it(
     replacement["assistant_id"] = "persona-a"
     db.upsert_conversation_from_sync(**replacement)
     assert db.get_conversation_by_id(cid)[ORIGIN_COLUMN] is None
+
+
+@pytest.mark.parametrize("origin", [None, "first"], ids=["global-workspace", "workspace-workspace"])
+def test_owned_scope_revision_rejects_sync_round_trip_at_reused_version(
+    db_factory: Callable[[], CharactersRAGDB], origin: str | None,
+) -> None:
+    db = db_factory()
+    db.workspace_store.upsert_workspace("first", "First")
+    db.workspace_store.upsert_workspace("second", "Second")
+    store = db.conversation_store
+    cid = db.add_conversation({"scope_type": "workspace" if origin else "global", "workspace_id": origin})
+    assert cid is not None
+    with db.transaction() as conn:
+        assert not db.workspace_chat_startups.has_receipt(cid, conn=conn)
+    observed = store.get_scope_revision(cid, owner_id="user-1")
+    assert observed is not None and observed.scope_epoch == 0
+    assert store.is_scope_revision_current(cid, observed, owner_id="user-1")
+
+    for epoch, workspace_id in enumerate(("second", origin), 1):
+        scope_type = "workspace" if workspace_id is not None else "global"
+        db.upsert_conversation_from_sync(
+            conversation_id=cid, title=None, sync_client_id="user-1", object_revision=1,
+            object_hash="unused", scope_type=scope_type, workspace_id=workspace_id,
+        )
+        assert db.get_conversation_by_id(cid)["version"] == 1
+        current = store.get_scope_revision(cid, owner_id="user-1")
+        assert current is not None
+        assert (current.scope_type, current.workspace_id, current.scope_epoch) == (scope_type, workspace_id, epoch)
+        assert current.source_incarnation_id == observed.source_incarnation_id
+        assert not store.is_scope_revision_current(cid, observed, owner_id="user-1")
+        assert store.is_scope_revision_current(cid, current, owner_id="user-1")
+
+
+def test_owned_scope_revision_keeps_metadata_and_same_scope_sync_current(
+    db_factory: Callable[[], CharactersRAGDB],
+) -> None:
+    db = db_factory()
+    db.workspace_store.upsert_workspace("first", "First")
+    store = db.conversation_store
+    cid = db.add_conversation({"scope_type": "workspace", "workspace_id": "first"})
+    assert cid is not None
+    observed = store.get_scope_revision(cid, owner_id="user-1")
+    assert observed is not None
+
+    db.update_conversation(cid, {"title": "Local edit"}, 1)
+    db.add_message({"conversation_id": cid, "sender": "user", "content": "Hello"})
+    db.upsert_conversation_settings(cid, {"temperature": 0.5})
+    db.upsert_conversation_from_sync(
+        conversation_id=cid, title="Sync edit", sync_client_id="user-1", object_revision=7,
+        object_hash="unused", scope_type=" Workspace ", workspace_id="first",
+    )
+    assert db.get_conversation_by_id(cid)["version"] == 7
+    assert store.is_scope_revision_current(cid, observed, owner_id="user-1")
+
+
+@pytest.mark.parametrize("writer", ["local", "sync", "unheld-sync"])
+def test_owned_scope_revision_does_not_revive_after_trash_and_restore(
+    db_factory: Callable[[], CharactersRAGDB], writer: str,
+) -> None:
+    db = db_factory()
+    store = db.conversation_store
+    cid = db.add_conversation({})
+    assert cid is not None
+    observed = store.get_scope_revision(cid, owner_id="user-1")
+    assert observed is not None
+    sync: dict[str, Any] = {
+        "conversation_id": cid, "sync_client_id": "user-1", "object_revision": 1, "object_hash": "unused",
+    }
+
+    if writer == "local":
+        assert db.soft_delete_conversation(cid, 1)
+    elif writer == "sync":
+        assert db.tombstone_conversation_from_sync(**sync)
+    else:
+        assert db.tombstone_unsynced_conversation_from_sync(**sync) == "deleted"
+    assert store.get_scope_revision(cid, owner_id="user-1") is None
+    assert not store.is_scope_revision_current(cid, observed, owner_id="user-1")
+
+    if writer == "local":
+        assert db.restore_conversation(cid, 2)
+    else:
+        assert db.upsert_conversation_from_sync(**sync, title=None)
+    current = store.get_scope_revision(cid, owner_id="user-1")
+    assert current is not None and current.scope_epoch == 2
+    assert not store.is_scope_revision_current(cid, observed, owner_id="user-1")
+
+
+def test_owned_scope_revision_rejects_wrong_owner_target_and_malformed_evidence(
+    db_factory: Callable[[], CharactersRAGDB],
+) -> None:
+    db = db_factory()
+    store = db.conversation_store
+    cid = db.add_conversation({})
+    assert cid is not None
+    observed = store.get_scope_revision(cid, owner_id="user-1")
+    assert observed is not None
+    assert store.get_scope_revision("missing", owner_id="user-1") is None
+    assert store.get_scope_revision(cid, owner_id="other-owner") is None
+    assert not store.is_scope_revision_current(cid, observed, owner_id="other-owner")
+    assert not store.is_scope_revision_current("missing", observed, owner_id="user-1")
+    for invalid in (None, replace(observed, scope_epoch=False), replace(observed, workspace_id="forged")):
+        assert not store.is_scope_revision_current(cid, invalid, owner_id="user-1")
+
+    for epoch, writer in enumerate(("other-owner", "user-1"), 1):
+        db.upsert_conversation_from_sync(
+            conversation_id=cid, title=None, sync_client_id=writer, object_revision=1, object_hash="unused",
+        )
+        assert not store.is_scope_revision_current(cid, observed, owner_id="user-1")
+        current = store.get_scope_revision(cid, owner_id="user-1")
+        if epoch == 1:
+            assert current is None
+        else:
+            assert current is not None and current.scope_epoch == 2
+
+
+def test_owned_scope_revision_rejects_same_id_reincarnation(
+    db_factory: Callable[[], CharactersRAGDB],
+) -> None:
+    db = db_factory()
+    store = db.conversation_store
+    cid = db.add_conversation({})
+    assert cid is not None
+    observed = store.get_scope_revision(cid, owner_id="user-1")
+    assert observed is not None
+
+    assert db.hard_delete_conversation(cid)
+    assert db.add_conversation({"id": cid}) == cid
+    current = store.get_scope_revision(cid, owner_id="user-1")
+    assert current is not None and current.scope_epoch == observed.scope_epoch == 0
+    assert current.source_incarnation_id != observed.source_incarnation_id
+    assert not store.is_scope_revision_current(cid, observed, owner_id="user-1")
+
+
+def test_owned_scope_revision_tracks_fk_nulling_and_rollback(db_factory: Callable[[], CharactersRAGDB]) -> None:
+    db = db_factory()
+    db.workspace_store.upsert_workspace("first", "First")
+    store = db.conversation_store
+    cid = db.add_conversation({"scope_type": "workspace", "workspace_id": "first"})
+    assert cid is not None
+    observed = store.get_scope_revision(cid, owner_id="user-1")
+    assert observed is not None
+
+    with pytest.raises(RuntimeError, match="abort Workspace delete"), db.transaction() as conn:
+        assert not store.is_scope_revision_current(cid, observed, owner_id="user-1")
+        conn.execute("DELETE FROM workspaces WHERE id = ?", ("first",))
+        raise RuntimeError("abort Workspace delete")
+    assert store.is_scope_revision_current(cid, observed, owner_id="user-1")
+
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM workspaces WHERE id = ?", ("first",))
+    row = db.get_conversation_by_id(cid)
+    assert (row["scope_type"], row["workspace_id"], row["scope_epoch"], row["version"]) == ("workspace", None, 1, 1)
+    assert store.get_scope_revision(cid, owner_id="user-1") is None
+
+
+def test_owned_scope_revision_migrates_legacy_chat_and_survives_reopen(
+    db_factory: Callable[[], CharactersRAGDB], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with monkeypatch.context() as previous:
+        previous.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 86)
+        previous.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 92)
+        old = db_factory()
+        old.workspace_store.upsert_workspace("first", "First")
+        cid = old.add_conversation({"title": "Legacy"})
+        assert cid is not None
+        before = old.get_conversation_by_id(cid)
+        assert "scope_epoch" not in before
+        with pytest.raises(CharactersRAGDBError, match=r"^Query execution failed\.$"):
+            old.conversation_store.get_scope_revision(cid, owner_id="user-1")
+        old.close_all_connections()
+
+    db = db_factory()
+    row = db.get_conversation_by_id(cid)
+    assert row["scope_epoch"] == 0
+    for field in ("title", "client_id", "version", "last_modified", ORIGIN_COLUMN, "source_incarnation_id"):
+        assert row[field] == before[field]
+    observed = db.conversation_store.get_scope_revision(cid, owner_id="user-1")
+    assert observed is not None
+    db.upsert_conversation_from_sync(
+        conversation_id=cid, title="Legacy", sync_client_id="user-1", object_revision=1,
+        object_hash="unused", scope_type="workspace", workspace_id="first",
+    )
+    db.close_all_connections()
+
+    store = db_factory().conversation_store
+    current = store.get_scope_revision(cid, owner_id="user-1")
+    assert current is not None and current.scope_epoch == 1
+    assert not store.is_scope_revision_current(cid, observed, owner_id="user-1")
+
+
+def test_owned_scope_revision_refuses_missing_or_disabled_guard(db_factory: Callable[[], CharactersRAGDB]) -> None:
+    db = db_factory()
+    cid = db.add_conversation({})
+    assert cid is not None
+    store = db.conversation_store
+    observed = store.get_scope_revision(cid, owner_id="user-1")
+    assert observed is not None
+
+    with db.transaction() as conn:
+        if db.backend_type.value == "postgresql":
+            conn.execute("ALTER TABLE conversations DISABLE TRIGGER conversation_scope_epoch_advance")
+        else:
+            conn.execute("DROP TRIGGER conversation_scope_epoch_advance")
+
+    assert store.get_scope_revision(cid, owner_id="user-1") is None
+    assert not store.is_scope_revision_current(cid, observed, owner_id="user-1")
+
+
+@pytest.mark.parametrize("db_factory", ["sqlite"], indirect=True)
+def test_owned_scope_revision_reads_past_an_open_sqlite_cursor(db_factory: Callable[[], CharactersRAGDB]) -> None:
+    db = db_factory()
+    db.workspace_store.upsert_workspace("new-scope", "Destination")
+    cid = db.add_conversation({})
+    assert cid is not None
+    db.add_conversation({})
+    db.add_conversation({})
+    store = db.conversation_store
+    observed = store.get_scope_revision(cid, owner_id="user-1")
+    assert observed is not None
+
+    connection = db.get_connection()
+    with closing(connection.execute("SELECT id FROM conversations")) as older_read:
+        assert older_read.fetchone() is not None
+        assert not connection.in_transaction
+        with closing(sqlite3.connect(db.db_path_str, timeout=1.0)) as writer:
+            writer.execute(
+                "UPDATE conversations SET scope_type = 'workspace', workspace_id = ? WHERE id = ?",
+                ("new-scope", cid),
+            )
+            writer.commit()
+        assert not store.is_scope_revision_current(cid, observed, owner_id="user-1")
+
+
+@pytest.mark.parametrize("db_factory", ["sqlite"], indirect=True)
+def test_owned_scope_revision_uses_the_injected_sqlite_backend_path(
+    db_factory: Callable[[], CharactersRAGDB], tmp_path: Path,
+) -> None:
+    db = db_factory()
+    cid = db.add_conversation({})
+    assert cid is not None
+    observed = db.conversation_store.get_scope_revision(cid, owner_id="user-1")
+    assert observed is not None
+    wrapper_path = tmp_path / "not-the-backend.db"
+    wrapped = CharactersRAGDB(wrapper_path, client_id="user-1", backend=db.backend)
+    try:
+        assert wrapped.conversation_store.is_scope_revision_current(cid, observed, owner_id="user-1")
+        assert not wrapper_path.exists()
+    finally:
+        wrapped.close_all_connections()
 
 
 def test_soft_delete_restore_preserve_origin_and_hard_delete_removes_it(

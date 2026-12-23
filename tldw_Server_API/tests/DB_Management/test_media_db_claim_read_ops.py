@@ -120,6 +120,8 @@ def test_claim_direct_read_helpers_rebind_and_preserve_order_deleted_scope_and_u
         deleted_hidden = db.get_claim_with_media(deleted["id"], include_deleted=False)
         deleted_visible = db.get_claim_with_media(deleted["id"], include_deleted=True)
 
+        uuids = [str(first["uuid"]), str(second["uuid"])]
+        uuid_rows = db.get_claims_by_uuid(uuids)
         denied_scope = ScopeContext(
             user_id=2,
             org_ids=[],
@@ -135,7 +137,7 @@ def test_claim_direct_read_helpers_rebind_and_preserve_order_deleted_scope_and_u
         )
         denied_visible = db.get_claim_with_media(second["id"], include_deleted=False)
 
-        uuid_rows = db.get_claims_by_uuid([str(first["uuid"]), str(second["uuid"])])
+        assert db.get_claims_by_uuid(uuids) == []
 
         assert [int(row["id"]) for row in ordered_rows] == [int(second["id"]), int(first["id"])]
         assert visible_row is not None

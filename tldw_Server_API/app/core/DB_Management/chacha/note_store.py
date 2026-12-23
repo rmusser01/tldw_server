@@ -6,13 +6,21 @@ import hashlib
 import json
 import re
 import sqlite3
-from datetime import datetime, timezone
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     DatabaseError as BackendDatabaseError,
 )
-from tldw_Server_API.app.core.DB_Management.backends.fts_translator import MAX_FTS_QUERY_LENGTH
+from tldw_Server_API.app.core.DB_Management.backends.base import NoteIdentityUniqueConstraintError
+from tldw_Server_API.app.core.DB_Management.backends.fts_translator import (
+    MAX_FTS_QUERY_LENGTH,
+    note_search_phrases,
+    postgres_note_search_tsquery,
+    sqlite_note_search_match,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     _CHACHA_NONCRITICAL_EXCEPTIONS,
     _SUPPORTED_NOTE_STUDIO_HANDWRITING_MODES,
@@ -21,14 +29,18 @@ from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     BackendType,
     CharactersRAGDBError,
     ConflictError,
-    FTSQueryTranslator,
     InputError,
+    NoteAlreadyExistsError,
     logger,
 )
 from tldw_Server_API.app.core.Notes.wikilinks import parse_wikilinks
-from tldw_Server_API.app.core.Notes_Graph.semantic_content import semantic_content_fingerprint
+from tldw_Server_API.app.core.Notes_Graph.semantic_content import (
+    rebind_semantic_chunk,
+    semantic_content_fingerprint,
+)
 from tldw_Server_API.app.core.Sync_Contracts.models import validate_notes_note_upsert_payload
-from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract import (
+from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
+from tldw_Server_API.app.core.Utils.sync_wire.notes_moodboard_studio_contract import (
     SYNC_ENVELOPE_MAX_BYTES,
     NotesMoodboardStudioContractError,
     StudioDiagramManifestV1,
@@ -40,7 +52,6 @@ from tldw_Server_API.app.core.Sync_Contracts.notes_moodboard_studio_contract imp
     parse_notes_studio_document_v1,
     studio_result_hash,
 )
-from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
@@ -69,6 +80,23 @@ _SNIPPET_SOURCE_MAX_CHARS = 20_000
 # The search endpoint pages at most 100 notes.
 _SNIPPET_MAX_NOTES = 100
 _SNIPPET_MARKER_RE = re.compile(f"({_SNIPPET_OPEN}|{_SNIPPET_CLOSE})")
+
+
+def note_search_substring_filter(term: str, alias: str, like: str) -> tuple[str, list[str]]:
+    """Return SQL and params matching every phrase of ``term`` as a substring of a note's title or body.
+
+    Searches use it when the index matches no note for the text (``NoteStore.note_text_indexed``):
+    a half-typed word longer than its stem ('runni' for 'running', indexed as 'run'), or a
+    PostgreSQL query of stopwords alone. ``like`` is ``LIKE`` (SQLite) or ``ILIKE`` (PostgreSQL).
+    """
+    # ponytail: substrings only when the index matches nothing at all; a companion unstemmed index if that falls short.
+    clauses: list[str] = []
+    params: list[str] = []
+    for words in note_search_phrases(term)[0]:
+        pattern = "%" + " ".join(words).replace("_", "\\_") + "%"
+        clauses.append(f"({alias}.title {like} ? ESCAPE '\\' OR {alias}.content {like} ? ESCAPE '\\')")
+        params += [pattern, pattern]
+    return " AND ".join(clauses) or "1 = 0", params
 
 
 def note_search_snippet_segments(marked: str | None) -> list[dict[str, Any]] | None:
@@ -130,6 +158,14 @@ def _keep_inserted_snippet_markers(marked: str | None, plain: str | None) -> str
     return "".join(kept) if position == len(plain) else None
 
 
+class NoteAdoptionRequired(ConflictError):
+    """An enrolled peer tried to claim a product row without its original receipt."""
+
+
+class CapturedNoteSourceChanged(ConflictError):
+    """The physical parent or a committed first-successor receipt no longer matches."""
+
+
 class NoteStore:
     """Focused persistence seam for note CRUD operations."""
 
@@ -186,6 +222,127 @@ class NoteStore:
             content_fingerprint=semantic_content_fingerprint(title, content, content_version),
             now=self._semantic_now(),
         )
+
+    def _mark_note_semantic_changed(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        dataset_id: str | None,
+        note_id: str,
+        title: str,
+        content: str,
+        content_version: int,
+    ) -> None:
+        """Move the semantic record to a new note version, re-embedding only changed text.
+
+        A version-only change (a tag or folder relink, a metadata edit) leaves an indexed
+        record's vectors valid, so they are re-bound to the new version (W5-4). Anything
+        else (new text, or a record that is not indexed) is marked dirty, as before. The
+        record has to follow every version: semantic results only admit a note whose
+        version equals its record's (W5-5).
+        """
+        if dataset_id is None:
+            dataset_id = self._ctx.db.note_semantic_store.resolve_enabled_dataset_for_local_mutation(
+                tx=conn
+            )
+        if dataset_id is None:
+            return
+        if self._advance_note_semantic_version(
+            conn,
+            dataset_id=dataset_id,
+            note_id=note_id,
+            title=title,
+            content=content,
+            content_version=content_version,
+        ):
+            return
+        self._mark_note_semantic_dirty(
+            conn,
+            dataset_id=dataset_id,
+            note_id=note_id,
+            title=title,
+            content=content,
+            content_version=content_version,
+        )
+
+    def _advance_note_semantic_version(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        dataset_id: str,
+        note_id: str,
+        title: str,
+        content: str,
+        content_version: int,
+    ) -> bool:
+        """Re-bind indexed records whose text is unchanged; return whether the write target's was.
+
+        Local writes target the staging generation during a rebuild, else the active one.
+        The active generation is the one searched until promotion, so during a rebuild its
+        indexed record is re-bound too, under the same check and in the same transaction;
+        otherwise a relink would hide the note from results until the rebuild is promoted.
+        """
+        generation_ids = self._ctx.db.note_semantic_store.local_mutation_generation_ids(
+            dataset_id=dataset_id, tx=conn
+        )
+        advanced = [
+            self._advance_note_semantic_generation(
+                conn,
+                dataset_id=dataset_id,
+                generation_id=generation_id,
+                note_id=note_id,
+                title=title,
+                content=content,
+                content_version=content_version,
+            )
+            for generation_id in generation_ids
+        ]
+        return bool(advanced) and advanced[0]
+
+    def _advance_note_semantic_generation(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        dataset_id: str,
+        generation_id: str,
+        note_id: str,
+        title: str,
+        content: str,
+        content_version: int,
+    ) -> bool:
+        """Re-bind one generation's indexed record whose text is unchanged; return whether it did."""
+        store = self._ctx.db.note_semantic_store
+        manifest = store.load_indexed_note_manifest(
+            dataset_id=dataset_id, note_id=note_id, tx=conn, generation_id=generation_id
+        )
+        if manifest is None:
+            return False
+        record, chunks = manifest
+        if not chunks or record.content_version >= content_version:
+            return False
+        rebound: list[tuple[str, str]] = []
+        for chunk in chunks:
+            chunk_fingerprint = rebind_semantic_chunk(
+                chunk,
+                content_fingerprint=record.content_fingerprint,
+                title=title,
+                content=content,
+                content_version=content_version,
+            )
+            if chunk_fingerprint is None:
+                return False
+            rebound.append((chunk.chunk_id, chunk_fingerprint))
+        return store.advance_indexed_note(
+            dataset_id=dataset_id,
+            generation_id=record.generation_id,
+            note_id=note_id,
+            from_version=record.content_version,
+            content_version=content_version,
+            content_fingerprint=semantic_content_fingerprint(title, content, content_version),
+            chunk_fingerprints=rebound,
+            now=self._semantic_now(),
+            tx=conn,
+        ) is not None
 
     def _mark_note_semantic_tombstone(
         self,
@@ -256,6 +413,11 @@ class NoteStore:
 
         try:
             def _execute(transaction_conn: sqlite3.Connection | BackendConnectionWrapper) -> str:
+                if transaction_conn.execute(
+                    "SELECT 1 FROM notes_purged_identities WHERE owner_user_id=? AND note_id=?",
+                    (client_id_to_use, final_note_id),
+                ).fetchone():
+                    raise ConflictError("note_purged", entity="notes", entity_id=final_note_id)
                 self._ctx.require_owner_row(transaction_conn, "messages", normalized_message_id, self._ctx.client_id)
                 self._ctx.require_owner_row(transaction_conn, "conversations", normalized_conversation_id, self._ctx.client_id)
                 try:
@@ -274,6 +436,10 @@ class NoteStore:
                             f"Note with ID '{final_note_id}' already exists.", entity="notes", entity_id=final_note_id
                         ) from e  # noqa: TRY003
                     raise
+                except NoteIdentityUniqueConstraintError as e:
+                    raise NoteAlreadyExistsError(
+                        "Note already exists.", entity="notes", entity_id=final_note_id
+                    ) from e
                 except BackendDatabaseError as e:
                     if "foreign key" in str(e).lower():
                         raise ConflictError(
@@ -306,7 +472,7 @@ class NoteStore:
                     content=content,
                     content_version=1,
                 )
-                logger.info(f"Added note '{title.strip()}' with ID: {final_note_id}.")
+                logger.info("note_created")
                 return final_note_id
 
             if conn is None:
@@ -317,9 +483,163 @@ class NoteStore:
             raise CharactersRAGDBError(f"Database integrity error adding note: {e}") from e  # noqa: TRY003
         except BackendDatabaseError as e:
             raise CharactersRAGDBError(f"Backend error adding note: {e}") from e  # noqa: TRY003
-        except CharactersRAGDBError as e:
-            logger.error(f"Database error adding note '{title.strip()}': {e}")
+        except CharactersRAGDBError:
+            logger.error("note_create_failed")
             raise
+
+    def _first_link_source_marker(self, dataset_id: str, note_id: str) -> str:
+        identity = json.dumps([dataset_id, self._ctx.client_id, note_id], separators=(",", ":")).encode()
+        return "first-link-source-v1:" + hashlib.sha256(identity).hexdigest()
+
+    def _locked_source_row(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        note_id: str,
+    ) -> dict[str, Any] | None:
+        """Read exactly the row the core Sync projection can write while holding its writer lock."""
+        if note_id != note_id.strip() or not note_id:
+            return None
+        query = (
+            "SELECT id, client_id, version, deleted, title, content, conversation_id, message_id, "
+            "created_at, last_modified FROM notes WHERE id=? AND client_id=?"
+        )
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        row = conn.execute(query, (note_id, self._ctx.client_id)).fetchone()
+        return dict(row) if row is not None else None
+
+    @staticmethod
+    def _matches_captured_source(
+        row: Mapping[str, Any], version: int, deleted: bool, payload: Mapping[str, object]
+    ) -> bool:
+        return (
+            row["version"] == version
+            and bool(row["deleted"]) == deleted
+            and {key: row[key] for key in ("title", "content", "conversation_id", "message_id")} == payload
+        )
+
+    def require_restore_source(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        note_id: str,
+        version: int,
+        payload: Mapping[str, object],
+        replay_timestamp: str | None = None,
+    ) -> bool:
+        """Lock the exact Trash source, or recognize this restore's committed postimage."""
+        row = self._locked_source_row(conn, note_id)
+        if row is not None:
+            if self._matches_captured_source(row, version, True, payload):
+                return True
+            if (
+                replay_timestamp
+                and self._matches_captured_source(row, version + 1, False, payload)
+                and self._timestamps_equal(row["last_modified"], replay_timestamp)
+            ):
+                return False
+        raise CapturedNoteSourceChanged("Restore source changed", entity="notes", entity_id=note_id)
+
+    def verify_first_link_source(
+        self,
+        *,
+        dataset_id: str,
+        note_id: str,
+        version: int,
+        deleted: bool,
+        payload: Mapping[str, object],
+        claim: bool,
+    ) -> bool:
+        """Bind a verified first-link source to this physical row; checkpoint and repair may only verify it."""
+        marker = self._first_link_source_marker(dataset_id, note_id)
+        params = (note_id, self._ctx.client_id)
+        with self._ctx.transaction() as conn:
+            row = self._locked_source_row(conn, note_id)
+            if row is None or not self._matches_captured_source(row, version, deleted, payload):
+                return False
+            existing = conn.execute(
+                "SELECT receipt FROM notes_sync_first_create_receipts WHERE note_id=? AND owner_user_id=?", params
+            ).fetchone()
+            if existing is not None:
+                return bool(existing["receipt"] == marker)
+            if not claim:
+                return False
+            conn.execute(
+                "INSERT INTO notes_sync_first_create_receipts(note_id,owner_user_id,receipt) VALUES(?,?,?)",
+                (*params, marker),
+            )
+            return True
+
+    @contextmanager
+    def guard_captured_note_successor(
+        self,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        note_id: str,
+        parent_version: int,
+        parent_deleted: bool,
+        parent_payload: Mapping[str, object],
+        first_link_dataset_id: str | None,
+        successor_identity: tuple[object, ...],
+    ) -> Iterator[bool]:
+        """Lock the verified physical parent; commit one successor and its exact postimage together."""
+        params = (note_id, self._ctx.client_id)
+        marker = (
+            self._first_link_source_marker(first_link_dataset_id, note_id)
+            if first_link_dataset_id is not None
+            else None
+        )
+
+        def receipt(row: Mapping[str, object]) -> str:
+            # Timestamps distinguish native rewrites with otherwise identical postimages.
+            fields = dict(row)
+            for key in ("created_at", "last_modified"):
+                stamp = fields[key]
+                if isinstance(stamp, datetime):
+                    fields[key] = (stamp.astimezone(timezone.utc) if stamp.tzinfo else stamp).isoformat()
+            data = json.dumps([successor_identity, fields], sort_keys=True, separators=(",", ":")).encode()
+            return "captured-successor-v1:" + hashlib.sha256(data).hexdigest()
+
+        def changed() -> CapturedNoteSourceChanged:
+            return CapturedNoteSourceChanged("Captured Note source changed", entity="notes")
+
+        before = self._locked_source_row(conn, note_id)
+        if before is None:
+            raise changed()
+        existing = conn.execute(
+            "SELECT receipt FROM notes_sync_first_create_receipts WHERE note_id=? AND owner_user_id=?", params
+        ).fetchone()
+        prior = existing["receipt"] if existing is not None else None
+        if prior != marker:
+            if prior != receipt(before):
+                raise changed()
+            yield False
+            return
+        if not self._matches_captured_source(before, parent_version, parent_deleted, parent_payload):
+            raise changed()
+        yield True
+        after = self._locked_source_row(conn, note_id)
+        if after is None:
+            raise changed()
+        committed = receipt(after)
+        if marker is None:
+            conn.execute(
+                "INSERT INTO notes_sync_first_create_receipts(note_id,owner_user_id,receipt) VALUES(?,?,?)",
+                (*params, committed),
+            )
+        else:
+            updated = conn.execute(
+                "UPDATE notes_sync_first_create_receipts SET receipt=? WHERE note_id=? AND owner_user_id=? AND receipt=?",
+                (committed, *params, marker),
+            )
+            if updated.rowcount != 1:
+                raise changed()
+            # Retain the verified original owner while the existing mutable receipt
+            # becomes the hash of this first successor's exact physical postimage.
+            conn.execute(
+                "INSERT INTO notes_purge_first_link_roots(note_id,owner_user_id,root_receipt) VALUES(?,?,?) "
+                "ON CONFLICT(note_id) DO NOTHING", (*params, marker),
+            )
 
     def upsert_note_from_sync(
         self,
@@ -332,14 +652,17 @@ class NoteStore:
         sync_client_id: str,
         object_revision: int,
         object_hash: str,
+        first_create_receipt: str | None = None,
         expected_product_version: int | None = None,
         projection_timestamp: str | None = None,
+        create_envelope_id: str | None = None,
         conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
         semantic_dataset_id: str | None = None,
     ) -> bool:
         """Create or update a note projection from an accepted Sync v2 envelope."""
 
-        del object_hash
+        if create_envelope_id is not None and (not semantic_dataset_id or not object_hash or expected_product_version != 0):
+            raise InputError("A create projection requires its dataset, payload hash and absent product precondition.")
         normalized_note_id = str(note_id).strip()
         exact_title = title if isinstance(title, str) else ""
         if not normalized_note_id:
@@ -399,19 +722,61 @@ class NoteStore:
 
         try:
             def _execute(transaction_conn: sqlite3.Connection | BackendConnectionWrapper) -> bool:
+                if create_envelope_id is not None and not self._ctx.db.note_provenance_store.claim_sync_note_create(
+                    dataset_id=semantic_dataset_id, envelope_id=create_envelope_id,
+                    note_id=normalized_note_id, payload_hash=object_hash, conn=transaction_conn,
+                ):
+                    return False
                 self._ctx.require_owner_row(transaction_conn, "messages", normalized_message_id, self._ctx.client_id)
                 self._ctx.require_owner_row(transaction_conn, "conversations", normalized_conversation_id, self._ctx.client_id)
                 previous = transaction_conn.execute(
                     f"SELECT title, content, deleted FROM notes WHERE id = ?{owner_clause}",  # nosec B608
                     (normalized_note_id,) + owner_params,
                 ).fetchone()
-                if expected_product_version is None:
+                if first_create_receipt is not None:
+                    cursor = transaction_conn.execute(insert_if_absent_query, params)
+                    if cursor.rowcount == 0:
+                        witness = transaction_conn.execute(
+                            """SELECT r.receipt, n.version, n.deleted, n.title, n.content,
+                                      n.conversation_id, n.message_id
+                               FROM notes_sync_first_create_receipts r JOIN notes n ON n.id = r.note_id
+                               WHERE r.owner_user_id = ? AND r.note_id = ?""",
+                            (self._ctx.client_id, normalized_note_id),
+                        ).fetchone()
+                        if (
+                            witness is not None and witness["receipt"] == first_create_receipt
+                            and witness["version"] == object_revision and not witness["deleted"]
+                            and witness["title"] == exact_title and witness["content"] == content
+                            and witness["conversation_id"] == normalized_conversation_id
+                            and witness["message_id"] == normalized_message_id
+                        ):
+                            return False
+                        # An insert-only API command cannot adopt another writer's Note.
+                        # Peers without a matching receipt still need first-link review.
+                        if create_envelope_id is not None:
+                            raise NoteAlreadyExistsError(
+                                "Note already exists.", entity="notes", entity_id=normalized_note_id
+                            )
+                        raise NoteAdoptionRequired("An existing Note requires first-link review", entity="notes")
+                    transaction_conn.execute(
+                        """INSERT INTO notes_sync_first_create_receipts(note_id, owner_user_id, receipt)
+                           VALUES (?, ?, ?)""",
+                        (normalized_note_id, self._ctx.client_id, first_create_receipt),
+                    )
+                elif expected_product_version is None:
                     cursor = transaction_conn.execute(query, params + owner_params)
                     if cursor.rowcount == 0:
                         raise ConflictError("Note not found for Sync projection", entity="notes", entity_id=normalized_note_id)  # noqa: TRY003
                 elif expected_product_version == 0:
-                    cursor = transaction_conn.execute(insert_if_absent_query, params)
+                    try:
+                        cursor = transaction_conn.execute(insert_if_absent_query, params)
+                    except NoteIdentityUniqueConstraintError as exc:
+                        raise NoteAlreadyExistsError(
+                            "Note already exists.", entity="notes", entity_id=normalized_note_id
+                        ) from exc
                     if cursor.rowcount == 0:
+                        if create_envelope_id is not None:
+                            raise NoteAlreadyExistsError("Note already exists.", entity="notes", entity_id=normalized_note_id)
                         if self._matches_ingestion_postcondition(
                             transaction_conn,
                             note_id=normalized_note_id,
@@ -524,7 +889,7 @@ class NoteStore:
                         note_id=normalized_note_id,
                         conn=transaction_conn,
                     )
-                logger.info("Upserted note projection from Sync v2 for ID: {}.", normalized_note_id)
+                logger.info("notes_sync_upserted")
                 return True
 
             if conn is None:
@@ -542,7 +907,7 @@ class NoteStore:
                 raise ConflictError("Conversation or message not found.", entity="notes", entity_id=normalized_note_id) from e  # noqa: TRY003
             raise CharactersRAGDBError(f"Backend error upserting synced note: {e}") from e  # noqa: TRY003
         except CharactersRAGDBError:
-            logger.error("Database error upserting synced note ID {}.", normalized_note_id, exc_info=True)
+            logger.error("notes_sync_upsert_failed")
             raise
 
     def _matches_ingestion_postcondition(
@@ -657,7 +1022,7 @@ class NoteStore:
                     content=str(note["content"]),
                     content_version=object_revision,
                 )
-                logger.info("Soft-deleted note projection from Sync v2 for ID: {}.", normalized_note_id)
+                logger.info("notes_sync_trashed")
                 return True
 
             if conn is None:
@@ -667,7 +1032,7 @@ class NoteStore:
         except ConflictError:
             raise
         except CharactersRAGDBError:
-            logger.error("Database error tombstoning synced note ID {}.", normalized_note_id, exc_info=True)
+            logger.error("notes_sync_trash_failed")
             raise
 
     def tombstone_unsynced_note_from_sync(
@@ -792,7 +1157,7 @@ class NoteStore:
             LIMIT 1
         """  # nosec B608 - the interpolated clause is fixed by backend type.
         params: list[Any] = ["\n\n", projected_chars, note_id, deleted_value]
-        if owner_clause:
+        if owner_clause and owner_user_id is not None:
             params.append(owner_user_id.strip())
         failure_type = "UnknownDatabaseError"
         try:
@@ -824,12 +1189,18 @@ class NoteStore:
         )
         raise CharactersRAGDBError("Source-note projection failed.")
 
+    def _require_deletion_authority(self) -> None:
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+        require_existing_product_owner(self._ctx.db)
+
     def get_note_by_id(
         self,
         note_id: str,
         include_deleted: bool = False,
         include_studio_summary: bool = False,
     ) -> dict[str, Any] | None:
+        self._require_deletion_authority()
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "")
         query = f"SELECT * FROM notes WHERE id = ?{owner_clause}"  # nosec B608
         params: list[Any] = [note_id, *owner_params]
@@ -942,6 +1313,7 @@ class NoteStore:
     ) -> dict[str, Any]:
         """Lock the companion, then its sidecar, for publication against a live note."""
         query = "SELECT content, version, deleted FROM notes WHERE id=?"
+        owner_params: tuple[str, ...]
         if self._ctx.db.supports_notes_moodboard_studio_v61():
             owner_clause, owner_params = " AND client_id=?", (str(self._ctx.client_id),)
         else:
@@ -959,16 +1331,16 @@ class NoteStore:
                 and self._normalized_text_hash(note["content"]) != expected_content_hash
             )
         ):
-            raise ConflictError("Studio companion changed concurrently.", entity="notes", entity_id=note_id)  # noqa: TRY003
+            raise ConflictError("Studio companion changed concurrently.", entity="notes", entity_id=note_id)
         document = self._fetch_note_studio_document_row(note_id, conn=conn, for_update=True)
         if document is None or document.get("deleted"):
-            raise ConflictError("Studio document is no longer live.", entity="note_studio_documents", entity_id=note_id)  # noqa: TRY003
+            raise ConflictError("Studio document is no longer live.", entity="note_studio_documents", entity_id=note_id)
         if document.get("source_diagnostic_code") is not None:
             raise ConflictError(
                 "Studio legacy data needs repair before generation.",
                 entity="note_studio_documents",
                 entity_id=note_id,
-            )  # noqa: TRY003
+            )
         return document
 
     @staticmethod
@@ -1982,7 +2354,7 @@ class NoteStore:
                     "Studio document changed concurrently.",
                     entity="note_studio_documents",
                     entity_id=normalized_note_id,
-                )  # noqa: TRY003
+                )
             if self._ctx.db.supports_notes_moodboard_studio_v61():
                 return self._write_note_studio_document(
                     note_id=normalized_note_id,
@@ -2029,12 +2401,19 @@ class NoteStore:
         except BackendDatabaseError as e:
             raise CharactersRAGDBError(f"Backend error updating note studio diagram manifest: {e}") from e  # noqa: TRY003
 
-    def _note_list_order_clause(self, sort_by: str, sort_order: str, alias: str = "") -> str:
+    def _note_list_order_clause(
+        self, sort_by: str, sort_order: str, alias: str = "", *, pinned_first: bool = False
+    ) -> str:
         """Build a whitelisted ORDER BY clause for note listings.
 
         ``id`` breaks ties so that LIMIT/OFFSET pages never overlap or skip
         notes that share a timestamp or title. ``alias`` qualifies the columns
         when the notes table is joined (search queries join ``notes_fts``).
+        ``pinned_first`` puts pinned notes ahead of the rest, each group in the
+        requested order, as the WebUI's local pins did; pin recency plays no
+        part. ``(pinned_at IS NULL)`` is false for a pinned note on both
+        backends, so it sorts first without ``NULLS LAST``. The whole list is
+        ordered before paging, so page 2 continues after the pinned block (NL-10).
         """
         column = str(sort_by or "").strip().lower()
         direction = _NOTE_LIST_SORT_DIRECTIONS.get(str(sort_order or "").strip().lower())
@@ -2047,24 +2426,44 @@ class NoteStore:
             primary = self._ctx.case_insensitive_order_expression(f"{prefix}title", direction)
         else:
             primary = f"{prefix}{column} {direction}"
-        return f"ORDER BY {primary}, {prefix}id ASC"
+        pins = f"{self._unpinned_sort_key(alias)}, " if pinned_first else ""
+        return f"ORDER BY {pins}{primary}, {prefix}id ASC"
+
+    @staticmethod
+    def _unpinned_sort_key(alias: str = "") -> str:
+        """The pinned-first sort key: false (first) for a pinned note, true for the rest (NL-10)."""
+        prefix = f"{alias}." if alias else ""
+        return f"({prefix}pinned_at IS NULL)"
 
     def _note_search_order(
-        self, sort_by: str | None, sort_order: str | None, alias: str, relevance_clause: str
+        self,
+        sort_by: str | None,
+        sort_order: str | None,
+        alias: str,
+        relevance_clause: str,
+        *,
+        pinned_first: bool = False,
     ) -> tuple[str, str]:
         """Return ``(extra_select, order_clause)`` for a note search (NL-07).
 
-        No sort, or ``relevance``, keeps ``relevance_clause``. Any other sort is
-        whitelisted by ``_note_list_order_clause``. A PostgreSQL title sort also
-        selects its ``LOWER(title)`` key, because ``SELECT DISTINCT`` (tag
-        searches) only orders by expressions in the select list.
+        No sort, or ``relevance``, keeps ``relevance_clause`` and ignores
+        ``pinned_first``: best match stays best match (NL-10). Any other sort is
+        whitelisted by ``_note_list_order_clause``. On PostgreSQL the select
+        list also gets the ``LOWER(title)`` key of a title sort and the
+        ``(pinned_at IS NULL)`` key of ``pinned_first``, because ``SELECT
+        DISTINCT`` (tag searches) only orders by expressions it selects.
         """
         if sort_by is None or str(sort_by).strip().lower() == NOTE_SEARCH_RELEVANCE_SORT:
             return "", relevance_clause
-        order_clause = self._note_list_order_clause(sort_by, sort_order or "desc", alias)
+        order_clause = self._note_list_order_clause(
+            sort_by, sort_order or "desc", alias, pinned_first=pinned_first
+        )
         extra_select = ""
-        if self._ctx.backend_type == BackendType.POSTGRESQL and str(sort_by).strip().lower() == "title":
-            extra_select = f", LOWER({alias}.title) AS note_title_sort_key"
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            if str(sort_by).strip().lower() == "title":
+                extra_select += f", LOWER({alias}.title) AS note_title_sort_key"
+            if pinned_first:
+                extra_select += f", {self._unpinned_sort_key(alias)} AS note_unpinned_sort_key"
         return extra_select, order_clause
 
     def _text_match_filter(self, text_query: str | None) -> tuple[str, list[Any]]:
@@ -2089,6 +2488,7 @@ class NoteStore:
         sort_by: str = "last_modified",
         sort_order: str = "desc",
         text_query: str | None = None,
+        pinned_first: bool = False,
     ) -> list[dict[str, Any]]:
         """List notes, most recently modified first by default.
 
@@ -2102,10 +2502,14 @@ class NoteStore:
 
         ``text_query`` keeps notes whose title or content contains it, ignoring case.
 
+        ``pinned_first`` lists pinned notes first, then the rest, each group in
+        the requested order (NL-10).
+
         Raises:
             InputError: If ``sort_by`` or ``sort_order`` is not supported.
         """
-        order_clause = self._note_list_order_clause(sort_by, sort_order)
+        self._require_deletion_authority()
+        order_clause = self._note_list_order_clause(sort_by, sort_order, pinned_first=pinned_first)
         where_clause = " WHERE 1 = 1"
         params: list[Any] = []
         if only_deleted:
@@ -2150,6 +2554,7 @@ class NoteStore:
     ) -> dict[str, Any] | None:
         """Read one exact active Note version for fenced semantic processing."""
 
+        self._require_deletion_authority()
         deleted = False if self._ctx.backend_type == BackendType.POSTGRESQL else 0
         row = self._ctx.execute_query(
             "SELECT id,title,content,version FROM notes "
@@ -2157,6 +2562,20 @@ class NoteStore:
             (note_id, content_version, deleted),
         ).fetchone()
         return dict(row) if row is not None else None
+
+    def first_link_inventory_rows(self, *, offset: int, limit: int) -> list[dict[str, Any]]:
+        """Page this principal's active and trashed row witnesses without reading bodies."""
+        if not 0 <= offset <= 2**63 - 1 or not 1 <= limit <= 101:
+            raise ValueError("invalid Notes inventory page")
+        query = "SELECT id, deleted, version FROM notes"
+        params: tuple[Any, ...] = ()
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query += " WHERE client_id = ?"
+            params = (self._ctx.client_id,)
+        rows = self._ctx.execute_query(
+            query + " ORDER BY id LIMIT ? OFFSET ?", (*params, limit, offset), read_only=True
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def list_note_ids_page(
         self,
@@ -2211,6 +2630,7 @@ class NoteStore:
 
     def get_notes_batch(self, note_ids: list[str], include_deleted: bool = True) -> list[dict[str, Any]]:
         """Return note rows for the given IDs. Batches in groups of 900."""
+        self._require_deletion_authority()
         if not note_ids:
             return []
         results: list[dict[str, Any]] = []
@@ -2525,7 +2945,7 @@ class NoteStore:
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         now = self._ctx.utc_now_iso()
         fields_to_update_sql = []
-        params_for_set_clause = []
+        params_for_set_clause: list[str | int | None] = []
 
         allowed_to_update = ['title', 'content', 'conversation_id', 'message_id']
         for key, value in update_data.items():
@@ -2540,11 +2960,10 @@ class NoteStore:
                     fields_to_update_sql.append(f"{key} = ?")
                     params_for_set_clause.append(value)
             elif key not in ['id', 'created_at', 'last_modified', 'version', 'client_id', 'deleted']:
-                logger.warning(
-                    f"Attempted to update immutable or unknown field '{key}' in note ID {note_id}, skipping.")
+                logger.warning("note_update_field_skipped")
 
         if not fields_to_update_sql:
-            logger.info(f"No updatable fields provided for note ID {note_id}.")
+            logger.info("note_update_empty")
             return True
 
         next_version_val = expected_version + 1
@@ -2603,19 +3022,20 @@ class NoteStore:
                         note_id=note_id,
                         conn=transaction_conn,
                     )
-                    persisted = transaction_conn.execute(
-                        "SELECT title, content FROM notes WHERE id = ?",
-                        (note_id,),
-                    ).fetchone()
-                    self._mark_note_semantic_dirty(
-                        transaction_conn,
-                        dataset_id=semantic_dataset_id,
-                        note_id=note_id,
-                        title=str(persisted["title"]),
-                        content=str(persisted["content"]),
-                        content_version=next_version_val,
-                    )
-                logger.info(f"Updated note ID {note_id} from version {expected_version} to version {next_version_val}.")
+                persisted = transaction_conn.execute(
+                    "SELECT title, content FROM notes WHERE id = ?",
+                    (note_id,),
+                ).fetchone()
+                # A metadata-only update still moves the version, so the record follows it.
+                self._mark_note_semantic_changed(
+                    transaction_conn,
+                    dataset_id=semantic_dataset_id,
+                    note_id=note_id,
+                    title=str(persisted["title"]),
+                    content=str(persisted["content"]),
+                    content_version=next_version_val,
+                )
+                logger.info("note_updated")
                 return True
 
             if conn is None:
@@ -2635,9 +3055,8 @@ class NoteStore:
             if "foreign key" in msg:
                 raise ConflictError("Conversation or message not found.", entity="notes", entity_id=note_id) from e  # noqa: TRY003
             raise CharactersRAGDBError(f"Backend error updating note: {e}") from e  # noqa: TRY003
-        except CharactersRAGDBError as e:  # Catches sqlite3.Error
-            logger.error(f"Database error updating note ID {note_id} (expected v{expected_version}): {e}",
-                         exc_info=True)
+        except CharactersRAGDBError:  # Catches sqlite3.Error
+            logger.error("note_update_failed")
             raise
 
     def bump_note_version(
@@ -2671,26 +3090,19 @@ class NoteStore:
             if transaction_conn.execute(query, params).rowcount == 0:
                 current = self.get_note_by_id(note_id, include_deleted=True)
                 current_version = current.get("version") if current else None
-                raise ConflictError(  # noqa: TRY003
+                raise ConflictError(
                     f"Note ID {note_id} update failed: version mismatch (db has {current_version}, client expected {expected_version}).",
                     entity="notes",
                     entity_id=note_id,
                 )
             note = transaction_conn.execute("SELECT title, content FROM notes WHERE id = ?", (note_id,)).fetchone()
-            # Graph and semantic state are only current while they match the note's version.
-            self._ctx.db.note_graph_projection_store.replace_projection(
-                note_id=note_id,
-                source_version=next_version,
-                projection=parse_wikilinks(str(note["content"] or ""), source_note_id=note_id),
-                conn=transaction_conn,
-            )
-            self._mark_note_semantic_dirty(
+            self._follow_note_version(
                 transaction_conn,
-                dataset_id=semantic_dataset_id,
                 note_id=note_id,
-                title=str(note["title"]),
-                content=str(note["content"]),
-                content_version=next_version,
+                title=note["title"],
+                content=note["content"],
+                version=next_version,
+                semantic_dataset_id=semantic_dataset_id,
             )
             return next_version
 
@@ -2698,6 +3110,173 @@ class NoteStore:
             return _execute(conn)
         with self._ctx.transaction() as transaction_conn:
             return _execute(transaction_conn)
+
+    def advance_note_version(
+        self,
+        note_id: str,
+        conn: sqlite3.Connection | BackendConnectionWrapper | None = None,
+        semantic_dataset_id: str | None = None,
+    ) -> int | None:
+        """Advance a live note's version by one from whatever it is now, for a change kept outside the row.
+
+        For writers that take no expected-version, such as the single-tag link and unlink
+        routes (W5-6). The increment happens in the UPDATE, so an edit that lands at the
+        same time is ordered by the row lock rather than failing a compare against an
+        earlier read. Returns the new version, or ``None`` when no live note has the id.
+        """
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        query = (
+            "UPDATE notes SET last_modified = ?, version = version + 1, client_id = ? "
+            f"WHERE id = ? AND deleted = 0{owner_clause}"  # nosec B608 - fixed owner SQL fragment; values stay bound.
+        )
+        params = (self._ctx.utc_now_iso(), self._ctx.client_id, note_id) + owner_params
+
+        def _execute(transaction_conn: sqlite3.Connection | BackendConnectionWrapper) -> int | None:
+            if transaction_conn.execute(query, params).rowcount == 0:
+                return None
+            note = transaction_conn.execute(
+                "SELECT version, title, content FROM notes WHERE id = ?", (note_id,)
+            ).fetchone()
+            version = int(note["version"])
+            self._follow_note_version(
+                transaction_conn,
+                note_id=note_id,
+                title=note["title"],
+                content=note["content"],
+                version=version,
+                semantic_dataset_id=semantic_dataset_id,
+            )
+            return version
+
+        if conn is not None:
+            return _execute(conn)
+        with self._ctx.transaction() as transaction_conn:
+            return _execute(transaction_conn)
+
+    def _follow_note_version(
+        self,
+        transaction_conn: sqlite3.Connection | BackendConnectionWrapper,
+        *,
+        note_id: str,
+        title: Any,
+        content: Any,
+        version: int,
+        semantic_dataset_id: str | None,
+    ) -> None:
+        """Move graph and semantic state to a version change that left the text alone."""
+        # Graph and semantic state are only current while they match the note's version.
+        self._ctx.db.note_graph_projection_store.replace_projection(
+            note_id=note_id,
+            source_version=version,
+            projection=parse_wikilinks(str(content or ""), source_note_id=note_id),
+            conn=transaction_conn,
+        )
+        self._mark_note_semantic_changed(
+            transaction_conn,
+            dataset_id=semantic_dataset_id,
+            note_id=note_id,
+            title=str(title),
+            content=str(content),
+            content_version=version,
+        )
+
+    # ------------------------------------------------------------------
+    # Server-side pins (NL-10, decision 29)
+    # ------------------------------------------------------------------
+    # ``pinned_at`` is not part of the Sync object. These writes leave ``version``
+    # and ``last_modified`` alone, so open editors keep their expected-version, and
+    # the ``sync_log`` triggers (title, content, last_modified, version, deleted)
+    # stay quiet. They publish nothing to Sync v2; that pin domain lands with #3182.
+    # Any matched UPDATE still fires the notes FTS trigger (SQLite) or the
+    # tsvector trigger (PostgreSQL) and reindexes the row, so pin and unpin only
+    # write a row whose pin actually changes.
+
+    def _active_note_exists(self, conn: Any, note_id: str) -> bool:
+        """Whether ``note_id`` is an active (not trashed) note of this owner."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        row = conn.execute(
+            f"SELECT 1 FROM notes WHERE id = ? AND deleted = ?{owner_clause}",  # nosec B608
+            (note_id, self._deleted_value(False)) + owner_params,
+        ).fetchone()
+        return row is not None
+
+    def _pin_active_note(self, conn: Any, note_id: str, pinned_at: str) -> str:
+        """Pin one active owned note unless it is pinned already.
+
+        Returns ``"pinned"``, ``"already_pinned"`` or ``"skipped"`` (missing,
+        trashed or another owner's note).
+        """
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        cursor = conn.execute(
+            f"UPDATE notes SET pinned_at = ? WHERE id = ? AND deleted = ?{owner_clause} AND pinned_at IS NULL",  # nosec B608
+            (pinned_at, note_id, self._deleted_value(False)) + owner_params,
+        )
+        if cursor.rowcount:
+            return "pinned"
+        return "already_pinned" if self._active_note_exists(conn, note_id) else "skipped"
+
+    def _unpin_active_note(self, conn: Any, note_id: str) -> bool:
+        """Unpin one active owned note if it is pinned; return whether the note was found."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        cursor = conn.execute(
+            f"UPDATE notes SET pinned_at = NULL WHERE id = ? AND deleted = ?{owner_clause} AND pinned_at IS NOT NULL",  # nosec B608
+            (note_id, self._deleted_value(False)) + owner_params,
+        )
+        return bool(cursor.rowcount) or self._active_note_exists(conn, note_id)
+
+    def set_note_pinned(self, note_id: str, pinned: bool) -> dict[str, Any]:
+        """Pin or unpin an active note without touching its Sync object.
+
+        Both directions are idempotent and write the row only when its pin
+        changes: pinning keeps an existing ``pinned_at`` and unpinning an
+        unpinned note writes nothing. No expected-version is
+        needed, because ``version`` and ``last_modified`` never change.
+
+        Returns:
+            ``{"id", "pinned_at", "version"}`` as stored; ``pinned_at`` is None when unpinned.
+
+        Raises:
+            ConflictError: The note is missing, trashed or another owner's ("not found").
+        """
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        with self._ctx.transaction() as conn:
+            if pinned:
+                found = self._pin_active_note(conn, note_id, self._ctx.utc_now_iso()) != "skipped"
+            else:
+                found = self._unpin_active_note(conn, note_id)
+            if not found:
+                raise ConflictError("Note not found", entity="notes", entity_id=note_id)
+            row = conn.execute(
+                f"SELECT id, pinned_at, version FROM notes WHERE id = ?{owner_clause}",  # nosec B608
+                (note_id,) + owner_params,
+            ).fetchone()
+        return {"id": row["id"], "pinned_at": row["pinned_at"], "version": int(row["version"])}
+
+    def import_note_pins(self, note_ids_newest_first: list[str]) -> dict[str, list[str]]:
+        """Pin a device's local pins once, keeping their order (NL-10).
+
+        The first id gets the newest ``pinned_at`` and each later one a
+        millisecond less, so ``pinned_at`` keeps the device's pin order.
+        Pinned-first lists do not use it (they keep the requested sort inside
+        the pinned group); it keeps pin recency true for anything that wants
+        it later, such as Wave 11's chat pins. Notes that are pinned already
+        keep their ``pinned_at``; nothing is unpinned. Missing, trashed or
+        another owner's notes are skipped. Repeated ids count once.
+
+        Returns:
+            ``{"pinned", "already_pinned", "skipped"}``, each a list of note ids in input order.
+        """
+        result: dict[str, list[str]] = {"pinned": [], "already_pinned": [], "skipped": []}
+        note_ids = list(dict.fromkeys(str(note_id) for note_id in note_ids_newest_first))
+        if not note_ids:
+            return result
+        newest = datetime.fromisoformat(self._ctx.utc_now_iso().replace("Z", "+00:00"))
+        with self._ctx.transaction() as conn:
+            for index, note_id in enumerate(note_ids):
+                stamp = (newest - timedelta(milliseconds=index)).isoformat(timespec="milliseconds")
+                outcome = self._pin_active_note(conn, note_id, stamp.replace("+00:00", "Z"))
+                result[outcome].append(note_id)
+        return result
 
     # ------------------------------------------------------------------
     # Note deletion and restoration
@@ -2736,7 +3315,7 @@ class NoteStore:
                     check_status_cursor = conn.execute(f"SELECT deleted, version FROM notes WHERE id = ?{owner_clause}", (note_id,) + owner_params)  # nosec B608 - fixed owner SQL fragments; values stay bound.
                     record_status = check_status_cursor.fetchone()
                     if record_status and record_status['deleted']:
-                        logger.info(f"Note ID {note_id} already soft-deleted. Success (idempotent).")
+                        logger.info("note_already_trashed")
                         return True
                     raise
 
@@ -2759,7 +3338,7 @@ class NoteStore:
                     if not final_state:
                         msg = f"Note ID {note_id} disappeared."
                     elif final_state['deleted']:
-                        logger.info(f"Note ID {note_id} was soft-deleted concurrently. Success.")
+                        logger.info("note_trashed_concurrently")
                         return True
                     elif final_state['version'] != expected_version:
                         msg = f"Note ID {note_id} version changed to {final_state['version']} concurrently."
@@ -2787,15 +3366,23 @@ class NoteStore:
                     note_id=note_id,
                     conn=conn,
                 )
-                logger.info(
-                    f"Soft-deleted note ID {note_id} (was v{expected_version}), new version {next_version_val}.")
+                logger.info("note_trashed")
                 return True
         except ConflictError:
             raise
-        except CharactersRAGDBError as e:
-            logger.error(f"Database error soft-deleting note ID {note_id} (expected v{expected_version}): {e}",
-                         exc_info=True)
+        except CharactersRAGDBError:
+            logger.error("note_trash_failed")
             raise
+
+    def _delete_note_row(self, conn: Any, note_id: str, version: int) -> None:
+        """Roll back dependent cleanup if the locked note could not be removed."""
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        cursor = conn.execute(
+            f"DELETE FROM notes WHERE id = ? AND version = ?{owner_clause}",  # nosec B608 - fixed owner filter
+            (note_id, version) + owner_params,
+        )
+        if cursor.rowcount != 1:
+            raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)  # noqa: TRY003
 
     def delete_note(
         self,
@@ -2804,7 +3391,7 @@ class NoteStore:
         hard_delete: bool = False,
         semantic_dataset_id: str | None = None,
     ) -> bool:
-        """Soft or hard delete a note."""
+        """Delete a note and its dependent state at the same locked version."""
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
         now = self._ctx.utc_now_iso()
         try:
@@ -2816,6 +3403,10 @@ class NoteStore:
                 self._ctx.require_owner_row(conn, "notes", note_id, self._ctx.client_id, include_deleted=True)
                 cur_ver = int(row["version"])
                 deleted = bool(row["deleted"])
+                if deleted and not hard_delete:
+                    return True
+                if expected_version is not None and cur_ver != expected_version:
+                    raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)  # noqa: TRY003, TRY301
                 if hard_delete:
                     projection_store = self._ctx.db.note_graph_projection_store
                     deleted_title = projection_store.get_note_title(note_id, conn=conn)
@@ -2830,42 +3421,39 @@ class NoteStore:
                     )
                     self._delete_note_clipper_sidecars(note_id, conn=conn)
                     conn.execute("DELETE FROM note_studio_documents WHERE note_id = ?", (note_id,))
-                    conn.execute(f"DELETE FROM notes WHERE id = ?{owner_clause}", (note_id,) + owner_params)  # nosec B608 - fixed owner SQL fragments; values stay bound.
+                    self._delete_note_row(conn, note_id, cur_ver)
                     # [[Title]] links that resolved here fall back to another note or go unresolved.
                     projection_store.refresh_title_referrers((deleted_title,), conn=conn)
                     return True
-                if deleted:
-                    return True
-                if expected_version is not None and cur_ver != expected_version:
-                    raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)  # noqa: TRY003
                 deleted_val = True if self._ctx.backend_type == BackendType.POSTGRESQL else 1
                 rc = conn.execute(
                     "UPDATE notes SET deleted = ?, last_modified = ?, version = ?, client_id = ? "
-                    f"WHERE id = ? AND deleted = 0{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
-                    (deleted_val, now, cur_ver + 1, self._ctx.client_id, note_id) + owner_params,
+                    f"WHERE id = ? AND version = ? AND deleted = 0{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
+                    (deleted_val, now, cur_ver + 1, self._ctx.client_id, note_id, cur_ver) + owner_params,
                 ).rowcount
-                if rc > 0:
-                    self._tombstone_provenance(note_id, conn)
-                    self._invalidate_note_clipper_sidecars(note_id, conn=conn, deleted=True)
-                    self._ctx.db.note_graph_projection_store.mark_lifecycle(
-                        note_id=note_id,
-                        source_version=cur_ver + 1,
-                        conn=conn,
-                    )
-                    self._advance_studio_lifecycle(conn, note_id=note_id, deleted=True)
-                    self._mark_note_semantic_tombstone(
-                        conn,
-                        dataset_id=semantic_dataset_id,
-                        note_id=note_id,
-                        title=str(row["title"]),
-                        content=str(row["content"]),
-                        content_version=cur_ver + 1,
-                    )
-                    self._ctx.db.note_graph_suggestion_store.invalidate_for_note_change(
-                        note_id=note_id,
-                        conn=conn,
-                    )
-                return rc > 0
+                if rc != 1:
+                    raise ConflictError("Version mismatch deleting note", entity="notes", identifier=note_id)  # noqa: TRY003, TRY301
+                self._tombstone_provenance(note_id, conn)
+                self._invalidate_note_clipper_sidecars(note_id, conn=conn, deleted=True)
+                self._ctx.db.note_graph_projection_store.mark_lifecycle(
+                    note_id=note_id,
+                    source_version=cur_ver + 1,
+                    conn=conn,
+                )
+                self._advance_studio_lifecycle(conn, note_id=note_id, deleted=True)
+                self._mark_note_semantic_tombstone(
+                    conn,
+                    dataset_id=semantic_dataset_id,
+                    note_id=note_id,
+                    title=str(row["title"]),
+                    content=str(row["content"]),
+                    content_version=cur_ver + 1,
+                )
+                self._ctx.db.note_graph_suggestion_store.invalidate_for_note_change(
+                    note_id=note_id,
+                    conn=conn,
+                )
+                return True
         except BackendDatabaseError as e:
             raise CharactersRAGDBError(f"Failed to delete note: {e}") from e  # noqa: TRY003
         except sqlite3.Error as e:
@@ -2891,34 +3479,140 @@ class NoteStore:
                 (table_name, column_name),
             ).fetchone()
             return row is not None
-        if table_name == "task_events":
-            rows = conn.execute("PRAGMA table_info(task_events)").fetchall()
-            return any(str(r["name"] if isinstance(r, dict) or hasattr(r, "keys") else r[1]) == column_name for r in rows)
-        return False
+        sqlite_pragmas = {
+            "task_events": "PRAGMA table_info(task_events)",
+            "note_tasks": "PRAGMA table_info(note_tasks)",
+            "note_studio_documents": "PRAGMA table_info(note_studio_documents)",
+        }
+        pragma = sqlite_pragmas.get(table_name)
+        if pragma is None:
+            return False
+        rows = conn.execute(pragma).fetchall()
+        return any(str(r["name"] if isinstance(r, dict) or hasattr(r, "keys") else r[1]) == column_name for r in rows)
 
-    def _purge_note_restricted_dependents(self, note_id: str, *, conn: Any) -> None:
-        """Delete ON DELETE RESTRICT / NO ACTION child records before hard-deleting a trashed note."""
-        if self._table_exists(conn, "task_events"):
-            if self._column_exists(conn, "task_events", "corrects_activity_id"):
+    def _resolve_purge_dependent_schema(self, conn: Any) -> dict[str, bool]:
+        """Inspect optional dependent tables/columns once per purge transaction."""
+        has_task_events = self._table_exists(conn, "task_events")
+        has_note_tasks = self._table_exists(conn, "note_tasks")
+        has_note_studio_documents = self._table_exists(conn, "note_studio_documents")
+        return {
+            "has_task_events": has_task_events,
+            "task_events_has_owner_user_id": (
+                has_task_events and self._column_exists(conn, "task_events", "owner_user_id")
+            ),
+            "task_events_has_corrects_activity_id": (
+                has_task_events and self._column_exists(conn, "task_events", "corrects_activity_id")
+            ),
+            "has_note_tasks": has_note_tasks,
+            "note_tasks_has_owner_user_id": (
+                has_note_tasks and self._column_exists(conn, "note_tasks", "owner_user_id")
+            ),
+            "has_note_attachments": self._table_exists(conn, "note_attachments"),
+            "has_note_graph_suggestions": self._table_exists(conn, "note_graph_suggestions"),
+            "has_note_graph_suggestion_runs": self._table_exists(conn, "note_graph_suggestion_runs"),
+            "has_note_studio_documents": has_note_studio_documents,
+            "note_studio_documents_has_owner_user_id": (
+                has_note_studio_documents and self._column_exists(conn, "note_studio_documents", "owner_user_id")
+            ),
+        }
+
+    def _purge_note_restricted_dependents(
+        self,
+        note_id: str,
+        *,
+        conn: Any,
+        schema_info: dict[str, bool] | None = None,
+    ) -> None:
+        """Delete tenant-scoped ON DELETE RESTRICT / NO ACTION child records before hard-deleting a trashed note."""
+        info = schema_info if schema_info is not None else self._resolve_purge_dependent_schema(conn)
+        tenant_id = str(self._ctx.client_id)
+        if info["has_task_events"]:
+            if info["task_events_has_owner_user_id"]:
+                if info["task_events_has_corrects_activity_id"]:
+                    if info["has_note_tasks"] and info["note_tasks_has_owner_user_id"]:
+                        conn.execute(
+                            "UPDATE task_events SET corrects_activity_id = NULL "
+                            "WHERE owner_user_id = ? AND ("
+                            "  note_id = ? "
+                            "  OR corrects_activity_id IN ("
+                            "    SELECT id FROM task_events WHERE owner_user_id = ? AND ("
+                            "      note_id = ? OR task_id IN ("
+                            "        SELECT id FROM note_tasks WHERE note_id = ? AND owner_user_id = ?"
+                            "      )"
+                            "    )"
+                            "  )"
+                            ")",
+                            (tenant_id, note_id, tenant_id, note_id, note_id, tenant_id),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE task_events SET corrects_activity_id = NULL "
+                            "WHERE owner_user_id = ? AND ("
+                            "  note_id = ? "
+                            "  OR corrects_activity_id IN ("
+                            "    SELECT id FROM task_events WHERE note_id = ? AND owner_user_id = ?"
+                            "  )"
+                            ")",
+                            (tenant_id, note_id, note_id, tenant_id),
+                        )
+                if info["has_note_tasks"] and info["note_tasks_has_owner_user_id"]:
+                    conn.execute(
+                        "DELETE FROM task_events WHERE owner_user_id = ? AND ("
+                        "  note_id = ? OR task_id IN ("
+                        "    SELECT id FROM note_tasks WHERE note_id = ? AND owner_user_id = ?"
+                        "  )"
+                        ")",
+                        (tenant_id, note_id, note_id, tenant_id),
+                    )
+                else:
+                    conn.execute(
+                        "DELETE FROM task_events WHERE note_id = ? AND owner_user_id = ?",
+                        (note_id, tenant_id),
+                    )
+            else:
+                if info["task_events_has_corrects_activity_id"]:
+                    conn.execute(
+                        "UPDATE task_events SET corrects_activity_id = NULL "
+                        "WHERE client_id = ? AND ("
+                        "  note_id = ? "
+                        "  OR corrects_activity_id IN ("
+                        "    SELECT id FROM task_events WHERE note_id = ? AND client_id = ?"
+                        "  )"
+                        ")",
+                        (tenant_id, note_id, note_id, tenant_id),
+                    )
                 conn.execute(
-                    "UPDATE task_events SET corrects_activity_id = NULL WHERE note_id = ?",
-                    (note_id,),
+                    "DELETE FROM task_events WHERE note_id = ? AND client_id = ?",
+                    (note_id, tenant_id),
                 )
-            conn.execute("DELETE FROM task_events WHERE note_id = ?", (note_id,))
-        if self._table_exists(conn, "note_attachments"):
-            conn.execute("DELETE FROM note_attachments WHERE note_id = ?", (note_id,))
-        if self._table_exists(conn, "note_graph_suggestions"):
+        if info["has_note_attachments"]:
             conn.execute(
-                "DELETE FROM note_graph_suggestions WHERE source_note_id = ? OR target_note_id = ?",
-                (note_id, note_id),
+                "DELETE FROM note_attachments WHERE note_id = ? AND client_id = ?",
+                (note_id, tenant_id),
             )
-        if self._table_exists(conn, "note_graph_suggestion_runs"):
+        if info["has_note_graph_suggestions"]:
             conn.execute(
-                "DELETE FROM note_graph_suggestion_runs WHERE source_note_id = ?",
-                (note_id,),
+                "DELETE FROM note_graph_suggestions WHERE owner_user_id = ? AND (source_note_id = ? OR target_note_id = ?)",
+                (tenant_id, note_id, note_id),
             )
-        if self._table_exists(conn, "note_studio_documents"):
-            conn.execute("DELETE FROM note_studio_documents WHERE note_id = ?", (note_id,))
+        if info["has_note_graph_suggestion_runs"]:
+            conn.execute(
+                "DELETE FROM note_graph_suggestion_runs WHERE source_note_id = ? AND owner_user_id = ?",
+                (note_id, tenant_id),
+            )
+        if info["has_note_studio_documents"]:
+            if info["note_studio_documents_has_owner_user_id"]:
+                conn.execute(
+                    "DELETE FROM note_studio_documents WHERE note_id = ? AND owner_user_id = ?",
+                    (note_id, tenant_id),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM note_studio_documents WHERE note_id = ? AND EXISTS ("
+                    "  SELECT 1 FROM notes WHERE id = ? AND client_id = ?"
+                    ")",
+                    (note_id, note_id, tenant_id),
+                )
 
     def purge_deleted_note(
         self,
@@ -2940,17 +3634,18 @@ class NoteStore:
                 self._ctx.require_owner_row(conn, "notes", note_id, self._ctx.client_id, include_deleted=True)
                 cur_ver = int(row["version"])
                 if not bool(row["deleted"]):
-                    raise ConflictError(  # noqa: TRY003, TRY301
+                    raise ConflictError(
                         "Move the note to Trash before permanently deleting it.",
                         entity="notes",
                         entity_id=note_id,
                     )
                 if cur_ver != int(expected_version):
-                    raise ConflictError(  # noqa: TRY003, TRY301
+                    raise ConflictError(
                         f"Permanent delete for Note ID {note_id} failed: version mismatch (db has {cur_ver}, client expected {expected_version}).",
                         entity="notes",
                         entity_id=note_id,
                     )
+                schema_info = self._resolve_purge_dependent_schema(conn)
                 projection_store = self._ctx.db.note_graph_projection_store
                 deleted_title = projection_store.get_note_title(note_id, conn=conn)
                 self._mark_note_semantic_tombstone(
@@ -2963,23 +3658,22 @@ class NoteStore:
                     hard_delete=True,
                 )
                 self._delete_note_clipper_sidecars(note_id, conn=conn)
-                self._purge_note_restricted_dependents(note_id, conn=conn)
-                conn.execute(
-                    f"DELETE FROM notes WHERE id = ?{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
-                    (note_id,) + owner_params,
-                )
+                self._purge_note_restricted_dependents(note_id, conn=conn, schema_info=schema_info)
+                self._delete_note_row(conn, note_id, cur_ver)
                 projection_store.refresh_title_referrers((deleted_title,), conn=conn)
                 return True
         except ConflictError:
             raise
         except BackendDatabaseError as e:
-            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e
         except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to purge deleted note: {e}") from e
 
     def empty_notes_trash(
         self,
         semantic_dataset_id: str | None = None,
+        *,
+        purged_ids_out: list[str] | None = None,
     ) -> int:
         """Permanently purge all soft-deleted notes owned by the current client."""
         owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
@@ -2993,8 +3687,10 @@ class NoteStore:
                 ).fetchall()
                 if not rows:
                     return 0
+                schema_info = self._resolve_purge_dependent_schema(conn)
                 projection_store = self._ctx.db.note_graph_projection_store
                 deleted_titles: list[str] = []
+                purged_ids: list[str] = []
                 for row in rows:
                     nid = str(row["id"])
                     cur_ver = int(row["version"])
@@ -3011,18 +3707,89 @@ class NoteStore:
                         hard_delete=True,
                     )
                     self._delete_note_clipper_sidecars(nid, conn=conn)
-                    self._purge_note_restricted_dependents(nid, conn=conn)
+                    self._purge_note_restricted_dependents(nid, conn=conn, schema_info=schema_info)
                     conn.execute(
                         f"DELETE FROM notes WHERE id = ?{owner_clause}",  # nosec B608 - fixed owner SQL fragments; values stay bound.
                         (nid,) + owner_params,
                     )
+                    purged_ids.append(nid)
                 if deleted_titles:
                     projection_store.refresh_title_referrers(tuple(deleted_titles), conn=conn)
+                if purged_ids_out is not None:
+                    purged_ids_out.extend(purged_ids)
                 return len(rows)
         except BackendDatabaseError as e:
-            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e
         except sqlite3.Error as e:
-            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e  # noqa: TRY003
+            raise CharactersRAGDBError(f"Failed to empty notes trash: {e}") from e
+
+    def list_trash_purge_candidates(
+        self,
+        older_than: str | None = None,
+        limit: int | None = None,
+        after: tuple[Any, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return ``{"id", "version", "last_modified"}`` for the current owner's notes in Trash, oldest first.
+
+        Trash keeps no ``deleted_at``. A soft delete stamps ``last_modified``, and
+        a note in Trash changes again only when it is restored or a Sync tombstone
+        restamps it, so ``last_modified`` is when it went to Trash (or later).
+
+        Args:
+            older_than: ISO 8601 instant. When given, only notes trashed before it
+                are returned. On SQLite the column mixes the app's
+                ``2026-01-02T03:04:05.678Z`` with ``CURRENT_TIMESTAMP``'s
+                ``2026-01-02 03:04:05``, which do not compare as text, so both
+                sides go through ``julianday``. On PostgreSQL the column is
+                ``timestamptz``.
+            limit: Maximum number of notes; ``None`` returns them all.
+            after: ``(last_modified, id)`` of the last note of the previous page,
+                as this method returned them. Only notes after it in this order
+                are returned, so a caller paging through Trash moves past notes it
+                left in place.
+
+        Returns:
+            One dict per note with its ``id``, its current ``version`` (the
+            version a guarded purge expects) and its ``last_modified``.
+        """
+        is_postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        params: list[Any] = [self._deleted_value(True)]
+        age_clause = ""
+        if older_than is not None:
+            age_clause = (
+                " AND last_modified < CAST(? AS TIMESTAMPTZ)"
+                if is_postgres
+                else " AND julianday(last_modified) < julianday(?)"
+            )
+            params.append(str(older_than))
+        if after is not None:
+            after_modified, after_id = after
+            if is_postgres:
+                age_clause += " AND (last_modified, id) > (CAST(? AS TIMESTAMPTZ), ?)"
+                modified_text = after_modified.isoformat() if hasattr(after_modified, "isoformat") else after_modified
+                params.extend([str(modified_text), str(after_id)])
+            else:
+                age_clause += (
+                    " AND (julianday(last_modified) > julianday(?)"
+                    " OR (julianday(last_modified) = julianday(?) AND id > ?))"
+                )
+                params.extend([str(after_modified), str(after_modified), str(after_id)])
+        owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id)
+        params.extend(owner_params)
+        order_column = "last_modified" if is_postgres else "julianday(last_modified)"
+        limit_clause = ""
+        if limit is not None:
+            limit_clause = " LIMIT ?"
+            params.append(max(0, int(limit)))
+        query = (
+            f"SELECT id, version, last_modified FROM notes WHERE deleted = ?{age_clause}{owner_clause} "  # nosec B608 - fixed SQL fragments; values stay bound.
+            f"ORDER BY {order_column} ASC, id ASC{limit_clause}"
+        )
+        cursor = self._ctx.execute_query(query, tuple(params), read_only=True)
+        return [
+            {"id": str(row["id"]), "version": int(row["version"]), "last_modified": row["last_modified"]}
+            for row in cursor.fetchall()
+        ]
 
     def restore_note(
         self,
@@ -3073,7 +3840,7 @@ class NoteStore:
 
                 # If already active, return success (idempotent)
                 if not record_status['deleted']:
-                    logger.info(f"Note ID {note_id} already active. Restore successful (idempotent).")
+                    logger.info("note_already_active")
                     return True
 
                 # Check version matches
@@ -3095,8 +3862,7 @@ class NoteStore:
                         msg = f"Note ID {note_id} disappeared before restore (expected deleted version {expected_version})."
                     elif not final_state['deleted']:
                         # If it got restored by another process. Consider this success.
-                        logger.info(
-                            f"Note ID {note_id} was restored concurrently to version {final_state['version']}. Restore successful.")
+                        logger.info("note_restored_concurrently")
                         return True
                     elif final_state['version'] != expected_version:
                         msg = f"Restore for Note ID {note_id} failed: version changed to {final_state['version']} concurrently (expected {expected_version})."
@@ -3119,28 +3885,43 @@ class NoteStore:
                     content=str(record_status["content"]),
                     content_version=next_version_val,
                 )
-                logger.info(
-                    f"Restored note ID {note_id} (was version {expected_version}), new version {next_version_val}.")
+                logger.info("note_restored")
                 return True
         except ConflictError:
             raise
         except BackendDatabaseError as e:
-            logger.error(
-                'Backend error restoring note ID {} (expected v{}): {}',
-                note_id,
-                expected_version,
-                e,
-            )
+            logger.error("note_restore_backend_error")
             raise CharactersRAGDBError(f"Backend error during restore: {e}") from e  # noqa: TRY003
-        except CharactersRAGDBError as e:
-            logger.error(
-                f"Database error restoring note ID {note_id} (expected v{expected_version}): {e}",
-                exc_info=True)
+        except CharactersRAGDBError:
+            logger.error("note_restore_failed")
             raise
 
     # ------------------------------------------------------------------
     # Note search
     # ------------------------------------------------------------------
+
+    def note_text_indexed(self, search_term: str) -> bool:
+        """Whether the notes index matches any live note for search box text.
+
+        When it matches none, text searches and their totals match every word as a
+        substring instead (``note_search_substring_filter``). Deciding once per query,
+        not per page, keeps every page and the total on the same rule.
+        """
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            tsquery = postgres_note_search_tsquery(search_term)
+            if not tsquery:
+                return False
+            owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
+            query = (
+                f"SELECT 1 AS hit FROM notes n WHERE n.deleted = FALSE{owner_clause} "  # nosec B608 - owner clause is fixed SQL
+                "AND n.notes_fts_tsv @@ to_tsquery('english', ?) LIMIT 1"
+            )
+            return self._ctx.execute_query(query, (*owner_params, tsquery)).fetchone() is not None
+        query = (
+            "SELECT 1 AS hit FROM notes_fts JOIN notes AS main ON notes_fts.rowid = main.rowid "
+            "WHERE notes_fts MATCH ? AND main.deleted = 0 LIMIT 1"
+        )
+        return self._ctx.execute_query(query, (sqlite_note_search_match(search_term),)).fetchone() is not None
 
     def search_notes(
         self,
@@ -3151,14 +3932,18 @@ class NoteStore:
         match_any: bool = False,
         sort_by: str | None = None,
         sort_order: str | None = None,
+        pinned_first: bool = False,
     ) -> list[dict[str, Any]]:
-        """Search note text, retaining literal phrases unless RAG requests term matching.
+        """Search note text with the search box rules of ``note_search_phrases``; RAG (``match_any``) wants any word.
 
         Results come in relevance order (bm25 / ts_rank, then most recently
         modified). ``sort_by`` ``last_modified``, ``created_at`` or ``title``
-        with ``sort_order`` orders the whole result in SQL instead (NL-07).
+        with ``sort_order`` orders the whole result in SQL instead (NL-07), and
+        ``pinned_first`` then puts pinned notes first (NL-10). Relevance order
+        ignores ``pinned_first``.
         """
         # ponytail: bound questions to 64 lexical terms; semantic expansion stays in RAG.
+        self._require_deletion_authority()
         terms = list(dict.fromkeys(re.findall(r"\w+", search_term[:MAX_FTS_QUERY_LENGTH])))[:64] if match_any else []
         if match_any and not terms:
             return []
@@ -3181,21 +3966,24 @@ class NoteStore:
                 return []
             owner_clause, owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
             sort_select, order_clause = self._note_search_order(
-                sort_by, sort_order, "n", "ORDER BY rank DESC, n.last_modified DESC, n.id ASC"
+                sort_by,
+                sort_order,
+                "n",
+                "ORDER BY rank DESC, n.last_modified DESC, n.id ASC",
+                pinned_first=pinned_first,
             )
             fallback_select, fallback_order = self._note_search_order(
-                sort_by, sort_order, "n", "ORDER BY n.last_modified DESC, n.id ASC"
+                sort_by, sort_order, "n", "ORDER BY n.last_modified DESC, n.id ASC", pinned_first=pinned_first
             )
-            tsquery = (
-                " | ".join(f"'{term}'" for term in terms)
-                if match_any
-                else FTSQueryTranslator.normalize_query(search_term, "postgresql")
-            )
-            fallback_match = "n.title ILIKE ? OR n.content ILIKE ?"
-            fallback_values = (f"%{search_term}%", f"%{search_term}%")
             if match_any:
-                fallback_match = " OR ".join([fallback_match] * len(terms))
+                tsquery = " | ".join(f"'{term}'" for term in terms)
+                fallback_match = " OR ".join(["n.title ILIKE ? OR n.content ILIKE ?"] * len(terms))
                 fallback_values = tuple(value for term in terms for value in ["%" + term.replace("_", "\\_") + "%"] * 2)
+            else:
+                # An empty tsquery sends the search box straight to the substring match below.
+                tsquery = postgres_note_search_tsquery(search_term) if self.note_text_indexed(search_term) else ""
+                fallback_match, substring_params = note_search_substring_filter(search_term, "n", "ILIKE")
+                fallback_values = tuple(substring_params)
             fallback_query = """
                 SELECT n.*{fallback_select}
                 FROM notes n
@@ -3225,7 +4013,7 @@ class NoteStore:
             try:
                 cursor = self._ctx.execute_query(query, (tsquery, *owner_params, tsquery, limit, offset))
                 rows = cursor.fetchall()
-                if rows:
+                if rows or not match_any:  # the search box chose its rule up front (note_text_indexed)
                     return [dict(row) for row in rows]
                 # Fallback: if FTS vectors are missing/stale, use ILIKE search.
                 cursor = self._ctx.execute_query(fallback_query, fallback_params)
@@ -3234,10 +4022,35 @@ class NoteStore:
                 logger.error("PostgreSQL FTS search failed for notes term '{}': {}", search_term, exc)
                 raise
 
-        safe_literal = search_term.replace('"', '""')
-        safe_search_term = " OR ".join(f'"{term}"' for term in terms) if match_any else f'"{safe_literal}"'
+        if not match_any and not self.note_text_indexed(search_term):
+            substring_match, substring_params = note_search_substring_filter(search_term, "main", "LIKE")
+            _, substring_order = self._note_search_order(
+                sort_by,
+                sort_order,
+                "main",
+                "ORDER BY main.last_modified DESC, main.id ASC",
+                pinned_first=pinned_first,
+            )
+            query = """
+                SELECT main.*
+                FROM notes AS main
+                WHERE main.deleted = 0
+                  AND ({substring_match})
+                {substring_order}
+                LIMIT ? OFFSET ?
+                """.format_map(locals())  # nosec B608 - fixed SQL; values stay bound.
+            cursor = self._ctx.execute_query(query, (*substring_params, limit, offset))
+            return [dict(row) for row in cursor.fetchall()]
+
+        safe_search_term = (
+            " OR ".join(f'"{term}"' for term in terms) if match_any else sqlite_note_search_match(search_term)
+        )
         _, order_clause = self._note_search_order(
-            sort_by, sort_order, "main", "ORDER BY bm25_score, main.last_modified DESC, main.id ASC"
+            sort_by,
+            sort_order,
+            "main",
+            "ORDER BY bm25_score, main.last_modified DESC, main.id ASC",
+            pinned_first=pinned_first,
         )
 
         query = """
@@ -3265,13 +4078,14 @@ class NoteStore:
         ``note_search_snippet_segments``). A note whose body has no match, such
         as a title-only hit, is left out.
         """
+        self._require_deletion_authority()
         term = str(search_term or "").strip()
         ids = list(dict.fromkeys(str(note_id) for note_id in note_ids if note_id))[:_SNIPPET_MAX_NOTES]
         if not term or not ids:
             return {}
         placeholders = ", ".join(["?"] * len(ids))
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            tsquery = FTSQueryTranslator.normalize_query(term, "postgresql")
+            tsquery = postgres_note_search_tsquery(term)
             if not tsquery:
                 return {}
             owner_clause, owner_params = self._owner_filter("n")
@@ -3294,7 +4108,7 @@ class NoteStore:
                 *ids,
             )
         else:
-            phrase = '"' + term.replace('"', '""') + '"'
+            phrase = sqlite_note_search_match(term)
             # Column 1 is the body; the title already shows in the row. The
             # unmarked copy tells inserted markers from the note's own.
             query = (
@@ -3341,6 +4155,19 @@ class NoteStore:
 
         return self._ctx.owner_filter(self._ctx.client_id, alias)
 
+    def find_live_title(self, title: str) -> dict[str, Any] | None:
+        """Return the identity of one exact live title in this note library."""
+        params: tuple[str, ...]
+        self._require_deletion_authority()
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            query = "SELECT id, title FROM notes WHERE title = ? AND client_id = ? AND deleted = FALSE LIMIT 1"
+            params = (title, self._ctx.client_id)
+        else:
+            query = "SELECT id, title FROM notes WHERE title = ? AND deleted = 0 LIMIT 1"
+            params = (title,)
+        row = self._ctx.execute_query(query, params, read_only=True).fetchone()
+        return dict(row) if row else None
+
     def search_note_titles(self, search_term: str, limit: int = 10, offset: int = 0) -> list[dict[str, Any]]:
         """Find live notes whose title contains ``search_term`` (case-insensitive).
 
@@ -3349,6 +4176,7 @@ class NoteStore:
         LIKE wildcards in the term match literally.
         """
 
+        self._require_deletion_authority()
         term = str(search_term or "").strip()
         if not term:
             return []
@@ -3468,6 +4296,13 @@ class NoteStore:
             params.extend(ids)
         return clause, params
 
+    def _note_substring_filter(self, search_term: str | None) -> tuple[str, list[str]]:
+        """``note_search_substring_filter`` for alias ``n`` on this backend; a no-op filter without text."""
+        if search_term is None:
+            return "1 = 1", []
+        like = "ILIKE" if self._ctx.backend_type == BackendType.POSTGRESQL else "LIKE"
+        return note_search_substring_filter(str(search_term), "n", like)
+
     def search_notes_with_keywords(
         self,
         search_term: str | None,
@@ -3479,6 +4314,7 @@ class NoteStore:
         sort_by: str | None = None,
         sort_order: str | None = None,
         required_tokens: list[str] | None = None,
+        pinned_first: bool = False,
     ) -> list[dict[str, Any]]:
         """Search notes with an optional FTS query and keyword-token filter.
 
@@ -3487,40 +4323,47 @@ class NoteStore:
         must all match as well, whatever ``match`` is (NL-12). With a query the
         order is relevance; tokens alone list the most recently modified first.
         ``sort_by``/``sort_order`` order the whole result in SQL instead, as
-        in ``search_notes`` (NL-07).
+        in ``search_notes`` (NL-07), with ``pinned_first`` as there (NL-10).
+        Tokens alone have no best match, so their default order is a plain
+        ``last_modified`` sort and ``pinned_first`` applies to it as well.
         """
+        self._require_deletion_authority()
         tokens = dedupe_keywords(t for t in keyword_tokens if isinstance(t, str))
         required = dedupe_keywords(t for t in (required_tokens or []) if isinstance(t, str))
         if not tokens and not required:
             if not search_term or not str(search_term).strip():
                 return []
             return self.search_notes(
-                search_term=str(search_term), limit=limit, offset=offset, sort_by=sort_by, sort_order=sort_order
+                search_term=str(search_term),
+                limit=limit,
+                offset=offset,
+                sort_by=sort_by,
+                sort_order=sort_order,
+                pinned_first=pinned_first,
             )
 
         keyword_table = self._ctx.map_table("keywords")
         like_clause, like_params = self._keyword_token_filter(tokens, match, keyword_table, required)
         has_query = bool(search_term and str(search_term).strip())
+        # Text the index cannot match falls back to substrings, which carry no rank (note_text_indexed).
+        ranked = has_query and self.note_text_indexed(str(search_term))
+        substring_match, substring_params = self._note_substring_filter(search_term if has_query and not ranked else None)
+        if not ranked and (sort_by is None or str(sort_by).strip().lower() == NOTE_SEARCH_RELEVANCE_SORT):
+            sort_by, sort_order = "last_modified", "desc"
         # ``n.id`` breaks ties, so pages never overlap or skip notes.
         if self._ctx.backend_type == BackendType.POSTGRESQL:
-            relevance_clause = (
-                "ORDER BY rank DESC, n.last_modified DESC, n.id ASC"
-                if has_query
-                else "ORDER BY n.last_modified DESC, n.id ASC"
-            )
+            relevance_clause = "ORDER BY rank DESC, n.last_modified DESC, n.id ASC"
         else:
-            relevance_clause = (
-                "ORDER BY bm25(notes_fts), n.last_modified DESC, n.id ASC"
-                if has_query
-                else "ORDER BY n.last_modified DESC, n.id ASC"
-            )
-        sort_select, order_clause = self._note_search_order(sort_by, sort_order, "n", relevance_clause)
+            relevance_clause = "ORDER BY bm25(notes_fts), n.last_modified DESC, n.id ASC"
+        sort_select, order_clause = self._note_search_order(
+            sort_by, sort_order, "n", relevance_clause, pinned_first=pinned_first
+        )
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             note_scope, note_owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
             keyword_scope, keyword_owner_params = self._ctx.owner_filter(self._ctx.client_id, "k")
-            if has_query:
-                tsquery = FTSQueryTranslator.normalize_query(str(search_term), 'postgresql')
+            if ranked:
+                tsquery = postgres_note_search_tsquery(str(search_term))
                 if not tsquery:
                     logger.debug("Notes search term normalized to empty tsquery for input '{}'", search_term)
                     return []
@@ -3547,19 +4390,19 @@ class NoteStore:
                     JOIN {keyword_table} k ON k.id = nk.keyword_id
                     WHERE n.deleted = FALSE{note_scope}{keyword_scope}
                       AND k.deleted = FALSE
+                      AND ({substring_match})
                       AND ({like_clause})
                     {order_clause}
                     LIMIT ? OFFSET ?
                 """.format_map(
                     locals()
                 )  # nosec B608
-                params = (*note_owner_params, *keyword_owner_params, *like_params, limit, offset)
+                params = (*note_owner_params, *keyword_owner_params, *substring_params, *like_params, limit, offset)
             cursor = self._ctx.execute_query(query, params)
             return [dict(row) for row in cursor.fetchall()]
 
-        if has_query:
-            safe_literal = str(search_term).replace('"', '""')
-            safe_search_term = f'"{safe_literal}"'
+        if ranked:
+            safe_search_term = sqlite_note_search_match(search_term)
             query = """
                     SELECT DISTINCT n.*
                     FROM notes_fts
@@ -3582,11 +4425,12 @@ class NoteStore:
                     JOIN {keyword_table} k ON k.id = nk.keyword_id
                     WHERE n.deleted = 0
                       AND k.deleted = 0
+                      AND ({substring_match})
                       AND ({like_clause})
                     {order_clause}
                     LIMIT ? OFFSET ?
                     """.format_map(locals())  # nosec B608
-            params = (*like_params, limit, offset)
+            params = (*substring_params, *like_params, limit, offset)
 
         cursor = self._ctx.execute_query(query, params)
         return [dict(row) for row in cursor.fetchall()]
@@ -3613,12 +4457,15 @@ class NoteStore:
 
         keyword_table = self._ctx.map_table("keywords")
         like_clause, like_params = self._keyword_token_filter(tokens, match, keyword_table, required)
+        has_query = bool(search_term and str(search_term).strip())
+        ranked = has_query and self.note_text_indexed(str(search_term))  # as search_notes_with_keywords decides
+        substring_match, substring_params = self._note_substring_filter(search_term if has_query and not ranked else None)
 
         if self._ctx.backend_type == BackendType.POSTGRESQL:
             note_scope, note_owner_params = self._ctx.owner_filter(self._ctx.client_id, "n")
             keyword_scope, keyword_owner_params = self._ctx.owner_filter(self._ctx.client_id, "k")
-            if search_term and str(search_term).strip():
-                tsquery = FTSQueryTranslator.normalize_query(str(search_term), 'postgresql')
+            if ranked:
+                tsquery = postgres_note_search_tsquery(str(search_term))
                 if not tsquery:
                     logger.debug("Notes search term normalized to empty tsquery for input '{}'", search_term)
                     return 0
@@ -3643,18 +4490,18 @@ class NoteStore:
                     JOIN {keyword_table} k ON k.id = nk.keyword_id
                     WHERE n.deleted = FALSE{note_scope}{keyword_scope}
                       AND k.deleted = FALSE
+                      AND ({substring_match})
                       AND ({like_clause})
                 """.format_map(
                     locals()
                 )  # nosec B608
-                params = (*note_owner_params, *keyword_owner_params, *like_params)
+                params = (*note_owner_params, *keyword_owner_params, *substring_params, *like_params)
             cursor = self._ctx.execute_query(query, params)
             row = cursor.fetchone()
             return int(row["cnt"]) if row else 0
 
-        if search_term and str(search_term).strip():
-            safe_literal = str(search_term).replace('"', '""')
-            safe_search_term = f'"{safe_literal}"'
+        if ranked:
+            safe_search_term = sqlite_note_search_match(search_term)
             query = """
                     SELECT COUNT(DISTINCT n.id) AS cnt
                     FROM notes_fts
@@ -3675,9 +4522,10 @@ class NoteStore:
                     JOIN {keyword_table} k ON k.id = nk.keyword_id
                     WHERE n.deleted = 0
                       AND k.deleted = 0
+                      AND ({substring_match})
                       AND ({like_clause})
                     """.format_map(locals())  # nosec B608
-            params = tuple(like_params)
+            params = (*substring_params, *like_params)
 
         cursor = self._ctx.execute_query(query, params)
         row = cursor.fetchone()
@@ -3744,6 +4592,7 @@ class NoteStore:
         return out
 
     def get_notes_for_keyword(self, keyword_id: int, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        self._require_deletion_authority()
         owner_clause, owner_params = self._ctx.keyword_link_filter("note_keywords", "nk", owner_client_id=self._ctx.client_id)
         query = """
                 SELECT n.* \
@@ -3812,7 +4661,7 @@ class NoteStore:
         self,
         note_id: str,
         *,
-        conn: sqlite3.Connection,
+        conn: sqlite3.Connection | BackendConnectionWrapper,
         deleted: bool,
     ) -> None:
         deleted_value = True if self._ctx.backend_type == BackendType.POSTGRESQL else 1

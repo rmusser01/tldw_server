@@ -516,6 +516,7 @@ async def test_current_jobs_lease_uses_prompt_cas_winner_result_and_event(
         "model": "gpt-test",
         "parameters": {},
     }
+    publishers = []
     first_processor = JobProcessor(db)
     second_processor = JobProcessor(db)
     first_task = asyncio.create_task(
@@ -524,6 +525,7 @@ async def test_current_jobs_lease_uses_prompt_cas_winner_result_and_event(
             optimization_id,
             runtime_model_config=runtime_config,
             on_provider_success=lambda: asyncio.sleep(0),
+            on_completion_applied=lambda: publishers.append("first"),
         )
     )
     try:
@@ -551,6 +553,7 @@ async def test_current_jobs_lease_uses_prompt_cas_winner_result_and_event(
                 optimization_id,
                 runtime_model_config=runtime_config,
                 on_provider_success=lambda: asyncio.sleep(0),
+                on_completion_applied=lambda: publishers.append("second"),
             )
         )
         await asyncio.wait_for(entered[1].wait(), timeout=2)
@@ -565,6 +568,7 @@ async def test_current_jobs_lease_uses_prompt_cas_winner_result_and_event(
         if not first_task.done():
             first_task.cancel()
 
+    assert publishers == ["first"]  # nosec B101
     persisted = db.get_optimization(optimization_id) or {}
     expected = {
         "optimization_id": optimization_id,

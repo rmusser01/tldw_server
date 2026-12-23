@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react"
+import React, { useMemo, useState } from "react"
 import { Select, Tabs, Tag } from "antd"
 import { Folder, Rss, Tags } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -30,20 +30,66 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
   const groupsQuery = useWatchlistsQuery("groups", CATALOG_PARAMS, ({ signal }) => fetchWatchlistGroups(CATALOG_PARAMS, signal))
   const tagsQuery = useWatchlistsQuery("tags", CATALOG_PARAMS, ({ signal }) => fetchWatchlistTags(CATALOG_PARAMS, signal))
 
-  // Determine active mode based on current value
-  const getActiveMode = (): ScopeMode => {
+  // Initialize active mode once from initial value; do not yank tabs when user edits selections
+  const getInitialMode = (): ScopeMode => {
     if (value.sources?.length) return "sources"
     if (value.groups?.length) return "groups"
     if (value.tags?.length) return "tags"
     return "sources"
   }
 
-  const [activeMode, setActiveMode] = useState<ScopeMode>(getActiveMode)
+  const [activeMode, setActiveMode] = useState<ScopeMode>(getInitialMode)
 
-  // Sync active tab when value changes
-  useEffect(() => {
-    setActiveMode(getActiveMode())
-  }, [value])
+  const selectedSourceCount = value.sources?.length ?? 0
+  const selectedGroupCount = value.groups?.length ?? 0
+  const selectedTagCount = value.tags?.length ?? 0
+  const inactiveSourcesCount = sources.filter((s) => !s.active).length
+
+  const resolvedScopeSummary = useMemo(() => {
+    const selectedSourceIds = new Set(value.sources ?? [])
+    const selectedGroupIds = new Set(value.groups ?? [])
+    const selectedTagsLower = new Set(
+      (value.tags ?? []).map((tag) => String(tag).trim().toLowerCase()).filter(Boolean)
+    )
+    const hasAnySelection =
+      selectedSourceIds.size > 0 || selectedGroupIds.size > 0 || selectedTagsLower.size > 0
+    if (!hasAnySelection) {
+      return { uniqueCount: 0, activeCount: 0, pausedCount: 0, hasAnySelection: false }
+    }
+
+    const matchedIds = new Set<number>()
+    let activeCount = 0
+    let pausedCount = 0
+    for (const source of sources) {
+      const matchedById = selectedSourceIds.has(source.id)
+      const matchedByGroup =
+        selectedGroupIds.size > 0 &&
+        Array.isArray(source.group_ids) &&
+        source.group_ids.some((gid) => selectedGroupIds.has(gid))
+      const matchedByTag =
+        selectedTagsLower.size > 0 &&
+        Array.isArray(source.tags) &&
+        source.tags.some((tag) => selectedTagsLower.has(String(tag).trim().toLowerCase()))
+      if (matchedById || matchedByGroup || matchedByTag) {
+        matchedIds.add(source.id)
+        if (source.active) activeCount += 1
+        else pausedCount += 1
+      }
+    }
+    // Include explicitly selected IDs that may not be present in the loaded slice
+    for (const id of selectedSourceIds) {
+      if (!matchedIds.has(id)) {
+        matchedIds.add(id)
+        activeCount += 1
+      }
+    }
+    return {
+      uniqueCount: matchedIds.size,
+      activeCount,
+      pausedCount,
+      hasAnySelection: true
+    }
+  }, [sources, value.groups, value.sources, value.tags])
 
   // Handle mode change
   const handleModeChange = (mode: string) => {
@@ -78,13 +124,21 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
     {
       key: "sources",
       label: (
-        <span className="flex items-center gap-1.5">
+        <span className="flex items-center gap-1.5" data-testid="scope-tab-sources">
           <Rss className="h-3.5 w-3.5" />
-          {t("watchlists:jobs.scope.sources", "Feeds")}
+          <span>{t("watchlists:jobs.scope.sources", "Feeds")}</span>
+          {selectedSourceCount > 0 && (
+            <span
+              className="rounded-full bg-primary/15 px-1.5 text-xs font-medium text-primary tabular-nums"
+              data-testid="scope-count-sources"
+            >
+              ({selectedSourceCount})
+            </span>
+          )}
         </span>
       ),
       children: (
-        <>
+        <div className="space-y-1.5">
           {sourcesError && <p role="alert">{t("watchlists:jobs.scope.incomplete", "Some feeds could not be loaded. The list may be incomplete.")}</p>}
           <Select
             aria-label={t("watchlists:jobs.scope.sources", "Feeds")}
@@ -96,7 +150,7 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
             className="w-full"
             optionFilterProp="label"
             options={sources.map((s) => ({
-              label: s.name,
+              label: s.active ? s.name : `${s.name} (inactive)`,
               value: s.id,
               disabled: !s.active
             }))}
@@ -109,63 +163,127 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
               )
             }}
           />
-        </>
+          {inactiveSourcesCount > 0 && (
+            <div className="text-xs text-text-muted" data-testid="scope-inactive-feeds-hint">
+              {t(
+                "watchlists:jobs.scope.inactiveFeedsHint",
+                "Inactive or paused feeds are disabled. Enable them in Feeds to include them here."
+              )}
+            </div>
+          )}
+        </div>
       )
     },
     {
       key: "groups",
       label: (
-        <span className="flex items-center gap-1.5">
+        <span className="flex items-center gap-1.5" data-testid="scope-tab-groups">
           <Folder className="h-3.5 w-3.5" />
-          {t("watchlists:jobs.scope.groups", "Groups")}
+          <span>{t("watchlists:jobs.scope.groups", "Groups")}</span>
+          {selectedGroupCount > 0 && (
+            <span
+              className="rounded-full bg-primary/15 px-1.5 text-xs font-medium text-primary tabular-nums"
+              data-testid="scope-count-groups"
+            >
+              ({selectedGroupCount})
+            </span>
+          )}
         </span>
       ),
       children: (
-        <Select
-          mode="multiple"
-          placeholder={t("watchlists:jobs.scope.selectGroups", "Select groups to include")}
-          value={value.groups || []}
-          onChange={handleGroupsChange}
-          loading={groupsQuery.isFetching}
-          className="w-full"
-          optionFilterProp="label"
-          options={(groupsQuery.data?.items ?? []).map((g) => ({
-            label: g.name,
-            value: g.id
-          }))}
-          tagRender={(props) => {
-            const group = groupsQuery.data?.items.find((g) => g.id === props.value)
-            return (
-              <Tag closable={props.closable} onClose={props.onClose} className="mr-1">
-                {group?.name || props.value}
-              </Tag>
-            )
-          }}
-        />
+        <div className="space-y-1.5">
+          <Select
+            mode="multiple"
+            showSearch
+            aria-label={t("watchlists:jobs.scope.selectGroups", "Select groups to include")}
+            placeholder={t("watchlists:jobs.scope.selectGroups", "Select groups to include")}
+            value={value.groups || []}
+            onChange={handleGroupsChange}
+            loading={groupsQuery.isFetching}
+            className="w-full"
+            optionFilterProp="label"
+            options={(groupsQuery.data?.items ?? []).map((g) => ({
+              label: g.name,
+              value: g.id
+            }))}
+            tagRender={(props) => {
+              const group = groupsQuery.data?.items.find((g) => g.id === props.value)
+              return (
+                <Tag closable={props.closable} onClose={props.onClose} className="mr-1">
+                  {group?.name || props.value}
+                </Tag>
+              )
+            }}
+          />
+          {typeof groupsQuery.data?.total === "number" &&
+            groupsQuery.data.total > (groupsQuery.data.items?.length ?? 0) && (
+              <div
+                className="text-xs text-text-muted"
+                data-testid="scope-groups-truncation-notice"
+              >
+                {t(
+                  "watchlists:jobs.scope.showingGroupsOfTotal",
+                  "Showing {{shown}} of {{total}} groups.",
+                  {
+                    shown: groupsQuery.data.items.length,
+                    total: groupsQuery.data.total
+                  }
+                )}
+              </div>
+            )}
+        </div>
       )
     },
     {
       key: "tags",
       label: (
-        <span className="flex items-center gap-1.5">
+        <span className="flex items-center gap-1.5" data-testid="scope-tab-tags">
           <Tags className="h-3.5 w-3.5" />
-          {t("watchlists:jobs.scope.tags", "Tags")}
+          <span>{t("watchlists:jobs.scope.tags", "Tags")}</span>
+          {selectedTagCount > 0 && (
+            <span
+              className="rounded-full bg-primary/15 px-1.5 text-xs font-medium text-primary tabular-nums"
+              data-testid="scope-count-tags"
+            >
+              ({selectedTagCount})
+            </span>
+          )}
         </span>
       ),
       children: (
-        <Select
-          mode="multiple"
-          placeholder={t("watchlists:jobs.scope.selectTags", "Select tags to include")}
-          value={value.tags || []}
-          onChange={handleTagsChange}
-          loading={tagsQuery.isFetching}
-          className="w-full"
-          optionFilterProp="label"
-          options={(tagsQuery.data?.items ?? []).map((t) => ({
-            label: t.name,
-            value: t.name
-          }))}
-        />
+        <div className="space-y-1.5">
+          <Select
+            mode="multiple"
+            showSearch
+            aria-label={t("watchlists:jobs.scope.selectTags", "Select tags to include")}
+            placeholder={t("watchlists:jobs.scope.selectTags", "Select tags to include")}
+            value={value.tags || []}
+            onChange={handleTagsChange}
+            loading={tagsQuery.isFetching}
+            className="w-full"
+            optionFilterProp="label"
+            options={(tagsQuery.data?.items ?? []).map((t) => ({
+              label: t.name,
+              value: t.name
+            }))}
+          />
+          {typeof tagsQuery.data?.total === "number" &&
+            tagsQuery.data.total > (tagsQuery.data.items?.length ?? 0) && (
+              <div
+                className="text-xs text-text-muted"
+                data-testid="scope-tags-truncation-notice"
+              >
+                {t(
+                  "watchlists:jobs.scope.showingTagsOfTotal",
+                  "Showing {{shown}} of {{total}} tags.",
+                  {
+                    shown: tagsQuery.data.items.length,
+                    total: tagsQuery.data.total
+                  }
+                )}
+              </div>
+            )}
+        </div>
       )
     }
   ]
@@ -178,13 +296,48 @@ export const ScopeSelector: React.FC<ScopeSelectorProps> = ({
         items={tabItems}
         size="small"
       />
-      <div className="mt-2 text-xs text-text-muted">
-        {activeMode === "sources" &&
-          t("watchlists:jobs.scope.sourcesHelp", "Monitor will fetch directly from selected feeds")}
-        {activeMode === "groups" &&
-          t("watchlists:jobs.scope.groupsHelp", "Monitor will fetch from all feeds in selected groups")}
-        {activeMode === "tags" &&
-          t("watchlists:jobs.scope.tagsHelp", "Monitor will fetch from all feeds with selected tags")}
+      <div className="mt-2 space-y-1 text-xs text-text-muted">
+        <div>
+          {activeMode === "sources" &&
+            t("watchlists:jobs.scope.sourcesHelp", "Monitor will fetch directly from selected feeds")}
+          {activeMode === "groups" &&
+            t("watchlists:jobs.scope.groupsHelp", "Monitor will fetch from all feeds in selected groups")}
+          {activeMode === "tags" &&
+            t("watchlists:jobs.scope.tagsHelp", "Monitor will fetch from all feeds with selected tags")}
+        </div>
+        <div data-testid="scope-union-explainer">
+          {t(
+            "watchlists:jobs.scope.unionHelp",
+            "Selections across Feeds, Groups, and Tags are combined (OR) — a feed is included if it matches any selection."
+          )}
+        </div>
+        {resolvedScopeSummary.hasAnySelection && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <span
+              className="rounded-full bg-primary/15 px-2 py-0.5 font-medium text-primary tabular-nums"
+              data-testid="scope-resolved-feed-count"
+            >
+              {t(
+                "watchlists:jobs.scope.resolvedFeedCount",
+                "{{count}} unique feeds matched",
+                { count: resolvedScopeSummary.uniqueCount }
+              )}
+            </span>
+            {resolvedScopeSummary.pausedCount > 0 && (
+              <span
+                className="text-warn"
+                role="status"
+                data-testid="scope-paused-selection-warning"
+              >
+                {t(
+                  "watchlists:jobs.scope.pausedSelectionWarning",
+                  "{{count}} matched feed(s) are paused and will be skipped until resumed.",
+                  { count: resolvedScopeSummary.pausedCount }
+                )}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )
