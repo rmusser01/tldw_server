@@ -12,6 +12,7 @@ detecting Jaccard duplicates whose SimHashes differed, short texts especially.
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import random
 import re
@@ -286,9 +287,14 @@ def test_candidate_search_grows_linearly_not_quadratically():
     small = large[:400]
 
     def seconds(run, chunks):
-        started = time.thread_time()
-        run(chunks)
-        return time.thread_time() - started
+        # A full collection scans the whole suite's heap and lands in one timing but not the other.
+        gc.disable()
+        try:
+            started = time.thread_time()
+            run(chunks)
+            return time.thread_time() - started
+        finally:
+            gc.enable()
 
     indexed = lambda chunks: _manager()._dedupe_text_chunks(chunks, threshold=0.9)
     all_pairs = lambda chunks: _all_pairs_reference(chunks, 0.9)

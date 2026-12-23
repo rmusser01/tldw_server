@@ -391,6 +391,11 @@ def test_commit_transfers_one_buffer_and_releases_it_before_tts(monkeypatch, req
         return "open notes"
 
     async def stream_tts(websocket, text, config, user_id=None):
+        # The worker thread drops its last reference just after it hands over the result.
+        for _ in range(500):
+            if owned[-1]() is None:
+                break
+            await asyncio.sleep(0.01)
         released.append(owned[-1]() is None)
 
     monkeypatch.setattr(stt, "transcribe_audio", transcribe)

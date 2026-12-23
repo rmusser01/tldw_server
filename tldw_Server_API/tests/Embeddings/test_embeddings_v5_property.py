@@ -386,17 +386,10 @@ class EmbeddingStateMachine(RuleBasedStateMachine):
 
         app.dependency_overrides[get_request_user] = override_user
 
-    def __del__(self):
-
-        try:
-            if hasattr(self, 'client') and self.client is not None:
-                self.client.close()
-        except Exception:
-            _ = None
-        try:
-            app.dependency_overrides.clear()
-        except Exception:
-            _ = None
+    def teardown(self):
+        """Runs when the example ends; in __del__, a late garbage collection cleared a later test's overrides."""
+        self.client.close()
+        app.dependency_overrides.clear()
 
     texts = Bundle("texts")
 

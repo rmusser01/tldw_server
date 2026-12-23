@@ -375,6 +375,8 @@ async def test_character_attachment_cold_lookup_and_warm_settings_reads(tmp_path
 @pytest.mark.asyncio
 async def test_live_appends_cross_multiple_pages_after_slow_replay(research_app, monkeypatch):
     app, service, db, run_id = research_app
+    # The 137 writes below count toward the stream lifetime; on a slow Windows runner they outlasted 8 s.
+    monkeypatch.setenv("RESEARCH_RUNS_SSE_TEST_MAX_SECONDS", "120")
     initial = record(db, run_id, 75)
     first, resume = asyncio.Event(), asyncio.Event()
     fragments, reads = [], []
@@ -400,7 +402,7 @@ async def test_live_appends_cross_multiple_pages_after_slow_replay(research_app,
         appended = await asyncio.to_thread(record, db, run_id, 137, terminal=True)
     finally:
         resume.set()
-    await asyncio.wait_for(stream, 6)
+    await asyncio.wait_for(stream, 60)
     events = stream_events("".join(fragments))
     assert [entry["event_id"] for entry in events] == initial + appended  # nosec B101 -- no gaps or duplicates.
     assert [entry["replayed"] for entry in events] == [True] * len(initial) + [False] * len(appended)  # nosec B101

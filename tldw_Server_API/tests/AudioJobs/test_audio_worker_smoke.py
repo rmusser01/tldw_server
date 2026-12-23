@@ -1381,8 +1381,9 @@ def _store_completed(jm) -> bool:
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("lease", "max_lease"),
-    # Acquisition caps the lease at JOBS_LEASE_MAX_SECONDS: an 8 s setting is a 2 s lease, renewed at 1 s, not 4 s.
-    [("2", "3600"), ("8", "2")],
+    # Acquisition caps the lease at JOBS_LEASE_MAX_SECONDS: a 40 s setting is a 10 s lease, renewed at 5 s, not 20 s.
+    # SQLite drops the fraction of a second, so a renewal has 4 s to spare; a busy Windows runner stalled for 2 s.
+    [("10", "3600"), ("40", "10")],
     ids=["lease", "lease-over-the-max"],
 )
 async def test_a_stage_longer_than_its_lease_runs_once(pipeline_worker, monkeypatch, lease, max_lease):
@@ -1394,13 +1395,13 @@ async def test_a_stage_longer_than_its_lease_runs_once(pipeline_worker, monkeypa
 
     def _slow_stt(wav_path, model, *args, **kwargs):
         stt_calls.append(wav_path)
-        time.sleep(3)  # longer than the lease
+        time.sleep(13)  # longer than the lease
         return {"text": "hello pipeline", "segments": [{"Text": "hello pipeline"}]}
 
     monkeypatch.setattr(atlib, "run_stt_job_via_registry", _slow_stt)
     _convert_job(jm)
     # Two worker loops, as two server processes would run them: the second must not recover the lease.
-    await _run_worker_until(worker, lambda: _store_completed(jm), workers=2, seconds=15)
+    await _run_worker_until(worker, lambda: _store_completed(jm), workers=2, seconds=45)
     assert len(stt_calls) == 1
     assert [(j["status"], j["retry_count"]) for j in _jobs_of(jm, "audio_transcribe")] == [("completed", 0)]
 
