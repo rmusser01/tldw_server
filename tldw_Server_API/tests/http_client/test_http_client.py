@@ -1203,6 +1203,7 @@ def test_metrics_increment_on_successful_request():
     import httpx
     from tldw_Server_API.app.core.http_client import fetch, create_client
     from tldw_Server_API.app.core.Metrics import get_metrics_registry
+    from tldw_Server_API.app.core.Metrics.http_client_metrics import register_http_client_metrics
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, request=request, text="ok")
@@ -1211,10 +1212,11 @@ def test_metrics_increment_on_successful_request():
     client = create_client(transport=transport)
     try:
         reg = get_metrics_registry()
-        before = reg.get_metric_stats("http_client_requests_total") or {"sum": 0}
+        # Other tests replace the global registry, and the new one lacks these families.
+        register_http_client_metrics(reg)
+        before = reg.get_cumulative_counter_total("http_client_requests_total")
         fetch(method="GET", url="http://93.184.216.34/ok", client=client)
-        after = reg.get_metric_stats("http_client_requests_total") or {"sum": 0}
-        assert (after.get("sum", 0) or 0) > (before.get("sum", 0) or 0)
+        assert reg.get_cumulative_counter_total("http_client_requests_total") == before + 1
     finally:
         client.close()
 
