@@ -3,7 +3,7 @@ import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
 
 import { getDesignSystemState } from "@/design-system"
-import type { QueuedRequest } from "@/utils/chat-request-queue"
+import { knownQueuedBlockReason, type QueuedRequest } from "@/utils/chat-request-queue"
 
 type ChatQueuePanelProps = {
   queue: QueuedRequest[]
@@ -24,11 +24,16 @@ const BLOCKED_STATE_LABEL = getDesignSystemState("blocked").label
 
 const formatBlockedReason = (
   blockedReason: string | null,
-  t: TFunction
+  t: TFunction,
+  recovery?: string
 ) => {
-  switch (blockedReason) {
+  if (recovery) return recovery
+  if (!blockedReason) return t("playground:composer.queue.blocked", BLOCKED_STATE_LABEL)
+  switch (knownQueuedBlockReason(blockedReason)) {
     case "chat_setup_changed":
       return t("playground:composer.queueChatChanged", "This chat or setup changed. Review the queued request before running it again.")
+    case "request_config_scope_changed":
+      return t("common:requestError.scopeChanged", "The active server or account changed. Reopen the page and try again.")
     case "connection_unavailable":
       return t("playground:composer.queueConnectionUnavailable", "Connection was interrupted. Review this request and run it after reconnecting.")
     case "restored_request":
@@ -38,15 +43,11 @@ const formatBlockedReason = (
         "playground:composer.queue.unsupportedAttachment",
         "Needs attachment repair in the composer"
       )
-    case "dispatch_failed":
+    default:
       return t(
         "playground:composer.queue.dispatchFailed",
-        "Dispatch failed. Review and retry."
+        "Could not run this queued request. Review it and try again."
       )
-    default:
-      return blockedReason
-        ? blockedReason
-        : t("playground:composer.queue.blocked", BLOCKED_STATE_LABEL)
   }
 }
 
@@ -105,7 +106,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
           </div>
           {nextItem.status === "blocked" && (
             <div className="mt-1 text-warning">
-              {formatBlockedReason(nextItem.blockedReason, t)}
+              {formatBlockedReason(nextItem.blockedReason, t, nextItem.blockedRecovery)}
             </div>
           )}
         </div>
@@ -227,7 +228,7 @@ export const ChatQueuePanel: React.FC<ChatQueuePanelProps> = ({
                     )}
                     {item.status === "blocked" && (
                       <p className="text-[11px] text-warning">
-                        {formatBlockedReason(item.blockedReason, t)}
+                        {formatBlockedReason(item.blockedReason, t, item.blockedRecovery)}
                       </p>
                     )}
                   </div>

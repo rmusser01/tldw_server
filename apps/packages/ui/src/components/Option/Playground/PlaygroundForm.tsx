@@ -1,5 +1,7 @@
 import { SavedChatFileComposer } from "@/components/Common/Playground/SavedChatFileComposer"
 import type { ChatDropResult } from "@/components/Chat/composer/hooks/useComposerAttachments";
+import { useCompareFromPicker } from "./hooks/useCompareFromPicker";
+import { webSearchSupport } from "./tools-rows";
 import { useCasualComposerDisclosure } from "./hooks/useCasualComposerDisclosure";
 import { useModelSelectorOpenRequests } from "./hooks/useModelSelectorOpenRequests";
 import { useModelSettingsOverlayState } from "@/hooks/useModelSettingsOverlayState"
@@ -120,9 +122,6 @@ import {
   derivePromptAssistAuthorizationRevision,
 } from "@/services/chat-surface-scope";
 import {
-  DISCUSS_WATCHLIST_PROMPT_SETTING,
-} from "@/services/settings/ui-settings";
-import {
   isChatSubmitSuccess,
   normalizeChatSubmitResult,
 } from "@/hooks/chat/chat-action-utils";
@@ -143,12 +142,16 @@ import {
   type MediaChatHandoffPayload,
 } from "@/services/tldw/media-chat-handoff";
 import {
-  normalizeVoiceConversationRuntimeError,
   isVoiceConversationAuthReady,
   resolveVoiceConversationAvailability,
   resolveVoiceConversationTtsConfig,
   shouldProbeVoiceConversationAudioHealth,
 } from "@/services/tldw/voice-conversation";
+import {
+  describeFollowUpResearchError,
+  describeVoiceConversationError,
+  describeVoiceConversationWarning,
+} from "@/utils/server-error-message";
 import {
   WatchlistChatHandoffBanner,
   useWatchlistChatHandoff,
@@ -1083,8 +1086,14 @@ export const PlaygroundForm = ({
     active: voiceChatEnabled && voiceChatAvailable,
     voiceChatMessages,
     systemPrompt: systemPrompt ?? null,
-    onErrorToast: (description) => notificationApi.error({ message: t("playground:voiceChat.errorTitle", "Voice chat error"), description }),
-    onWarningToast: (description) => notificationApi.warning({ message: t("playground:voiceChat.warningTitle", "Voice chat warning"), description }),
+    onErrorToast: (error, cause) => notificationApi.error({
+      message: t("playground:voiceChat.errorTitle", "Voice chat error"),
+      description: describeVoiceConversationError(error, cause, t),
+    }),
+    onWarningToast: (warningType) => notificationApi.warning({
+      message: t("playground:voiceChat.warningTitle", "Voice chat warning"),
+      description: describeVoiceConversationWarning(warningType, t),
+    }),
     onDisableVoiceChat: () => setVoiceChatEnabled(false),
   });
   const [documentGeneratorOpen, setDocumentGeneratorOpen] =
@@ -1102,6 +1111,8 @@ export const PlaygroundForm = ({
   const previousCharacterNameRef = React.useRef<string | null>(null);
   const [toolsPopoverOpen, setToolsPopoverOpen] = React.useState(false);
   const [attachmentMenuOpen, setAttachmentMenuOpen] = React.useState(false);
+  // Bumped by the attach menu's Build from recipe…; the Improve action opens its recipe builder.
+  const [recipeRequest, setRecipeRequest] = React.useState(0);
   const [sendMenuOpen, setSendMenuOpen] = React.useState(false);
   const [documentGeneratorSeed, setDocumentGeneratorSeed] = React.useState<{
     conversationId?: string | null;
@@ -3366,10 +3377,13 @@ export const PlaygroundForm = ({
   );
 
   // Compare starts from the model picker; while it is on, its control sits beside the picker.
-  const [compareAutoOpen, setCompareAutoOpen] = React.useState(false);
-  React.useEffect(() => { if (!compareModeActive) setCompareAutoOpen(false); }, [compareModeActive]);
-  const compareBlocked = isSavedRoleplayConversation(historySelection);
-  const renderCompareControl = (extra?: { compact?: boolean; autoOpenAddModels?: boolean }) => (
+  const compareFromPicker = useCompareFromPicker({
+    active: compareModeActive,
+    toggle: toggleCompareMode,
+    announce: () => setModeAnnouncement(toText(t("playground:composer.modeCompareEnabled", "Compare mode enabled."))),
+  });
+  const savedRoleplayChat = isSavedRoleplayConversation(historySelection);
+  const renderCompareControl = (extra?: { compact?: boolean; openAddModelsRequest?: number }) => (
     <CompareToggle
       featureEnabled={compareFeatureEnabled}
       active={compareModeActive}
@@ -3412,17 +3426,13 @@ export const PlaygroundForm = ({
       footerAction={compareFeatureEnabled ? {
         label: toText(t("playground:compare.withAnotherModel", "Compare with another model…")),
         // A saved role-play chat refuses Compare at Send; an option already on can still be managed.
-        disabled: compareBlocked && !compareModeActive,
-        reason: compareBlocked ? toText(t("playground:composer.tools.savedRoleplayBlocked",
+        disabled: savedRoleplayChat && !compareModeActive,
+        reason: savedRoleplayChat ? toText(t("playground:composer.tools.savedRoleplayBlocked",
           "A saved role-play chat can't send this. Start a new chat to use it.")) : undefined,
-        onClick: () => {
-          if (!compareModeActive) toggleCompareMode();
-          setCompareAutoOpen(true);
-          setModeAnnouncement(toText(t("playground:composer.modeCompareEnabled", "Compare mode enabled.")));
-        },
+        onClick: compareFromPicker.start,
       } : undefined}
     />
-    {compareModeActive ? renderCompareControl({ compact: isMobileViewport, autoOpenAddModels: compareAutoOpen }) : null}
+    {compareModeActive ? renderCompareControl({ compact: isMobileViewport, openAddModelsRequest: compareFromPicker.addModelsRequest }) : null}
     </>
   );
 
@@ -3597,39 +3607,27 @@ export const PlaygroundForm = ({
   const {
     watchlistHandoffContext,
     dismissWatchlistHandoff,
-    applyDiscussWatchlistPayload,
+    undoWatchlistRagSources,
+    startCleanChatForHandoff,
   } = useWatchlistChatHandoff({
     currentMessage: String(form.values.message || ""),
+    currentChatMode: chatMode,
+    currentRagMediaIds: ragMediaIds,
+    currentFileRetrievalEnabled: fileRetrievalEnabled,
+    activeCharacterName: selectedCharacter?.name ?? null,
+    hasChatHistory: history.length > 0,
+    draftReady,
+    homeScope,
+    handoffBoundaryRevisionRef: handoffBoundaryRevision,
+    onClearCharacter: () => void setSelectedCharacter(null),
+    onStartCleanChat: () =>
+      void startSavedChat({ clearChat, setTemporaryChat, setSelectedCharacter }),
     setChatMode,
     setRagMediaIds,
     setFileRetrievalEnabled,
     setMessageValue,
     textAreaFocus,
   });
-
-  // Seed composer when a watchlist item requests discussion
-  React.useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const payload = await getSetting(DISCUSS_WATCHLIST_PROMPT_SETTING);
-      if (cancelled || !payload) return;
-      applyDiscussWatchlistPayload(payload);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [applyDiscussWatchlistPayload]);
-
-  React.useEffect(() => {
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent).detail;
-      applyDiscussWatchlistPayload(detail);
-    };
-    window.addEventListener("tldw:discuss-watchlist", handler as any);
-    return () => {
-      window.removeEventListener("tldw:discuss-watchlist", handler as any);
-    };
-  }, [applyDiscussWatchlistPayload]);
 
   React.useEffect(() => {
     textAreaFocus();
@@ -4053,11 +4051,11 @@ export const PlaygroundForm = ({
       });
     } catch (error) {
       notificationApi.error({
-        message: t(
-          "playground:actions.followUpResearchFailed",
-          "Unable to start follow-up research.",
+        message: t("playground:actions.followUpResearch", "Follow-up Research"),
+        description: describeFollowUpResearchError(
+          error,
+          (key, { defaultValue }) => t(key, defaultValue),
         ),
-        description: error instanceof Error ? error.message : undefined,
       });
     } finally {
       followUpResearchPendingRef.current = false;
@@ -5727,7 +5725,6 @@ export const PlaygroundForm = ({
           ? t("playground:composer.toolRunDone", "Done")
           : t("playground:composer.toolRunIdle", "Idle");
   // Tools: rows grouped by how long their values last (Stage 4).
-  const savedRoleplayChat = isSavedRoleplayConversation(historySelection);
   const chatStyle = useChatStyle({
     modelId: selectedModel,
     serverChatId,
@@ -5739,7 +5736,7 @@ export const PlaygroundForm = ({
   const toolsSources = { pinned: ragPinnedResults.length, tabs: selectedDocuments.length, files: uploadedFiles.length, sourcesOnly: chatMode === "rag" };
   const toggleInteractiveResponse = () => { openUIRequestRevisionRef.current++; setOpenUIRequestMode((current) => !current); };
   const toolsRows = useComposerToolsRows({
-    hasWebSearch: !!capabilities?.hasWebSearch,
+    hasWebSearch: webSearchSupport(capsLoading, capabilities),
     webSearch,
     onToggleWebSearch: handleToggleWebSearch,
     sources: toolsSources,
@@ -5905,13 +5902,14 @@ export const PlaygroundForm = ({
         setAttachmentMenuOpen(false);
         dispatchOpenPromptSelect({ source: "attachment-menu", returnFocusSelector: "#textarea-message" });
       }}
+      onBuildFromRecipe={() => { setAttachmentMenuOpen(false); setRecipeRequest((n) => n + 1); }}
       attachmentMenuOpen={attachmentMenuOpen} onAttachmentMenuChange={handleAttachmentMenuChange} t={t} />
     <PromptSelect variant="message" hiddenTrigger selectedSystemPrompt={selectedSystemPrompt}
       systemPrompt={systemPrompt} setSystemPrompt={setSystemPrompt}
       setSelectedSystemPrompt={setSelectedSystemPrompt} setSelectedQuickPrompt={setSelectedQuickPrompt} />
   </>);
   const modelCatalogSubmitDisabledReason = composerModelsLoading && !activeImageCommand &&
-    !isSavedRoleplayConversation(historySelection)
+    !savedRoleplayChat
     ? toText(t("playground:composer.modelsLoading", "Loading models…")) : null;
   const sendControl = (
     <PlaygroundSendControl
@@ -5962,6 +5960,7 @@ export const PlaygroundForm = ({
         })
       }
       onReturnFocus={textAreaFocus}
+      recipeRequest={recipeRequest}
     />
   );
   // Beside Send while the draft has text; hidden, not unmounted, so its recipe Undo survives.
@@ -6184,6 +6183,8 @@ export const PlaygroundForm = ({
                 context={watchlistHandoffContext}
                 onReturn={(returnPath) => navigate(returnPath)}
                 onDismiss={dismissWatchlistHandoff}
+                onUndoRagSources={undoWatchlistRagSources}
+                onStartCleanChat={startCleanChatForHandoff}
               />
               {mediaHandoffConflict ? (
                 <div role="status" aria-label={t("mediaHandoff.conflictLabel", "Media handoff conflict")} className="mb-2 rounded-md border border-border bg-surface2 px-3 py-2 text-xs text-text">

@@ -373,10 +373,10 @@ vi.mock("antd", async () => {
   }
 })
 
-function renderChatPane(onRequestChat?: () => void) {
+function renderChatPane() {
   return render(
     <MemoryRouter>
-      <ChatPane onRequestChat={onRequestChat} />
+      <ChatPane />
     </MemoryRouter>
   )
 }
@@ -384,6 +384,7 @@ function renderChatPane(onRequestChat?: () => void) {
 describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockSaveWorkspaceChatSession.mockReset()
     chatOwner.generation++
     realSourcesStore = null
     Object.defineProperty(globalThis, "crypto", {
@@ -510,6 +511,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
   })
 
   it("shows a persistence failure while keeping the acknowledged answer and avoiding another Send", async () => {
+    const view = renderChatPane()
     messageOptionState.messages = [
       {
         id: "saved",
@@ -520,10 +522,13 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
       }
     ]
     messageOptionState.serverChatId = "saved-chat"
-    mockSaveWorkspaceChatSession.mockImplementationOnce(() => {
+    mockSaveWorkspaceChatSession.mockImplementation(() => {
       throw new Error("Quota exceeded")
     })
-    renderChatPane()
+    view.rerender(<MemoryRouter><ChatPane /></MemoryRouter>)
+    expect(mockSaveWorkspaceChatSession).toHaveBeenCalledWith(
+      expect.any(String), expect.objectContaining({ serverChatId: "saved-chat" }), expect.any(Object)
+    )
     expect(
       await screen.findByText(/saved chat could not be remembered for reload/)
     ).toBeVisible()
@@ -1695,24 +1700,22 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
     ).toBeInTheDocument()
   })
 
-  it("opens Chat and submits valid discuss-artifact payloads from Studio", async () => {
-    const requestChat = vi.fn()
-    renderChatPane(requestChat)
-    window.dispatchEvent(new CustomEvent("research-workspace:discuss-artifact", { detail: { content: " " } }))
-    expect(requestChat).not.toHaveBeenCalled()
-
-    window.dispatchEvent(
-      new CustomEvent("research-workspace:discuss-artifact", {
-        detail: {
-          artifactId: "artifact-123",
-          artifactType: "summary",
-          title: "Research Summary",
-          content: "Point 1\\nPoint 2"
-        }
-      })
+  it("submits a Studio discussion only once across renders", async () => {
+    const consumed = vi.fn()
+    const discussion = {
+      artifactId: "artifact-123",
+      artifactType: "summary",
+      title: "Research Summary",
+      content: "Point 1\nPoint 2"
+    }
+    const pane = () => (
+      <MemoryRouter>
+        <ChatPane discussion={discussion} onDiscussionConsumed={consumed} />
+      </MemoryRouter>
     )
-
-    expect(requestChat).toHaveBeenCalledOnce()
+    const view = render(pane())
+    view.rerender(pane())
+    expect(consumed).toHaveBeenCalledOnce()
     await waitFor(() => {
       expect(mockOnSubmit).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1725,6 +1728,7 @@ describe("ChatPane Stage 3 adaptive mode controls and settings", () => {
         message: expect.stringContaining("Point 1")
       })
     )
+    expect(mockOnSubmit).toHaveBeenCalledOnce()
   })
 
   it("exposes save-to-notes action for both user and assistant messages", () => {

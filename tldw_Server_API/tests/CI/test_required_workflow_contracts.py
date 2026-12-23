@@ -9,12 +9,23 @@ from pathlib import Path
 
 import pytest
 import yaml
+from Helper_Scripts.ci.full_suite_shards import DEFAULT_CI_FILE, load_ci_workflow
 
 
 def _load(path: str) -> dict:
+    """Parse a workflow; ci.yml comes with its shard selections from the data file merged in."""
+    if path == DEFAULT_CI_FILE:
+        return load_ci_workflow(Path("."))
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
+
+
+def test_linux312_postgres_defaults_to_official_registry_and_keeps_overrides() -> None:
+    job = _load(".github/workflows/ci.yml")["jobs"]["full-suite-linux-312-shards"]
+    assert job["services"]["postgres"]["image"] == (
+        "${{ matrix.shard.postgres_image || 'docker.io/library/postgres:18-bookworm' }}"
+    )
 
 
 def _get_step(steps: list[dict], name: str) -> dict:
@@ -221,11 +232,14 @@ def test_backend_required_type_checks_only_changed_python_files() -> None:
     workflow = _load(".github/workflows/backend-required.yml")
     steps = workflow["jobs"]["backend-required"]["steps"]
     type_step = _get_step(steps, "Type check changed backend modules")
-    assert type_step.get("continue-on-error") is True
+    assert "continue-on-error" not in type_step
+    assert type_step["if"] == "inputs.backend_changed == 'true'"
     run_script = type_step["run"]
-    assert "git diff --name-only" in run_script
-    assert "No backend Python files changed; skipping mypy." in run_script
-    assert "mypy --follow-imports=silent --ignore-missing-imports" in run_script
+    command = "python Helper_Scripts/ci/check_python_static_ratchet.py --tool mypy"
+    assert [line.strip() for line in run_script.splitlines() if command in line] == [
+        f'{command} --base "$BASE_SHA" --head "$HEAD_SHA"',
+        command,
+    ]
     assert "mypy tldw_Server_API/" not in run_script
 
 
@@ -979,6 +993,30 @@ def test_full_suite_summaries_follow_the_selected_tier() -> None:
         assert _normalize_ws(job["if"]) == _normalize_ws(wanted), summary_job
 
 
+def test_full_suite_regression_selectors_have_one_owner_per_matrix() -> None:
+    expected = {
+        "Chunking/test_code_source_spans.py": "ai-chunking-code-json-xml",
+        "Chunking/test_sentence_fallback.py": "ai-chunking-semantic-security",
+        "Chunking/test_stream_source_units.py": "ai-chunking-semantic-security",
+        "Embeddings/test_dedup_banding.py": "ai-embeddings-core",
+        "RAG_NEW/integration/test_rag_retrieval_owner.py": "rag-new-integration-core",
+        "Character_Chat/test_alias_and_history_window.py": "chat-character-legacy-core",
+        "Workflows/test_pause_wait_backoff.py": "product-workflows-engine",
+        "Workflows/test_schedule_timezone_edits.py": "product-workflows-engine",
+    }
+    for name, job in _load(".github/workflows/ci.yml")["jobs"].items():
+        if not name.startswith("full-suite-") or not name.endswith("-shards"):
+            continue
+        for path, owner in expected.items():
+            owners = [
+                shard["name"]
+                for shard in job["strategy"]["matrix"]["shard"]
+                for selector in shard["paths"].split()
+                if selector == f"tldw_Server_API/tests/{path}"
+            ]
+            assert owners == [owner], (name, path, owners)
+
+
 def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
     """Require each feature's tests to be covered once by its designated shards."""
     workflow = _load(".github/workflows/ci.yml")
@@ -1655,6 +1693,7 @@ def test_full_suite_splits_slow_chat_and_retrieval_shards() -> None:
             "tldw_Server_API/tests/Workspaces/test_workspace_job_status.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_note_edits.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_migration_creation.py",
+            "tldw_Server_API/tests/Workspaces/test_research_quick_note_links.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_research_runs.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_source_preview.py",
             "tldw_Server_API/tests/Workspaces/test_workspace_source_saved_views_api.py",

@@ -130,7 +130,9 @@ describe("history folder operations retain captured ownership", () => {
   it("a stale-account response disposes private organization data and stops further writes", async () => {
     const op = operation(); await refreshOwned(op)
     vi.mocked(api.linkKeywordToConversation).mockResolvedValue({ ok: false, status: 412, error: "Account changed" } as never)
-    await useFolderStore.getState().addKeywordToConversation("owned-chat", 9, op)
+    await expect(useFolderStore.getState().addKeywordToConversation("owned-chat", 9, op)).rejects.toMatchObject({
+      status: 412, details: { detail: { code: "request_config_scope_changed" } }
+    })
     expect(useFolderStore.getState().folders).toEqual([])
     expect(useFolderStore.getState().keywords).toEqual([])
     expect(await useFolderStore.getState().ensureKeyword("Adventure", op)).toBeNull()

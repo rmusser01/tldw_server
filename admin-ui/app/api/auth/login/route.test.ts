@@ -27,6 +27,19 @@ describe('POST /api/auth/login', () => {
     vi.useRealTimers();
   });
 
+  it('keeps the backend CSRF challenge available for browser verification', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(
+      { mfa_required: true, expires_in: 180, session_token: 'fixture' },
+      { status: 202, headers: { 'X-CSRF-Token': 'challenge' } },
+    )));
+    const { POST } = await import('./route');
+    const response = await POST(new NextRequest('http://localhost/api/auth/login', { method: 'POST' }));
+    expect(response.cookies.get('admin_mfa_csrf')).toMatchObject({
+      value: 'challenge', sameSite: 'strict', maxAge: 180,
+    });
+    expect(setJwtSessionCookies).not.toHaveBeenCalled();
+  });
+
   it('returns 504 when the upstream login request times out', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('fetch', vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
