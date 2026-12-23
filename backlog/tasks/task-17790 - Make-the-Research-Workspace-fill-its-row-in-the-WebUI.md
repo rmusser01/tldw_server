@@ -30,6 +30,8 @@ Cause: both route wrappers were flex rows, so any child without its own width sh
 Chromium, stubbed API, WebUI dev server, workspace width before -> after: 1280 px 1154 -> 1232, 1440 px 1154 -> 1392, 1920 px 1154 -> 1872 (row width each time). 390 px stays 390 and the Sources, Chat and Studio tabs switch panes. Skeleton 648 -> 1392 at 1440 px and 208 -> 390 at 390 px; error card 496 -> 1392 (now centred). Pending, unavailable and shared states look the same. No horizontal page overflow.
 Tests: the extended wrapper check failed before the fix and passes after; the desktop-layout and route-gate files pass (71). Wider ResearchWorkspace run on a heavily loaded machine: 50 failures on origin/dev and 71 with the fix. Failures present only with the fix either passed on a rerun with retries or also failed on unmodified code. No failing file imports the changed routes. Shared UI lint: 0 failures.
 Not checked in a browser: the wrapper in apps/tldw-frontend/extension/routes, which gets the same class and is covered by the wrapper test only. ADR required: no; a one-class layout fix.
+Code review (Fable, in place of Qodo and CodeRabbit): ready to merge, no critical or important findings. Followed up by viewing two more states in Chromium. At 1440 px the requested-workspace card goes from 747x807 to 1360x128 and the restore-error card from 555x807 to 1360x124; at 390 px both keep their 358 px width and shrink to their content height. The wrapper test now also requires w-full.
+TSX only, no Python scan. No documentation describes this layout. Possible follow-up from the review, not verified in a browser: option-writing-playground.tsx uses the same row wrapper around a root with no width.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -40,10 +42,10 @@ The Research Workspace, its loading skeleton and its error card now fill the pag
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
