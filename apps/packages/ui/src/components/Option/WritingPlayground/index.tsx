@@ -878,7 +878,7 @@ export const WritingPlayground = () => {
     t
   })
   const {
-    libraryOpen, setLibraryOpen,
+    libraryOpen, setLibraryOpen, closeLibraryDrawer,
     inspectorOpen, setInspectorOpen,
     activeInspectorTab, setActiveInspectorTab,
     showPromptChunks, setShowPromptChunks,
@@ -3199,6 +3199,7 @@ export const WritingPlayground = () => {
           <ManuscriptTreePanel
             isOnline={isOnline}
             onBeforeSelectNode={handleBeforeManuscriptNodeSelect}
+            onSceneSelected={closeLibraryDrawer}
           />
         ) : (
         sessionsLoading ? (<Skeleton active />) : sessionsError ? (
@@ -3222,13 +3223,17 @@ export const WritingPlayground = () => {
                 { type: "divider" },
                 { key: "delete", icon: <Trash2 className="h-4 w-4" />, label: t("option:writingPlayground.deleteSession", "Delete session"), danger: true, onClick: () => confirmDeleteSession(session) }
               ]
+              const openSession = () => {
+                handleSelectSession(session)
+                if (!isGenerating) closeLibraryDrawer()
+              }
               return (
                 <div
                   key={session.id}
                   className={`cursor-pointer rounded-md px-2 py-3 transition ${isActive ? "bg-surface-hover" : "hover:bg-surface-hover/60"}`}
                   role="button" tabIndex={0}
-                  onClick={() => handleSelectSession(session)}
-                  onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); handleSelectSession(session) } }}>
+                  onClick={openSession}
+                  onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); openSession() } }}>
                   <div className="flex w-full items-center justify-between gap-3">
                     <div className="flex flex-col">
                       <span className="text-sm font-medium text-text">{session.name}</span>
@@ -3372,7 +3377,7 @@ export const WritingPlayground = () => {
           inspectorContent={inspectorDrawerContent}>
           <div data-testid="writing-playground-topbar" className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 border-b border-border bg-surface flex-shrink-0 sm:flex-nowrap">
             <Button type="text" size="small" icon={<Menu className="h-4 w-4" />} onClick={() => setLibraryOpen((prev) => !prev)} aria-label={t("option:writingPlayground.toggleLibrary", "Toggle sessions")} className={libraryOpen ? "text-primary" : ""} />
-            <span className="min-w-0 flex-1 text-sm font-medium truncate sm:max-w-[200px] sm:flex-initial">{activeSessionName || t("option:writingPlayground.noSession", "No session")}</span>
+            <span className="min-w-16 flex-1 text-sm font-medium truncate sm:min-w-0 sm:max-w-[200px] sm:flex-initial">{activeSessionName || t("option:writingPlayground.noSession", "No session")}</span>
             <div className="hidden flex-1 sm:block" />
             <Input size="small" value={selectedModel || ""} placeholder={t("option:writingPlayground.modelPlaceholder", "e.g. gpt-4o")} onChange={(event) => { void setSelectedModel(event.target.value) }} data-testid="writing-topbar-model" className="!w-[200px]" />
             <Tooltip title={generateDisabledReason}>

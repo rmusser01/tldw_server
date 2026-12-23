@@ -161,13 +161,13 @@ describe("WritingActionBar", () => {
       const props = { generationAvailable: true, target: selectionTarget, onRequest: vi.fn() }
       const view = render(<WritingActionBar {...props} selectedPresetId="expand_sensory_detail" />)
       const row = view.getByRole("radiogroup").parentElement as HTMLElement
-      expect(row.scrollLeft).toBe(400)
+      expect(row.scrollLeft).toBe(406)
 
       view.rerender(<WritingActionBar {...props} selectedPresetId="draft_freely" />)
       expect(row.scrollLeft).toBe(310)
 
       resized()
-      expect(row.scrollLeft).toBe(220)
+      expect(row.scrollLeft).toBe(214)
     } finally {
       vi.unstubAllGlobals()
       measure.mockRestore()

@@ -67,6 +67,10 @@ export interface UseWritingInspectorPanelsDeps {
   t: TFunction
 }
 
+const isCompactLayout = () =>
+  typeof window !== "undefined" &&
+  resolveWritingLayoutMode(window.innerWidth) === "compact"
+
 export function useWritingInspectorPanels(deps: UseWritingInspectorPanelsDeps) {
   const {
     isOnline,
@@ -88,17 +92,21 @@ export function useWritingInspectorPanels(deps: UseWritingInspectorPanelsDeps) {
   } = deps
 
   // --- Panel state ---
-  const [libraryOpen, setLibraryOpen] = React.useState(true)
+  // On narrow screens the session list is a drawer that covers the draft.
+  const [libraryOpen, setLibraryOpen] = React.useState(
+    () => !(activeSessionId && isCompactLayout())
+  )
   const [inspectorOpen, setInspectorOpen] = React.useState(false)
   const [activeInspectorTab, setActiveInspectorTab] =
     React.useState<InspectorTabKey>("sampling")
 
-  // On narrow screens the session list is a drawer that covers the draft.
+  const closeLibraryDrawer = React.useCallback(() => {
+    if (isCompactLayout()) setLibraryOpen(false)
+  }, [])
+
   React.useEffect(() => {
-    if (activeSessionId && resolveWritingLayoutMode(window.innerWidth) === "compact") {
-      setLibraryOpen(false)
-    }
-  }, [activeSessionId])
+    if (activeSessionId) closeLibraryDrawer()
+  }, [activeSessionId, closeLibraryDrawer])
 
   // --- Token inspector ---
   const [tokenCountResult, setTokenCountResult] =
@@ -643,7 +651,7 @@ export function useWritingInspectorPanels(deps: UseWritingInspectorPanelsDeps) {
 
   return {
     // panel state
-    libraryOpen, setLibraryOpen,
+    libraryOpen, setLibraryOpen, closeLibraryDrawer,
     inspectorOpen, setInspectorOpen,
     activeInspectorTab, setActiveInspectorTab,
     showPromptChunks, setShowPromptChunks,

@@ -144,10 +144,11 @@ export function WritingActionBar({
       if (!item) return
       const rowBox = row.getBoundingClientRect()
       const itemBox = item.getBoundingClientRect()
-      if (itemBox.left < rowBox.left) {
-        row.scrollLeft -= rowBox.left - itemBox.left
-      } else if (itemBox.right > rowBox.right) {
-        row.scrollLeft += itemBox.right - rowBox.right
+      const inset = 6 // row padding plus Segmented padding, so outlines show
+      if (itemBox.left < rowBox.left + inset) {
+        row.scrollLeft -= rowBox.left + inset - itemBox.left
+      } else if (itemBox.right > rowBox.right - inset) {
+        row.scrollLeft += itemBox.right - (rowBox.right - inset)
       }
     }
     showSelected()
