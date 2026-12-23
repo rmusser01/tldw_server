@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -10,6 +11,7 @@ from tldw_Server_API.app.core.Jobs import admin_operations
 from tldw_Server_API.app.core.Jobs.manager import JobCancellationTooLate, JobManager
 from tldw_Server_API.app.core.Jobs.operations.resource import ResourceAdmissionStore
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAttempt
+from tldw_Server_API.app.core.Sharing.shared_workspace_clone_operations import CLONE_DOMAIN, CLONE_JOB_TYPE, CLONE_QUEUE
 from tldw_Server_API.app.core.workspace_vector_contract import DOMAIN
 from tldw_Server_API.tests.Jobs.test_jobs_resource_admission_sqlite import snapshot, sql
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import acquire, admit, vector_manager  # noqa: F401
@@ -32,6 +34,21 @@ def _state(manager: JobManager, job_uuid: str) -> tuple[str, str]:
 def _identity(attempt: ResourceAttempt) -> dict[str, str]:
     """Carry the actual acquired lease and UUID even on denied operations."""
     return {"worker_id": attempt.worker_id, "lease_id": attempt.lease_id, "expected_uuid": attempt.job_uuid}
+
+
+def test_snapshot_ignores_only_the_app_clone_sweep(
+    vector_manager: JobManager, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The comparisons below tolerate the fixture app's own sweep and no other one."""
+    jm = vector_manager
+    monkeypatch.setenv("JOBS_DB_PATH", str(tmp_path / "vectors.db"))  # SQLite events go to the default database.
+    before = snapshot(jm)
+    jm.integrity_sweep(fix=True, domain=CLONE_DOMAIN, queue=CLONE_QUEUE, job_type=CLONE_JOB_TYPE)
+    assert sql(jm, "SELECT 1 FROM job_events WHERE event_type='jobs.integrity_sweep'", rows=True)
+    assert snapshot(jm) == before
+    jm.integrity_sweep(fix=True, domain=DOMAIN)
+    (extra,) = snapshot(jm)["job_events"]
+    assert extra["event_type"] == "jobs.integrity_sweep"
 
 
 def test_terminal_attempts_are_not_generic_retry_consent(
