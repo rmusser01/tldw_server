@@ -194,6 +194,10 @@ class WorkspaceStore:
             "UPDATE workspace_comparison_heads SET run_id=NULL, revision=revision+1 WHERE owner_id=? AND workspace_id=?",
             (self._ctx.owner_user_id, workspace_id),
         )
+        conn.execute(
+            "DELETE FROM workspace_comparison_candidates WHERE owner_id=? AND workspace_id=?",
+            (self._ctx.owner_user_id, workspace_id),
+        )
 
     def _invalidate_claim_reviews(self, conn: Any, workspace_id: str, artifact_id: str | None = None) -> None:
         """Fence pending checks and clear approval on a new version or soft deletion."""

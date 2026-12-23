@@ -16,7 +16,11 @@ from uuid import uuid4
 from loguru import logger
 
 from ..Claims_Extraction import artifact_verification as verifier
-from ..Claims_Extraction.claims_engine import _claims_local_nli_enabled
+from ..Claims_Extraction.claims_engine import (
+    HybridClaimVerifier,
+    _claims_local_nli_enabled,
+    _resolve_claims_json_parse_mode,
+)
 from ..Claims_Extraction.output_parser import coerce_llm_response_text, resolve_claims_response_format
 from ..exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from ..LLM_Calls.structured_output import StructuredOutputParseError, parse_first_json_container
@@ -64,6 +68,12 @@ _NO_LIMITATION = re.compile(
     re.IGNORECASE,
 )
 _REFUSED = (LLMPolicyRefusal, LLMQuotaExceededError)
+
+
+class _SearchFailed(Exception):
+    """The provider failed while one source was searched. The cause is the provider's own error."""
+
+
 _TEXT_FIELDS = ("assertion", "magnitude", "limitations")
 _SCOPE_ANSWER = {
     "type": "object",
@@ -197,7 +207,8 @@ def _known(value: Any) -> str | None:
 def _limitations(value: Any) -> str | None:
     """Keep a caveat, marked where it was cut. Dropping one would overstate the finding."""
     text = _clean(value) if isinstance(value, str) else ""
-    if _NO_LIMITATION.fullmatch(text):
+    # Placeholders are short. The pattern takes quadratic time on a long line of dashes.
+    if len(text) <= 200 and _NO_LIMITATION.fullmatch(text):
         return None
     return text if len(text) <= MAX_LIMITATIONS else text[: MAX_LIMITATIONS - 1] + "…"
 
@@ -210,10 +221,12 @@ class _Candidate:
     anchors: dict[str, tuple[tuple[int, int], ...]]
 
     def covers(self, other: _Candidate) -> bool:
-        """The same finding with at least as much scope."""
+        """The same finding with at least as much scope and the same caveat, if it has one."""
         mine, theirs = self.position, other.position
-        return _statement(mine).casefold() == _statement(theirs).casefold() and all(
-            getattr(theirs.scope, name) in (None, getattr(mine.scope, name)) for name in DIMENSIONS
+        return (
+            _statement(mine).casefold() == _statement(theirs).casefold()
+            and theirs.limitations in (None, mine.limitations)
+            and all(getattr(theirs.scope, name) in (None, getattr(mine.scope, name)) for name in DIMENSIONS)
         )
 
 
@@ -251,8 +264,9 @@ def _places(excerpt: str, start: int, quote: Any) -> tuple[tuple[int, int], ...]
     words = quote.split() if isinstance(quote, str) and len(quote) <= CONTEXT else []
     if not words:
         return ()
-    before = r"(?<!\w)" if re.match(r"\w", words[0]) else ""
-    after = r"(?!\w)" if re.search(r"\w$", words[-1]) else ""
+    # "5 mg" is not in "1.5 mg", and "1" is not in "1.5".
+    before = r"(?<!\w)(?<!\d[.,])" if re.match(r"\w", words[0]) else ""
+    after = r"(?!\w)(?![.,]\d)" if re.search(r"\w$", words[-1]) else ""
     pattern = before + r"\s+".join(map(re.escape, words)) + after
     found = re.finditer(pattern, excerpt, re.IGNORECASE)
     return tuple((start + m.start(), start + m.end()) for m in found if m.end() - m.start() <= CONTEXT)
@@ -324,17 +338,22 @@ async def _search(key: str, item: Evidence, question: str, scope: Scope, ask: An
 
     def read(start: int, excerpt: str) -> tuple[list[_Candidate], bool]:
         prompt = json.dumps({"question": question, "scope": asdict(scope), "excerpt": excerpt}, ensure_ascii=False)
-        reply = ask(
-            item.provider,
-            "",
-            prompt,
-            None,
-            _SYSTEM,
-            temp=temperature,
-            model_override=item.model,
-            response_format=response_format,
-            max_tokens=MAX_REPLY_TOKENS,
-        )
+        try:
+            reply = ask(
+                item.provider,
+                "",
+                prompt,
+                None,
+                _SYSTEM,
+                temp=temperature,
+                model_override=item.model,
+                response_format=response_format,
+                max_tokens=MAX_REPLY_TOKENS,
+            )
+        except _REFUSED:
+            raise
+        except Exception as exc:
+            raise _SearchFailed from exc
         return _read_reply(reply, key, question, scope, start, excerpt)
 
     # ponytail: one window at a time. Run them concurrently under the Jobs limits if long sources prove slow.
@@ -408,6 +427,17 @@ async def _verify(item: Evidence, found: list[_Candidate], ask: Any) -> list[_Ca
     ]
 
 
+def _has_verdict(reply: Any) -> bool:
+    """Whether the judge really answered."""
+    try:
+        HybridClaimVerifier._parse_judge_payload(
+            coerce_llm_response_text(reply), parse_mode=_resolve_claims_json_parse_mode()
+        )
+    except StructuredOutputParseError:
+        return False
+    return True
+
+
 async def _confirm_scope(
     item: Evidence, candidate: _Candidate, ask: Any, limit: asyncio.Semaphore, stopped: asyncio.Event
 ) -> Position:
@@ -427,16 +457,12 @@ async def _confirm_scope(
         claim_text = (
             f"Finding: {_statement(position)}\nThe {label} for this finding is {getattr(position.scope, name)}."
         )
-        failed = False
+        replies: list[Any] = []
 
         def tracked(*args: Any, **kwargs: Any) -> Any:
-            """The engine turns a provider failure into an ordinary unverified answer. Remember it."""
-            nonlocal failed
-            try:
-                return ask(*args, **kwargs)
-            except Exception:
-                failed = True
-                raise
+            """The engine reports a timeout, throttling or an unreadable reply as unverified. Keep what came back."""
+            replies.append(ask(*args, **kwargs))
+            return replies[-1]
 
         async with limit:
             if stopped.is_set() or len(claim_text) > verifier._MAX_TEXT_CHARS_BY_ARTIFACT[KIND]:
@@ -453,9 +479,16 @@ async def _confirm_scope(
             if type(first) is int and type(last) is int and 0 <= first < last <= len(part):
                 span = {"start_offset": start + first, "end_offset": start + last}
                 quoted.append({"doc_id": document.id, "snippet": part[first:last], **span})
-        # Quoting only the finding says nothing about its scope.
-        kept = {ref for ref in item.passages(quoted) if ref.start < place[1] and place[0] < ref.end}
-        return tuple(sorted(kept, key=lambda ref: ref.start)) or ("not_checked" if failed else "not_confirmed")
+        # Quoting only the finding says nothing about its scope. Compare words, not places: the engine reports the
+        # first place it finds a quote, and the scope words may be repeated.
+        wording, value = text[place[0] : place[1]], getattr(position.scope, name)
+
+        def words_it(ref: Passage) -> bool:
+            said = text[ref.start : ref.end]
+            return _numbers(value) <= _numbers(said) and bool(_places(said, 0, wording) or _places(wording, 0, said))
+
+        kept = sorted({ref for ref in item.passages(quoted) if words_it(ref)}, key=lambda ref: ref.start)
+        return tuple(kept) or ("not_confirmed" if any(map(_has_verdict, replies)) else "not_checked")
 
     async with asyncio.TaskGroup() as group:
         tasks = {name: group.create_task(confirm(name, places)) for name, places in candidate.anchors.items()}
@@ -474,9 +507,9 @@ def _with_gaps(position: Position, gaps: dict[str, Gap], support: tuple = ()) ->
     )
 
 
-def _note_refusal(exc: Exception, stopped: asyncio.Event) -> None:
+def _note_refusal(exc: BaseException | None, stopped: asyncio.Event) -> None:
     """A spent quota ends every later call. A policy refusal concerns only the text it was given."""
-    logger.warning("Comparison model call refused: {}", type(exc).__name__)
+    logger.warning("Comparison model call failed: {}", type(exc).__name__)
     if isinstance(exc, LLMQuotaExceededError):
         stopped.set()
 
@@ -502,17 +535,17 @@ async def extract_positions(selection: Selection, question: str, scope: Scope, *
             found, complete = await _search(key, item, question, scope, ask)
             kept = [c for c in found if len(_statement(c.position)) <= max_text][:share]
             checked += [(item, c) for c in await _verify(item, kept, ask)]
-        except _REFUSED as exc:
-            # One refused source must not cost the owner the others.
+        except (*_REFUSED, _SearchFailed) as exc:
+            # One source must not cost the owner the others.
             refusal = exc
-            _note_refusal(exc, stopped)
+            _note_refusal(exc.__cause__ if isinstance(exc, _SearchFailed) else exc, stopped)
             searches.append(Search(key, "incomplete"))
             continue
         omitted = len(found) - len(kept)
         state: SearchState = "found" if kept else "no_position"
         searches.append(Search(key, state if complete and not omitted else "incomplete", omitted))
     if refusal and all(search.state == "incomplete" for search in searches) and not checked:
-        raise refusal
+        raise (refusal.__cause__ if isinstance(refusal, _SearchFailed) else None) or refusal
 
     # Scope matters only for pairs of supported findings, so spend no calls on the rest. The local entailment model
     # would score each excerpt alone and could accept another study's scope, so it cannot do this check.

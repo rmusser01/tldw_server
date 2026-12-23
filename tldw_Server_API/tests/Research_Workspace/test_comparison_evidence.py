@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -127,6 +128,15 @@ def test_direction_and_magnitude(directions, magnitudes, label):
         for source, direction, magnitude in zip("ab", directions, magnitudes, strict=True)
     )
     assert compare(left, right).label == label
+
+
+@pytest.mark.parametrize(("left", "right"), [("mW", "MW"), ("mM", "MM")])
+def test_units_that_differ_only_in_case_are_never_assumed_equal(left, right):
+    a = _position("a", scope=replace(SCOPE, unit=left))
+    b = _position("b", "decrease", scope=replace(SCOPE, unit=right))
+    assert (compare(a, b).label, compare(a, b).unknown) == ("unresolved", ("unit",))
+    same = (_position("a", magnitude=f"5 {left}"), _position("b", magnitude=f"5 {right}"))
+    assert compare(*same).label == "unresolved"
 
 
 def test_scope_text_ignores_case_and_spacing_only():
@@ -915,3 +925,113 @@ async def test_requests_carry_only_the_attributed_excerpt_as_data(selection, jud
     assert [s["excerpt"] for s in sent] == [selection.rows[1]["content"], selection.rows[2]["content"]]
     assert all(set(s) == {"question", "scope", "excerpt"} for s in sent)
     assert "PRIVATE" not in "".join(ask.prompts)
+
+
+# Findings from the Stage 2 review
+
+
+def _only(**scope):
+    return replace(Scope(**dict.fromkeys(DIMENSIONS, NOT_APPLICABLE)), **scope)
+
+
+@pytest.mark.asyncio
+async def test_the_tail_of_a_decimal_is_not_the_number(selection, judge):
+    for mid, text in ((1, "Pain rose at a dose of 1.5 mg daily."), (2, "Pain fell at a dose of 5 mg daily.")):
+        selection.rows[mid]["content"] = text
+    judge.scope_reply = _quoting("5 mg")
+    answers = {
+        "left": _reply(_item("increase", assertion="Pain rose.", method="5 mg")),
+        "right": _reply(_item("decrease", assertion="Pain fell.", method="5 mg")),
+    }
+    result = await _extract(selection, answers, judge, _only(method="5 mg"))
+    assert [p.scope.method for p in result.positions] == [None, "5 mg"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quoted", ["staff output", "trial of staff", "2025 trial"])
+async def test_the_judge_must_quote_the_words_that_give_the_value(selection, judge, quoted):
+    for mid, text in ((1, "In the 2025 trial of staff output rose."), (2, "In the 2025 trial of staff output fell.")):
+        selection.rows[mid]["content"] = text
+    judge.scope_reply = _quoting(quoted)
+    said = _said("2025", "In the 2025 trial of staff")
+    answers = {"left": _reply(_item("increase", period=said)), "right": _reply(_item("decrease", period=said))}
+    result = await _extract(selection, answers, judge, _only(period="2025"))
+    assert {p.scope.period for p in result.positions} == {"2025" if "2025" in quoted else None}
+
+
+@pytest.mark.asyncio
+async def test_scope_words_may_repeat_close_together(selection, judge):
+    """The engine reports the first place it finds the quoted words, not the one nearest the finding."""
+    for mid, end in ((1, "output rose."), (2, "output fell.")):
+        selection.rows[mid]["content"] = f"We studied nurses. In wards, nurses recorded that {end}"
+    judge.reply = lambda doc_id, claim, excerpt: _verdict(
+        "supported", {"doc_id": doc_id, "snippet": excerpt[excerpt.index("output") :]}
+    )
+    judge.scope_reply = _quoting("nurses")
+    answers = {
+        "left": _reply(_item("increase", population="nurses")),
+        "right": _reply(_item("decrease", population="nurses")),
+    }
+    result = await _extract(selection, answers, judge, _only(population="nurses"))
+    assert {p.scope.population for p in result.positions} == {"nurses"}
+    assert [r.label for r in relate(result.positions).relations] == ["direct_conflict"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["unreadable", "timeout", "throttled"])
+async def test_a_check_without_a_verdict_is_not_a_refusal(selection, judge, monkeypatch, problem):
+    if problem == "timeout":
+        monkeypatch.setattr(claims_engine, "CLAIMS_PROVIDER_CALL_TIMEOUT_SECONDS", 0.5)
+
+    def reply(claim, excerpts):
+        if problem == "timeout":
+            time.sleep(1.5)
+        return "Sorry, I cannot do that."
+
+    if problem == "throttled":
+        calls = []
+
+        def throttle(**options):
+            calls.append(1)
+            return (True, "unhealthy") if len(calls) > 2 else (False, None)  # The two findings come first.
+
+        monkeypatch.setattr(claims_engine, "should_throttle_claims_provider", throttle)
+    judge.scope_reply = reply
+    result = await _extract(selection, OPPOSED, judge, ONLY_POPULATION)
+    assert [p.status for p in result.positions] == ["verified", "verified"]
+    assert {p.scope_gaps for p in result.positions} == {(("population", "not_checked"),)}
+
+
+@pytest.mark.asyncio
+async def test_a_repeated_finding_keeps_its_caveat(selection, judge):
+    caveat = "Only 12 people took part."
+    answers = {**OPPOSED, "left": _reply(_item("increase"), _item("increase", limitations=caveat), _item("increase"))}
+    result = await _extract(selection, answers, judge)
+    assert [p.limitations for p in result.positions if p.source_id == "left"] == [caveat]
+
+
+def test_a_long_rule_line_is_read_quickly():
+    """This took 20 seconds and held the interpreter while it ran."""
+    started = time.perf_counter()
+    assert evidence._limitations("-" * 32_000 + "x")
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["one", "all"])
+async def test_a_provider_failure_costs_only_its_own_source(selection, judge, failing):
+    full = _model(selection, OPPOSED, judge)
+
+    def ask(endpoint, data, prompt, key, system, *args, **kwargs):
+        if system == evidence._SYSTEM and (failing == "all" or "Trainee" in prompt):
+            raise ConnectionError("reset")
+        return full(endpoint, data, prompt, key, system, *args, **kwargs)
+
+    run = evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask)
+    if failing == "all":
+        with pytest.raises(ConnectionError):
+            await run
+        return
+    result = await run
+    assert [p.source_id for p in result.positions] == ["left"]
+    assert [s.state for s in result.searches] == ["found", "incomplete"]

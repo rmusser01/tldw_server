@@ -15,7 +15,7 @@ from ..RAG.rag_service.types import VerificationStatus
 from .claim_ledger import Digest, Identifier, InvalidReview, Source, require_uuid
 from .disagreements import DIMENSIONS, DIRECTIONS, NOT_APPLICABLE, Gap, Label, Position, Relation, Scope, relate
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 1  # A new version must still read the question and note of older runs, or reruns lose them.
 MAX_QUESTION = 1000
 _STRICT = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
@@ -28,6 +28,8 @@ def _uuid(value: str) -> str:
 Uuid = Annotated[str, AfterValidator(_uuid)]
 # Rust's regex engine runs this in linear time. PostgreSQL text cannot hold a null byte.
 _WORDS = r"^[^\x00]*[^\s\x00][^\x00]*$"
+# Findings answer the question with single spaces, so the request holds the same text.
+Question = Annotated[str, Field(max_length=MAX_QUESTION, pattern=_WORDS), AfterValidator(lambda q: " ".join(q.split()))]
 Reason = Annotated[str, Field(max_length=1000, pattern=_WORDS)]
 
 CoverageState = Literal["usable", "duplicate", "empty", "unavailable", "unsupported", "over_budget"]
@@ -60,16 +62,20 @@ class Manifest:
         if len(set(asked)) != len(asked) or usable != [source.source_id for source in self.sources]:
             raise InvalidReview("Coverage must account for every requested source once.")
 
+    def content(self) -> Manifest:
+        """The same documents without link versions, which also move when a source is only reordered or reviewed."""
+        return replace(self, sources=tuple(replace(source, association_version=1) for source in self.sources))
+
     def same_inputs(self, other: Manifest) -> bool:
         """A later policy marks an old result as outdated. It does not take the result away."""
-        return replace(self, policy_digest=other.policy_digest) == other
+        return replace(self, policy_digest=other.policy_digest).content() == other.content()
 
 
 @dataclass(frozen=True, config=_STRICT)
 class Request:
     """One owner question about one selection. All of it goes into the replay fingerprint."""
 
-    question: Annotated[str, Field(max_length=MAX_QUESTION, pattern=_WORDS)]
+    question: Question
     scope: Scope
     manifest: Manifest
 
@@ -234,10 +240,10 @@ class Undo(_Explained):
 
 @dataclass(frozen=True, kw_only=True, config=_STRICT)
 class SettlementNote(_Edit):
-    """Replace the owner's note about what would settle the question."""
+    """Replace the owner's note about what would settle the question. A blank text removes it."""
 
     kind: Literal["settlement_note"] = "settlement_note"
-    text: Annotated[str, Field(max_length=2000, pattern=_WORDS)]
+    text: Annotated[str, Field(max_length=2000, pattern=r"^[^\x00]*$")]
 
 
 Edit = Split | Merge | Relabel | Dismiss | Undo | SettlementNote
@@ -253,7 +259,7 @@ def correct(machine: Machine, view: View, edit: Edit, actor: str) -> View:
     if isinstance(edit, Undo):
         raise InvalidReview("Undo needs the comparison's history.")
     if isinstance(edit, SettlementNote):
-        return replace(view, note=Note(edit.text, actor))
+        return replace(view, note=Note(edit.text, actor) if edit.text.strip() else None)
     if isinstance(edit, Relabel):
         first, second = sorted(edit.position_ids)
         pair = (first, second)

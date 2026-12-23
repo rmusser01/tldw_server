@@ -1,7 +1,7 @@
 ---
 id: TASK-17058
 title: Decide how much of a document the position judge sees
-status: In Progress
+status: Done
 created_date: 2026-12-22 21:31
 dependencies:
 - TASK-17057
@@ -10,7 +10,7 @@ labels:
 - studio
 references:
 - Docs/superpowers/plans/2026-12-17-disagreement-explorer.md
-updated_date: 2026-12-22 23:11
+updated_date: 2026-12-23 00:29
 ---
 
 ## Description
@@ -36,6 +36,7 @@ The owner chose separate passages on 2026-12-22. Extraction returns a value and 
 
 <!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
 Tests first on the real engine with only model replies faked. 128 tests pass in the two Explorer files. Flashcard and table verification are unchanged. Remaining limit: scope must be stated in the same 24,000 character window as its finding. No real model was called.
+An independent review found cases where a detail passed on a quote that only repeated the finding, and where missing, refused and unchecked looked the same. Fixed in the Stage 2 commit: the judge must quote the scope words, every number in the value must be in the quote, and scope_gaps records why each unknown is unknown. 162 tests pass in the two Explorer files. Still open: which missing details may block a conflict (TASK-17734) and scope stated far from its finding (TASK-17735).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
@@ -46,10 +47,10 @@ Each scope detail is confirmed by its own passage, judged beside the finding it 
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

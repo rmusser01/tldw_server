@@ -8,7 +8,7 @@ portable file is one. No transaction stays open across a model call.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -53,6 +53,7 @@ MAX_RESULT_BYTES = 4 * 1024 * 1024
 _EXTRACTION, _MACHINE = TypeAdapter(Extraction), TypeAdapter(Machine)
 _REQUEST, _VIEW = TypeAdapter(Request), TypeAdapter(View)
 _KEY = "owner_id=? AND workspace_id=? AND comparison_id=?"
+_EXACT = f"{_KEY} AND operation_id=? AND job_uuid=? AND attempt_id=? AND completion_digest=? AND candidate_digest=?"
 
 
 class ComparisonStore(OwnerStore):
@@ -284,7 +285,8 @@ class ComparisonStore(OwnerStore):
         """Record the exact request before Jobs admission. Without a target it opens a new comparison."""
         require_uuid(operation_id)
         address = [target.workspace_id, target.comparison_id, target.revision] if target else []
-        fingerprint = digest(canonical(["run", workspace_id, address, asdict(request)]))
+        asked = replace(request, manifest=request.manifest.content())
+        fingerprint = digest(canonical(["run", workspace_id, address, asdict(asked)]))
         with self.db.savepoint_transaction() as conn:
             self._workspace(conn, workspace_id)
             self._sources(conn, workspace_id, request.manifest)
@@ -364,10 +366,18 @@ class ComparisonStore(OwnerStore):
             saved.outcome
             or saved.failure
             or datetime.now(timezone.utc) >= saved.expires
-            or saved.request.manifest != current
+            or saved.request.manifest.content() != current.content()
             or saved.revision != head["revision"]
         ):
             raise ReviewConflict
+
+    @staticmethod
+    def _candidate(conn: Any, key: tuple[str, str, str], operation_id: str, done: Completion) -> Any:
+        """The staged result of exactly this attempt."""
+        return conn.execute(
+            f"SELECT findings_json FROM workspace_comparison_candidates WHERE {_EXACT}",  # nosec B608 -- constant key.
+            (*key, operation_id, *vars(done).values()),
+        ).fetchone()
 
     @owns_chacha_checkouts
     def stage(self, op: Reservation, attempt: Attempt, extraction: Extraction, current: Manifest) -> Completion:
@@ -387,9 +397,13 @@ class ComparisonStore(OwnerStore):
             conn.execute(
                 """INSERT INTO workspace_comparison_candidates
                    (owner_id, workspace_id, comparison_id, operation_id, job_uuid, attempt_id, completion_digest,
-                    candidate_digest, findings_json, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                    candidate_digest, findings_json, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT DO NOTHING""",
                 (*key, op.operation_id, *vars(done).values(), raw, saved.expires.isoformat()),
             )
+            # A worker may repeat its own step. It may not swap the result of an attempt.
+            if not self._candidate(conn, key, op.operation_id, done):
+                raise ReviewConflict
         return done
 
     @owns_chacha_checkouts
@@ -397,22 +411,18 @@ class ComparisonStore(OwnerStore):
         """Publish exactly one finished attempt, unless the owner changed something first."""
         proof = tuple(vars(done).values())
         match = f"{_KEY} AND operation_id=?"
-        exact = f"{match} AND job_uuid=? AND attempt_id=? AND completion_digest=? AND candidate_digest=?"
         with self.db.savepoint_transaction() as conn:
             key, head, saved = self._pending(conn, op, done, current)
             if saved.outcome:
                 same = conn.execute(
-                    f"SELECT 1 FROM workspace_comparison_runs WHERE {exact}",  # nosec B608 -- constant key.
+                    f"SELECT 1 FROM workspace_comparison_runs WHERE {_EXACT}",  # nosec B608 -- constant key.
                     (*key, op.operation_id, *proof),
                 ).fetchone()
                 if not same:
                     raise ReviewConflict
                 return self._receipt(conn, key, saved.outcome)
             self._require_open(head, saved, current)
-            row = conn.execute(
-                f"SELECT findings_json FROM workspace_comparison_candidates WHERE {exact}",  # nosec B608 -- constant key.
-                (*key, op.operation_id, *proof),
-            ).fetchone()
+            row = self._candidate(conn, key, op.operation_id, done)
             if not row or digest(row["findings_json"]) != done.candidate_digest:
                 raise ReviewConflict
             machine = first_view(saved.request, _EXTRACTION.validate_json(row["findings_json"]))

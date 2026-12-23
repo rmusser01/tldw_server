@@ -89,8 +89,12 @@ def classify(*, grounded: bool, differences: tuple[str, ...], unknown: tuple[str
     return "direct_conflict" if opposite else "agreement"
 
 
+def _exact_text(value: str) -> str:
+    return re.sub(r"\s*(?:\bper ?cent\b|%)", "%", " ".join(value.split()), flags=re.IGNORECASE)
+
+
 def _same_text(value: str) -> str:
-    return re.sub(r"\s*(?:\bper ?cent\b|%)", "%", " ".join(value.casefold().split()))
+    return _exact_text(value).casefold()
 
 
 def _proven(position: Position, name: str) -> str | None:
@@ -119,7 +123,7 @@ def _opposite(left: Position, right: Position) -> bool | None:
         return None
     if pair <= {"yes", "no", "no_change"}:
         return False
-    same_size = left.magnitude and right.magnitude and _same_text(left.magnitude) == _same_text(right.magnitude)
+    same_size = left.magnitude and right.magnitude and _exact_text(left.magnitude) == _exact_text(right.magnitude)
     return False if same_size else None
 
 
@@ -135,6 +139,8 @@ def compare(left: Position, right: Position) -> Relation:
                 unknown.append(name)
         elif _same_text(a) != _same_text(b):
             differences.append(name)
+        elif name == "unit" and _exact_text(a) != _exact_text(b):
+            unknown.append(name)  # mW and MW are a billion apart, but "Percent" is only a spelling.
     opposite = _opposite(left, right)
     if left.source_id == right.source_id:
         reason = "same_source"

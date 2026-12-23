@@ -62,6 +62,7 @@ _POSTGRES_TOOL_ENV = frozenset({"PGPASSWORD", "PGSSLMODE", "PGSSLROOTCERT", "PGC
 _POSTGRES_LEGACY_AUTH_ENV = frozenset({"PGSSLCERT", "PGSSLKEY", "PGPASSFILE"})
 # Saved claim checks and comparisons, with the column that names the current one. A restore can bring back other
 # sources than the ones they were checked against, so it closes them and the owner runs them again (ADR-348, ADR-349).
+# Their revision jumps to the current time, because the replaced history already used the next numbers.
 _CHECKED_RESULTS = {"workspace_claim_ledgers": "current_run_id", "workspace_comparison_heads": "run_id"}
 
 
@@ -69,22 +70,30 @@ def _close_checked_results(target: sqlite3.Connection) -> None:
     """Close every saved check in a restored SQLite file, and refuse any run that was still pending."""
     for table, current in _CHECKED_RESULTS.items():
         if target.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone():
-            target.execute(f"UPDATE {table} SET {current} = NULL, revision = revision + 1")  # nosec B608 -- constants
+            target.execute(
+                f"UPDATE {table} SET {current} = NULL, "  # nosec B608 -- constants
+                "revision = MAX(revision + 1, CAST(strftime('%s', 'now') AS INTEGER))"
+            )
     target.commit()
 
 
 def _close_checked_results_sql() -> str:
     """The same for PostgreSQL, in one transaction. Owner policies also bind the restoring role, so lift them inside it."""
-    steps = "".join(
-        f"""
-        IF to_regclass('{table}') IS NOT NULL THEN
-            ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY;
-            UPDATE {table} SET {current} = NULL, revision = revision + 1;
-            ALTER TABLE {table} FORCE ROW LEVEL SECURITY;
-        END IF;"""  # nosec B608 -- constants
-        for table, current in _CHECKED_RESULTS.items()
-    )
-    return f"DO $$ BEGIN{steps} END $$"
+    names = ", ".join(f"('{table}', '{current}')" for table, current in _CHECKED_RESULTS.items())
+    return f"""DO $$
+    DECLARE item record;
+    BEGIN
+        FOR item IN
+            SELECT c.oid::regclass AS name, v.current FROM (VALUES {names}) AS v(name, current)
+            JOIN pg_catalog.pg_class c ON c.relname = v.name AND c.relkind = 'r'
+        LOOP
+            EXECUTE format('ALTER TABLE %s NO FORCE ROW LEVEL SECURITY', item.name);
+            EXECUTE format(
+                'UPDATE %s SET %I = NULL, revision = GREATEST(revision + 1, extract(epoch FROM now())::bigint)',
+                item.name, item.current);
+            EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', item.name);
+        END LOOP;
+    END $$"""  # nosec B608 -- constants
 
 
 def _refuse_sqlite_preference_state(connection: sqlite3.Connection) -> None:
@@ -188,7 +197,13 @@ def _copy_sqlite_database_via_backup(
                 target.rollback()
             _backup_sqlite_pages(source, target, timeout)
             if require_target_exclusive_lock:
-                _close_checked_results(target)
+                try:
+                    _close_checked_results(target)
+                except sqlite3.Error as exc:
+                    raise sqlite3.OperationalError(
+                        "the data was restored, but its saved claim checks and comparisons are still open; "
+                        "stop active clients and restore again"
+                    ) from exc
 
 
 def _backup_sqlite_pages(source: sqlite3.Connection, target: sqlite3.Connection, timeout: float) -> None:

@@ -1,6 +1,7 @@
 """Private comparison storage exercised with native workspaces and real database transactions (ADR-349)."""
 
 import shutil
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
@@ -245,7 +246,7 @@ def _bad_edits(draft):
         "foreign pair": lambda: Relabel(position_ids=(a, other), label="agreement", **_why()),
         "unknown label": lambda: Relabel(position_ids=pair, label="refuted", **_why()),
         "same label": lambda: Relabel(position_ids=pair, label=draft.machine.relations[0].label, **_why()),
-        "empty note": lambda: SettlementNote(text=" ", operation_id=str(uuid4())),
+        "null note": lambda: SettlementNote(text="a\x00", operation_id=str(uuid4())),
         "long note": lambda: SettlementNote(text="x" * 2001, operation_id=str(uuid4())),
     }
 
@@ -302,6 +303,18 @@ def test_a_failed_write_leaves_no_trace_and_only_one_writer_wins(library, monkey
     assert (now.revision, now.run_id) == (draft.revision + 1, winner.run_id)
 
 
+def test_the_owner_can_remove_a_note_that_a_new_run_kept(local):
+    store = local.workspace_store.comparisons
+    draft = _installed(store)
+    store.apply(draft, SettlementNote(text="A larger trial.", operation_id=str(uuid4())), _manifest())
+    draft = store.read("real", draft.comparison_id, _manifest())
+    store.install(*_staged(store, target=draft), _manifest())
+    draft = store.read("real", draft.comparison_id, _manifest())
+    assert draft.note.text == "A larger trial."
+    store.apply(draft, SettlementNote(text=" ", operation_id=str(uuid4())), _manifest())
+    assert store.read("real", draft.comparison_id, _manifest()).note is None
+
+
 # Installing results
 
 
@@ -352,6 +365,53 @@ def test_a_request_replays_and_an_operation_id_has_one_meaning(local):
     draft = _installed(store)
     with pytest.raises(ReviewConflict):
         store.apply(draft, replace(_split(draft), operation_id=key), _manifest())
+
+
+def test_spacing_in_the_question_does_not_matter(local):
+    """The findings answer the question with single spaces, so the request must hold the same text."""
+    draft = _installed(local.workspace_store.comparisons, request=_request(question=" How did  output\nchange? "))
+    assert draft.machine.request.question == QUESTION
+
+
+def test_staging_the_same_attempt_again_returns_the_same_result(local):
+    store = local.workspace_store.comparisons
+    request, found = _request(), _extraction()
+    op, done = _staged(store, request, found)
+    attempt = Attempt(done.job_uuid, done.attempt_id, done.completion_digest)
+    assert store.stage(op, attempt, found, request.manifest) == done
+    with pytest.raises(ReviewConflict):
+        store.stage(op, attempt, _extraction(), request.manifest)
+    store.install(op, done, _manifest())
+
+
+def _relinked(db):
+    """What a fresh selection resolves to once the links have new versions."""
+    versions = {row["id"]: row["version"] for row in db.workspace_store.list_workspace_sources("real")}
+    sources = tuple(replace(s, association_version=versions[s.source_id]) for s in _manifest().sources)
+    assert sources != _manifest().sources
+    return _manifest(sources=sources)
+
+
+@pytest.mark.parametrize("change", ["select another", "same selection", "review", "reorder"])
+def test_arranging_sources_keeps_a_comparison_and_its_pending_run(local, change):
+    native = local.workspace_store
+    store = native.comparisons
+    draft = _installed(store)
+    key, target = str(uuid4()), Version("real", draft.comparison_id, draft.revision)
+    first = store.reserve("real", _request(), operation_id=key, target=target)
+    op, done = _staged(store, target=draft)
+    native.add_workspace_source("real", {"id": "d", "media_id": 4, "selected": False})
+    {
+        "select another": lambda: native.update_workspace_source_selection("real", selected_ids=[*IDS, "d"]),
+        "same selection": lambda: native.update_workspace_source_selection("real", selected_ids=list(IDS)),
+        "review": lambda: native.update_workspace_source_review_states("real", ["a"], "reviewed", "101"),
+        "reorder": lambda: native.reorder_workspace_sources("real", ["d", *IDS]),
+    }[change]()
+    current = _relinked(local)
+    assert store.read("real", draft.comparison_id, current) == draft
+    assert store.reserve("real", _request(manifest=current), operation_id=key, target=target) == first
+    store.install(op, done, current)
+    assert store.read("real", draft.comparison_id, current).run_id != draft.run_id
 
 
 def test_an_expired_or_changed_request_cannot_install(local, monkeypatch):
@@ -512,6 +572,7 @@ def test_deletion_closes_reads_and_a_late_result_cannot_recreate_the_comparison(
     with library.transaction() as conn:
         row = conn.execute("SELECT run_id, revision FROM workspace_comparison_heads").fetchone()
         assert row["run_id"] is None and row["revision"] > draft.revision
+    assert _rows(library)["candidates"] == 0
     native.hard_delete_workspace("real")
     assert set(_rows(library).values()) == {0}
     _create(library)
@@ -549,7 +610,9 @@ def test_owners_with_identical_ids_never_meet(tmp_path, monkeypatch):
     assert drafts[0].comparison_id == drafts[1].comparison_id
 
 
-def test_postgres_forces_owner_policy_on_every_table(request, tmp_path):
+def test_postgres_forces_owner_policy_on_every_table(request, tmp_path, monkeypatch):
+    from tldw_Server_API.app.core.DB_Management.chacha import workspace_comparisons as module
+
     runtime = request.getfixturevalue("migrated_runtime")
     with _open(tmp_path / "pg.db", runtime.backend) as db:
         store = db.workspace_store.comparisons
@@ -561,6 +624,20 @@ def test_postgres_forces_owner_policy_on_every_table(request, tmp_path):
             assert not any(_rows(other).values())
             with pytest.raises(ReviewUnavailable):
                 other.workspace_store.comparisons.read("real", draft.comparison_id, _manifest())
+            # The same comparison and operation IDs under another owner are a different comparison.
+            native = other.workspace_store
+            native.upsert_workspace("theirs", "Research")
+            for number, key in enumerate(IDS, 1):
+                native.add_workspace_source("theirs", {"id": key, "media_id": number, "selected": True})
+            asked = _request(manifest=_manifest(workspace_id="theirs"))
+            with db.transaction() as conn, _scope():
+                used = conn.execute("SELECT operation_id FROM workspace_comparison_operations").fetchone()
+            with monkeypatch.context() as patch:
+                patch.setattr(module, "uuid4", lambda: draft.comparison_id)
+                op = native.comparisons.reserve("theirs", asked, operation_id=used["operation_id"])
+            assert op.comparison_id == draft.comparison_id
+            assert _rows(other) == {"heads": 1, "operations": 1, "runs": 0, "versions": 0, "candidates": 0}
+        assert store.read("real", draft.comparison_id, _manifest()) == draft
         with runtime.admin.transaction() as conn:
             conn.execute("DROP POLICY workspace_comparison_tenant ON workspace_comparison_candidates")
         with pytest.raises(CharactersRAGDBError, match="policies are missing or changed"):
@@ -654,6 +731,67 @@ def test_a_restored_backup_needs_a_fresh_run(request, engine, tmp_path, monkeypa
             assert store.read("real", draft.comparison_id, _manifest()).machine
         finally:
             db.close_all_connections()
+
+
+def test_edits_from_before_a_restore_never_apply_after_it(tmp_path, monkeypatch):
+    """The restored revision numbers were used once already, by the history the restore replaced."""
+    monkeypatch.setenv("TLDW_DB_BACKUP_PATH", str(tmp_path))
+    monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
+    folder, path = tmp_path / "backups", tmp_path / "library.db"
+    folder.mkdir()
+    with _open(path) as db:
+        store = db.workspace_store.comparisons
+        draft = _installed(store)
+        DB_Backups.backup_sqlite_database_file(path, folder / "saved.db")
+        for text in ("one", "two"):
+            now = store.read("real", draft.comparison_id, _manifest())
+            store.apply(now, SettlementNote(text=text, operation_id=str(uuid4())), _manifest())
+        old_tab = store.read("real", draft.comparison_id, _manifest())
+    assert DB_Backups.restore_single_db_backup(str(path), str(folder), "chacha", "saved.db").startswith("Database")
+    with _scope():
+        db = CharactersRAGDB(path, "101")
+        try:
+            store = db.workspace_store.comparisons
+            with db.transaction() as conn:
+                head = conn.execute("SELECT revision FROM workspace_comparison_heads").fetchone()
+            again = Version("real", draft.comparison_id, head["revision"])
+            store.install(*_staged(store, target=again), _manifest())
+            with pytest.raises(ReviewConflict):
+                store.apply(old_tab, SettlementNote(text="late", operation_id=str(uuid4())), _manifest())
+        finally:
+            db.close_all_connections()
+
+
+def test_a_restore_that_cannot_close_checks_says_the_data_was_replaced(tmp_path, monkeypatch):
+    monkeypatch.setenv("TLDW_DB_BACKUP_PATH", str(tmp_path))
+    monkeypatch.setenv("TLDW_DB_ALLOWED_BASE_DIRS", str(tmp_path))
+    folder, path = tmp_path / "backups", tmp_path / "library.db"
+    folder.mkdir()
+    with _open(path) as db:
+        _installed(db.workspace_store.comparisons)
+    DB_Backups.backup_sqlite_database_file(path, folder / "saved.db")
+
+    def busy(target):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(DB_Backups, "_close_checked_results", busy)
+    result = DB_Backups.restore_single_db_backup(str(path), str(folder), "chacha", "saved.db")
+    assert "data was restored" in result and "restore again" in result
+
+
+def test_postgres_closes_restored_checks_in_any_schema(pg_database_config):
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    try:
+        with backend.transaction() as conn:
+            conn.execute("CREATE SCHEMA elsewhere")
+            conn.execute("CREATE TABLE elsewhere.workspace_comparison_heads (run_id TEXT, revision BIGINT)")
+            conn.execute("INSERT INTO elsewhere.workspace_comparison_heads VALUES ('saved', 3)")
+        with backend.transaction() as conn:
+            conn.execute(DB_Backups._close_checked_results_sql())
+            row = conn.execute("SELECT run_id, revision FROM elsewhere.workspace_comparison_heads").fetchone()
+        assert row["run_id"] is None and row["revision"] > 3
+    finally:
+        backend.get_pool().close_all()
 
 
 # Schema
