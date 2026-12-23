@@ -371,7 +371,8 @@ test('proves the canonical webhook lifecycle against the real backend and receiv
     await postProxyJson(page, '/api/proxy/admin/users', {
       username: `webhook_${suffix}`,
       email: `webhook-${suffix}@example.com`,
-      password: `Webhook!4${randomBytes(16).toString('hex')}`,
+      // Dashes stop random runs such as "abc" or "111", which the password policy rejects.
+      password: `Webhook!4${randomBytes(16).toString('hex').replace(/./g, '$&-')}`,
       role: 'user',
       is_active: true,
       is_verified: true,

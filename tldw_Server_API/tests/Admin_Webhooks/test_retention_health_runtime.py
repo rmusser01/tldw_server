@@ -758,6 +758,68 @@ async def test_real_idle_worker_keeps_heartbeat_running_during_max_backoff(
 
 
 @pytest.mark.unit
+async def test_idle_worker_checks_for_new_deliveries_every_few_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime = importlib.import_module("tldw_Server_API.app.services.admin_webhook_delivery_runtime")
+    encoded = base64.b64encode(b"k" * 32).decode("ascii")
+    elapsed = 0.0
+    polls: list[float] = []
+
+    class EmptyManager:
+        def acquire_next_job(self, **_kwargs: object) -> None:
+            polls.append(elapsed)
+
+    class ReadyProbe:
+        def __init__(self, _manager: object) -> None:
+            pass
+
+        async def status(self) -> object:
+            return SimpleNamespace(
+                database_ready=True, queue_ready=True, job_type_ready=True, backend="sqlite"
+            )
+
+    monkeypatch.setattr(runtime, "JobManager", EmptyManager)
+    monkeypatch.setattr(runtime, "JobsDeliveryQueue", lambda manager: manager)
+    monkeypatch.setattr(runtime, "JobManagerJobsCapabilityProbe", ReadyProbe)
+    monkeypatch.setattr(runtime, "AdminWebhookPreparedHandler", lambda **_kwargs: object())
+    generation = await runtime._RefreshableJobsRuntime(
+        settings=SimpleNamespace(
+            delivery_loop_interval_seconds=1, allow_http_dev=False, allow_e2e_loopback=False
+        ),
+        worker_repository=object(),
+        key_ring_result=WebhookKeyRingLoadResult(
+            ring=WebhookKeyRing({"key-1": encoded}, primary_id="key-1"),
+            code=WebhookKeyLoadCode.AVAILABLE,
+        ),
+        metrics=object(),
+        token_factory=lambda: "token",
+        clock=lambda: NOW,
+    ).refresh()
+    assert generation is not None
+    sdk = generation.worker_sdk
+
+    async def advance_clock(seconds: float) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+        if elapsed > 120:
+            sdk.stop()
+
+    async def ready() -> bool:
+        return True
+
+    sdk._sleep = advance_clock
+    await asyncio.wait_for(
+        sdk.run_prepared(
+            handler=None, pre_acquire_guard=ready, handler_error_disposition=None
+        ),
+        timeout=10,
+    )
+
+    assert max(later - earlier for earlier, later in zip(polls, polls[1:])) <= 5
+
+
+@pytest.mark.unit
 async def test_runtime_recovers_after_jobs_constructor_fails_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

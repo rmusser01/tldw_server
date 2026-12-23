@@ -332,7 +332,7 @@ describe("ReviewTab re-rate action", () => {
     fireEvent.click(screen.getByTestId("flashcards-review-rate-2"))
     await screen.findByText("Question two")
     fireEvent.click(screen.getByTestId("flashcards-review-undo-rating"))
-    expect(await screen.findByText("Question one")).toBeInTheDocument()
+    expect(await screen.findByText("Answer one")).toBeInTheDocument()
     expect(screen.getByTestId("flashcards-review-rate-2")).toHaveTextContent("20 days")
     expect(screen.getByTestId("flashcards-review-rate-3")).toHaveTextContent("35 days")
     expect(screen.getByTestId("flashcards-review-rate-4")).toHaveTextContent("2 mo")

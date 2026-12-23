@@ -187,7 +187,8 @@ class _RefreshableJobsRuntime:
                             backoff_base_seconds=(
                                 self._settings.delivery_loop_interval_seconds
                             ),
-                            backoff_max_seconds=30,
+                            # A new delivery waits for the next idle poll, so keep that short.
+                            backoff_max_seconds=5,
                         ),
                     )
                 generation = _JobsGeneration(
