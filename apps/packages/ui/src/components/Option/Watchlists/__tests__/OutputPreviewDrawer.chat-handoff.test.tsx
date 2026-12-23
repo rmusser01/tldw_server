@@ -210,7 +210,7 @@ describe("OutputPreviewDrawer chat handoff & markdown rendering", () => {
     const [settingKey, payload] = settingsMocks.setSetting.mock.calls[0]
     expect(settingKey).toBeDefined()
     expect(payload).toMatchObject({
-      returnPath: "/watchlists?tab=reports",
+      returnPath: "/watchlists?tab=reports&output_id=42&open_output=1",
       mediaId: 55,
       articles: [
         {
@@ -288,7 +288,7 @@ describe("OutputPreviewDrawer chat handoff & markdown rendering", () => {
 
     const [, payload] = settingsMocks.setSetting.mock.calls[0]
     expect(payload).toMatchObject({
-      returnPath: "/watchlists?tab=reports",
+      returnPath: "/watchlists?tab=reports&output_id=42&open_output=1",
       mediaId: 77,
       articles: [
         {

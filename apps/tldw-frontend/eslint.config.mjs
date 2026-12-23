@@ -110,7 +110,7 @@ const uiFolderRules = (folder, boundaries) => ({
 // (enforced by check-shared-hooks.mjs). Raising one is a reviewed exception: change
 // the number and add a "bump: <reason>" comment on that line.
 export const frozenUiFiles = {
-  "components/Option/Playground/PlaygroundForm.tsx": [7377, 7079],
+  "components/Option/Playground/PlaygroundForm.tsx": [7367, 7079],
   "components/Sidepanel/Chat/form.tsx": [4809, 4617], // bump: #4240 wires attachment and voice recovery messages.
   "hooks/chat/useChatActions.ts": [5796, 5309], // bump: #4240 guards saved replies and retries when the conversation changes.
   "hooks/useMessage.tsx": [3985, 3848],

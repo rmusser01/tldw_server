@@ -45,6 +45,7 @@ export interface PersistedItemsViewPreset {
   id: string
   name: string
   sourceId: number | null
+  groupId?: number | null
   smartFilter: string
   statusFilter: string
   sortMode?: string
@@ -245,6 +246,9 @@ const isPersistedItemsViewPreset = (value: unknown): value is PersistedItemsView
   if (typeof candidate.name !== "string" || candidate.name.trim().length === 0) return false
   const sourceId = candidate.sourceId
   if (sourceId !== null && typeof sourceId !== "number") return false
+  if (candidate.groupId !== undefined && candidate.groupId !== null && typeof candidate.groupId !== "number") {
+    return false
+  }
   if (typeof candidate.smartFilter !== "string") return false
   if (typeof candidate.statusFilter !== "string") return false
   if (candidate.sortMode != null && typeof candidate.sortMode !== "string") return false
@@ -286,6 +290,9 @@ export const buildServerItemViewCreatePayload = (
   const filters: WatchlistItemSavedViewFilters = {}
   if (preset.sourceId != null) {
     filters.source_id = preset.sourceId
+  }
+  if (preset.groupId != null && preset.sourceId == null) {
+    filters.group_id = preset.groupId
   }
   if (preset.smartFilter === "alertMatches") {
     filters.has_alert = true

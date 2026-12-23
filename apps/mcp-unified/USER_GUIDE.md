@@ -982,6 +982,14 @@ mcp-unified-gateway export-config \
   --config ./gateway.json
 ```
 
+Both `export-config` and `tool-events export` write to stdout when you omit
+`--output`. For a file export, choose a writable destination directory with
+space for a complete second copy. The CLI stages the output privately in this
+directory, flushes it and atomically replaces the destination. A failed write
+or replacement leaves the previous file intact. New files use the process
+umask. Replacing an existing file preserves its permission bits and, on POSIX,
+its owner and group. A symbolic link continues to point to its updated target.
+
 Validate an import without writing:
 
 ```bash
@@ -1056,6 +1064,12 @@ does not accept the secret value as a command-line argument.
 Tool-use reporting is an optional metadata-only event stream for understanding
 how profiles, modes, models, and tool prompt ids are used. It is intended for
 operational review, prompt iteration, and later evaluator-labeled task outcomes.
+
+A returned MCP tool result with `isError: true` counts as an executed error
+with reason `tool_result_error`. For example, one success and one returned
+tool error give a success rate of 0.5. The caller receives the original result.
+The event omits the response body. Baseline and artifact smoke checks also fail
+the affected step with `tool_result_error`.
 
 Reporting is disabled by default. Enable it in the gateway config with a
 persistent SQLite event store:
