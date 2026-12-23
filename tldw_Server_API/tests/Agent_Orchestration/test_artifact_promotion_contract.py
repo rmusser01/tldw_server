@@ -396,6 +396,15 @@ def test_declined_or_unpromotable_signal_never_opens_inventory(
     assert not [sql for sql in statements if "from workspace" in sql.lower()]
 
 
+def _workspace_reads(statements):
+    """Split workspace reads into full lookups and the deletion check each write makes."""
+    reads = [" ".join(sql.lower().split()) for sql in statements if "from workspaces " in sql.lower()]
+    lookups = [sql for sql in reads if sql.startswith("select * ")]
+    checks = [sql for sql in reads if sql.startswith("select id ") and "native_chat_admission_closed" in sql]
+    assert len(lookups) + len(checks) == len(reads)
+    return len(lookups), len(checks)
+
+
 def test_only_candidate_headers_are_read_before_writing_a_large_workspace(note_db, promotion_context):
     """A single nominated ID must not hydrate any of the 10,000 unrelated records."""
     with note_db.transaction() as conn:
@@ -420,7 +429,7 @@ def test_only_candidate_headers_are_read_before_writing_a_large_workspace(note_d
     assert len(inventory) == 1
     assert "'brief-1'" in inventory[0] and "workspace-alpha" in inventory[0]
     assert "*" not in inventory[0] and "content" not in inventory[0]
-    assert len([sql for sql in queries if "from workspaces " in sql]) == 1
+    assert _workspace_reads(statements) == (1, 1)
 
 
 def test_multiple_candidates_reuse_workspace_and_handle_duplicates_in_order(note_db, promotion_context):
@@ -438,7 +447,7 @@ def test_multiple_candidates_reuse_workspace_and_handle_duplicates_in_order(note
     assert result.created_artifact_ids == ["brief-1", "other"]
     assert result.updated_artifact_ids == ["brief-1"]
     assert result.errors == []
-    assert len([sql for sql in statements if "from workspaces " in sql.lower()]) == 1
+    assert _workspace_reads(statements) == (1, 3)
     assert note_db.workspace_store.get_workspace_artifact("workspace-alpha", "brief-1")["content"] == "revision"
 
 
