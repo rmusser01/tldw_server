@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from threading import get_ident
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -139,6 +140,34 @@ def _media(vector_store=None, runtime=None) -> dr.MediaDBRetriever:
     retriever.credential_runtime = runtime
     retriever.vector_warnings = set()
     return retriever
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["every search", "the first search"])
+async def test_a_failed_vector_search_is_reported(recorders, failing):
+    store = _VectorStore()
+    found = store.search
+
+    async def search(**kwargs):
+        if failing == "every search" or not store.searches:
+            store.searches.append(kwargs)
+            raise RuntimeError("vector_busy")
+        return await found(**kwargs)
+
+    store.search = search
+    media = _media(store)
+    documents = await media._retrieve_vector("alpha", index_namespace="legacy-index")
+    # The second search has no kind filter, so it makes up for the first.
+    assert (len(documents), media.vector_warnings) == ((0, {"unavailable"}) if failing == "every search" else (1, set()))
+
+
+@pytest.mark.asyncio
+async def test_the_embedding_model_of_selected_sources_is_looked_up_off_the_event_loop(recorders, monkeypatch):
+    threads = []
+    media = _media()
+    monkeypatch.setattr(media, "_resolve_scoped_query_embedding_override", lambda **_: threads.append(get_ident()))
+    await media._retrieve_vector("alpha", index_namespace="legacy-index", allowed_media_ids=[1])
+    assert threads and get_ident() not in threads
 
 
 class _Notes:

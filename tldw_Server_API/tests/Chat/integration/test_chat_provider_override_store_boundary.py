@@ -695,7 +695,7 @@ async def test_chat_waits_for_shared_recovery_and_rechecks_denial(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["capacity_exhausted", "worker_unavailable", "deadline_exceeded", "size_exceeded"])
-async def test_input_retries_only_transient_capacity_with_same_deadline(monkeypatch, reason):
+async def test_input_retries_only_a_worker_that_could_not_start_with_same_deadline(monkeypatch, reason):
     scopes = []
 
     async def evaluate(operation, *, metadata):
@@ -707,7 +707,7 @@ async def test_input_retries_only_transient_capacity_with_same_deadline(monkeypa
 
     monkeypatch.setattr(chat_service, "run_moderation_async", evaluate)
     with chat_service.execution_scope() as original:
-        if reason in ("capacity_exhausted", "worker_unavailable"):
+        if reason == "worker_unavailable":
             assert await chat_service._evaluate_chat_input(lambda: "block", 12) == "block"
             assert scopes == [original, original]
         else:

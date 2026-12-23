@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import threading
 from contextlib import nullcontext
+from dataclasses import replace
 
 import pytest
 from hypothesis import given, settings
@@ -1392,6 +1393,36 @@ async def test_vector_hit_finishes_the_sentence_cut_at_either_edge(hit, expected
             "assigns another lead. The harbor closed on March 14, 2031, after a storm. Visitors paid the U.S. "
             "Harbor Service in 2030. A last remark.\n\nAnother topic." + " " * 400)
     assert await finish_vector_hit(text, hit) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete_edges", [True, False])
+async def test_cut_sentences_are_finished_in_each_of_several_pdfs(complete_edges):
+    class TwoPdfs(OwnedParentReader):
+        texts = {1: "Crews report to the dock manager, unless the board objects. A last remark." + " " * 60,
+                 2: "Visitors pay the harbor office, except on open days. Another remark." + " " * 60}
+
+        def _use(self, media_id):
+            super().__init__(self.texts[int(media_id)], id=int(media_id))
+
+        def get_media_by_id(self, media_id, **kwargs):
+            self._use(media_id)
+            return self.parent
+
+        def get_document_version(self, **kwargs):
+            self._use(kwargs["media_id"])
+            return {"content": self.content, "safe_metadata": self.metadata}
+
+    hits = []
+    for media_id, cut in ((1, "Crews report to the dock manager, "), (2, "Visitors pay the harbor office, ")):
+        hit = seed(TwoPdfs.texts[media_id], 0, len(cut), media_id=str(media_id), retrieval_method="vector", chunk_type="text")
+        hits.append(replace(hit, id=f"chunk-{media_id}"))
+    result, _ = await expand(hits, TwoPdfs(TwoPdfs.texts[1]), enable_parent_expansion=False, verify_locations=True,
+                             complete_edges=complete_edges, query="Compare the two harbor rules.")
+    assert [doc.content for doc in result] == ([
+        "Crews report to the dock manager, unless the board objects.",
+        "Visitors pay the harbor office, except on open days.",
+    ] if complete_edges else [hit.content for hit in hits])
 
 
 @pytest.mark.asyncio

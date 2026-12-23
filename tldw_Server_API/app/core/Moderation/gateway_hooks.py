@@ -290,6 +290,11 @@ async def _check_async(check: Callable[[], _T], phase: str) -> _T:
     return await run_moderation_async(check, metadata=FailureMetadata("evaluate", phase, 0))
 
 
+def _failure_name(exc: Exception) -> str:
+    """Name a failed check for the log: why it could not run, or the kind of error."""
+    return exc.reason if isinstance(exc, ModerationExecutionError) else type(exc).__name__
+
+
 async def _check_output_async(check: Callable[[], _T], refuse: Callable[[], _T]) -> _T:
     try:
         return await _check_async(check, "output")
@@ -354,8 +359,7 @@ def _moderate_output(
     try:
         new, action = _moderate_text(text, policy, "output")
     except Exception as exc:  # noqa: BLE001 - evaluator errors must not release unchecked text.
-        why = exc.reason if isinstance(exc, ModerationExecutionError) else type(exc).__name__
-        logger.warning("moderation output evaluator failed ({}); blocking surface={}", why, surface)
+        logger.warning("moderation output evaluator failed ({}); blocking surface={}", _failure_name(exc), surface)
         new, action = text, "block"
     _log_action("output", action, surface, provider, user_id)
     return (OUTPUT_REFUSAL if action == "block" else new), action
@@ -409,7 +413,7 @@ class StreamModerator:
         try:
             full, action = _moderate_text(full, self._policy, "output") if self._policy.output_enabled else (full, "pass")
         except Exception as exc:  # noqa: BLE001 - block the stream on any evaluation failure.
-            logger.warning("moderation output evaluator failed ({}); blocking stream", type(exc).__name__)
+            logger.warning("moderation output evaluator failed ({}); blocking stream", _failure_name(exc))
             action = "block"
         if action != "pass" and action not in self._seen:
             self._seen.add(action)
@@ -634,7 +638,8 @@ async def _async_stream(source: Any, state: _StreamState | _AnthropicStreamState
                 refusal = state.refusal_snapshot() if isinstance(state, _AnthropicStreamState) else None
                 try:
                     frames = await _check_async(functools.partial(state.process, item, frame), "output")
-                except ModerationExecutionError:
+                except ModerationExecutionError as exc:
+                    logger.warning("moderation output check could not run ({}); blocking stream", exc.reason)
                     if refusal is None:
                         refusal_frames = _StreamState(None, None, None, None)._block(0)
                     else:
@@ -948,7 +953,7 @@ class _AnthropicStreamState:
                 try:  # one-shot: this text has no later chunk, so nothing is held
                     new, action = _moderate_text(text, self._policy, "output") if self._policy.output_enabled else (text, "pass")
                 except Exception as exc:  # noqa: BLE001 - block the stream on any evaluation failure.
-                    logger.warning("moderation output evaluator failed ({}); blocking stream", type(exc).__name__)
+                    logger.warning("moderation output evaluator failed ({}); blocking stream", _failure_name(exc))
                     action = "block"
                 if action == "block":
                     return self.block()

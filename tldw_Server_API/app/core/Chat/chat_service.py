@@ -2891,13 +2891,13 @@ def _moderation_unavailable_http_error() -> HTTPException:
 
 
 async def _evaluate_chat_input(operation: Callable[[], Any], length: int) -> Any:
-    """Retry only a transient worker admission failure inside the original moderation budget."""
+    """Retry once if the worker could not start. A check that found no slot has already waited for one."""
     metadata = FailureMetadata("evaluate", "input", length)
     with execution_scope() as scope:
         try:
             return await run_moderation_async(operation, metadata=metadata)
         except ModerationExecutionError as exc:
-            if (exc.reason not in {"capacity_exhausted", "worker_unavailable"}
+            if (exc.reason != "worker_unavailable"
                     or scope.cancelled.is_set() or time.monotonic() + 0.05 >= scope.deadline):
                 raise
             await asyncio.sleep(0.05)

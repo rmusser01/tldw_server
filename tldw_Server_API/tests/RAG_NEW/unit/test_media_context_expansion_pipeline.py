@@ -86,6 +86,15 @@ async def test_requested_context_reaches_response_with_locations(expansion_pipel
     assert expand.await_args.kwargs["sibling_window"] == 2
 
 
+@pytest.mark.parametrize(("selected", "expected"), [([7], (True, True)), ([7, 8], (False, True)), (None, (False, False))])
+async def test_cut_sentences_are_finished_for_any_selected_sources(expansion_pipeline, selected, expected):
+    seed, _, expand = expansion_pipeline
+    seed.metadata["retrieval_method"] = "vector"
+    await run_pipeline(include_media_ids=selected)
+    options = expand.await_args.kwargs
+    assert (options["finish_pdf_sentences"], options["complete_edges"]) == expected
+
+
 async def test_disabled_context_preserves_seed_without_parent_reads(expansion_pipeline):
     seed, _, expand = expansion_pipeline
     result = await run_pipeline()

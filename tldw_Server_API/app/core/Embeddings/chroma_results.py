@@ -1,10 +1,14 @@
 """Read Chroma results from both ndarray- and list-returning SDKs, and search small sets exactly."""
 
-from collections.abc import Mapping, Sequence
+import asyncio
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 import numpy as np
+
+from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
 
 if TYPE_CHECKING:
     from chromadb.api.types import QueryResult
@@ -12,6 +16,37 @@ if TYPE_CHECKING:
 # ponytail: larger sets keep Chroma's approximate index, which can miss passages. Raise this if exact ranking of
 # more vectors is fast enough: reading 1,000 vectors of 384 numbers took about 0.1 s on a busy laptop.
 EXACT_SEARCH_LIMIT = 1_000
+
+T = TypeVar("T")
+# Long enough for a queue of ordinary searches; a store stuck for longer must not park every later request.
+STORE_QUEUE_TIMEOUT_S = 60.0
+_QUEUES: WeakKeyDictionary[asyncio.AbstractEventLoop, WeakValueDictionary[str, asyncio.Lock]] = WeakKeyDictionary()
+
+
+async def queue_store_work(owner: object, work: Callable[[], T], client: Any = None) -> T:
+    """Run work on one owner's vector store in a worker thread, one piece at a time, in one opening of the store.
+
+    A store admits one thread at a time and gives up on its lock after a few seconds. Requests that arrive
+    together wait here instead, for up to ``STORE_QUEUE_TIMEOUT_S``.
+    """
+    session = getattr(client, "session", None)
+
+    def run() -> T:
+        with session if isinstance(session, AbstractContextManager) else nullcontext():
+            return work()
+
+    gate = _QUEUES.setdefault(asyncio.get_running_loop(), WeakValueDictionary()).setdefault(str(owner), asyncio.Lock())
+    try:
+        async with asyncio.timeout(STORE_QUEUE_TIMEOUT_S):
+            await gate.acquire()
+    except TimeoutError:
+        raise ChromaStorageError("vector_busy", retryable=True) from None
+    # The thread of a cancelled request runs on, so its place is free only once the thread is done.
+    running = asyncio.ensure_future(asyncio.to_thread(run))
+    running.add_done_callback(lambda _: gate.release())
+    # Nobody is left to read its error either, and the event loop would log that in full.
+    running.add_done_callback(lambda done: done.cancelled() or done.exception())
+    return await asyncio.shield(running)
 
 
 def index_space(collection: Any) -> str | None:
@@ -48,18 +83,29 @@ def _rank_exactly(
         return None
     if len(collection.get(where=where, limit=EXACT_SEARCH_LIMIT + 1, include=[])["ids"]) > EXACT_SEARCH_LIMIT:
         return None
-    columns = [field for field in include if field not in {"distances", "embeddings"}]
-    rows = collection.get(where=where, include=["embeddings", *columns])
+    # Outside a session, rows can still come and go between these reads.
+    rows = collection.get(where=where, limit=EXACT_SEARCH_LIMIT + 1, include=["embeddings"])
+    ids = rows["ids"]
     vectors = np.asarray(embedding_rows(rows), dtype=np.float32)
     # Chroma reports an empty or mismatched search in its own words.
-    if vectors.ndim != 2 or any(len(query) != vectors.shape[1] for query in query_embeddings):
+    if (len(ids) > EXACT_SEARCH_LIMIT or vectors.ndim != 2 or len(vectors) != len(ids)
+            or any(len(query) != vectors.shape[1] for query in query_embeddings)):
         return None
     scores = [_distances(vectors, np.asarray(query, dtype=np.float32), space) for query in query_embeddings]
     orders = [np.argsort(score, kind="stable")[:n_results].tolist() for score in scores]
     result: dict[str, Any] = dict.fromkeys(("embeddings", "documents", "uris", "data", "metadatas", "distances"))
-    for field in ("ids", *include):
-        if field != "distances":
-            result[field] = [[rows[field][row] for row in order] for order in orders]
+    result["ids"] = [[ids[row] for row in order] for order in orders]
+    if "embeddings" in include:
+        result["embeddings"] = [[rows["embeddings"][row] for row in order] for order in orders]
+    columns = [field for field in include if field not in {"distances", "embeddings"}]
+    if columns:
+        # Read the text of the nearest rows only.
+        nearest = collection.get(ids=list(dict.fromkeys(id_ for found in result["ids"] for id_ in found)), include=columns)
+        place = {id_: row for row, id_ in enumerate(nearest["ids"])}
+        if any(id_ not in place for found in result["ids"] for id_ in found):
+            return None
+        for field in columns:
+            result[field] = [[nearest[field][place[id_]] for id_ in found] for found in result["ids"]]
     if "distances" in include:
         result["distances"] = [score[order].tolist() for score, order in zip(scores, orders, strict=True)]
     return cast("QueryResult", {**result, "included": list(include)})

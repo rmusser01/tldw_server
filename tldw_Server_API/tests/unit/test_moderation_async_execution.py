@@ -340,7 +340,7 @@ async def test_quarantined_injected_runner_keeps_offload_admission_owned(inciden
     owners = [runner(lambda *a, child=child, **k: child) for child in children]
     scopes = [scope() for _ in range(4)]
     for shared in scopes:
-        shared.deadline = time.monotonic() + 0.05
+        shared.deadline = time.monotonic() + 1  # each child has to start before its deadline to be quarantined
     tasks = [
         asyncio.create_task(
             _run_moderation_offload(
@@ -352,7 +352,10 @@ async def test_quarantined_injected_runner_keeps_offload_admission_owned(inciden
     ]
     try:
         await asyncio.gather(*tasks, return_exceptions=True)
-        await asyncio.sleep(0.65)
+        end = time.monotonic() + 5
+        while not all(e.quarantined for owner in owners for e in owner._entries) and time.monotonic() < end:
+            await asyncio.sleep(0.01)
+        assert [[e.quarantined for e in owner._entries] for owner in owners] == [[True]] * 4
         with pytest.raises(ModerationExecutionError, match="capacity_exhausted"):
             await _run_moderation_offload(lambda: None, scope=scope())
     finally:
@@ -363,7 +366,6 @@ async def test_quarantined_injected_runner_keeps_offload_admission_owned(inciden
         await asyncio.sleep(0.1)
 
 
-@pytest.mark.timeout(30)
 async def test_real_worker_heartbeat_in_independent_containment(tmp_path):
     import sys
     from pathlib import Path

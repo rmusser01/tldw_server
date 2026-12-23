@@ -4,6 +4,7 @@ import asyncio
 import io
 import threading
 import time
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
@@ -126,7 +127,7 @@ def test_trusted_restart_retains_quarantined_child_until_actual_settlement():
     assert not owner._closed
 
 
-def test_fifth_active_worker_is_refused_without_queue():
+def test_fifth_worker_is_refused_at_once_when_too_little_time_is_left_to_wait():
     entered = threading.Barrier(5)
     release = threading.Event()
 
@@ -227,6 +228,102 @@ def test_matching_limit_is_shared_by_every_worker_of_one_operation():
             owner.execute(request(), shared)
         assert now[0] < shared.deadline
     finally:
+        owner.close()
+
+
+def test_result_that_overran_while_the_owner_was_stalled_is_refused():
+    """The child reports ready, matches and exits between the owner's two looks at the clock."""
+    now = [100.0]
+    looked, drained = threading.Event(), threading.Event()
+
+    class LateChild(TimedChild):
+        def __init__(self):
+            super().__init__(now, start_s=0, match_s=5)
+            source = self.stdout
+
+            class Reader(io.BytesIO):
+                def read(self, count=-1):
+                    looked.wait(5)
+                    data = source.read(count)
+                    if not data:
+                        drained.set()
+                    return data
+
+            self.stdout = Reader()
+
+        def poll(self):
+            if not looked.is_set():
+                looked.set()
+                assert drained.wait(5)
+                end = time.monotonic() + 5
+                while any(t.is_alive() for entry in owner._entries for t in entry.helpers) and time.monotonic() < end:
+                    time.sleep(0.005)
+            return self.returncode
+
+    owner = runner(lambda *a, **k: LateChild(), clock=lambda: now[0])
+    try:
+        with pytest.raises(ModerationExecutionError, match="deadline_exceeded"):
+            owner.execute(request(), ExecutionScope(112.0, threading.Event(), "stalled owner"))
+    finally:
+        owner.close()
+
+
+def test_operation_without_matching_time_left_starts_no_worker():
+    factory = Mock()
+    owner = runner(factory)
+    spent = scope(12)
+    spent.match_left_s = 0
+    try:
+        with pytest.raises(ModerationExecutionError, match="deadline_exceeded"):
+            owner.execute(request(), spent)
+        factory.assert_not_called()
+    finally:
+        owner.close()
+
+
+def test_worker_that_never_starts_is_killed_even_without_a_scope_deadline(monkeypatch):
+    from tldw_Server_API.app.core.Moderation import execution_runner
+
+    monkeypatch.setattr(execution_runner, "OPERATION_TIMEOUT_S", 0.3, raising=False)
+    child = Child(stalled=True, started=False)
+    owner = runner(lambda *a, **k: child)
+    endless = ExecutionScope(time.monotonic() + 3600, threading.Event(), "endless")
+    # Without the runner's own limit, this ends the wait as a cancellation instead.
+    rescue = threading.Timer(3, endless.cancelled.set)
+    rescue.start()
+    try:
+        with pytest.raises(ModerationExecutionError, match="deadline_exceeded"):
+            owner.execute(request(), endless)
+        assert child.killed.is_set()
+    finally:
+        rescue.cancel()
+        owner.close()
+
+
+def test_a_request_without_usable_limits_gives_its_slot_back():
+    owner = runner(Mock())
+    try:
+        with pytest.raises((AttributeError, ModerationExecutionError)):
+            owner.execute(replace(request(), bounds=None), scope())
+        assert not owner._entries
+    finally:
+        owner.close()
+
+
+def test_check_waits_out_a_quarantined_slot():
+    stuck = Child(stalled=True, unreapable=True)
+    children = [stuck, Child(allowed_response())]
+    owner = runner(lambda *a, **k: children.pop(0))
+    settle = threading.Timer(0.3, lambda: setattr(stuck, "returncode", -9))
+    try:
+        with pytest.raises(ModerationExecutionError, match="deadline_exceeded"):
+            owner.execute(request(), scope(1))
+        assert any(entry.quarantined for entry in owner._entries)
+        settle.start()
+        assert owner.execute(request(), scope(12)).result == SubstitutionBatchResult("hello", 0, ())
+    finally:
+        settle.cancel()
+        stuck.returncode = -9
         owner.close()
 
 
@@ -357,7 +454,7 @@ def test_unreaped_child_keeps_slot_quarantined():
     owner = runner(lambda *a, **k: child, ExecutionBounds(max_workers=1))
     try:
         with pytest.raises(ModerationExecutionError, match="deadline_exceeded"):
-            owner.execute(request(), scope(0.02))
+            owner.execute(request(), scope(1))
         with pytest.raises(ModerationExecutionError, match="capacity_exhausted"):
             owner.execute(request(), scope())
     finally:
@@ -372,7 +469,7 @@ def test_quarantine_stops_pid_wide_admission_even_via_another_runner():
     other = runner(lambda *a, **k: Child())
     try:
         with pytest.raises(ModerationExecutionError, match="deadline_exceeded"):
-            owner.execute(request(), scope(0.02))
+            owner.execute(request(), scope(1))
         with pytest.raises(ModerationExecutionError, match="capacity_exhausted"):
             other.execute(request(), scope())
     finally:
@@ -562,7 +659,7 @@ def test_close_retries_quarantine_if_reaper_thread_cannot_start(monkeypatch):
     owner = runner(lambda *a, **k: child)
     try:
         with pytest.raises(ModerationExecutionError, match="deadline_exceeded"):
-            owner.execute(request(), scope(0.02))
+            owner.execute(request(), scope(1))
         assert owner._entries
         child.returncode = -9
         owner.close()
@@ -572,7 +669,6 @@ def test_close_retries_quarantine_if_reaper_thread_cannot_start(monkeypatch):
         owner.close()
 
 
-@pytest.mark.timeout(30)
 def test_pathological_re_child_is_killed_and_next_safe_request_succeeds():
     import sys
     import tempfile

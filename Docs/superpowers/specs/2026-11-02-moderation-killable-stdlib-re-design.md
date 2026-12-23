@@ -124,7 +124,8 @@ Drain/write concurrently where needed so a full pipe cannot deadlock the parent.
 
 > Changed on 2026-12-23 by ADR-358: the two seconds now cover matching only, from when the child is
 > ready. Waiting for a slot and starting the child have ten seconds of their own, so admission is no
-> longer immediate.
+> longer immediate. Checks that wait form a line with no cap on its length. Read "2 seconds" and
+> "2-second budget" below as this pair of limits.
 
 The parent owns a monotonic deadline for a complete service operation. It starts
 before admission/serialization and is shared across decision and redaction

@@ -25,6 +25,7 @@ from pathlib import Path
 
 from tldw_Server_API.app.core.exception_types import ModerationExecutionError
 from tldw_Server_API.app.core.Moderation.execution_models import (
+    OPERATION_TIMEOUT_S,
     ExecutionBounds,
     ExecutionScope,
     FailureMetadata,
@@ -64,6 +65,10 @@ class _Owned:
     owner_done: bool = False
     quarantined: bool = False
     spawning: bool = True
+
+    def deadline(self, operation: float, match_limit: float) -> float:
+        """The operation deadline, or the end of the matching time once the child is ready."""
+        return operation if self.ready_at is None else min(operation, self.ready_at + match_limit)
 
 
 class ModerationExecutionRunner:
@@ -147,10 +152,11 @@ class ModerationExecutionRunner:
     def execute(self, request: WorkerRequest, scope: ExecutionScope) -> WorkerResponse:
         """Run one framed batch, retaining ownership through every failure race."""
         self._check_pid()
-        # Until the child reports ready, only the operation deadline applies.
-        deadline = scope.deadline
-        match_limit = min(self.bounds.timeout_s, request.bounds.timeout_s, scope.match_left_s)
+        # Until the child reports ready, only the operation limit applies, whatever the scope says.
+        deadline = min(scope.deadline, self._clock() + OPERATION_TIMEOUT_S)
         self._check_scope(scope, deadline)
+        if scope.match_left_s <= 0:
+            raise ModerationExecutionError("deadline_exceeded")
         if threading.current_thread().daemon or multiprocessing.current_process().daemon:
             raise ModerationExecutionError("worker_unavailable")
         ticket = object()
@@ -164,6 +170,7 @@ class ModerationExecutionRunner:
             with self._lock:
                 self._line.leave(ticket)
         try:
+            match_limit = min(self.bounds.timeout_s, request.bounds.timeout_s, scope.match_left_s)
             # Runner ceilings cannot be widened by a supplied request.
             for name, value in vars(self.bounds).items():
                 if name not in {"max_workers", "timeout_s"} and getattr(request.bounds, name) > value:
@@ -200,9 +207,7 @@ class ModerationExecutionRunner:
                     raise ModerationExecutionError("worker_unavailable")
             self._start_io(entry, frame, request.bounds.max_response_bytes)
             while True:
-                if entry.ready_at is not None:
-                    deadline = min(scope.deadline, entry.ready_at + match_limit)
-                self._check_scope(scope, deadline)
+                self._check_scope(scope, entry.deadline(deadline, match_limit))
                 with self._lock:
                     if self._closed:
                         raise ModerationExecutionError("worker_unavailable")
@@ -223,9 +228,10 @@ class ModerationExecutionRunner:
                     )
                     if posture is None or any(not posture[key] for key in required):
                         raise ModerationExecutionError("worker_unavailable")
-                    self._check_scope(scope, deadline)
+                    # The child may have reported ready since the last look at the clock.
+                    self._check_scope(scope, entry.deadline(deadline, match_limit))
                     return response
-                scope.cancelled.wait(min(0.01, max(0, deadline - self._clock())))
+                scope.cancelled.wait(min(0.01, max(0, entry.deadline(deadline, match_limit) - self._clock())))
         finally:
             # Also covers BaseException/cancellation during process creation.
             entry.spawning = False

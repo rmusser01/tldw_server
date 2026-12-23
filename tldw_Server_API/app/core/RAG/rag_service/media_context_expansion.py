@@ -1027,6 +1027,7 @@ async def expand_media_context(
     sibling_window: int,
     verify_locations: bool = False,
     finish_pdf_sentences: bool = False,
+    complete_edges: bool = False,
     query: str = "",
 ) -> tuple[list[Document], dict[str, int]]:
     """Expand verified media excerpts with a per-side character cap.
@@ -1037,6 +1038,7 @@ async def expand_media_context(
     table rows. An explicit table number or title can reserve one result for
     a caption and its rows. A referenced note or missing topic may replace
     a redundant hit if doing so retains the other matched terms.
+    ``complete_edges`` only finishes text that search cut, in every PDF.
     """
     stats = {
         "context_expanded_count": 0,
@@ -1275,8 +1277,11 @@ async def expand_media_context(
                         _prioritize_pdf_detail(output, query, owned[0], owned[1], owned[2], neighbor_budget, target)
                 else:
                     _prioritize_pdf_detail(output, query, owned[0], owned[1], owned[2], neighbor_budget, None)
-            if owned and isinstance(owned[0], str) and owned[1] and owned[2]["type"] == "pdf":
-                output = _complete_edges(output, owned[0], owned[1], owned[2]["media_id"])
+        if ((complete_edges or (finish_pdf_sentences and len(parents) == 1)) and verify_locations
+                and not enable_parent_expansion and not include_sibling_chunks and not cancelled.is_set()):
+            for owned in parents.values():
+                if owned and isinstance(owned[0], str) and owned[1] and owned[2]["type"] == "pdf":
+                    output = _complete_edges(output, owned[0], owned[1], owned[2]["media_id"])
         stats["siblings_added_count"] = len(incorporated)
         return output, stats
 

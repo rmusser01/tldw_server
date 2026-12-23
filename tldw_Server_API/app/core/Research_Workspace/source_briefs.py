@@ -443,8 +443,8 @@ def apply_rewrites(answer: dict, report: dict, reply: str) -> dict[str, Any] | N
     """Splice replacements into a copy. Every undisputed sentence and all citations stay identical."""
     try:
         rows = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", reply.strip()))["rewrites"]
-        texts = {row["id"]: row["text"].strip().removesuffix(".") for row in rows}
-    except (ValueError, TypeError, KeyError, AttributeError):
+        texts = {int(row["id"]): row["text"].strip().removesuffix(".") for row in rows}
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         return None
     changes = {
         (row["text"], tuple(row["evidence_ids"])): texts[row["id"]] for row in flagged_sentences(report)

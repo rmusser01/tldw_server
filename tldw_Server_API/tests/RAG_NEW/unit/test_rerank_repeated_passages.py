@@ -1,5 +1,7 @@
 """Reranked results spend their slots on different text when keyword and vector chunks overlap."""
 
+import random
+import tracemalloc
 from types import SimpleNamespace
 
 import pytest
@@ -7,6 +9,7 @@ import pytest
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import FlashRankReranker, RerankingConfig
 from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import ranking_view
+from tldw_Server_API.app.core.RAG.rag_service.pipeline.rerank import _repeats_last
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
 pytestmark = pytest.mark.unit
@@ -52,6 +55,34 @@ async def test_text_already_returned_does_not_take_a_slot_from_new_text(monkeypa
 async def test_repeats_still_fill_slots_that_nothing_else_needs(monkeypatch):
     documents = [passage("section", 0, 1000), passage("repeat", 100, 900), passage("new", 2000, 2500)]
     assert await reranked_ids(monkeypatch, documents, 3) == ["section", "repeat", "new"]
+
+
+def test_repeats_are_the_passages_mostly_covered_by_earlier_ones():
+    """Compare with counting every character, on many random layouts."""
+    generator = random.Random(5)  # nosec B311 - repeatable test data
+    for _ in range(300):
+        documents = [
+            passage(str(name), start, start + generator.randint(1, 60), media_id=generator.randint(1, 2))
+            for name in range(12) for start in [generator.randint(0, 120)]
+        ]
+        keep = generator.randint(0, 3)
+        seen, fresh, repeats = {1: set(), 2: set()}, [], []
+        for position, doc in enumerate(documents):
+            text, covered = set(range(doc.start_char, doc.end_char)), seen[doc.metadata["media_id"]]
+            (repeats if position >= keep and len(text & covered) >= 0.8 * len(text) else fresh).append(doc.id)
+            covered |= text
+        assert [doc.id for doc in _repeats_last(documents, keep)] == fresh + repeats
+
+
+def test_very_long_passages_are_compared_without_listing_every_character():
+    size = 10**6
+    documents = [passage("long", 0, size), passage("repeat", 0, size), passage("new", size, size + 5)]
+    tracemalloc.start()
+    try:
+        assert _repeats_last(documents)[-1].id == "repeat"
+        assert tracemalloc.get_traced_memory()[1] < size
+    finally:
+        tracemalloc.stop()
 
 
 @pytest.mark.asyncio
@@ -118,8 +149,12 @@ async def test_ranking_scores_the_original_hit_and_returns_the_finished_passage(
     monkeypatch.setattr(up, "create_reranker", lambda *a, **k: SimpleNamespace(rerank=rerank))
     result = await up.unified_rag_pipeline(
         query="harbor permit length", sources=["media_db"], top_k=2, rerank_top_k=2, enable_reranking=True,
-        enable_cache=False, enable_generation=False, reranking_strategy="flashrank",
+        enable_cache=False, enable_generation=False, reranking_strategy="flashrank", debug_mode=True,
+        include_rerank_debug_documents=True,
     )
+    if outcome != "failed":
+        snapshot = {row["id"]: row for row in result.metadata["reranked_documents"]}
+        assert snapshot["finished"]["content"] == content
     expected = (content, 150) if outcome == "redacted" else (cut, 120)
     assert ("finished", *expected) in seen
     returned = {doc["id"]: doc["content"] for doc in (d if isinstance(d, dict) else vars(d) for d in result.documents)}

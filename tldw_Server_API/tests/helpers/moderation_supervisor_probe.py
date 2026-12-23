@@ -62,7 +62,8 @@ def run(mode: str) -> None:
                         resource_limits=posture,
                     )
                 )
-                code = f"import os;os.write(1,{data!r})"
+                # Read the request like a real worker, or the parent may find the pipe closed first.
+                code = f"import os\nwhile os.read(0, 65536): pass\nos.write(1,{data!r})"
             args = ([sys.executable, "-I", "-S", "-c", code],)
         child = subprocess.Popen(*args, **kwargs)
         if mode == "nonzero" and not children:

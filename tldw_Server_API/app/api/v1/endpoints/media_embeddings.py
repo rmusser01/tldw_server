@@ -9,6 +9,7 @@
 import asyncio
 from typing import Annotated, Any, Literal, Optional
 
+from chromadb.errors import NotFoundError
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status
 from loguru import logger
@@ -29,7 +30,7 @@ from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
 from tldw_Server_API.app.core.Embeddings import media_embeddings as _media_embeddings
-from tldw_Server_API.app.core.Embeddings.chroma_results import query_nearest
+from tldw_Server_API.app.core.Embeddings.chroma_results import query_nearest, queue_store_work
 from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.core.Embeddings.media_embeddings import _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS
 
@@ -463,17 +464,8 @@ async def search_embeddings(
     if not query_embeddings or not query_embeddings[0]:
         return EmbeddingsSearchResponse(results=[], count=0)
 
-    manager = _ChromaDB_Library.ChromaDBManager(user_id=user_id, user_embedding_config=_media_embeddings._user_embedding_config())
+    config = _media_embeddings._user_embedding_config()
     collection_name = request.collection or f"user_{user_id}_media_embeddings"
-
-    try:
-        collection = manager.client.get_collection(name=collection_name)
-    except _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS:
-        raise HTTPException(
-            status_code=http_status.HTTP_404_NOT_FOUND,
-            detail=f"Collection '{collection_name}' not found",
-        ) from None
-
     effective_where: dict[str, Any] | None = None
     if request.filters and collection_where:
         effective_where = {"$and": [request.filters, collection_where]}
@@ -483,15 +475,29 @@ async def search_embeddings(
         effective_where = request.filters
 
     include = ["metadatas", "documents", "distances"]
+
+    def find(manager: Any) -> Any:
+        try:
+            collection = manager.client.get_collection(name=collection_name)
+        except (*_MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS, NotFoundError):
+            return None
+        return query_nearest(collection, [query_embeddings[0]], request.top_k, effective_where, include)
+
     try:
-        query_result = await asyncio.to_thread(
-            query_nearest, collection, [query_embeddings[0]], request.top_k, effective_where, include)
+        manager = await queue_store_work(
+            user_id, lambda: _ChromaDB_Library.ChromaDBManager(user_id=user_id, user_embedding_config=config))
+        query_result = await queue_store_work(user_id, lambda: find(manager), manager.client)
     except Exception as exc:
         logger.error("Chroma query failed")
         raise HTTPException(
             status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Search failed",
         ) from exc
+    if query_result is None:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND,
+            detail=f"Collection '{collection_name}' not found",
+        )
 
     ids = (query_result.get("ids") or [[]])[0]
     documents = (query_result.get("documents") or [[]])[0]

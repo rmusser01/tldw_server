@@ -39,10 +39,14 @@ pattern.
 ## Consequences
 
 - The child writes one ready byte after its imports. The parent starts the matching clock when it reads it.
-- All children of one operation share the two seconds of matching, so a second launch does not reset it.
-- A check waits for a free or quarantined slot only while the full matching limit would still fit, and
-  waiting checks go in the order they came. There are never more than four children, and none starts
-  while another is unaccounted for.
+- The children of one operation run one after another and share the two seconds of matching, so a
+  second launch does not reset it. With none left, no further child starts.
+- A check waits for a free or quarantined slot for at most ten seconds. The child's start comes out of
+  the time that remains, so a check admitted at the very end can have less than two seconds to match.
+- Waiting checks go in the order they came, with no cap on how many wait. Asynchronous checks queue
+  before they get a thread, and every child queues again in the runner, so the order holds at each of
+  these two gates but not across them.
+- There are never more than four children, and none starts while another is unaccounted for.
 - An operation can now last 12 seconds instead of 2, and a child that never starts can hold its slot
   that long. Without an unusual delay, checks take no longer than before.
 - Running out of either limit still blocks the content and records an incident.

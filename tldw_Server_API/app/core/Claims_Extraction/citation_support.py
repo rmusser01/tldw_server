@@ -1032,7 +1032,7 @@ async def verify_cited_text(
                     if conflict := _contributor_conflict(subunit, evidence_by_id):
                         return {**unit, "status": "unsupported", "reason": conflict}
                 guidance = passage_guidance({key: evidence_by_id[key] for key in ids})
-                if question:
+                if question and question.strip():
                     guidance = (guidance + "\n" + question_guidance(question)).strip()
                 # Synchronous QA has one shared deadline. Keep any retry inside it,
                 # under the same semaphore, before copying the decision to duplicates.

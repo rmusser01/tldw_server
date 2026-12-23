@@ -4,15 +4,21 @@ The index is built with very few links on purpose. Default settings lose passage
 after some restarts, so a default index would make these tests pass by luck.
 """
 
+import asyncio
+import gc
 import math
 import random
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from threading import get_ident
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
+from tldw_Server_API.app.core.DB_Management.chroma_storage_errors import ChromaStorageError
 from tldw_Server_API.app.core.Embeddings import ChromaDB_Library as chroma
 from tldw_Server_API.app.core.Embeddings import chroma_results
 from tldw_Server_API.app.core.RAG.rag_service.vector_stores import chromadb_adapter
@@ -113,6 +119,61 @@ def test_result_shape_and_refusals_match_chroma(manager):
         chroma_results.query_nearest(collection, [QUERY], 0, WHERE, FIELDS)
 
 
+class _Reads:
+    """Record what a search reads from a collection, and optionally add a row after its first read."""
+
+    def __init__(self, collection, late_row=None):
+        self.collection, self.late_row, self.calls = collection, late_row, []
+        self.configuration, self.session = collection.configuration, None
+
+    def get(self, **options):
+        rows = self.collection.get(**options)
+        self.calls.append(("get", options.get("include"), len(rows["ids"])))
+        if self.late_row:
+            self.collection.add(**self.late_row)
+            self.late_row = None
+        return rows
+
+    def query(self, **options):
+        self.calls.append(("query", options["include"], options["n_results"]))
+        return self.collection.query(**options)
+
+
+def test_only_the_returned_passages_are_read_in_full(manager):
+    reads = _Reads(_weak_index(manager))
+    found = chroma_results.query_nearest(reads, [QUERY], 10, WHERE, FIELDS)
+    assert found["ids"] == [_nearest()]
+    assert [size for _, include, size in reads.calls if "documents" in include] == [10]
+
+
+def test_rows_added_during_a_search_cannot_exceed_the_limit(manager, monkeypatch):
+    late = {"ids": ["late"], "embeddings": [VECTORS[0]], "documents": ["late"], "metadatas": [{"media_id": "0", "row": 0}]}
+    reads = _Reads(_weak_index(manager), late)
+    monkeypatch.setattr(chroma_results, "EXACT_SEARCH_LIMIT", 100)
+    chroma_results.query_nearest(reads, [QUERY], 10, WHERE, FIELDS)
+    assert reads.calls[-1][0] == "query"
+
+
+def _adapter(manager: chroma.ChromaDBManager | None) -> ChromaDBAdapter:
+    adapter = ChromaDBAdapter(VectorStoreConfig(
+        store_type=VectorStoreType.CHROMADB, connection_params={"use_default": True}, embedding_dim=16, user_id="7"))
+    adapter.manager, adapter._initialized = manager, manager is not None
+    return adapter
+
+
+def _slow_search(monkeypatch: pytest.MonkeyPatch, manager: chroma.ChromaDBManager, *seconds: float) -> None:
+    """Hold the store for each search in turn; the last time repeats. Its lock gives up after 0.3 s."""
+    manager.client.session.timeout = 0.3
+    holds = list(seconds)
+
+    def slow(collection, *args):
+        with collection.session:
+            time.sleep(holds.pop(0) if len(holds) > 1 else holds[0])
+            return chroma_results.query_nearest(collection, *args)
+
+    monkeypatch.setattr(chromadb_adapter, "query_nearest", slow)
+
+
 def _record_threads(monkeypatch: pytest.MonkeyPatch, module: object) -> list[int]:
     threads: list[int] = []
 
@@ -128,12 +189,122 @@ def _record_threads(monkeypatch: pytest.MonkeyPatch, module: object) -> list[int
 async def test_rag_vector_store_search_is_complete_and_off_the_event_loop(manager, monkeypatch):
     _weak_index(manager)
     threads = _record_threads(monkeypatch, chromadb_adapter)
-    adapter = ChromaDBAdapter(VectorStoreConfig(
-        store_type=VectorStoreType.CHROMADB, connection_params={"use_default": True}, embedding_dim=16, user_id="7"))
-    adapter.manager, adapter._initialized = manager, True
-    found = await adapter.search("passages", QUERY, k=10, filter=WHERE)
+    opened = manager.client.session.epoch
+    found = await _adapter(manager).search("passages", QUERY, k=10, filter=WHERE)
     assert [item.id for item in found] == _nearest()
     assert threads and get_ident() not in threads
+    assert manager.client.session.epoch == opened + 1  # the lookup and the metric need no opening of their own
+
+
+@pytest.mark.asyncio
+async def test_searches_of_one_store_queue_instead_of_giving_up_on_its_lock(manager, monkeypatch):
+    """Each request opens the store with an adapter of its own, which must queue too."""
+    _weak_index(manager)
+    _slow_search(monkeypatch, manager, 0.1)
+    threads = []
+
+    def reopen(**_kwargs):
+        threads.append(get_ident())
+        return chroma.ChromaDBManager("7", manager.user_embedding_config)
+
+    monkeypatch.setattr(chromadb_adapter, "ChromaDBManager", reopen)
+    adapters = [_adapter(manager if number % 2 else None) for number in range(12)]
+    found = await asyncio.gather(*(adapter.search("passages", QUERY, k=10, filter=WHERE) for adapter in adapters))
+    assert [[item.id for item in results] for results in found] == [_nearest()] * 12
+    assert len(threads) == 6 and get_ident() not in threads
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_search_keeps_its_place_until_it_leaves_the_store(manager, monkeypatch):
+    _weak_index(manager)
+    _slow_search(monkeypatch, manager, 1, 0)
+    adapter = _adapter(manager)
+    abandoned = asyncio.create_task(adapter.search("passages", QUERY, k=10, filter=WHERE))
+    await asyncio.sleep(0.2)
+    abandoned.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await abandoned
+    assert [item.id for item in await adapter.search("passages", QUERY, k=10, filter=WHERE)] == _nearest()
+
+
+@pytest.mark.asyncio
+async def test_a_failure_after_cancelling_is_not_logged_by_the_event_loop():
+    logged = []
+    asyncio.get_running_loop().set_exception_handler(lambda _, context: logged.append(context["message"]))
+
+    def fail():
+        time.sleep(0.2)
+        raise ValueError("private detail")
+
+    abandoned = asyncio.create_task(chroma_results.queue_store_work("7", fail))
+    await asyncio.sleep(0.1)
+    abandoned.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await abandoned
+    assert await chroma_results.queue_store_work("7", lambda: "next") == "next"
+    gc.collect()
+    assert logged == []
+
+
+@pytest.mark.asyncio
+async def test_waiting_for_a_stuck_store_ends(manager, monkeypatch):
+    _weak_index(manager)
+    _slow_search(monkeypatch, manager, 1, 0)
+    monkeypatch.setattr(chroma_results, "STORE_QUEUE_TIMEOUT_S", 0.2, raising=False)
+    adapter = _adapter(manager)
+    stuck = asyncio.create_task(adapter.search("passages", QUERY, k=10, filter=WHERE))
+    await asyncio.sleep(0.1)
+    with pytest.raises(ChromaStorageError, match="vector_busy"):
+        await adapter.search("passages", QUERY, k=10, filter=WHERE)
+    assert [item.id for item in await stuck] == _nearest()
+
+
+def test_a_discarded_handle_does_not_wait_for_a_search(manager):
+    state = chroma._PERSISTENT_CLIENTS[manager._persistent_client_cache_key]
+    other = chroma.ChromaDBManager("7", manager.user_embedding_config)
+    assert state.ref_count == 2
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with manager.client.session:
+            held.set()
+            release.wait(5)
+
+    search = threading.Thread(target=hold)
+    search.start()
+    try:
+        assert held.wait(5)
+        started = time.monotonic()
+        del other
+        assert time.monotonic() - started < 1  # the store's lock gives up after 2 s
+        assert state.ref_count == 1
+    finally:
+        release.set()
+        search.join()
+    assert manager.client.list_collections() == []
+
+
+def test_garbage_collection_inside_the_client_lock_cannot_hang(manager):
+    """A collection can start anywhere, so also where a thread already holds this lock."""
+    for closed in (True, False):
+        other = chroma.ChromaDBManager("7", manager.user_embedding_config)
+        other.itself = other  # only a collection can free it
+        if closed:
+            other.close()
+        del other
+
+        def collect():
+            with chroma._PERSISTENT_CLIENTS_LOCK:
+                gc.collect()
+
+        thread = threading.Thread(target=collect, daemon=True)
+        thread.start()
+        thread.join(10)
+        hung = thread.is_alive()
+        if hung:
+            chroma._PERSISTENT_CLIENTS_LOCK.release()  # or the rest of the run would hang too
+        assert not hung
+    assert chroma._PERSISTENT_CLIENTS[manager._persistent_client_cache_key].ref_count == 1
 
 
 def test_library_searches_are_complete(manager):
@@ -157,12 +328,21 @@ async def test_media_search_endpoint_is_complete_and_off_the_event_loop(manager,
     monkeypatch.setattr(core, "_resolve_model_provider", lambda *_: ("model-a", "provider-a"))
     monkeypatch.setattr(media_embeddings, "_refuse_unimplemented_provider", lambda *_: None)
     monkeypatch.setattr(media_embeddings, "_refuse_admin_denied_provider", lambda *_: None)
-    monkeypatch.setattr(chroma, "ChromaDBManager", lambda **_kwargs: manager)
     monkeypatch.setattr(runtime, "create_embeddings_batch_async", embed)
     threads = _record_threads(monkeypatch, media_embeddings)
-    found = await media_embeddings.search_embeddings(
-        request=media_embeddings.EmbeddingsSearchRequest(query="needle", top_k=10, collection="passages", filters=WHERE),
-        current_user=SimpleNamespace(id=7),
-    )
-    assert [item.id for item in found.results] == _nearest()
-    assert threads and get_ident() not in threads
+    monkeypatch.setattr(chroma, "ChromaDBManager", lambda **_kwargs: threads.append(get_ident()) or manager)
+
+    async def search(collection: str):
+        return await media_embeddings.search_embeddings(
+            request=media_embeddings.EmbeddingsSearchRequest(
+                query="needle", top_k=10, collection=collection, filters=WHERE),
+            current_user=SimpleNamespace(id=7),
+        )
+
+    opened = manager.client.session.epoch
+    assert [item.id for item in (await search("passages")).results] == _nearest()
+    assert len(threads) == 2 and get_ident() not in threads
+    assert manager.client.session.epoch == opened + 1
+    with pytest.raises(HTTPException) as missing:
+        await search("absent")
+    assert missing.value.status_code == 404

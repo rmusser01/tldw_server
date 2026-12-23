@@ -17,6 +17,7 @@ from tldw_Server_API.app.core.Embeddings.chroma_results import (
     embedding_rows,
     index_space,
     query_nearest,
+    queue_store_work,
     vector_page_items,
 )
 
@@ -107,10 +108,8 @@ class ChromaDBAdapter(VectorStoreAdapter):
                 embedding_config["USER_DB_BASE_DIR"] = str(DatabasePaths.get_user_db_base_dir())
             except Exception:  # noqa: BLE001 - preserve adapter initialization fallback
                 embedding_config["USER_DB_BASE_DIR"] = settings.get("USER_DB_BASE_DIR")
-            self.manager = ChromaDBManager(
-                user_id=user_id,
-                user_embedding_config=embedding_config
-            )
+            self.manager = await queue_store_work(
+                user_id, lambda: ChromaDBManager(user_id=user_id, user_embedding_config=embedding_config))
 
             self._initialized = True
             self._loop = asyncio.get_event_loop()
@@ -382,8 +381,6 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
         try:
             manager = self._require_manager()
-            collection = (manager.get_collection(collection_name) if self._require_existing
-                          else manager.get_or_create_collection(collection_name))
 
             # Prepare include fields
             IncludeField = Literal["documents", "embeddings", "metadatas", "distances", "uris", "data"]
@@ -393,13 +390,19 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
             # Perform search
             query_embeddings: list[Sequence[float]] = [query_vector]
-            results = await asyncio.to_thread(query_nearest, collection, query_embeddings, k, filter, include_fields)
+
+            def find() -> tuple[Any, str]:
+                collection = (manager.get_collection(collection_name) if self._require_existing
+                              else manager.get_or_create_collection(collection_name))
+                found = query_nearest(collection, query_embeddings, k, filter, include_fields)
+                return found, _collection_distance_metric(collection)
+
+            results, metric = await queue_store_work(self.config.user_id, find, getattr(manager, "client", None))
 
             # Convert to VectorSearchResult format
             search_results: list[VectorSearchResult] = []
             results_dict = cast(dict[str, Any], results) if isinstance(results, dict) else {}
             ids_block = results_dict.get('ids') or []
-            metric = _collection_distance_metric(collection)
             distances = results_dict.get('distances') or []
             if ids_block and ids_block[0]:
                 for i in range(len(ids_block[0])):
@@ -466,6 +469,7 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
             # Search in all matching collections
             all_results = []
+            failures: list[Exception] = []
             for collection_name in matching_collections:
                 try:
                     results = await self.search(
@@ -479,9 +483,11 @@ class ChromaDBAdapter(VectorStoreAdapter):
                     for result in results:
                         result.metadata["source_collection"] = collection_name
                     all_results.extend(results)
-                except Exception:  # noqa: BLE001 - best-effort per-collection search
+                except Exception as exc:  # noqa: BLE001 - best-effort per-collection search
                     logger.warning("Failed to search ChromaDB collection during multi-search")
-                    continue
+                    failures.append(exc)
+            if len(failures) == len(matching_collections):
+                raise failures[-1]
 
             # Sort by score and return top k overall
             all_results.sort(key=lambda x: x.score, reverse=True)

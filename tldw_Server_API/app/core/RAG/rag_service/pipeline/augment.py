@@ -335,6 +335,7 @@ async def run_gap_analysis(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 verify_locations=verify_vector_locations,
                 query=state.query,
                 finish_pdf_sentences=verify_vector_locations and len(rcfg.scope.include_media_ids or []) == 1,
+                complete_edges=verify_vector_locations and bool(rcfg.scope.include_media_ids),
             )
         state.result.metadata.update(context_metadata)
         state.result.timings["context_expansion"] = time.time() - context_start

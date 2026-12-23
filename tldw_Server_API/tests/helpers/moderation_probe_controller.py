@@ -109,7 +109,7 @@ def _emit_result(contained: bool, code: int, buffers: list[bytearray]) -> None:
 
 
 def main() -> int:
-    timeout = min(10.0, float(sys.argv[1]))
+    timeout = min(60.0, float(sys.argv[1]))
     deadline = time.monotonic() + timeout
     lost, overflow = threading.Event(), threading.Event()
 

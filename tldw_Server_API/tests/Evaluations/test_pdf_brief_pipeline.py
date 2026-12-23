@@ -374,6 +374,15 @@ def test_rewrite_changes_only_the_flagged_sentence_and_its_evidence_row():
     assert answer["summary"] == FLAGGED and answer["evidence"][0]["claim"] == "Growers receive water."
 
 
+def test_rewrite_ids_may_come_back_as_text():
+    answer, report = {"summary": FLAGGED, "evidence": []}, _flagged_report(FLAGGED, 0)
+    reply = _rewrites("Growers on small farms receive water.")
+    quoted = json.dumps({"rewrites": [{**row, "id": str(row["id"])} for row in json.loads(reply)["rewrites"]]})
+    assert quoted != reply
+    assert apply_rewrites(answer, report, quoted) == apply_rewrites(answer, report, reply) is not None
+    assert apply_rewrites(answer, report, '{"rewrites": [{"id": 1e999, "text": "Growers receive water."}]}') is None
+
+
 def test_rewrite_prompt_sends_one_copy_of_each_flagged_sentence_and_only_its_passages():
     report = _flagged_report("Permits last 3.5 years [P2].\n\nPermits last 3.5 years. [P2]", 0, 1)
     flagged = flagged_sentences(report)

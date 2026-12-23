@@ -79,7 +79,11 @@ class FailureMetadata:
 
 @dataclass
 class ExecutionScope:
-    """A shared operation deadline, matching limit, cancellation signal and report-once claim."""
+    """A shared operation deadline, matching limit, cancellation signal and report-once claim.
+
+    An operation runs its children one after another. Children running at the same time would each
+    get all of ``match_left_s``.
+    """
 
     deadline: float
     cancelled: threading.Event
@@ -90,7 +94,7 @@ class ExecutionScope:
 
     @property
     def slot_deadline(self) -> float:
-        """The latest time to keep waiting for a slot: after it, a whole match may not fit."""
+        """The latest time to keep waiting for a slot. The child's start comes out of what is left."""
         return self.deadline - ExecutionBounds.timeout_s
 
     def claim_report(self) -> bool:
@@ -103,7 +107,7 @@ class ExecutionScope:
 
 
 class SlotLine:
-    """Order the callers waiting for a slot: first come, first served.
+    """Order the callers waiting at one gate: first come, first served.
 
     Every method needs the lock that guards the slots.
     """

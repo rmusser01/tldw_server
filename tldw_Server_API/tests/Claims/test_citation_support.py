@@ -2347,6 +2347,11 @@ async def test_judge_sees_the_question_but_not_the_rest_of_the_answer():
 
 
 @pytest.mark.asyncio
+async def test_a_blank_question_leaves_the_judge_prompt_unchanged():
+    assert await _judge_prompts(_PERMIT_ANSWER, _PERMITS, question=" \n ") == await _judge_prompts(_PERMIT_ANSWER, _PERMITS)
+
+
+@pytest.mark.asyncio
 async def test_without_a_question_the_judge_prompt_is_unchanged():
     """Long reports keep saved decisions, so their prompts must not depend on neighbouring claims."""
     _, together = await _judge_prompts(_PERMIT_ANSWER, _PERMITS)

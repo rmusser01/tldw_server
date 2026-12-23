@@ -167,6 +167,7 @@ def test_first_page_bounds_queries_and_only_hydrates_its_winner(ranked_board, mo
     f.native.update(ids=[f"card_{best}"], embeddings=[[0.0, 0.0]])
     scored = []
     counted = []
+    described = []
     hydrated = []
     fts_pages = []
     embeddings = []
@@ -190,6 +191,8 @@ def test_first_page_bounds_queries_and_only_hydrates_its_winner(ranked_board, mo
         # An exact ranking reads the vectors it scores instead of calling query().
         if "embeddings" in kwargs["include"]:
             scored.append(len(rows["ids"]))
+        elif kwargs["include"] == ["metadatas"] and kwargs.get("ids"):
+            described.append(len(rows["ids"]))
         else:
             counted.append(kwargs["include"])
         return rows
@@ -213,6 +216,7 @@ def test_first_page_bounds_queries_and_only_hydrates_its_winner(ranked_board, mo
     assert embeddings == ["signal"]
     assert len(scored) == 1 and scored[0] <= 4, scored  # One batch, though a card may have no vector.
     assert counted and all(fields == [] for fields in counted)
+    assert described == scored  # Details are read once, for the rows of that batch only.
     assert all(size <= 4 and ids_only for size, ids_only in fts_pages)
     assert sum(size for size, _ in fts_pages) < 50
 

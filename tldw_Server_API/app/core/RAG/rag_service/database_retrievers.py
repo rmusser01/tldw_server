@@ -55,6 +55,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.repositories.media_search_r
 )
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+from tldw_Server_API.app.core.Embeddings.chroma_results import queue_store_work
 from tldw_Server_API.app.core.Embeddings.provider_resolution import (
     _embedding_model_from_config,
     _embedding_model_spec_from_config,
@@ -2783,10 +2784,15 @@ class MediaDBRetriever(BaseRetriever):
                     )
 
                     user_app_config = get_embedding_config()
-                    model_id_override = self._resolve_scoped_query_embedding_override(
-                        collection_name=collection_name,
-                        allowed_media_ids=kwargs.get("allowed_media_ids"),
-                    )
+                    allowed_media_ids = kwargs.get("allowed_media_ids")
+                    model_id_override = await queue_store_work(
+                        self.user_id,
+                        lambda: self._resolve_scoped_query_embedding_override(
+                            collection_name=collection_name,
+                            allowed_media_ids=allowed_media_ids,
+                        ),
+                        getattr(getattr(vector_store, "manager", None), "client", None),
+                    ) if allowed_media_ids else None
                     provider = _embedding_provider_from_config(
                         user_app_config,
                         model_id_override,
@@ -2955,6 +2961,9 @@ class MediaDBRetriever(BaseRetriever):
                     if self.config.require_existing_index:
                         raise
                     logger.debug(f"Vector search with filter {f} failed, reason={exc}")
+                    # The search without a kind filter is the last resort: nothing makes up for it.
+                    if kind_filter is None:
+                        self.vector_warnings.add("unavailable")
                     return []
 
             # 1) Baseline chunk search (prefer kind='chunk', fallback to no kind filter)

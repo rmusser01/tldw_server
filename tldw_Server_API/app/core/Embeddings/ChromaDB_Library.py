@@ -563,7 +563,23 @@ class ChromaDBManager:
     def __del__(self):
         # Last-resort cleanup if user forgot to close
         with contextlib.suppress(_CHROMA_NONCRITICAL_EXCEPTIONS):
-            self.close()
+            if not self._drop_shared_client():
+                self.close()
+
+    def _drop_shared_client(self) -> bool:
+        """Give up a client that other managers still use, without waiting for the store.
+
+        Only for a manager nothing refers to any more, which often ends on the event loop. The last manager
+        has to close the client under the store's lock.
+        """
+        if os.getpid() != self._manager_pid:
+            return False
+        with _PERSISTENT_CLIENTS_LOCK:
+            state = _PERSISTENT_CLIENTS.get(self._persistent_client_cache_key or "")
+            if state is None or state.client is not self.client or state.ref_count < 2:
+                return False
+            state.ref_count -= 1
+        return True
 
     def _batched(self, iterable, n):
         """Helper to yield batches from an iterable."""
@@ -2238,7 +2254,8 @@ def _storage_session_for_path(path: Path, config: dict[str, Any]) -> StorageSess
         return session
 
 
-_PERSISTENT_CLIENTS_LOCK = threading.Lock()
+# Reentrant: garbage collection can end a manager on a thread that already holds this.
+_PERSISTENT_CLIENTS_LOCK = threading.RLock()
 
 
 # --------------------

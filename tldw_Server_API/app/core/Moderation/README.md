@@ -89,7 +89,7 @@ ceilings; nonfinite, nonpositive and boolean values are rejected:
 | --- | --- |
 | Matching, from when a child is ready, shared by all children of one operation | 2 seconds |
 | Whole operation, including waiting for a slot, serialization and child startup | 12 seconds |
-| Active owned workers per API process | 4; a check waits for a slot only while its full matching limit still fits |
+| Active owned workers per API process | 4; a check waits up to 10 seconds for a slot |
 | Input / output (aggregate across independent batch fields) | 1,000,000 characters each |
 | Independent redaction fields per batch | 4,096, including empty fields |
 | Rules | 256 |

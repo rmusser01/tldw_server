@@ -59,15 +59,17 @@ async def test_output_failure_never_returns_or_saves_affected_reply(reason):
     save = Mock()
     messages = []
     sink = logger.add(messages.append, level="WARNING", format="{message}")
-    with pytest.raises(HTTPException) as caught:
-        result = await apply_output_safety_to_choices(
-            choices=[],
-            fallback_content="private text",
-            fallback_content_text="private text",
-            runtime=OutputModerationRuntime(None, "1", None, Mock(), moderation_getter=lambda: service),
-        )
-        save(result)
-    logger.remove(sink)
+    try:
+        with pytest.raises(HTTPException) as caught:
+            result = await apply_output_safety_to_choices(
+                choices=[],
+                fallback_content="private text",
+                fallback_content_text="private text",
+                runtime=OutputModerationRuntime(None, "1", None, Mock(), moderation_getter=lambda: service),
+            )
+            save(result)
+    finally:
+        logger.remove(sink)
     assert [text for text in messages if reason in text and "private text" not in text]
     assert caught.value.status_code == 503
     assert caught.value.detail["error_code"] == "moderation_unavailable"
