@@ -5697,11 +5697,14 @@ async def list_chat_linked_research_runs(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
     research_service: ResearchService = Depends(_get_research_service),
+    scope_type: Literal["global", "workspace"] | None = None,
+    workspace_id: str | None = None,
 ):
     """Return compact deep research run status rows linked to the chat thread."""
     try:
+        scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)
-        _verify_chat_ownership(conversation, current_user.id, chat_id)
+        _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
 
         runs = research_service.list_chat_linked_runs(
             owner_user_id=str(current_user.id),
@@ -5801,6 +5804,8 @@ async def complete_chat_legacy(
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
     response: Response = None,
+    scope_type: Literal["global", "workspace"] | None = None,
+    workspace_id: str | None = None,
 ):
     """Legacy completion endpoint used by tests to validate rate limiting.
 
@@ -5809,8 +5814,9 @@ async def complete_chat_legacy(
     """
     try:
         # Validate chat ownership
+        scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)
-        _verify_chat_ownership(conversation, current_user.id, chat_id)
+        _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
 
         # Per-minute completion limiter (global per-user)
         rate_limiter = get_character_rate_limiter()
@@ -9140,7 +9146,9 @@ async def export_chat_history(
     page_size: int = Query(DEFAULT_EXPORT_PAGE_SIZE, ge=1, le=MAX_EXPORT_PAGE_SIZE,
                           description=f"Messages per page (max {MAX_EXPORT_PAGE_SIZE})"),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
-    current_user: User = Depends(get_request_user)
+    current_user: User = Depends(get_request_user),
+    scope_type: Literal["global", "workspace"] | None = None,
+    workspace_id: str | None = None,
 ):
     """
     Export chat history in various formats with pagination support.
@@ -9163,8 +9171,9 @@ async def export_chat_history(
     """
     try:
         # Get conversation
+        scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)
-        _verify_chat_ownership(conversation, current_user.id, chat_id)
+        _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
 
         settings_row = db.get_conversation_settings(chat_id)
         history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
@@ -9345,6 +9354,120 @@ async def export_chat_history(
 # ========================================================================
 
 
+def _resolve_streamed_assistant_speaker(
+    body: CharacterChatStreamPersistRequest,
+    db: CharactersRAGDB,
+    conversation: dict[str, Any],
+    chat_id: str,
+) -> tuple[int | None, str, str]:
+    """Resolve display identity for a streamed message after checking conversation access."""
+    if body.tldw_history_admission_v1 is not None:
+        # Client-composed result provenance is stable across later branch,
+        # participant, and live-card changes. These are display metadata,
+        # never an authorization or conversation-selection authority.
+        resolved_speaker_id = body.speaker_character_id
+        resolved_speaker_name = (body.speaker_character_name or "").strip() or "Assistant"
+        resolved_turn_mode = "single"
+    else:
+        settings_row = db.get_conversation_settings(chat_id)
+        history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
+        history_messages = [m for m in history_messages if not m.get("deleted")]
+
+        turn_context = _resolve_chat_turn_context(
+            db=db,
+            conversation=conversation,
+            settings_row=settings_row,
+            history_messages=history_messages,
+            directed_character_id=body.speaker_character_id,
+        )
+        if (
+            body.speaker_character_id is not None
+            and not turn_context.get("directed_character_applied")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="speaker_character_id must reference a selected participant in this chat",
+            )
+
+        participants = turn_context.get("participants") or []
+        participants_by_alias: dict[str, dict[str, Any]] = {}
+        for participant in participants:
+            aliases = _normalize_sender_aliases([participant.get("name", "")])
+            for alias in aliases:
+                participants_by_alias.setdefault(alias, participant)
+
+        resolved_participant: Optional[dict[str, Any]] = None
+        requested_speaker_name = (
+            body.speaker_character_name.strip()
+            if isinstance(body.speaker_character_name, str)
+            else ""
+        )
+
+        if body.speaker_character_id is not None:
+            requested_id = _normalize_character_id(body.speaker_character_id)
+            resolved_participant = next(
+                (
+                    participant
+                    for participant in participants
+                    if _normalize_character_id(participant.get("id")) == requested_id
+                ),
+                None,
+            )
+
+        if requested_speaker_name:
+            requested_aliases = _normalize_sender_aliases([requested_speaker_name])
+            matched_by_name = next(
+                (
+                    participants_by_alias.get(alias)
+                    for alias in requested_aliases
+                    if alias in participants_by_alias
+                ),
+                None,
+            )
+            if matched_by_name is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="speaker_character_name must reference a selected participant in this chat",
+                )
+            if (
+                resolved_participant is not None
+                and _normalize_character_id(matched_by_name.get("id"))
+                != _normalize_character_id(resolved_participant.get("id"))
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="speaker_character_id and speaker_character_name must reference the same participant",
+                )
+            resolved_participant = matched_by_name
+
+        if resolved_participant is None:
+            active_character_id = _normalize_character_id(turn_context.get("active_character_id"))
+            resolved_participant = next(
+                (
+                    participant
+                    for participant in participants
+                    if _normalize_character_id(participant.get("id")) == active_character_id
+                ),
+                None,
+            )
+        if resolved_participant is None and participants:
+            resolved_participant = participants[0]
+
+        resolved_speaker_id = (
+            _normalize_character_id(resolved_participant.get("id"))
+            if isinstance(resolved_participant, dict)
+            else _normalize_character_id(turn_context.get("active_character_id"))
+        )
+        resolved_speaker_name = (
+            str((resolved_participant or {}).get("name") or turn_context.get("active_character_name") or "").strip()
+        )
+        if not resolved_speaker_name:
+            char_card = db.get_character_card_by_id(conversation.get("character_id")) or {}
+            resolved_speaker_name = str(char_card.get("name") or "Assistant").strip() or "Assistant"
+        resolved_turn_mode = str(turn_context.get("turn_taking_mode") or "single").strip() or "single"
+    return resolved_speaker_id, resolved_speaker_name, resolved_turn_mode
+
+
 @router.post(
     "/{chat_id}/completions/persist",
     response_model=CharacterChatStreamPersistResponse,
@@ -9361,121 +9484,19 @@ async def persist_streamed_assistant_message(
     body: CharacterChatStreamPersistRequest = Body(...),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
+    scope_type: Literal["global", "workspace"] | None = None,
+    workspace_id: str | None = None,
 ):
     try:
+        scope = _resolve_chat_scope(scope_type, workspace_id)
         conversation = db.get_conversation_by_id(chat_id)
-        _verify_chat_ownership(conversation, current_user.id, chat_id)
-        conversation_scope = _resolve_chat_scope(
-            conversation.get("scope_type"),
-            conversation.get("workspace_id"),
-        )
-        if _active_chat_sync_service(current_user, conversation_scope) is not None:
+        conversation = _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
+        if _active_chat_sync_service(current_user, scope) is not None:
             raise _chat_completion_persist_sync_unsupported_error()
 
-        if body.tldw_history_admission_v1 is not None:
-            # Client-composed result provenance is stable across later branch,
-            # participant, and live-card changes. These are display metadata,
-            # never an authorization or conversation-selection authority.
-            resolved_speaker_id = body.speaker_character_id
-            resolved_speaker_name = (body.speaker_character_name or "").strip() or "Assistant"
-            resolved_turn_mode = "single"
-        else:
-            settings_row = db.get_conversation_settings(chat_id)
-            history_messages = db.get_messages_for_conversation(chat_id, limit=1000, offset=0) or []
-            history_messages = [m for m in history_messages if not m.get("deleted")]
-
-            turn_context = _resolve_chat_turn_context(
-                db=db,
-                conversation=conversation,
-                settings_row=settings_row,
-                history_messages=history_messages,
-                directed_character_id=body.speaker_character_id,
-            )
-            if (
-                body.speaker_character_id is not None
-                and not turn_context.get("directed_character_applied")
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="speaker_character_id must reference a selected participant in this chat",
-                )
-
-            participants = turn_context.get("participants") or []
-            participants_by_alias: dict[str, dict[str, Any]] = {}
-            for participant in participants:
-                aliases = _normalize_sender_aliases([participant.get("name", "")])
-                for alias in aliases:
-                    participants_by_alias.setdefault(alias, participant)
-
-            resolved_participant: Optional[dict[str, Any]] = None
-            requested_speaker_name = (
-                body.speaker_character_name.strip()
-                if isinstance(body.speaker_character_name, str)
-                else ""
-            )
-
-            if body.speaker_character_id is not None:
-                requested_id = _normalize_character_id(body.speaker_character_id)
-                resolved_participant = next(
-                    (
-                        participant
-                        for participant in participants
-                        if _normalize_character_id(participant.get("id")) == requested_id
-                    ),
-                    None,
-                )
-
-            if requested_speaker_name:
-                requested_aliases = _normalize_sender_aliases([requested_speaker_name])
-                matched_by_name = next(
-                    (
-                        participants_by_alias.get(alias)
-                        for alias in requested_aliases
-                        if alias in participants_by_alias
-                    ),
-                    None,
-                )
-                if matched_by_name is None:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="speaker_character_name must reference a selected participant in this chat",
-                    )
-                if (
-                    resolved_participant is not None
-                    and _normalize_character_id(matched_by_name.get("id"))
-                    != _normalize_character_id(resolved_participant.get("id"))
-                ):
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="speaker_character_id and speaker_character_name must reference the same participant",
-                    )
-                resolved_participant = matched_by_name
-
-            if resolved_participant is None:
-                active_character_id = _normalize_character_id(turn_context.get("active_character_id"))
-                resolved_participant = next(
-                    (
-                        participant
-                        for participant in participants
-                        if _normalize_character_id(participant.get("id")) == active_character_id
-                    ),
-                    None,
-                )
-            if resolved_participant is None and participants:
-                resolved_participant = participants[0]
-
-            resolved_speaker_id = (
-                _normalize_character_id(resolved_participant.get("id"))
-                if isinstance(resolved_participant, dict)
-                else _normalize_character_id(turn_context.get("active_character_id"))
-            )
-            resolved_speaker_name = (
-                str((resolved_participant or {}).get("name") or turn_context.get("active_character_name") or "").strip()
-            )
-            if not resolved_speaker_name:
-                char_card = db.get_character_card_by_id(conversation.get("character_id")) or {}
-                resolved_speaker_name = str(char_card.get("name") or "Assistant").strip() or "Assistant"
-            resolved_turn_mode = str(turn_context.get("turn_taking_mode") or "single").strip() or "single"
+        resolved_speaker_id, resolved_speaker_name, resolved_turn_mode = _resolve_streamed_assistant_speaker(
+            body, db, conversation, chat_id
+        )
         requested_assistant_message_id = (
             body.assistant_message_id.strip()
             if isinstance(body.assistant_message_id, str)
@@ -9738,10 +9759,13 @@ async def list_greetings(
     chat_id: str = Path(..., description="Chat session ID"),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
+    scope_type: Literal["global", "workspace"] | None = None,
+    workspace_id: str | None = None,
 ):
     """Return all available greetings from the character card, current selection, and staleness info."""
+    scope = _resolve_chat_scope(scope_type, workspace_id)
     conversation = db.get_conversation_by_id(chat_id)
-    _verify_chat_ownership(conversation, current_user.id, chat_id)
+    _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
 
     character_id = conversation.get("character_id")
     character = db.get_character_card_by_id(character_id) if character_id else {}
@@ -9784,10 +9808,13 @@ async def select_greeting(
     body: GreetingSelectRequest = Body(...),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
+    scope_type: Literal["global", "workspace"] | None = None,
+    workspace_id: str | None = None,
 ):
     """Select a specific greeting by index and update the chat settings."""
+    scope = _resolve_chat_scope(scope_type, workspace_id)
     conversation = db.get_conversation_by_id(chat_id)
-    _verify_chat_ownership(conversation, current_user.id, chat_id)
+    _verify_chat_ownership(conversation, current_user.id, chat_id, scope)
     selected_greeting_text = ""
     try:
         if callable(getattr(getattr(db, "conversation_resume_store", None), "get_roleplay_resume_state", None)) and callable(
@@ -9800,7 +9827,7 @@ async def select_greeting(
                     lock_for_update=True,
                     owner_client_id=str(current_user.id),
                 )
-                conversation = _verify_chat_ownership(resume_state.get("conversation"), current_user.id, chat_id)
+                conversation = _verify_chat_ownership(resume_state.get("conversation"), current_user.id, chat_id, scope)
                 character_id = conversation.get("character_id")
                 if character_id is None:
                     raise InputError("Conversation has no primary character.")
@@ -9938,10 +9965,13 @@ async def get_author_note_info(
     chat_id: str = Path(..., description="Chat session ID"),
     db: CharactersRAGDB = Depends(get_chacha_db_for_user),
     current_user: User = Depends(get_request_user),
+    scope_type: Literal["global", "workspace"] | None = None,
+    workspace_id: str | None = None,
 ):
     """Return author note text, token estimates, budget, and toggle states."""
+    conversation_scope = _resolve_chat_scope(scope_type, workspace_id)
     conversation = db.get_conversation_by_id(chat_id)
-    _verify_chat_ownership(conversation, current_user.id, chat_id)
+    _verify_chat_ownership(conversation, current_user.id, chat_id, conversation_scope)
 
     character_id = conversation.get("character_id")
     character = db.get_character_card_by_id(character_id) if character_id else {}
