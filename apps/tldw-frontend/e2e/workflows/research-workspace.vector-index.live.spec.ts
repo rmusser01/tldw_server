@@ -114,6 +114,13 @@ async function openDetails(page: Page, fixture: Fixture) {
   await expect(trigger).toHaveAccessibleName(/View source status details for .+/);
   await trigger.press('Enter');
   await expect(details(page)).toBeVisible();
+  // It traps focus just after it appears. A dialog opened before that would lose its own focus to it.
+  await expect(
+    page
+      .getByRole('dialog')
+      .filter({ has: details(page) })
+      .getByRole('button', { name: 'Close', exact: true })
+  ).toBeFocused();
 }
 
 async function expectReady(page: Page) {
