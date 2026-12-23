@@ -81,7 +81,11 @@ def test_inspection_never_reads_the_underlying_file_without_a_size(tmp_path, mon
 @pytest.mark.parametrize("archive_format", ["zip", "tgz"])
 @pytest.mark.parametrize("name", ["../asset.webm", "/asset.webm", "assets\\asset.webm", "C:/asset.webm"])
 def test_unsafe_paths_are_rejected(tmp_path, archive_format, name):
-    path = _write_archive(tmp_path, archive_format, [(name, b"asset")])
+    member = name
+    if archive_format == "zip":
+        member = zipfile.ZipInfo()
+        member.filename = name  # On Windows, ZipInfo(name) would turn the backslash into a safe slash.
+    path = _write_archive(tmp_path, archive_format, [(member, b"asset")])
 
     with pytest.raises(SafeArchiveError, match="unsafe_archive_member"):
         inspect_safe_archive(path)

@@ -2,6 +2,7 @@ import json
 from io import BytesIO
 from pathlib import Path
 
+import os
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -284,7 +285,11 @@ def test_video_publish_http_replay_survives_default_cleanup(
             assert client.post(retry_path).json() == retried.json()
         complete(job_id, {"pack_id": "published-pack"})
         store = PersonaVideoStore(persona_db)
-        clean_video_source(store, store.get_source(source_id, persona_id=persona_id, user_id="1"), expired_only=False)
+        source = store.get_source(source_id, persona_id=persona_id, user_id="1")
+        if os.name == "posix":
+            clean_video_source(store, source, expired_only=False)
+        else:  # Video conversion and its file lock need POSIX; the replay below does not.
+            assert store.consume_source(source, expired_only=False)
 
         monkeypatch.setenv("PERSONA_VISUAL_PORTABILITY_WORKER_ENABLED", "0")
         replay = client.post(f"{base}/{source_id}/jobs", json=request)

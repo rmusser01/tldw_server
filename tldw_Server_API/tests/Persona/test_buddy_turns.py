@@ -84,7 +84,7 @@ def _send(client, headers, conversation_id, *, slot="default", key=None, text="R
 
 
 def _terminal(client, headers, turn_id):
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + 60  # The first turn in a process also sets up audit and chat: 10 s on Windows CI.
     while time.monotonic() < deadline:
         response = client.get(f"/api/v1/buddies/turns/{turn_id}", headers=headers)
         assert response.status_code == 200, response.text
