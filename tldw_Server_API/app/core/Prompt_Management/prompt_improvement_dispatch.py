@@ -92,18 +92,18 @@ async def dispatch_prompt_improvement(
             raise PromptImprovementDispatchError("unsupported_model")
 
     try:
-        route_request = ChatCompletionRequest(
-            model=model_snapshot,
-            api_provider=provider_snapshot,
-            messages=[
+        route_request = ChatCompletionRequest.model_validate({
+            "model": model_snapshot,
+            "api_provider": provider_snapshot,
+            "messages": [
                 {
                     "role": "user",
                     "content": "Resolve the active route for a prompt improvement request.",
                 }
             ],
-            stream=False,
-            tools=None,
-        )
+            "stream": False,
+            "tools": None,
+        })
     except ValidationError as exc:
         raise PromptImprovementDispatchError(
             "unsupported_model",

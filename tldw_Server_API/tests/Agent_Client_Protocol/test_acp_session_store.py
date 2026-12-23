@@ -188,7 +188,7 @@ async def test_failed_fork_bootstrap_update_rolls_back_and_retries(tmp_path):
     db.record_prompt("source", [], {"detail": {"opaque": True}})
     conn = db._get_conn()
     conn.execute("""
-        CREATE TEMP TRIGGER fail_readiness BEFORE UPDATE OF bootstrap_ready ON sessions
+        CREATE TRIGGER fail_readiness BEFORE UPDATE OF bootstrap_ready ON sessions
         WHEN NEW.session_id = 'child' BEGIN SELECT RAISE(ABORT, 'readiness failed'); END
     """)
     with pytest.raises(sqlite3.IntegrityError, match="readiness failed"):

@@ -6,10 +6,13 @@ import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 
 const testDir = dirname(fileURLToPath(import.meta.url))
-const pageSource = readFileSync(
-  resolve(testDir, "../WatchlistsPlaygroundPage.tsx"),
-  "utf8"
-)
+const pageSource = [
+  "../WatchlistsHeader.tsx",
+  "../WatchlistsPlaygroundPage.tsx",
+  "../WatchlistsModalsHost.tsx"
+]
+  .map((relativePath) => readFileSync(resolve(testDir, relativePath), "utf8"))
+  .join("\n")
 
 describe("WatchlistsPlaygroundPage accessibility hardening", () => {
   it("keeps layout controls named and consequence-linked", () => {

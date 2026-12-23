@@ -1,7 +1,7 @@
 ---
 id: TASK-13639
 title: 'Merge queue: approve held gate runs instead of dispatching them'
-status: In Progress
+status: Done
 labels:
 - ci
 - merge-queue
@@ -42,19 +42,21 @@ Not verified (needs the owner's one-PR trial, spec section 7): the string queue_
 Files: Helper_Scripts/ci/merge_queue.py; .github/workflows/{security,backend,coverage,e2e,frontend}-required.yml, container-build-check.yml; tldw_Server_API/tests/CI/test_merge_queue_{rules,actions,gate_workflows,frontend_required}.py, test_license_first_workflow_contracts.py, test_admin_ui_vitest_ratchet_workflow.py; Docs/Development/CI_REQUIRED_GATES.md, AGENTS.md, CLAUDE.md, Docs/ADR/063-in-repo-merge-queue.md (+ Docs/Published copy), both specs, the plan.
 Final whole-branch code review (2026-10-14): 0 blocker, 1 major, 6 minor, 5 nits; all fixed. Major: a retry or restart marker alone was read as a second failure, so a stale decision (a racing run's re-run had already passed) or GitHub's lag in showing an accepted re-run could evict a healthy PR. Now the marker records the attempt re-run; eviction needs a fresh read showing a higher attempt and the gate still failed (or cancelled again); an unseen re-run is a strike. Minors: a missing license is dispatched while gates run; 409/422 re-run refusals strike (only the over-a-month 403 is final); a run held for someone else is never re-run (strike); the non-gate held-run cleanup runs twice; markers count only in the queue's own comments (GraphQL author github-actions, a Bot; checked on tldw_chatbook); every new guard mutation-checked (14 mutants, all killed, plus the earlier 7). Nits: rerun-error warning per gate; WAIT_RUN ASCII digits only; stale workflow comments; approvals skipped for a PR disarmed or pushed since the line was read. CI test dir after: 824 passed, 5 skipped.
 Code review of #3237 (requesting-code-review, 2026-10-14; owner waived Qodo): 0 critical, 1 important, 5 minor; all fixed. I1: a held gate run the queue did not approve read as missing behind running gates and waited for an unrelated event; now any missing context on a head past the young window is started even while others run (decision order amended in the spec). M1: _start again never restarts a held run (a held re-run keeps its suite), and a run held for someone else is a held-<context> strike there too. M2: a retry attempt whose gate job was cancelled is restarted, whatever the run concluded. M3: no-run and approve-error strikes are per gate. M4: the spec's license claim corrected; the plan's known gap now covers a lost license with no decision during the run. M5: has_comment removed (no callers), _rerun's context is required, spec status, merge-queue.yml header and the gates doc updated. From the #3113 review: the attempt note is read fresh; the rerun-unseen strike is keyed by attempt. CI dir: 829 passed, 5 skipped; 6 new mutants plus the earlier 14 all killed; actionlint and pre-commit clean.
+GitHub reports PR #3237 merged with eight successful required checks. Merge 2c7c501e86e has head 131fb735d7b as its second parent and is an ancestor of dev. TASK-15788 subsequently consolidated held checks. Production run 50365189479 rebased #5016, dispatched its license check and approved the held Required Checks run 50366082347. This verifies the normal approval path. Historical fault-injection scenarios remain covered by tests. On dev 46e5abacc51, python -m pytest -q -p pytest_asyncio.plugin tldw_Server_API/tests/CI/test_merge_queue*.py tldw_Server_API/tests/CI/test_required_checks*.py -rs passed 905 tests. One existing license dispatch test requires Bash 4+ and skipped locally on Bash 3. Record-only change, so no Python change requires a new Bandit scan. ADR required: no. ADR-063 and ADR-115 govern this queue.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Closed the held-run approval work from #3237. After a rebase the queue approves the pull request workflow and dispatches the trusted license audit separately.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
