@@ -416,7 +416,8 @@ class _EnrichmentJob:
 
     @property
     def scope(self) -> tuple[str, str | int]:
-        return self.db.client_id, id(self.db) if self.db.is_memory_db else self.db.db_path_str
+        # A writer may change independently of the owner while a pass is running.
+        return self.db.owner_user_id, id(self.db) if self.db.is_memory_db else self.db.db_path_str
 
     @property
     def key(self) -> tuple[str | None, str | None]:
@@ -500,4 +501,6 @@ def schedule_conversation_clustering(
     *,
     client_id: str | None = None,
 ) -> None:
-    _schedule(_EnrichmentJob(db, client_id=client_id))
+    # Match the conversation store's default filter so explicit and implicit
+    # requests for the same client share one pending pass.
+    _schedule(_EnrichmentJob(db, client_id=db.client_id if client_id is None else client_id))
