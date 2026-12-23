@@ -288,14 +288,24 @@ async def test_a_step_with_no_provider_fails() -> None:
 _LONG_TEXT = " ".join(f"Sentence {i} says plants turn light, water and air into sugar." for i in range(40))
 
 
+_REPLY = {"choices": [{"message": {"content": "Plants make sugar from light."}, "finish_reason": "stop"}]}
+
+
 class _ChatAdapter:
-    def __init__(self, error: Exception) -> None:
+    """Answers with ``replies`` in turn, then raises ``error``; records each request."""
+
+    def __init__(self, error: Exception | None, replies=()) -> None:
         self.error = error
+        self.replies = list(replies)
+        self.requests: list[dict] = []
 
     def _use_native_http(self) -> bool:
         return True
 
     def chat(self, request, timeout=None):
+        self.requests.append(request)
+        if self.replies:
+            return self.replies.pop(0)
         raise self.error
 
 
@@ -308,9 +318,15 @@ def summarize_with(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "k")
     monkeypatch.setattr(summarize, "is_test_mode", lambda: False)
 
-    async def run(error: Exception, **config):
-        adapter = _ChatAdapter(error)
-        monkeypatch.setattr(sgl, "get_registry", lambda: type("R", (), {"get_adapter": lambda self, _p: adapter})())
+    async def run(error: Exception | None, replies=(), **config):
+        adapter = run.adapter = _ChatAdapter(error, replies)
+        run.providers = []
+
+        def get_adapter(_registry, provider):
+            run.providers.append(provider)
+            return adapter
+
+        monkeypatch.setattr(sgl, "get_registry", lambda: type("R", (), {"get_adapter": get_adapter})())
         return await summarize.run_summarize_adapter({"text": _LONG_TEXT, "api_name": "openai", **config}, {})
 
     return run
@@ -373,6 +389,27 @@ async def test_a_failed_chunk_gives_an_error_output(summarize_with) -> None:
     error = ChatProviderError(provider="openai", message="upstream down", status_code=502)
     result = await summarize_with(error, chunked_summarization=True, chunk_options={"method": "words", "max_size": 60, "overlap": 0})
     assert result == {"error": "summarize_provider_failure", "summary": "", "text": ""}
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_failing_after_a_good_one_gives_an_error_output_not_a_half_summary(summarize_with) -> None:
+    error = ChatProviderError(provider="openai", message="upstream down", status_code=502)
+    result = await summarize_with(
+        error, replies=[_REPLY], chunked_summarization=True, chunk_options={"method": "words", "max_size": 60, "overlap": 0}
+    )
+    assert result == {"error": "summarize_provider_failure", "summary": "", "text": ""}
+    assert len(summarize_with.adapter.requests) == 2  # stops at the failed chunk
+
+
+@pytest.mark.asyncio
+async def test_summarize_uses_the_step_provider_and_model(summarize_with, monkeypatch) -> None:
+    """The editor sets ``provider`` and ``model`` (SummarizeConfig); ``api_name`` still wins when a stored step has it."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    result = await summarize_with(None, replies=[_REPLY], api_name=None, provider="anthropic", model="claude-test")
+    assert result["summary"] == "Plants make sugar from light."
+    assert result["api_name"] == "anthropic"
+    assert summarize_with.providers == ["anthropic"]
+    assert summarize_with.adapter.requests[0]["model"] == "claude-test"
 
 
 @pytest.mark.asyncio

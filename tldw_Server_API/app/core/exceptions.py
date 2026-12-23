@@ -1064,7 +1064,7 @@ class ChatConfigurationError(ChatAPIError):
 _API_KEY_TEXT = re.compile(r"\bapi[ _-]?key\b", re.I)
 
 
-def is_missing_credentials_error(exc: BaseException) -> bool:
+def is_missing_credentials_error(exc: object) -> bool:
     """True for a provider configuration error that means no API key is configured."""
     return isinstance(exc, ChatConfigurationError) and (
         exc.error_code == "missing_provider_credentials"

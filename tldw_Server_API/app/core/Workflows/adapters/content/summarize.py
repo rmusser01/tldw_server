@@ -32,7 +32,8 @@ async def run_summarize_adapter(config: dict[str, Any], context: dict[str, Any])
     Config:
       - text: Optional[str] (templated, defaults to last.text)
       - custom_prompt: Optional[str] (templated) - additional instructions
-      - api_name: Optional[str] - LLM provider (defaults to 'openai')
+      - api_name: Optional[str] - LLM provider; else provider (the editor's field), else 'openai'
+      - model: Optional[str] - model override (else the provider's default model)
       - system_message: Optional[str] (templated) - system message override
       - temperature: float = 0.7
       - recursive_summarization: bool = False
@@ -74,7 +75,8 @@ async def run_summarize_adapter(config: dict[str, Any], context: dict[str, Any])
     if system_message_t:
         system_message = apply_template_to_string(str(system_message_t), context) or str(system_message_t)
 
-    api_name = str(config.get("api_name") or "openai").strip().lower()
+    api_name = str(config.get("api_name") or config.get("provider") or "openai").strip().lower()
+    model = str(config.get("model") or "").strip() or None
     temperature = float(config.get("temperature") or 0.7)
     recursive_summarization = bool(config.get("recursive_summarization"))
     chunked_summarization = bool(config.get("chunked_summarization"))
@@ -105,6 +107,7 @@ async def run_summarize_adapter(config: dict[str, Any], context: dict[str, Any])
             input_data=text,
             custom_prompt_arg=custom_prompt,
             api_key=None,
+            model_override=model,
             system_message=system_message,
             temp=temperature,
             streaming=False,  # Don't use streaming in workflow context
