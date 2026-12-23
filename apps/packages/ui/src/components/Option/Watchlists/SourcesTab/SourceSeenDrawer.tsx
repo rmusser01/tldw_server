@@ -6,9 +6,9 @@ import {
   InputNumber,
   Popconfirm,
   Space,
-  Spin,
-  message
+  Spin
 } from "antd"
+import { useAntdMessage } from "@/hooks/useAntdMessage"
 import { RefreshCw } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Alert, Badge, type BadgeVariant } from "@/components/ui/primitives"
@@ -23,6 +23,8 @@ import { useInvalidateWatchlists, useIsCurrentWatchlistsAccount, useWatchlistsQu
 import type { WatchlistSource, WebSubStatus } from "@/types/watchlists"
 import { formatRelativeTime } from "@/utils/dateFormatters"
 import { useWatchlistsViewport } from "../shared/useWatchlistsViewport"
+import { useRestoreFocusOnClose } from "../shared/focus-management"
+import { mapWatchlistsError } from "../shared/watchlists-error"
 import { SourceHealthSummary } from "./SourceHealthSummary"
 
 interface SourceSeenDrawerProps {
@@ -39,8 +41,17 @@ const getWebSubBadgeVariant = (state: string | null | undefined): BadgeVariant =
   const normalized = String(state || "").toLowerCase()
   if (normalized === "active" || normalized === "verified" || normalized === "subscribed") return "success"
   if (normalized === "pending") return "info"
-  if (normalized === "failed" || normalized === "expired" || normalized === "error") return "warning"
+  if (normalized.includes("fail") || normalized === "error") return "danger"
+  if (normalized === "expired") return "warning"
   return "secondary"
+}
+
+const formatWebSubErrorMessage = (err: unknown): string => {
+  const raw = err instanceof Error ? err.message : String(err || "")
+  if (raw.toLowerCase().includes("no_websub_hub_found")) {
+    return "This feed does not advertise a WebSub push hub."
+  }
+  return raw || "Failed to update WebSub push delivery"
 }
 
 const isWebSubSubscribed = (status: WebSubStatus | null | undefined): boolean => {
@@ -58,7 +69,9 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
   isAdmin
 }) => {
   const { t } = useTranslation(["watchlists", "common"])
+  const message = useAntdMessage()
   const { isConstrained } = useWatchlistsViewport()
+  useRestoreFocusOnClose(open)
   const [resetting, setResetting] = useState(false)
   const [webSubMutating, setWebSubMutating] = useState(false)
   const [targetUserId, setTargetUserId] = useState<number | null>(null)
@@ -76,7 +89,12 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
   const stats = statsQuery.data
   const loading = statsQuery.isFetching
   const error = statsQuery.error
-    ? statsQuery.error.message || "Failed to load seen stats"
+    ? mapWatchlistsError(statsQuery.error, {
+        t,
+        context: t("watchlists:sources.seen.context", "seen stats"),
+        fallbackMessage: t("watchlists:sources.seen.loadError", "Failed to load seen stats"),
+        operationLabel: t("watchlists:errors.operation.load", "load")
+      }).description
     : null
   const loadStats = () => void statsQuery.refetch()
 
@@ -136,26 +154,38 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
       await invalidateWatchlists("source-websub", "sources")
     } catch (err: any) {
       console.error("Failed to update WebSub subscription:", err)
-      message.error(
-        err instanceof Error && err.message
-          ? err.message
-          : "Failed to update WebSub push delivery"
-      )
+      message.error(formatWebSubErrorMessage(err))
     } finally {
       setWebSubMutating(false)
     }
   }
 
+  const consecErrors = stats?.consec_errors ?? source?.consec_errors ?? 0
+  const lastSuccessAt = stats?.last_success_at ?? source?.last_success_at ?? null
+
   const backoffStatus = (): { variant: BadgeVariant; label: string } => {
     if (!stats) return { variant: "secondary", label: "-" }
+    const sourceStatusNorm = String(source?.status || "").trim().toLowerCase()
     const consec = stats.consec_not_modified ?? 0
+    if (sourceStatusNorm.startsWith("paused")) {
+      return { variant: "warning", label: t("watchlists:sources.seen.pausedBackoff", "Paused after errors") }
+    }
+    if (consecErrors > 0 && (stats.defer_until || sourceStatusNorm.startsWith("error"))) {
+      return {
+        variant: "danger",
+        label: t("watchlists:sources.seen.errorBackoff", "Error backoff ({{n}})", { n: consecErrors })
+      }
+    }
     if (!stats.defer_until && consec === 0) {
       return { variant: "success", label: t("watchlists:sources.seen.noBackoff", "None") }
     }
     if (consec >= 5) {
       return { variant: "info", label: `Quiet feed (304 × ${consec})` }
     }
-    return { variant: "warning", label: t("watchlists:sources.seen.activeBackoff", "Active ({{n}})", { n: consec }) }
+    if (consec > 0) {
+      return { variant: "warning", label: t("watchlists:sources.seen.activeBackoff", "Active ({{n}})", { n: consec }) }
+    }
+    return { variant: "info", label: t("watchlists:sources.seen.deferredBackoff", "Deferred") }
   }
 
   const title = source
@@ -163,11 +193,11 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
     : t("watchlists:sources.seenInfo", "Feed health")
   const drawerWidth = isConstrained ? "100%" : 520
   const statusInfo = backoffStatus()
-  const consecErrors = stats?.consec_errors ?? source?.consec_errors ?? 0
-  const lastSuccessAt = stats?.last_success_at ?? source?.last_success_at ?? null
+  const showHeaderEditButton = Boolean(onEdit && sourceId != null && !(source && onResume))
 
   return (
     <Drawer
+      rootClassName="watchlists-portal"
       title={title}
       placement="right"
       onClose={onClose}
@@ -175,7 +205,7 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
       size={drawerWidth}
       styles={{ wrapper: { width: drawerWidth } }}
       extra={
-        onEdit && sourceId != null ? (
+        showHeaderEditButton && onEdit && sourceId != null ? (
           <Button size="small" onClick={() => onEdit(sourceId)}>
             {t("watchlists:runs.sources.edit", "Edit feed")}
           </Button>
@@ -266,6 +296,9 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
                 >
                   {webSubStatus?.state || "Not subscribed"}
                 </Badge>
+              </div>
+              <div className="text-xs text-text-muted">
+                Push updates deliver to Reading List only; scheduled Watchlists monitors continue polling normally.
               </div>
               {webSubQuery.error ? (
                 <div className="text-xs text-text-muted">
@@ -370,6 +403,7 @@ export const SourceSeenDrawer: React.FC<SourceSeenDrawerProps> = ({
               </div>
               <Space>
                 <InputNumber
+                  aria-label={t("watchlists:sources.seen.targetUserId", "User ID")}
                   placeholder={t("watchlists:sources.seen.targetUserId", "User ID")}
                   value={targetUserId}
                   onChange={(val) => setTargetUserId(val)}
