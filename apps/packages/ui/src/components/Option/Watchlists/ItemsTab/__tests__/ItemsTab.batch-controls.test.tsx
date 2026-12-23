@@ -1169,6 +1169,25 @@ describe("ItemsTab batch throughput controls", () => {
     expect(await screen.findByTestId("watchlists-item-select-27")).toBeChecked()
   })
 
+  it("accepts a check made the moment the articles appear", async () => {
+    setupFetchScrapedItemsMock()
+    render(<ItemsTab />)
+    let clicked = false
+    // waitFor checks on DOM mutation, before React runs the updates still queued by the load.
+    await waitFor(() => {
+      const checkbox = screen.getByTestId("watchlists-item-select-101")
+      if (!clicked) {
+        clicked = true
+        checkbox.click()
+      }
+      expect(checkbox).toBeChecked()
+    })
+    await waitFor(() =>
+      expect(useWatchlistsStore.getState().reportSelection?.items.map((item) => item.id)).toEqual([101])
+    )
+    expect(screen.getByTestId("watchlists-item-select-101")).toBeChecked()
+  })
+
   it("explains replacement selection and allows leaving it without generating", async () => {
     useWatchlistsStore.getState().setReplacementReport("Morning report")
     setupFetchScrapedItemsMock(makeItems())

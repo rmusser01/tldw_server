@@ -77,6 +77,7 @@ account and supply the current password for email changes and two-factor enrollm
 - Healthy SQLite chat databases reopen without rebuilding search indexes. Interrupted flashcard index repairs preserve the caller’s transaction.
 - Expired Chatbook downloads stay unavailable while the server retries failed file removal.
 - Windows log writers retry brief lock contention, and the audio setup check handles symlink loops.
+- Ticking an article in Watchlists just as the list finishes loading no longer crashes the page (TASK-17761).
 - **Windows reads `config.txt` as UTF-8.** Settings with accents or other non-ASCII characters were garbled. A file saved in the Windows system encoding still loads, with a warning to save it as UTF-8 (TASK-16558).
 - **Signing out of a quickstart WebUI keeps a separately saved server and its key.** A key saved for another server is no longer available to requests that go to the WebUI's own server (TASK-16558).
 

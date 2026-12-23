@@ -113,6 +113,15 @@ const openAcpHistory = async () => {
   await within(modal).findByText("Owned history")
   return modal
 }
+// Ant Design ignores clicks while loading, which can outlast the disabled state.
+const saveAgainWhenReady = async (modal: HTMLElement) => {
+  const button = within(modal).getByRole("button", { name: "Save to Studio" })
+  await waitFor(() => {
+    expect(button).toBeEnabled()
+    expect(button).not.toHaveClass("ant-btn-loading")
+  })
+  fireEvent.click(button)
+}
 const renderAcpHeader = () => render(<WorkspaceHeader leftPaneOpen rightPaneOpen onToggleLeftPane={vi.fn()} onToggleRightPane={vi.fn()} />)
 
 const now = new Date("2026-02-18T12:00:00.000Z")
@@ -3479,8 +3488,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     fireEvent.click(within(modal).getByRole("button", { name: "Save to Studio" }))
     await within(modal).findByText("Another writer saved this version. Save again for the next version.")
     expect(mockAddArtifact).not.toHaveBeenCalled()
-    await waitFor(() => expect(within(modal).getByRole("button", { name: "Save to Studio" })).toBeEnabled())
-    fireEvent.click(within(modal).getByRole("button", { name: "Save to Studio" }))
+    await saveAgainWhenReady(modal)
     await waitFor(() => expect(mockAddArtifact).toHaveBeenCalledTimes(1))
     expect(acpPersistence.rows.map(row => row.id)).toEqual(["acp-run-99-v1", "acp-run-99-v2"])
     expect(acpPersistence.rows[0].title).toBe("Other tab result")
@@ -3508,8 +3516,7 @@ describe("WorkspaceHeader workspace browser modal", () => {
     expect(acpPersistence.request.mock.calls.filter(([input]) => input.method === "POST")).toHaveLength(1)
     expect(mockAddArtifact).not.toHaveBeenCalled()
     acpPersistence.failSave = false
-    await waitFor(() => expect(within(reopened).getByRole("button", { name: "Save to Studio" })).toBeEnabled())
-    fireEvent.click(within(reopened).getByRole("button", { name: "Save to Studio" }))
+    await saveAgainWhenReady(reopened)
     await waitFor(() => expect(mockAddArtifact).toHaveBeenCalledTimes(1))
     expect(mockAddArtifact.mock.calls[0][0].content).toBe("Newly revised visible result.")
   })

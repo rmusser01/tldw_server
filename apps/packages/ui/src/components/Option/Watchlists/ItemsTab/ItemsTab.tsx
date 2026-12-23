@@ -450,8 +450,11 @@ export const ItemsTab: React.FC = () => {
   const [undoingBatch, setUndoingBatch] = useState(false)
   const [sourceSearch, setSourceSearch] = useState("")
   const accountGeneration = useWatchlistsAccountGeneration()
-  const selection = useWatchlistsStore(s => s.reportSelection)
-  const handoff = selection?.generation === accountGeneration ? selection : null
+  // Read once: this tab writes reportSelection, so subscribing to it can loop when a check lands mid-load.
+  const [handoff] = useState(() => {
+    const selection = useWatchlistsStore.getState().reportSelection
+    return selection?.generation === accountGeneration ? selection : null
+  })
   const [queueRunFilter, setQueueRunFilter] = useState<number | null>(() => handoff ? handoff.queueRun : selectedRunId)
   const [visibleSourceCount, setVisibleSourceCount] = useState(SOURCE_LIST_INITIAL_RENDER_COUNT)
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null)
