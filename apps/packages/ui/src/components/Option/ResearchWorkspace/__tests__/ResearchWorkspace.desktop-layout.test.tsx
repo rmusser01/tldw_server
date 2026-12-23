@@ -425,10 +425,10 @@ describe("ResearchWorkspace desktop layout guardrails", () => {
       getResearchWorkspaceGateWrapperClassName(extensionRoute)
 
     expect(sharedWrapperClassName?.split(/\s+/)).toEqual(
-      expect.arrayContaining(["h-full", "min-h-0", "flex-1", "flex-col", "overflow-hidden"])
+      expect.arrayContaining(["h-full", "min-h-0", "w-full", "flex-1", "flex-col", "overflow-hidden"])
     )
     expect(extensionWrapperClassName?.split(/\s+/)).toEqual(
-      expect.arrayContaining(["h-full", "min-h-0", "flex-1", "flex-col", "overflow-hidden"])
+      expect.arrayContaining(["h-full", "min-h-0", "w-full", "flex-1", "flex-col", "overflow-hidden"])
     )
   })
 })
