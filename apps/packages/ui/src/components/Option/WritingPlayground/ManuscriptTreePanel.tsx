@@ -27,6 +27,7 @@ type ManuscriptTreePanelProps = {
   onBeforeSelectNode?: (
     selection: ManuscriptTreeSelection
   ) => boolean | Promise<boolean>
+  /** Set when the panel is in a drawer that closes once a scene is picked. */
   onSceneSelected?: () => void
 }
 
@@ -170,9 +171,10 @@ export function ManuscriptTreePanel({
         ) : (
           <div className="flex flex-col gap-1">
             {projects.map((p) => (
-              <div
+              <button
                 key={p.id}
-                className="cursor-pointer rounded-md px-2 py-2 hover:bg-gray-100 dark:hover:bg-gray-800"
+                type="button"
+                className="cursor-pointer rounded-md px-2 py-2 text-left hover:bg-gray-100 dark:hover:bg-gray-800"
                 onClick={() => {
                   void selectProject(p.id)
                 }}
@@ -181,7 +183,7 @@ export function ManuscriptTreePanel({
                 <Typography.Text type="secondary" className="ml-2 text-xs">
                   {p.word_count} words
                 </Typography.Text>
-              </div>
+              </button>
             ))}
           </div>
         )}
@@ -200,15 +202,15 @@ export function ManuscriptTreePanel({
   return (
     <div className="flex flex-col gap-2 p-2">
       <div className="flex items-center justify-between px-1">
-        <Typography.Text
-          type="secondary"
-          className="cursor-pointer text-xs hover:underline"
+        <button
+          type="button"
+          className="cursor-pointer text-xs text-text-muted hover:underline"
           onClick={() => {
             void selectProject(null)
           }}
         >
           &larr; All Projects
-        </Typography.Text>
+        </button>
       </div>
       {treeData.length > 0 ? (
         <Tree
@@ -216,6 +218,17 @@ export function ManuscriptTreePanel({
           selectedKeys={activeNodeId ? [activeNodeId] : []}
           onSelect={(keys) => {
             const key = (keys[0] as string) || null
+            // Picking the active scene again would deselect it. In the drawer
+            // that tap means "go to this scene".
+            if (
+              !key &&
+              onSceneSelected &&
+              activeNodeId &&
+              nodeVersionMap.get(activeNodeId)?.entityType === "scene"
+            ) {
+              onSceneSelected()
+              return
+            }
             void selectNode(
               key,
               key ? nodeVersionMap.get(key)?.entityType ?? null : null

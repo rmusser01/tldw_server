@@ -1,6 +1,6 @@
 import React from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { WritingPlaygroundShell } from "../WritingPlaygroundShell"
 
 vi.mock("antd", () => ({
@@ -24,25 +24,7 @@ vi.mock("antd", () => ({
   )
 }))
 
-const originalInnerWidth = window.innerWidth
-
-const setViewportWidth = (width: number) => {
-  Object.defineProperty(window, "innerWidth", {
-    configurable: true,
-    writable: true,
-    value: width
-  })
-}
-
 describe("WritingPlaygroundShell", () => {
-  beforeEach(() => {
-    setViewportWidth(960)
-  })
-
-  afterEach(() => {
-    setViewportWidth(originalInnerWidth)
-  })
-
   it("uses explicit close handlers for compact drawers instead of toggle callbacks", () => {
     const onLibraryToggle = vi.fn()
     const onInspectorToggle = vi.fn()
@@ -51,6 +33,7 @@ describe("WritingPlaygroundShell", () => {
 
     render(
       <WritingPlaygroundShell
+        layoutMode="compact"
         libraryOpen
         inspectorOpen
         onLibraryToggle={onLibraryToggle}

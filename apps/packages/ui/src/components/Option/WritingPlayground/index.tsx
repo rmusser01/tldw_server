@@ -878,6 +878,7 @@ export const WritingPlayground = () => {
     t
   })
   const {
+    layoutMode,
     libraryOpen, setLibraryOpen, closeLibraryDrawer,
     inspectorOpen, setInspectorOpen,
     activeInspectorTab, setActiveInspectorTab,
@@ -3199,7 +3200,7 @@ export const WritingPlayground = () => {
           <ManuscriptTreePanel
             isOnline={isOnline}
             onBeforeSelectNode={handleBeforeManuscriptNodeSelect}
-            onSceneSelected={closeLibraryDrawer}
+            onSceneSelected={layoutMode === "compact" ? closeLibraryDrawer : undefined}
           />
         ) : (
         sessionsLoading ? (<Skeleton active />) : sessionsError ? (
@@ -3224,8 +3225,12 @@ export const WritingPlayground = () => {
                 { key: "delete", icon: <Trash2 className="h-4 w-4" />, label: t("option:writingPlayground.deleteSession", "Delete session"), danger: true, onClick: () => confirmDeleteSession(session) }
               ]
               const openSession = () => {
+                if (isWritingRequestBusy && !isActive) {
+                  message.info(t("option:writingPlayground.sessionSwitchBusy", "Wait for the current writing request to finish before switching sessions."))
+                  return
+                }
                 handleSelectSession(session)
-                if (!isWritingRequestBusy) closeLibraryDrawer()
+                closeLibraryDrawer()
               }
               return (
                 <div
@@ -3366,6 +3371,7 @@ export const WritingPlayground = () => {
       )}
       {!showOffline && !showUnsupported && (
         <WritingPlaygroundShell
+          layoutMode={layoutMode}
           focusMode={focusMode}
           libraryOpen={libraryOpen}
           inspectorOpen={inspectorOpen}
@@ -3376,7 +3382,7 @@ export const WritingPlayground = () => {
           libraryContent={libraryDrawerContent}
           inspectorContent={inspectorDrawerContent}>
           <div data-testid="writing-playground-topbar" className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 border-b border-border bg-surface flex-shrink-0 sm:flex-nowrap">
-            <Button type="text" size="small" icon={<Menu className="h-4 w-4" />} onClick={() => setLibraryOpen((prev) => !prev)} aria-label={t("option:writingPlayground.toggleLibrary", "Toggle sessions")} className={libraryOpen ? "text-primary" : ""} />
+            <Button type="text" size="small" icon={<Menu className="h-4 w-4" />} onClick={() => setLibraryOpen((prev) => !prev)} aria-label={t("option:writingPlayground.toggleLibrary", "Toggle sessions")} aria-expanded={libraryOpen} className={libraryOpen ? "text-primary" : ""} />
             <span className="min-w-16 flex-1 text-sm font-medium truncate sm:min-w-0 sm:max-w-[200px] sm:flex-initial">{activeSessionName || t("option:writingPlayground.noSession", "No session")}</span>
             <div className="hidden flex-1 sm:block" />
             <Input size="small" value={selectedModel || ""} placeholder={t("option:writingPlayground.modelPlaceholder", "e.g. gpt-4o")} onChange={(event) => { void setSelectedModel(event.target.value) }} data-testid="writing-topbar-model" className="!w-[200px]" />
@@ -3394,7 +3400,7 @@ export const WritingPlayground = () => {
             <Tag color={diagnosticsSummary.status === "warning" ? "gold" : diagnosticsSummary.status === "busy" ? "blue" : "green"} className="!m-0">
               {diagnosticsSummary.status === "warning" ? t("option:writingPlayground.diagnosticsWarning", "Warning") : diagnosticsSummary.status === "busy" ? t("option:writingPlayground.diagnosticsBusy", "Busy") : t("option:writingPlayground.diagnosticsReady", READY_STATE_LABEL)}
             </Tag>
-            <Button type="text" size="small" icon={<Settings className="h-4 w-4" />} onClick={() => setInspectorOpen((prev) => !prev)} aria-label={t("option:writingPlayground.toggleInspector", "Toggle settings")} className={inspectorOpen ? "text-primary" : ""} />
+            <Button type="text" size="small" icon={<Settings className="h-4 w-4" />} onClick={() => setInspectorOpen((prev) => !prev)} aria-label={t("option:writingPlayground.toggleInspector", "Toggle settings")} aria-expanded={inspectorOpen} className={inspectorOpen ? "text-primary" : ""} />
           </div>
           <div className="flex-1 min-h-0">
           <div data-testid="writing-playground-main-grid" className="flex flex-col h-full">

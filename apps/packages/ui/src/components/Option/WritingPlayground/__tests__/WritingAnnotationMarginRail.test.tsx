@@ -1,5 +1,5 @@
 import React from "react"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 
 import { WritingAnnotationMarginRail } from "../WritingAnnotationMarginRail"
@@ -70,8 +70,13 @@ const renderRail = (
 }
 
 describe("WritingAnnotationMarginRail", () => {
-  it("re-measures the cards when the editor row changes size", async () => {
+  it("re-measures the cards when the editor row changes size", () => {
     let resized = () => {}
+    let runFrame: FrameRequestCallback = () => {}
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      runFrame = callback
+      return 1
+    })
     let observed: Element | null = null
     vi.stubGlobal("ResizeObserver", class {
       constructor(callback: () => void) { resized = callback }
@@ -85,10 +90,11 @@ describe("WritingAnnotationMarginRail", () => {
       expect(observed).toBe(container)
 
       measurements["0:7"] = { top: 90, bottom: 110, height: 20 }
-      resized()
-      await waitFor(() =>
-        expect(screen.getByTestId("writing-annotation-margin-card")).toHaveStyle({ top: "90px" })
-      )
+      act(() => {
+        resized()
+        runFrame(0)
+      })
+      expect(screen.getByTestId("writing-annotation-margin-card")).toHaveStyle({ top: "90px" })
     } finally {
       vi.unstubAllGlobals()
     }

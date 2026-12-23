@@ -24,7 +24,10 @@ import {
   extractLogprobEntriesFromChunk,
   type WritingLogprobEntry
 } from "../writing-logprob-utils"
-import { resolveWritingLayoutMode } from "../writing-layout-utils"
+import {
+  resolveWritingLayoutMode,
+  type WritingLayoutMode
+} from "../writing-layout-utils"
 import { buildTokenPreviewRows, joinTokenStrings } from "../writing-token-utils"
 import {
   buildRerollPromptFromRows,
@@ -67,9 +70,10 @@ export interface UseWritingInspectorPanelsDeps {
   t: TFunction
 }
 
-const isCompactLayout = () =>
-  typeof window !== "undefined" &&
-  resolveWritingLayoutMode(window.innerWidth) === "compact"
+const readLayoutMode = (): WritingLayoutMode =>
+  typeof window === "undefined"
+    ? "expanded"
+    : resolveWritingLayoutMode(window.innerWidth)
 
 export function useWritingInspectorPanels(deps: UseWritingInspectorPanelsDeps) {
   const {
@@ -92,21 +96,37 @@ export function useWritingInspectorPanels(deps: UseWritingInspectorPanelsDeps) {
   } = deps
 
   // --- Panel state ---
+  const [layoutMode, setLayoutMode] =
+    React.useState<WritingLayoutMode>(readLayoutMode)
+  const isCompact = layoutMode === "compact"
   // On narrow screens the session list is a drawer that covers the draft.
   const [libraryOpen, setLibraryOpen] = React.useState(
-    () => !(activeSessionId && isCompactLayout())
+    !(activeSessionId && isCompact)
   )
   const [inspectorOpen, setInspectorOpen] = React.useState(false)
   const [activeInspectorTab, setActiveInspectorTab] =
     React.useState<InspectorTabKey>("sampling")
 
   const closeLibraryDrawer = React.useCallback(() => {
-    if (isCompactLayout()) setLibraryOpen(false)
-  }, [])
+    if (isCompact) setLibraryOpen(false)
+  }, [isCompact])
 
   React.useEffect(() => {
     if (activeSessionId) closeLibraryDrawer()
   }, [activeSessionId, closeLibraryDrawer])
+
+  React.useEffect(() => {
+    const onResize = () => {
+      const nextMode = readLayoutMode()
+      setLayoutMode(nextMode)
+      // Set together, so the pinned list never reappears as an open drawer.
+      if (nextMode === "compact" && !isCompact && activeSessionId) {
+        setLibraryOpen(false)
+      }
+    }
+    window.addEventListener("resize", onResize)
+    return () => window.removeEventListener("resize", onResize)
+  }, [activeSessionId, isCompact])
 
   // --- Token inspector ---
   const [tokenCountResult, setTokenCountResult] =
@@ -651,6 +671,7 @@ export function useWritingInspectorPanels(deps: UseWritingInspectorPanelsDeps) {
 
   return {
     // panel state
+    layoutMode,
     libraryOpen, setLibraryOpen, closeLibraryDrawer,
     inspectorOpen, setInspectorOpen,
     activeInspectorTab, setActiveInspectorTab,
