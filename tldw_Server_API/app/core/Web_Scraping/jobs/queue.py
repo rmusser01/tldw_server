@@ -25,7 +25,7 @@ from ..contracts.execution import PageData
 from ..runtime.controls import ParentControls, ParentStop, WorkHandle, positive_integer
 from .admission import Admission, AdmissionLease, JobPayload, QueueRejected, SnapshotTooLarge
 from .models import JobPriority, JobStatus, QueueLimits, QueueStopReport, ScrapingJob
-from .projections import History
+from .projections import History, article_failure_code
 
 TERMINAL = frozenset({JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED})
 PageExecutor = Callable[[JobPayload, ParentControls | None], WorkHandle[PageData]]
@@ -228,8 +228,12 @@ class ProcessLocalJobQueue:
                 raise ValueError("executor did not return PageData")
             article = value.article
             if article.get("error") or article.get("extraction_successful") is False:
-                entry.job.error = "source_extraction_failed"
-                retry = entry.job.retries < entry.job.max_retries and self._state == "running"
+                entry.job.error = article_failure_code(article)
+                retry = (
+                    entry.job.error == "extraction_timeout"
+                    and entry.job.retries < entry.job.max_retries
+                    and self._state == "running"
+                )
                 if not retry:
                     self._terminal(
                         entry, JobStatus.FAILED, value, Exception(article.get("error") or "Source extraction failed")
@@ -275,11 +279,8 @@ class ProcessLocalJobQueue:
             entry.job.error = "Job cancelled due to shutdown" if shutdown else "Job cancelled"
             error = Exception(entry.job.error)
         elif error is not None:
-            entry.job.error = (
-                "source_extraction_failed"
-                if value is not None
-                else (error.reason if isinstance(error, ParentStop) else "execution_failed")
-            )
+            if value is None:
+                entry.job.error = error.reason if isinstance(error, ParentStop) else "execution_failed"
             # Causes, contexts and group members can hold the same private frames.
             _clear_exception_frames(error)
         else:

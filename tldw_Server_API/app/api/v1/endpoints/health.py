@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from fastapi.responses import JSONResponse
 from loguru import logger
 
+import tldw_Server_API.app.core.DB_Management.DB_Manager as _DB_Manager
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequirePermission
 from tldw_Server_API.app.api.v1.schemas.health_schemas import ReadinessResponse
 from tldw_Server_API.app.core.AuthNZ.permissions import SYSTEM_LOGS

@@ -41,6 +41,7 @@ from tldw_Server_API.app.core.Moderation.execution_models import (
     SubstitutionRuleSnapshot,
     WorkerRequest,
     WorkerResponse,
+    WorkerResult,
 )
 from tldw_Server_API.app.core.Moderation.execution_protocol import decode_request, encode_request, encode_response
 from tldw_Server_API.app.core.Moderation.models import ModerationPolicy, PatternRule
@@ -50,7 +51,7 @@ from tldw_Server_API.app.core.Web_Scraping.safe_regex_worker import parse_replac
 
 
 def _reconstruct_policy(snapshot: dict) -> ModerationPolicy:
-    rules = []
+    rules: list[re.Pattern | PatternRule] = []
     for item in snapshot["block_patterns"]:
         pattern = re.compile(item["pattern"], item["flags"])
         if item["kind"] == "raw":
@@ -87,7 +88,7 @@ def _substitute(text: str, rules: list[SubstitutionRuleSnapshot], budget: Output
             if parsed is None:
                 skipped.append(index)
                 continue
-            parts = []
+            parts: list[str] = []
             last = written = count = 0
             for match in pattern.finditer(text):
                 start, end = match.span()
@@ -120,7 +121,22 @@ def execute_request(request: WorkerRequest) -> WorkerResponse:
         encode_request(request)
         budget = OutputBudget(request.bounds.max_output_chars)
         with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
-            if request.operation == "supervised_evaluate":
+            result: WorkerResult
+            if isinstance(request.text, tuple):
+                if request.operation != "redact_many":
+                    raise ModerationExecutionError("invalid_response")
+                policy = _reconstruct_policy(request.policy)
+                limits = EvaluationLimits(**request.limits)
+                evaluator = PolicyEvaluator()
+                result = []
+                remaining = request.bounds.max_output_chars
+                for text in request.text:
+                    redacted = evaluator.redact_text(
+                        text, policy, request.phase, limits, output_budget=OutputBudget(remaining)
+                    )
+                    remaining -= len(redacted)
+                    result.append(redacted)
+            elif request.operation == "supervised_evaluate":
                 result = evaluate_supervised(
                     request.text,
                     [RegexRuleSnapshot(**rule) for rule in request.policy["rules"]],
@@ -141,15 +157,6 @@ def execute_request(request: WorkerRequest) -> WorkerResponse:
                     )
                 elif request.operation == "redact":
                     result = evaluator.redact_text(request.text, policy, request.phase, limits, output_budget=budget)
-                elif request.operation == "redact_many":
-                    result = []
-                    remaining = request.bounds.max_output_chars
-                    for text in request.text:
-                        redacted = evaluator.redact_text(
-                            text, policy, request.phase, limits, output_budget=OutputBudget(remaining)
-                        )
-                        remaining -= len(redacted)
-                        result.append(redacted)
                 else:
                     result = evaluator.redact_text_with_count(
                         request.text, policy, request.phase, limits, output_budget=budget

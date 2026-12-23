@@ -27,9 +27,8 @@ Note: DB metrics are available when the corresponding operations use the instrum
 - `llm_tokens_used_total{provider,model,type}`: Counter of tokens by type `prompt|completion`.
 - `llm_request_duration_seconds{provider,model}`: Histogram of call latency.
 - `llm_cost_dollars{provider,model}`: Counter of cumulative cost (USD).
-- `llm_cost_dollars_by_user{provider,model,user_id}`: Cost counter labeled by user.
+- `llm_usage_failures_total{stage}` counts failures preparing a usage row (`prepare`), acquiring the database pool (`pool`), saving the row (`write`) or updating the optional daily ledger (`ledger`). Ledger failures can occur after the usage row was saved.
 - `llm_cost_dollars_by_operation{provider,model,operation}`: Cost counter labeled by operation, e.g., `chat|embeddings|tts|stt`.
-- `llm_tokens_used_total_by_user{provider,model,type,user_id}`: Tokens labeled by user.
 - `llm_tokens_used_total_by_operation{provider,model,type,operation}`: Tokens labeled by operation.
 
 Example PromQL:
@@ -38,10 +37,11 @@ Example PromQL:
 - Today’s total cost (00:00 → now): set panel Relative time to `Today` and use `sum(increase(llm_cost_dollars[$__range]))`
 - Today’s total tokens (00:00 → now): set Relative time to `Today` and use `sum(increase(llm_tokens_used_total[$__range]))`
 - Today’s cost by provider: panel Relative time `Today`, `topk(10, sum by (provider) (increase(llm_cost_dollars[$__range])))`
-- Top users by cost (range): `topk(5, sum by (user_id) (increase(llm_cost_dollars_by_user[$__range])))`
-- Top users by tokens (range): `topk(5, sum by (user_id) (increase(llm_tokens_used_total_by_user[$__range])))`
+- Count accounting failures by stage with `sum by (stage) (increase(llm_usage_failures_total[5m]))`
 - Cost rate by operation: `sum by (operation) (rate(llm_cost_dollars_by_operation[$__rate_interval]))`
 - Token rate by operation: `sum by (operation,type) (rate(llm_tokens_used_total_by_operation[$__rate_interval]))`
+
+For individual usage, authorized admins can query `GET /api/v1/admin/llm-usage?user_id=42` or `GET /api/v1/admin/llm-usage/top-spenders`. Cost and token counters omit user labels and can include calls whose usage rows failed to save.
 
 ## RAG
 - `rag_queries_total{pipeline,status}`: Counter of RAG queries.
@@ -90,7 +90,9 @@ Bounded label policy:
 Cardinality notes:
 - Unknown provider/model values are bucketed to `other`; raw request model IDs are intentionally not exposed on `audio_stt_*`.
 - `audio_stt_queue_wait_seconds` and `audio_stt_streaming_token_latency_seconds` are registered in the current rollout but may remain idle on deployments or code paths that do not yet compute those timings.
-- The in-memory cumulative registry also enforces `METRICS_CUMULATIVE_SERIES_MAX_PER_METRIC` as a hard cap for new label sets.
+- `METRICS_CUMULATIVE_SERIES_MAX_PER_METRIC` defaults to 10,000 label sets per metric. For gauges, the first admitted series retain their current values until registry reset. At capacity, new label sets are dropped and existing ones continue to update. A nonpositive setting removes the cap.
+- Prometheus and OpenTelemetry export current gauges even after their samples leave the rolling history. History and statistics still use only retained samples.
+- Histogram instruments supply their declared boundaries and units to OpenTelemetry. An explicit aggregation view on an externally configured provider can override the suggested boundaries. Prometheus bucket counts are cumulative and SDK readers report individual bucket counts.
 - Production target from the STT PRD: total active series across `audio_stt_*` should stay below `1000` per environment.
 
 Example PromQL:
