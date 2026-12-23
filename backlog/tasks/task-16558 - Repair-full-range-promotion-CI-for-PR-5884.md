@@ -147,6 +147,7 @@ Also on ddda9ddc408, Windows Python 3.13 core-config failed the shared chat head
 - The same webhook test made its user password from random hex, which the password policy rejects about 25% of the time because of runs such as "abc". Dashes between the characters prevent runs (0 of 20,000 rejected). With both fixes, all three local browser attempts delivered the webhooks. Two passed; one stopped later because the overloaded machine made the app resend a slow request and show its other success message.
 - Local single-user browser run: 9 passed, 28 skipped, 1 failed. The admin app sent the provider keys test to sign-in, which fits its 2 s session check on the overloaded machine. That code is unchanged.
 - shared-ui-coverage 12/32: the flashcards re-rate test looked for rating buttons when the question returned, but the answer and buttons render a moment later. It now waits for the answer, as its first half already did.
+Regenerated the record from 6726e97be255fed276e4ef49690c32f60e9c960d: 9268 files, 2 hashes changed, SHA-256 c3b580369a6386e2b47dcb387eef3e28af2b838a252f9afa61bfd90d36caf48f. The earlier approval does not cover this record. Fresh human approval is required.
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
