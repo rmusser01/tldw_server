@@ -1006,5 +1006,12 @@
     "failed": "이어서 생성한 답변을 확인할 수 없습니다. 원래 대화 내용과 초안은 유지됩니다. 다시 시도하기 전에 이 채팅을 새로고침하고 저장된 답변이 있는지 확인하세요."
   },
   "saveToNotesUnavailable": "이 서버에서는 노트를 사용할 수 없습니다.",
-  "openNote": "노트 열기"
+  "openNote": "노트 열기",
+  "active": "Active",
+  "all": "All",
+  "archived": "Archived",
+  "filter": "Filter",
+  "paused": "Paused",
+  "remove": "Remove",
+  "resume": "Resume"
 }

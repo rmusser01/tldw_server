@@ -12,7 +12,7 @@ from tldw_Server_API.app.api.v1.schemas.tools import (
     ToolInfo,
     ToolListResponse,
 )
-from tldw_Server_API.app.core.Tools.tool_executor import ToolExecutionError
+from tldw_Server_API.app.core.Tools.tool_executor import ToolArgumentsError, ToolExecutionError
 import tldw_Server_API.app.core.Tools.tool_executor as _tool_executor
 
 router = APIRouter()
@@ -96,6 +96,8 @@ async def execute_tool_endpoint(
             idempotency_key=req.idempotency_key,
         )
         return ExecuteToolResult(ok=True, result=result.get("result", result), module=result.get("module"))
+    except ToolArgumentsError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except ToolExecutionError as te:
         logger.warning("tools_execute_denied_or_invalid")
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(te)) from te

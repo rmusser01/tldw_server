@@ -37,6 +37,7 @@ from ..tts_exceptions import (
 )
 from ..tts_resource_manager import get_resource_manager
 from ..tts_validation import validate_tts_request
+from ..utils import parse_bool
 from .base import AudioFormat, ProviderStatus, TTSAdapter, TTSCapabilities, TTSRequest, TTSResponse, VoiceInfo
 # Was httpx-only; the shared copy also recognises requests.HTTPError.
 from tldw_Server_API.app.core.Utils.http_status_extraction import is_http_status_error as _is_http_status_error  # noqa: F401
@@ -174,12 +175,12 @@ class OpenAIAdapter(TTSAdapter):
         self.model = (
             self.config.get("openai_tts_model")
             or self.config.get("openai_model")
+            or self.config.get("model")
             or "tts-1"
         )  # e.g., "tts-1" or "tts-1-hd"
         self.client: Optional[Any] = None
-        # Optional: perform a lightweight API-key verification call during
-        # initialize() when enabled via configuration.
-        self._verify_api_key_on_init: bool = bool(self.config.get("verify_api_key_on_init"))
+        # The opt-in initialization probe synthesizes a short clip and can incur charges.
+        self._verify_api_key_on_init: bool = parse_bool(self.config.get("verify_api_key_on_init"))
 
         if not self.api_key:
             logger.warning(f"{self.provider_name}: API key not configured")
@@ -311,6 +312,20 @@ class OpenAIAdapter(TTSAdapter):
             default_format=AudioFormat.MP3
         )
 
+    def _model_for_request(self, request: TTSRequest) -> str:
+        """Use the configured model unless the adapter supports request overrides."""
+        return self.model
+
+    def _speech_payload(self, request: TTSRequest) -> dict[str, Any]:
+        """Snapshot request settings before starting either HTTP transport."""
+        return {
+            "model": self._model_for_request(request),
+            "input": self.preprocess_text(request.text),
+            "voice": self.map_voice(request.voice or "alloy"),
+            "response_format": request.format.value,
+            "speed": request.speed,
+        }
+
     async def generate(self, request: TTSRequest) -> TTSResponse:
         """Generate speech using OpenAI TTS API"""
         if not await self.ensure_initialized():
@@ -330,34 +345,24 @@ class OpenAIAdapter(TTSAdapter):
             )
             raise
 
-        # Map voice if needed
-        voice = self.map_voice(request.voice or "alloy")
-
-        # Prepare request payload
         headers = self._request_headers()
-
-        payload = {
-            "model": self.model,
-            "input": self.preprocess_text(request.text),
-            "voice": voice,
-            "response_format": request.format.value,
-            "speed": request.speed
-        }
+        payload = self._speech_payload(request)
+        model, voice = payload["model"], payload["voice"]
 
         logger.info(
-            f"{self.provider_name}: Generating speech with model={self.model}, "
+            f"{self.provider_name}: Generating speech with model={model}, "
             f"voice={voice}, format={request.format.value}"
         )
 
         try:
             if request.stream:
-                # Return streaming response using POST to align with tests
                 return TTSResponse(
                     audio_stream=self._stream_audio(headers, payload),
                     format=request.format,
                     sample_rate=24000,
                     channels=1,
                     voice_used=voice,
+                    model=model,
                     provider=self.provider_name
                 )
             else:
@@ -369,6 +374,7 @@ class OpenAIAdapter(TTSAdapter):
                     sample_rate=24000,
                     channels=1,
                     voice_used=voice,
+                    model=model,
                     provider=self.provider_name
                 )
 
@@ -470,26 +476,23 @@ class OpenAIAdapter(TTSAdapter):
         request_error: Optional[Exception] = None
         try:
             logger.debug(f"{self.provider_name}: _stream_audio calling provider endpoint")
-            response = await apost(
+            stream = astream_bytes(
+                method="POST",
                 url=self.base_url,
                 client=self.client,
                 headers=headers,
                 json=payload,
+                # Forward native frames without waiting for a full 64 KiB block.
+                chunk_size=None,
                 sensitive_observability=True,
             )
-            response.raise_for_status()
-            total_bytes = 0
             try:
-                async for chunk in response.aiter_bytes(chunk_size=1024):
-                    if not chunk:
-                        continue
-                    total_bytes += len(chunk)
-                    yield chunk
-                logger.debug(f"{self.provider_name}: Streamed {total_bytes} bytes")
+                async for chunk in stream:
+                    if chunk:
+                        yield chunk
             finally:
                 try:
-                    if hasattr(response, "aclose"):
-                        await response.aclose()  # type: ignore[func-returns-value]
+                    await stream.aclose()
                 except Exception as stream_close_error:
                     logger.debug(
                         "OpenAI TTS response close after stream failed; "
@@ -612,6 +615,10 @@ class OpenAITTSAdapter(OpenAIAdapter):
             mapped_cfg["timeout"] = cfg.get("timeout")
         for key in (
             "credentials_resolved",
+            "openai_tts_model",
+            "openai_model",
+            "model",
+            "verify_api_key_on_init",
             "org_id",
             "organization",
             "organization_id",
@@ -682,18 +689,12 @@ class OpenAITTSAdapter(OpenAIAdapter):
         if request.speed is not None and not (0.25 <= float(request.speed) <= 4.0):
             raise TTSValidationError("Speed out of range", provider=self._provider_simple, details={"speed": request.speed})
 
-    async def generate(self, request: TTSRequest) -> TTSResponse:
-        # Perform new-style validation (raises on error)
-        await self.validate_request(request)
+    def _model_for_request(self, request: TTSRequest) -> str:
+        """Keep overrides local to a single call on this shared adapter."""
+        return self._canonical_model_id(request.model) if request.model else self.model
 
-        # Map model hint onto base adapter configuration for this call
-        # The base adapter already honors request.speed/format/voice mapping
-        if request.model:
-            # Prefer request-specific model by temporarily overriding self.model
-            old_model = getattr(self, "model", None)
-            self.model = self._canonical_model_id(request.model)
-        else:
-            old_model = None
+    async def generate(self, request: TTSRequest) -> TTSResponse:
+        await self.validate_request(request)
 
         wrapper_error: Optional[Exception] = None
         resp: Optional[TTSResponse] = None
@@ -723,9 +724,6 @@ class OpenAITTSAdapter(OpenAIAdapter):
                     provider=self._provider_simple,
                     details={"error_type": type(e).__name__},
                 )
-        finally:
-            if old_model is not None:
-                self.model = old_model
 
         if wrapper_error is not None:
             raise_detached_error(wrapper_error)
@@ -739,54 +737,18 @@ class OpenAITTSAdapter(OpenAIAdapter):
 
         # Ensure test-expected fields/metadata
         resp.provider = self._provider_simple
-        resp.model = (
-            self._canonical_model_id(request.model)
-            if request.model
-            else getattr(self, "model", None)
-        )
         if request.text:
             resp.metadata["characters"] = len(request.text)
         # audio_content is synchronized in TTSResponse __post_init__
         return resp
 
     async def generate_stream(self, request: TTSRequest) -> AsyncGenerator[bytes, None]:
-        # Basic validation; allow streaming in tests
+        """Stream through the same transport used by generate(stream=True)."""
         await self.validate_request(request)
-        model = (
-            self._canonical_model_id(request.model)
-            if request.model
-            else getattr(self, "model", "tts-1")
-        )
-        voice = self.map_voice(request.voice or "alloy")
-        headers = self._request_headers()
-        payload = {
-            "model": model,
-            "input": self.preprocess_text(request.text),
-            "voice": voice,
-            "response_format": request.format.value,
-            "speed": request.speed
-        }
-
-        client = self.client
-        request_error: Optional[Exception] = None
-        try:
-            async with aclosing(
-                astream_bytes(
-                    method="POST",
-                    url=self.base_url,
-                    headers=headers,
-                    json=payload,
-                    client=client,
-                    sensitive_observability=True,
-                )
-            ) as stream:
-                async for chunk in stream:
-                    if chunk:
-                        yield chunk
-        except Exception as e:
-            request_error = self._normalized_request_error(e)
-        if request_error is not None:
-            raise_detached_error(request_error)
+        audio = self._stream_audio(self._request_headers(), self._speech_payload(request))
+        async with aclosing(audio) as stream:
+            async for chunk in stream:
+                yield chunk
 
     def get_info(self) -> dict[str, Any]:
         return {
