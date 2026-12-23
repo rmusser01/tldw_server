@@ -672,6 +672,46 @@ describe("TldwApiClient connection storage sync", () => {
     })
   })
 
+  it.each(["schema", "fallback"])(
+    "rejects a path resolved from a previous server's delayed %s",
+    async (result) => {
+      const client = new TldwApiClient()
+      const firstServer = "http://first.invalid"
+      const secondServer = "http://second.invalid"
+      const firstPath = "/api/v1/characters/{id}"
+      const secondPath = "/api/v1/characters/{id}/"
+      const candidates = [firstPath, secondPath]
+      const firstResponse = result === "schema"
+        ? { ok: true, status: 200, data: { paths: { [firstPath]: {} } } }
+        : { ok: false, status: 503 }
+      let finishFirst!: (value: typeof firstResponse) => void
+      mocks.tldwRequest.mockImplementationOnce(
+        () => new Promise(resolve => { finishFirst = resolve })
+      ).mockResolvedValue({ ok: true, status: 200, data: { paths: { [secondPath]: {} } } })
+
+      await client.updateConfig({ serverUrl: firstServer, authMode: "single-user", apiKey: "test-api-key" })
+      const firstLookup = client.resolveApiPath("characters.get", candidates)
+      await vi.waitFor(() => expect(mocks.tldwRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ path: `${firstServer}/openapi.json`, method: "GET" }),
+        expect.anything()
+      ))
+      await client.updateConfig({ serverUrl: secondServer })
+
+      await expect(client.resolveApiPath("characters.get", candidates)).resolves.toBe(secondPath)
+      expect(mocks.tldwRequest).toHaveBeenLastCalledWith(
+        expect.objectContaining({ path: `${secondServer}/openapi.json`, method: "GET" }),
+        expect.anything()
+      )
+      finishFirst(firstResponse)
+      await expect(firstLookup).rejects.toMatchObject({
+        status: 412,
+        details: { detail: { code: "request_config_scope_changed" } }
+      })
+      await expect(client.resolveApiPath("characters.get", candidates)).resolves.toBe(secondPath)
+      expect(mocks.tldwRequest).toHaveBeenCalledTimes(2)
+    }
+  )
+
   it("reads the deployed same-origin quickstart OpenAPI contract", async () => {
     const previousMode = process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE
     process.env.NEXT_PUBLIC_TLDW_DEPLOYMENT_MODE = "quickstart"

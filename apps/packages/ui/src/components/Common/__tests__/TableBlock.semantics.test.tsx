@@ -76,6 +76,16 @@ describe("TableBlock table semantics", () => {
     expect(screen.getByRole("cell", { name: "3" })).toHaveAttribute("data-column-label", "Points")
   })
 
+  it("keeps a search-highlighted column heading eligible for reflow", () => {
+    const { rerender } = render(<Markdown message={GFM_TABLE} />)
+    rerender(<Markdown message={GFM_TABLE} searchQuery="Score" />)
+
+    const table = screen.getByRole("table")
+    expect(table.querySelector("th mark")).toHaveTextContent("Score")
+    expect(table).toHaveAttribute("data-stackable")
+    expect(within(table).getByRole("cell", { name: "5" })).toHaveAttribute("data-column-label", "Score")
+  })
+
   it("keeps linked column headers visible in the scroll layout", () => {
     render(<Markdown message={GFM_TABLE.replace("Name", "[Name](https://example.test/name)")} />)
 

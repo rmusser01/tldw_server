@@ -11,7 +11,7 @@ is absent, so older clients that parse nodes strictly keep working.
 
 import pytest
 
-from tldw_Server_API.tests.Notes_Graph.integration.test_graph_endpoint import (  # noqa: F401
+from tldw_Server_API.tests.Notes_Graph.integration.test_graph_endpoint import (  # noqa: F401 -- pytest discovers the imported fixtures in this module
     _headers,
     client_and_db,
 )

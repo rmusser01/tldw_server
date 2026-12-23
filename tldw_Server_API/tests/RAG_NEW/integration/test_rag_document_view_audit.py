@@ -10,13 +10,13 @@ import pytest
 from tldw_Server_API.app.core.RAG.rag_service import database_retrievers
 from tldw_Server_API.app.core.RAG.rag_service import security_filters as sf
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
-from tldw_Server_API.tests.RAG_NEW.integration.test_rag_agentic_api import client_with_agentic_overrides  # noqa: F401
+from tldw_Server_API.tests.RAG_NEW.integration.test_rag_agentic_api import client_with_agentic_overrides  # noqa: F401 -- Register the imported fixture for pytest discovery.
 
 pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def mounted_client(client_with_agentic_overrides):  # noqa: F811
+def mounted_client(client_with_agentic_overrides):  # noqa: F811 -- pytest injects the imported fixture by name.
     return client_with_agentic_overrides
 
 

@@ -422,7 +422,7 @@ async def search_embeddings(
     allowed_media_id_strs: set[str] | None = None
     collection_where: dict[str, Any] | None = None
     if request.collection_id is not None:
-        from tldw_Server_API.app.api.v1.endpoints.media.listing import resolve_collection_media_ids
+        from tldw_Server_API.app.api.v1.utils.media_collections import resolve_collection_media_ids
 
         collection_media_ids = resolve_collection_media_ids(current_user, request.collection_id)
         if not collection_media_ids:
@@ -622,8 +622,12 @@ async def list_media_embedding_jobs(
         current_user,
         error_status=http_status.HTTP_400_BAD_REQUEST,
     )
-    adapter = _jobs_adapter.EmbeddingsJobsAdapter()
-    fetched = adapter.list_jobs(user_id=user_id, status=status, limit=limit + 1, offset=offset)
+
+    def fetch_page() -> list[dict[str, Any]]:
+        adapter = _jobs_adapter.EmbeddingsJobsAdapter()
+        return adapter.list_jobs(user_id=user_id, status=status, limit=limit + 1, offset=offset)
+
+    fetched = await asyncio.to_thread(fetch_page)
     rows = fetched[:limit]
     has_more = len(fetched) > limit
     pagination = build_offset_pagination_meta(

@@ -984,63 +984,47 @@ class KeywordStore:
         )
         return [dict(row) for row in cursor.fetchall()]
 
+    def _conversation_link_selection(self, conversation_ids: list[str]) -> tuple[str, tuple[str, ...]]:
+        """Bind one ordered filter, retaining repeated conversations even across large pages."""
+        owner_clause, owner_params = self._ctx.keyword_link_filter(
+            "conversation_keywords", "ck", owner_client_id=self._ctx.client_id
+        )
+        keyword_table = self._ctx.map_table("keywords")
+        deleted_false = self._deleted_literal(False)
+        if self._ctx.backend_type == BackendType.POSTGRESQL:
+            requested = "json_array_elements_text(CAST(? AS JSON)) WITH ORDINALITY AS requested(value, ordinal)"
+        else:
+            requested = "(SELECT value, key AS ordinal FROM json_each(?)) AS requested"
+        selection = (
+            f"FROM {requested} "
+            "JOIN conversation_keywords ck ON ck.conversation_id = requested.value "
+            f"JOIN {keyword_table} k ON k.id = ck.keyword_id "
+            f"WHERE k.deleted = {deleted_false}{owner_clause}"
+        )
+        return selection, (json.dumps(conversation_ids), *owner_params)
+
     def count_conversation_keyword_links_for_ids(self, conversation_ids: list[str]) -> int:
-        """Count conversation-keyword links restricted to the given conversations."""
-        unique_ids = list(dict.fromkeys(conversation_ids))
-        if not unique_ids:
+        """Count active links once for each occurrence in the filter."""
+        if not conversation_ids:
             return 0
-        owner_clause, owner_params = self._ctx.keyword_link_filter("conversation_keywords", "ck", owner_client_id=self._ctx.client_id)
-        keyword_table = self._ctx.map_table("keywords")
-        deleted_false = self._deleted_literal(False)
-        total = 0
-        for chunk_start in range(0, len(unique_ids), 500):
-            chunk = unique_ids[chunk_start:chunk_start + 500]
-            placeholders = ",".join("?" * len(chunk))
-            cursor = self._ctx.execute_query(
-                "SELECT COUNT(1) AS total FROM conversation_keywords ck"  # nosec B608 - fixed fragments
-                f" JOIN {keyword_table} k ON k.id = ck.keyword_id AND k.deleted = {deleted_false}"
-                f" WHERE ck.conversation_id IN ({placeholders}){owner_clause}",
-                (*chunk, *owner_params),
-            )
-            row = cursor.fetchone()
-            if row is not None:
-                total += int(row["total"] if isinstance(row, dict) else row[0])
-        return total
+        selection, params = self._conversation_link_selection(conversation_ids)
+        cursor = self._ctx.execute_query("SELECT COUNT(*) AS total " + selection, params)
+        return int(cursor.fetchone()["total"])
 
-    def list_conversation_keyword_links_for_ids(self, conversation_ids: list[str], limit: int, offset: int) -> list[dict[str, Any]]:
-        """Conversation-keyword links for the given conversations, owner-scoped, SQL-paginated."""
-        unique_ids = list(dict.fromkeys(conversation_ids))
-        if not unique_ids or limit <= 0:
+    def list_conversation_keyword_links_for_ids(
+        self, conversation_ids: list[str], limit: int, offset: int
+    ) -> list[dict[str, Any]]:
+        """Page links in input order and then the per-conversation keyword order."""
+        if not conversation_ids or limit <= 0 or offset > 2**63 - 1:
             return []
-        owner_clause, owner_params = self._ctx.keyword_link_filter("conversation_keywords", "ck", owner_client_id=self._ctx.client_id)
-        keyword_table = self._ctx.map_table("keywords")
-        deleted_false = self._deleted_literal(False)
-        if len(unique_ids) <= 500:
-            placeholders = ",".join("?" * len(unique_ids))
-            cursor = self._ctx.execute_query(
-                "SELECT ck.conversation_id, ck.keyword_id FROM conversation_keywords ck"  # nosec B608 - fixed fragments
-                f" JOIN {keyword_table} k ON k.id = ck.keyword_id AND k.deleted = {deleted_false}"
-                f" WHERE ck.conversation_id IN ({placeholders}){owner_clause}"
-                " ORDER BY ck.conversation_id ASC, ck.keyword_id ASC LIMIT ? OFFSET ?",
-                (*unique_ids, *owner_params, limit, offset),
-            )
-            return [dict(row) for row in cursor.fetchall()]
-
-        window = offset + limit
-        merged: list[dict[str, Any]] = []
-        for chunk_start in range(0, len(unique_ids), 500):
-            chunk = unique_ids[chunk_start:chunk_start + 500]
-            placeholders = ",".join("?" * len(chunk))
-            cursor = self._ctx.execute_query(
-                "SELECT ck.conversation_id, ck.keyword_id FROM conversation_keywords ck"  # nosec B608 - fixed fragments
-                f" JOIN {keyword_table} k ON k.id = ck.keyword_id AND k.deleted = {deleted_false}"
-                f" WHERE ck.conversation_id IN ({placeholders}){owner_clause}"
-                " ORDER BY ck.conversation_id ASC, ck.keyword_id ASC LIMIT ?",
-                (*chunk, *owner_params, window),
-            )
-            merged.extend(dict(row) for row in cursor.fetchall())
-        merged.sort(key=lambda row: (str(row["conversation_id"]), int(row["keyword_id"])))
-        return merged[offset:window]
+        selection, params = self._conversation_link_selection(conversation_ids)
+        order = self._ctx.case_insensitive_order_expression("k.keyword")
+        cursor = self._ctx.execute_query(
+            f"SELECT ck.conversation_id, ck.keyword_id {selection} "
+            f"ORDER BY requested.ordinal, {order}, ck.keyword_id LIMIT ? OFFSET ?",
+            (*params, limit, offset),
+        )
+        return [dict(row) for row in cursor.fetchall()]
 
     def get_keywords_for_conversations(self, conversation_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
         """Fetch keywords for multiple conversations in a single query."""
@@ -1272,7 +1256,7 @@ class KeywordStore:
         """
         order_by_clean = (order_by_col or "").strip()
         if not _ORDER_BY_EXPR_RE.match(order_by_clean):
-            raise InputError(f"Invalid order-by expression: {order_by_col!r}")  # noqa: TRY003
+            raise InputError(f"Invalid order-by expression: {order_by_col!r}")
         order_expression = order_by_clean
         collate_match = re.search(r"\s+COLLATE\s+NOCASE", order_by_clean, flags=re.IGNORECASE)
         if collate_match:
