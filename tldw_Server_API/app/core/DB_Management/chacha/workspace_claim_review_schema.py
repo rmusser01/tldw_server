@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from .owned_workspace_schema import verify_tenant_policies
+from .private_workspace_schema import PrivateSchema
 
 _SCOPE = "owner_id, workspace_id, artifact_id, ledger_id"
 _FIELDS = "owner_id TEXT NOT NULL, workspace_id TEXT NOT NULL, artifact_id TEXT NOT NULL, ledger_id TEXT NOT NULL"
@@ -68,62 +66,7 @@ _INDEXES = {
     "workspace_claim_candidate_expiry": ("workspace_claim_candidates", "expires_at"),
 }
 
-
-def statements(postgres: bool) -> list[str]:
-    """Build the same private keys on both engines and force owner checks on shared databases."""
-    ddl = [f"CREATE TABLE {name} ({body})" for name, body in _TABLES.items()]
-    ddl.extend(f"CREATE INDEX {name} ON {table} ({columns})" for name, (table, columns) in _INDEXES.items())
-    if postgres:
-        owner = "owner_id = NULLIF(current_setting('app.current_user_id', true), '')"
-        for name in _TABLES:
-            ddl.extend(
-                (
-                    f"ALTER TABLE {name} ENABLE ROW LEVEL SECURITY",
-                    f"ALTER TABLE {name} FORCE ROW LEVEL SECURITY",
-                    f"CREATE POLICY workspace_claim_tenant ON {name} USING ({owner}) WITH CHECK ({owner})",
-                )
-            )
-    return ddl
-
-
-def verify_sqlite(conn: Any) -> None:
-    """Reject drift instead of silently replacing a damaged review ledger."""
-    from ..ChaChaNotes_DB import SchemaError
-
-    for ddl in statements(False):
-        row = conn.execute("SELECT sql FROM sqlite_schema WHERE name=?", (ddl.split()[2],)).fetchone()
-        if not row or row[0].split() != ddl.split():
-            raise SchemaError("Incomplete SQLite Claim Ledger schema.")
-
-
-def verify_postgres(ctx: Any, conn: Any) -> None:
-    """Check tenant policies, scoped keys and required indexes with catalog-only reads."""
-    from ..ChaChaNotes_DB import SchemaError
-
-    verify_tenant_policies(ctx, conn, tuple(_TABLES), "workspace_claim_tenant")
-    keys = ctx.backend.execute(
-        """SELECT t.relname, pg_get_constraintdef(c.oid) AS definition
-           FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid
-           WHERE t.relnamespace=current_schema()::regnamespace AND t.relname=ANY(%s)
-             AND c.contype IN ('p','u','f') AND c.convalidated""",
-        (list(_TABLES),),
-        connection=conn,
-    ).rows
-    actual = {(row["relname"], row["definition"].replace(" ", "")) for row in keys}
-    for table, body in _TABLES.items():
-        for definition in body.split(",\n"):
-            definition = definition.strip()
-            if definition.startswith(("PRIMARY KEY", "UNIQUE", "FOREIGN KEY")):
-                if (table, "".join(definition.split())) not in actual:
-                    raise SchemaError("Incomplete PostgreSQL Claim Ledger keys.")
-    indexes = ctx.backend.execute(
-        """SELECT t.relname, i.relname AS name, pg_get_indexdef(i.oid) AS definition
-           FROM pg_index x JOIN pg_class i ON i.oid=x.indexrelid JOIN pg_class t ON t.oid=x.indrelid
-           WHERE t.relnamespace=current_schema()::regnamespace AND x.indisvalid AND i.relname=ANY(%s)""",
-        (list(_INDEXES),),
-        connection=conn,
-    ).rows
-    found = {(row["name"], row["relname"]): row["definition"] for row in indexes}
-    for name, (table, columns) in _INDEXES.items():
-        if not found.get((name, table), "").endswith(f"({columns})"):
-            raise SchemaError("Incomplete PostgreSQL Claim Ledger indexes.")
+_SCHEMA = PrivateSchema("Claim Ledger", "workspace_claim_tenant", _TABLES, _INDEXES)
+statements = _SCHEMA.statements
+verify_sqlite = _SCHEMA.verify_sqlite
+verify_postgres = _SCHEMA.verify_postgres

@@ -108,9 +108,12 @@ def _clean_mindmap_label(line: str) -> str:
 
 
 def _table_units(content: str) -> list[ArtifactVerificationUnit]:
+    # Show the judge the matching part of a long source, not only its opening.
+    semantic = {"requires_semantic_verification": True}
+    whole = ArtifactVerificationUnit(unit_id="data_table:content", text=content, claims=[content], metadata=semantic)
     lines = [line.strip() for line in content.splitlines() if line.strip().startswith("|")]
     if len(lines) < 3:
-        return [ArtifactVerificationUnit(unit_id="data_table:content", text=content, claims=[content])]
+        return [whole]
     headers = [cell.strip() for cell in lines[0].strip("|").split("|")]
     units: list[ArtifactVerificationUnit] = []
     for row_index, line in enumerate(lines[2:], start=1):
@@ -127,11 +130,10 @@ def _table_units(content: str) -> list[ArtifactVerificationUnit]:
                     unit_id=f"data_table:row:{row_index}",
                     text=text,
                     claims=[text],
-                    # Show the judge the matching part of a long source, not only its opening.
-                    metadata={"row_index": row_index, "requires_semantic_verification": True},
+                    metadata={"row_index": row_index, **semantic},
                 )
             )
-    return units or [ArtifactVerificationUnit(unit_id="data_table:content", text=content, claims=[content])]
+    return units or [whole]
 
 
 def _audio_units(content: str) -> list[ArtifactVerificationUnit]:

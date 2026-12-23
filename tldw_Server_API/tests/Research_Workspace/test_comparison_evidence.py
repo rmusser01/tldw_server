@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from tldw_Server_API.app.core.Claims_Extraction import claims_engine
+from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.RAG.rag_service.types import VerificationStatus
 from tldw_Server_API.app.core.Research_Workspace import comparison_evidence as evidence
 from tldw_Server_API.app.core.Research_Workspace.claim_ledger import (
@@ -38,6 +39,8 @@ SCOPE = Scope(
     definition="completed tasks",
     method="randomized trial",
 )
+KNOWN = {name: value for name, value in vars(SCOPE).items() if value != NOT_APPLICABLE}
+STATED = f" Stated: {'; '.join(KNOWN.values())}."
 
 
 def _position(source, direction="increase", **changes):
@@ -51,7 +54,11 @@ def _position(source, direction="increase", **changes):
         status="verified",
         passages=(Passage(source, 0, 6, digest("Output")),),
     )
-    return replace(base, **changes)
+    position = replace(base, **changes)
+    if "scope_passages" in changes:
+        return position
+    known = [name for name, value in vars(position.scope).items() if value not in (None, NOT_APPLICABLE)]
+    return replace(position, scope_passages=tuple((name, base.passages) for name in known))
 
 
 # Pair rules
@@ -125,6 +132,29 @@ def test_direction_and_magnitude(directions, magnitudes, label):
 def test_scope_text_ignores_case_and_spacing_only():
     same = _position("b", "decrease", scope=replace(SCOPE, population=" Experienced  STAFF "))
     assert compare(_position("a"), same).label == "direct_conflict"
+
+
+def test_percent_and_its_sign_are_the_same_unit():
+    left = _position("a", "increase", magnitude="13 percent", scope=replace(SCOPE, unit="percent"))
+    right = _position("b", "increase", magnitude="13%", scope=replace(SCOPE, unit="%"))
+    assert compare(left, right).label == "agreement"
+    assert compare(left, replace(right, scope=replace(SCOPE, unit="percentage points"))).label == "context_difference"
+
+
+@pytest.mark.parametrize("refs", [(), (("population", ()),), (("population", (Passage("a", 0, 6, digest("x")),)),)])
+def test_scope_without_its_own_passage_is_not_known(refs):
+    other = _position("b", "decrease")
+    kept = tuple(item for item in other.scope_passages if item[0] != "population")
+    relation = compare(_position("a"), replace(other, scope_passages=(*kept, *refs)))
+    assert (relation.label, relation.unknown) == ("unresolved", ("population",))
+
+
+def test_a_yes_or_no_answer_has_no_unit_or_denominator():
+    scope = replace(SCOPE, unit=None, denominator=None)
+    left, right = _position("a", "yes", scope=scope), _position("b", "no", scope=scope)
+    assert (compare(left, right).label, compare(left, right).unknown) == ("direct_conflict", ())
+    assert compare(left, replace(right, direction="decrease")).unknown == ("denominator", "unit")
+    assert compare(left, _position("b", "no", scope=replace(scope, period=None))).label == "unresolved"
 
 
 def test_pair_limit_reports_what_was_not_compared():
@@ -204,6 +234,24 @@ def test_any_input_change_changes_the_manifest(selection, change):
     assert _select(selection, *ids).manifest != before
 
 
+def test_copies_that_differ_only_in_spacing_are_one_original(selection):
+    selection.rows[2]["content"] = selection.rows[1]["content"].replace(" ", "\n  ") + "\n"
+    assert [c.state for c in _select(selection).coverage] == ["usable", "duplicate"]
+
+
+def test_a_second_link_to_an_unavailable_document_is_unavailable_too(selection):
+    selection.rows.pop(2)
+    selection.links.append({"id": "again", "selected": True, "media_id": 2, "version": 1, "source_type": "media"})
+    assert [c.state for c in _select(selection, "right", "again", "left").coverage] == ["unavailable"] * 2 + ["usable"]
+
+
+def test_the_local_entailment_setting_changes_the_policy(selection, monkeypatch):
+    before = _select(selection).manifest
+    monkeypatch.setattr(evidence, "_claims_local_nli_enabled", lambda: True)
+    after = _select(selection).manifest
+    assert after.policy_digest != before.policy_digest and after.same_inputs(before)
+
+
 def test_another_owner_cannot_supply_a_source(selection):
     selection.rows[2]["owner_user_id"] = 202
     result = _select(selection)
@@ -215,8 +263,10 @@ def test_another_owner_cannot_supply_a_source(selection):
 
 
 @pytest.fixture
-def judge(monkeypatch):
+def judge(selection, monkeypatch):
     """Run the real engine. Only the model's reply is replaced, citing the whole excerpt by default."""
+    for mid in (1, 2):
+        selection.rows[mid]["content"] += STATED
     state = SimpleNamespace(calls=[], claims=[], edits=[], reply=_supported, scope_claims=[], scope_reply=_applies)
     original = claims_engine.ClaimsEngine.verify_claims_only
 
@@ -267,9 +317,15 @@ def _item(direction, **changes):
     return {k: _said(v) if k in DIMENSIONS and not isinstance(v, dict) else v for k, v in fields.items()}
 
 
-def _said(value, quote="output"):
+def _said(value, quote=None):
     """One scope answer: the value and the document's own words for it."""
-    return {"value": value, "quote": quote}
+    return {"value": value, "quote": value if quote is None else quote}
+
+
+def _short(selection):
+    """Leave out the scope sentence, so each small window belongs to one document."""
+    for mid in (1, 2):
+        selection.rows[mid]["content"] = selection.rows[mid]["content"].removesuffix(STATED)
 
 
 def _model(selection, answers, judge):
@@ -349,6 +405,7 @@ async def test_silence_counts_only_after_a_complete_search(selection, judge, rep
 
 @pytest.mark.asyncio
 async def test_window_limit_marks_a_long_source_incomplete(selection, judge, monkeypatch):
+    _short(selection)
     monkeypatch.setattr(evidence, "WINDOW", 12)
     monkeypatch.setattr(evidence, "OVERLAP", 2)
     monkeypatch.setattr(evidence, "MAX_WINDOWS", 2)
@@ -358,6 +415,7 @@ async def test_window_limit_marks_a_long_source_incomplete(selection, judge, mon
 
 @pytest.mark.asyncio
 async def test_overlapping_windows_do_not_repeat_a_position(selection, judge, monkeypatch):
+    _short(selection)
     monkeypatch.setattr(evidence, "WINDOW", 20)
     monkeypatch.setattr(evidence, "OVERLAP", 5)
     result = await _extract(selection, OPPOSED, judge)
@@ -412,7 +470,10 @@ async def test_scope_is_checked_apart_from_the_finding(selection, judge):
     assert len(judge.claims) == 2
     assert not any("experienced staff" in claim for claim in judge.claims)
     checked = [claim for claim in judge.scope_claims if "experienced staff" in claim]
-    assert [("Output increase." in c, "Output decrease." in c) for c in sorted(checked)] == [(False, True), (True, False)]
+    assert [("Output increase." in c, "Output decrease." in c) for c in sorted(checked)] == [
+        (False, True),
+        (True, False),
+    ]
     # Setting does not apply in this question, so nobody is asked about it.
     assert len(judge.scope_claims) == 2 * (len(DIMENSIONS) - 1)
 
@@ -447,13 +508,15 @@ async def test_scope_stated_far_from_the_result_can_support_a_conflict(selection
         lambda claim, excerpts: _verdict("refuted", *_applies(claim, excerpts)["evidence"]),
         lambda claim, excerpts: _verdict("supported"),
         lambda claim, excerpts: _verdict("supported", {"doc_id": "media:3", "snippet": "PRIVATE"}),
+        lambda claim, excerpts: _verdict("supported", {"doc_id": next(iter(excerpts)), "snippet": "a lot."}),
     ],
-    ids=["another-study", "refuted", "uncited", "unselected"],
+    ids=["another-study", "refuted", "uncited", "unselected", "quoted-only-the-finding"],
 )
 async def test_unconfirmed_scope_becomes_unknown(selection, judge, reply):
     judge.scope_reply = reply
     result = await _extract(selection, _two_part_documents(selection), judge, ONLY_POPULATION)
     assert {(p.status, p.scope.population, p.scope_passages) for p in result.positions} == {("verified", None, ())}
+    assert {p.scope_gaps for p in result.positions} == {(("population", "not_confirmed"),)}
     (relation,) = relate(result.positions).relations
     assert (relation.label, relation.unknown) == ("unresolved", ("population",))
 
@@ -461,9 +524,10 @@ async def test_unconfirmed_scope_becomes_unknown(selection, judge, reply):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("quote", ["", "new trainees", "x" * 481, None, 7])
 async def test_scope_without_a_real_quote_is_unknown_and_never_checked(selection, judge, quote):
-    odd = _item("increase", population=_said("experienced staff", quote))
+    odd = _item("increase", population={"value": "experienced staff", "quote": quote})
     result = await _extract(selection, {**OPPOSED, "left": _reply(odd)}, judge, ONLY_POPULATION)
     assert [p.scope.population for p in result.positions] == [None, "experienced staff"]
+    assert result.positions[0].scope_gaps == (("population", "not_confirmed"),)
     assert len(judge.scope_claims) == 1
 
 
@@ -485,6 +549,7 @@ async def test_scope_is_checked_only_when_two_sources_have_supported_findings(se
     assert not judge.scope_claims
     # An unchecked value must not look known.
     assert {p.scope for p in result.positions} == {Scope(setting=NOT_APPLICABLE)}
+    assert {gap for p in result.positions for _, gap in p.scope_gaps} == {"not_checked"}
 
 
 @pytest.mark.asyncio
@@ -493,6 +558,185 @@ async def test_a_scope_answer_of_the_wrong_shape_is_unknown(selection, judge):
     result = await _extract(selection, {**OPPOSED, "left": _reply(odd)}, judge)
     scope = result.positions[0].scope
     assert (scope.population, scope.period, scope.unit) == (None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_number_in_the_value_must_be_in_the_quote(selection, judge):
+    for mid, text in ((1, "Output rose in 2024."), (2, "Output fell in 2025.")):
+        selection.rows[mid]["content"] = text
+    asked = replace(Scope(**dict.fromkeys(DIMENSIONS, NOT_APPLICABLE)), period="2025")
+    answers = {
+        "left": _reply(_item("increase", period=_said("2025", "in 2024"))),
+        "right": _reply(_item("decrease", period=_said("2025", "in 2025"))),
+    }
+    result = await _extract(selection, answers, judge, asked)
+    assert [p.scope.period for p in result.positions] == [None, "2025"]
+
+
+@pytest.mark.asyncio
+async def test_a_scope_quote_matches_whole_words_nearest_the_finding(selection, judge):
+    """The first study's setting, and the end of another word, must not stand in for this finding's."""
+    for mid, text in ((1, "Output rose a lot"), (2, "Output fell a lot")):
+        filler = " ".join(f"Room {mid}-{i} has a canteen." for i in range(60))
+        selection.rows[mid]["content"] = f"Because of rain. An old study in the US failed. {filler} {text} in the US."
+    asked = replace(Scope(**dict.fromkeys(DIMENSIONS, NOT_APPLICABLE)), setting="US")
+    seen = []
+
+    def reply(claim, excerpts):
+        seen.append(excerpts)
+        return _applies(claim, excerpts)
+
+    judge.scope_reply = reply
+    answers = {
+        "left": _reply(_item("increase", assertion="Output rose a lot.", setting="US")),
+        "right": _reply(_item("decrease", assertion="Output fell a lot.", setting="US")),
+    }
+    judge.reply = lambda doc_id, claim, excerpt: _verdict(
+        "supported", {"doc_id": doc_id, "snippet": excerpt[excerpt.index("Output") :]}
+    )
+    result = await _extract(selection, answers, judge, asked)
+    assert [p.scope.setting for p in result.positions] == ["US", "US"]
+    assert len(seen) == 2 and not any("Because" in text for excerpts in seen for text in excerpts.values())
+
+
+@pytest.mark.asyncio
+async def test_a_scope_quote_the_model_was_not_shown_does_not_count(selection, judge, monkeypatch):
+    answers = _two_part_documents(selection)
+    monkeypatch.setattr(evidence, "WINDOW", 300)
+    monkeypatch.setattr(evidence, "OVERLAP", 100)
+    full, ask = _model(selection, answers, judge), []
+
+    def only_the_last_window(endpoint, data, prompt, key, system, *args, **kwargs):
+        if system == evidence._SYSTEM and "a lot" not in json.loads(prompt)["excerpt"]:
+            return _reply()
+        ask.append(prompt)
+        return full(endpoint, data, prompt, key, system, *args, **kwargs)
+
+    chosen = _select(selection)
+    result = await evidence.extract_positions(chosen, QUESTION, ONLY_POPULATION, analyze_fn=only_the_last_window)
+    assert ask and {p.scope.population for p in result.positions} == {None}
+    assert not judge.scope_claims
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["%", "$", "°", "Na+ concentration", "nonearly staff"])
+async def test_symbols_and_names_are_real_scope_values(selection, judge, value):
+    for mid, text in ((1, "Output rose"), (2, "Output fell")):
+        selection.rows[mid]["content"] = f"{text} by 13 {value} here."
+    asked = replace(Scope(**dict.fromkeys(DIMENSIONS, NOT_APPLICABLE)), unit=None)
+    answers = {"left": _reply(_item("increase", unit=value)), "right": _reply(_item("decrease", unit=value))}
+    result = await _extract(selection, answers, judge, asked)
+    assert [p.scope.unit for p in result.positions] == [value] * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Dropout rates were not reported.", "Dropout rates were not reported."),
+        ("Long-term effects are not known.", "Long-term effects are not known."),
+        ("y" * 1500, "y" * 999 + "…"),
+        ("Not reported.", None),
+        ("None stated", None),
+        ("unknown", None),
+        ("N/A", None),
+        ("—", None),
+    ],
+)
+async def test_real_limitations_are_kept(selection, judge, text, kept):
+    result = await _extract(selection, {**OPPOSED, "left": _reply(_item("increase", limitations=text))}, judge)
+    assert result.positions[0].limitations == kept
+
+
+@pytest.mark.asyncio
+async def test_unknown_scope_says_whether_it_was_missing_refused_or_never_checked(selection, judge):
+    def reply(claim, excerpts):
+        if "The period" in claim:
+            raise RuntimeError("provider down")
+        return _verdict("nei") if "The unit" in claim else _applies(claim, excerpts)
+
+    judge.scope_reply = reply
+    left = _reply(_item("increase", population="unknown"))
+    result = await _extract(selection, {**OPPOSED, "left": left}, judge)
+    assert dict(result.positions[0].scope_gaps) == {
+        "population": "not_stated",
+        "period": "not_checked",
+        "unit": "not_confirmed",
+    }
+    assert [s.state for s in result.searches] == ["found", "found"]
+
+
+@pytest.mark.asyncio
+async def test_scope_checks_are_skipped_when_the_local_model_would_judge_each_excerpt_alone(
+    selection, judge, monkeypatch
+):
+    monkeypatch.setattr(evidence, "_claims_local_nli_enabled", lambda: True)
+    result = await _extract(selection, OPPOSED, judge)
+    assert not judge.scope_claims
+    assert {gap for p in result.positions for _, gap in p.scope_gaps} == {"not_checked"}
+
+
+def _over_quota(*_):
+    raise LLMQuotaExceededError(category="tokens", current=2, limit=1, message="over", retry_after=60)
+
+
+@pytest.mark.asyncio
+async def test_a_spent_quota_stops_scope_checks_and_keeps_the_findings(selection, judge):
+    judge.scope_reply = _over_quota
+    result = await _extract(selection, OPPOSED, judge)
+    assert [p.status for p in result.positions] == ["verified", "verified"]
+    assert {gap for p in result.positions for _, gap in p.scope_gaps} == {"not_checked"}
+    assert len(judge.scope_claims) <= 4  # Only checks already under way when the first refusal came back.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("left", "state"), [(OPPOSED["left"], "found"), (_reply(), "no_position")])
+async def test_a_refused_source_is_incomplete_and_the_rest_survive(selection, judge, left, state):
+    full = _model(selection, {**OPPOSED, "left": left}, judge)
+
+    def ask(endpoint, data, prompt, key, system, *args, **kwargs):
+        if system == evidence._SYSTEM and "Trainee" in prompt:
+            raise LLMPolicyRefusal("refused")
+        return full(endpoint, data, prompt, key, system, *args, **kwargs)
+
+    result = await evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask)
+    assert {p.source_id for p in result.positions} <= {"left"}
+    assert [s.state for s in result.searches] == [state, "incomplete"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_was_refused_everywhere_fails_instead_of_looking_empty(selection):
+    calls = []
+
+    def ask(*args, **kwargs):
+        calls.append(1)
+        _over_quota()
+
+    with pytest.raises(LLMQuotaExceededError):
+        await evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask)
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_yes_or_no_scope_check_includes_the_question(selection, judge):
+    await _extract(selection, {"left": _reply(_item("yes")), "right": _reply(_item("no"))}, judge)
+    assert judge.scope_claims and all(QUESTION in claim for claim in judge.scope_claims)
+
+
+@pytest.mark.asyncio
+async def test_a_finding_seen_twice_keeps_its_fuller_scope(selection, judge):
+    bare = _item("increase", **dict.fromkeys(DIMENSIONS, "unknown"))
+    other = _item("increase", population=_said("office", "office"))
+    result = await _extract(selection, {**OPPOSED, "left": _reply(bare, _item("increase"), bare, other)}, judge)
+    # The same words about another population stay a separate finding.
+    assert [p.scope.population for p in result.positions] == ["experienced staff", "office", "experienced staff"]
+
+
+@pytest.mark.asyncio
+async def test_text_that_cannot_be_stored_is_replaced(selection, judge):
+    broken = json.dumps({"positions": [_item("increase", assertion="Output \ud800rose.")]})
+    result = await _extract(selection, {**OPPOSED, "left": broken}, judge)
+    assert result.positions[0].assertion == "Output ?rose."
 
 
 @pytest.mark.asyncio
@@ -569,7 +813,7 @@ async def test_unmapped_verifications_never_establish_support(selection, judge, 
 async def test_a_late_finding_is_shown_to_the_judge_and_cited_exactly(selection, judge):
     for mid, text in ((1, "Output rose a lot."), (2, "Output fell a lot.")):
         filler = " ".join(f"Room {mid}-{i} has a canteen." for i in range(60))
-        selection.rows[mid]["content"] = f"{filler} {text}"
+        selection.rows[mid]["content"] = f"{STATED} {filler} {text}"
     judge.reply = lambda doc_id, claim, excerpt: _verdict(
         "supported", {"doc_id": doc_id, "snippet": excerpt[excerpt.index("Output") :]}
     )

@@ -2761,6 +2761,20 @@ def _migrate_from_v104_to_v105_sqlite(ctx, conn: sqlite3.Connection) -> None:
         raise SchemaError("SQLite Claim Ledger version changed during migration.")
 
 
+def _migrate_from_v105_to_v106_sqlite(ctx, conn: sqlite3.Connection) -> None:
+    """Install empty private comparison tables. No saved Studio output becomes one."""
+    from ..workspace_comparison_schema import statements, verify_sqlite
+
+    for sql in statements(False):
+        conn.execute(sql)
+    verify_sqlite(conn)
+    updated = conn.execute(
+        "UPDATE db_schema_version SET version=106 WHERE schema_name=? AND version=105", (ctx.schema_name,)
+    )
+    if updated.rowcount != 1:
+        raise SchemaError("SQLite comparison version changed during migration.")
+
+
 # Source schema version -> step name, in upgrade order (R3, R12). Names are resolved on this module at call time, so one module
 # patch serves the class's step map and the legacy ladder's direct calls. Pinned by test_chacha_structure_pins.py (FROZEN_SQLITE).
 # To add a migration: write `_migrate_from_v<N>_to_v<N+1>(ctx, conn)` here, add its key below, raise `_CURRENT_SCHEMA_VERSION`
@@ -2867,4 +2881,5 @@ SQLITE_STEPS: dict[int, str] = {
     102: "_migrate_from_v102_to_v103_sqlite",
     103: "_migrate_from_v103_to_v104_sqlite",
     104: "_migrate_from_v104_to_v105_sqlite",
+    105: "_migrate_from_v105_to_v106_sqlite",
 }

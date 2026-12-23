@@ -154,6 +154,7 @@ _WORKSPACE_ARTIFACT_JSON_FIELDS: tuple[tuple[str, str, Any], ...] = (
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.chacha.context import ChaChaContext
     from tldw_Server_API.app.core.DB_Management.chacha.workspace_claim_reviews import ClaimReviewStore
+    from tldw_Server_API.app.core.DB_Management.chacha.workspace_comparisons import ComparisonStore
     from tldw_Server_API.app.core.Sharing.clone_models import WorkspaceCloneSnapshot
 
 
@@ -176,6 +177,23 @@ class WorkspaceStore:
         from .workspace_claim_reviews import ClaimReviewStore
 
         return ClaimReviewStore(self._ctx.db)
+
+    @property
+    def comparisons(self) -> ComparisonStore:
+        """Private server-side storage for the Disagreement Explorer."""
+        from .workspace_comparisons import ComparisonStore
+
+        return ComparisonStore(self._ctx.db)
+
+    def _invalidate_comparisons(self, conn: Any, workspace_id: str) -> None:
+        """Close saved comparisons and fence pending runs when their workspace is soft deleted."""
+        postgres = self._ctx.backend_type == BackendType.POSTGRESQL
+        if (self._ctx.postgres_schema_version < 112) if postgres else (self._ctx.code_schema_version < 106):
+            return
+        conn.execute(
+            "UPDATE workspace_comparison_heads SET run_id=NULL, revision=revision+1 WHERE owner_id=? AND workspace_id=?",
+            (self._ctx.owner_user_id, workspace_id),
+        )
 
     def _invalidate_claim_reviews(self, conn: Any, workspace_id: str, artifact_id: str | None = None) -> None:
         """Fence pending checks and clear approval on a new version or soft deletion."""
@@ -1444,6 +1462,7 @@ class WorkspaceStore:
             if cursor.rowcount == 0:
                 raise self._workspace_delete_incomplete(workspace_id)
             self._invalidate_claim_reviews(conn, workspace_id)
+            self._invalidate_comparisons(conn, workspace_id)
 
     @staticmethod
     def _workspace_delete_incomplete(workspace_id: str) -> ConflictError:
@@ -1645,6 +1664,7 @@ class WorkspaceStore:
             self._finish_native_workspace_delete(conn, workspace_id, expected_version=None, hard=True)
             conn.execute("DELETE FROM workspace_resource_memberships WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspace_project_roots WHERE workspace_id = ?", (workspace_id,))
+            conn.execute("DELETE FROM workspace_artifact_versions WHERE workspace_id = ?", (workspace_id,))
             conn.execute("DELETE FROM workspaces WHERE id = ? AND client_id = ?", (workspace_id, self._ctx.client_id))
 
     @staticmethod

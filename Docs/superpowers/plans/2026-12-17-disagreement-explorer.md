@@ -160,24 +160,27 @@ def attributed_passages(evidence, association_id, raw):
 - The owner's scope decides which dimensions do not apply. A model reply such as "N/A" or "not specified" is a missing value.
 - Yes and no positions are checked together with the question.
 - Model replies go through `parse_first_json_container`, which refuses ambiguous or cut-off answers. The search is then incomplete, not silent.
-- The verifier checks the finding, its direction and its size first. Each stated scope value is then checked against its own excerpt, shown beside the finding's excerpt so that another study in the same document cannot lend its scope (TASK-17058, chosen by the owner on 2026-12-22). Only confirmed values stay in `scope`, and `scope_passages` names the passages behind each. Stage 2 stores them as field-level references.
+- The verifier checks the finding, its direction and its size first. Each stated scope value is then checked against its own excerpt, shown beside the finding's excerpt so that another study in the same document cannot lend its scope (TASK-17058, chosen by the owner on 2026-12-22). Only confirmed values stay in `scope`, and `scope_passages` names the passages behind each. A passage counts only if the judge quoted the scope words themselves, not just the finding, and every number in the value must be in the quote.
+- `scope_gaps` says why each other detail is unknown. `not_stated` means the text does not give it. `not_confirmed` means the check refused it. `not_checked` means no check was possible: a failed or refused model call, a spent quota, a statement over the limit, fewer than two sources with supported findings, or the local entailment model, which would judge each excerpt alone.
+- Yes and no pairs do not need a unit or denominator (D3). Every other unknown detail still blocks a conflict. The owner has yet to decide whether that is too strict for the release gate.
+- A refused source is `incomplete` and the others continue. A spent quota also stops the remaining calls. The run fails only if nothing was checked.
+- Limitations are kept, and marked with "…" if they exceed 1,000 characters.
 - Scope is checked only when at least two sources have supported findings. The worst case is nine more calls per supported finding.
 - **Known limit:** scope must be stated in the same 24,000-character window as its finding. Measure the effect on long papers in Stage 4.
 - Scope values are equal only if their text matches apart from case and spacing. The prompt asks the model to copy matching values from the owner's scope. Two sources that word the same group differently are reported as a scope difference, not a conflict. Measure this on the frozen pairs in Stage 4 before enabling automation.
 - Media claim hints from 1.6 are not used. They need Claims permission and cannot change what counts as support. Add them in Stage 3 if source-local extraction misses positions.
-- Current schema heads after merging dev are SQLite 105 and PostgreSQL 111. Stage 2 needs the next free numbers.
 
 ## Stage 2 · Private versions and editorial history (D4, D5, D6)
 
-**Status** — Not Started. **Goal** — Reopen a comparison with its original findings, corrections and current authorization. **Success criteria** — Atomic compare-and-swap on both database engines, one receipt per operation, no transferred authority. **Tests** — Migration, collision, two-writer, replay, undo, recovery and export exclusion.
+**Status** — Complete (TASK-17060), with entry points disabled. **Goal** — Reopen a comparison with its original findings, corrections and current authorization. **Success criteria** — Atomic compare-and-swap on both database engines, one receipt per operation, no transferred authority. **Tests** — Migration, collision, two-writer, replay, undo, recovery and export exclusion.
 
 **Files** — Add `R/structured_drafts.py` for typed comparison versions and edits, `D/workspace_comparisons.py` for storage, `D/migrations/workspace_comparisons.py` for DDL, `T/test_comparison_store.py`. Modify `D/{workspace_store,schema_bootstrap,migrations/sqlite_steps,migrations/postgres_steps}.py`, `tldw_Server_API/app/core/DB_Management/ChaChaNotes_DB.py`, `tldw_Server_API/tests/DB_Management/test_chacha_structure_pins.py` and `tldw_Server_API/tests/Sync/test_research_studio_history_exchange.py`.
 
 **Interfaces** — `store.read(workspace_id, comparison_id, current) -> Draft`, `store.apply(draft, edit, current) -> Receipt`, `store.install(reservation, completion, current) -> Receipt` and `store.resolve_positions(ref, current) -> tuple[Position, ...]`. The store derives the actor from the authenticated DB scope. `current` is a freshly resolved manifest. `Edit` is a strict union of split, merge, relabel, dismiss, undo and settlement-note commands.
 
-- [ ] **2.1** ADR-349 was accepted on 2026-12-22. Inspect the live parent key and schema pins again. Current heads are SQLite 105 and PostgreSQL 111. Allocate the next free steps at implementation time. First test a fresh database, upgrade of a populated workspace, failed upgrade rollback and missing owner policy through the repository fixture. Expect missing comparison tables.
-- [ ] **2.2** Implement one private head per workspace lifetime and comparison, immutable versions, append-only edits, reservations, candidates and receipts. Use an owner key in every relationship, composite foreign keys and deletion cascades. Force owner RLS on **all** new PostgreSQL tables and use the authenticated SQLite database. Wrap public DML in `@owns_chacha_checkouts`. Follow the existing migration registries and bootstrap validation. Reject a newer incompatible DB on rollback. Never silently downgrade.
-- [ ] **2.3** Test two independent actors with identical workspace, comparison and operation IDs. Inject failure between version creation, receipt and pointer advance. Race a correction against an installation. Enforce the revision check and source lock inside one transaction. Check the exact receipt after authorization and before rejecting a replay against an advanced revision.
+- [x] **2.1** ADR-349 was accepted on 2026-12-22. Inspect the live parent key and schema pins again. Current heads are SQLite 105 and PostgreSQL 111. Allocate the next free steps at implementation time. First test a fresh database, upgrade of a populated workspace, failed upgrade rollback and missing owner policy through the repository fixture. Expect missing comparison tables.
+- [x] **2.2** Implement one private head per workspace lifetime and comparison, immutable versions, append-only edits, reservations, candidates and receipts. Use an owner key in every relationship, composite foreign keys and deletion cascades. Force owner RLS on **all** new PostgreSQL tables and use the authenticated SQLite database. Wrap public DML in `@owns_chacha_checkouts`. Follow the existing migration registries and bootstrap validation. Reject a newer incompatible DB on rollback. Never silently downgrade.
+- [x] **2.3** Test two independent actors with identical workspace, comparison and operation IDs. Inject failure between version creation, receipt and pointer advance. Race a correction against an installation. Enforce the revision check and source lock inside one transaction. Check the exact receipt after authorization and before rejecting a replay against an advanced revision.
 
 ```python
 # Test fixture builds a two-source installed draft on each engine under the owner scope.
@@ -199,8 +202,23 @@ def test_correction_receipt_and_undo(store, draft, current, edit):
     assert restored.groups == draft.groups and restored.revision == draft.revision + 2
 ```
 
-- [ ] **2.4** Require an explicit reason on structural changes. Validate all IDs belong to this run, partitions are disjoint and exhaustive, and a merge has at least two distinct groups. Record original and effective labels separately. Undo targets the latest applicable edit and never rewrites history. Distinguish authored settlement notes from generated suggestions. Reject a stale downstream reference after any correction, dismissal or removal.
-- [ ] **2.5** Assert no private markers enter portable history, cloned workspaces, ordinary artifact exports, Jobs status or logs. Revoke after deletion, reject an old callback after recreation, test protected backup restoration and assert account purge removes all private rows. Run `python -m pytest -q "$T/test_comparison_store.py" tldw_Server_API/tests/DB_Management/test_chacha_structure_pins.py tldw_Server_API/tests/Sync/test_research_studio_history_exchange.py`. Commit the storage layer with entry points still disabled.
+- [x] **2.4** Require an explicit reason on structural changes. Validate all IDs belong to this run, partitions are disjoint and exhaustive, and a merge has at least two distinct groups. Record original and effective labels separately. Undo targets the latest applicable edit and never rewrites history. Distinguish authored settlement notes from generated suggestions. Reject a stale downstream reference after any correction, dismissal or removal.
+- [x] **2.5** Assert no private markers enter portable history, cloned workspaces, ordinary artifact exports, Jobs status or logs. Revoke after deletion, reject an old callback after recreation, test protected backup restoration and assert account purge removes all private rows. Run `python -m pytest -q "$T/test_comparison_store.py" tldw_Server_API/tests/DB_Management/test_chacha_structure_pins.py tldw_Server_API/tests/Sync/test_research_studio_history_exchange.py`. Commit the storage layer with entry points still disabled.
+
+### Stage 2 implementation notes
+
+- The schema steps are SQLite 106 and PostgreSQL 112. Recheck these numbers before landing. The DDL is in `D/workspace_comparison_schema.py`. It shares its owner policies and checks with the ledger through `D/private_workspace_schema.py`, and both stores share the owner and workspace guard in `OwnerStore`.
+- Five tables: heads, operations, runs, versions and candidates. One operations table holds reservations and edit receipts, and one versions table holds a row for every revision, whether a run or an edit.
+- `reserve`, `bind`, `stage` and `install` carry a run. `stage` returns the `Completion` that `install` takes. A reservation and its staged result expire after 24 hours. A staged result may be at most 4 MiB.
+- Dismiss hides a group. Relabel changes one compared pair. The first machine view has one group for the question.
+- Undo takes back the latest edit still in effect in the current run. There is no redo.
+- A new run replaces groups and labels. The owner's settlement note stays if the question is the same. Generated suggestions are never stored as the owner's note.
+- Reading needs the same sources and coverage. If only the policy changed, the draft is readable and marked `outdated`. Installing needs the exact manifest. New sources that were not part of the comparison do not affect it.
+- Soft deletion closes the head and hard deletion removes every row. Permanent workspace deletion now also removes saved artifact versions, which it used to leave behind.
+- Restoring a backup closes every ledger and comparison head on both engines, because the restored sources may not be the ones that were checked. ADR-348 asked for this too and it was missing. On PostgreSQL it runs right after `pg_restore`. If it fails, the restore reports an error.
+- No account erasure path removes workspaces yet, so private children stay until the workspace is deleted. This has its own task.
+- Listing, deleting and superseding comparisons belong to Stage 3. `failure_code` is reserved for it.
+- A comparison closed by a restore can be run again from its ID and revision. Stage 3 must offer its question, sources and settlement note for that, because reading stays closed until the new run is installed.
 
 ## Stage 3 · Owner API and Jobs (D1–D5)
 

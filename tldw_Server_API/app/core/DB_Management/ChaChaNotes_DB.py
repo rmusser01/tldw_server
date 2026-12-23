@@ -1455,8 +1455,8 @@ class CharactersRAGDB:
             semantic_dataset_id: str | None = None,
         ) -> bool: ...
 
-    _CURRENT_SCHEMA_VERSION = 105  # Private workspace Claim Ledger (ADR-348)
-    _POSTGRES_SCHEMA_VERSION = 111
+    _CURRENT_SCHEMA_VERSION = 106  # Private workspace comparisons (ADR-349)
+    _POSTGRES_SCHEMA_VERSION = 112
     _SCHEMA_NAME = "rag_char_chat_schema"  # Used for the db_schema_version table
     runtime_schema_version: int | None = None  # the bootstrap writes it; a DB built without init reads None (R29)
     from tldw_Server_API.app.core.DB_Management.chacha.schema_sql import (  # noqa: F401 -- publish the split schema constants on the legacy database interface
@@ -3498,6 +3498,10 @@ class CharactersRAGDB:
                     from .chacha.research_chat_details_schema import verify_sqlite as verify_research_chat_details
 
                     verify_research_chat_details(conn)
+                if current_db_version >= 106:
+                    from .chacha.workspace_comparison_schema import verify_sqlite as verify_comparisons
+
+                    verify_comparisons(conn)
                 if current_db_version >= 105:
                     from .chacha.workspace_claim_review_schema import verify_sqlite as verify_claim_reviews
 

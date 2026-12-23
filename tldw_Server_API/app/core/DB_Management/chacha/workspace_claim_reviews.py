@@ -36,8 +36,8 @@ if TYPE_CHECKING:
     from ..ChaChaNotes_DB import CharactersRAGDB
 
 
-class ClaimReviewStore:
-    """Bind every operation to the live personal card in the authenticated owner's database."""
+class OwnerStore:
+    """Private workspace records in the authenticated owner's database."""
 
     def __init__(self, db: CharactersRAGDB) -> None:
         self.db = db
@@ -48,8 +48,8 @@ class ClaimReviewStore:
             raise ReviewUnavailable
         return self.db.owner_user_id
 
-    def _card(self, conn: Any, ws: str, card: str) -> tuple[dict, str | None]:
-        """Lock the workspace first, then use the same native card predicate as Studio."""
+    def _workspace(self, conn: Any, ws: str) -> str | None:
+        """Lock the owner's live workspace and return its source revision."""
         owner = self._owner()
         sql = (
             "SELECT source_revision FROM workspaces WHERE id=? AND deleted=FALSE "
@@ -62,6 +62,16 @@ class ClaimReviewStore:
         workspace = conn.execute(sql, params).fetchone()
         if not workspace:
             raise ReviewUnavailable
+        revision: str | None = workspace["source_revision"]
+        return revision
+
+
+class ClaimReviewStore(OwnerStore):
+    """Bind every operation to the live personal card in the authenticated owner's database."""
+
+    def _card(self, conn: Any, ws: str, card: str) -> tuple[dict, str | None]:
+        """Lock the workspace first, then use the same native card predicate as Studio."""
+        revision = self._workspace(conn, ws)
         try:
             row = studio._native(self.db, conn, ws, card)
             if not studio._visible(row):
@@ -86,7 +96,7 @@ class ClaimReviewStore:
         ).fetchone()
         if not audit:
             raise ReviewConflict
-        return row, workspace["source_revision"]
+        return row, revision
 
     def _snapshot(self, conn: Any, ws: str, card: str, *, enroll: str | None = None) -> tuple[Head | None, str]:
         row, revision = self._card(conn, ws, card)
