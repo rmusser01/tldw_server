@@ -132,6 +132,7 @@ Mode semantics:
 | Generate work products or raw text artifacts | Source selection remains first; then `warn` shows inline degraded copy and `block` disables text output buttons/regeneration. | `artifact_text_generation`. |
 | Generate Slides | Slides blocks apply only to Slides and do not block text artifacts. | `slides_generation`. |
 | Generate Audio Summary | Audio blocks apply only to Audio Summary and do not block text artifacts or slides. | `audio_summary`. |
+| Compare evidence | Hidden while `reason_code` is `comparisons_disabled` or the server does not report it. Any other `block` keeps saved comparisons readable and disables a new start. `comparison_worker_off` warns that a new one may stay queued. It never changes the overall status. | `evidence_comparison`. |
 | Export/download generated artifacts | Local downloads remain available when they do not need backend services; backend-dependent exports respect the capability. | `export_download`. |
 | Sync/share collaborative state | Warn or block only from explicit sync/share capability state. | `sync_share`. |
 

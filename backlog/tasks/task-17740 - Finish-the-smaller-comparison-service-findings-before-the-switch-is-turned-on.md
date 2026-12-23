@@ -22,6 +22,7 @@ Left over from the independent review of TASK-17738. None of these can install a
 - [ ] #2 Listing 50 comparisons uses a fixed number of queries and does not wait for a writer on SQLite.
 - [ ] #3 Request, cancel, crash and recovery are tested with Jobs on PostgreSQL.
 - [ ] #4 Two simultaneous requests from one account start one run.
+- [ ] #5 Saved comparisons with the same question can be told apart in the list, for example by date.
 <!-- AC:END -->
 
 ## Implementation Notes

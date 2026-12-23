@@ -168,6 +168,21 @@ export function useClaimReview(
     void run(submit, submit)
   }
 
+  /** Read the row again first. A comparison starts only from a row that is still contested. */
+  function compare(row: LedgerRow, open: (sourceIds: string[]) => void) {
+    void run(async (signal) => {
+      const latest = await client.read(signal)
+      if (signal.aborted) return
+      const found =
+        latest.state === "current" &&
+        latest.occurrences.find((item) => item.occurrence_id === row.occurrence_id)
+      setSnapshot(latest)
+      if (found && found.machine_status === "contested")
+        open([...new Set(found.evidence.map((passage) => passage.source_id))])
+      else setNotice("changed")
+    })
+  }
+
   function downloadWorksheet(format: WorksheetFormat) {
     if (snapshot?.state !== "current") return
     void run(async (signal) => {
@@ -239,6 +254,7 @@ export function useClaimReview(
     recheck,
     downloadWorksheet,
     decide,
+    compare,
     history,
     loadHistory,
     closeHistory: () => setHistory(undefined),
@@ -251,7 +267,7 @@ export function useClaimReview(
 
 export type ClaimReview = ReturnType<typeof useClaimReview>
 
-function pause(signal: AbortSignal, ms: number) {
+export function pause(signal: AbortSignal, ms: number) {
   return new Promise<void>((resolve, reject) => {
     const cancel = () => {
       clearTimeout(timer)

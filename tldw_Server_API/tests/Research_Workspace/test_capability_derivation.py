@@ -20,6 +20,7 @@ from tldw_Server_API.app.core.Research_Workspace.capabilities import (
     build_research_workspace_capabilities,
     collect_research_workspace_capabilities,
 )
+from tldw_Server_API.app.core.Research_Workspace.comparison_jobs import SWITCH
 
 pytestmark = pytest.mark.unit
 
@@ -357,6 +358,32 @@ def test_llm_unavailable_blocks_generation_but_not_read_only_browsing():
     assert response.capabilities["slides_generation"].mode == "block"
     assert response.capabilities["audio_summary"].mode == "block"
     assert response.capabilities["export_download"].mode == "allow"
+
+
+@pytest.mark.parametrize(
+    ("switch", "worker", "llm", "expected"),
+    [
+        (None, "true", {}, ("unavailable", "block", "comparisons_disabled")),
+        ("false", "true", {}, ("unavailable", "block", "comparisons_disabled")),
+        ("true", "true", {}, ("ready", "allow", None)),
+        ("true", None, {}, ("degraded", "warn", "comparison_worker_off")),
+        ("true", None, {"llm_health": {"status": "unavailable"}}, ("unavailable", "block", "llm_unavailable")),
+    ],
+)
+def test_comparisons_report_their_switch_worker_and_model_apart(monkeypatch, switch, worker, llm, expected):
+    """Studio hides the entry only for the switch. Without a model it stays, so saved comparisons can be read.
+
+    A worker that is off here only warns, because another server on the same database may run it.
+    """
+    for name, value in ((SWITCH, switch), ("RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED", worker)):
+        monkeypatch.setenv(name, value) if value else monkeypatch.delenv(name, raising=False)
+
+    response = build_research_workspace_capabilities(**_health_inputs(**llm))
+
+    seen = response.capabilities["evidence_comparison"]
+    assert (seen.status, seen.mode, seen.reason_code) == expected
+    if not llm:
+        assert response.status == "ready"  # A switch that is off is not a fault.
 
 
 def test_rag_degraded_warns_chat_without_blocking_text_artifacts():

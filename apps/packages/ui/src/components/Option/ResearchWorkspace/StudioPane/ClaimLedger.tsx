@@ -2,7 +2,7 @@ import React, { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import type { GeneratedArtifact, WorkspaceSource } from "@/types/workspace"
 import { reviewableTable } from "@/services/workspace-claim-ledger"
-import { ReviewToolbar, RowReview } from "./ClaimReview"
+import { type CompareRow, ReviewToolbar, RowReview } from "./ClaimReview"
 import { type ClaimReview, useClaimReview } from "./hooks/useClaimReview"
 import EvidenceDrawer from "../EvidenceDrawer"
 import { claimLabels, issueLabels, normalizeClaimReport, tableClaimUnits } from "./claim-report"
@@ -16,6 +16,7 @@ type Props = {
   scopeKey?: string
   sources: WorkspaceSource[]
   onJump?: (row: number) => void
+  onCompare?: CompareRow
 }
 
 function artifactReport(artifact: Table) {
@@ -68,7 +69,7 @@ function OwnerLedger(props: Props & { artifact: GeneratedArtifact; scopeKey: str
   return <LedgerView {...props} review={review} />
 }
 
-function LedgerView({ artifact, workspaceId, scopeKey, sources, onJump, review, units }: Props & {
+function LedgerView({ artifact, workspaceId, scopeKey, sources, onJump, onCompare, review, units }: Props & {
   review?: ClaimReview; units?: Units
 }) {
   const { t } = useTranslation(["playground"])
@@ -194,7 +195,7 @@ function LedgerView({ artifact, workspaceId, scopeKey, sources, onJump, review, 
             <p>{row.text}</p>
             {row.rationale && <p className="text-text-muted">{row.rationale}</p>}
             {live && review && row.row ?
-              <RowReview review={review} row={live.occurrences[row.row - 1]} sources={sources} />
+              <RowReview review={review} row={live.occurrences[row.row - 1]} text={row.text} sources={sources} onCompare={onCompare} />
               : row.evidence.map((evidence, i) => {
               const source = allowed.get(evidence.docId ?? "")
               return source ? (

@@ -286,7 +286,7 @@ These settings are environment-only (including values supplied through `.env`); 
 - `DATA_TABLES_LLM_TEMPERATURE`: LLM temperature for table generation (default `0.2`).
 
 ## Research Workspace
-- `RESEARCH_WORKSPACE_COMPARISONS_ENABLED`: Turn on private source comparisons (`true|false`, default `false`). While it is off, the comparison routes return 404, queued comparison jobs wait without a model call, and no result is installed. Saved comparisons are kept. The worker reads it when it starts, so restart after a change. Set the same value for the server and for a separately run Research Workspace worker.
+- `RESEARCH_WORKSPACE_COMPARISONS_ENABLED`: Turn on private source comparisons (`true|false`, default `false`). While it is off, the comparison routes return 404, queued comparison jobs wait without a model call, and no result is installed. Saved comparisons are kept. The worker reads it when it starts, so restart after a change. Runs also need the Research Workspace worker inside the server, so set `RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED=true` too. Without it, a run stays queued until it expires.
 
 ## Moderation Worker
 - `SYSTEMROOT` and `WINDIR`: OS-provided Windows paths passed to the isolated moderation worker for native startup. These are not moderation settings; the worker does not inherit the rest of the server environment.

@@ -130,6 +130,35 @@ function ledgerRequest(suffix: string, query: string, method: string): boolean {
     only("ledger_id", "run_id", "artifact_version_id", ...(params.has("after") ? ["after"] : []))
 }
 
+// Private comparisons, for their owner. Every other method, parameter or longer path is refused.
+function comparisonRequest(suffix: string, query: string, method: string): boolean {
+  if (query && (!query.startsWith("?") || query.includes("#"))) return false
+  const params = new URLSearchParams(query)
+  const only = (allowed: string[], required = false) =>
+    [...params.keys()].every(key => allowed.includes(key) && params.getAll(key).length === 1) &&
+    (!required || params.size === allowed.length)
+  const whole = (key: string) => {
+    const value = params.get(key) ?? "0"
+    return /^(0|[1-9]\d*)$/.test(value) && Number.isSafeInteger(Number(value))
+  }
+  if (!suffix) return method === "POST" ? !query
+    : method === "GET" && only(["offset", "limit"]) && whole("offset") && whole("limit")
+  if (suffix === "/preflight") return method === "POST" && !query
+  const [first, second, more] = suffix.slice(1).split("/")
+  if (more !== undefined) return false
+  if (first === "operations")
+    return ledgerUuid.test(second ?? "") && !query && (method === "GET" || method === "DELETE")
+  if (!ledgerUuid.test(first)) return false
+  if (second === "edits") return method === "POST" && !query
+  if (second === "history")
+    return method === "GET" && only(["after", "limit"]) && whole("after") && whole("limit")
+  if (second !== undefined) return false
+  return method === "DELETE"
+    ? only(["expected_revision", "operation_id"], true) && whole("expected_revision") &&
+      ledgerUuid.test(params.get("operation_id") ?? "")
+    : method === "GET" && !query
+}
+
 export const isServicePromptRequestPath = (
   path: unknown,
   method: unknown
@@ -285,6 +314,12 @@ export const isServicePromptRequestPath = (
   if (/^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+$/.test(pathname)) return requestMethod === "PUT"
   const ledger = /^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+\/ledger((?:\/[^/]+){0,2})$/.exec(pathname)
   if (ledger) return ledgerRequest(ledger[1], String(path).slice(pathname.length), requestMethod)
+  const comparison = /^\/api\/v1\/workspaces\/[^/]+\/comparisons((?:\/[^/]+)*)$/.exec(pathname)
+  if (comparison) return comparisonRequest(comparison[1], String(path).slice(pathname.length), requestMethod)
+  if (/^\/api\/v1\/workspaces\/[^/]+\/research-runs$/.test(pathname))
+    return requestMethod === "POST" && path === pathname
+  if (/^\/api\/v1\/workspaces\/[^/]+\/sources\/status$/.test(pathname))
+    return requestMethod === "GET" && path === pathname
   const studioHistory =
     /^\/api\/v1\/workspaces\/[^/]+\/artifacts\/[^/]+\/studio-history(?:\/([1-9][0-9]*)\/restore)?$/.exec(pathname)
   if (studioHistory) {

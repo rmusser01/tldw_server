@@ -9,6 +9,7 @@ export const RESEARCH_WORKSPACE_CAPABILITY_IDS = [
   "video_overview_generation",
   "image_generation",
   "infographic_generation",
+  "evidence_comparison",
   "export_download",
   "sync_share"
 ] as const
@@ -110,6 +111,14 @@ export function getCapability(
   id: ResearchWorkspaceCapabilityId
 ): ResearchWorkspaceCapability {
   return payload?.capabilities[id] ?? buildUnknownCapability()
+}
+
+/** Comparisons stay hidden until the server says they are switched on. Without a model, saved ones still open. */
+export function comparisonsOffered(
+  payload: ResearchWorkspaceCapabilitiesResponse | null | undefined
+): boolean {
+  const { status, reason_code } = getCapability(payload, "evidence_comparison")
+  return status !== "unknown" && reason_code !== "comparisons_disabled"
 }
 
 export function getArtifactCapabilityId(

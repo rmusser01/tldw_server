@@ -1,4 +1,5 @@
 import { ClaimLedger, tableCoverageComplete } from "./ClaimLedger"
+import type { CompareRow } from "./ClaimReview"
 import { watchChatAccountChanges } from "@/services/chat-account-boundary"
 import { speakBrowserUtterance } from "@/services/browser-speech"
 import React, { Suspense, useState, useEffect, useRef } from "react"
@@ -118,6 +119,7 @@ import {
   getArtifactCapabilityId,
   getCapability,
   getCapabilityCopy,
+  comparisonsOffered,
   type ResearchWorkspaceCapabilityId,
   type ResearchWorkspaceCapabilityMode,
   type ResearchWorkspaceCapabilitiesResponse
@@ -138,6 +140,7 @@ export { estimateGenerationSeconds, estimateGenerationTokens, estimateGeneration
 const StoredMediaArtifactViewer = React.lazy(() => import("./StoredAudioArtifactViewer"))
 const StudioProjectEditor = React.lazy(() => import("./StudioProjectEditor"))
 const StudioHistoryDialog = React.lazy(() => import("./StudioHistoryDialog"))
+const DisagreementExplorer = React.lazy(() => import("./DisagreementExplorer"))
 
 const ARTIFACT_TYPE_ICONS: Record<ArtifactType, React.ElementType> = {
   audio_overview: Headphones,
@@ -833,11 +836,19 @@ const renderQuickNotesSection = (
 // Component
 // ─────────────────────────────────────────────────────────────────────────────
 
-function SavedTableLedger({ artifact, workspaceId, onJump }: {
+function SavedTableLedger({ artifact, workspaceId, onJump, comparisons }: {
   artifact: GeneratedArtifact
   workspaceId: string
   onJump?: (row: number) => void
+  /** Set while the server offers private comparisons. */
+  comparisons?: { modelAvailable: boolean; workerOff: boolean }
 }) {
+  const [seed, setSeed] = useState<Parameters<CompareRow>[0]>()
+  const opener = useRef<HTMLElement | null>(null)
+  // The open drawer holds the focus, so give it back only once the drawer is gone.
+  useEffect(() => {
+    if (!seed) opener.current?.focus()
+  }, [seed])
   const sources = useWorkspaceStore(state => state.sources)
   const current = useWorkspaceStore(state => state.generatedArtifacts.find(item => item.id === artifact.id))
   const active = useWorkspaceStore(state => state.workspaceId)
@@ -848,7 +859,20 @@ function SavedTableLedger({ artifact, workspaceId, onJump }: {
       current.artifactVersionId !== artifact.artifactVersionId || current.redaction?.redacted ||
       current.redaction?.supportSafe === false || current.redaction?.redactedFields?.length ||
       (current.workspaceArtifactId && (!scopeKey || !hasWorkspaceArtifactOrigin(current, scopeKey, workspaceId)))) return null
-  return <ClaimLedger artifact={current} scopeKey={scopeKey} sources={sources} workspaceId={workspaceId} onJump={onJump} />
+  return <>
+    <ClaimLedger artifact={current} scopeKey={scopeKey} sources={sources} workspaceId={workspaceId} onJump={onJump}
+      onCompare={comparisons && scopeKey ? (next, button) => {
+        opener.current = button
+        setSeed(next)
+      } : undefined} />
+    {seed && comparisons && scopeKey && (
+      <Suspense fallback={null}>
+        <DisagreementExplorer workspaceId={workspaceId} scopeKey={scopeKey} seed={seed}
+          {...comparisons}
+          onClose={() => setSeed(undefined)} />
+      </Suspense>
+    )}
+  </>
 }
 
 interface StudioPaneProps {
@@ -1383,6 +1407,21 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
 
   const showAudioSettingsPanel = showTtsSettings || contextualAudioSettingsVisible
 
+  const scopeKey = useWorkspaceStore((s) => s.serverWorkspace?.scopeKey)
+  const [comparing, setComparing] = useState(false)
+  const compareOpener = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!comparing) compareOpener.current?.focus()
+  }, [comparing])
+  const comparisonCapability = getCapability(researchWorkspaceCapabilities, "evidence_comparison")
+  const comparisons =
+    claimLedgerEnabled && scopeKey && workspaceId && comparisonsOffered(researchWorkspaceCapabilities)
+      ? {
+          modelAvailable: comparisonCapability.mode !== "block",
+          workerOff: comparisonCapability.reason_code === "comparison_worker_off"
+        }
+      : undefined
+
   const getOutputCapability = React.useCallback(
     (
       type: ArtifactType,
@@ -1777,7 +1816,7 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           <DataTableArtifactViewer title={artifact.title} content={artifact.content}
             renderDetails={jump => withProvenanceDisclosure(null,
               claimLedgerEnabled && workspaceId && (!artifact.ownerScope || artifact.ownerScope === "user") && !artifact.templateId
-                ? <SavedTableLedger artifact={artifact} workspaceId={workspaceId} onJump={jump} />
+                ? <SavedTableLedger artifact={artifact} workspaceId={workspaceId} onJump={jump} comparisons={comparisons} />
                 : undefined
             )} />,
           t("playground:studio.loadingOutputViewer", "Loading output viewer...")
@@ -2610,6 +2649,13 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
                 disabledReason={
                   generationPrerequisiteMessage ||
                   (isGeneratingOutput ? "Generating..." : undefined)
+                }
+                onCompareEvidence={
+                  comparisons &&
+                  ((event) => {
+                    compareOpener.current = event.currentTarget
+                    setComparing(true)
+                  })
                 }
                 onSelectTemplate={(templateId) => {
                   const template = getWorkProductTemplate(templateId)
@@ -3480,6 +3526,18 @@ export const StudioPane: React.FC<StudioPaneProps> = ({
           </div>
       </div>
       </div>
+
+      {comparing && comparisons && scopeKey && workspaceId && (
+        <Suspense fallback={null}>
+          <DisagreementExplorer
+            key={JSON.stringify([scopeKey, workspaceId])}
+            workspaceId={workspaceId}
+            scopeKey={scopeKey}
+            {...comparisons}
+            onClose={() => setComparing(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Notes Tab Panel — dedicated full-height scroll area (ADR-145) */}
       <div

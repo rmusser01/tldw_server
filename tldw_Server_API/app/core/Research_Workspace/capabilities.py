@@ -13,6 +13,7 @@ from typing import Any, Mapping
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Research_Workspace.comparison_jobs import SWITCH as COMPARISONS_SWITCH
 from tldw_Server_API.app.core.Research_Workspace.research_workspace_capabilities import (
     ResearchWorkspaceCapabilitiesResponse,
     ResearchWorkspaceCapability,
@@ -20,6 +21,7 @@ from tldw_Server_API.app.core.Research_Workspace.research_workspace_capabilities
     ResearchWorkspaceCapabilityStatus,
     ResearchWorkspaceOverallStatus,
 )
+from tldw_Server_API.app.core.testing import env_flag_enabled
 
 RESEARCH_WORKSPACE_CAPABILITY_IDS = (
     "source_browse",
@@ -30,10 +32,11 @@ RESEARCH_WORKSPACE_CAPABILITY_IDS = (
     "video_overview_generation",
     "image_generation",
     "infographic_generation",
+    "evidence_comparison",
     "export_download",
     "sync_share",
 )
-_OVERALL_STATUS_EXCLUDED_CAPABILITY_IDS = {"sync_share"}
+_OVERALL_STATUS_EXCLUDED_CAPABILITY_IDS = {"sync_share", "evidence_comparison"}
 _DEFAULT_PROBE_TIMEOUT_SECONDS = 2.0
 
 _READY_STATUSES = {"healthy", "ok", "ready", "available", "up", "operational"}
@@ -121,6 +124,17 @@ def build_research_workspace_capabilities(
             dependencies=["source_browse", "llm", "image_generation"],
             required=[source, llm, image],
         ),
+        # A server that does not offer comparisons is not degraded, so neither state counts towards the overall one.
+        "evidence_comparison": _compose_capability(
+            dependencies=["source_browse", "llm", "jobs_worker"],
+            required=[source, llm],
+            # Only a warning, because another server on the same database may run the worker.
+            warning=[]
+            if env_flag_enabled("RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED")
+            else [_cap("degraded", "warn", ["jobs_worker"], "comparison_worker_off")],
+        )
+        if env_flag_enabled(COMPARISONS_SWITCH)
+        else _cap("unavailable", "block", ["comparisons"], "comparisons_disabled"),
         "export_download": _cap("ready", "allow", ["local_artifact_state"]),
         "sync_share": _cap("unknown", "warn", ["sync"], "sync_health_unknown"),
     }

@@ -55,7 +55,7 @@ const table: GeneratedArtifact = {
   ownerId: "101",
   ownerScope: "user"
 }
-function open(changes: Partial<GeneratedArtifact> = {}) {
+function open(changes: Partial<GeneratedArtifact> = {}, onCompare?: (seed: unknown) => void) {
   const artifact = bindWorkspaceArtifactOrigin({ ...table, ...changes }, "scope", "w")
   useWorkspaceStore.setState({
     workspaceId: "w",
@@ -63,7 +63,9 @@ function open(changes: Partial<GeneratedArtifact> = {}) {
     sources,
     selectedSourceIds: ["src"]
   })
-  return render(<ClaimLedger workspaceId="w" scopeKey="scope" artifact={artifact} sources={sources} />)
+  return render(
+    <ClaimLedger workspaceId="w" scopeKey="scope" artifact={artifact} sources={sources} onCompare={onCompare} />
+  )
 }
 const row = (n: number) => within(screen.getAllByRole("listitem")[n - 1])
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }))
@@ -150,6 +152,40 @@ it("binds decisions to a checked occurrence even with duplicate wording and keep
     action: "approve"
   })
   expect(useWorkspaceStore.getState().generatedArtifacts[0].data).toBeUndefined()
+})
+
+it("offers a comparison only for a row that is still contested when it is read again", async () => {
+  const compare = vi.fn()
+  io.request.mockResolvedValue({
+    ...current,
+    occurrences: [{ ...rows[0], machine_status: "contested" }, rows[1]]
+  })
+  open({}, compare)
+  const start = await screen.findByRole("button", { name: "Compare evidence" })
+  fireEvent.click(start)
+  await waitFor(() => expect(compare).toHaveBeenCalledTimes(1))
+  expect(compare.mock.calls[0][0]).toEqual({
+    question: "Do the sources agree on this? Rate: 13%",
+    sourceIds: ["src"]
+  })
+  expect(io.request).toHaveBeenCalledTimes(2)
+  expect(sent()).toHaveLength(0)
+
+  io.request.mockResolvedValue(current)
+  fireEvent.click(await screen.findByRole("button", { name: "Compare evidence" }))
+  expect(await screen.findByText(/The ledger changed/)).toBeVisible()
+  expect(compare).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole("button", { name: "Compare evidence" })).toBeNull()
+})
+
+it("shows no comparison entry while the server has comparisons switched off", async () => {
+  io.request.mockResolvedValue({
+    ...current,
+    occurrences: [{ ...rows[0], machine_status: "contested" }, rows[1]]
+  })
+  open()
+  await screen.findByText("Live statement")
+  expect(screen.queryByRole("button", { name: "Compare evidence" })).toBeNull()
 })
 
 it("refetches after a stale decision without replaying it or retaining evidence and reasons", async () => {

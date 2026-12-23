@@ -155,14 +155,21 @@ const decisions = {
 }
 const actions = { approve: "Approve", flag: "Flag", reject: "Reject", reopen: "Reopen" }
 
+/** Open the comparison screen with an editable question. Nothing starts by itself. */
+export type CompareRow = (seed: { question: string; sourceIds: string[] }, opener: HTMLElement) => void
+
 export function RowReview({
   review,
   row,
-  sources
+  text,
+  sources,
+  onCompare
 }: {
   review: ClaimReview
   row: LedgerRow
+  text: string
   sources: WorkspaceSource[]
+  onCompare?: CompareRow
 }) {
   const { t } = useTranslation(["playground"])
   const [reason, setReason] = useState("")
@@ -228,6 +235,28 @@ export function RowReview({
         <button type="button" className={button} disabled={disabled} onClick={() => review.setConfirm(row)}>
           {t("playground:ledger.target", "Recheck row")}
         </button>
+        {onCompare && row.machine_status === "contested" && (
+          <button
+            type="button"
+            className={button}
+            disabled={disabled}
+            onClick={({ currentTarget }) =>
+              review.compare(row, (sourceIds) =>
+                onCompare(
+                  {
+                    question: t("playground:comparison.fromRow", "Do the sources agree on this? {{claim}}", {
+                      claim: text
+                    }).slice(0, 1000),
+                    sourceIds
+                  },
+                  currentTarget
+                )
+              )
+            }
+          >
+            {t("playground:comparison.title", "Compare evidence")}
+          </button>
+        )}
         <button type="button" className={button} disabled={disabled} onClick={() => review.loadHistory(row)}>
           {t("playground:ledger.history", "Review history")}
         </button>

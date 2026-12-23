@@ -297,16 +297,16 @@ python Helper_Scripts/ci/rg_route_map_lint.py
 
 ## Stage 4 · Studio comparison, handoff and evaluation (D1–D6)
 
-**Status** — Not Started. **Goal** — Review and correct the four-source example on desktop and mobile, then explicitly decide whether to launch more research. **Success criteria** — Corrections survive reload, source removal retires protected details, cancel sends no external request, automation stays off until an evaluated model passes. **Tests** — Component, contract, full-route and frozen-pair tests.
+**Status** — Built (TASK-17741), switched off by default. Step 4.6 is open. **Goal** — Review and correct the four-source example on desktop and mobile, then explicitly decide whether to launch more research. **Success criteria** — Corrections survive reload, source removal retires protected details, cancel sends no external request, automation stays off until an evaluated model passes. **Tests** — Component, contract, full-route and frozen-pair tests.
 
 **Files** — Add `S/DisagreementExplorer.tsx`, `S/hooks/useWorkspaceComparison.ts`, `U/services/workspace-comparisons.ts`, `S/__tests__/DisagreementExplorer.test.tsx`, `E/research-workspace-comparisons.spec.ts`. Modify `S/{index,WorkProductTemplateChooser,ClaimLedger}.tsx`, `S/literature-deep-research-launch.ts` and `U/services/tldw/service-prompt-scope-error.ts`. Reuse `U/components/Option/ResearchWorkspace/EvidenceDrawer.tsx` only for authorized workspace targets. Keep the original compare-sources control and saved-table ledger flows intact.
 
 **Interfaces** — A scoped client maps the Stage 3 typed responses to `preflight`, `submit`, `status`, `open`, `history` and `edit` calls with independent expected-user checks and an abort signal. The client discards late results on account, workspace, selection, revision or viewer change. Do not persist private responses in local storage. Use the server-validated position reference for future handoff.
 
-- [ ] **4.1** Write the workflow first. Seed the authenticated native workspace using the existing research-workspace spec pattern. Intercept the proposed API routes with the four-source example in the design, including distinguishable selected, usable, skipped and incomplete counts. Also test one usable source, denied reads, a late previous-account response, no material on this topic, truncated evidence and absent model capability.
-- [ ] **4.2** Add explicit entry from Studio and from the current contested ledger occurrence. Resolve the occurrence again, prefill an editable question and show the authorized source picker. No implicit submission. Make cost, omissions, manual comparison and cancellation visible. Loading an existing comparison never calls a provider. Render aligned source columns or stacked cards with exact quotes, citation locations, limitations, unknowns, tags, machine suggestions and reviewer decisions. Preserve coverage denominators across source, period, method and classification filters.
-- [ ] **4.3** Test split, merge, relabel, dismiss and undo with mandatory reasons. Reload after each operation. A rejected mutation keeps unsaved text only while the same owner and draft remain valid. On conflict reload the latest version and require a fresh decision. Verify keyboard navigation, live announcements, focus restoration and no horizontal page overflow. Use localized labels, dates and numbers.
-- [ ] **4.4** Test settlement-note provenance and editable preview. Cancel makes zero launch calls. Confirm exactly once using the revalidated source snapshot and a source-only `WorkspaceRunLaunch`. Stage returned research without changing the open result. The user must select imports for a fresh run. Keep the Stage 4 brief integration of the original roadmap hidden. Test a stale reference after a grouping change, both supported attributions in a valid handoff, retained uncertainty and zero inherited approvals.
+- [x] **4.1** Write the workflow first. Seed the authenticated native workspace using the existing research-workspace spec pattern. Intercept the proposed API routes with the four-source example in the design, including distinguishable selected, usable, skipped and incomplete counts. Also test one usable source, denied reads, a late previous-account response, no material on this topic, truncated evidence and absent model capability.
+- [x] **4.2** Add explicit entry from Studio and from the current contested ledger occurrence. Resolve the occurrence again, prefill an editable question and show the authorized source picker. No implicit submission. Make cost, omissions, manual comparison and cancellation visible. Loading an existing comparison never calls a provider. Render aligned source columns or stacked cards with exact quotes, citation locations, limitations, unknowns, tags, machine suggestions and reviewer decisions. Preserve coverage denominators across source, period, method and classification filters.
+- [x] **4.3** Test split, merge, relabel, dismiss and undo with mandatory reasons. Reload after each operation. A rejected mutation keeps unsaved text only while the same owner and draft remain valid. On conflict reload the latest version and require a fresh decision. Verify keyboard navigation, live announcements, focus restoration and no horizontal page overflow. Use localized labels, dates and numbers.
+- [x] **4.4** Test settlement-note provenance and editable preview. Cancel makes zero launch calls. Confirm exactly once using the revalidated source snapshot and a source-only `WorkspaceRunLaunch`. Stage returned research without changing the open result. The user must select imports for a fresh run. Keep the Stage 4 brief integration of the original roadmap hidden. Test a stale reference after a grouping change, both supported attributions in a valid handoff, retained uncertainty and zero inherited approvals.
 
 ```ts
 // Assertions in the owner workflow after opening the seeded four-source comparison.
@@ -321,7 +321,7 @@ await expect(explorer.getByRole("button", { name: "Preview research" })).toBeFoc
 expect(launches).toHaveLength(0)
 ```
 
-- [ ] **4.5** Run component and real-route workflows in Chromium at 1440 × 900 and 360 × 800. Verify the request guard rejects unexpected methods, extra parameters, path suffixes and cross-account access. Include a real server integration fixture with a stub judge separately from browser interceptions.
+- [x] **4.5** Run component and real-route workflows in Chromium at 1440 × 900 and 360 × 800. Verify the request guard rejects unexpected methods, extra parameters, path suffixes and cross-account access. Include a real server integration fixture with a stub judge separately from browser interceptions.
 
 ```sh
 cd apps/tldw-frontend
@@ -333,6 +333,17 @@ cd ../..
 ```
 
 - [ ] **4.6** Run the blinded evaluation below. Record failures and the manual fallback. Test 30 filter interactions over 500 locally loaded rows on a named device, aiming for p95 under 200 ms. Ask five users to distinguish the scope difference from the conflict. Target at least four correct. Record results separately from the classifier. Commit UI, workflow tests, owner guide and rollout evidence.
+
+### Stage 4 implementation notes
+
+- **Entry.** **Compare evidence** is in Studio under **Create output**, and on a contested ledger row, which fills in the question. Both are hidden while the server switch is off. Without a model the start is disabled, and the owner can still compare by hand.
+- **Worker.** Comparisons run only in the output worker. If `RESEARCH_WORKSPACE_OUTPUT_JOBS_WORKER_ENABLED` is off, the capability answer says so and the screen warns before the start.
+- **Privacy.** Private results are not saved in the browser. Switching account or workspace, removing a source or losing access clears them at once, and late replies are dropped.
+- **Background refresh.** A refresh no longer disables the buttons or moves the focus. A press made during a refresh waits for it.
+- **Filters.** They hide rows instead of rebuilding them. In a production build on an Apple M5 Max under heavy load, 30 filter changes over 120 findings and 500 pairs took 95 to 103 ms at p95 in two runs. The first version took 438 ms.
+- **Pairs** are shown in the order of the sources, because the server's order can differ between runs.
+- **Browser evidence.** The 11 browser tests pass against a production build, with the main workflows at 1440 × 900 and 360 × 800. The whole job also passed at both sizes against a real server with its own worker, SQLite and a stub model. That included one confirmed research start and no request to an outside address. The scripts for the real-server run are not in the repository.
+- **Not done.** Step 4.6 is open: no real model has been measured on the 30 frozen pairs, and the five-person check has not taken place. The release record below is open too, so the switch stays off. TASK-17734 (which missing details may block a conflict) needs the owner's decision before the evaluation, and TASK-17740 comes before the switch is turned on.
 
 ## Evaluation and release record
 
