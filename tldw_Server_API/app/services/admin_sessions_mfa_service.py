@@ -52,14 +52,14 @@ async def list_user_sessions(
         )
         sessions = await session_manager.get_user_sessions(user_id, strict=True)
         return [
-            SessionResponse(
-                id=session["id"],
-                ip_address=session.get("ip_address"),
-                user_agent=session.get("user_agent"),
-                created_at=session["created_at"],
-                last_activity=session["last_activity"],
-                expires_at=session["expires_at"],
-            )
+            SessionResponse.model_validate({
+                "id": session["id"],
+                "ip_address": session.get("ip_address"),
+                "user_agent": session.get("user_agent"),
+                "created_at": session["created_at"],
+                "last_activity": session["last_activity"],
+                "expires_at": session["expires_at"],
+            })
             for session in sessions
         ]
     except HTTPException:

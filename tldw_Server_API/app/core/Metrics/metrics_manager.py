@@ -454,14 +454,12 @@ class MetricsRegistry:
                 labels=["category"],
             )
         )
-        # Detailed LLM usage variants for dashboards
         self.register_metric(
             MetricDefinition(
-                name="llm_cost_dollars_by_user",
+                name="llm_usage_failures_total",
                 type=MetricType.COUNTER,
-                description="Cumulative LLM API cost in dollars by user",
-                unit="$",
-                labels=["provider", "model", "user_hash"],
+                description="Failures recording LLM usage by accounting stage",
+                labels=["stage"],
             )
         )
 
@@ -534,14 +532,6 @@ class MetricsRegistry:
                 description="Cumulative LLM API cost in dollars by operation",
                 unit="$",
                 labels=["provider", "model", "operation"],
-            )
-        )
-        self.register_metric(
-            MetricDefinition(
-                name="llm_tokens_used_total_by_user",
-                type=MetricType.COUNTER,
-                description="Total number of tokens used by user",
-                labels=["provider", "model", "type", "user_hash"],
             )
         )
         self.register_metric(
@@ -1978,16 +1968,13 @@ class MetricsRegistry:
                 )
 
             elif definition.type == MetricType.HISTOGRAM:
-                # If custom buckets were defined, register a view before creating the instrument
-                try:
-                    if definition.buckets:
-                        self.telemetry.register_histogram_view(definition.name, definition.buckets)
-                except Exception as view_error:
-                    logger.debug("Metrics manager failed to register histogram view", exc_info=view_error)
+                # The provider may already belong to the host. Give each instrument
+                # its bounds at creation so explicit host views still take precedence.
                 return self.meter.create_histogram(
                     name=definition.name,
                     description=definition.description,
-                    unit=definition.unit
+                    unit=definition.unit,
+                    explicit_bucket_boundaries_advisory=tuple(definition.buckets) if definition.buckets else None,
                 )
 
             elif definition.type == MetricType.UP_DOWN_COUNTER:

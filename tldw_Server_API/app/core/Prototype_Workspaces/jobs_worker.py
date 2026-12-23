@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import signal
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -18,7 +19,7 @@ from tldw_Server_API.app.core.Jobs.worker_sdk import WorkerConfig, WorkerSDK
 from tldw_Server_API.app.core.Jobs.worker_utils import coerce_int as _coerce_int
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env as _jobs_manager
 
-from .jobs import PROTOTYPE_DOMAIN, PROTOTYPE_QUEUE
+from .jobs import PROTOTYPE_DOMAIN, resolve_prototype_queue
 from .models import PrototypeJobType
 from .service import PrototypeWorkspaceService
 
@@ -200,7 +201,7 @@ async def run_prototype_jobs_worker(
 ) -> None:
     """Run the prototype workspace jobs worker until stopped."""
     worker_id = (os.getenv("PROTOTYPE_WORKSPACE_WORKER_ID") or f"prototype-jobs-{os.getpid()}").strip()
-    queue = (os.getenv("PROTOTYPE_WORKSPACE_JOBS_QUEUE") or PROTOTYPE_QUEUE).strip() or PROTOTYPE_QUEUE
+    queue = resolve_prototype_queue()
     lease_seconds = _coerce_int(
         os.getenv("PROTOTYPE_WORKSPACE_JOBS_LEASE_SECONDS") or os.getenv("JOBS_LEASE_SECONDS"),
         60,
@@ -243,8 +244,34 @@ async def run_prototype_jobs_worker(
                 await _stop_watcher_task
 
 
+async def _run_standalone() -> None:
+    """Own the AuthNZ pool and stop the standalone worker cooperatively on process signals."""
+    from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
+    from tldw_Server_API.app.core.AuthNZ.repos.prototype_workspaces_repo import PrototypeWorkspacesRepo
+
+    pool = DatabasePool()
+    loop = asyncio.get_running_loop()
+    stop_event = asyncio.Event()
+    previous_handlers = {}
+
+    def request_stop(_signum: int, _frame: object) -> None:
+        loop.call_soon_threadsafe(stop_event.set)
+
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            previous_handlers[sig] = signal.signal(sig, request_stop)
+        await pool.initialize()
+        repo = PrototypeWorkspacesRepo(db_pool=pool)
+        service = PrototypeWorkspaceService(repo=repo)
+        if not stop_event.is_set():
+            await run_prototype_jobs_worker(service=service, stop_event=stop_event)
+    finally:
+        try:
+            await pool.close()
+        finally:
+            for sig, previous in previous_handlers.items():
+                signal.signal(sig, previous)
+
+
 if __name__ == "__main__":
-    raise SystemExit(
-        "Prototype workspace jobs worker requires an injected PrototypeWorkspaceService. "
-        "Import run_prototype_jobs_worker() from the application bootstrap."
-    )
+    asyncio.run(_run_standalone())

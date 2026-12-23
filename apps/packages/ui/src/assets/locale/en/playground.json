@@ -1,4 +1,19 @@
 {
+  "chatToolsReadFailed": "Chat could not load this chat’s instructions and tool settings. Check them before sending. Changes won’t be saved until you reopen the chat.",
+  "buddyReactions": {
+    "title": "Avatar reactions",
+    "lifetime": "Only for this chat until you leave or reload.",
+    "attached": "Your attached avatar takes priority over linked artwork.",
+    "unlink": "Unlink artwork",
+    "artwork": "Character artwork",
+    "empty": "No characters have avatar artwork",
+    "choose": "Choose character artwork",
+    "link": "Link artwork",
+    "notice": "Native Chat uses its own prompt and your selected model. The provider and cost may differ from saved Roleplay. Your server receives these names with each eligible message and may share them with its configured OpenAI provider.",
+    "active": "Native streaming active. Stop sharing to return to saved Roleplay.",
+    "share": "Use native streaming and share expressions",
+    "error": "Could not verify this chat or artwork. Reopen Avatar reactions to try again."
+  },
   "requestedWorkspace": {
     "localWork": "Your local draft or saved Chat has been kept. Return to the account where it was created to save or export it, then retry.",
     "account": "Check account",
@@ -143,6 +158,7 @@
     "noEmbeddingModel": "Please set an embedding model on the Settings > Knowledge page"
   },
   "characterChatFailure": {
+    "reviewModelSettings": "Open model settings to review the selected model and provider.",
     "providerUnconfigured": {
       "summary": "Character chat model setup needs attention.",
       "message": "Open model settings and configure the selected model provider. Your character chat state and draft are kept so you can return and try again."
@@ -239,6 +255,13 @@
     "processing": "Processing documents",
     "ready": "Documents ready",
     "blocked": "Document processing blocked",
+    "queuedRequestHelp": "Review the attached document in the composer before running this request again.",
+    "waitBeforeSend": "Wait for the document to finish processing before sending.",
+    "switchModeBeforeSend": "Choose {{mode}} for the attachment, then try sending again.",
+    "retryBeforeSend": "Retry preparing the document or remove it before sending.",
+    "reviewBeforeSend": "Review the attachment options or remove the document before sending.",
+    "fileCouldNotBePrepared": "Could not prepare this document.",
+    "fileNeedsReview": "Review this document before sending.",
     "failed": "Document processing failed",
     "sending": "Sending prompt",
     "cancelled": "Processing cancelled",
@@ -352,7 +375,13 @@
     "progress": "{{percent}}% complete",
     "noContent": "No content available.",
     "errors": {
-      "missingModel": "Select a model and provider first."
+      "missingModel": "Select a model and provider first.",
+      "load": "Could not load documents.",
+      "loadPrompt": "Could not load the prompt preset.",
+      "generate": "Could not generate the document.",
+      "delete": "Could not delete the document.",
+      "cancel": "Could not cancel document generation.",
+      "savePrompt": "Could not save the prompt preset."
     },
     "types": {
       "summary": "Summary",
@@ -533,17 +562,18 @@
       "sending": "Sending..."
     },
     "coreTools": "Conversation options",
-    "toolChoiceLabel": "Tool choice",
+    "toolChoiceLabel": "When to use tools",
     "toolChoiceAuto": "Auto",
     "toolChoiceRequired": "Always",
     "toolChoiceNone": "Off",
-    "mcpToolsLabel": "MCP tools",
+    "mcpToolsLabel": "Tools",
+    "mcpToolsHelp": "Uses MCP tools configured on your server",
     "mcpToolsLoading": "Loading tools...",
     "mcpToolsUnavailable": "MCP tools unavailable",
     "mcpToolsUnhealthy": "MCP tools are offline",
     "mcpToolsEmpty": "No MCP tools available",
-    "mcpAriaUnavailable": "MCP tools unavailable",
-    "mcpAriaLabel": "MCP tools: {{choice}}, {{summary}}",
+    "mcpAriaUnavailable": "Tools unavailable",
+    "mcpAriaLabel": "Tools: {{choice}}, {{summary}}",
     "mcpConfigure": "Configure tools",
     "mcpSettingsTitle": "MCP tool settings",
     "slashVisionDesc": "Attach an image for vision",
@@ -572,6 +602,9 @@
     "queueRestoredRequest": "This request was restored. Review the conversation for an existing response before running it.",
     "queueChatChanged": "This chat or setup changed. Review the queued request before running it again.",
     "queueConnectionUnavailable": "Connection was interrupted. Review this request and run it after reconnecting.",
+    "queue": {
+      "dispatchFailed": "Could not run this queued request. Review it and try again."
+    },
     "submitAriaEnter": "Send message (Enter)",
     "submitAriaModEnter": "Send message ({{modifier}})",
     "collapsedMessageLabel": "[{lines, plural, one {# line} other {# lines}}/{chars, plural, one {# char} other {# chars}} in message]",
@@ -778,8 +811,8 @@
       "styleReset": "Use the model default",
       "modelTools": "Model tools",
       "modelToolsOff": "Turn model tools off",
-      "interactive": "Interactive",
-      "interactiveOff": "Turn interactive response off",
+      "interactive": "Interactive answer",
+      "interactiveOff": "Turn interactive answer off",
       "nextMessage": "Next message",
       "compareOff": "Turn compare off",
       "persona": "Persona",
@@ -859,6 +892,7 @@
       "advancedSettings": "Advanced model settings",
       "modelTools": "Model tools",
       "modelToolsCount": "{{count}} tools available",
+      "modelToolsChecking": "Checking for tools…",
       "modelToolsUnchecked": "Open the menu to check for tools",
       "modelToolsCharacter": "Character chats can't use model tools",
       "configureTools": "Configure tools",
@@ -873,12 +907,14 @@
       "sourcesOnly": "answers only from sources",
       "webSearchOn": "Searches the web before each answer",
       "off": "Off",
+      "loading": "Loading…",
       "webSearchSourcesOnly": "Can't search the web while answers come only from your sources",
+      "webSearchUnavailable": "This server doesn't offer web search",
       "character": "Character",
       "characterNone": "None",
       "characterSceneOn": "{{name}} · scene on",
-      "interactive": "Interactive response",
-      "interactiveHint": "Answer with an interactive view",
+      "interactive": "Interactive answer",
+      "interactiveHint": "Reply with buttons and forms where useful",
       "newChatDefaults": "Defaults for new chats",
       "newChatDefaultsHint": "Markdown formatting, default instructions and more · Settings",
       "advancedSettingsHint": "Context window, sampling, request overrides"
@@ -1346,10 +1382,10 @@
     "presencePenalty": "Presence Penalty"
   },
   "ttsClips": {
-    "title": "TTS clips",
+    "title": "Audio clips",
     "empty": "Generate chat audio to save it here.",
     "clearAll": "Clear all",
-    "clearConfirm": "Clear all saved TTS clips?",
+    "clearConfirm": "Clear all saved chat audio clips?",
     "deleteConfirm": "Delete this clip?",
     "download": "Download",
     "downloadAll": "Download all segments",
@@ -1936,6 +1972,7 @@
     "pageReferencesImported": "Page references imported."
   },
   "imageGeneration": {
+    "refineSettingsUnavailable": "Could not load prompt refinement settings. Try again.",
     "settingsLoadFailedTitle": "Image settings unavailable",
     "settingsLoadFailedBody": "Could not load saved image settings. Your current settings were kept.",
     "referenceImagesFailed": "Could not load reference images. Retry, or clear the selection to continue without one.",
@@ -1993,12 +2030,10 @@
     "openKeyboardHelp": "Open keyboard shortcuts (?)"
   },
   "serverChatLoadFailure": {
-    "title": "Couldn't load this conversation.",
-    "body": "Your messages are safe on the server.",
+    "title": "Could not load this chat.",
     "retry": "Retry",
     "openAnother": "Open another chat",
-    "details": "Technical details",
-    "toastBody": "Your messages are safe on the server. Reopen the chat to try again."
+    "details": "Technical details"
   },
   "search": {
     "open": "Search this conversation",

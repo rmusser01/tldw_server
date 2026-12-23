@@ -70,9 +70,13 @@ describe("Playground in-thread search (CS-11)", { timeout: 60_000 }, () => {
     expect(new Set(marks())).toEqual(new Set(["Part 17"]))
   })
 
-  it("clears the highlights on Escape and returns focus to the composer", async () => {
+  it("keeps browser Find in the composer and returns focus to the search opener on Escape", async () => {
     const view = await openPlanChat()
     await view.user.click(view.composer)
+    await view.user.keyboard("{Control>}f{/Control}")
+    expect(screen.queryByPlaceholderText("Search messages in this conversation")).toBeNull()
+    const opener = screen.getByRole("button", { name: "Search this conversation" })
+    opener.focus()
     await view.user.keyboard("{Control>}f{/Control}")
     const input = await screen.findByPlaceholderText("Search messages in this conversation")
     await view.user.type(input, "rollout")
@@ -84,6 +88,6 @@ describe("Playground in-thread search (CS-11)", { timeout: 60_000 }, () => {
       expect(screen.queryByPlaceholderText("Search messages in this conversation")).toBeNull()
       expect(marks()).toEqual([])
     })
-    expect(view.composer).toHaveFocus()
+    await waitFor(() => expect(opener).toHaveFocus(), HARNESS_WAIT)
   })
 })

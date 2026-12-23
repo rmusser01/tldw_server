@@ -1,6 +1,6 @@
 import React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
 
@@ -275,7 +275,8 @@ describe("NotesManagerPage stage 25 keyword management", () => {
     await waitFor(() => {
       expect(screen.getByTestId("notes-keyword-manager-modal")).toBeInTheDocument()
     })
-    expect(screen.getByTestId("notes-keyword-manager-item-1")).toBeInTheDocument()
+    const firstKeyword = screen.getByTestId("notes-keyword-manager-item-1")
+    expect(within(firstKeyword).getByText(/linked notes/)).toHaveClass("text-caption")
     expect(screen.getByTestId("notes-keyword-manager-item-2")).toBeInTheDocument()
   })
 

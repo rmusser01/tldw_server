@@ -1624,12 +1624,7 @@ def test_upload_endpoint_rejects_oversized_asset_before_storage_registration(
     pack = service.create_pack(VNAssetPackCreate(title="Upload Pack", primary_character_id=character_id))
     slot = service.apply_matrix(pack.id, "starter", {"variant_count": 1})[0]
 
-    monkeypatch.setattr(
-        vn_assets_endpoint,
-        "_get_vn_asset_upload_max_bytes",
-        lambda: len(VALID_PNG_BYTES) - 1,
-        raising=False,
-    )
+    monkeypatch.setenv("VN_ASSET_UPLOAD_MAX_BYTES", str(len(VALID_PNG_BYTES) - 1))
 
     response = client.post(
         f"/api/v1/vn/vn-assets/packs/{pack.id}/items/upload",
@@ -1858,6 +1853,219 @@ async def test_cleanup_offloads_storage_unlink_to_thread(
     assert service_module.unlink_vn_asset_storage_file in to_thread_calls
 
 
+def _retry_after_restart(client, chacha_db, monkeypatch):
+    """Use a fresh database handle after waiting out the storage lease."""
+    from tldw_Server_API.app.core.DB_Management._vn_asset_corruption_test_support import expire_storage_claims
+
+    restarted = CharactersRAGDB(str(chacha_db.db_path), client_id="vn-storage-restart")
+    monkeypatch.setitem(client.app.dependency_overrides, get_chacha_db_for_user, lambda: restarted)
+    expire_storage_claims(VNAssetPacksRepository.initialized(restarted))
+    return restarted
+
+
+@pytest.mark.parametrize("interrupted", ["claim", "registration", "attachment", "publication"])
+def test_upload_restart_reuses_the_durable_item(client, chacha_db, character_id, outputs_dir, monkeypatch, interrupted):
+    """Even an interruption after registration replays through the original source reference."""
+    from tldw_Server_API.app.core.Storage import generated_file_helpers
+
+    storage = FakeStorageService()
+    service = VNAssetPackService(chacha_db, owner_user_id=USER_ID)
+    pack = service.create_pack(VNAssetPackCreate(title="Upload Pack", primary_character_id=character_id))
+    slot = service.apply_matrix(pack.id, "starter", {"variant_count": 1})[0]
+
+    async def storage_service():
+        return storage
+
+    monkeypatch.setattr(generated_file_helpers, "get_storage_service", storage_service)
+
+    def submit(image=VALID_PNG_BYTES):
+        return client.post(
+            f"/api/v1/vn/vn-assets/packs/{pack.id}/items/upload",
+            data={"slot_id": str(slot.id), "idempotency_key": "same-upload"},
+            files={"file": ("sprite.png", image, "image/png")},
+        )
+
+    class Interrupted(BaseException):
+        """Bypass the ordinary error path just like a terminated process."""
+
+    original = VNAssetPackService.upload_item
+    register = storage.register_generated_file
+    attach = VNAssetPacksRepository.update_item_storage
+
+    async def stop_upload(*args, **kwargs):
+        if interrupted == "publication":
+            await original(*args, **kwargs)
+        raise Interrupted("process interrupted")
+
+    async def stop_registration(**kwargs):
+        await register(**kwargs)
+        raise Interrupted("process interrupted")
+
+    def stop_attachment(*args, **kwargs):
+        attach(*args, **kwargs)
+        raise Interrupted("process interrupted")
+
+    with monkeypatch.context() as fault:
+        if interrupted == "registration":
+            fault.setattr(storage, "register_generated_file", stop_registration)
+        elif interrupted == "attachment":
+            fault.setattr(VNAssetPacksRepository, "update_item_storage", stop_attachment)
+        else:
+            fault.setattr(VNAssetPackService, "upload_item", stop_upload)
+        with pytest.raises(Interrupted, match="process interrupted"):
+            submit()
+
+    if interrupted != "publication":
+        assert submit().status_code == 409
+    restarted = _retry_after_restart(client, chacha_db, monkeypatch)
+    try:
+        result = submit()
+        assert result.status_code == 201, result.text
+        assert submit().json() == result.json()
+        assert submit(VALID_PNG_BYTES + b"changed").json()["detail"]["code"] == "idempotency_key_conflict"
+        assert len(storage.calls) == 1
+        assert len(service.repo.list_items(pack.id)) == 1
+        assert storage.calls[0]["source_ref"] == f"vn_asset_item:{result.json()['id']}"
+    finally:
+        restarted.close_connection()
+
+
+@pytest.mark.parametrize("interrupted", ["planned", "published"])
+def test_cleanup_restart_replays_original_selection(
+    client, chacha_db, asset_with_generated_file, fake_generated_files_repo, monkeypatch, interrupted
+):
+    """Resume before deletion or finalize the last confirmed result without repeating it."""
+    item = asset_with_generated_file
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    repo.update_item_review(item.item_id, review_status="rejected", preferred=False)
+    endpoint = f"/api/v1/vn/vn-assets/packs/{item.pack_id}/cleanup"
+    payload = {"dry_run": False, "idempotency_key": "cleanup-restart"}
+    save = VNAssetPacksRepository.save_cleanup_checkpoint
+
+    def stop(repository, **kwargs):
+        if kwargs["complete"] or (interrupted == "planned" and kwargs["snapshot"]["_cleanup_audit"]["active_file"]):
+            raise OSError("process interrupted")
+        save(repository, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(VNAssetPacksRepository, "save_cleanup_checkpoint", stop)
+        with pytest.raises(OSError, match="process interrupted"):
+            client.post(endpoint, json=payload)
+    assert client.post(endpoint, json=payload).status_code == 409
+    # A later rejected item was never selected by this operation.
+    added = repo.create_item(
+        pack_id=item.pack_id, slot_id=item.slot_id, variant_index=1, generated_file_id=701, mime_type="image/png"
+    )
+    repo.update_item_review(added["id"], review_status="rejected", preferred=False)
+    fake_generated_files_repo.records[701] = {
+        "id": 701,
+        "user_id": USER_ID,
+        "source_feature": "vn_assets",
+        "source_ref": f"vn_asset_item:{added['id']}",
+        "is_deleted": False,
+    }
+    restarted = _retry_after_restart(client, chacha_db, monkeypatch)
+    try:
+        result = client.post(endpoint, json=payload)
+        assert result.status_code == 200, result.text
+        assert client.post(endpoint, json=payload).json() == result.json()
+        assert result.json()["removed_item_ids"] == [item.item_id]
+        assert result.json()["unregistered_file_ids"] == [item.file_id]
+        assert result.json()["unlinked_file_ids"] == [item.file_id]
+        assert result.json()["failed_step"] is None
+        assert repo.get_item(added["id"]) is not None
+        assert fake_generated_files_repo.hard_deleted_ids == [item.file_id]
+    finally:
+        restarted.close_connection()
+
+
+@pytest.mark.parametrize("scope", ["vn_asset_item_upload", "vn_asset_cleanup"])
+def test_storage_takeover_fences_expired_holder(chacha_db, scope):
+    """A late holder cannot delete, publish or checkpoint a successor's receipt."""
+    from uuid import uuid4
+
+    from tldw_Server_API.app.core.DB_Management._vn_asset_corruption_test_support import expire_storage_claims
+
+    original_token = uuid4().hex
+    next_token = uuid4().hex
+    first = VNAssetPacksRepository.initialized(chacha_db)
+    db = CharactersRAGDB(str(chacha_db.db_path), client_id="vn-storage-successor")
+    try:
+        second = VNAssetPacksRepository.initialized(db)
+        resource = {"owner_user_id": USER_ID, "scope": scope, "resource_id": "pack:1"}
+        key = {**resource, "idempotency_key": "shared-key"}
+        original, claimed = first.claim_idempotency_record(**key, payload_hash="selected", storage_token=original_token)
+        assert claimed
+        _, early = second.claim_idempotency_record(**key, payload_hash="selected", storage_token=next_token)
+        assert not early
+        expire_storage_claims(second)
+        with pytest.raises(ValueError, match="idempotency_key_conflict"):
+            second.claim_idempotency_record(**key, payload_hash="other", storage_token=next_token)
+        successor, claimed = second.claim_idempotency_record(**key, payload_hash="selected", storage_token=next_token)
+        assert claimed and successor["id"] == original["id"]
+        if scope == "vn_asset_item_upload":
+            with second.storage_transaction(**resource, storage_token=next_token) as progress:
+                progress["item_id"] = 1
+            first.retry_upload_attachment(
+                owner_user_id=USER_ID, resource_id=resource["resource_id"], storage_token=original_token,
+            )
+        first.release_idempotency_claim(**key, storage_token=original_token)
+        with pytest.raises(ValueError, match="idempotency_key_in_progress"):
+            with first.storage_transaction(**resource, storage_token=original_token):
+                pytest.fail("superseded operation was admitted")
+        with pytest.raises(ValueError, match="idempotency_key_in_progress"):
+            first.complete_idempotency_record(**key, payload_hash="selected", response={"stale": True})
+        if scope == "vn_asset_cleanup":
+            with pytest.raises(ValueError, match="idempotency_key_in_progress"):
+                first.save_cleanup_checkpoint(
+                    audit_id=original["id"],
+                    owner_user_id=USER_ID,
+                    pack_id=1,
+                    storage_token=original_token,
+                    snapshot={"stale": True},
+                    complete=True,
+                )
+        active = second.get_idempotency_record(**key)
+        assert active["storage_token"] == next_token and active["status"] == "in_progress"
+        assert json.loads(active["response_json"]) == {}
+    finally:
+        db.close_connection()
+
+
+def test_cleanup_unknown_unregister_replays_partial_without_second_delete(
+    client, chacha_db, asset_with_generated_file, fake_generated_files_repo, monkeypatch
+):
+    """Do not infer permission to repeat an uncertain destructive external operation."""
+    item = asset_with_generated_file
+    repo = VNAssetPacksRepository.initialized(chacha_db)
+    repo.update_item_review(item.item_id, review_status="rejected", preferred=False)
+    endpoint = f"/api/v1/vn/vn-assets/packs/{item.pack_id}/cleanup"
+    payload = {"dry_run": False, "idempotency_key": "interrupted-unregister"}
+
+    class Interrupted(BaseException):
+        """Stop before the remote call can communicate a result."""
+
+    async def interrupt(file_id):
+        fake_generated_files_repo.hard_deleted_ids.append(file_id)
+        raise Interrupted
+
+    with monkeypatch.context() as fault:
+        fault.setattr(fake_generated_files_repo, "hard_delete_file", interrupt)
+        with pytest.raises(Interrupted):
+            client.post(endpoint, json=payload)
+
+    restarted = _retry_after_restart(client, chacha_db, monkeypatch)
+    try:
+        result = client.post(endpoint, json=payload)
+        assert result.status_code == 200, result.text
+        assert result.json()["failed_step"] == {"file_id": item.file_id, "item_id": item.item_id, "stage": "unregister"}
+        assert client.post(endpoint, json=payload).json() == result.json()
+        assert fake_generated_files_repo.hard_deleted_ids == [item.file_id]
+    finally:
+        restarted.close_connection()
+
+
+@pytest.mark.parametrize("restart", [False, True])
 @pytest.mark.parametrize("kind", ["sprite", "depth_companion"])
 def test_upload_derived_asset(
     client: TestClient,
@@ -1866,6 +2074,8 @@ def test_upload_derived_asset(
     outputs_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
+    restart: bool,
+    request: pytest.FixtureRequest,
 ) -> None:
     """Derived images retain their metadata and require their own review."""
     from io import BytesIO
@@ -1915,11 +2125,26 @@ def test_upload_derived_asset(
         assert not fake.calls
     else:
         data["sprite_cutout"] = "true"
+    if restart:
+        class Interrupted(BaseException):
+            """Simulate an interruption after registration but before attachment."""
+
+        def interrupt(*args: Any, **kwargs: Any) -> None:
+            raise Interrupted
+
+        with monkeypatch.context() as fault:
+            fault.setattr(VNAssetPacksRepository, "update_item_storage", interrupt)
+            with pytest.raises(Interrupted):
+                client.post(url, data=data, files=files)
+        restarted = _retry_after_restart(client, chacha_db, monkeypatch)
+        request.addfinalizer(restarted.close_connection)
+
     response = client.post(url, data=data, files=files)
     assert response.status_code == 201, response.text
     body = response.json()
     assert client.post(url, data=data, files=files).json()["id"] == body["id"]
     assert len(fake.calls) == 1
+    assert len(service.repo.list_items(pack.id)) == 2
     assert body["review_status"] == "draft"
     if kind == "sprite":
         assert body["has_alpha"] and body["trim_status"] == "processed"

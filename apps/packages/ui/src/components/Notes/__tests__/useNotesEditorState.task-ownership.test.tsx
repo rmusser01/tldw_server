@@ -298,6 +298,24 @@ describe('Notes checkbox original ownership', () => {
     expect(mocks.error).toHaveBeenCalledTimes(1)
   })
 
+  it('explains a forbidden task update without raising a version conflict', async () => {
+    const user = userEvent.setup()
+    mount()
+    await openAlpha(user)
+    mocks.request.mockImplementation(async (request) => {
+      if (String(request.path) === '/api/v1/notes/tasks/status') {
+        throw { status: 403, message: 'task_status_forbidden' }
+      }
+      return respond(request)
+    })
+
+    await user.click(screen.getByRole('checkbox', { name: 'Task: Alpha' }))
+
+    await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('Could not update the task. Your account does not have permission for this action.'))
+    expect(current().taskConflictNotice).toBeNull()
+    expect(current().content).toBe('- [ ] Alpha\n')
+  })
+
   describe('Notes activity original ownership', () => {
     let events: Map<string, NoteTaskActivityEvent[]>
     let script: ((request: BgRequestInit, response: unknown) => Promise<unknown>) | undefined

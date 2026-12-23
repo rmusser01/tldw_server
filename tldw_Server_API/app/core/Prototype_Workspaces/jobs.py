@@ -26,6 +26,13 @@ _DEFAULT_JOBS_MANAGER: JobManager | None = None
 _DEFAULT_JOBS_MANAGER_KEY: tuple[str, str] | None = None
 
 
+def resolve_prototype_queue(queue: str | None = None) -> str:
+    """Use an explicit producer override or the deployment queue shared with the worker."""
+    if queue is None:
+        queue = os.getenv("PROTOTYPE_WORKSPACE_JOBS_QUEUE")
+    return (queue or "").strip() or PROTOTYPE_QUEUE
+
+
 def _jobs_manager_environment_key() -> tuple[str, str]:
     return (
         str(os.getenv("JOBS_DB_URL") or ""),
@@ -133,11 +140,11 @@ class PrototypeWorkspaceJobs:
         *,
         repo: PrototypeWorkspacesRepo,
         jobs_manager: JobManager | None = None,
-        queue: str = PROTOTYPE_QUEUE,
+        queue: str | None = None,
     ) -> None:
         self._repo = repo
         self._jobs_manager = jobs_manager if jobs_manager is not None else _get_default_jobs_manager()
-        self._queue = str(queue or PROTOTYPE_QUEUE)
+        self._queue = resolve_prototype_queue(queue)
 
     @staticmethod
     def _normalize_job_row(job: dict[str, Any]) -> dict[str, Any]:
