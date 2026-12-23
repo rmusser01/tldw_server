@@ -109,6 +109,8 @@ Each requested mode must be present. A skipped search, failed search, source mis
 
 With `verification.required: true`, `--stages qa` also submits each saved answer to `/research-workspace/citations/verify`. The server resolves the enrolled source and checks exact quoted passages. The original structured generation response remains unchanged. The runner verifies a separate text rendering: unchanged summary, then each claim with its literal author, interpretation and limitations fields and the actual returned passage IDs. It requests inline summary citations but never inserts missing ones afterward; an uncited summary remains an uncovered finding.
 
+The runner also sends the question. The checker then reads each claim as part of an answer to it, so a limit the question sets does not have to be repeated in every sentence. The question is not evidence, and a fact found only there is still unsupported. The checker does not see the rest of the answer, so an earlier sentence cannot excuse a limit that a later one drops.
+
 To test the verifier independently of fresh generation, explicitly select the optional fixed-claim stage:
 
 ```bash

@@ -52,6 +52,7 @@ class ResearchWorkspaceCitationVerifyRequest(ResearchWorkspaceCitationContextReq
     """An answer and its chosen verifier."""
 
     text: str = Field(max_length=100_000)
+    question: str | None = Field(None, max_length=8_000)
     api_provider: str = Field(min_length=1, max_length=128)
     model: str = Field(min_length=1, max_length=256)
 

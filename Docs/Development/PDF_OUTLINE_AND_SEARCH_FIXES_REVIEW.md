@@ -138,10 +138,36 @@ The checker completed 143 of the 145 first answers it received. The other two st
 
 ## What to try next
 
-- Give the checker the question and the earlier sentences, so it does not dispute a limit already stated. This is the main source of false alarms and of damage by rewrites.
+- Stop the checker disputing a limit already stated. This explains about nine of the 23 false alarms. The question part is [done](#follow-up-showing-the-checker-the-question).
 - Stop a busy server from discarding finished answers. The moderation limit and the provider lookup both fail this way.
 - Clean labels, tags and joined words out of PDF text.
 - Do not use sentence rewriting in the app yet. Over four trials it has repaired 27 Mandate answers and damaged seven. On new PDFs it has repaired none, and it damaged two in this trial.
+
+## Follow-up: showing the checker the question
+
+The checker judged each sentence with only its cited passages. It now also sees the question, marked as untrusted and not evidence. A limit set by the question no longer has to be repeated in every sentence. A fact found only in the question is still unsupported. Requests without a question, such as section reports, use the same prompt as before.
+
+Saved first answers were checked again with GPT-6 Luna, with and without the change. The passages had to match the saved ones exactly. Grades were not changed. The rules for keeping the change were written before each run.
+
+| Saved first answers | Without | With |
+| --- | ---: | ---: |
+| **Fresh: 125 answers from trials 22 to 27** | | |
+| Usable but flagged at the time, now approved | 12/69 | 15/69 |
+| Unsupported, caught | 29/36 | 30/36 |
+| Usable and approved at the time, still approved | 20/20 | 20/20 |
+| **Seen: 145 answers from trials 28 to 31** | | |
+| Usable but flagged at the time, now approved | 14/78 | 33/78 |
+| Unsupported, caught | 39/47 | 43/47 |
+| Usable and approved at the time, still approved | 20/20 | 20/20 |
+
+- **It did no harm in either set.** No answer caught without the question was approved with it, and no approved answer in the samples was newly flagged.
+- **The gain on fresh answers could be chance.** Four more were approved and one fewer. All but seven of the 69 are Mandate answers, whose questions seldom set a limit. Mandate moved little in the seen set too, from 12 to 17 of 50.
+- **The clear gain is on the new PDFs in the seen set**, from 2 to 16 of 28. All six copyright answers are now approved. The design was chosen after reading results on these same answers, so a new trial should confirm it.
+- **Most false alarms remain.** The checker still flagged 99 of the 147 usable answers it had flagged before. Simply asking again cleared 26 of them without the change.
+
+A first version also showed the earlier sentences of the answer. It approved as many usable answers in the seen set, 33 of 78, but was rejected. It approved an answer that drops the limit "not used to recompense wronged consumers", and gave the earlier sentence as its reason. The version kept here flags that answer. It follows that a limit stated only in an earlier sentence is still disputed.
+
+Each version was run once. The replay made 2,429 checker calls. Seventeen answers from trials 22 and 23 were left out because the app now builds their author and heading note differently. Trials 22 to 26 supplied only Mandate answers, because their databases were not kept.
 
 ## Reproduction
 
@@ -151,4 +177,4 @@ The checker completed 143 of the 145 first answers it received. The other two st
 - The server ran with `TLDW_LLM_PROVIDER_OVERRIDE_REFRESH_TIMEOUT_SECONDS=60` and `TLDW_LLM_PROVIDER_OVERRIDE_MAX_STALE_SECONDS=300`.
 - GPT-6 Luna made one shared outline for each of six summaries and checked claims for both writers.
 
-ADR assessment — No new decision is needed. This adds an evaluation record and a question bank. No product code changed.
+ADR assessment — No new decision is needed. This adds an evaluation record and a question bank. The follow-up adds an optional `question` field to an existing request. Response formats and saved results are unchanged.

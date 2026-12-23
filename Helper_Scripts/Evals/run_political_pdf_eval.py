@@ -783,10 +783,13 @@ class Runner:
             "evidence": [{"id": row["id"], "quote": row["text"], **{key: row[key] for key in
                 ("source_id", "start_char", "end_char", "navigation_version")}} for row in passages]}
 
-    def verify_answer(self, answer: dict, model: dict, first: dict | None = None) -> dict:
+    def verify_answer(
+        self, answer: dict, model: dict, first: dict | None = None, *, question: str | None = None,
+    ) -> dict:
         """Check the retained answer against its actual owned canonical P passages."""
-        from tldw_Server_API.app.core.Research_Workspace.source_briefs import adopt_revision
         from Helper_Scripts.Evals.political_pdf_eval_report import verification_metrics
+
+        from tldw_Server_API.app.core.Research_Workspace.source_briefs import adopt_revision
 
         request = json.loads((self.directory / answer["request_path"]).read_text())
         passages = request["context_evidence"]["passages"]
@@ -799,7 +802,7 @@ class Runner:
                   for row in parsed["evidence"] for identifier in row["source_span_ids"]]
         text = parsed["summary"] + "\n\n" + batch_claim_text({"evidence": claims})
         config = self.config.get("verification", {})
-        body = {**self.answer_locators(passages), "text": text,
+        body = {**self.answer_locators(passages), "text": text, **({"question": question} if question else {}),
             "api_provider": config.get("provider", model["provider"]), "model": config.get("model", model["model"])}
         def checks(report):
             metrics = verification_metrics(report, text, {row["id"]: row["text"] for row in passages}, expected_identity=(body["api_provider"], body["model"]))
@@ -1188,7 +1191,7 @@ class Runner:
                             and (checks.get("summary_length_valid") is False or checks.get("citation_review"))
                         )
                         if self.config.get("verification", {}).get("required") and reviewable:
-                            verified = self.verify_answer(answer, model)
+                            verified = self.verify_answer(answer, model, question=case["question"])
                             results.append(verified)
                             if self.config["qa"].get("brief_pipeline"):
                                 repair = self._repair_answer(case, answer, verified, results)
@@ -1196,7 +1199,8 @@ class Runner:
                                     results.append(repair)
                                     if (repair["checks"].get("structured_output_valid")
                                             and repair["checks"].get("completion_not_truncated")):
-                                        results.append(self.verify_answer(repair, model, first=self.body(verified)))
+                                        results.append(self.verify_answer(
+                                            repair, model, first=self.body(verified), question=case["question"]))
         if "verification_regressions" in stages:
             if not self.plan.get("verification_regressions"):
                 raise ValueError("The verification_regressions stage requires its frozen fixture config")

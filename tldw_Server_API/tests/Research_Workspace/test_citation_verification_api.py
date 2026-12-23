@@ -101,6 +101,15 @@ def test_verification_resolves_owned_exact_quote_and_keeps_stable_hash(client):
     assert len(calls) == len(loads) == 1 and snapshot["content"][2:34] in calls[0]
 
 
+def test_question_reaches_the_judge_as_context(client):
+    http, _, calls, _, _ = client
+    body = {**payload(), "question": "Which text is canonical?"}
+    assert http.post("/api/v1/research-workspace/citations/verify", json=body).status_code == 200
+    assert "Which text is canonical?" in calls[0]
+    too_long = {**payload(), "question": "x" * 8001}
+    assert http.post("/api/v1/research-workspace/citations/verify", json=too_long).status_code == 422
+
+
 @pytest.mark.parametrize("change", [
     {"quote": "canonical plain text"}, {"quote": "Repeated."}, {"source_id": "foreign-source"},
     {"navigation_version": "old"}, {"start_char": 0, "end_char": 31},

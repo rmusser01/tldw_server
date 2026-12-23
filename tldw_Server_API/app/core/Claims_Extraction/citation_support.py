@@ -29,6 +29,7 @@ from .citation_protocol import (
     needs_confirmation,
     passage_guidance,
     precision_guidance,
+    question_guidance,
     rebuttal_clauses,
 )
 from .citation_relationships import relationship_failure, relationship_guidance, tentative_requirement
@@ -986,9 +987,13 @@ async def verify_cited_text(
     text: str, evidence_by_id: Mapping[str, Any], *, provider: str, model: str,
     analyze_fn: ClaimsAnalyzeCallable | None = None, context: Mapping[str, Any] | None = None,
     retained_findings: Mapping[int, dict[str, Any]] | None = None,
-    retry_invalid_reply: bool = False,
+    retry_invalid_reply: bool = False, question: str | None = None,
 ) -> dict[str, Any]:
-    """Return portable findings without rewriting the draft or searching uncited sources."""
+    """Return portable findings without rewriting the draft or searching uncited sources.
+
+    With a question, the judge reads each claim as part of an answer to it. The rest of the
+    answer stays hidden, so one sentence cannot excuse a limit that a later sentence drops.
+    """
     if not isinstance(text, str):
         raise ValueError("verification_text_required")
     units = _units(text, LIMITS["max_units"]) if len(text) <= LIMITS["max_text_chars"] else [
@@ -1026,12 +1031,15 @@ async def verify_cited_text(
                         return {**unit, "status": "not_checked", "reason": error}
                     if conflict := _contributor_conflict(subunit, evidence_by_id):
                         return {**unit, "status": "unsupported", "reason": conflict}
+                guidance = passage_guidance({key: evidence_by_id[key] for key in ids})
+                if question:
+                    guidance = (guidance + "\n" + question_guidance(question)).strip()
                 # Synchronous QA has one shared deadline. Keep any retry inside it,
                 # under the same semaphore, before copying the decision to duplicates.
                 for _ in range(2 if retry_invalid_reply else 1):
                     checked = await _confirm_scope(subunit, documents, attribution_context,
                         provider=provider, model=model, analyze_fn=analyze_fn,
-                        reading_order=passage_guidance({key: evidence_by_id[key] for key in ids}))
+                        reading_order=guidance)
                     if checked["status"] != "error" or checked["reason"] not in {
                         "judge_completion_unconfirmed", "judge_response_invalid",
                     }:

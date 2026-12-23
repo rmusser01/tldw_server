@@ -19,6 +19,12 @@ describe("final workspace answer citation check", () => {
       servicePromptConfig: expect.objectContaining({ serverUrl: "https://owned.test", expectedUserId: "1" }),
       body: { workspace_id: "owned", text, api_provider: "openai", model: "test", evidence: [{ id: "1", source_id: "source-1", quote: "Exact source text", start_char: 10, end_char: 27 }] } }))
   })
+  it("sends the question so the check can read limits it already states", async () => {
+    await verifyWorkspaceAnswer({ ...input(), question: "Since 2010, who decides?" })
+    expect(mocks.request.mock.calls[0][0].body.question).toBe("Since 2010, who decides?")
+    await verifyWorkspaceAnswer({ ...input(), question: "😀".repeat(9000) })
+    expect(Array.from(mocks.request.mock.calls[1][0].body.question)).toHaveLength(8000)
+  })
   it("never uses a source from another workspace or invented locators", async () => {
     mocks.sources.mockResolvedValue([{ id: "foreign", workspace_id: "other", media_id: 7 }])
     await verifyWorkspaceAnswer(input())

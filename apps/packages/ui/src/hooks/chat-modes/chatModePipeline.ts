@@ -1318,7 +1318,7 @@ export const runChatPipeline = async <TParams extends ChatModeParamsBase>(
           message: fullText, sources, generationInfo: viewGenerationInfo,
           metadataExtra: { claim_verification_pending: true }
         }) : msg))
-        claimVerification = await verifyWorkspaceAnswer({ workspaceId: params.claimVerificationWorkspaceId, text: fullText, sources: promptData.citationSources ?? sources,
+        claimVerification = await verifyWorkspaceAnswer({ workspaceId: params.claimVerificationWorkspaceId, question: message, text: fullText, sources: promptData.citationSources ?? sources,
           provider: modelClient.apiProvider, model: modelClient.model, scope: params.servicePromptSnapshot, signal })
         params.servicePromptSnapshot?.scopeInvalidatedSignal.throwIfAborted()
       }

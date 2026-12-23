@@ -22,7 +22,7 @@ beforeEach(() => { vi.clearAllMocks(); mocks.verify.mockResolvedValue(report); m
 describe("final QA claim verification", () => {
   it("checks the complete generated answer and actual sources before canonical persistence", async () => {
     await runChatPipeline(mode, "Question", "", false, [], [], new AbortController().signal, params())
-    expect(mocks.verify).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "workspace-1", text: "Final answer [1].", sources, provider: "openai", model: "test" }))
+    expect(mocks.verify).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "workspace-1", question: "Question", text: "Final answer [1].", sources, provider: "openai", model: "test" }))
     expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ fullText: "Final answer [1].", assistantMetadataExtra: expect.objectContaining({ claim_verification: report, workspace_rag_sources_v1: expect.any(Object) }) }))
     expect(mocks.verify.mock.invocationCallOrder[0]).toBeLessThan(mocks.save.mock.invocationCallOrder[0])
   })

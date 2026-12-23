@@ -55,8 +55,8 @@ export async function workspaceAnswerContext({ workspaceId, sources, scope, sign
 }
 
 /** Client quotes locate evidence; only the server may authorize and check its source text. */
-export async function verifyWorkspaceAnswer({ workspaceId, text, sources, provider, model, scope, signal }: {
-  workspaceId: string; text: string; sources: unknown[]; provider?: string; model?: string
+export async function verifyWorkspaceAnswer({ workspaceId, question, text, sources, provider, model, scope, signal }: {
+  workspaceId: string; question?: string; text: string; sources: unknown[]; provider?: string; model?: string
   scope?: ServicePromptSnapshot; signal: AbortSignal
 }): Promise<ClaimVerification> {
   const unchecked = () => uncheckedAnswerVerification(text, "Citation checks could not finish. The original answer is retained; review its sources before relying on it.")
@@ -68,7 +68,8 @@ export async function verifyWorkspaceAnswer({ workspaceId, text, sources, provid
     const evidence = await workspaceLocators(workspaceId, sources, scope, abortSignal)
     assertOwner(); abortSignal.throwIfAborted()
     const response = await bgRequest({ path: "/api/v1/research-workspace/citations/verify", method: "POST",
-      body: { workspace_id: workspaceId, text, api_provider: provider, model, evidence },
+      body: { workspace_id: workspaceId, text, api_provider: provider, model, evidence,
+        ...(question?.trim() ? { question: Array.from(question).slice(0, 8_000).join("") } : {}) },
       ...requestScopeFields(scope.requestScope), abortSignal, timeoutMs: 130_000 })
     assertOwner(); abortSignal.throwIfAborted()
     const report = readClaimVerification(response, text)

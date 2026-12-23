@@ -2310,3 +2310,58 @@ async def test_cancelling_a_queued_report_does_not_steal_capacity(monkeypatch):
     await owner
     await asyncio.wait_for(verify("Third"), timeout=5)
     assert seen == ["First [P1]", "Third [P1]"]
+
+
+_PERMIT_ANSWER = (
+    "A sole permit issued since 2010 lasts five years [P1]. A joint permit lasts nine years [P1]. "
+    "Fees changed later [P2]."
+)
+_PERMITS = {"P1": {"text": "For permits issued since 2010, a sole permit lasts five years and a joint permit nine."},
+            "P2": {"text": "Fees changed later."}}
+
+
+async def _judge_prompts(text, evidence, **options):
+    """Collect each judge prompt by the claim it checks."""
+    prompts = {}
+
+    def analyze(*args, **kwargs):
+        claim = args[2].split("CLAIM: ", 1)[1].split("\n\nEVIDENCE:", 1)[0]
+        prompts.setdefault(claim, []).append(args[2])
+        return response()
+
+    report = await verify_cited_text(text, evidence, provider="openai", model="test", analyze_fn=analyze, **options)
+    return report, prompts
+
+
+@pytest.mark.asyncio
+async def test_judge_sees_the_question_but_not_the_rest_of_the_answer():
+    """The asker's limits govern every claim. The answer's own text must not excuse a later claim that drops one."""
+    question = "For permits issued since 2010, how long do they last?"
+    _, together = await _judge_prompts(_PERMIT_ANSWER, _PERMITS, question=question)
+    _, alone = await _judge_prompts(". A joint permit lasts nine years [P1]", _PERMITS, question=question)
+    claim = ". A joint permit lasts nine years [P1]"
+    assert together[claim] == alone[claim]
+    for prompt in together[claim]:
+        assert json.loads(prompt.split("QUESTION: ", 1)[1].split("\n", 1)[0]) == question
+        assert "sole permit issued since 2010" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_without_a_question_the_judge_prompt_is_unchanged():
+    """Long reports keep saved decisions, so their prompts must not depend on neighbouring claims."""
+    _, together = await _judge_prompts(_PERMIT_ANSWER, _PERMITS)
+    _, alone = await _judge_prompts(". A joint permit lasts nine years [P1]", _PERMITS)
+    claim = ". A joint permit lasts nine years [P1]"
+    assert together[claim] == alone[claim]
+    assert not any("QUESTION: " in prompt for values in together.values() for prompt in values)
+
+
+@pytest.mark.asyncio
+async def test_question_cannot_excuse_a_failed_local_check():
+    """The question may name the term, but the cited passage still has to establish it."""
+    report, _ = await _judge_prompts(
+        "The next President should end the subsidy. [P1]",
+        {"P1": {"text": "Voters would reward a President who ends the subsidy."}},
+        question="What should the next President do?",
+    )
+    assert report["findings"][0]["status"] == "unsupported"

@@ -148,7 +148,9 @@ def test_runner_preserves_prose_and_projects_each_bound_id_once(tmp_path, stage:
             return body
 
     answer = {"stage": stage, "case_id": "a", "context": "retrieved", "model_key": "demo", "request_path": "request.json"}
-    submitted = Runner.verify_answer(Capture(), answer, {"key": "demo", "provider": "demo", "model": "test"})
+    submitted = Runner.verify_answer(
+        Capture(), answer, {"key": "demo", "provider": "demo", "model": "test"}, question="How does ink dry?")
+    assert submitted["question"] == "How does ink dry?"
     text = submitted["text"]
     assert text.startswith(summary + "\n\n")
     assert text.count("[P2]") == 2 and text.count("[P7]") == 3
