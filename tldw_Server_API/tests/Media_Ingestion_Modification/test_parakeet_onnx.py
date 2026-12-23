@@ -983,8 +983,8 @@ class TestParakeetONNX:
         assert len(chunk_callbacks) > 0  # Callbacks were triggered
 
         # Verify chunks were processed
-        expected_chunks = int(np.ceil(duration / 25.0))  # 30s chunks with 5s overlap
-        assert len(chunk_callbacks) >= expected_chunks - 1
+        # No chunk is longer than 30 s, and each ends in its last 5 s.
+        assert np.ceil(duration / 30.0) <= len(chunk_callbacks) <= np.ceil(duration / 25.0)
 
     def test_merge_algorithms(self):
 
