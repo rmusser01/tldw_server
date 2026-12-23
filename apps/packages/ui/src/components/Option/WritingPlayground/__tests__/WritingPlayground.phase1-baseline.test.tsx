@@ -2209,6 +2209,7 @@ describe("WritingPlayground phase1 baseline", () => {
     expect(useWritingPlaygroundStore.getState().activeSessionId).toBe(
       "session-auto"
     )
+    expect(screen.getByLabelText("Toggle sessions")).toHaveClass("text-primary")
     expect(getEditor()).toHaveValue("Rewrite this line.")
 
     await act(async () => {

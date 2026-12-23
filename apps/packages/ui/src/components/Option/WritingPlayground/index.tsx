@@ -3225,7 +3225,7 @@ export const WritingPlayground = () => {
               ]
               const openSession = () => {
                 handleSelectSession(session)
-                if (!isGenerating) closeLibraryDrawer()
+                if (!isWritingRequestBusy) closeLibraryDrawer()
               }
               return (
                 <div
