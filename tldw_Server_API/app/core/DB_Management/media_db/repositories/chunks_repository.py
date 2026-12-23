@@ -12,6 +12,7 @@ from loguru import logger
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike, media_read_transaction
 from tldw_Server_API.app.core.DB_Management.scope_context import get_scope
+from tldw_Server_API.app.core.Utils.chunk_source_text import replace_unsafe_characters
 
 _MAX_CHUNKS = 1024
 _MAX_CHUNK_BYTES = 32 * 1024
@@ -47,7 +48,10 @@ def _is_current_split(content: str | None, chunks: Sequence[tuple[str, int | Non
         # Without offsets, or with text that a chunker rewrote (XML, summaries), there is nothing to compare.
         return None
     if any(content[start:end] != text for start, end, text in placed):
-        return False
+        # The chunker replaces some characters one for one before it splits. That is no edit.
+        replaced = replace_unsafe_characters(content)
+        if any(text not in (content[start:end], replaced[start:end]) for start, end, text in placed):
+            return False
     covered = 0
     for start, end, _ in placed:
         if content[covered:start].strip():
@@ -68,6 +72,11 @@ def chunks_are_outdated(
     Every edit, synced update and rollback records its text as a document version, and
     replacing chunks renews their ``last_modified``. A version alone proves no edit, because
     drafts and analyses are saved as versions too.
+
+    This is inference, and it misses changed text that the offsets cannot show (none stored, a
+    rewritten text, or an appended part) when the version history does not show it either: a draft
+    that was the newest version at the time of the split and is made current later, or a Chatbook
+    export and import, which starts a new history. Closing that needs a record of the split text.
     """
     current = _is_current_split(content, chunks)
     if current is not None:

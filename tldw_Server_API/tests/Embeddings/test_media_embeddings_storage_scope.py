@@ -8,7 +8,7 @@ import tldw_Server_API.app.core.Embeddings.provider_runtime as emb_runtime
 from tldw_Server_API.app.api.v1.endpoints import embeddings_v5_production_enhanced
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.media_db import api as media_api
-from tldw_Server_API.app.core.DB_Management.media_db.errors import InputError
+from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.media_db.legacy_state import mark_media_as_processed
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
@@ -509,3 +509,60 @@ def test_real_chunkers_are_not_mistaken_for_old_text(
     db.apply_media_item_update(media_id=media_id, fields={"content": text.replace("o", "0")})
     _embed(db, media_id, "succeeded")
     _assert_outdated(db, media_id)
+
+
+@pytest.mark.parametrize("entry", ["ingest", "reprocess"])
+@pytest.mark.parametrize(
+    "special",
+    ["Dana \u2068Levi\u2069", "\u202b\u05e9\u05dc\u05d5\u05dd\u202c", "10 k\u2126", "inter\x02national", "a\x85b", "a\x00b"],
+    ids=["bidi_isolate", "bidi_embedding", "ohm", "control", "next_line", "nul"],
+)
+def test_characters_the_chunker_replaces_are_no_edit(
+    snapshot_source: tuple[MediaDatabase, int], monkeypatch: pytest.MonkeyPatch, special: str, entry: str,
+) -> None:
+    """The chunker swaps some characters one for one. Only a real edit makes such chunks outdated."""
+    from tldw_Server_API.app.api.v1.endpoints.media.reprocess import _normalize_chunks
+    from tldw_Server_API.app.core.Chunking import chunker, improved_chunking_process
+
+    db, _ = snapshot_source
+    text = f"The first sentence has {special} in it. A second one follows.\n\nA last paragraph.\n"
+    if "\x00" in text and db.backend_type.name == "POSTGRESQL":
+        # PostgreSQL cannot store this character, so no source there can contain it.
+        with pytest.raises(DatabaseError):
+            db.add_media_with_keywords(title="NUL", media_type="document", content=text, owner_user_id=401)
+        return
+
+    def split(content: str) -> list[dict]:
+        with monkeypatch.context() as production:
+            # In a test run the chunker keeps control characters. Production replaces them.
+            production.delenv("PYTEST_CURRENT_TEST")
+            production.setattr(chunker, "is_test_mode", lambda: False)
+            if entry == "ingest":
+                return chunker.Chunker().chunk_text_hierarchical_flat(content, method="sentences", max_size=1, overlap=0)
+            return improved_chunking_process(content, {"method": "sentences", "max_size": 1, "overlap": 0})
+
+    chunks = _normalize_chunks(split(text))
+    assert special not in "".join(chunk["chunk_text"] for chunk in chunks)  # nosec B101
+    ingested = [
+        {"text": chunk["chunk_text"], "start_char": chunk["start_char"], "end_char": chunk["end_char"]} for chunk in chunks
+    ]
+    media_id, _, _ = db.add_media_with_keywords(
+        title="Special", media_type="document", content=text, owner_user_id=401,
+        chunks=ingested if entry == "ingest" else [],
+    )
+    if entry == "reprocess":
+        _rechunk(db, media_id, chunks)
+    expected = [chunk["chunk_text"] for chunk in chunks]
+    _embed(db, media_id, "succeeded")
+    assert _texts(db, media_id) == expected  # nosec B101
+    copy = _copy(db, media_id, "special")
+    _embed(db, copy, "succeeded")
+    assert _texts(db, copy) == expected  # nosec B101
+
+    edited = text.replace("second", "other")
+    db.apply_media_item_update(media_id=media_id, fields={"content": edited})
+    _embed(db, media_id, "succeeded")
+    _assert_outdated(db, media_id)
+    _assert_outdated(db, _copy(db, media_id, "special-edited"))
+    _rechunk(db, media_id, _normalize_chunks(split(edited)))
+    assert "other" in "".join(_texts(db, media_id))  # nosec B101

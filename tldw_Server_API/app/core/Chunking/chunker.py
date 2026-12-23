@@ -8,7 +8,6 @@ import copy
 import hashlib
 import json
 import threading
-import unicodedata
 from collections import OrderedDict
 from collections.abc import Generator
 from contextlib import nullcontext, suppress
@@ -18,6 +17,7 @@ from typing import Any, Optional, Union
 from loguru import logger
 
 from tldw_Server_API.app.core.testing import is_test_mode
+from tldw_Server_API.app.core.Utils.chunk_source_text import replace_unsafe_characters
 
 from .base import ChunkerConfig, ChunkingMethod, ChunkResult
 from .error_policy import CHUNKER_NONCRITICAL_EXCEPTIONS as _CHUNKER_NONCRITICAL_EXCEPTIONS
@@ -482,74 +482,24 @@ class Chunker:
             is_test_mode()
         )
 
-        # Remove null bytes which could cause issues (preserve in test mode for property tests)
-        if '\x00' in text:
-            logger.warning("Null bytes detected in input")
-            null_byte_count = text.count('\x00')
-            if not suppress_security_log:
-                self._security_logger.log_suspicious_content(
-                    "null_bytes", f"Found {null_byte_count} null bytes in input", source="sanitize_input"
-                )
-            if not _is_test_mode:
-                text = text.replace('\x00', ' ')
-
-        # Normalize unicode to prevent various unicode-based attacks (preserve offsets)
-        # Only keep normalization when it does not affect string length.
-        try:
-            normalized_text = unicodedata.normalize('NFC', text)
-            if len(normalized_text) == len(text):
-                text = normalized_text
-            else:
+        def report(kind: str, found: str) -> None:
+            if kind == "null_bytes":
+                logger.warning("Null bytes detected in input")
+                details = f"Found {len(found)} null bytes in input"
+            elif kind == "unicode_normalization_skipped":
                 logger.warning("Unicode normalization skipped to preserve source offsets (length changed)")
-                if not suppress_security_log:
-                    self._security_logger.log_suspicious_content(
-                        "unicode_normalization_skipped",
-                        "Unicode normalization would change text length; original text retained",
-                        source="sanitize_input"
-                    )
-        except _CHUNKER_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"Unicode normalization failed: {e}")
-
-        # Check for control characters (except common ones like \n, \t, \r)
-        allowed_control_chars = {'\n', '\t', '\r', '\f'}
-        control_characters: list[str] = []
-        control_char_samples: list[str] = []
-        for char in text:
-            if unicodedata.category(char) == 'Cc' and char not in allowed_control_chars:
-                control_characters.append(char)
-                if len(control_char_samples) < 10:
-                    control_char_samples.append(repr(char))
-
-        if control_characters:
-            logger.warning(f"Suspicious control characters found: {control_char_samples}")
+                details = "Unicode normalization would change text length; original text retained"
+            elif kind == "control_characters":
+                logger.warning(f"Suspicious control characters found: {[repr(char) for char in found[:10]]}")
+                details = f"Found {len(found)} suspicious control characters"
+            else:
+                logger.warning("Bidirectional override characters detected and neutralized")
+                details = f"Found {len(found)} bidirectional override characters"
             if not suppress_security_log:
-                self._security_logger.log_suspicious_content(
-                    "control_characters", f"Found {len(control_characters)} suspicious control characters", source="sanitize_input"
-                )
-            # In test mode, preserve control characters to satisfy normalization properties
-            if not _is_test_mode:
-                # Replace suspicious control characters with spaces to preserve offsets
-                translation_map = {ord(ch): ' ' for ch in set(control_characters)}
-                text = text.translate(translation_map)
+                self._security_logger.log_suspicious_content(kind, details, source="sanitize_input")
 
-        # Check for bidirectional text override characters (could be used for spoofing)
-        bidi_chars = ['\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069']
-        total_bidi_overrides = 0
-        for bidi_char in bidi_chars:
-            occurrences = text.count(bidi_char)
-            if occurrences:
-                total_bidi_overrides += occurrences
-                text = text.replace(bidi_char, ' ')
-        if total_bidi_overrides:
-            logger.warning("Bidirectional override characters detected and neutralized")
-            if not suppress_security_log:
-                self._security_logger.log_suspicious_content(
-                    "bidirectional_override",
-                    f"Found {total_bidi_overrides} bidirectional override characters",
-                    source="sanitize_input"
-                )
-
-        return text
+        # Test mode keeps null bytes and control characters to satisfy normalization properties.
+        return replace_unsafe_characters(text, keep_controls=_is_test_mode, report=report)
 
     def chunk_text(self,
                    text: str,
