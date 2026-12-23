@@ -12,7 +12,7 @@ import re
 import traceback
 from collections.abc import Mapping
 from dataclasses import asdict
-from typing import Annotated, Any, Optional, Union, cast
+from typing import Annotated, Any, Literal, Optional, Union, cast
 
 #
 # 3rd-party imports
@@ -43,6 +43,7 @@ from tldw_Server_API.app.api.v1.API_Deps.billing_deps import require_within_limi
 from tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps import (
     get_request_routing_decision_store,
 )
+from tldw_Server_API.app.api.v1.API_Deps.prompt_access import is_prompt_persistence_authorized, is_prompts_admin_user
 from tldw_Server_API.app.api.v1.API_Deps.v1_endpoint_deps import oauth2_scheme
 from tldw_Server_API.app.api.v1.schemas import prompt_schemas as schemas
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
@@ -50,6 +51,7 @@ from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_
 from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_credential
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.Chat.chat_exceptions import set_request_id
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.prompt_export_files import remove_prompt_export
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     ConflictError,
@@ -96,7 +98,6 @@ from tldw_Server_API.app.core.Prompt_Management.structured_prompts.single_text_r
     SingleTextRecipeRenderResult,
     render_single_text_recipe_template,
 )
-from tldw_Server_API.app.core.testing import env_flag_enabled
 
 from .llm_providers import get_configured_providers
 
@@ -427,40 +428,9 @@ async def get_prompts_db_for_user(
     return await Prompts_DB_Deps.get_prompts_db_for_user(request, current_user)
 
 
-def _is_prompts_admin_user(user: Optional[User | AuthPrincipal]) -> bool:
-    if user is None:
-        return False
-    try:
-        roles = {
-            str(role).strip().lower()
-            for role in (getattr(user, "roles", []) or [])
-            if str(role).strip()
-        }
-        permissions = {
-            str(perm).strip().lower()
-            for perm in (getattr(user, "permissions", []) or [])
-            if str(perm).strip()
-        }
-        if "admin" in roles:
-            return True
-        if "*" in permissions:
-            return True
-        if "system.configure" in permissions:
-            return True
-    except _PROMPTS_LOOKUP_EXCEPTIONS:
-        return False
-    return False
-
-
-def _is_prompt_persistence_authorized(user: Optional[User | AuthPrincipal]) -> bool:
-    """Apply the same write rule enforced by ``verify_prompts_user``."""
-
-    return not env_flag_enabled("PROMPTS_REQUIRE_ADMIN") or _is_prompts_admin_user(user)
-
-
 async def verify_prompts_auth(user: User = Depends(_resolve_prompts_auth_user)) -> bool:
     """Restrict the personal sync log to an authenticated administrator."""
-    if not _is_prompts_admin_user(user):
+    if not is_prompts_admin_user(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied. Required role(s): admin",
@@ -471,7 +441,7 @@ async def verify_prompts_auth(user: User = Depends(_resolve_prompts_auth_user)) 
 
 async def verify_prompts_user(user: User = Depends(_resolve_prompts_auth_user)) -> bool:
     """Apply the configured library access policy to the authenticated owner."""
-    if not _is_prompt_persistence_authorized(user):
+    if not is_prompt_persistence_authorized(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied. Required role(s): admin",
@@ -667,8 +637,8 @@ async def get_prompt_capabilities(
         ),
         single_text_recipe_v2=schemas.PromptRecipeCapability(supported=True, limits=dict(SINGLE_TEXT_RECIPE_LIMITS)),
         prompt_persistence=schemas.PromptPersistenceAuthorization(
-            create_authorized=_is_prompt_persistence_authorized(principal),
-            update_authorized=_is_prompt_persistence_authorized(principal),
+            create_authorized=is_prompt_persistence_authorized(principal),
+            update_authorized=is_prompt_persistence_authorized(principal),
         ),
     )
 
@@ -820,10 +790,8 @@ async def improve_prompt_endpoint(
 async def prompts_health():
     """Lightweight health endpoint for the Prompts subsystem."""
     import importlib
-    import os
-    from pathlib import Path
 
-    from tldw_Server_API.app.core.config import settings
+    from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 
     health = {
         "service": "prompts",
@@ -833,21 +801,9 @@ async def prompts_health():
     }
 
     try:
-        base_dir = settings.get("USER_DB_BASE_DIR")
-        exists = Path(base_dir).exists() if base_dir else False
-        writable = False
-        if exists:
-            try:
-                test_path = Path(base_dir) / ".prompts_health_check"
-                with open(test_path, "w") as f:
-                    f.write("ok")
-                os.remove(test_path)
-                writable = True
-            except OSError:
-                writable = False
-
+        base_dir, exists, writable = await run_in_threadpool(DatabasePaths.probe_user_db_storage)
         health["components"]["storage"] = {
-            "base_dir": str(base_dir) if base_dir else None,
+            "base_dir": str(base_dir),
             "exists": exists,
             "writable": writable
         }
@@ -862,11 +818,9 @@ async def prompts_health():
 
         health["components"]["library"] = {"import_ok": lib_ok}
 
-        if not base_dir or not exists or not lib_ok:
+        if not exists or not writable or not lib_ok:
             health["status"] = "degraded"
-        if base_dir and exists and not writable:
-            health["status"] = "degraded"
-    except _PROMPTS_LOOKUP_EXCEPTIONS:
+    except (*_PROMPTS_LOOKUP_EXCEPTIONS, StoragePathValidationError):
         health["status"] = "unhealthy"
         health["error"] = "Prompts health check failed"
 
@@ -1050,7 +1004,7 @@ def _read_prompt_export(path: str) -> str | None:
     dependencies=[Depends(verify_prompts_user)]
 )
 async def export_prompts_api(
-    export_format: str = Query("csv", json_schema_extra={"enum": ["csv", "markdown"]}),
+    export_format: Literal["csv", "markdown"] = Query("csv"),
     filter_keywords: Optional[list[str]] = Query(None),
     include_system: bool = Query(True),
     include_user: bool = Query(True),

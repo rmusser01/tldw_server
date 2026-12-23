@@ -1,3 +1,4 @@
+// @vitest-environment node
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';

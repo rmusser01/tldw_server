@@ -742,12 +742,10 @@ class TestExportEndpoints:
         assert "Export failed" in response.json()["detail"]
 
     def test_export_prompts_invalid_format(self, client: TestClient):
-        self.mock_db_export_prompts_formatted.side_effect = ValueError(
-            "Unsupported export_format: xml"
-        )  # Use corrected name
         response = client.get(f"{API_V1_PROMPTS_PREFIX}/export?export_format=xml")
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert "Unsupported export_format: xml" in response.json()["detail"]
+        assert response.status_code == 422
+        assert response.json()["detail"][0]["loc"] == ["query", "export_format"]
+        self.mock_db_export_prompts_formatted.assert_not_called()
 
     def test_export_keywords_csv_success(self, client: TestClient):
         with open(self.temp_file_path, "w") as f:

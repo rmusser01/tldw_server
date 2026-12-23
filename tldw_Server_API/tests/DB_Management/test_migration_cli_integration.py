@@ -227,6 +227,49 @@ def test_cli_rejects_unsupported_media_version(tmp_path, monkeypatch, capsys):
         assert conn.execute("SELECT version FROM schema_version").fetchone() == (21,)
 
 
+@pytest.mark.parametrize("issue", [None, "checksum_mismatch", "migration_file_missing", "migration_version_gap"])
+def test_verify_process_status_matches_catalog_integrity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issue: str | None
+) -> None:
+    """Deployment scripts can rely on the process status and still see the cause."""
+    catalog = tmp_path / "catalog"
+    catalog.mkdir()
+    db_path = tmp_path / "verify.db"
+    monkeypatch.setenv("TLDW_DB_PATH", str(db_path))
+    applied = catalog / "001_owned.json"
+    entry = {"version": 1, "name": "owned", "up_sql": "CREATE TABLE owned (id INTEGER)"}
+    applied.write_text(json.dumps(entry), encoding="utf-8")
+    args = ["--db-path", str(db_path), "--migrations-dir", str(catalog)]
+    _run_migrate_cli(monkeypatch, *args, "migrate", "--no-backup")
+    if issue == "checksum_mismatch":
+        applied.write_text(json.dumps({**entry, "up_sql": "CREATE TABLE changed (id INTEGER)"}), encoding="utf-8")
+    elif issue == "migration_file_missing":
+        applied.unlink()
+    elif issue == "migration_version_gap":
+        (catalog / "003_next.json").write_text(
+            json.dumps({"version": 3, "name": "next", "up_sql": "CREATE TABLE later (id INTEGER)"}), encoding="utf-8"
+        )
+
+    before = db_path.read_bytes()
+    result = subprocess.run(  # nosec B603 - fixed Python module with test-owned temporary paths
+        [sys.executable, "-m", migrate_db_cli.__name__, *args, "verify"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert db_path.read_bytes() == before
+    if issue is None:
+        assert result.returncode == 0, result.stderr
+        assert "All migrations verified successfully" in result.stdout
+    else:
+        assert f"Issue: {issue}" in result.stdout, result.stderr
+        assert "Message:" in result.stdout
+        if issue == "checksum_mismatch":
+            assert "Expected:" in result.stdout and "Actual:" in result.stdout
+        assert result.returncode == 1
+
+
 def test_cli_explicit_custom_catalog_upgrades_and_rolls_back(tmp_path, monkeypatch, capsys):
     catalog = tmp_path / "custom"
     catalog.mkdir()

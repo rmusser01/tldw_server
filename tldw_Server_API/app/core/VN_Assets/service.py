@@ -36,6 +36,7 @@ from tldw_Server_API.app.core.DB_Management.VNAssetPacks_DB import VNAssetPacksR
 from tldw_Server_API.app.core.exceptions import VNAssetGenerationError
 from tldw_Server_API.app.core.Storage import generated_file_helpers
 from tldw_Server_API.app.core.VN_Assets import derived
+from tldw_Server_API.app.core.VN_Assets.cast import read_cast, slot_actor
 from tldw_Server_API.app.core.VN_Assets.cleanup_audit import CleanupAudit
 from tldw_Server_API.app.core.VN_Assets.jobs import (
     VN_ASSETS_DOMAIN,
@@ -224,12 +225,18 @@ class VNAssetPackService:
         if requested_planned_count is not None:
             self._enforce_item_limit(requested_planned_count)
 
+        cast = None
+        if request.cast is not None:
+            cast = read_cast({"cast_json": json.dumps(request.cast), "primary_character_id": request.primary_character_id})
+            if any(self.repo.get_character(cid) is None for cid in request.cast.values()):
+                raise ValueError("cast_character_not_found")
         if request.apply_starter_matrix:
             if self.repo.get_character(request.primary_character_id) is None:
                 raise ValueError("primary_character_not_found")
             expand_starter_matrix(
                 primary_character_id=request.primary_character_id,
                 variant_count=request.starter_matrix_variant_count,
+                cast=cast,
                 max_items=self.item_limit,
             )
 
@@ -248,6 +255,7 @@ class VNAssetPackService:
             default_dimensions=request.default_dimensions,
             style_lock=request.style_lock,
             generation_budget=request.generation_budget,
+            cast=cast,
         )
         response = self._pack_response(pack)
         if request.apply_starter_matrix:
@@ -260,10 +268,9 @@ class VNAssetPackService:
         return response
 
     def list_packs(self) -> list[VNAssetPackResponse]:
-        return [
-            self._pack_response(pack)
-            for pack in self.repo.list_packs(owner_user_id=self.owner_user_id)
-        ]
+        packs = self.repo.list_packs(owner_user_id=self.owner_user_id)
+        counts = self.repo.planned_output_counts(owner_user_id=self.owner_user_id)
+        return [self._pack_response(pack, planned_output_count=counts.get(pack["id"], 0)) for pack in packs]
 
     def list_packs_for_setup(
         self,
@@ -279,7 +286,7 @@ class VNAssetPackService:
             offset=offset,
         )
         return [
-            self._pack_response(pack, include_planned_output_count=False)
+            self._pack_response(pack, planned_output_count=0)
             for pack in rows
         ], has_more
 
@@ -318,12 +325,11 @@ class VNAssetPackService:
         matrix_slots = expand_starter_matrix(
             primary_character_id=int(pack["primary_character_id"]),
             variant_count=variant_count,
+            cast=read_cast(pack),
             max_items=self.item_limit,
         )
-        existing_total = self._planned_output_count(pack_id)
-        matrix_total = sum(slot.variant_count for slot in matrix_slots)
-        self._enforce_item_limit(existing_total + matrix_total)
         created_rows = self.repo.create_slots_for_matrix(
+            item_limit=self.item_limit,
             pack_id=pack_id,
             slot_specs=[_slot_create_spec(slot) for slot in matrix_slots],
         )
@@ -334,12 +340,21 @@ class VNAssetPackService:
         return [self._slot_response(row) for row in self.repo.list_slots(pack_id)]
 
     def create_slot(self, pack_id: int, request: VNAssetSlotCreate) -> VNAssetSlotResponse:
-        self._require_pack(pack_id)
+        pack = self._require_pack(pack_id)
+        if read_cast(pack):
+            member, _ = slot_actor(pack, {"asset_type": request.asset_type, "labels_json": json.dumps(request.labels)})
+            neutral = (
+                member is not None and request.labels.get("emotion") == "neutral"
+                and request.labels.get("pose") == "standing" and request.labels.get("action") is None
+            )
+            if neutral or request.slot_key in {"sprite.lead.neutral", "sprite.guest.neutral"}:
+                if not neutral or request.slot_key != f"sprite.{member}.neutral" or not request.required_for_runtime:
+                    raise ValueError("invalid_cast_neutral_slot")
         if request.depends_on_slot_id is not None:
             self._require_slot_in_pack(pack_id, request.depends_on_slot_id)
-        self._enforce_item_limit(self._planned_output_count(pack_id) + request.variant_count)
         try:
             created = self.repo.create_slot(
+                item_limit=self.item_limit,
                 pack_id=pack_id,
                 asset_type=request.asset_type,
                 slot_key=request.slot_key,
@@ -377,6 +392,16 @@ class VNAssetPackService:
         slot = self._require_owned_slot(slot_id)
         fields = request.model_dump(exclude_unset=True)
         pack_id = int(slot["pack_id"])
+        if {"labels", "asset_type", "slot_key", "required_for_runtime"} & fields.keys() and read_cast(self._require_pack(pack_id)):
+            if slot["required_for_runtime"] and not fields.get("required_for_runtime", True):
+                raise ValueError("required_cast_slot")
+            if fields.get("asset_type", slot["asset_type"]) != slot["asset_type"]:
+                raise ValueError("immutable_cast_slot")
+            if slot["asset_type"] == "sprite" and (
+                fields.get("labels", json.loads(slot["labels_json"])) != json.loads(slot["labels_json"])
+                or fields.get("slot_key", slot["slot_key"]) != slot["slot_key"]
+            ):
+                raise ValueError("immutable_cast_slot")
         if "depends_on_slot_id" in fields and fields["depends_on_slot_id"] is not None:
             self._validate_slot_dependency(
                 pack_id,
@@ -388,12 +413,8 @@ class VNAssetPackService:
             for row in self.repo.list_slots(pack_id)
         ):
             raise ValueError("slot_already_exists")
-        if "variant_count" in fields:
-            current_total = self._planned_output_count(pack_id)
-            new_total = current_total - int(slot["variant_count"]) + int(fields["variant_count"])
-            self._enforce_item_limit(new_total)
         try:
-            updated = self.repo.update_slot(slot_id, fields)
+            updated = self.repo.update_slot(slot_id, fields, item_limit=self.item_limit)
         except sqlite3.IntegrityError as exc:
             raise ValueError("slot_already_exists") from exc
         if updated is None:
@@ -401,7 +422,9 @@ class VNAssetPackService:
         return self._slot_response(updated)
 
     def delete_slot(self, pack_id: int, slot_id: int) -> None:
-        self._require_slot_in_pack(pack_id, slot_id)
+        slot = self._require_slot_in_pack(pack_id, slot_id)
+        if slot["required_for_runtime"] and read_cast(self._require_pack(pack_id)):
+            raise ValueError("required_cast_slot")
         if any(
             int(row["depends_on_slot_id"] or 0) == slot_id
             for row in self.repo.list_slots(pack_id)
@@ -817,25 +840,33 @@ class VNAssetPackService:
             self._maybe_enqueue_lazy_depth_companion(item)
         return self._item_response(item)
 
+    def approval_references_for_pack(self, pack_id: int, item_ids: list[int]) -> list[VNAssetRuntimeReference]:
+        """Collect the owner-scoped file references for external approval checks."""
+        return [
+            VNAssetRuntimeReference(row["id"], row["generated_file_id"], row["mime_type"])
+            for row in self.repo.review_references(item_ids, owner_user_id=self.owner_user_id, pack_id=pack_id)
+        ]
+
     def bulk_review_items(
         self,
         request: VNAssetBulkReviewRequest,
         *,
         verified_files: Mapping[int, VNAssetApprovalFile] | None = None,
+        pack_id: int | None = None,
     ) -> list[VNAssetItemResponse]:
         if request.review_status not in VALID_REVIEW_STATUSES:
             raise ValueError("invalid_review_status")
-        for item_id in request.item_ids:
-            self._require_owned_item(item_id)
-
         updated_items = self.repo.bulk_update_item_review(
             request.item_ids,
+            owner_user_id=self.owner_user_id,
+            pack_id=pack_id,
             review_status=request.review_status,
             verified_files=verified_files,
         )
         if request.review_status == ITEM_REVIEW_STATUS_APPROVED:
             for item in updated_items:
-                self._maybe_enqueue_lazy_depth_companion(item)
+                if item["slot_asset_type"] == ASSET_TYPE_BACKGROUND:
+                    self._maybe_enqueue_lazy_depth_companion(item)
         return [self._item_response(item) for item in updated_items]
 
     def bulk_review_items_for_pack(
@@ -845,10 +876,7 @@ class VNAssetPackService:
         *,
         verified_files: Mapping[int, VNAssetApprovalFile] | None = None,
     ) -> list[VNAssetItemResponse]:
-        self._require_pack(pack_id)
-        for item_id in request.item_ids:
-            self._require_item_in_pack(pack_id, item_id)
-        return self.bulk_review_items(request, verified_files=verified_files)
+        return self.bulk_review_items(request, pack_id=pack_id, verified_files=verified_files)
 
     def set_preferred_item(self, pack_id: int, item_id: int) -> VNAssetItemResponse:
         item = self._require_item_in_pack(pack_id, item_id)
@@ -859,15 +887,15 @@ class VNAssetPackService:
 
     def get_readiness(self, pack_id: int) -> VNAssetReadinessResponse:
         """Derive readiness for callers that already manage file availability."""
-        self._require_pack(pack_id)
+        pack = self._require_pack(pack_id)
         slots = [self._slot_model(row) for row in self.repo.list_slots(pack_id)]
-        return self._readiness_for_metadata(slots, self._items_by_slot_id(pack_id))
+        return self._readiness_for_metadata(slots, self._items_by_slot_id(pack_id), cast=read_cast(pack))
 
     async def get_runtime_readiness(
         self, pack_id: int, *, load_file_records: VNAssetRuntimeFileLoader,
     ) -> VNAssetReadinessResponse:
         """Check emitted assets and required slots against the same pack metadata."""
-        def snapshot() -> tuple[list[VNAssetSlot], dict[int, list[VNAssetItem]], set[int], list[VNAssetRuntimeReference]]:
+        def snapshot() -> tuple[list[VNAssetSlot], dict[int, list[VNAssetItem]], set[int], list[VNAssetRuntimeReference], dict[str, int] | None]:
             """Freeze emitted assets and required slots before asynchronous file inspection."""
             pack = self._pack_model(self._require_pack(pack_id))
             slots = [self._slot_model(row) for row in self.repo.list_slots(pack_id)]
@@ -876,9 +904,9 @@ class VNAssetPackService:
                 pack=pack, slots=slots, items=(item for group in items_by_slot_id.values() for item in group),
             )["assets"]
             runtime_slot_ids = {asset["slot_id"] for collection in assets.values() for asset in collection}
-            return slots, items_by_slot_id, runtime_slot_ids, manifest_runtime_references(assets)
+            return slots, items_by_slot_id, runtime_slot_ids, manifest_runtime_references(assets), pack.cast
 
-        slots, items_by_slot_id, runtime_slot_ids, references = await self.repo.run_pack_operation(snapshot)
+        slots, items_by_slot_id, runtime_slot_ids, references, cast = await self.repo.run_pack_operation(snapshot)
         issues = await inspect_runtime_assets(
             references,
             user_id=self.owner_user_id,
@@ -888,6 +916,7 @@ class VNAssetPackService:
             slots,
             items_by_slot_id,
             runtime_slot_ids=runtime_slot_ids,
+            cast=cast,
             approved_item_errors=(f"{issue['code']}:{issue['item_id']}" for issue in issues),
         )
 
@@ -897,6 +926,7 @@ class VNAssetPackService:
         items_by_slot_id: dict[int, list[VNAssetItem]],
         *,
         runtime_slot_ids: set[int] | None = None,
+        cast: dict[str, int] | None = None,
         approved_item_errors: Iterable[str] = (),
     ) -> VNAssetReadinessResponse:
         required: list[SlotReadiness] = []
@@ -921,11 +951,20 @@ class VNAssetPackService:
             else:
                 optional.append(readiness)
 
+        errors = list(approved_item_errors)
+        if cast:
+            for member in cast:
+                key = f"sprite.{member}.neutral"
+                if not any(
+                    slot.slot_key == key and slot.asset_type == "sprite" and slot.labels.get("member_key") == member
+                    and slot.required_for_runtime for slot in slots
+                ):
+                    errors.append(f"missing_cast_slot:{member}:{key}")
         readiness = derive_pack_readiness(
             required_slots=required,
             optional_slots=optional,
             active_jobs=sum(1 for slot in slots if slot.status == "generating"),
-            approved_item_errors=approved_item_errors,
+            approved_item_errors=errors,
         )
         return VNAssetReadinessResponse(
             ready=readiness.ready,
@@ -1009,7 +1048,7 @@ class VNAssetPackService:
                 variant_count=variant_count,
             )
             self._pin_depth_parents(pack_id, slots, recipe, depth_parent_id)
-            recipes = [
+            recipes: list[Mapping[str, Any]] = [
                 {
                     "slot_id": int(entry["slot_id"]),
                     "variant_index": index,
@@ -1328,7 +1367,8 @@ class VNAssetPackService:
     ) -> VNAssetPromptPreviewResponse:
         pack = self._require_pack(pack_id)
         slot = self._require_slot_in_pack(pack_id, request.slot_id)
-        character = self.repo.get_character(int(pack["primary_character_id"]))
+        _, character_id = slot_actor(pack, slot)
+        character = self.repo.get_character(character_id)
         if character is None:
             raise ValueError("primary_character_not_found")
         budgets = _prompt_budgets_from_request(request.budgets)
@@ -1421,7 +1461,7 @@ class VNAssetPackService:
         self,
         row: Mapping[str, Any],
         *,
-        include_planned_output_count: bool = True,
+        planned_output_count: int | None = None,
     ) -> VNAssetPackResponse:
         pack_id = int(row["id"])
         return VNAssetPackResponse(
@@ -1429,6 +1469,7 @@ class VNAssetPackService:
             owner_user_id=int(row["owner_user_id"]),
             title=str(row["title"]),
             primary_character_id=int(row["primary_character_id"]),
+            cast=read_cast(row),
             description=row["description"],
             status=str(row["status"]),
             content_rating=str(row["content_rating"]),
@@ -1442,9 +1483,7 @@ class VNAssetPackService:
             style_lock=_loads_optional_json(row["style_lock_json"]),
             generation_budget=_loads_optional_json(row["generation_budget_json"]),
             planned_output_count=(
-                self._planned_output_count(pack_id)
-                if include_planned_output_count
-                else 0
+                self._planned_output_count(pack_id) if planned_output_count is None else planned_output_count
             ),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -1556,6 +1595,7 @@ class VNAssetPackService:
             owner_user_id=int(row["owner_user_id"]),
             title=str(row["title"]),
             primary_character_id=int(row["primary_character_id"]),
+            cast=read_cast(row),
             description=row["description"],
             status=str(row["status"]),
             content_rating=str(row["content_rating"]),
@@ -1606,7 +1646,8 @@ class VNAssetPackService:
         )
 
     def _planned_output_count(self, pack_id: int) -> int:
-        return sum(int(slot["variant_count"]) for slot in self.repo.list_slots(pack_id))
+        counts = self.repo.planned_output_counts(owner_user_id=self.owner_user_id, pack_id=pack_id)
+        return counts.get(pack_id, 0)
 
     def _enforce_pack_item_limit(self, pack_id: int) -> None:
         self._enforce_item_limit(self._planned_output_count(pack_id))
