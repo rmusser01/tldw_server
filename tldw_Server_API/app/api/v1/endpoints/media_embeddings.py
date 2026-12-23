@@ -29,6 +29,7 @@ from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.core.DB_Management.media_db.api import get_media_by_id
 from tldw_Server_API.app.core.Embeddings import media_embeddings as _media_embeddings
+from tldw_Server_API.app.core.Embeddings.chroma_results import query_nearest
 from tldw_Server_API.app.core.Embeddings.embedding_policy import unimplemented_provider_message
 from tldw_Server_API.app.core.Embeddings.media_embeddings import _MEDIA_EMBEDDINGS_NONCRITICAL_EXCEPTIONS
 
@@ -483,12 +484,8 @@ async def search_embeddings(
 
     include = ["metadatas", "documents", "distances"]
     try:
-        query_result = collection.query(
-            query_embeddings=[query_embeddings[0]],
-            n_results=request.top_k,
-            include=include,
-            where=effective_where,
-        )
+        query_result = await asyncio.to_thread(
+            query_nearest, collection, [query_embeddings[0]], request.top_k, effective_where, include)
     except Exception as exc:
         logger.error("Chroma query failed")
         raise HTTPException(
@@ -505,7 +502,7 @@ async def search_embeddings(
     for idx, item_id in enumerate(ids):
         metadata_obj: dict[str, Any] = {}
         if idx < len(metadatas) and isinstance(metadatas[idx], dict):
-            metadata_obj = metadatas[idx]
+            metadata_obj = dict(metadatas[idx])
         if allowed_media_id_strs is not None:
             raw_mid = metadata_obj.get("media_id")
             if raw_mid is None or str(raw_mid) not in allowed_media_id_strs:

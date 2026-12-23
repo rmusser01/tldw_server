@@ -70,13 +70,26 @@ For a short summary, a model first proposes claims. A check then keeps only clai
 - All 66 outlines saved from this trial and earlier ones were replayed without paid calls. The check now keeps 397 of 433 proposed claims instead of 385. Six outlines gained claims and none lost any.
 - The home loan summary will probably still fail. Its other claims are lost to highlight tags and joined words in the text taken from the PDF. Search also missed two required facts.
 
-## Vector search can miss passages without an error
+## Vector search could miss passages without an error
 
-Chroma keeps recent additions in a log and rebuilds its approximate index from that log when it reloads. The rebuilt index is not always the same. A search limited to one PDF can then return fewer passages than exist.
+Chroma keeps recent additions in a log and rebuilds its approximate index from that log when the store is opened. The app opens the store for each operation, so the index can differ from one search to the next. A rebuilt index can leave a passage out. The search then returns fewer passages than exist, or a worse one in its place.
 
 - Three searches in this trial were short. One belonged to a run that stopped, described below. In the other two, only the last one or two of 12 results changed, and every answer still had the evidence it needed.
-- A copied index was reloaded 21 times. The sinkhole fact sheet, with 25 passages, came back short on three loads and lost up to four. Another PDF lost one passage on one load. Mandate was always complete.
-- This is not fixed. One option is to rank all matching passages exactly whenever a filtered search returns fewer than requested. It would affect every vector search in the app.
+- Counting results does not catch it. In 20 reloads of a copied index, 16 of 240 ten-result searches of the sinkhole fact sheet returned ten passages, but not the nearest ten.
+
+This is fixed, after the trial. When 1,000 passages or fewer match a search, all of them are now ranked by their true distance. This applies to document search, the media search endpoint, and the Kanban and persona searches that use the same library.
+
+| 714 searches of the five new PDFs, on copies of the trial index | Before | After |
+| --- | ---: | ---: |
+| Returned too few passages | 39 | 0 |
+| Returned a worse passage in place of a better one | 9 | 0 |
+| Median time | 79 ms | 80 ms |
+
+- Above 1,000 matches the index is still approximate. One of 12 Mandate test searches included a slightly worse passage when 40 or 80 were requested. No Mandate search came back short.
+- A search that matches close to 1,000 passages takes longer, because every vector is read. On a busy laptop it rose from about 40 ms to 200 ms, or 570 ms for vectors with 1,536 numbers. The search now runs outside the server's event loop, so other requests do not wait for it.
+- All 25 trial questions were searched again through the running server, without paid calls. Every passage matched the ones frozen for the trial.
+- Tests use a real Chroma index with very few links, which loses passages every time.
+- Related-note search, the workflow answer cache and PostgreSQL vector search were not changed.
 
 ## Rewrites
 
@@ -118,16 +131,15 @@ The checker completed 149 of 150 first answers and 49 of 50 revisions.
 
 ## What to try next
 
-- Run a paid trial of the outline fix, with new held-out documents.
-- Decide whether to make filtered vector search exact when it comes back short.
+- Run a paid trial of the outline and search fixes, with new held-out documents.
 - Clean highlight tags and joined words out of PDF text.
 - Do not use sentence rewriting in the app yet. Over three trials it has repaired 20 Mandate answers and damaged six. It has repaired none on new PDFs.
 
 ## Reproduction
 
-- Use the [Mandate guide](MANDATE_15_REVIEW.md) and the [multi-PDF guide](PDF_CORPUS_REVIEW.md). The [ten-question bank](../../Helper_Scripts/Evals/configs/pdf_completed_passages_10.v1.json) has SHA-256 `66d51002c4ea688c5209e23136616bdfc628318d07728b8c523f39d601809052`. It is now a regression set. Use different documents for a new held-out trial.
-- Generation used `8b9265e648992d00210004176658da53561357e1`, tree `5ee1b76172c879b6be70c9bfb4c28d446eff58de`, which is published on the PR unchanged. The outline fix is a later commit.
-- Both corpora used the [multi-PDF search settings](../../Helper_Scripts/Evals/configs/pdf_corpus_local.v1.json), as in the last trial. Search supplied 44 of 47 required phrases on the new PDFs.
+- Use the [Mandate guide](MANDATE_15_REVIEW.md) and the [multi-PDF guide](PDF_CORPUS_REVIEW.md). The [ten-question bank](../../Helper_Scripts/Evals/configs/pdf_completed_passages_10.v1.json) has SHA-256 `60ecafa25b1f33009eb90dba37e72c722857655fd1e40fca01a0dc99d0aaa8d2`. The trial used the same text without the final newline, SHA-256 `66d51002c4ea688c5209e23136616bdfc628318d07728b8c523f39d601809052`. It is now a regression set. Use different documents for a new held-out trial.
+- Generation used `8b9265e648992d00210004176658da53561357e1`, tree `5ee1b76172c879b6be70c9bfb4c28d446eff58de`, which is published on the PR unchanged. The outline and search fixes are later commits.
+- Both corpora used the [multi-PDF search settings](../../Helper_Scripts/Evals/configs/pdf_corpus_local.v1.json), as in the last trial. Search supplied 44 of 47 required phrases on the new PDFs. An exact text match finds 42, because the PDF text joins words in two of them.
 - GPT-6 Luna made one shared outline for each of six summaries and checked claims for both writers.
 
-ADR assessment — No new decision is needed. This adds an evaluation record, a question bank and a one-line rule correction.
+ADR assessment — No new decision is needed. This adds an evaluation record, a question bank, a one-line rule correction and an exact ranking step inside the existing vector search. Request and response formats are unchanged.

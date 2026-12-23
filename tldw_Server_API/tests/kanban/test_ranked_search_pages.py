@@ -186,8 +186,13 @@ def test_first_page_bounds_queries_and_only_hydrates_its_winner(ranked_board, mo
         return query(**kwargs)
 
     def record_get(**kwargs):
-        counted.append(kwargs["include"])
-        return get(**kwargs)
+        rows = get(**kwargs)
+        # An exact ranking reads the vectors it scores instead of calling query().
+        if "embeddings" in kwargs["include"]:
+            scored.append(len(rows["ids"]))
+        else:
+            counted.append(kwargs["include"])
+        return rows
 
     def record_fetch(**kwargs):
         hydrated.append(kwargs["card_ids"])
@@ -206,7 +211,7 @@ def test_first_page_bounds_queries_and_only_hydrates_its_winner(ranked_board, mo
     assert result["pagination"]["total"] == (50 if mode == "vector" else 51)
     assert hydrated == [[best]]
     assert embeddings == ["signal"]
-    assert scored == [4]
+    assert len(scored) == 1 and scored[0] <= 4, scored  # One batch, though a card may have no vector.
     assert counted and all(fields == [] for fields in counted)
     assert all(size <= 4 and ids_only for size, ids_only in fts_pages)
     assert sum(size for size, _ in fts_pages) < 50

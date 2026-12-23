@@ -13,7 +13,12 @@ from typing import Any, Literal, Optional, TypedDict, cast
 from loguru import logger
 
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-from tldw_Server_API.app.core.Embeddings.chroma_results import embedding_rows, vector_page_items
+from tldw_Server_API.app.core.Embeddings.chroma_results import (
+    embedding_rows,
+    index_space,
+    query_nearest,
+    vector_page_items,
+)
 
 # Import existing ChromaDB implementation
 from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
@@ -47,12 +52,9 @@ def _raise_missing_vectors(missing: list[str]) -> None:
 
 def _collection_distance_metric(collection: Any) -> str:
     """Read the existing index metric; Chroma defaults to squared L2, not cosine."""
-    configuration = getattr(collection, "configuration", None)
-    if isinstance(configuration, dict):
-        for index_kind in ("hnsw", "spann"):
-            index = configuration.get(index_kind)
-            if isinstance(index, dict) and index.get("space"):
-                return str(index["space"])
+    space = index_space(collection)
+    if space is not None:
+        return space
     metadata = getattr(collection, "metadata", None)
     return str(metadata.get("hnsw:space", "l2")) if isinstance(metadata, dict) else "l2"
 
@@ -391,12 +393,7 @@ class ChromaDBAdapter(VectorStoreAdapter):
 
             # Perform search
             query_embeddings: list[Sequence[float]] = [query_vector]
-            results = collection.query(
-                query_embeddings=query_embeddings,
-                n_results=k,
-                where=filter,
-                include=include_fields
-            )
+            results = await asyncio.to_thread(query_nearest, collection, query_embeddings, k, filter, include_fields)
 
             # Convert to VectorSearchResult format
             search_results: list[VectorSearchResult] = []
