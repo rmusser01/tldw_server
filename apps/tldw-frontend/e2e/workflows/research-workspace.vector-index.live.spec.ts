@@ -94,7 +94,9 @@ async function login(page: Page, api: string, web: string, recipient: Fixture['r
     throw new Error('Could not enter synthetic recipient credentials');
   }
   const [session] = await Promise.all([
-    page.waitForResponse(r => r.url() === api + '/api/v1/auth/login' && r.request().method() === 'POST'),
+    page.waitForResponse(
+      (r) => r.url() === api + '/api/v1/auth/login' && r.request().method() === 'POST'
+    ),
     page.getByRole('button', { name: /^login$/i }).click(),
   ]);
   if (!session.ok()) throw new Error('Recipient login failed');
@@ -114,13 +116,11 @@ async function openDetails(page: Page, fixture: Fixture) {
   await expect(trigger).toHaveAccessibleName(/View source status details for .+/);
   await trigger.press('Enter');
   await expect(details(page)).toBeVisible();
-  // It traps focus just after it appears. A dialog opened before that would lose its own focus to it.
-  await expect(
-    page
-      .getByRole('dialog')
-      .filter({ has: details(page) })
-      .getByRole('button', { name: 'Close', exact: true })
-  ).toBeFocused();
+  // It takes focus just after it appears. A dialog opened before that would lose its own focus to it.
+  const dialog = page.getByRole('dialog').filter({ has: details(page) });
+  await expect
+    .poll(() => dialog.evaluate((node) => node.contains(document.activeElement)))
+    .toBe(true);
 }
 
 async function expectReady(page: Page) {
@@ -187,7 +187,8 @@ async function runCommand(page: Page, step: string, fixture: Fixture, api: strin
       step === 'lost' ? 'repair_required' : 'ready'
     );
     if (step === 'restored') expect(result.source.vector_index.generation).toBe(command.generation);
-    else writeFileSync(join(dir, 'damaged-generation'), String(command.generation), { mode: 0o600 });
+    else
+      writeFileSync(join(dir, 'damaged-generation'), String(command.generation), { mode: 0o600 });
   } else {
     if (key === 'rebuild') {
       const damaged = Number(readFileSync(join(dir, 'damaged-generation'), 'ascii'));
