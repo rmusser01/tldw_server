@@ -312,6 +312,52 @@ def test_disabled_indexing_keeps_a_ready_source_ready_during_another_ingest(monk
 
 @pytest.mark.unit
 @pytest.mark.parametrize("indexing", [False, True])
+@pytest.mark.parametrize("job_status", ["failed", "cancelled", "quarantined"])
+@pytest.mark.parametrize("vector_processing,chunking_status", [
+    (0, "completed"), (0, "pending"), (0, "embeddings_error: x"), (-1, "completed"), (1, "completed"), (1, "embeddings_error: x"),
+])
+def test_failed_ingest_of_a_source_with_text(
+    monkeypatch, indexing, job_status, vector_processing, chunking_status
+) -> None:
+    """Without workspace indexing a failed import shows as failed and can be retried."""
+    from tldw_Server_API.app.core.Workspaces.status_projection import (
+        build_source_status_projection,
+        build_workspace_capability_projection,
+    )
+
+    monkeypatch.setenv("WORKSPACE_VECTOR_INDEX_ENABLED", str(indexing))
+    result = build_source_status_projection(
+        workspace_id="ws", sources=[{"id": "s", "workspace_id": "ws", "media_id": 7}],
+        media_db=_MediaStatusDB({7: {
+            "content": "text", "version": 2, "vector_processing": vector_processing, "chunking_status": chunking_status,
+        }}),
+        jobs=[{"id": 1, "job_type": "media_ingest_item", "status": job_status, "payload": {"media_id": 7},
+               "progress_percent": 10, "error_message": "Import failed."}],
+    )
+    [source] = result["sources"]
+    assert source["job"]["id"] == 1
+    if indexing:
+        assert (source["state"], source["retry_eligible"]) == ("partially_queryable", False)
+        assert source["readiness"]["fts_ready"]
+        assert result["summary"]["failed"] == 0
+        return
+    # The values below are origin/dev's.
+    assert {key: source[key] for key in (
+        "state", "status_reason", "retry_eligible", "next_action", "progress_percent", "progress_message",
+        "catalog_item_version", "stale",
+    )} == {
+        "state": "failed", "status_reason": "job_failed", "retry_eligible": True,
+        "next_action": "retry_ingestion_or_readd_source", "progress_percent": 10.0,
+        "progress_message": "Import failed.", "catalog_item_version": None, "stale": False,
+    }
+    assert not any(source["readiness"].values())
+    assert (result["summary"]["failed"], result["summary"]["partially_queryable"]) == (1, 0)
+    capabilities = build_workspace_capability_projection(workspace={"id": "ws"}, status_projection=result)
+    assert capabilities["allowed_actions"]["ask_grounded_questions"]["reason_code"] == "no_queryable_sources"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("indexing", [False, True])
 def test_ingest_reports_the_same_readiness_as_the_status_page(monkeypatch, indexing) -> None:
     from tldw_Server_API.app.core.Workspaces.status_projection import derive_workspace_source_media_status
 

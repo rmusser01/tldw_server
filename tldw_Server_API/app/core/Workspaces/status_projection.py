@@ -231,7 +231,9 @@ def _build_source_status(
     if matched_job and _is_active_job(matched_job) and media_status and media_status["state"] == "queryable":
         return {**media_status, "job": _job_payload(matched_job), "stale": True}
     if matched_job and (_is_active_job(matched_job) or _is_failed_job(matched_job)):
-        if media_status and _supports_text_search(media_status):
+        # Without workspace indexing a failed import keeps its failed state and its retry.
+        text_first = _is_active_job(matched_job) or _indexing_enabled()
+        if text_first and media_status and _supports_text_search(media_status):
             # Ingest and inspection can run (or fail) after text becomes usable.
             media_status["job"] = _job_payload(matched_job)
             if _is_active_job(matched_job):
