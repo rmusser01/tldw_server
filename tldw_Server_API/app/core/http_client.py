@@ -1084,7 +1084,12 @@ class HttpxAdapter:
             cert_pinning=cert_pinning,
             configured_endpoint=configured_endpoint,
             sensitive_observability=sensitive_observability,
-            controls=_SyncTransportControls(max_response_bytes, on_response_chunk, deadline, request_slot),
+            controls=_SyncTransportControls(
+                max_response_bytes=max_response_bytes,
+                on_response_chunk=on_response_chunk,
+                deadline=deadline,
+                request_slot=request_slot,
+            ),
         )
 
     @_with_sensitive_http_log_context_async

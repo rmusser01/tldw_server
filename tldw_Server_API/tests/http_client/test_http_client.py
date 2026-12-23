@@ -1214,7 +1214,7 @@ def test_metrics_increment_on_successful_request():
         before = reg.get_metric_stats("http_client_requests_total") or {"sum": 0}
         fetch(method="GET", url="http://93.184.216.34/ok", client=client)
         after = reg.get_metric_stats("http_client_requests_total") or {"sum": 0}
-        assert (after.get("sum", 0) or 0) >= (before.get("sum", 0) or 0)
+        assert (after.get("sum", 0) or 0) > (before.get("sum", 0) or 0)
     finally:
         client.close()
 
