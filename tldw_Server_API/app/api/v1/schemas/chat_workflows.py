@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 
 def _strip_required(value: str, *, field_name: str) -> str:
@@ -40,7 +40,7 @@ class ChatWorkflowLLMSelection(BaseModel):
         """Trim the required model identifier."""
         return _strip_required(value, field_name="model")
 
-    @field_validator("provider", mode="before")
+    @field_validator("provider")
     @classmethod
     def _strip_provider(cls, value: str | None) -> str | None:
         """Trim the optional provider identifier."""
@@ -75,7 +75,7 @@ class ChatWorkflowDialogueConfig(BaseModel):
         """Trim required dialogue config text fields."""
         return _strip_required(value, field_name=info.field_name)
 
-    @field_validator("opening_prompt_text", mode="before")
+    @field_validator("opening_prompt_text")
     @classmethod
     def _strip_opening_prompt_text(cls, value: str | None) -> str | None:
         """Trim the optional custom opening prompt."""
@@ -124,7 +124,7 @@ class ChatWorkflowTemplateStep(BaseModel):
         """Trim required text fields while preserving the field name in errors."""
         return _strip_required(value, field_name=info.field_name)
 
-    @field_validator("label", "phrasing_instructions", mode="before")
+    @field_validator("label", "phrasing_instructions")
     @classmethod
     def _strip_optional_fields(cls, value: str | None) -> str | None:
         """Trim optional text fields before validation."""
@@ -148,6 +148,17 @@ class ChatWorkflowTemplateStep(BaseModel):
         return self
 
 
+def _number_template_steps(steps: list[ChatWorkflowTemplateStep]) -> list[ChatWorkflowTemplateStep]:
+    """Match authored and returned step indices to their execution positions."""
+    return [
+        step if step.step_index == index else step.model_copy(update={"step_index": index})
+        for index, step in enumerate(steps)
+    ]
+
+
+WorkflowTemplateSteps = Annotated[list[ChatWorkflowTemplateStep], AfterValidator(_number_template_steps)]
+
+
 class ChatWorkflowTemplateDraft(BaseModel):
     """A reusable or generated linear workflow definition."""
 
@@ -156,7 +167,7 @@ class ChatWorkflowTemplateDraft(BaseModel):
     title: str = Field(..., min_length=1)
     description: str | None = None
     version: int = Field(default=1, ge=1)
-    steps: list[ChatWorkflowTemplateStep] = Field(..., min_length=1)
+    steps: WorkflowTemplateSteps = Field(..., min_length=1)
 
     @field_validator("title")
     @classmethod
@@ -164,7 +175,7 @@ class ChatWorkflowTemplateDraft(BaseModel):
         """Trim the draft title and reject blanks."""
         return _strip_required(value, field_name="title")
 
-    @field_validator("description", mode="before")
+    @field_validator("description")
     @classmethod
     def _strip_description(cls, value: str | None) -> str | None:
         """Trim the optional draft description."""
@@ -182,16 +193,16 @@ class ChatWorkflowTemplateUpdate(BaseModel):
 
     title: str | None = None
     description: str | None = None
-    steps: list[ChatWorkflowTemplateStep] | None = None
+    steps: WorkflowTemplateSteps | None = None
     status: Literal["active", "archived"] | None = None
 
-    @field_validator("title", mode="before")
+    @field_validator("title")
     @classmethod
     def _strip_optional_title(cls, value: str | None) -> str | None:
         """Trim the optional title override."""
         return _strip_optional(value)
 
-    @field_validator("description", mode="before")
+    @field_validator("description")
     @classmethod
     def _strip_optional_description(cls, value: str | None) -> str | None:
         """Trim the optional description override."""
@@ -226,7 +237,7 @@ class GenerateDraftRequest(BaseModel):
         """Trim the generation goal and reject blanks."""
         return _strip_required(value, field_name="goal")
 
-    @field_validator("base_question", mode="before")
+    @field_validator("base_question")
     @classmethod
     def _strip_base_question(cls, value: str | None) -> str | None:
         """Trim the optional seed question."""
@@ -251,7 +262,7 @@ class StartRunRequest(BaseModel):
     selected_context_refs: list[dict[str, Any]] = Field(default_factory=list)
     question_renderer_model: str | None = None
 
-    @field_validator("question_renderer_model", mode="before")
+    @field_validator("question_renderer_model")
     @classmethod
     def _strip_question_renderer_model(cls, value: str | None) -> str | None:
         """Trim the optional renderer model override."""
@@ -282,7 +293,7 @@ class SubmitAnswerRequest(BaseModel):
         """Trim the answer body and reject blanks."""
         return _strip_required(value, field_name="answer_text")
 
-    @field_validator("idempotency_key", mode="before")
+    @field_validator("idempotency_key")
     @classmethod
     def _strip_idempotency_key(cls, value: str | None) -> str | None:
         """Trim the optional idempotency key."""
@@ -303,7 +314,7 @@ class SubmitRoundRequest(BaseModel):
         """Trim the user dialogue message and reject blanks."""
         return _strip_required(value, field_name="user_message")
 
-    @field_validator("idempotency_key", mode="before")
+    @field_validator("idempotency_key")
     @classmethod
     def _strip_round_idempotency_key(cls, value: str | None) -> str | None:
         """Trim the optional round idempotency key."""

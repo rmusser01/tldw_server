@@ -7,7 +7,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from loguru import logger
 
-from .evaluations_creation import keyed_create
+from tldw_Server_API.app.api.v1.utils.evaluations_creation import keyed_create
 
 from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.endpoints.evaluations.evaluations_auth import (
@@ -72,7 +72,7 @@ async def create_dataset(
     try:
         identity = get_evaluation_identity(current_user)
         svc = _unified_evaluation_service.get_unified_evaluation_service_for_user(identity.user_scope)
-        payload = {
+        payload: dict[str, Any] = {
             "name": dataset_request.name,
             "samples": [model_dump_compat(s) for s in dataset_request.samples],
             "description": dataset_request.description or "",
@@ -81,8 +81,16 @@ async def create_dataset(
         if idempotency_key:
             row = await keyed_create(svc, "dataset", idempotency_key, identity.created_by, payload, response)
             return DatasetResponse(**_normalize_dataset_payload(row))
-        dataset_id = await svc.create_dataset(**payload, created_by=identity.created_by)
+        dataset_id = await svc.create_dataset(
+            name=dataset_request.name,
+            samples=payload["samples"],
+            description=dataset_request.description or "",
+            metadata=payload["metadata"],
+            created_by=identity.created_by,
+        )
         row = await svc.get_dataset(dataset_id, created_by=identity.created_by)
+        if row is None:
+            raise RuntimeError("Created evaluation dataset is unavailable")
         normalized = _normalize_dataset_payload(row)
         return DatasetResponse(**normalized)
     except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:

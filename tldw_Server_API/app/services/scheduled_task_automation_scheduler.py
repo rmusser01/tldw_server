@@ -644,7 +644,7 @@ class _AutomationScheduler:
                 failure_reason={"message": blocked_owners.OWNER_BLOCKED_REASON},
                 ended_at=datetime.now(timezone.utc).isoformat(),
             )
-        except (*_NONCRITICAL_EXCEPTIONS, sqlite3.Error) as exc:
+        except (_NONCRITICAL_EXCEPTIONS + (sqlite3.Error,)) as exc:
             logger.warning(
                 "Automation scheduler: the skipped fire of {} was not recorded ({})",
                 definition.id,

@@ -214,7 +214,9 @@ def create_new_character_from_data(
         existing_char = db.get_character_card_by_name(character_payload["name"])
         if existing_char:
             raise ConflictError(
-                f"Character with name '{character_payload['name']}' already exists (ID: {existing_char['id']})."
+                f"Character with name '{character_payload['name']}' already exists.",
+                entity="character_cards",
+                entity_id=existing_char["id"],
             )
 
         db_ready_data = _prepare_character_data_for_db_storage(character_payload, is_update=False)

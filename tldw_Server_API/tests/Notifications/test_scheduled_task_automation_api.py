@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import inspect
 import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from threading import Barrier
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
@@ -1553,3 +1556,49 @@ def test_run_now_unknown_definition_404(scheduled_tasks_client, auth_headers):
     _assert_error_envelope(
         response, code="scheduled_task_definition_not_found", status_code=404
     )
+
+
+def test_storage_schema_per_database(scheduled_tasks_client, auth_headers, tmp_path, monkeypatch):
+    """Exercise separate request-scoped services, including concurrent first access."""
+    client = scheduled_tasks_client
+    client.app.dependency_overrides.pop(scheduled_tasks_control_plane.get_scheduled_task_automation_service)
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    repo = ScheduledTasksDatabase.for_user(880)
+    statements: list[str] = []
+    connect = ScheduledTasksDatabase._connect
+
+    @contextmanager
+    def traced(db):
+        with connect(db) as conn:
+            conn.set_trace_callback(statements.append)
+            yield conn
+
+    monkeypatch.setattr(ScheduledTasksDatabase, "_connect", traced)
+    start = Barrier(4)
+
+    def first_read(_: int) -> bool:
+        start.wait(timeout=10)
+        service = scheduled_tasks_control_plane.get_scheduled_task_automation_service()
+        return service._repo(880).schema_present()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert all(pool.map(first_read, range(4)))  # nosec B101
+    assert sum("CREATE TABLE IF NOT EXISTS scheduled_task_previews" in sql for sql in statements) == 1  # nosec B101
+
+    statements.clear()
+    for _ in range(2):
+        response = client.get("/api/v1/scheduled-tasks/previews", headers=auth_headers)
+        assert response.status_code == 200, response.text  # nosec B101
+    assert not any(sql.lstrip().startswith(("CREATE", "ALTER", "DROP")) for sql in statements)  # nosec B101
+
+    service = ScheduledTaskAutomationService()
+    other = service._repo(881)
+    assert other.db_path != repo.db_path and other.schema_present()  # nosec B101
+    service._repo(880)
+    with repo._connect() as conn:
+        conn.execute("DROP INDEX idx_scheduled_task_idempotency_expiry")
+    assert service._repo(880).schema_present()  # nosec B101
+    replacement = tmp_path / "replacement.db"
+    replacement.touch()
+    replacement.replace(repo.db_path)
+    assert service._repo(880).schema_present()  # nosec B101
