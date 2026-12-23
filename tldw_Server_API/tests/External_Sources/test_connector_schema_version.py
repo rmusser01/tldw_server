@@ -229,5 +229,5 @@ async def test_ensure_connectors_tables_unwraps_pool_acquire(tmp_path):
     await ensure_connectors_tables(pool, is_postgres=False)
     assert acquired == 1
     async with aiosqlite.connect(tmp_path / "pool.db") as conn:
-        cur = await conn.execute("SELECT version FROM external_connector_migrations")
-        assert await cur.fetchall() == [(1,)]
+        cur = await conn.execute("SELECT version FROM external_connector_migrations ORDER BY version")
+        assert await cur.fetchall() == [(1,), (2,)]

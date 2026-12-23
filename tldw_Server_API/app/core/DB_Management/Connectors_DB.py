@@ -240,6 +240,10 @@ async def _repair_sqlite_orphans(db: Any) -> None:
 
 async def disconnect_account(db: Any, user_id: int, account_id: int, *, is_postgres: bool) -> None:
     """Disconnect one owned account without scheduling unrelated sources for rescan."""
+    if hasattr(db, "acquire"):
+        async with db.acquire() as connection:
+            await disconnect_account(connection, user_id, account_id, is_postgres=is_postgres)
+        return
     await ensure_connectors_tables(db, is_postgres=is_postgres)
     if is_postgres:
         # The foreign keys perform the cascade and detach retained receipts.
@@ -651,6 +655,7 @@ async def _install_version_one(db: Any, *, is_postgres: bool) -> None:
         )
 
     await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
+    await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
 
 
 class _FileItemSQLiteConnection:
@@ -681,6 +686,7 @@ async def read_file_page_items(db, source_id: int, page_key: str, *, postgres: b
         ready = await probe.fetchone()
     if not ready:
         await db.execute(_FILE_SYNC_PAGE_ITEMS_DDL)
+    await _mark_sources_needing_rescan(db, is_postgres=is_postgres)
     if postgres:
         rows = await db.fetch(
             "SELECT event_key FROM external_file_sync_page_items WHERE source_id=$1 AND page_key=$2",
