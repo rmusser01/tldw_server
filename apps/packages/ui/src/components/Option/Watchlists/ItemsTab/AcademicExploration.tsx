@@ -98,7 +98,7 @@ function ExplorationDialog({ title, matchId, observationId, close }: Seed & { cl
           onChange={e => { setIntent(e.target.value); clear() }} />
       </label>
       <label className="block">{t("watchlists:radarExplore.direction", "Direction")}
-        <select className={fieldStyle} value={mode} disabled={busy}
+        <select className={fieldStyle + " pr-10"} value={mode} disabled={busy}
           onChange={e => { setMode(e.target.value as ExplorationMode); clear() }}>
           {Object.entries(labels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>

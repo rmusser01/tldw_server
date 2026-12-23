@@ -197,7 +197,7 @@ export function AcademicMonitorEditor({
             <p>{t("watchlists:radar.destination", "Watchlist")} · {target?.name ?? choices.data?.find(w => w.id === monitor?.watchlist_id)?.name ?? `#${monitor?.watchlist_id}`}</p>
           ) : (
             <label className="block">{t("watchlists:radar.destination", "Watchlist")}
-              <select className={fieldStyle} name="destination" required key={choices.data?.length}
+              <select className={fieldStyle + " pr-10"} name="destination" required key={choices.data?.length}
                 defaultValue={watchlistId ?? ""}>
                 <option value="">{choices.isLoading
                   ? t("watchlists:radar.loading", "Loading Watchlists…")

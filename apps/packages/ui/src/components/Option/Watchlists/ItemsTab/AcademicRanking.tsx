@@ -121,7 +121,7 @@ export function useAcademicRanking(id: number, enabled: boolean) {
         {t("watchlists:radarRanking.choose", "Choose a private Research Workspace")}
       </Button> : destinations.workspaces.length ? <select
         aria-label={t("watchlists:radarRanking.workspace", "Private Research Workspace")}
-        className="min-h-10 max-w-full rounded-md border border-border bg-surface px-2"
+        className="min-h-10 max-w-full rounded-md border border-border bg-surface pl-2 pr-10"
         disabled={!!busy} value={workspace} onChange={event => { clear(); setWorkspace(event.target.value) }}>
         <option value="">{t("watchlists:radarRanking.without", "Without workspace titles")}</option>
         {destinations.workspaces.map(w => <option key={w.id} value={w.id}>{w.name || w.id}</option>)}

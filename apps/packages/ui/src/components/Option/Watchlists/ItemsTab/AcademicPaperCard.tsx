@@ -288,7 +288,7 @@ function RadarReading({ watchlistId, updates }: { watchlistId: number | null; up
         ? t("watchlists:radarReading.updates", "Academic updates")
         : t("watchlists:radarReading.papers", "Research Radar")}</h2>
       {choices.length > 1
-        ? <select className="min-h-11 max-w-full rounded-md border border-border bg-surface px-2 text-sm"
+        ? <select className="min-h-11 max-w-full rounded-md border border-border bg-surface pl-2 pr-10 text-sm"
             aria-label={t("watchlists:radarReading.search", "Academic search")} value={selected.id}
             onChange={e => setChoice(e.target.value)}>
             {choices.map(m => <option key={m.id} value={m.id}>{topic(m)} · {m.watchlist_name ?? `#${m.watchlist_id}`}</option>)}

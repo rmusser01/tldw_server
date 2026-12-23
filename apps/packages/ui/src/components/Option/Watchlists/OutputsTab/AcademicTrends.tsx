@@ -65,7 +65,7 @@ function Comparison({ id }: { id: string }) {
     <>
       <label className="flex items-center gap-2 text-sm">
         {t("watchlists:radarTrends.days", "Days per period")}
-        <select className={control} value={days} onChange={e => { setDays(Number(e.target.value)); setOffset(0) }}>
+        <select className={control + " pr-10"} value={days} onChange={e => { setDays(Number(e.target.value)); setOffset(0) }}>
           <option value={7}>7</option><option value={30}>30</option>
         </select>
       </label>
@@ -141,7 +141,7 @@ function TopicPicker({ topics }: { topics: RadarMonitor[] }) {
       {open && <>
         <label className="flex flex-wrap items-center gap-2 text-sm">
           {t("watchlists:radarTrends.topic", "Topic")}
-          <select className={control + " max-w-full"} value={topic.id} onChange={e => setSelected(e.target.value)}>
+          <select className={control + " max-w-full pr-10"} value={topic.id} onChange={e => setSelected(e.target.value)}>
             {topics.map(m => <option key={m.id} value={m.id}>{m.spec.query.text} · #{m.job_id}</option>)}
           </select>
         </label>

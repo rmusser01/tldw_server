@@ -37,7 +37,8 @@ PRD acceptance A3 now asks for one catch-up for the whole gap instead of one per
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
 After a downtime, Radar records the older days as missed and runs one check for the whole gap. Archived Watchlists are skipped quietly and recover when restored. The paper search selector shows Watchlist names.
 Verification: all Radar suites 540 passed, including the PostgreSQL store; Research, scheduler and Workflows 2,948 passed; other Watchlists 1,259 passed with 4 failures that also fail on clean dev (test_legacy_for_user_still_initializes_storage, test_output_with_broken_template and two in test_opml_complete_export); ingestion and Collections 954 passed with 2 failures under machine load that pass when run alone. Bandit and the blocking static suite pass.
-The UI run had 140 passes and one timeout in ResearchRadarRanking, which passed alone (21 of 21). Not checked in a live browser.
+The UI run had 140 passes and one timeout in ResearchRadarRanking, which passed alone (21 of 21).
+Browser check: Chromium against the synthetic rehearsal server, at 1280 and 390 pixels wide. The Briefing tab of a Watchlist with two searches lists "maize · Research" and "wheat · Research". The page always has one Watchlist selected, so that is where users see the selector. The dropdown arrow covered the end of the name, so the Radar dropdowns now reserve room for it. All 136 Radar UI tests pass after that change.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done

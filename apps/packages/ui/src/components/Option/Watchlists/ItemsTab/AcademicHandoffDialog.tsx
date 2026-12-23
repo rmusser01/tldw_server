@@ -197,7 +197,7 @@ function AcademicHandoffDialog({ papers, close }: { papers: Selection[]; close: 
         : !destinations.workspaces.length
           ? <p role="status">{t("watchlists:radarHandoff.empty", "Create a private Research Workspace first.")}</p>
           : <label className="block">{t("watchlists:radarHandoff.destination", "Destination workspace")}
-            <select value={destination} className={fieldStyle} disabled={busy || done} onChange={e => setDestination(e.target.value)}>
+            <select value={destination} className={fieldStyle + " pr-10"} disabled={busy || done} onChange={e => setDestination(e.target.value)}>
               <option value="">{t("watchlists:radarHandoff.choose", "Choose a workspace")}</option>
               {destinations.workspaces.map(w => <option key={w.id} value={w.id}>{w.name || w.id}</option>)}
             </select>
