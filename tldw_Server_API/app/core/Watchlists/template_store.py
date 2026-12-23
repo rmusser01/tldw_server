@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.AuthNZ.settings import is_single_user_mode
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.exceptions import (
     InvalidTemplateFormatError,
@@ -50,6 +51,8 @@ class TemplateRecord:
     composer_schema_version: str | None = None
     composer_sync_hash: str | None = None
     composer_sync_status: str | None = None
+    is_published: bool = False
+    read_only: bool = False
 
 
 @dataclass
@@ -73,7 +76,12 @@ class TemplateVersionNotFoundError(LookupError):
     """Raised when a requested template version does not exist."""
 
 
-def _resolved_dir() -> Path:
+class PublishedTemplateError(PermissionError):
+    """Published templates may only change with a deployment."""
+
+
+def _resolved_dir(owner_id: int | None = None) -> Path:
+    """Keep every file involved in a publication inside the same owner directory."""
     configured = os.getenv("WATCHLIST_TEMPLATE_DIR") or settings.get("WATCHLIST_TEMPLATE_DIR")
     if configured:
         base = Path(configured)
@@ -81,8 +89,15 @@ def _resolved_dir() -> Path:
         base = (
             Path(__file__).resolve().parent.parent.parent.parent / "Config_Files" / "templates" / "watchlists"
         )
+    if not is_single_user_mode():
+        if type(owner_id) is not int or owner_id <= 0:
+            raise InvalidTemplatePathError("A positive template owner ID is required")
+        owners = base.resolve() / ".owners"
+        base = owners / str(owner_id)
+        if owners.is_symlink() or base.is_symlink():
+            raise InvalidTemplatePathError(_TEMPLATE_PATH_ERROR)
     try:
-        base.mkdir(parents=True, exist_ok=True)
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
     except Exception as exc:
         logger.error(f"Failed to ensure watchlist template directory {base}: {exc}")
         raise
@@ -110,11 +125,12 @@ def _assert_within_base(path: Path, base: Path) -> None:
         raise InvalidTemplatePathError(_TEMPLATE_PATH_ERROR) from err
 
 
-def _template_path(name: str, fmt: str) -> Path:
+def _template_path(name: str, fmt: str, base: Path) -> Path:
     """Construct and validate a template file path.
 
     Args:
         name: Template name (sanitized).
+        base: Resolved template directory.
         fmt: Format ("md" or "html").
 
     Returns:
@@ -127,17 +143,17 @@ def _template_path(name: str, fmt: str) -> Path:
     name = _sanitize_name(name)
     fmt = fmt.lower()
     suffix = ".md" if fmt == "md" else ".html"
-    base = _resolved_dir()
     path = base / f"{name}{suffix}"
     _assert_within_base(path, base)
     return path
 
 
-def _meta_path(name: str) -> Path:
+def _meta_path(name: str, base: Path) -> Path:
     """Construct and validate a metadata file path.
 
     Args:
         name: Template name (sanitized).
+        base: Resolved template directory.
 
     Returns:
         Validated path to the .meta.json file within the template directory.
@@ -147,7 +163,6 @@ def _meta_path(name: str) -> Path:
         InvalidTemplatePathError: If the path escapes the base directory.
     """
     name = _sanitize_name(name)
-    base = _resolved_dir()
     path = base / f"{name}.meta.json"
     _assert_within_base(path, base)
     return path
@@ -244,27 +259,25 @@ def _save_metadata(path: Path, metadata: dict[str, Any]) -> None:
     _atomic_write(path, json.dumps(metadata, ensure_ascii=False).encode("utf-8"))
 
 
-def _revision_path(name: str, digest: str) -> Path:
-    base = _resolved_dir()
+def _revision_path(name: str, digest: str, base: Path) -> Path:
     path = base / f".{name}.{digest}.rev"
     _assert_within_base(path, base)
     return path
 
 
-def _stage_body(name: str, data: bytes) -> str:
+def _stage_body(name: str, data: bytes, base: Path) -> str:
     """Readers holding an obsolete index can never open different bytes."""
     digest = hashlib.sha256(data).hexdigest()
-    path = _revision_path(name, digest)
+    path = _revision_path(name, digest, base)
     if not path.is_file():
         _atomic_write(path, data)
     return digest
 
 
-def _template_lock(name: str, *, timeout: float = 60) -> FileLock:
+def _template_lock(name: str, base: Path, *, timeout: float = 60) -> FileLock:
     # Lazy: core.Infrastructure eagerly loads DB_Management code at import.
     from tldw_Server_API.app.core.Infrastructure.distributed_lock import FileLock
 
-    base = _resolved_dir()
     path = base / f".{name}.lock"
     _assert_within_base(path, base)
     return FileLock(path, timeout=timeout)
@@ -535,15 +548,154 @@ _BUILTIN_TEMPLATES: dict[str, tuple[str, str, str]] = {
 _defaults_seeded = False
 
 
+# These additional packaged templates historically lived in the same writable
+# directory as custom files. Never publish the contents of that directory.
+_PUBLISHED_TEMPLATES = {
+    **_BUILTIN_TEMPLATES,
+    "daily_md": ("md", """# {{ title }}
+
+{% for item in items %}
+{{ loop.index }}. {{ item.title }}
+{% endfor %}
+""", None),
+    "grouped_briefing_markdown": ("md", """---
+name: grouped_briefing_markdown
+format: md
+description: Grouped briefing with optional LLM summaries
+---
+
+# {{ title }}
+
+Generated: {{ generated_at }}
+Items: {{ item_count }}{% if has_groups %} | Groups: {{ group_count }}{% endif %}
+
+{% if has_briefing_summary %}
+
+## Executive Summary
+
+{{ briefing_summary }}
+
+---
+
+{% endif %}
+
+{% if has_groups %}
+{% for group in groups %}
+
+## {{ group.name }} ({{ group.item_count }} items)
+
+{% if group.summary %}
+> {{ group.summary }}
+
+{% endif %}
+{% for item in group.items %}
+
+### {{ item.title }}
+
+{{ item.url }}
+
+{% if item.llm_summary is defined and item.llm_summary %}
+{{ item.llm_summary }}
+{% elif item.summary %}
+{{ item.summary }}
+{% endif %}
+
+{% if item.published_at %}- Published: {{ item.published_at }}{% endif %}
+{% if item.tags %}- Tags: {{ item.tags | join(", ") }}{% endif %}
+
+{% endfor %}
+
+---
+
+{% endfor %}
+{% else %}
+{% for item in items %}
+
+## {{ item.title }}
+
+{{ item.url }}
+
+{% if item.llm_summary is defined and item.llm_summary %}
+{{ item.llm_summary }}
+{% elif item.summary %}
+{{ item.summary }}
+{% endif %}
+
+{% if item.published_at %}- Published: {{ item.published_at }}{% endif %}
+{% if item.tags %}- Tags: {{ item.tags | join(", ") }}{% endif %}
+
+---
+
+{% endfor %}
+{% endif %}
+""", None),
+    "reading_digest_suggestions": ("html", """<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>{{ title }}</title>
+  </head>
+  <body>
+    <h1>{{ title }}</h1>
+    <p>Generated at: {{ generated_at }}</p>
+    <h2>Digest items</h2>
+    <ol>
+      {% for item in items %}
+      <li>
+        <a href="{{ item.url }}">{{ item.title }}</a>{% if item.summary %} - {{ item.summary }}{% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+    {% if suggestions %}
+    <h2>Suggested reads</h2>
+    <ol>
+      {% for item in suggestions %}
+      <li>
+        <a href="{{ item.url }}">{{ item.title }}</a>{% if item.summary %} - {{ item.summary }}{% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+    {% endif %}
+  </body>
+</html>
+""", None),
+}
+
+
+def collections_seed_source() -> str:
+    """Identify which catalogue may seed Collections or expose earlier imports."""
+    return "watchlists_templates" if is_single_user_mode() else "watchlists_builtins"
+
+
+def published_templates() -> list[TemplateRecord]:
+    """Build fresh records exclusively from the release catalogue."""
+    return [_published_record(name) for name in sorted(_PUBLISHED_TEMPLATES)]
+
+
+def _published_record(name: str) -> TemplateRecord:
+    fmt, content, description = _PUBLISHED_TEMPLATES[name]
+    return TemplateRecord(
+        name,
+        fmt,
+        content,
+        description,
+        "2026-12-12T00:00:00+00:00",
+        available_versions=[1],
+        is_published=True,
+        read_only=not is_single_user_mode(),
+    )
+
+
 def _seed_defaults() -> None:
     global _defaults_seeded
-    if _defaults_seeded:
+    if not is_single_user_mode() or _defaults_seeded:
         return
     _defaults_seeded = True
-    if not os.access(_resolved_dir(), os.W_OK):
+    base = _resolved_dir()
+    if not os.access(base, os.W_OK):
         return
     for name, (fmt, content, description) in _BUILTIN_TEMPLATES.items():
-        if _meta_path(name).is_file() or _legacy_variants(name):
+        if _meta_path(name, base).is_file() or _legacy_variants(name, base):
             continue
         try:
             save_template(name, fmt, content, description=description)
@@ -553,14 +705,15 @@ def _seed_defaults() -> None:
             logger.warning(f"Failed to seed built-in template {name}: {exc}")
 
 
-def _legacy_variants(name: str) -> list[Path]:
-    variants = [_template_path(name, suffix[1:]) for suffix in sorted(_SUPPORTED_SUFFIXES)]
+def _legacy_variants(name: str, base: Path) -> list[Path]:
+    variants = [_template_path(name, suffix[1:], base) for suffix in sorted(_SUPPORTED_SUFFIXES)]
     return [path for path in variants if path.is_file()]
 
 
 def _current_header(meta: dict[str, Any], legacy: Path | None) -> dict[str, Any]:
     if "current" in meta:
-        return meta["current"]
+        current: dict[str, Any] = meta["current"]
+        return current
     if legacy is None:
         raise ValueError("Missing legacy template body")
     return {
@@ -577,23 +730,23 @@ def _archive_legacy(name: str, meta: dict[str, Any], legacy: Path) -> dict[str, 
     history = _load_history(meta)
     for entry in history:
         data = entry.pop("content").encode("utf-8")
-        entry["body"] = _stage_body(name, data)
-    current["body"] = _stage_body(name, legacy.read_bytes())
+        entry["body"] = _stage_body(name, data, legacy.parent)
+    current["body"] = _stage_body(name, legacy.read_bytes(), legacy.parent)
     return {**meta, "current": current, "history": history}
 
 
-def _read_state(name: str) -> tuple[dict[str, Any], list[Path]]:
-    index = _meta_path(name)
+def _read_state(name: str, base: Path) -> tuple[dict[str, Any], list[Path]]:
+    index = _meta_path(name, base)
     try:
         meta = _load_metadata(index)
     except (OSError, ValueError):
         # Legacy readers could still open the raw template when a sidecar was damaged.
         # The presence of revision bodies makes inferring the committed version unsafe.
-        variants = _legacy_variants(name)
+        variants = _legacy_variants(name, base)
         if variants and not any(index.parent.glob(f".{name}.*.rev")):
             return {}, variants
         raise
-    variants = [] if "current" in meta else _legacy_variants(name)
+    variants = [] if "current" in meta else _legacy_variants(name, base)
     if "current" not in meta and not variants:
         raise TemplateNotFoundError(name)
     if len(variants) == 1 and meta.get("history") and os.access(index.parent, os.W_OK):
@@ -603,11 +756,11 @@ def _read_state(name: str) -> tuple[dict[str, Any], list[Path]]:
         from tldw_Server_API.app.core.Infrastructure.distributed_lock import LockAcquisitionError
 
         try:
-            with _template_lock(name, timeout=0):
+            with _template_lock(name, base, timeout=0):
                 locked_meta = _load_metadata(index)
                 if "current" in locked_meta:
                     return locked_meta, []
-                locked_variants = _legacy_variants(name)
+                locked_variants = _legacy_variants(name, base)
                 if not locked_variants:
                     raise TemplateNotFoundError(name)
                 if len(locked_variants) == 1 and locked_meta.get("history"):
@@ -642,23 +795,26 @@ def _record(
     )
 
 
-def list_templates() -> list[TemplateRecord]:
+def list_templates(*, owner_id: int | None = None) -> list[TemplateRecord]:
     _seed_defaults()
-    directory = _resolved_dir()
+    base = _resolved_dir(owner_id)
+    published = {} if is_single_user_mode() else _PUBLISHED_TEMPLATES
     names = sorted(
         {
             path.name.removesuffix(".meta.json") if path.name.endswith(".meta.json") else path.stem
-            for path in directory.iterdir()
+            for path in base.iterdir()
             if (path.name.endswith(".meta.json") or path.suffix.lower() in _SUPPORTED_SUFFIXES) and path.is_file()
         }
     )
-    records = []
+    records = published_templates() if published else []
     for name in names:
+        if name in published:
+            continue
         try:
-            meta, variants = _read_state(name)
+            meta, variants = _read_state(name, base)
             history = _load_history(meta)
             entry_records = []
-            for path in variants or [None]:
+            for path in variants or (None,):
                 current = _current_header(meta, path)
                 versions = sorted({current["version"], *(e["version"] for e in history)})
                 entry_records.append(_record(name, meta, current, versions, ""))
@@ -668,13 +824,18 @@ def list_templates() -> list[TemplateRecord]:
             logger.warning("Skipping unreadable Watchlist template {}: {}", name, exc)
             continue
         records.extend(entry_records)
-    return records
+    return sorted(records, key=lambda rec: rec.name)
 
 
-def load_template(name: str, *, version: int | None = None) -> TemplateRecord:
+def load_template(name: str, *, version: int | None = None, owner_id: int | None = None) -> TemplateRecord:
     _seed_defaults()
     name = _sanitize_name(name)
-    meta, variants = _read_state(name)
+    if not is_single_user_mode() and name in _PUBLISHED_TEMPLATES:
+        if version is not None and version != 1:
+            raise TemplateVersionNotFoundError(f"{name}:{version}")
+        return _published_record(name)
+    base = _resolved_dir(owner_id)
+    meta, variants = _read_state(name, base)
     legacy = variants[0] if variants else None
     try:
         current = _current_header(meta, legacy)
@@ -689,11 +850,11 @@ def load_template(name: str, *, version: int | None = None) -> TemplateRecord:
     if legacy is not None and "content" in selected:
         content = selected["content"]
     else:
-        path = legacy if legacy is not None else _revision_path(name, selected["body"])
+        path = legacy if legacy is not None else _revision_path(name, selected["body"], base)
         try:
             content = path.read_bytes().decode("utf-8")
         except FileNotFoundError as exc:
-            if legacy is not None or _load_metadata(_meta_path(name)) != meta:
+            if legacy is not None or _load_metadata(_meta_path(name, base)) != meta:
                 raise TemplateNotFoundError(name) from exc
             raise
     return _record(name, meta, selected, sorted(versions), content)
@@ -724,6 +885,7 @@ def save_template(
     fmt: str,
     content: str,
     *,
+    owner_id: int | None = None,
     description: str | None = None,
     overwrite: bool = False,
     composer_ast: dict[str, Any] | None = None,
@@ -735,11 +897,14 @@ def save_template(
     fmt = fmt.lower()
     if fmt not in {"md", "html"}:
         raise InvalidTemplateFormatError(_INVALID_TEMPLATE_FORMAT_ERROR)
-    with _template_lock(name):
-        meta_path = _meta_path(name)
+    if not is_single_user_mode() and name in _PUBLISHED_TEMPLATES:
+        raise PublishedTemplateError(name)
+    base = _resolved_dir(owner_id)
+    with _template_lock(name, base):
+        meta_path = _meta_path(name, base)
         existing_meta = _load_metadata(meta_path)
         indexed = "current" in existing_meta
-        variants = [] if indexed else _legacy_variants(name)
+        variants = [] if indexed else _legacy_variants(name, base)
         if (indexed or variants) and not overwrite:
             raise TemplateExistsError(name)
 
@@ -769,15 +934,19 @@ def save_template(
                 existing_meta, composer_ast, composer_schema_version, composer_sync_hash, composer_sync_status
             ),
         }
-        header["body"] = _stage_body(name, content.encode("utf-8"))
+        header["body"] = _stage_body(name, content.encode("utf-8"), base)
         _save_metadata(meta_path, metadata)
         return _record(name, metadata, header, sorted({*history, next_version}), content)
 
 
-def list_template_versions(name: str) -> list[TemplateVersionRecord]:
+def list_template_versions(name: str, *, owner_id: int | None = None) -> list[TemplateVersionRecord]:
     _seed_defaults()
     name = _sanitize_name(name)
-    meta, variants = _read_state(name)
+    if not is_single_user_mode() and name in _PUBLISHED_TEMPLATES:
+        record = _published_record(name)
+        return [TemplateVersionRecord(1, record.format, record.description, record.updated_at, True)]
+    base = _resolved_dir(owner_id)
+    meta, variants = _read_state(name, base)
     try:
         current = _current_header(meta, variants[0] if variants else None)
     except FileNotFoundError as exc:
@@ -796,17 +965,19 @@ def list_template_versions(name: str) -> list[TemplateVersionRecord]:
     ]
 
 
-def delete_template(name: str) -> None:
+def delete_template(name: str, *, owner_id: int | None = None) -> None:
     name = _sanitize_name(name)
-    with _template_lock(name):
-        variants = _legacy_variants(name)
-        meta_path = _meta_path(name)
+    if not is_single_user_mode() and name in _PUBLISHED_TEMPLATES:
+        raise PublishedTemplateError(name)
+    base = _resolved_dir(owner_id)
+    with _template_lock(name, base):
+        variants = _legacy_variants(name, base)
+        meta_path = _meta_path(name, base)
         if not variants and "current" not in _load_metadata(meta_path):
             raise TemplateNotFoundError(name)
         for legacy in variants:
             legacy.unlink()
         meta_path.unlink(missing_ok=True)
-        base = _resolved_dir()
         for path in base.glob(f".{name}.*.rev"):
             _assert_within_base(path, base)
             path.unlink()

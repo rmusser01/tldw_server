@@ -12,6 +12,12 @@ curl -X GET "$BASE/api/v1/jobs/stats?domain=chatbooks&queue=default" \
   -H "Accept: application/json"
 ```
 
+## Active SLA breaches
+
+`GET /api/v1/jobs/sla/breaches` accepts optional `domain`, `queue` and `job_type` filters. Domain-scoped administrators must provide their permitted domain. Jobs appear oldest first, with the job ID breaking ties.
+
+Only enabled policies matching all three fields apply. A queued job accumulates `queue_latency` until acquisition. A processing job keeps its wait at acquisition and can also breach `duration` since start (or acquisition if no valid start exists). Each threshold is strict. The report rounds elapsed seconds to one decimal place after comparing them, so a small overrun can display the same value as the limit.
+
 ## Prune (destructive; use dry run first)
 
 Preview deletion of completed/failed/cancelled jobs older than 30 days for a scoped queue:

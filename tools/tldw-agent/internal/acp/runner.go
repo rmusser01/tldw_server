@@ -64,6 +64,7 @@ type sessionPromptOperation struct {
 	cancel            context.CancelFunc
 	done              chan struct{}
 	nativeRelayClosed bool
+	stop              chan json.RawMessage
 }
 
 func (s *Session) currentPrompt() *sessionPromptOperation {
@@ -80,20 +81,23 @@ func (s *Session) cancelPrompt() {
 	}
 }
 
-func (s *Session) cancelPromptMatching(attemptID string, generation int64) bool {
+// Queue Stop on the active prompt, never on the shared upstream reader.
+// Holding promptMu makes claiming a stop atomic with matching the attempt.
+func (s *Session) stopPrompt(params sessionPromptParams, raw json.RawMessage) {
 	s.promptMu.Lock()
 	defer s.promptMu.Unlock()
-	if s.activePrompt == nil {
-		return false
+	op := s.activePrompt
+	if s.closed || op == nil || op.nativeRelayClosed || op.ctx.Err() != nil {
+		return
 	}
-	if generation > 0 && s.activePrompt.generation != generation {
-		return false
+	if params.Generation > 0 && op.generation != params.Generation {
+		return
 	}
-	if attemptID != "" && s.activePrompt.attemptID != "" && s.activePrompt.attemptID != attemptID {
-		return false
+	if params.AttemptID != "" && op.attemptID != "" && op.attemptID != params.AttemptID {
+		return
 	}
-	s.activePrompt.cancel()
-	return true
+	op.stop <- raw
+	op.cancel()
 }
 
 // Linearize the last authority check with the synchronous local effect. Never
@@ -292,6 +296,19 @@ func (r *Runner) handleSessionNew(msg *RPCMessage) (*RPCResponse, error) {
 		return NewErrorResponse(msg.ID, ErrInternal, err.Error()), nil
 	}
 
+	// During bootstrap the child is not yet in the session map. Tie it to
+	// the upstream transport until shutdown can find it by session ID.
+	owner := r.upstream.lifetime
+	stop := context.AfterFunc(owner, func() { downstream.markClosed(ErrConnectionClosed) })
+	published := false
+	defer func() {
+		stop()
+		if !published {
+			downstream.markClosed(ErrConnectionClosed)
+			r.terminateProcess(cmd)
+		}
+	}()
+
 	runErr := make(chan error, 1)
 	session := &Session{
 		downstream:  downstream,
@@ -331,16 +348,14 @@ func (r *Runner) handleSessionNew(msg *RPCMessage) (*RPCResponse, error) {
 		},
 	}
 
-	initCtx, initCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	initCtx, initCancel := context.WithTimeout(owner, 30*time.Second)
 	defer initCancel()
 	initResp, err := downstream.Call(initCtx, "initialize", initParams)
 	if err != nil {
-		r.terminateProcess(cmd)
 		downstream.markClosed(err)
 		return NewErrorResponse(msg.ID, ErrInternal, fmt.Sprintf("downstream initialize failed: %v", err)), nil
 	}
 	if initResp != nil && initResp.Error != nil {
-		r.terminateProcess(cmd)
 		return &RPCResponse{JSONRPC: JSONRPCVersion, ID: msg.ID, Error: initResp.Error}, nil
 	}
 	if initResp != nil && initResp.Result != nil {
@@ -352,21 +367,18 @@ func (r *Runner) handleSessionNew(msg *RPCMessage) (*RPCResponse, error) {
 
 	if !r.promptOnly {
 		if err := validateSessionNewMCPTransports(msg.Params, session.capabilities); err != nil {
-			r.terminateProcess(cmd)
 			return NewErrorResponse(msg.ID, ErrInvalidParams, err.Error()), nil
 		}
 		downstreamParams, err = stripSessionRoutingParams(msg.Params)
 		if err != nil {
-			r.terminateProcess(cmd)
 			return NewErrorResponse(msg.ID, ErrInvalidParams, "invalid session/new params"), nil
 		}
 	}
 
-	newCtx, newCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	newCtx, newCancel := context.WithTimeout(owner, 30*time.Second)
 	defer newCancel()
 	resp, err := downstream.CallRaw(newCtx, "session/new", downstreamParams)
 	if err != nil {
-		r.terminateProcess(cmd)
 		downstream.markClosed(err)
 		return NewErrorResponse(msg.ID, ErrInternal, fmt.Sprintf("downstream session/new failed: %v", err)), nil
 	}
@@ -386,7 +398,12 @@ func (r *Runner) handleSessionNew(msg *RPCMessage) (*RPCResponse, error) {
 
 	session.id = sessionResult.SessionID
 	r.sessionsMu.Lock()
+	if owner.Err() != nil {
+		r.sessionsMu.Unlock()
+		return nil, ErrConnectionClosed
+	}
 	r.sessions[session.id] = session
+	published = true
 	r.sessionsMu.Unlock()
 	go r.watchSession(session.id, runErr)
 
@@ -459,60 +476,45 @@ func (r *Runner) handleSessionPrompt(msg *RPCMessage) (*RPCResponse, error) {
 	} else if gen > session.nextGen {
 		session.nextGen = gen
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(r.upstream.lifetime)
 	operation := &sessionPromptOperation{
 		attemptID:  params.AttemptID,
 		generation: gen,
 		ctx:        ctx,
 		cancel:     cancel,
 		done:       make(chan struct{}),
+		stop:       make(chan json.RawMessage, 1),
 	}
 	session.activePrompt = operation
 	session.promptMu.Unlock()
-	go func() {
-		defer func() {
-			operation.cancel()
-			session.promptMu.Lock()
-			if session.activePrompt == operation {
-				session.activePrompt = nil
-			}
-			close(operation.done)
-			session.promptMu.Unlock()
-		}()
-		// Stop cancels permission waits, while the real downstream response/EOF
-		// determines settlement and therefore successor admission.
-		resp, err := session.downstream.callRaw(context.Background(), "session/prompt", msg.Params, func() {
-			session.promptMu.Lock()
-			if session.activePrompt == operation {
-				operation.nativeRelayClosed = true
-			}
-			session.promptMu.Unlock()
-		})
-		var response *RPCResponse
-		if err != nil || resp == nil {
-			response = NewErrorResponse(msg.ID, ErrInternal, fmt.Sprintf("downstream session/prompt failed: %v", err))
-		} else if resp.Error != nil {
-			response = &RPCResponse{JSONRPC: JSONRPCVersion, ID: msg.ID, Error: resp.Error}
-		} else {
-			response = NewResultResponse(msg.ID, json.RawMessage(resp.Result))
-		}
-		_ = r.upstream.SendResponse(response)
+	defer func() {
+		operation.cancel()
+		session.promptMu.Lock()
+		session.activePrompt = nil
+		close(operation.done)
+		session.promptMu.Unlock()
 	}()
-	return nil, nil
+	// Conn already runs this handler in a bounded worker. Stop cancels
+	// permission waits, while the downstream response/EOF admits a successor.
+	resp, err := session.downstream.callWithStop(r.upstream.lifetime, "session/prompt", msg.Params, func() {
+		session.promptMu.Lock()
+		operation.nativeRelayClosed = true
+		session.promptMu.Unlock()
+	}, operation.stop)
+	if err != nil || resp == nil {
+		return NewErrorResponse(msg.ID, ErrInternal, fmt.Sprintf("downstream session/prompt failed: %v", err)), nil
+	}
+	if resp.Error != nil {
+		return &RPCResponse{JSONRPC: JSONRPCVersion, ID: msg.ID, Error: resp.Error}, nil
+	}
+	return NewResultResponse(msg.ID, json.RawMessage(resp.Result)), nil
 }
 
 func (r *Runner) handleSessionCancel(msg *RPCMessage) (*RPCResponse, error) {
 	var params sessionPromptParams
 	if err := json.Unmarshal(msg.Params, &params); err == nil {
 		if session := r.getSession(params.SessionID); session != nil {
-			if params.Generation > 0 || params.AttemptID != "" {
-				if session.cancelPromptMatching(params.AttemptID, params.Generation) {
-					_ = session.downstream.NotifyRaw("session/cancel", msg.Params)
-				}
-			} else {
-				session.cancelPrompt()
-				_ = session.downstream.NotifyRaw("session/cancel", msg.Params)
-			}
+			session.stopPrompt(params, msg.Params)
 		}
 	}
 

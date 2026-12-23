@@ -4,12 +4,20 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from tldw_Server_API.app.api.v1.API_Deps import vector_store_deps
 from tldw_Server_API.app.main import app
 from tldw_Server_API.app.core.AuthNZ.User_DB_Handling import User, get_request_user
 
 
 @pytest.fixture(autouse=True)
 def testing_env(monkeypatch, tmp_path):
+    from tldw_Server_API.app.api.v1.endpoints import vector_stores_openai as routes
+
+    def selection(_db, *, media_ids, **_kwargs):
+        rows = [{"id": mid, "title": "T", "content": "dummy text"} for mid in media_ids]
+        return types.SimpleNamespace(count=lambda: len(rows), pages=lambda: iter([rows]))
+
+    monkeypatch.setattr(routes, "MediaImportSelection", selection)
     os.environ['TESTING']='true'
     from tldw_Server_API.app.core import config as cfg
     monkeypatch.setitem(cfg.settings, 'USER_DB_BASE_DIR', tmp_path)
@@ -55,7 +63,7 @@ def client(monkeypatch):
     async def fake_adapter_for_user(user, embedding_dim):
         fake.config.embedding_dim = embedding_dim
         return fake
-    monkeypatch.setattr(vs, '_adapter_for_user', fake_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fake_adapter_for_user)
     async def fake_create_embeddings_batch(texts, provider, model_id=None, **kwargs):
         return [[0.0]*fake.config.embedding_dim for _ in texts]
     monkeypatch.setattr(vs, 'create_embeddings_batch_async', fake_create_embeddings_batch)
@@ -63,7 +71,7 @@ def client(monkeypatch):
     # Stub Chunker to produce desired number of chunks regardless of method
     class StubChunker:
         def __init__(self, *a, **k): pass
-        def chunk_text(self, text, method=None, max_size=None, overlap=None):
+        def chunk_text_generator(self, text, method=None, max_size=None, overlap=None):
             # pretend to create 3 chunks
             return ['c1','c2','c3']
     monkeypatch.setattr("tldw_Server_API.app.core.Chunking.chunker.Chunker", StubChunker)
@@ -76,12 +84,8 @@ def client(monkeypatch):
 
 
 def test_tokens_method_flow(client, monkeypatch):
-    # Fake DB returning one media item
-    class FakeDB:
-        def get_media_by_id(self, mid, include_deleted=False, include_trash=False):
-            return {'id': mid, 'title': 'T', 'content': 'dummy text'}
     from tldw_Server_API.app.api.v1.endpoints.vector_stores_openai import get_media_db_for_user
-    app.dependency_overrides[get_media_db_for_user] = lambda: FakeDB()
+    app.dependency_overrides[get_media_db_for_user] = lambda: object()
 
     store = client.post('/api/v1/vector_stores', json={'name':'TokStore','dimensions':32}).json()
     body = {
@@ -95,12 +99,8 @@ def test_tokens_method_flow(client, monkeypatch):
 
 
 def test_semantic_method_flow(client):
-    # Same as tokens; chunker stub returns 3 chunks
-    class FakeDB:
-        def get_media_by_id(self, mid, include_deleted=False, include_trash=False):
-            return {'id': mid, 'title': 'T', 'content': 'dummy text'}
     from tldw_Server_API.app.api.v1.endpoints.vector_stores_openai import get_media_db_for_user
-    app.dependency_overrides[get_media_db_for_user] = lambda: FakeDB()
+    app.dependency_overrides[get_media_db_for_user] = lambda: object()
 
     store = client.post('/api/v1/vector_stores', json={'name':'SemStore','dimensions':32}).json()
     body = {
@@ -132,7 +132,7 @@ async def test_create_from_media_sanitizes_embedding_failure(monkeypatch):
         def __init__(self, *args, **kwargs):
             pass
 
-        def chunk_text(self, text, method=None, max_size=None, overlap=None):
+        def chunk_text_generator(self, text, method=None, max_size=None, overlap=None):
             return ["c1", "c2", "c3"]
 
     async def exploding_embeddings(_texts, _provider, _model_id, **_kwargs):
@@ -145,9 +145,8 @@ async def test_create_from_media_sanitizes_embedding_failure(monkeypatch):
         return fake_adapter
 
     monkeypatch.setattr("tldw_Server_API.app.core.Chunking.chunker.Chunker", StubChunker)
-    monkeypatch.setattr(vs, "_get_adapter_for_user", fake_get_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fake_get_adapter_for_user)
     monkeypatch.setattr(vs, "_get_embeddings_fn", lambda: exploding_embeddings)
-    monkeypatch.setattr(vs, "get_media_by_id", lambda _db, mid: {"id": mid, "title": "T", "content": "dummy text"})
     monkeypatch.setattr(vs, "_allowed_providers", lambda: None)
     monkeypatch.setattr(vs, "_allowed_models", lambda: None)
     monkeypatch.setattr(vs, "_count_tokens", lambda _text, _model_id: 1)
@@ -236,7 +235,7 @@ async def test_vector_stores_health_sanitizes_adapter_failure(monkeypatch):
     async def fake_get_adapter_for_user(_user, _embedding_dim):
         return FakeAdapter()
 
-    monkeypatch.setattr(vs, "_get_adapter_for_user", fake_get_adapter_for_user)
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fake_get_adapter_for_user)
     user = User(id=1, username="tester", email="t@e.com", is_active=True, is_admin=True)
 
     response = await vs.vector_stores_health(current_user=user)
@@ -263,7 +262,7 @@ async def _create_from_media_refused(monkeypatch, embedding_config, update_batch
         def __init__(self, *args, **kwargs):
             pass
 
-        def chunk_text(self, text, method=None, max_size=None, overlap=None):
+        def chunk_text_generator(self, text, method=None, max_size=None, overlap=None):
             return ["c1"]
 
     async def fake_get_adapter_for_user(_user, embedding_dim):
@@ -273,8 +272,7 @@ async def _create_from_media_refused(monkeypatch, embedding_config, update_batch
     updates = []
     monkeypatch.setitem(cfg.settings, "EMBEDDING_CONFIG", embedding_config)
     monkeypatch.setattr("tldw_Server_API.app.core.Chunking.chunker.Chunker", StubChunker)
-    monkeypatch.setattr(vs, "_get_adapter_for_user", fake_get_adapter_for_user)
-    monkeypatch.setattr(vs, "get_media_by_id", lambda _db, mid: {"id": mid, "title": "T", "content": "dummy text"})
+    monkeypatch.setattr(vector_store_deps, "get_adapter_for_user", fake_get_adapter_for_user)
     monkeypatch.setattr(vs, "_allowed_providers", lambda: None)
     monkeypatch.setattr(vs, "_allowed_models", lambda: None)
     monkeypatch.setattr(vs, "_count_tokens", lambda _text, _model_id: 1)

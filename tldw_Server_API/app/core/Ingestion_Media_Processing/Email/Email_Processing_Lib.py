@@ -1088,7 +1088,7 @@ def process_pst_bytes(
                         # than the recipient convenience methods available in some builds.
                         raw_headers = _get(msg, ["get_transport_headers", "transport_headers"]) or ""
                         headers = BytesParser(policy=policy.default).parsebytes(
-                            raw_headers.encode("utf-8"), headersonly=True,
+                            str(raw_headers).encode("utf-8"), headersonly=True,
                         )
                         # Recipients
                         recipients_to: list[str] = []

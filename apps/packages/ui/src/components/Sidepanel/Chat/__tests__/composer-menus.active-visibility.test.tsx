@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { SlashCommandMenu } from "../SlashCommandMenu"
 import { MentionsMenu } from "../MentionsMenu"
@@ -74,27 +74,34 @@ describe("composer menu active-option visibility", () => {
     }
   )
 
-  it("reveals the selected tab after keyboard navigation wraps to the last tab", () => {
-    render(
+  it("reveals the selected tab when the textarea changes the active index", () => {
+    const groupedTabs = [{
+      category: "example.com",
+      items: items.map((item, index) => ({
+        id: index,
+        title: item.label,
+        url: "https://example.com/" + index
+      }))
+    }]
+    const menu = (activeIndex: number) => (
       <MentionsDropdown
         show
-        tabs={items.map((item, index) => ({
-          id: index,
-          title: item.label,
-          url: "https://example.com/" + index
-        }))}
+        groupedTabs={groupedTabs}
+        activeIndex={activeIndex}
+        listboxId="tab-visibility-under-test"
         mentionPosition={{ start: 0, end: 1, query: "" }}
-        textareaRef={{ current: null }}
         onSelectTab={vi.fn()}
+        onActiveIndexChange={vi.fn()}
         onClose={vi.fn()}
         refetchTabs={async () => {}}
         onMentionsOpen={async () => {}}
       />
     )
+    const view = render(menu(0))
     visible.mockClear()
-    fireEvent.keyDown(document, { key: "ArrowUp" })
+    view.rerender(menu(11))
     expect(visible.mock.contexts).toContain(
-      screen.getByText("Item 11").closest("button")
+      screen.getByRole("option", { name: "Item 11" })
     )
   })
 })
