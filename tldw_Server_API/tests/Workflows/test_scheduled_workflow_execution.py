@@ -503,7 +503,8 @@ async def test_virtual_key_minted_after_both_queues(service, owned_db, virtual_k
         "ttl_minutes": 2, "schedule_id": sid,
     })]
     assert seen == [{"jwt": "scheduled-canary-1200"}]
-    assert rid not in WorkflowEngine._RUN_SECRETS
+    # The engine reports success before it drops the run's in-memory secret.
+    await wait_for(lambda: rid not in WorkflowEngine._RUN_SECRETS)
     assert json.dumps(payload) == original
     assert "scheduled-canary-" not in repr((result, owned_db.get_run(rid), owned_db.get_events(rid)))
 

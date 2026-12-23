@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -233,15 +234,15 @@ def test_delete_acp_schedule(scheduler):
 # 5. _load_all() routes ACP schedules to _add_acp_job
 # ---------------------------------------------------------------------------
 
-def test_list_registered_schedules_falls_back_to_list_schedules(monkeypatch):
-    """Older/test scheduler DB handles may not expose list_all_schedules."""
+def test_list_registered_schedules_reads_every_owner(monkeypatch):
+    """Registration reads schedules for every tenant and owner in the store."""
     svc = workflows_scheduler_mod._WFRecurringScheduler()
     acp_schedule = WorkflowSchedule(
-        id="legacy-acp-1",
+        id="acp-1",
         tenant_id="default",
         user_id="7",
         workflow_id=None,
-        name="legacy acp schedule",
+        name="acp schedule",
         cron="0 9 * * *",
         timezone="UTC",
         inputs_json="{}",
@@ -253,7 +254,7 @@ def test_list_registered_schedules_falls_back_to_list_schedules(monkeypatch):
         misfire_grace_sec=0,
         coalesce=True,
         jitter_sec=0,
-        acp_config_json='{"prompt": "legacy"}',
+        acp_config_json='{"prompt": "hello"}',
         last_run_at=None,
         next_run_at=None,
         last_status=None,
@@ -265,19 +266,17 @@ def test_list_registered_schedules_falls_back_to_list_schedules(monkeypatch):
         def __init__(self):
             self.calls: list[dict[str, Any]] = []
 
-        def list_schedules(self, **kwargs):
+        def list_all_schedules(self, **kwargs):
             self.calls.append(kwargs)
             return [acp_schedule]
 
     fake_db = FakeDB()
-    monkeypatch.setattr(svc, "_get_db", lambda _uid: fake_db)
+    monkeypatch.setattr(svc, "_existing_schedule_store", lambda _uid: nullcontext(fake_db))
 
     schedules = svc._list_registered_schedules(7)
 
     assert schedules == [acp_schedule]
-    assert fake_db.calls == [
-        {"tenant_id": "default", "user_id": None, "limit": 1000, "offset": 0}
-    ]
+    assert fake_db.calls == [{"user_id": None, "limit": 1000, "offset": 0}]
 
 
 @pytest.mark.asyncio
@@ -313,10 +312,10 @@ async def test_load_all_routes_acp_to_add_acp_job(monkeypatch, tmp_path):
     )
 
     class FakeDB:
-        def list_schedules(self, **kwargs):
+        def list_all_schedules(self, **kwargs):
             return [acp_schedule]
 
-    monkeypatch.setattr(svc, "_get_db", lambda uid: FakeDB())
+    monkeypatch.setattr(svc, "_existing_schedule_store", lambda uid: nullcontext(FakeDB()))
     monkeypatch.setattr(
         workflows_scheduler_mod.DatabasePaths,
         "get_user_db_base_dir",
@@ -376,10 +375,10 @@ async def test_load_all_routes_workflow_to_add_job(monkeypatch, tmp_path):
     )
 
     class FakeDB:
-        def list_schedules(self, **kwargs):
+        def list_all_schedules(self, **kwargs):
             return [workflow_schedule]
 
-    monkeypatch.setattr(svc, "_get_db", lambda uid: FakeDB())
+    monkeypatch.setattr(svc, "_existing_schedule_store", lambda uid: nullcontext(FakeDB()))
     monkeypatch.setattr(
         workflows_scheduler_mod.DatabasePaths,
         "get_user_db_base_dir",
@@ -757,10 +756,10 @@ async def test_rescan_routes_acp_schedules(monkeypatch, tmp_path):
     )
 
     class FakeDB:
-        def list_schedules(self, **kwargs):
+        def list_all_schedules(self, **kwargs):
             return [acp_schedule]
 
-    monkeypatch.setattr(svc, "_get_db", lambda uid: FakeDB())
+    monkeypatch.setattr(svc, "_existing_schedule_store", lambda uid: nullcontext(FakeDB()))
     monkeypatch.setattr(
         workflows_scheduler_mod.DatabasePaths,
         "get_user_db_base_dir",
