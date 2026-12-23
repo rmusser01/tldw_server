@@ -4,7 +4,7 @@ import { ResearchWorkspaceRouteGate } from "@/components/Option/ResearchWorkspac
 const OptionResearchWorkspace = () => {
   return (
     <OptionLayout>
-      <div className="flex h-full min-h-0 w-full flex-1 overflow-hidden">
+      <div className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden">
         <ResearchWorkspaceRouteGate />
       </div>
     </OptionLayout>
