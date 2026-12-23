@@ -43,14 +43,15 @@ async def test_two_missed_days_and_rate_limit_preserve_late_results(scenario, pu
     limited = Mock(side_effect=ThirdPartyHTTPStatusError(429, retry_after="3600"))
     with monkeypatch.context() as provider:
         provider.setattr(OpenAlex, "fetch_json_checked", limited)
-        for count, day in enumerate(("03", "04"), start=1):
-            slot = scheduled(row, day) | {"trigger": "catchup"}
-            await research_radar_health.check_health(db)
-            await research_radar_health.check_health(db)
-            assert submit.await_count == count
-            assert submit.await_args.args[-1] == store.get(row["id"])["health"]["overdue"]["slot"] == slot["slot"]
-            check = await radar.execute(db, job, slot)
-            assert check["providers"]["openalex"]["status"] == "rate_limited"
+        await research_radar_health.check_health(db)
+        await research_radar_health.check_health(db)
+        submit.assert_awaited_once()
+        health = store.get(row["id"])["health"]
+        # Each missed day is reported once. One catch-up covers both.
+        assert (health["missed"]["slot"], health["overdue"]["slot"]) == ("2026-10-03", "2026-10-04")
+        assert submit.await_args.args[-1] == "2026-10-04"
+        check = await radar.execute(db, job, scheduled(row, "04") | {"trigger": "catchup"})
+        assert check["providers"]["openalex"]["status"] == "rate_limited"
         publication.assert_not_awaited()
         monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, 5, 7, 30, tzinfo=timezone.utc))
         partial = await radar.execute(db, job, scheduled(row, "05"))

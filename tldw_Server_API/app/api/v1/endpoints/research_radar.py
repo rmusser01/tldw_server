@@ -13,6 +13,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
+from tldw_Server_API.app.api.v1.API_Deps import storage_quota_guard
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     RequirePermission,
     User,
@@ -29,7 +30,6 @@ from tldw_Server_API.app.api.v1.API_Deps.content_org_deps import select_content_
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.API_Deps.jobs_deps import try_get_job_manager
 from tldw_Server_API.app.api.v1.API_Deps.personalization_deps import get_usage_event_logger
-from tldw_Server_API.app.api.v1.API_Deps.storage_quota_guard import guard_storage_quota
 from tldw_Server_API.app.api.v1.API_Deps.Watchlists_DB_Deps import get_watchlists_db_for_user
 from tldw_Server_API.app.api.v1.schemas.research_radar_schemas import (
     AcademicMatchDetail,
@@ -430,7 +430,7 @@ async def _check_download_storage(
 ) -> None:
     """Keep attachment-only recovery available after a completed download fills storage."""
     if payload.confirm_full_text:
-        await guard_storage_quota(request, response, current_user)
+        await storage_quota_guard.guard_storage_quota(request, response, current_user)
         await _storage_limit(response, principal, x_tldw_org_id, org_id)
 
 

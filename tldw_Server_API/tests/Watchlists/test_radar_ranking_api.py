@@ -10,6 +10,7 @@ from tldw_Server_API.app.api.v1.API_Deps import auth_deps
 from tldw_Server_API.app.api.v1.endpoints import research_radar as routes
 from tldw_Server_API.app.core.DB_Management.research_radar import RadarStore
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
+from tldw_Server_API.app.core.Watchlists import academic_handoff
 from tldw_Server_API.tests.Watchlists.test_radar_api import API
 from tldw_Server_API.tests.Watchlists.test_radar_api import client as client
 from tldw_Server_API.tests.Watchlists.test_radar_exploration_api import STALE
@@ -26,9 +27,7 @@ def updates(client, catalog, monkeypatch):
     db, monitor, _ = catalog
     app = client.app
     app.state.permissions = ["media.read"]
-    monkeypatch.setattr(
-        routes.academic_handoff, "_media_allowed", lambda owner, **kw: "media.read" in app.state.permissions
-    )
+    monkeypatch.setattr(academic_handoff, "_media_allowed", lambda owner, **kw: "media.read" in app.state.permissions)
 
     async def principal(request: Request):
         request.state._api_key_scope = app.state.scope

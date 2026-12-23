@@ -11,9 +11,9 @@ from uuid import uuid4
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.config_sections.research_radar import radar_on
 from tldw_Server_API.app.core.DB_Management.research_radar import radar_activity
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
-from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Utils.radar_card_config import settings
 from tldw_Server_API.app.services.lifecycle_worker_specs import (
     ShutdownPhase,
@@ -26,7 +26,7 @@ from tldw_Server_API.app.services.startup_cleanup_workers import maintenance_wor
 
 def _configured() -> bool:
     """Load no card machinery until Radar is on and an operator has named a model."""
-    if not env_flag_enabled("RESEARCH_RADAR_ENABLED", default=True) or not all(settings().values()):
+    if not radar_on() or not all(settings().values()):
         return False
     from tldw_Server_API.app.core.Watchlists import academic_monitor
 

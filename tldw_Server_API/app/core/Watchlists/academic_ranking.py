@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 from loguru import logger
 
+from ..config_sections import research_radar as radar_settings
 from . import academic_handoff, academic_monitor, academic_workspace
 
 if TYPE_CHECKING:
@@ -22,10 +22,10 @@ TOP = 10
 
 def _model() -> str:
     """Only an operator-chosen local Hugging Face model can receive titles."""
-    model = os.getenv("RESEARCH_RADAR_RANKING_MODEL", "").strip()
+    model = radar_settings.ranking_model()
     if (
         academic_monitor.enabled()
-        and os.getenv("RESEARCH_RADAR_RANKING_ENABLED", "").lower() in {"true", "on", "yes", "1"}
+        and radar_settings.ranking_on()
         and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,95}(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,95})?", model)
     ):
         return model

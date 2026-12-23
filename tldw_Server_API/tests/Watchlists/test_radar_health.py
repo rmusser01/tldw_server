@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -74,15 +74,17 @@ async def test_missed_once_and_manual_does_not_clear(scenario, monkeypatch):
     assert store.get(row["id"])["next_run_at"] == "2026-10-04T07:30:00+00:00"
 
 
-@pytest.mark.parametrize(("day", "briefed"), [(3, True), (4, False)])
-async def test_recovery_on_the_same_day_still_publishes_that_days_briefing(scenario, monkeypatch, queue, day, briefed):
+@pytest.mark.parametrize(("day", "hour", "briefed"), [(3, 23, True), (4, 1, False)])
+async def test_recovery_on_the_same_day_still_publishes_that_days_briefing(
+    scenario, monkeypatch, queue, day, hour, briefed
+):
     """An interrupted run or a clash with Check now must not cost the reader the day's briefing."""
     db, store, row, _ = scenario
     await radar.check_now(db, row["job_id"], "baseline")
     core = queue.core
     publish = AsyncMock()
     monkeypatch.setattr(radar, "publish_selection", publish)
-    monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, day, 23, tzinfo=timezone.utc))
+    monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, day, hour, tzinfo=timezone.utc))
     await research_radar_health.check_health(db)
     occurrence = core.submit.await_args.kwargs["payload"]["radar_occurrence"]
     assert occurrence["slot"] == "2026-10-03"
@@ -102,10 +104,12 @@ async def test_delayed_worker_cannot_skip_an_earlier_slot(scenario, monkeypatch)
     assert first["providers"]["openalex"]["end"] == "2026-10-03"
     assert first["occurrence"]["scheduled_for"] == "2026-10-03T07:30:00+00:00"
     assert store.get(row["id"])["next_run_at"] == "2026-10-04T07:30:00+00:00"
+    # Only the health check may skip a slot, and it records the skip.
     submit = AsyncMock()
     monkeypatch.setattr(research_radar_health, "submit_catchup", submit)
     await research_radar_health.check_health(db)
-    assert submit.await_args.args[-1] == "2026-10-04"
+    assert submit.await_args.args[-1] == "2026-10-05"
+    assert store.get(row["id"])["health"]["missed"]["slot"] == "2026-10-04"
 
 
 @pytest.mark.parametrize("outcome", ["cancelled", "exhausted"])
@@ -242,3 +246,55 @@ async def test_a_sweep_opens_no_store_without_radar_work(monkeypatch, tmp_path):
     await asyncio.wait_for(research_radar_health.run_health_worker(stop), timeout=5)
     assert opened == []
     restore.assert_not_awaited()
+
+
+async def test_a_long_downtime_collects_once_and_records_the_skipped_days(scenario, monkeypatch, queue):
+    """Replaying every missed day would delay today's briefing and repeat the same searches."""
+    db, store, row, sample = scenario
+    await radar.check_now(db, row["job_id"], "baseline")
+    monkeypatch.setattr(radar, "publish_selection", AsyncMock())
+    monkeypatch.setattr(radar, "now", lambda: datetime(2026, 10, 9, 12, tzinfo=timezone.utc))
+    await research_radar_health.check_health(db)
+    queue.core.submit.assert_awaited_once()
+    occurrence = queue.core.submit.await_args.kwargs["payload"]["radar_occurrence"]
+    assert (occurrence["slot"], occurrence["trigger"]) == ("2026-10-09", "scheduled")
+    skipped = db.backend.execute("SELECT slot FROM radar_receipts WHERE status='missed' ORDER BY slot").rows
+    assert [r["slot"] for r in skipped] == [f"2026-10-0{n}" for n in range(3, 9)]
+    assert store.get(row["id"])["health"]["missed"] == {"slot": "2026-10-08", "reason": "downtime"}
+    sample[:] = [4]
+    result = await radar.execute(db, row["job_id"], occurrence)
+    window = result["providers"]["openalex"]
+    assert window["start"] <= "2026-10-03" and window["end"] == "2026-10-09"
+    assert result["academic_briefing_id"] and result["new_count"]
+    # The successful check covered the skipped days, so nothing is left to recover.
+    assert "missed" not in store.get(row["id"])["health"]
+
+
+async def test_downtime_skips_a_running_check_only_once_it_is_abandoned(scenario, monkeypatch, queue):
+    db, store, row, _ = scenario
+    at = datetime(2026, 10, 5, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(radar, "now", lambda: at)
+    occurrence = radar.freeze_occurrence(db.get_job(row["job_id"]), "2026-10-03", "catchup")
+    run_id, _ = store.admit(store.get(row["id"]), occurrence, at)
+    await research_radar_health.check_health(db)
+    queue.core.submit.assert_not_awaited()
+    assert store.get(row["id"])["next_run_at"] == row["next_run_at"]
+    monkeypatch.setattr(radar, "now", lambda: at.replace(minute=16))
+    await research_radar_health.check_health(db)
+    assert db.get_run(run_id).status == "cancelled"
+    assert queue.core.submit.await_args.kwargs["payload"]["radar_occurrence"]["slot"] == "2026-10-05"
+
+
+async def test_an_archived_watchlist_is_left_alone_until_it_is_restored(scenario, monkeypatch, queue):
+    """The sweep runs every minute, so a warning per archived monitor would flood the log."""
+    db, _, row, _ = scenario
+    warning = Mock()
+    monkeypatch.setattr(research_radar_health.logger, "warning", warning)
+    db.update_watchlist(row["watchlist_id"], {"status": "archived"})
+    counts = await research_radar_health.check_health(db)
+    warning.assert_not_called()
+    queue.ready.assert_not_awaited()
+    assert counts["lag_seconds"] == 0
+    db.update_watchlist(row["watchlist_id"], {"status": "active"})
+    await research_radar_health.check_health(db)
+    queue.core.submit.assert_awaited_once()

@@ -76,6 +76,7 @@ export interface RadarCheck {
 export interface RadarMonitor {
   id: string
   watchlist_id: number
+  watchlist_name?: string
   job_id: number
   revision: number
   status: "active" | "pending" | "paused" | "deleted"

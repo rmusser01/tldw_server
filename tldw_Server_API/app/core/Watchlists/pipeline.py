@@ -712,6 +712,40 @@ def academic_job_enabled(db: WatchlistsDatabase, job: JobRow) -> bool:
     return True
 
 
+def _schedule_current(job: JobRow, expected: WatchlistScheduleGeneration) -> bool:
+    """Refuse work that an edited, paused or replaced schedule queued."""
+    return bool(
+        job.active
+        and (job.wf_schedule_id, job.schedule_expr) == (expected.schedule_id, expected.cron)
+        and (expected.job_revision is None or job.updated_at == expected.job_revision)
+    )
+
+
+async def run_radar_job(
+    user_id: int, job_id: int, *, expected_schedule: WatchlistScheduleGeneration, occurrence: dict[str, Any]
+) -> dict[str, Any]:
+    """Collect one frozen Radar occurrence while its job, monitor and schedule are all still current."""
+    from tldw_Server_API.app.core.Watchlists import academic_monitor
+
+    db = WatchlistsDatabase.for_user(user_id)
+    try:
+        job = db.get_job(job_id)
+        current = _schedule_current(job, expected_schedule) and academic_job_enabled(db, job)
+    except (KeyError, ValueError):
+        current = False
+    if not current or not expected_schedule.job_revision or occurrence.get("generation") != job.wf_schedule_id:
+        return {"run_id": None, "status": "skipped"}
+    return await academic_monitor.execute(db, job_id, occurrence)
+
+
+def _is_feed_job(db: WatchlistsDatabase, job: JobRow) -> bool:
+    """Leave Radar jobs, damaged ones included, to their own handler."""
+    try:
+        return not academic_job_enabled(db, job)
+    except ValueError:
+        return False
+
+
 async def run_watchlist_job(
     user_id: int,
     job_id: int,
@@ -720,7 +754,6 @@ async def run_watchlist_job(
     source_ids_override: list[int] | None = None,
     companion_route: str | None = None,
     expected_schedule: WatchlistScheduleGeneration | None = None,
-    radar_occurrence: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run the watchlist fetch→ingest pipeline for this user/job.
 
@@ -733,25 +766,8 @@ async def run_watchlist_job(
         if expected_schedule is not None:
             return {"run_id": None, "status": "skipped"}
         raise
-    if expected_schedule is not None and (
-        not job.active or (job.wf_schedule_id, job.schedule_expr) != (expected_schedule.schedule_id, expected_schedule.cron)
-        or (expected_schedule.job_revision is not None and job.updated_at != expected_schedule.job_revision)
-    ):
+    if not _is_feed_job(db, job) or (expected_schedule is not None and not _schedule_current(job, expected_schedule)):
         return {"run_id": None, "status": "skipped"}
-    try:
-        academic = academic_job_enabled(db, job)
-    except ValueError:
-        return {"run_id": None, "status": "skipped"}
-    if academic or radar_occurrence is not None:
-        if (
-            not academic or not radar_occurrence or source_ids_override is not None
-            or not expected_schedule or not expected_schedule.job_revision
-            or radar_occurrence.get("generation") != job.wf_schedule_id
-        ):
-            return {"run_id": None, "status": "skipped"}
-        from tldw_Server_API.app.core.Watchlists import academic_monitor
-
-        return await academic_monitor.execute(db, job_id, radar_occurrence)
     collections_db = CollectionsDatabase.for_user(user_id)
     is_first_run = bool(not getattr(job, "last_run_at", None))
     if expected_schedule is not None:

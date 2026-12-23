@@ -283,6 +283,8 @@ def test_activity_reports_only_work_a_sweep_can_do(database, tmp_path):
     assert activity() == (True, False)
     assert radar_activity(1, place, at.replace(second=1)) == (True, True)
     assert radar_activity(2, place, at.replace(second=1)) == (False, False)
+    database.update_watchlist(wl, {"status": "archived"})
+    assert radar_activity(1, place, at.replace(second=1)) == (True, False)
     database.delete_watchlist(wl)
     assert radar_activity(1, place, at.replace(second=1)) == (True, False)
     database.backend.execute(
@@ -290,3 +292,13 @@ def test_activity_reports_only_work_a_sweep_can_do(database, tmp_path):
         " VALUES ('1','b','m',1,1,'2026-12-20','pending','2026-12-20T11:00:00+00:00','{}')"
     )
     assert activity() == (True, True)
+
+
+def test_monitors_carry_their_watchlist_name(database):
+    """Readers choose between searches by Watchlist, and a bare number tells them nothing."""
+    store = RadarStore(database)
+    wl = database.create_watchlist(name="Daily").id
+    store.create(spec(wl), "confirm")
+    assert store.list_monitors()[0]["watchlist_name"] == "Daily"
+    database.update_watchlist(wl, {"name": "Morning", "status": "archived"})
+    assert store.list_monitors()[0]["watchlist_name"] == "Morning"

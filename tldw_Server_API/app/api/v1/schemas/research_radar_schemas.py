@@ -175,6 +175,7 @@ class Monitor(BaseModel):
 
     id: str
     watchlist_id: int
+    watchlist_name: str | None = Field(default=None, exclude_if=lambda value: value is None)
     job_id: int
     revision: int
     status: str

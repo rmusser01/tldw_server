@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -11,13 +10,13 @@ from zoneinfo import ZoneInfo
 from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ import blocked_owners
+from tldw_Server_API.app.core.config_sections import research_radar as radar_settings
 from tldw_Server_API.app.core.DB_Management.research_radar import radar_activity
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
 from tldw_Server_API.app.core.Scheduler import Scheduler, get_existing_global_scheduler, get_global_scheduler
 from tldw_Server_API.app.core.Scheduler.base.exceptions import SchedulerError
 from tldw_Server_API.app.core.Scheduler.handlers.watchlists import RADAR_HANDLER, RADAR_QUEUE
-from tldw_Server_API.app.core.testing import env_flag_enabled
 from tldw_Server_API.app.core.Watchlists.pipeline import academic_job_enabled
 from tldw_Server_API.app.services.lifecycle_worker_specs import (
     WorkerLifecycleContext,
@@ -83,10 +82,7 @@ async def check_health(db: WatchlistsDatabase) -> dict[str, Any]:
     queued = 0
     offset = 0
     lag = 0
-    try:
-        grace = timedelta(minutes=max(0, min(1440, int(os.getenv("RESEARCH_RADAR_GRACE_MINUTES", "30")))))
-    except ValueError:
-        grace = timedelta(minutes=30)
+    grace = timedelta(minutes=radar_settings.grace_minutes())
     while True:
         rows = await asyncio.to_thread(store.list_monitors, 50, offset)
         for row in rows:
@@ -95,18 +91,29 @@ async def check_health(db: WatchlistsDatabase) -> dict[str, Any]:
                     await asyncio.to_thread(attach_monitor, store, row)
                 except (KeyError, RuntimeError):
                     logger.warning("Radar attachment changed while reconciling job {}", row["job_id"])
-            if row["status"] != "active" or not row["next_run_at"]:
+            # An archived Watchlist keeps its monitors. They become due again when it is restored.
+            if row["status"] != "active" or not row["runnable"] or not row["next_run_at"]:
                 continue
+            schedule = row["spec"]["schedule"]
+            zone = ZoneInfo(schedule["timezone"])
             due = datetime.fromisoformat(row["next_run_at"])
             lag = max(lag, int((at - due).total_seconds()))
-            if at < due + grace or queued >= 10:
-                continue
-            slot = due.astimezone(ZoneInfo(row["spec"]["schedule"]["timezone"])).date().isoformat()
-            following = academic_monitor.next_due(row["spec"]["schedule"], due).isoformat()
+            skipped = []
+            while (following := academic_monitor.next_due(schedule, due)) <= at:
+                skipped.append(due.astimezone(zone).date().isoformat())
+                due = following
             try:
+                if skipped:
+                    # One check covers the whole gap, so do not replay every missed day before today's.
+                    if not await asyncio.to_thread(store.skip_to, row, skipped, at, due.isoformat()):
+                        continue
+                    row["next_run_at"] = due.isoformat()
+                if at < due + grace or queued >= 10:
+                    continue
+                slot = due.astimezone(zone).date().isoformat()
                 # Reserving counts as an attempt, so wait for a worker first.
                 await _radar_queue()
-                if await asyncio.to_thread(store.reserve_overdue, row, slot, at, following):
+                if await asyncio.to_thread(store.reserve_overdue, row, slot, at, following.isoformat()):
                     job = await asyncio.to_thread(db.get_job, row["job_id"])
                     if job.wf_schedule_id == row["generation"]:
                         queued += 1
@@ -176,7 +183,7 @@ async def run_health_worker(stop: asyncio.Event) -> None:
 
 def _health_enabled(context: WorkerLifecycleContext) -> bool:
     """Run only on a capability-enabled server with background maintenance."""
-    if not maintenance_worker_default(context) or not env_flag_enabled("RESEARCH_RADAR_ENABLED", default=True):
+    if not maintenance_worker_default(context) or not radar_settings.radar_on():
         return False
     from tldw_Server_API.app.core.Watchlists import academic_monitor
 

@@ -6,11 +6,12 @@ import base64
 import hashlib
 import hmac
 import json
-import os
 import re
 from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
+
+from ..config_sections.research_radar import continuation_secret
 
 
 def continuation_key() -> bytes:
@@ -19,7 +20,7 @@ def continuation_key() -> bytes:
     Raises:
         ValueError: The server has no usable auth secret either.
     """
-    if dedicated := os.getenv("RESEARCH_RADAR_CONTINUATION_KEY", "").strip():
+    if dedicated := continuation_secret():
         return dedicated.encode()
     from ..AuthNZ.crypto_utils import derive_hmac_key
 

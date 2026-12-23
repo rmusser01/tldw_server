@@ -42,6 +42,20 @@ def _workspace_router_specs() -> tuple[ImportedRouterSpec, ...]:
     )
 
 
+def _watchlists_router_specs() -> tuple[ImportedRouterSpec, ...]:
+    """Declare Radar before Watchlists, so its fixed paths win over the generic ones."""
+    return tuple(
+        ImportedRouterSpec(
+            import_path=f"tldw_Server_API.app.api.v1.endpoints.{name}",
+            log_name=name,
+            prefix=f"{API_V1_PREFIX}",
+            tags=("watchlists",),
+            route_key="watchlists",
+        )
+        for name in ("research_radar", "watchlists")
+    )
+
+
 def _append_media_and_calendar_router_specs(specs: list[RouterSpec]) -> None:
     """Append media and optional Calendar routers in their established order."""
     append_imported_router_spec(
@@ -875,20 +889,7 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
             tags=("notifications",),
             route_key="notifications",
         ),
-        ImportedRouterSpec(
-            import_path="tldw_Server_API.app.api.v1.endpoints.research_radar",
-            log_name="research_radar",
-            prefix=f"{API_V1_PREFIX}",
-            tags=("watchlists",),
-            route_key="watchlists",
-        ),
-        ImportedRouterSpec(
-            import_path="tldw_Server_API.app.api.v1.endpoints.watchlists",
-            log_name="watchlists",
-            prefix=f"{API_V1_PREFIX}",
-            tags=("watchlists",),
-            route_key="watchlists",
-        ),
+        *_watchlists_router_specs(),
         ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.integrations_control_plane",
             log_name="integrations_control_plane",

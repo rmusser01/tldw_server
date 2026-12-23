@@ -224,9 +224,10 @@ def fetch_radar_work(identifier: str) -> dict[str, Any] | None:
 
 def _read_works(url: str, params: dict[str, Any]) -> dict[str, Any]:
     """Use identical outbound policy for searches and selected-work refreshes."""
+    from tldw_Server_API.app.core.config_sections.research_radar import openalex_api_key
     from tldw_Server_API.app.core.http_client import RetryPolicy
 
-    if api_key := os.getenv("OPENALEX_API_KEY"):
+    if api_key := openalex_api_key():
         params["api_key"] = api_key
     data = fetch_json_checked(
         method="GET",

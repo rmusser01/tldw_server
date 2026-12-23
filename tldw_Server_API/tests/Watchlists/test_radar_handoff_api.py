@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from fastapi import Request
 
-from tldw_Server_API.app.api.v1.API_Deps import auth_deps
+from tldw_Server_API.app.api.v1.API_Deps import auth_deps, storage_quota_guard
 from tldw_Server_API.app.api.v1.endpoints import research_radar as routes
 from tldw_Server_API.app.core.DB_Management.research_radar import RadarStore
 from tldw_Server_API.app.core.DB_Management.research_radar_handoff import HandoffStore
@@ -335,7 +335,7 @@ def test_full_storage_allows_attachment_only_recovery(flow, monkeypatch):
     from fastapi import HTTPException
 
     blocked = AsyncMock(side_effect=HTTPException(413, "quota"))
-    monkeypatch.setattr(routes, "guard_storage_quota", blocked)
+    monkeypatch.setattr(storage_quota_guard, "guard_storage_quota", blocked)
     flow.app.dependency_overrides.pop(routes._check_download_storage)
 
     assert flow.post(confirm_full_text=False).status_code == 200

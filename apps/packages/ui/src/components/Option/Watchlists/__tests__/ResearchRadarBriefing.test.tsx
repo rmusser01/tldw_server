@@ -118,6 +118,18 @@ describe("Academic papers alongside feeds", () => {
     expect(await screen.findByText("maize, wheat")).toBeInTheDocument()
   })
 
+  it("tells two searches apart by the name of their Watchlist", async () => {
+    const [base] = fixture.monitors.items
+    const fallback = request.getMockImplementation()!
+    request.mockImplementation(async req => req.path.includes("/monitors?")
+      ? { ...fixture.monitors, items: [{ ...base, watchlist_name: "Crops" }, { ...base, id: "m2", watchlist_id: 13 }] }
+      : fallback(req))
+    render(<AcademicUpdates watchlistId={null} />)
+    const names = (await screen.findAllByRole("option")).map(o => o.textContent)
+    expect(names[0]).toMatch(/ · Crops$/)
+    expect(names[1]).toMatch(/ · #13$/)
+  })
+
   it.each([AcademicUpdates, AcademicBriefings])("says when Radar cannot be loaded and offers a retry", async Section => {
     request.mockRejectedValueOnce({ status: 503 })
     render(<Section watchlistId={12} />)

@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote
 
 from tldw_Server_API.app.core import config, http_client
+from tldw_Server_API.app.core.config_sections import research_radar as radar_settings
 from tldw_Server_API.app.core.exceptions import EgressPolicyError, JSONDecodeError, NetworkError, raise_detached_error
-from tldw_Server_API.app.core.Utils.coercion import env_bool
 
 _SEARCH_URL = "https://api.firecrawl.dev/v2/search"
-_EXPLORATION_FLAG = "RESEARCH_RADAR_FIRECRAWL_ENABLED"
-_INSPECTION_FLAG = "RESEARCH_RADAR_FIRECRAWL_PASSAGES_ENABLED"
 _TIMEOUT_SECONDS = 10.0
 _MAX_BYTES = 1024 * 1024
 
@@ -28,11 +25,11 @@ class FirecrawlError(Exception):
         super().__init__("Firecrawl Research Index request failed")
 
 
-def _api_key(flag: str) -> str:
+def _api_key(allowed: bool) -> str:
     """Require explicit opt-in and never reuse a key for a custom web search host."""
-    if not env_bool(flag, default=False):
+    if not allowed:
         return ""
-    key = os.getenv("FIRECRAWL_API_KEY")
+    key = radar_settings.firecrawl_api_key()
     if key is None:
         search = config.loaded_config_data.get("search_engines") or {}
         if search.get("firecrawl_search_api_url") not in (None, "", _SEARCH_URL):
@@ -43,12 +40,12 @@ def _api_key(flag: str) -> str:
 
 def enabled() -> bool:
     """Report local configuration without contacting the provider."""
-    return bool(_api_key(_EXPLORATION_FLAG))
+    return bool(_api_key(radar_settings.firecrawl_search_on()))
 
 
 def inspection_enabled() -> bool:
     """Report the independent passage reader opt-in without provider I/O."""
-    return bool(_api_key(_INSPECTION_FLAG))
+    return bool(_api_key(radar_settings.firecrawl_passages_on()))
 
 
 def _check_status(status: int, _headers: Mapping[str, str]) -> None:
@@ -59,7 +56,7 @@ def _check_status(status: int, _headers: Mapping[str, str]) -> None:
 
 async def related_papers(*, seed_id: str, mode: str, intent: str, limit: int) -> dict[str, Any]:
     """Fetch one bounded raw result for a seed validated by Research Discovery."""
-    key = _api_key(_EXPLORATION_FLAG)
+    key = _api_key(radar_settings.firecrawl_search_on())
     if not key:
         raise FirecrawlError(503)
     if (
@@ -81,7 +78,7 @@ async def related_papers(*, seed_id: str, mode: str, intent: str, limit: int) ->
 
 async def read_paper(*, seed_id: str, question: str, limit: int) -> dict[str, Any]:
     """Fetch raw passage candidates for one retained paper and explicit question."""
-    key = _api_key(_INSPECTION_FLAG)
+    key = _api_key(radar_settings.firecrawl_passages_on())
     if not key:
         raise FirecrawlError(503)
     if (

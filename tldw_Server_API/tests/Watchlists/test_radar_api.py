@@ -71,7 +71,8 @@ def client(monkeypatch):
         return SimpleNamespace(user_id=int(app.state.db.user_id), kind="user", roles=[], permissions=[], api_key_id=7)
 
     app.dependency_overrides[auth_deps.get_auth_principal] = principal
-    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.watchlists.get_auth_principal", principal)
+    # The run route resolves its principal itself, so an override of the dependency does not reach it.
+    monkeypatch.setattr(auth_deps, "_get_legacy_request_user_override_principal", principal)
     app.dependency_overrides[auth_deps.get_request_user] = lambda: SimpleNamespace(id=int(app.state.db.user_id))
     app.dependency_overrides[auth_deps.get_db_pool] = lambda: None
     app.dependency_overrides[auth_deps.check_rate_limit] = lambda: None

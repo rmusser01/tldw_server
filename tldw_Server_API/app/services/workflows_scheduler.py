@@ -38,6 +38,7 @@ from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError as AuthNZDa
 from tldw_Server_API.app.core.AuthNZ.exceptions import SessionError
 from tldw_Server_API.app.core.AuthNZ.session_manager import get_session_manager
 from tldw_Server_API.app.core.config import settings as core_settings
+from tldw_Server_API.app.core.config_sections.research_radar import radar_on
 from tldw_Server_API.app.core.config_sections.workflows import scheduled_virtual_keys_enabled
 from tldw_Server_API.app.core.DB_Management.backends.base import (
     BackendType,
@@ -199,7 +200,7 @@ class _RadarDailyTrigger(RecurringCronTrigger):
 def _recurring_trigger(schedule: WorkflowSchedule) -> RecurringCronTrigger:
     """Use the daily clock only for managed Radar jobs, never generic workflow inputs."""
     if (
-        schedule.managed_watchlist_job_id is not None and env_flag_enabled("RESEARCH_RADAR_ENABLED", default=True)
+        schedule.managed_watchlist_job_id is not None and radar_on()
         and build_schedule_payload(schedule)["inputs"].get("radar_daily_v1") is True
     ):
         return _RadarDailyTrigger(schedule.cron, schedule.timezone or "UTC")

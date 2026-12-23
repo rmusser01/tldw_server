@@ -186,10 +186,20 @@ class RadarStore(RadarCatalog):
         return self._public(row) if row else None
 
     def list_monitors(self, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        """Add each Watchlist's name, and whether its archive or job state lets the monitor run."""
         return [
             self._public(row)
             for row in self._sql(
-                None, "SELECT * FROM radar_monitors WHERE owner_id=? ORDER BY id LIMIT ? OFFSET ?", limit, offset
+                None,
+                """SELECT m.*, w.name AS watchlist_name,
+                       CASE WHEN j.active=1 AND w.status='active' AND w.deleted_at IS NULL
+                       THEN 1 ELSE 0 END AS runnable
+                   FROM radar_monitors m
+                   LEFT JOIN scrape_jobs j ON j.user_id=m.owner_id AND j.id=m.job_id
+                   LEFT JOIN watchlists w ON w.user_id=m.owner_id AND w.id=m.watchlist_id
+                   WHERE m.owner_id=? ORDER BY m.id LIMIT ? OFFSET ?""",
+                limit,
+                offset,
             ).rows
         ]
 
@@ -776,6 +786,8 @@ class RadarStore(RadarCatalog):
             health["last_check"] = stats
             if stats["status"] == "succeeded":
                 health["last_success"] = at.isoformat()
+                # Complete coverage up to today includes every day that was missed.
+                health.pop("missed", None)
             self.db.backend.execute(
                 """UPDATE radar_monitors SET health_json=?,due_at=COALESCE(?,due_at)
                          WHERE owner_id=? AND id=?""",
@@ -788,6 +800,58 @@ class RadarStore(RadarCatalog):
                 (at.isoformat(), due, self.owner, row["job_id"]),
                 connection=conn,
             )
+
+    def _miss(
+        self, conn: Any, row: dict[str, Any], health: dict[str, Any], slots: list[str], reason: str, following: str
+    ) -> None:
+        """Give up on these slots. Collection still starts at the last complete day, so no paper is lost."""
+        for slot in slots:
+            self._sql(
+                conn,
+                """INSERT INTO radar_receipts
+                       (owner_id,monitor_id,generation,slot,trigger_kind,status,updated_at,overdue_at)
+                       VALUES (?,?,?,?,'catchup','missed',?,?) ON CONFLICT(owner_id,monitor_id,generation,slot)
+                       DO UPDATE SET status='missed'""",
+                row["id"],
+                row["generation"],
+                slot,
+                _now(),
+                _now(),
+            )
+        health.pop("overdue", None)
+        health["missed"] = {"slot": slots[-1], "reason": reason}
+        self.db.backend.execute(
+            "UPDATE radar_monitors SET health_json=?,due_at=? WHERE owner_id=? AND id=?",
+            (_encode(health), following, self.owner, row["id"]),
+            connection=conn,
+        )
+        self.db.backend.execute(
+            "UPDATE scrape_jobs SET next_run_at=? WHERE user_id=? AND id=?",
+            (following, self.owner, row["job_id"]),
+            connection=conn,
+        )
+
+    def skip_to(self, row: dict[str, Any], slots: list[str], at: datetime, following: str) -> bool:
+        """After a downtime, record every slot before the latest one as missed instead of replaying it."""
+        with self._write() as conn:
+            self._live(conn, row)
+            current = self.get(row["id"], conn)
+            if current["next_run_at"] != row["next_run_at"]:
+                return False
+            prior = self._sql(
+                conn,
+                "SELECT * FROM radar_receipts WHERE owner_id=? AND monitor_id=? AND generation=? AND slot=?",
+                row["id"],
+                row["generation"],
+                slots[0],
+            ).first
+            if prior and prior["status"] in ("overdue", "running"):
+                if datetime.fromisoformat(prior["updated_at"]) > at - timedelta(minutes=15):
+                    return False
+                if prior["status"] == "running":
+                    self._cancel(conn, prior["run_id"])
+            self._miss(conn, row, current["health"], slots, "downtime", following)
+            return True
 
     def reserve_overdue(self, row: dict[str, Any], slot: str, at: datetime, following: str | None = None) -> bool:
         """Record one warning per expected slot and cap submissions even across restarts."""
@@ -814,28 +878,8 @@ class RadarStore(RadarCatalog):
                     return False
                 if prior["status"] == "running":
                     self._cancel(conn, prior["run_id"])
-                health = current["health"]
-                health.pop("overdue", None)
-                health["missed"] = {
-                    "slot": slot,
-                    "reason": "cancelled" if prior["status"] == "cancelled" else "retries_exhausted",
-                }
-                self._sql(
-                    conn,
-                    """UPDATE radar_receipts SET status='missed'
-                    WHERE owner_id=? AND monitor_id=? AND generation=? AND slot=?""",
-                    *key,
-                )
-                self.db.backend.execute(
-                    "UPDATE radar_monitors SET health_json=?,due_at=? WHERE owner_id=? AND id=?",
-                    (_encode(health), following, self.owner, row["id"]),
-                    connection=conn,
-                )
-                self.db.backend.execute(
-                    "UPDATE scrape_jobs SET next_run_at=? WHERE user_id=? AND id=?",
-                    (following, self.owner, row["job_id"]),
-                    connection=conn,
-                )
+                reason = "cancelled" if prior["status"] == "cancelled" else "retries_exhausted"
+                self._miss(conn, row, current["health"], [slot], reason, following)
                 return False
             if prior and prior["status"] == "running":
                 self._cancel(conn, prior["run_id"])

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from ..config_sections import research_radar as radar_settings
 from . import academic_monitor
 
 MIN_SAMPLE = 5
@@ -14,12 +14,7 @@ PAGE_SIZE = 20
 
 def enabled() -> bool:
     """Require a separate operator opt-in for the experimental report."""
-    return academic_monitor.enabled() and os.getenv("RESEARCH_RADAR_TRENDS_ENABLED", "").lower() in {
-        "true",
-        "yes",
-        "on",
-        "1",
-    }
+    return academic_monitor.enabled() and radar_settings.trends_on()
 
 
 def _day(value: str | None) -> date | None:

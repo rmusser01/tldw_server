@@ -233,11 +233,13 @@ async def test_process_document_like_item_url_post_download_validation_success_p
         db_path=":memory:",
         client_id="test-client",
         user_id=None,
-        max_download_bytes=50 * 1024 * 1024,
-        allowed_download_content_types={"application/pdf"},
-        trusted_source_metadata_by_url={
-            url: {"doi": "10.1000/example", "title": "Trusted Discovery Title"}
-        },
+        download_options=persistence.DocumentDownloadOptions(
+            max_bytes=50 * 1024 * 1024,
+            allowed_content_types={"application/pdf"},
+            trusted_metadata_by_url={
+                url: {"doi": "10.1000/example", "title": "Trusted Discovery Title"}
+            },
+        ),
     )
 
     assert captured.get("validated_path") == downloaded_file

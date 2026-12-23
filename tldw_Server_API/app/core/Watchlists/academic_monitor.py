@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING, Any
@@ -12,10 +11,10 @@ from zoneinfo import ZoneInfo
 from cryptography.fernet import Fernet
 from loguru import logger
 
+from ..config_sections import research_radar as radar_settings
 from ..DB_Management.backends.base import DatabaseError
 from ..DB_Management.research_radar import RadarStore
 from ..DB_Management.Watchlists_DB import JobRow, WatchlistsDatabase
-from ..testing import env_flag_enabled
 from .radar_confirmation import continuation_key
 
 if TYPE_CHECKING:
@@ -36,7 +35,7 @@ def now() -> datetime:
 
 def enabled() -> bool:
     """On unless an operator turns Radar off or the server has no usable sealing key."""
-    if not env_flag_enabled("RESEARCH_RADAR_ENABLED", default=True):
+    if not radar_settings.radar_on():
         return False
     try:
         Fernet(continuation_key())
@@ -47,7 +46,7 @@ def enabled() -> bool:
 
 def citations_enabled() -> bool:
     """Require separate operator approval for recurring citation requests."""
-    return enabled() and os.getenv("RESEARCH_RADAR_CITATIONS_ENABLED", "").lower() in {"1", "true", "yes", "on"}
+    return enabled() and radar_settings.citations_on()
 
 
 def _reader() -> DiscoveryMonitor:
