@@ -22,7 +22,7 @@ A/B scores use the first k distinct retrieved identities in rank order and count
 - Chunking: method, size, overlap, optional language.
 - Retrieval:
   - Vector-only (recommended for “pure embeddings” comparisons)
-  - Hybrid via unified RAG pipeline (consistent `hybrid_alpha` across arms)
+  - Hybrid searches the selected Media corpus with the arm's collection, provider, model and requested output dimensions. `hybrid_alpha` is the vector weight in reciprocal rank fusion. Zero runs lexical search only, one runs vector search only, and an omitted or null value uses 0.7. Frozen live answer-quality recipes record the effective weight in their retrieval preset hash.
   - Optional reranking layer in vector mode (FlashRank by default)
 - Metrics: Recall@k, MRR, nDCG, Hit@k; latency p50/p95/mean.
 - Significance: pairwise sign-test p-values over per-query metrics.
@@ -34,7 +34,7 @@ A/B scores use the first k distinct retrieved identities in rank order and count
 - `embedding_abtest_arms` - arm config, hashes, per-arm collection name, stats, metadata
 - `embedding_abtest_queries` - query text, optional ground truth IDs
 - `embedding_abtest_results` - per-query/per-arm ranked IDs, metrics, latency
-  - Diagnostics fields: `ranked_distances`, `ranked_metadatas`, `ranked_documents`, `rerank_scores`
+  - Vector results store the original retrieval similarity in `scores` (one minus the collection distance). Every per-hit array follows the returned ranking, including when the reranker returns a subset. `rerank_scores` carries the applied scores and `ranked_distances` their complements. A reranker failure keeps the original order and scores. Disabled reranking leaves `rerank_scores` null.
 
 ## API
 - `POST /api/v1/evaluations/embeddings/abtest`

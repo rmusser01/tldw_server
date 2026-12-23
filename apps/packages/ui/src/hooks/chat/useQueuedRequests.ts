@@ -3,7 +3,9 @@ import React from "react"
 import {
   blockQueuedRequest,
   buildQueuedRequest,
+  knownQueuedBlockReason,
   moveQueuedRequestToFront,
+  QueuedRequestBlockedError,
   type QueuedRequest,
   type QueuedRequestInput
 } from "@/utils/chat-request-queue"
@@ -18,6 +20,7 @@ type UseQueuedRequestsOptions = {
       | ((prev: QueuedRequest[]) => QueuedRequest[])
   ) => void
   sendQueuedRequest: (item: QueuedRequest, assertDispatchReady: () => void) => Promise<void>
+  describeDispatchError?: (error: unknown) => string
   canCommitDispatchResult?: () => boolean
   stopStreamingRequest: (options?: { discardTurn?: boolean }) => void
 }
@@ -28,6 +31,7 @@ export function useQueuedRequests({
   queue,
   setQueue,
   sendQueuedRequest,
+  describeDispatchError,
   canCommitDispatchResult,
   stopStreamingRequest
 }: UseQueuedRequestsOptions) {
@@ -122,6 +126,7 @@ export function useQueuedRequests({
                 ...item,
                 status: "queued" as const,
                 blockedReason: null,
+                blockedRecovery: undefined,
                 updatedAt: Date.now()
               }
             : item
@@ -168,6 +173,7 @@ export function useQueuedRequests({
         ...next,
         status: "sending",
         blockedReason: null,
+        blockedRecovery: undefined,
         updatedAt: Date.now()
       }
 
@@ -186,18 +192,19 @@ export function useQueuedRequests({
       return sendingItem
     } catch (error) {
       if (canCommitDispatchResult && !canCommitDispatchResult()) return null
-      const blockedReason =
-        error instanceof Error ? error.message : "dispatch_failed"
+      const knownReason = knownQueuedBlockReason(error instanceof Error ? error.message : null)
+      const recovery = knownReason ? undefined
+        : error instanceof QueuedRequestBlockedError ? error.message : describeDispatchError?.(error)
       setQueue((prev) =>
         prev.map((item) =>
           item.id === sendingItem?.id
-            ? blockQueuedRequest(item, blockedReason)
+            ? blockQueuedRequest(item, knownReason ?? "dispatch_failed", recovery)
             : item
         )
       )
       return null
     }
-  }, [canCommitDispatchResult, isStreaming, sendQueuedRequest, setQueue])
+  }, [canCommitDispatchResult, describeDispatchError, isStreaming, sendQueuedRequest, setQueue])
 
   return {
     clear,

@@ -29,7 +29,7 @@ const knowledgeBasics: TutorialDefinition = {
       titleFallback: "Ask a Question",
       contentKey: "tutorials:knowledge.basics.searchContent",
       contentFallback:
-        "Ask a question your saved sources can answer, such as “What decisions were made in the last meeting?”",
+        "Type a question about your saved sources in this text field. For example, “What decisions were made in the last meeting?”",
       placement: "bottom",
       disableBeacon: true
     },

@@ -174,7 +174,8 @@ def test_capability_does_not_authorize_completion_after_sync_enrollment(history_
     from tldw_Server_API.app.api.v1.endpoints import character_messages
 
     client, db, cid, headers = history_api
-    monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: None)
+    active_service = None
+    monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: active_service)
     view = capture(client, cid, headers).json()["view"]
     captured = client.post(
         f"/api/v1/chat/conversations/{cid}/history/selection?include_native_completion=true",
@@ -185,7 +186,7 @@ def test_capability_does_not_authorize_completion_after_sync_enrollment(history_
     body = captured.json()
     assert body["native_completion_v1"]["supported"] is True
     selection = resolve_history_selection(body["snapshot"], body["view"], "send", "enrollment-race")["selection"]
-    monkeypatch.setattr(character_messages, "_active_message_sync_service", lambda *_: object())
+    active_service = object()
     response = client.post(
         "/api/v1/chat/completions",
         headers=headers,
@@ -1733,14 +1734,14 @@ def test_b02_existing_question_retry_keeps_input_policy(history_api, monkeypatch
 def test_b02_existing_question_obeys_payload_text_limit(history_api, monkeypatch, text, instruction):
     from unittest.mock import Mock
 
-    from tldw_Server_API.app.api.v1.endpoints import chat
+    from tldw_Server_API.app.core.Chat import completion_settings
 
     client, db, cid, headers = history_api
     question = db.add_message({"id": "b02-sized-question", "conversation_id": cid,
                                "sender": "user", "content": text})
     captured = capture(client, cid, headers, cursor={"kind": "after_message", "message_id": question}).json()
     selection = resolve_history_selection(captured["snapshot"], captured["view"], "send", "b02-input-size")["selection"]
-    monkeypatch.setattr(chat, "MAX_TEXT_LENGTH", 4)
+    monkeypatch.setattr(completion_settings, "MAX_TEXT_LENGTH", 4)
     provider = Mock(side_effect=AssertionError("oversized canonical input must not reach provider"))
     monkeypatch.setattr('tldw_Server_API.app.core.LLM_Calls.gateway.perform_chat_api_call', provider)
     response = client.post("/api/v1/chat/completions", headers=headers, json={

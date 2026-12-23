@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import { createDefaultActorSettings } from "@/types/actor"
 import {
   clearRolePlayScene,
+  countHiddenSceneDetails,
   resetRolePlayScene,
   summarizeRolePlayScene
 } from "../role-play-scene"
@@ -24,6 +25,12 @@ const enabledScene = () => {
 }
 
 describe("role-play scene adapter", () => {
+  it("counts the Scene Director details the sheet doesn't show", () => {
+    expect(countHiddenSceneDetails(enabledScene())).toBe(2)
+    expect(countHiddenSceneDetails(createDefaultActorSettings())).toBe(0)
+    expect(countHiddenSceneDetails(null)).toBe(0)
+  })
+
   it("summarizes default actor settings as inactive scene", () => {
     const preview = summarizeRolePlayScene(createDefaultActorSettings())
 

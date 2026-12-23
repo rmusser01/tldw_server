@@ -90,6 +90,9 @@ async def init_resource_governor(app: Any) -> None:
         try:
             if _rg_reload_enabled():
                 await rg_loader.start_auto_reload()
+                from tldw_Server_API.app.services.startup_rollback import on_startup_failure
+
+                on_startup_failure(lambda: rg_loader.shutdown())
         except _STARTUP_GUARD_EXCEPTIONS as _rg_reload_err:
             logger.debug(f"Policy auto-reload not started: {_rg_reload_err}")
         app.state.rg_policy_loader = rg_loader

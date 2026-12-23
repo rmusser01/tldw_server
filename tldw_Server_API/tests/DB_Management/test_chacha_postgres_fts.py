@@ -32,6 +32,7 @@ def _make_postgres_db() -> CharactersRAGDB:
 
     db.flashcard_store = FlashcardStore(db.ctx)
     db.client_id = "pg-test"
+    db._owner_user_id = db.client_id
     db._local = SimpleNamespace(backend_ref=None)
     db._uses_shared_content_backend = False
     db._backend = MagicMock()
@@ -140,7 +141,7 @@ def test_search_character_cards_postgres_uses_tsquery(monkeypatch: pytest.Monkey
 
 def test_list_flashcards_postgres_translates_fts(monkeypatch: pytest.MonkeyPatch) -> None:
     db = _make_postgres_db()
-    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
+    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]  # Freeze the database clock for deterministic full-text search fixtures.
     db.execute_query = MagicMock(return_value=_CursorStub([]))
 
     result = db.flashcard_store.list_flashcards(q="alchemy", limit=10, offset=0)
@@ -148,7 +149,7 @@ def test_list_flashcards_postgres_translates_fts(monkeypatch: pytest.MonkeyPatch
     assert result == []
     sql, params = db.execute_query.call_args[0]
     assert "flashcards_fts_tsv @@ to_tsquery('english', ?)" in sql
-    assert "alchemy" in params
+    assert "('alchemy':*)" in params  # plain text: the last word is a prefix
 
 
 @pytest.mark.unit
@@ -172,7 +173,7 @@ def test_manage_link_postgres_uses_on_conflict():
 
     db = _make_postgres_db()
     db.client_id = "pg-test"
-    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
+    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]  # Freeze the database clock for deterministic full-text search fixtures.
 
     class _Cursor:
         def __init__(self, rowcount: int = 0):
@@ -209,7 +210,7 @@ def test_set_flashcard_tags_postgres_uses_on_conflict():
 
     db = _make_postgres_db()
     db.client_id = "pg-test"
-    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]
+    db.ctx.utc_now_iso = lambda: "2025-01-01T00:00:00Z"  # type: ignore[assignment]  # Freeze the database clock for deterministic full-text search fixtures.
 
     class _Cursor:
         def __init__(self, *, rows: Optional[List[Any]] = None, rowcount: int = 0):
@@ -231,13 +232,13 @@ def test_set_flashcard_tags_postgres_uses_on_conflict():
         def execute(self, sql: str, params: Any = None) -> _Cursor:
             self.calls.append(sql)
             sql_upper = sql.strip().upper()
-            if sql_upper.startswith("SELECT ID FROM FLASHCARDS"):
-                return _Cursor(rows=[{"id": 1}])
+            if sql_upper.startswith(("SELECT ID FROM FLASHCARDS", "SELECT ID, VERSION")) and "FROM FLASHCARDS" in sql_upper:
+                return _Cursor(rows=[{"id": 1, "version": 1, "deleted": False}])
             if sql_upper.startswith("SELECT KEYWORD_ID FROM FLASHCARD_KEYWORDS"):
                 return _Cursor(rows=[])
-            if sql_upper.startswith("SELECT ID, DELETED FROM CHACHA_KEYWORDS"):
+            if sql_upper.startswith(("SELECT ID, DELETED FROM CHACHA_KEYWORDS", "SELECT ID, KEYWORD, DELETED FROM CHACHA_KEYWORDS")):
                 assert params == ("pg-test", "Alpha")
-                return _Cursor(rows=[{"id": 7, "deleted": False}])
+                return _Cursor(rows=[{"id": 7, "keyword": "Alpha", "deleted": False}])
             if "INSERT INTO FLASHCARD_KEYWORDS" in sql_upper:
                 return _Cursor(rowcount=1)
             if sql_upper.startswith("UPDATE FLASHCARDS SET"):
@@ -247,7 +248,7 @@ def test_set_flashcard_tags_postgres_uses_on_conflict():
     conn = _Conn()
 
     @contextmanager
-    def fake_transaction():
+    def fake_transaction(*, preserve_existing: bool = False):  # the signature of CharactersRAGDB.transaction
         yield conn
 
     db.transaction = fake_transaction  # type: ignore[assignment]
@@ -301,7 +302,7 @@ def test_postgres_notes_search_uses_selected_owner_predicates(monkeypatch, mode)
     monkeypatch.setattr(db.ctx, "map_table", lambda name: name)
     if mode == "fallback":
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.DB_Management.chacha.note_store.FTSQueryTranslator.normalize_query",
+            "tldw_Server_API.app.core.DB_Management.chacha.note_store.postgres_note_search_tsquery",
             lambda *args: "",
         )
     if mode in ("fts", "fallback"):
@@ -345,7 +346,7 @@ def test_postgres_notes_relevance_order_breaks_ties_by_id(monkeypatch, mode):
     monkeypatch.setattr(db.ctx, "map_table", lambda name: name)
     if mode == "fallback":
         monkeypatch.setattr(
-            "tldw_Server_API.app.core.DB_Management.chacha.note_store.FTSQueryTranslator.normalize_query",
+            "tldw_Server_API.app.core.DB_Management.chacha.note_store.postgres_note_search_tsquery",
             lambda *args: "",
         )
     if mode in ("fts", "fallback"):

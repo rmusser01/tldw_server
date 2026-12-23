@@ -46,3 +46,11 @@ def ndcg(ranked_ids: list[str], gt_ids: list[str], k: int) -> float:
     )
     ideal = sum(1.0 / math.log2(rank + 1) for rank in range(1, min(len(relevant), k) + 1))
     return dcg / ideal
+
+
+def resolve_hybrid_alpha(value: float | None) -> float:
+    """Resolve the optional vector weight used in evaluation retrieval requests."""
+    alpha = 0.7 if value is None else float(value)
+    if not 0.0 <= alpha <= 1.0:
+        raise ValueError("hybrid_alpha must be between 0 and 1")
+    return alpha

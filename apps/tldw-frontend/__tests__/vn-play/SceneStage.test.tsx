@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { VNPlayChoice, VNPlayEvent, VNPlaySceneState } from '@web/types/vn-play';
 
@@ -59,6 +59,50 @@ describe('VN play scene components', () => {
     expect(screen.getByAltText(/sprite/i)).toHaveAttribute('src', '/sprite.png');
     expect(screen.getByText('Hello.')).toBeInTheDocument();
     expect(screen.getByText(/asset_not_found/i)).toBeInTheDocument();
+  });
+
+  it('reveals newly loaded art and preserves it through dialogue updates', () => {
+    const scene = {
+      scene_version: 1,
+      background: { item_id: 1, content_url: '/archive.png' },
+      depth: { item_id: 2, content_url: '/archive-depth.png' },
+      active_sprites: [{ item_id: 3, content_url: '/mira.png' }],
+    } satisfies VNPlaySceneState;
+    const { rerender } = render(<SceneStage events={[]} sceneState={scene} />);
+    const background = screen.getByAltText('Scene background');
+    const depth = screen.getByAltText('Scene depth layer');
+    const sprite = screen.getByAltText('Character sprite 1');
+    const backdrop = background.parentElement;
+
+    expect(depth.parentElement).toBe(backdrop);
+    expect(backdrop).not.toHaveAttribute('data-scene-asset-loaded');
+    expect(sprite).not.toHaveAttribute('data-scene-asset-loaded');
+    fireEvent.load(background);
+    fireEvent.load(sprite);
+    expect(backdrop).toHaveAttribute('data-scene-asset-loaded');
+    expect(sprite).toHaveAttribute('data-scene-asset-loaded');
+
+    const dialogue = [modelTurnEvent({ narration: 'Mira reads the sign.' })];
+    rerender(<SceneStage events={dialogue} sceneState={{ ...scene, scene_version: 2 }} />);
+    expect(screen.getByAltText('Scene background')).toBe(background);
+    expect(screen.getByAltText('Character sprite 1')).toBe(sprite);
+    expect(screen.getByText('Mira reads the sign.')).toBeInTheDocument();
+
+    rerender(<SceneStage events={dialogue} sceneState={{
+      scene_version: 3,
+      background: { item_id: 4, content_url: '/courtyard.png' },
+      active_sprites: [{ item_id: 5, content_url: '/mira-surprised.png' }],
+    }} />);
+    const nextBackground = screen.getByAltText('Scene background');
+    const nextSprite = screen.getByAltText('Character sprite 1');
+    expect(nextBackground).not.toBe(background);
+    expect(nextSprite).not.toBe(sprite);
+    expect(nextBackground.parentElement).not.toHaveAttribute('data-scene-asset-loaded');
+    expect(nextSprite).not.toHaveAttribute('data-scene-asset-loaded');
+    fireEvent.load(nextBackground);
+    fireEvent.load(nextSprite);
+    expect(nextBackground.parentElement).toHaveAttribute('data-scene-asset-loaded');
+    expect(nextSprite).toHaveAttribute('data-scene-asset-loaded');
   });
 
   it('renders backend scene metadata, depth layer, and visual fallback copy', () => {
@@ -205,4 +249,46 @@ describe('VN play scene components', () => {
 
     expect(screen.getByText('No choices are available yet.')).toBeInTheDocument();
   });
+});
+
+it('uses only paired uploaded or estimated maps for motion and drops stale depth', () => {
+  const scene = {
+    scene_version: 1,
+    background: { item_id: 10, content_url: '/day.png' },
+    depth: { item_id: 11, parent_item_id: 10, depth_kind: 'uploaded', content_url: '/depth.png' },
+  };
+  const { container, rerender } = render(<SceneStage events={[]} sceneState={scene} />);
+  expect(container.querySelector('canvas')).toBeInTheDocument();
+  rerender(<SceneStage events={[]} sceneState={{ ...scene, depth: { ...scene.depth, depth_kind: 'prompted' } }} />);
+  expect(container.querySelector('canvas')).toBeNull();
+  rerender(<SceneStage events={[]} sceneState={{ ...scene, background: { item_id: 12, content_url: '/dusk.png' } }} />);
+  expect(screen.queryByAltText('Scene depth layer')).toBeNull();
+  expect(container.querySelector('canvas')).toBeNull();
+});
+
+it('keeps cast positions and the last loaded pose through a superseded or broken request', () => {
+  const lead = { member_key: 'lead', stage_position: 'left', content_url: '/lead.png' };
+  const guest = { member_key: 'guest', stage_position: 'right', content_url: '/guest.png' };
+  const scene = (url: string, session_id = 1) => <SceneStage events={[]} sceneState={{
+    scene_version: 1, session_id, active_sprites: [guest, { ...lead, content_url: url }],
+  }} />;
+  const { container, rerender } = render(scene('/lead.png'));
+  const left = container.querySelector('[data-stage-position="left"]');
+  const right = container.querySelector('[data-stage-position="right"] img');
+  expect(left).toBeTruthy();
+  fireEvent.load(left!.querySelector('img')!);
+  rerender(scene('/smile.png'));
+  const stale = left!.querySelector('img[src="/smile.png"]')!;
+  rerender(scene('/wave.png'));
+  fireEvent.load(stale);
+  expect(left!.querySelector('img[src="/lead.png"]')).toBeTruthy();
+  fireEvent.error(left!.querySelector('img[src="/wave.png"]')!);
+  expect(left!.querySelector('img[src="/lead.png"]')).toBeTruthy();
+  rerender(scene('/happy.png'));
+  fireEvent.load(left!.querySelector('img[src="/happy.png"]')!);
+  expect(left!.querySelector('img[src="/happy.png"]')).toHaveAttribute('data-scene-asset-loaded');
+  expect(container.querySelector('[data-stage-position="right"] img')).toBe(right);
+  rerender(scene('/other.png', 2));
+  fireEvent.error(container.querySelector('img[src="/other.png"]')!);
+  expect(container.querySelector('img[src="/happy.png"]')).toBeNull();
 });

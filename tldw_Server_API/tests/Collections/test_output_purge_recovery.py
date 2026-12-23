@@ -674,3 +674,62 @@ async def test_history_insert_during_delivery_keeps_the_original_row_recoverable
             for row in (original, *late_ids)
         )  # nosec B101
     assert not path.exists()  # nosec B101
+
+
+@pytest.mark.parametrize("entry", ["scheduled", "manual", "concurrent"])
+def test_legacy_audiobook_retention_frees_exact_publication_capacity(reopen, entry):
+    import asyncio
+    from threading import Barrier
+
+    from tldw_Server_API.app.core.Audiobooks.publication import (
+        AudiobookArtifactQuota,
+        AudiobookJobError,
+        publish_audiobook_output,
+    )
+
+    db = reopen()
+    root = DatabasePaths.get_user_outputs_dir(OWNER)
+    for name, size, kind, expiry in (
+        ("active", 7, "audiobook_audio", PAST), ("soft", 4, "audiobook_audio", PAST),
+        ("other", 20, "speech", PAST), ("keep", 3, "audiobook_audio", None),
+    ):
+        (root / name).write_bytes(b"x" * size)
+        row = db.create_output_artifact(type_=kind, title=name, format_="mp3", storage_path=name,
+                                        metadata_json=None, retention_until=expiry)
+        if name == "soft":
+            soft_id = row.id
+    assert db.recompute_audiobook_output_usage() == 14
+    assert db.delete_output_artifact(soft_id)
+    assert db.get_audiobook_output_usage() == 10
+
+    def admit_next():
+        (root / "next").write_bytes(b"1234567")
+        return publish_audiobook_output(
+            db, output_type="audiobook_audio", title="next", format_="mp3", storage_path="next",
+            metadata_json=None, job_id=52, project_db_id=None, outputs_dir=root,
+            quota_tracker=AudiobookArtifactQuota(10),
+        )
+
+    with pytest.raises(AudiobookJobError, match="audiobook_artifact_quota_exceeded"):
+        admit_next()
+    if entry == "concurrent":
+        barrier = Barrier(2)
+
+        def compete(mode):
+            barrier.wait(timeout=10)
+            if mode == "scheduled":
+                return asyncio.run(scheduler._purge_for_user(OWNER, True, 30))[0]
+            return purge(reopen())["removed"]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sum(pool.map(compete, ("scheduled", "manual"))) == 3
+    elif entry == "manual":
+        assert purge(db)["removed"] == 3
+    else:
+        assert asyncio.run(scheduler._purge_for_user(OWNER, True, 30))[0] == 3
+    assert purge(db)["removed"] == 0
+    assert (root / "keep").read_bytes() == b"xxx"
+    assert not (root / "active").exists()
+    assert db.get_audiobook_output_usage() == db.recompute_audiobook_output_usage() == 3
+    admit_next()
+    assert db.get_audiobook_output_usage() == db.recompute_audiobook_output_usage() == 10

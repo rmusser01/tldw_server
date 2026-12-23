@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from functools import wraps
-from typing import Any
+from typing import Any, Concatenate, ParamSpec, TypeVar
 
 from tldw_Server_API.app.core.AuthNZ.database import _convert_question_mark_to_dollar
 from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
@@ -13,6 +14,15 @@ from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
     migrate_sqlite_ingestion_sources,
     postgres_source_schema_is_ready,
     update_ingestion_source_record,
+)
+from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
+    get_schedule_occurrence as _get_schedule_occurrence,
+)
+from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
+    reserve_schedule_occurrence as _reserve_schedule_occurrence,
+)
+from tldw_Server_API.app.core.DB_Management.Ingestion_Sources_DB import (
+    shared_source_media_ids as _shared_source_media_ids,
 )
 from tldw_Server_API.app.core.exceptions import (
     IngestionSourceSchemaError,
@@ -92,7 +102,13 @@ def _service_connection(db: Any) -> _IngestionSourcesConnection:
     return db if isinstance(db, _IngestionSourcesConnection) else _IngestionSourcesConnection(db)
 
 
-def _with_service_connection(function):
+_Params = ParamSpec("_Params")
+_Result = TypeVar("_Result")
+
+
+def _with_service_connection(
+    function: Callable[Concatenate[_IngestionSourcesConnection, _Params], Awaitable[_Result]],
+) -> Callable[Concatenate[Any, _Params], Awaitable[_Result]]:
     """Keep raw connection adaptation at each public service entry point."""
 
     @wraps(function)
@@ -103,6 +119,9 @@ def _with_service_connection(function):
 
 
 source_belongs_to_user = _with_service_connection(ingestion_source_belongs_to_user)
+shared_source_media_ids = _with_service_connection(_shared_source_media_ids)
+get_schedule_occurrence = _with_service_connection(_get_schedule_occurrence)
+reserve_schedule_occurrence = _with_service_connection(_reserve_schedule_occurrence)
 
 
 def _utc_now_text() -> str:
@@ -696,7 +715,7 @@ async def get_latest_legacy_archive_stage(db, *, source_id: int) -> dict[str, An
         "AND snapshot_kind = 'archive_snapshot' AND status = 'staged'"
     )
     query = first_page_query
-    params = (source_id,)
+    params: tuple[int, ...] = (source_id,)
     while True:
         cursor = await db.execute(query + " ORDER BY id DESC LIMIT 32", params)
         rows = await cursor.fetchall()
@@ -749,7 +768,7 @@ async def archive_uploads_for_reconciliation(db, *, before_id: int | None, limit
         FROM ingestion_source_snapshots snap JOIN ingestion_sources src ON src.id = snap.source_id
         WHERE snap.status IN ('staged', 'pending_enqueue') AND snap.snapshot_kind = 'archive_snapshot'
         """
-    params = (limit,)
+    params: tuple[int, ...] = (limit,)
     if before_id is not None:
         query += " AND snap.id < ?"
         params = (before_id, limit)

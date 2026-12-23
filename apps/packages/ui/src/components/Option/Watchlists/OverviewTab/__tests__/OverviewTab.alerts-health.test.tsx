@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   deleteWatchlistJobMock: vi.fn(),
   deleteWatchlistSourceMock: vi.fn(),
   triggerWatchlistRunMock: vi.fn(),
+  getRunBriefing: vi.fn(),
+  fetchJobRuns: vi.fn(),
   getWatchlistJobMock: vi.fn(),
   retryWatchlistBriefingStageMock: vi.fn(),
   createWatchlistOutputMock: vi.fn(),
@@ -79,6 +81,8 @@ vi.mock("@/services/watchlists", () => ({
   createWatchlistJob: (...args: unknown[]) => mocks.createWatchlistJobMock(...args),
   deleteWatchlistJob: (...args: unknown[]) => mocks.deleteWatchlistJobMock(...args),
   deleteWatchlistSource: (...args: unknown[]) => mocks.deleteWatchlistSourceMock(...args),
+  getWatchlistRunBriefing: (...args: unknown[]) => mocks.getRunBriefing(...args),
+  fetchJobRuns: (...args: unknown[]) => mocks.fetchJobRuns(...args),
   triggerWatchlistRun: (...args: unknown[]) => mocks.triggerWatchlistRunMock(...args),
   getWatchlistJob: (...args: unknown[]) => mocks.getWatchlistJobMock(...args),
   retryWatchlistBriefingStage: (...args: unknown[]) =>
@@ -276,7 +280,7 @@ describe("OverviewTab alert and health summary", () => {
 
       render(<OverviewTab />)
 
-      const failureTitle = await screen.findByText("Failed to load overview")
+      const failureTitle = await screen.findByText("Failed to load Briefing")
       expect(failureTitle.closest('[data-ds-component="Alert"]')).toBeInTheDocument()
     } finally {
       consoleErrorSpy.mockRestore()
@@ -369,7 +373,7 @@ describe("OverviewTab alert and health summary", () => {
 
       await act(async () => { await vi.advanceTimersByTimeAsync(30_010) })
       expect(mocks.fetchOverviewMock).toHaveBeenCalledTimes(2)
-      expect(screen.queryByText("Failed to load overview")).not.toBeInTheDocument()
+      expect(screen.queryByText("Failed to load Briefing")).not.toBeInTheDocument()
       expect(screen.getByTestId("watchlists-overview-live-polite")).toHaveTextContent("")
       expect(screen.getByTestId("watchlists-overview-live-assertive")).toHaveTextContent("")
     } finally {
@@ -400,9 +404,39 @@ describe("OverviewTab alert and health summary", () => {
     expect(latest.compareDocumentPosition(alertHealthSummary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByText(/Sunday, July 12 at 6:00 PM GMT-7/)).toBeVisible()
 
-    fireEvent.click(within(latest).getByRole("button", { name: "Run now" }))
+    const trigger = within(latest).getByRole("button", { name: "Run now" })
+    fireEvent.click(trigger)
+    expect(trigger).toBeDisabled()
+    fireEvent.click(trigger)
     await waitFor(() => expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledWith(19))
+    expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(trigger).toBeEnabled())
+    expect(screen.getByText(/Run #99/)).toBeVisible()
+    fireEvent.click(trigger)
+    const confirmation = await screen.findByRole("dialog")
+    expect(confirmation).toHaveTextContent("Start another run?")
+    expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledTimes(1)
+    fireEvent.click(within(confirmation).getByRole("button", { name: "Run again" }))
+    await waitFor(() => expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledTimes(2))
     expect(container).toBeInTheDocument()
+  })
+
+  it("checks Activity after a lost acknowledgement before allowing another run", async () => {
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({
+      jobs: { total: 1, active: 1, nextActiveJob: { id: 19 }, attention: 0 }
+    }))
+    mocks.triggerWatchlistRunMock.mockRejectedValueOnce(new Error("request timeout"))
+    mocks.fetchJobRuns.mockResolvedValue({ items: [{ id: 105, status: "running", job_id: 19 }] })
+    render(<OverviewTab />)
+    const trigger = await screen.findByRole("button", { name: "Run now" })
+    fireEvent.click(trigger)
+    expect(await screen.findByText(/Run request unconfirmed/)).toBeVisible()
+    await waitFor(() => expect(trigger).toBeEnabled())
+    fireEvent.click(trigger)
+    expect(await screen.findByText(/Run #105/)).toBeVisible()
+    expect(mocks.triggerWatchlistRunMock).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: "Review Activity" }))
+    expect(mocks.openRunDetailMock).toHaveBeenCalledWith(105)
   })
 
   it("confirms before a run that delivers outside Reports", async () => {
@@ -541,6 +575,35 @@ describe("OverviewTab alert and health summary", () => {
     expect(mocks.openJobFormMock).toHaveBeenCalledWith(7)
   })
 
+  it("refreshes a stale retry status instead of repeating an accepted request", async () => {
+    const failed = {
+      occurrence_id: 31,
+      run_id: 123,
+      job_id: 7,
+      artifact_status: "failed",
+      delivery_status: "waiting_for_artifacts",
+      stages: { persist_text: { status: "failed", retryable: true } },
+      output: null,
+      audio: null,
+      editorial: { outcome_noun: "briefing", show_name: "Old occurrence" },
+      selection: { candidate_count: 5, included_count: 3, omitted_count: 2 },
+      next_run_at: null,
+      timezone: "UTC",
+      recovery: { can_retry_text: true }
+    }
+    mocks.fetchOverviewMock.mockResolvedValue(createOverviewPayload({ latestBriefing: failed }))
+    mocks.retryWatchlistBriefingStageMock.mockResolvedValue(failed)
+    mocks.getRunBriefing.mockResolvedValue({ ...failed, stages: { persist_text: { status: "running" } } })
+    render(<OverviewTab />)
+    const retry = await screen.findByRole("button", { name: "Retry saving report for Old occurrence" })
+    fireEvent.click(retry)
+    expect(await screen.findByText(/Retry requested/)).toBeVisible()
+    await waitFor(() => expect(retry).toBeEnabled())
+    fireEvent.click(retry)
+    await waitFor(() => expect(mocks.getRunBriefing).toHaveBeenCalled())
+    expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledTimes(1)
+  })
+
   it("aborts and ignores a retry response when a newer occurrence becomes latest", async () => {
     const failed = {
       occurrence_id: 31,
@@ -578,7 +641,10 @@ describe("OverviewTab alert and health summary", () => {
     try {
       render(<OverviewTab />)
       await act(async () => { await vi.advanceTimersByTimeAsync(10) })
-      fireEvent.click(screen.getByRole("button", { name: "Retry saving report for Old occurrence" }))
+      const retry = screen.getByRole("button", { name: "Retry saving report for Old occurrence" })
+      fireEvent.click(retry)
+      expect(retry).toBeDisabled()
+      fireEvent.click(retry)
       await act(async () => { await vi.advanceTimersByTimeAsync(10) })
       expect(mocks.retryWatchlistBriefingStageMock).toHaveBeenCalledTimes(1)
       const retryOptions = mocks.retryWatchlistBriefingStageMock.mock.calls[0][2]

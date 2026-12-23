@@ -5,12 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.DB_Management.jobs_admission_quotas import count_daily_job_admissions
 from tldw_Server_API.app.core.DB_Management.jobs_failed_requeue import count_recent_job_admissions
 from tldw_Server_API.app.core.Jobs.operations.contracts import (
     AdmissionRejectionReason,
@@ -23,6 +24,7 @@ from tldw_Server_API.app.core.Jobs.operations.contracts import (
 
 from ...resource_contracts import ResourceAdmission, ResourceAdmissionRequest
 from ...resource_policy import reject_resource_required, validate_resource_command
+from ...study_anchors import stored_anchor_key
 from ..resource import ResourceCreation, lookup_resource_admission
 from .resource import PostgresResourceAdmissionStore
 
@@ -218,9 +220,18 @@ def _quota_rejection(
     now: datetime,
     max_queued_quota: int,
     submits_per_minute_quota: int,
+    submits_per_day_quota: int = 0,
 ) -> AdmissionResult | None:
     if not command.owner_user_id:
         return None
+
+    if submits_per_day_quota > 0 and count_daily_job_admissions(
+        cur, domain=command.domain, owner_user_id=command.owner_user_id
+    ) >= submits_per_day_quota:
+        return AdmissionResult.rejected(
+            AdmissionRejectionReason.DAILY_QUOTA_EXCEEDED,
+            message="Quota exceeded: submits per UTC day",
+        )
 
     if max_queued_quota:
         cur.execute(
@@ -300,7 +311,14 @@ def _insert_job(
         ),
     )
     row = cur.fetchone()
-    return _row_to_dict(row) if row else None
+    if row is None:
+        return None
+    job = _row_to_dict(row)
+    key = stored_anchor_key(command.domain, command.job_type, command.payload)
+    if key is not None:
+        cur.execute("UPDATE jobs SET study_anchor_key = %s WHERE id = %s", (key, job["id"]))
+        job["study_anchor_key"] = key
+    return job
 
 
 def _insert_or_lock_idempotent_job(
@@ -345,7 +363,9 @@ def create_job_admission(
     now: datetime,
     max_queued_quota: int,
     submits_per_minute_quota: int,
+    submits_per_day_quota: int = 0,
     counters_enabled: bool,
+    join_transaction: bool = False,
     advisory_xact_lock_key: int | None = None,
     replay_only_error: ValueError | None = None,
     pre_admission_lookup: Callable[[Any], dict[str, Any] | None] | None = None,
@@ -364,9 +384,12 @@ def create_job_admission(
     store = None
     payload_json = json.dumps(command.payload)
     available_at = _future_available_at(command.available_at, now=now)
-    quota_enabled = bool(command.owner_user_id and (max_queued_quota or submits_per_minute_quota))
+    quota_enabled = bool(
+        command.owner_user_id and (max_queued_quota or submits_per_minute_quota or submits_per_day_quota > 0)
+    )
 
-    with _read_committed_quota_transaction(conn, enabled=quota_enabled or resource_request is not None or replay_only_error is not None), conn:
+    transaction = nullcontext() if join_transaction else conn
+    with _read_committed_quota_transaction(conn, enabled=quota_enabled or resource_request is not None or replay_only_error is not None), transaction:
         with cursor_factory(conn) as cur:
             if resource_request is not None:
                 cur.execute("SAVEPOINT jobs_resource_admission")
@@ -410,6 +433,7 @@ def create_job_admission(
                     now=now,
                     max_queued_quota=max_queued_quota,
                     submits_per_minute_quota=submits_per_minute_quota,
+                    submits_per_day_quota=submits_per_day_quota,
                 )
                 if quota_result is not None:
                     if store is not None:

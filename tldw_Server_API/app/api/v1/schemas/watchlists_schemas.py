@@ -13,7 +13,7 @@ SourceType = Literal["rss", "site", "forum"]  # forums are feature-flagged for P
 WatchlistDomain = Literal["cti_osint", "news", "sports", "culture", "creator", "general"]
 WatchlistStatus = Literal["active", "paused", "archived"]
 WatchlistPriority = Literal["low", "medium", "high", "critical"]
-WatchlistContentAlertRuleKind = Literal["keyword", "regex", "descriptor", "classification", "entity", "ioc", "cve"]
+WatchlistContentAlertRuleKind = Literal["keyword", "phrase", "regex", "descriptor", "classification", "entity", "ioc", "cve"]
 WatchlistContentAlertMatchMode = Literal["contains", "exact", "regex"]
 WatchlistContentAlertSeverity = Literal["info", "low", "medium", "high", "critical"]
 WatchlistContentAlertStatus = Literal["unread", "read", "dismissed"]
@@ -119,6 +119,13 @@ class WatchlistsOverviewSourcesSummary(BaseModel):
     unknown: int = 0
 
 
+class WatchlistsOverviewNextActiveJob(BaseModel):
+    id: int
+    name: str | None = None
+    next_run_at: str | None = None
+    timezone: str = "UTC"
+
+
 class WatchlistsOverviewJobsSummary(BaseModel):
     total: int = 0
     active: int = 0
@@ -127,6 +134,7 @@ class WatchlistsOverviewJobsSummary(BaseModel):
         description="Active scheduled monitors missing a valid next_run_at.",
     )
     next_run_at: str | None = None
+    next_active_job: WatchlistsOverviewNextActiveJob | None = None
 
 
 class WatchlistsOverviewProblemRun(BaseModel):
@@ -171,6 +179,10 @@ class WatchlistsOverviewOutputsSummary(BaseModel):
     expired: int = 0
     delivery_issues: int = 0
     audio_issues: int = 0
+    attention: int = Field(
+        default=0,
+        description="Deduplicated count of recent outputs with expired, delivery, or audio attention issues.",
+    )
 
 
 class WatchlistsOverviewAlertsSummary(BaseModel):
@@ -221,6 +233,23 @@ class WatchlistsListResponse(BaseModel):
     @model_validator(mode="after")
     def _default_pagination_aliases(self):
         return _default_offset_pagination_aliases(self)
+
+
+class WatchlistContentAlertExample(BaseModel):
+    """A bounded excerpt from a matching historical item."""
+
+    item_id: int
+    title: str | None
+    snippet: str
+
+
+class WatchlistContentAlertPreview(BaseModel):
+    """Sample counts before and after applying feed constraints and text matching."""
+
+    checked: int
+    eligible: int
+    matched: int
+    examples: list[WatchlistContentAlertExample]
 
 
 class WatchlistContentAlertRuleCreate(BaseModel):
@@ -335,6 +364,17 @@ class WatchlistContentAlertList(BaseModel):
         return _default_offset_pagination_aliases(self)
 
 
+class WatchlistContentAlertMarkAllReadRequest(BaseModel):
+    severity: WatchlistContentAlertSeverity | None = None
+    rule_id: int | None = Field(default=None, ge=1)
+    source_id: int | None = Field(default=None, ge=1)
+    q: str | None = Field(default=None, max_length=200)
+
+
+class WatchlistContentAlertMarkAllReadResponse(BaseModel):
+    updated: int = Field(..., ge=0)
+
+
 class SourceCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     url: AnyUrl
@@ -385,9 +425,15 @@ class Source(BaseModel):
     updated_at: str
 
 
+class SourceCreateResponse(Source):
+    was_created: bool
+    was_attached: bool
+
+
 class SourcesListResponse(BaseModel):
     items: list[Source]
     total: int
+    paused_count: int = Field(default=0, ge=0, description="Total auto-paused feeds in the current scope across all pages")
     pagination: OffsetPaginationMeta
     has_more: bool | None = Field(default=None, description="Alias for pagination.has_more")
     next_offset: int | None = Field(default=None, ge=0, description="Alias for pagination.next_offset")
@@ -411,6 +457,10 @@ class WatchlistDeleteResponse(ReversibleDeleteResponse):
     watchlist_id: int
 
 
+class WatchlistOutputDeleteResponse(ReversibleDeleteResponse):
+    output_id: int
+
+
 class SourceSeenStats(BaseModel):
     source_id: int
     user_id: int
@@ -424,7 +474,7 @@ class SourceSeenStats(BaseModel):
 
     @field_validator("last_success_at", mode="before")
     @classmethod
-    def _coerce_last_success_at(cls, value: Any) -> str | None:
+    def _coerce_last_success_at(cls, value: object) -> object:
         if isinstance(value, datetime):
             return value.isoformat()
         return value
@@ -443,6 +493,11 @@ class SourcesCheckNowRequest(BaseModel):
         min_length=1,
         max_length=200,
         description="One or more source IDs to manually check now.",
+    )
+    watchlist_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="Optional Watchlist ID to attribute manual refresh items and runs to.",
     )
 
 
@@ -475,6 +530,8 @@ class SourcesBulkCreateItem(BaseModel):
     status: Literal["created", "error"]
     error: str | None = None
     source_type: SourceType | None = None
+    was_created: bool | None = None
+    was_attached: bool | None = None
 
 
 class SourcesBulkCreateResponse(BaseModel):
@@ -501,6 +558,7 @@ class Group(BaseModel):
     name: str
     description: str | None = None
     parent_group_id: int | None = None
+    source_count: int = Field(default=0, ge=0)
 
 
 class GroupsListResponse(BaseModel):
@@ -873,6 +931,7 @@ class ScrapedItemBatchScope(BaseModel):
     run_id: int | None = Field(default=None, ge=1)
     job_id: int | None = Field(default=None, ge=1)
     source_id: int | None = Field(default=None, ge=1)
+    group_id: int | None = Field(default=None, ge=1)
     status: str | None = None
     reviewed: bool | None = None
     queued_for_briefing: bool | None = None
@@ -1019,6 +1078,8 @@ class WatchlistReportEvidenceAlert(BaseModel):
 
 class WatchlistReportEvidenceItem(BaseModel):
     id: int
+    run_id: int | None = None
+    job_id: int | None = None
     title: str | None = None
     url: str | None = None
     source_id: int | None = None
@@ -1291,6 +1352,9 @@ class WatchlistBriefingRetryRequest(BaseModel):
 
 
 class WatchlistOutputCreateRequest(BaseModel):
+    selection_watchlist_id: int | None = Field(
+        None, ge=1, description="Combine exact item_ids across runs in this Watchlist. Private text only."
+    )
     run_id: int = Field(..., description="Run identifier the output is based on")
     item_ids: list[int] | None = Field(None, description="Explicit list of scraped item IDs to include")
     title: str | None = Field(None, description="Optional title to embed in the generated output")
@@ -1402,6 +1466,30 @@ class WatchlistOutputCreateRequest(BaseModel):
         description="Briefing-level LLM summary configuration (always async)",
     )
 
+    @model_validator(mode="after")
+    def _validate_combined_selection(self) -> WatchlistOutputCreateRequest:
+        """Allow combined evidence only for explicit, private text reports."""
+        if self.selection_watchlist_id is None:
+            return self
+        if not self.item_ids or len(set(self.item_ids)) != len(self.item_ids):
+            raise ValueError("invalid_report_selection")
+        channels = (self.deliveries.email, self.deliveries.chatbook) if self.deliveries else ()
+        if (
+            any(channel and channel.enabled for channel in channels)
+            or self.type != "briefing_markdown"
+            or self.metadata
+            or self.generate_tts
+            or self.generate_audio
+            or self.generate_mece
+            or self.ingest_to_media_db
+            or self.summarize
+            or self.persona_summarize
+            or self.briefing_summary
+            or self.grouping
+        ):
+            raise ValueError("combined_report_requires_private_text")
+        return self
+
 
 class WatchlistOutput(BaseModel):
     id: int
@@ -1444,6 +1532,8 @@ class WatchlistTemplateSummary(BaseModel):
     composer_schema_version: str | None = None
     composer_sync_hash: str | None = None
     composer_sync_status: Literal["in_sync", "needs_repair", "recovered_from_code"] | None = None
+    is_published: bool = False
+    read_only: bool = False
 
 
 class WatchlistTemplateDetail(WatchlistTemplateSummary):

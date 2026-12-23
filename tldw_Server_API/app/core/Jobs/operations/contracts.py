@@ -96,6 +96,9 @@ from ...Utils.jobs_operation_contracts import (
     IdempotentOperationDisposition as IdempotentOperationDisposition,
 )
 from ...Utils.jobs_operation_contracts import (
+    IdempotentOperationPayloadRejectedError as IdempotentOperationPayloadRejectedError,
+)
+from ...Utils.jobs_operation_contracts import (
     IdempotentOperationUnavailableError as IdempotentOperationUnavailableError,
 )
 from ...Utils.jobs_operation_contracts import (

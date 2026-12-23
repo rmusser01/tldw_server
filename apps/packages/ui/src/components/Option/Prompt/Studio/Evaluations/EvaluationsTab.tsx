@@ -31,11 +31,13 @@ import {
 import { useConfirmDanger } from "@/components/Common/confirm-danger"
 import FeatureEmptyState from "@/components/Common/FeatureEmptyState"
 import { Button } from "@/components/Common/Button"
+import { UNAVAILABLE_STATE_LABEL } from "@/design-system/states"
 import { CreateEvaluationWizard } from "./CreateEvaluationWizard"
 import { EvaluationDetailPanel } from "./EvaluationDetailPanel"
 
 export const EvaluationsTab: React.FC = () => {
   const { t } = useTranslation(["settings", "common"])
+  const unavailableLabel = t("common:unavailable", { defaultValue: UNAVAILABLE_STATE_LABEL })
   const queryClient = useQueryClient()
   const confirmDanger = useConfirmDanger()
 
@@ -352,7 +354,7 @@ export const EvaluationsTab: React.FC = () => {
             }),
             key: "test_cases",
             width: 100,
-            render: (_, record) => record.test_case_ids?.length ?? "Unavailable"
+            render: (_, record) => record.test_case_ids?.length ?? unavailableLabel
           },
           {
             title: t("managePrompts.studio.evaluations.columns.metrics", {
@@ -362,7 +364,7 @@ export const EvaluationsTab: React.FC = () => {
             render: (_, record) => {
               const metrics = formatMetrics(record.aggregate_metrics ?? record.metrics)
               if (!metrics)
-                return <span className="text-text-muted">Unavailable</span>
+                return <span className="text-text-muted">{unavailableLabel}</span>
               return (
                 <div className="flex gap-3">
                   {metrics.map((m) => (

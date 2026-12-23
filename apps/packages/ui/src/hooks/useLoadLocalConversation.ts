@@ -10,6 +10,7 @@ import {
   getPromptById,
   getSessionFiles
 } from "@/db/dexie/helpers"
+import { chatToolStateOwned } from "@/utils/chat-tool-state"
 import { lastUsedChatModelEnabled } from "@/services/model-settings"
 import { updatePageTitle } from "@/utils/update-page-title"
 import { usePlaygroundSessionStore } from "@/store/playground-session"
@@ -157,8 +158,11 @@ export function useLoadLocalConversation(
         }
 
         if (isLastUsedChatModel && historyDetails.model_id) setSelectedModel(historyDetails.model_id)
-        if (prompt) setSelectedSystemPrompt(prompt.id)
-        if (lastUsedPrompt) setSystemPrompt(promptContent)
+        // In /chat, useChatToolState applies this chat's own instructions.
+        if (!chatToolStateOwned()) {
+          if (prompt) setSelectedSystemPrompt(prompt.id)
+          if (lastUsedPrompt) setSystemPrompt(promptContent)
+        }
         setContextFiles(session)
 
         updatePageTitle(

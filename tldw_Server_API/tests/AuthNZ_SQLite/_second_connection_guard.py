@@ -104,16 +104,20 @@ def record_second_connection_writes() -> Iterator[list[SecondConnectionWrite]]:
         hits.append(SecondConnectionWrite(" ".join(statement.split())[:160], _app_frames(), holder.frames))
 
     @asynccontextmanager
-    async def transaction_context(self, acquire_timeout_seconds, *, read_only):
+    async def transaction_context(self, acquire_timeout_seconds, *, read_only, repeatable_read):
         # PostgreSQL has no single write lock; a read-only SQLite snapshot (BEGIN with query_only) takes none.
         if self.pool is not None or read_only:
-            async with original_context(self, acquire_timeout_seconds, read_only=read_only) as conn:
+            async with original_context(
+                self, acquire_timeout_seconds, read_only=read_only, repeatable_read=repeatable_read,
+            ) as conn:
                 yield conn
             return
         holder = _live_holder()
         if holder is not None:
             record("BEGIN IMMEDIATE (a second pool.transaction)", holder)
-        async with original_context(self, acquire_timeout_seconds, read_only=read_only) as conn:
+        async with original_context(
+            self, acquire_timeout_seconds, read_only=read_only, repeatable_read=repeatable_read,
+        ) as conn:
             previous = _HELD.get()
             mine = _Holder(id(conn), _app_frames())
             _HELD.set(mine)

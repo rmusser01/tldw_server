@@ -322,7 +322,6 @@ async def test_contention_has_retryable_outcome_without_hidden_writes(
                 body=OrgInviteRedeemRequest(code=invite["code"]),
                 request=_request(),
                 principal=_principal(ids["first"]),
-                db=pool,
             )
         elif operation == "tenant":
             await admin_tenant_provisioning.provision_tenant(
@@ -406,3 +405,11 @@ async def test_bulk_timeout_preserves_explicit_partial_success_contract(
     assert audit["metadata"]["updated"] == 1
     assert audit["metadata"]["failed"] == 1
     assert "private" not in response.model_dump_json()
+
+
+@pytest.mark.parametrize("scenario", ["username", "email", "org_name", "user_write", "org_write", "membership_write", "unrelated_unique"])
+async def test_native_tenant_provisioning_contract(records, monkeypatch, scenario):
+    from tldw_Server_API.tests.helpers.tenant_provisioning import check_tenant_provisioning
+
+    pool, _repo, ids, _invite = records
+    await check_tenant_provisioning(pool, _principal(ids["owner"]), monkeypatch, scenario)

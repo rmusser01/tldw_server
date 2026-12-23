@@ -183,7 +183,9 @@ describe("inline chunk preview", () => {
     const { container, rerender } = render(
       <ChunkInlineView originalText="abcdef" chunks={chunks} highlightedIndex={null} />
     )
-    expect(screen.getByText(/inline view requires character offsets/i)).toBeInTheDocument()
+    const notice = screen.getByRole("status")
+    expect(notice).toHaveAttribute("data-ds-component", "Alert")
+    expect(notice).toHaveTextContent(/inline view requires character offsets/i)
     expect(spans(container)).toHaveLength(0)
     rerender(<ChunkInlineView originalText="abcdef" chunks={[chunks[0]]} highlightedIndex={null} />)
     expect(spans(container).map((span) => trigger(span).textContent)).toEqual(["ab", "cdef"])

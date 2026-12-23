@@ -18,6 +18,28 @@ from .notes_link_contract import (
     NOTES_LINK_WEIGHT_MAX,
 )
 
+NOTE_CREATE_ONLY_ROUTING_KEY = "notes_create_only"
+
+
+def is_server_note_create_command(envelope: SyncEnvelopeCreate | SyncEnvelope) -> bool:
+    """Recognize the reserved server-origin Notes API create command."""
+    routing = envelope.routing_metadata
+    return (
+        envelope.domain == "notes.note"
+        and envelope.operation == "upsert"
+        and envelope.device_id == "server-origin"
+        and routing.get("origin") == "server"
+        and routing.get("source") in ("notes-api", "server_api")
+        and routing.get("server_device_id") == "server-origin"
+        and routing.get(NOTE_CREATE_ONLY_ROUTING_KEY) is True
+    )
+
+
+def is_server_note_create(envelope: SyncEnvelopeCreate | SyncEnvelope, owner_user_id: str) -> bool:
+    """Identify an insert-only Notes API command issued by the dataset owner."""
+    return is_server_note_create_command(envelope) and envelope.routing_metadata.get("server_owner_user_id") == owner_user_id
+
+
 SyncDomain = Literal[
     "notes.provenance",
     "notes.note",
@@ -70,6 +92,16 @@ SyncBlobAvailabilityStatus = Literal[
     "deleted",
 ]
 SyncAttachmentBindingAvailability = Literal["available", "metadata_only"]
+
+
+def is_server_chat_snapshot(domain: str, operation: str, device_id: str | None, metadata: Mapping[str, Any]) -> bool:
+    """Identify the server's personal first-link snapshot shape. Callers independently prove writer authority."""
+    return (
+        (domain, operation) in {("chat.conversation", "upsert"), ("chat.message", "append")}
+        and device_id == "server-origin" and metadata.get("source") == "chat-first-link"
+        and metadata.get("origin") == "server" and metadata.get("server_device_id") == device_id
+        and isinstance(metadata.get("server_owner_user_id"), str) and bool(metadata["server_owner_user_id"].strip())
+    )
 
 
 def normalize_sync_timestamp(value: object | None) -> str | None:
@@ -2181,6 +2213,9 @@ class SyncRestoreManifestStats:
 
 
 __all__ = [
+    "NOTE_CREATE_ONLY_ROUTING_KEY",
+    "is_server_note_create",
+    "is_server_note_create_command",
     "CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_CODE",
     "CLIENT_PRIVATE_SERVER_FRONTEND_LIMITATION_MESSAGE",
     "ConflictStatus",

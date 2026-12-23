@@ -12,6 +12,9 @@ export type RolePlayScenePreview = {
 const populatedAspectCount = (settings: ActorSettings | null): number =>
   (settings?.aspects || []).filter((aspect) => aspect.value?.trim()).length
 
+/** Scene Director details (filled aspects) that Clear and Reset remove but the sheet doesn't show. */
+export const countHiddenSceneDetails = populatedAspectCount
+
 const hasNotes = (settings: ActorSettings | null): boolean =>
   Boolean(settings?.notes?.trim())
 

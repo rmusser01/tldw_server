@@ -3,7 +3,7 @@
 import contextlib
 import time
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, Literal, Optional, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 
@@ -16,8 +16,8 @@ if TYPE_CHECKING:
 def prepare_request(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Scope and credential checks, request resolution and the retrieval plan snapshot."""
     ambient_scope = up.get_scope()
-    state.authorization_cache_scope: dict[str, object] | None = None
-    state.authorization_cache_error: str | None = None
+    state.authorization_cache_scope = None
+    state.authorization_cache_error = None
     if ambient_scope is not None:
         if isinstance(ambient_scope, up.ScopeContext):
             try:
@@ -125,8 +125,9 @@ def prepare_request(rcfg: RagRunConfig, state: "PipelineState") -> None:
 def apply_search_depth_presets(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Alias normalization and the search-depth mode presets."""
     # Normalize common alias/compat args
-    explicit_fields = state.resolved_request.explicit_fields
-    explicit_payload = state.resolved_request.payload
+    request = state.prepared_request()
+    explicit_fields = request.explicit_fields
+    explicit_payload = request.payload
     if "expand_query" in explicit_fields:
         state.expand_query = explicit_payload["expand_query"]
     else:
@@ -143,7 +144,7 @@ def apply_search_depth_presets(rcfg: RagRunConfig, state: "PipelineState") -> No
         if presets:
             if "top_k" in explicit_fields:
                 state.top_k = explicit_payload["top_k"]
-                state.retrieval_plan = replace(state.retrieval_plan, top_k=state.top_k)
+                state.retrieval_plan = replace(state.prepared_plan(), top_k=state.top_k)
             elif state.top_k == 10:
                 preset_top_k = presets.get("top_k", state.top_k)
                 if preset_top_k != state.top_k:
@@ -188,7 +189,7 @@ def init_run(rcfg: RagRunConfig, state: "PipelineState") -> None:
         query=state.query,
         metadata={"original_query": state.query}
     )
-    state.optional_provider_failure_code: str | None = None
+    state.optional_provider_failure_code = None
 
     state.standard_evidence_coordinated = False
     state.claims_payload = None
@@ -201,6 +202,17 @@ def init_run(rcfg: RagRunConfig, state: "PipelineState") -> None:
     except TypeError:
         pass
     state.result.metadata["retrieval_cache_hit"] = False
+    notes_requested = any(getattr(source, "value", source) in {"notes", "sql"} for source in (state.retrieval_sources or ()))
+    if notes_requested:
+        from tldw_Server_API.app.core.DB_Management.notes_purge_exports import owner_epoch
+
+        owner = (state.authorization_cache_scope or {}).get("user_id") or state.runtime_user_id or rcfg.scope.user_id
+        if owner is not None:
+            deletion_epoch = owner_epoch(str(owner))
+            if deletion_epoch:
+                state.enable_cache = False
+                if state.authorization_cache_scope is not None:
+                    state.authorization_cache_scope["notes_deletion_epoch"] = deletion_epoch
     state.result.metadata["generation_executed"] = False
     cache_bypass_modes = [
         mode
@@ -239,7 +251,7 @@ def init_run(rcfg: RagRunConfig, state: "PipelineState") -> None:
 
     state.cache_instance = None
     state.cache_setup_attempted = False
-    state.cache_retrieval_snapshot: Optional[list[Any]] = None
+    state.cache_retrieval_snapshot = None
     state.base_retrieval_executed = False
     state.cache_max_size = 1000
     try:
@@ -250,4 +262,4 @@ def init_run(rcfg: RagRunConfig, state: "PipelineState") -> None:
     except (ImportError, TypeError, ValueError):
         pass
 
-    state.resolved_data_sources: list[up.DataSource] = []
+    state.resolved_data_sources = []

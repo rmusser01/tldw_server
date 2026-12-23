@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
@@ -23,6 +24,15 @@ except ImportError:  # pragma: no cover - defensive fallback
 _MEDIA_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = MEDIA_NONCRITICAL_EXCEPTIONS
 
 
+def _unicode_json_or_null(document: str) -> str | None:
+    """Check stored surrogate escapes before SQLite exposes their text to a JSON response."""
+    try:
+        json.dumps(json.loads(document), ensure_ascii=False).encode("utf-8")
+    except (ValueError, RecursionError):
+        return None
+    return document
+
+
 def apply_sqlite_connection_pragmas(db: Any, conn: Any) -> None:
     """Apply SQLite PRAGMAs through the native runtime seam."""
 
@@ -36,6 +46,7 @@ def apply_sqlite_connection_pragmas(db: Any, conn: Any) -> None:
             lambda value: value.lower() if isinstance(value, str) else value,
             deterministic=True,
         )
+        conn.create_function("media_unicode_json", 1, _unicode_json_or_null, deterministic=True)
         cfg = getattr(db.backend, "config", None)
         wal_mode = True
         foreign_keys = True

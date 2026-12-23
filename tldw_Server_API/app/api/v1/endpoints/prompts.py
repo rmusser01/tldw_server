@@ -12,7 +12,7 @@ import re
 import traceback
 from collections.abc import Mapping
 from dataclasses import asdict
-from typing import Any, Optional, Union, cast
+from typing import Any, Literal, Optional, Union, cast
 
 #
 # 3rd-party imports
@@ -23,6 +23,13 @@ from loguru import logger
 from pydantic import BaseModel, ValidationError
 from starlette.requests import ClientDisconnect
 
+import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
+import tldw_Server_API.app.core.AuthNZ.database as _database
+import tldw_Server_API.app.core.AuthNZ.settings as _settings
+import tldw_Server_API.app.core.Prompt_Management.prompt_improvement_dispatch as _prompt_improvement_dispatch
+import tldw_Server_API.app.core.Prompt_Management.Prompts_Interop as _Prompts_Interop
+import tldw_Server_API.app.core.Prompt_Management.structured_prompts as _structured_prompts
+import tldw_Server_API.app.core.Usage.llm_budget_guard as _llm_budget_guard
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     AuthPrincipal,
     TokenScopeGuard,
@@ -36,15 +43,16 @@ from tldw_Server_API.app.api.v1.API_Deps.billing_deps import require_within_limi
 from tldw_Server_API.app.api.v1.API_Deps.llm_routing_deps import (
     get_request_routing_decision_store,
 )
+from tldw_Server_API.app.api.v1.API_Deps.prompt_access import is_prompt_persistence_authorized, is_prompts_admin_user
 from tldw_Server_API.app.api.v1.API_Deps.Prompts_DB_Deps import get_prompts_db_for_user
-from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta
 from tldw_Server_API.app.api.v1.schemas import prompt_schemas as schemas
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.pagination import build_offset_pagination_meta, build_page_pagination_meta
 from tldw_Server_API.app.core.AuthNZ.auth_principal_resolver import bearer_credential
 from tldw_Server_API.app.core.Billing.enforcement import LimitCategory
 from tldw_Server_API.app.core.Chat.chat_exceptions import set_request_id
 from tldw_Server_API.app.core.config import settings
+from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.prompt_export_files import remove_prompt_export
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import (
     ConflictError,
@@ -91,16 +99,8 @@ from tldw_Server_API.app.core.Prompt_Management.structured_prompts.single_text_r
     SingleTextRecipeRenderResult,
     render_single_text_recipe_template,
 )
-from tldw_Server_API.app.core.testing import env_flag_enabled
 
 from .llm_providers import get_configured_providers
-import tldw_Server_API.app.api.v1.API_Deps.auth_deps as _auth_deps
-import tldw_Server_API.app.core.AuthNZ.database as _database
-import tldw_Server_API.app.core.AuthNZ.settings as _settings
-import tldw_Server_API.app.core.Prompt_Management.Prompts_Interop as _Prompts_Interop
-import tldw_Server_API.app.core.Prompt_Management.prompt_improvement_dispatch as _prompt_improvement_dispatch
-import tldw_Server_API.app.core.Prompt_Management.structured_prompts as _structured_prompts
-import tldw_Server_API.app.core.Usage.llm_budget_guard as _llm_budget_guard
 
 #from tldw_Server_API.app.core.DB_Management.DB_Manager import DBManager
 #
@@ -321,6 +321,21 @@ def _prepare_prompt_storage_payload(
     except ValueError as error:
         raise InputError(str(error)) from error
 
+    if existing_prompt is not None:
+        from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import PROMPT_BODY_FIELDS
+
+        body_fields = PROMPT_BODY_FIELDS.intersection(payload)
+        if existing_prompt.get("compatibility_only"):
+            if any(payload[field] != existing_prompt.get(field) for field in body_fields):
+                raise ConflictError("This prompt definition can only be edited in its originating library.")
+            return {field: value for field, value in payload.items() if field not in body_fields}
+        if not body_fields:
+            return payload
+        if existing_prompt.get("prompt_format") == "legacy" and body_fields <= {"system_prompt", "user_prompt"}:
+            # Some native v1 rows also carry an authored definition alongside the text lanes.
+            _validate_request_text(payload.get("system_prompt"), payload.get("user_prompt"))
+            return payload
+
     prompt_format = payload.get("prompt_format") or (
         existing_prompt.get("prompt_format") if existing_prompt else "legacy"
     ) or "legacy"
@@ -497,36 +512,6 @@ async def _resolve_prompts_auth_user(
     return user
 
 
-def _is_prompts_admin_user(user: Optional[User | AuthPrincipal]) -> bool:
-    if user is None:
-        return False
-    try:
-        roles = {
-            str(role).strip().lower()
-            for role in (getattr(user, "roles", []) or [])
-            if str(role).strip()
-        }
-        permissions = {
-            str(perm).strip().lower()
-            for perm in (getattr(user, "permissions", []) or [])
-            if str(perm).strip()
-        }
-        if "admin" in roles:
-            return True
-        if "*" in permissions:
-            return True
-        if "system.configure" in permissions:
-            return True
-    except _PROMPTS_LOOKUP_EXCEPTIONS:
-        return False
-    return False
-
-
-def _is_prompt_persistence_authorized(user: Optional[User | AuthPrincipal]) -> bool:
-    """Apply the same write rule enforced by ``verify_prompts_user``."""
-
-    return not env_flag_enabled("PROMPTS_REQUIRE_ADMIN") or _is_prompts_admin_user(user)
-
 async def verify_prompts_auth(
     request: Request,
     Token: Optional[str] = Header(None, alias="Token"),
@@ -546,7 +531,7 @@ async def verify_prompts_auth(
         Authorization=Authorization,
     )
 
-    if not _is_prompts_admin_user(user):
+    if not is_prompts_admin_user(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied. Required role(s): admin",
@@ -570,7 +555,7 @@ async def verify_prompts_user(
         x_api_key=x_api_key,
         Authorization=Authorization,
     )
-    if not _is_prompt_persistence_authorized(user):
+    if not is_prompt_persistence_authorized(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied. Required role(s): admin",
@@ -766,8 +751,8 @@ async def get_prompt_capabilities(
         ),
         single_text_recipe_v2=schemas.PromptRecipeCapability(supported=True, limits=dict(SINGLE_TEXT_RECIPE_LIMITS)),
         prompt_persistence=schemas.PromptPersistenceAuthorization(
-            create_authorized=_is_prompt_persistence_authorized(principal),
-            update_authorized=_is_prompt_persistence_authorized(principal),
+            create_authorized=is_prompt_persistence_authorized(principal),
+            update_authorized=is_prompt_persistence_authorized(principal),
         ),
     )
 
@@ -919,10 +904,8 @@ async def improve_prompt_endpoint(
 async def prompts_health():
     """Lightweight health endpoint for the Prompts subsystem."""
     import importlib
-    import os
-    from pathlib import Path
 
-    from tldw_Server_API.app.core.config import settings
+    from tldw_Server_API.app.core.exceptions import StoragePathValidationError
 
     health = {
         "service": "prompts",
@@ -932,21 +915,9 @@ async def prompts_health():
     }
 
     try:
-        base_dir = settings.get("USER_DB_BASE_DIR")
-        exists = Path(base_dir).exists() if base_dir else False
-        writable = False
-        if exists:
-            try:
-                test_path = Path(base_dir) / ".prompts_health_check"
-                with open(test_path, "w") as f:
-                    f.write("ok")
-                os.remove(test_path)
-                writable = True
-            except OSError:
-                writable = False
-
+        base_dir, exists, writable = await run_in_threadpool(DatabasePaths.probe_user_db_storage)
         health["components"]["storage"] = {
-            "base_dir": str(base_dir) if base_dir else None,
+            "base_dir": str(base_dir),
             "exists": exists,
             "writable": writable
         }
@@ -961,11 +932,9 @@ async def prompts_health():
 
         health["components"]["library"] = {"import_ok": lib_ok}
 
-        if not base_dir or not exists or not lib_ok:
+        if not exists or not writable or not lib_ok:
             health["status"] = "degraded"
-        if base_dir and exists and not writable:
-            health["status"] = "degraded"
-    except _PROMPTS_LOOKUP_EXCEPTIONS:
+    except (*_PROMPTS_LOOKUP_EXCEPTIONS, StoragePathValidationError):
         health["status"] = "unhealthy"
         health["error"] = "Prompts health check failed"
 
@@ -1149,7 +1118,7 @@ def _read_prompt_export(path: str) -> str | None:
     dependencies=[Depends(verify_prompts_user)]
 )
 async def export_prompts_api(
-    export_format: str = Query("csv", json_schema_extra={"enum": ["csv", "markdown"]}),
+    export_format: Literal["csv", "markdown"] = Query("csv"),
     filter_keywords: Optional[list[str]] = Query(None),
     include_system: bool = Query(True),
     include_user: bool = Query(True),
@@ -1274,7 +1243,8 @@ def _validate_structured_transport(payload: Any, request_model: type[BaseModel])
 
 async def _prevalidate_prompt_save(request: Request) -> None:
     """Sanitize request-model errors before ordinary create/update coercion."""
-    _validate_structured_transport(await request.json(), schemas.PromptCreate)
+    model = schemas.PromptReplace if request.method == "PUT" else schemas.PromptCreate
+    _validate_structured_transport(await request.json(), model)
 
 
 async def _prevalidate_prompt_preview(request: Request) -> None:
@@ -1910,12 +1880,9 @@ async def get_prompt(
 )
 async def update_prompt(
     prompt_identifier: Union[int, str],
-    prompt_data: schemas.PromptCreate, # Using PromptCreate for full replacement, or PromptUpdate for partial
+    prompt_data: schemas.PromptReplace,
     db: PromptsDatabase = Depends(get_prompts_db_for_user)
 ):
-    # This uses add_prompt with overwrite=True logic.
-    # For a true PATCH, you'd need a different DB method.
-    # The prompt_identifier is used to ensure we are updating the one intended if name changes.
     try:
         # 1. Resolve identifier to actual prompt ID
         target_prompt_dict = db.fetch_prompt_details(prompt_identifier,
@@ -1929,12 +1896,13 @@ async def update_prompt(
         # 2. Call the new update method
         # Convert Pydantic model to dict, excluding unset to allow partial-like updates if some fields are optional
         update_input = prompt_data.model_dump(exclude_unset=True)
+        guards = {key: update_input.pop(key) for key in ("expected_version", "expected_keywords") if key in update_input}
         update_payload_dict = _prepare_prompt_storage_payload(
             update_input,
             existing_prompt=target_prompt_dict,
         )
 
-        updated_prompt_uuid, msg = db.update_prompt_by_id(prompt_id_to_update, update_payload_dict)
+        updated_prompt_uuid, msg = db.update_prompt_by_id(prompt_id_to_update, update_payload_dict, **guards)
 
         if not updated_prompt_uuid:
             # This case should be rare if fetch_prompt_details found it, unless db.update_prompt_by_id returns None for "no changes"

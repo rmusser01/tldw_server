@@ -110,12 +110,24 @@ describe("shortcuts pressed while typing", () => {
     expect(event.defaultPrevented).toBe(false)
   })
 
-  it("leaves Option+W that types '∑' to the side panel composer instead of toggling web search", () => {
+  // Product call: Alt+W must work from the composer on macOS too; "∑" is given up.
+  it("toggles web search with Option+W from the composer instead of typing '∑'", () => {
     const toggleWebSearch = vi.fn()
     renderHook(() => useWebSearchShortcuts(toggleWebSearch))
     const textarea = typeInto()
 
     const event = pressFrom(textarea, { key: "∑", code: "KeyW", altKey: true })
+
+    expect(toggleWebSearch).toHaveBeenCalledTimes(1)
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it("leaves an Option dead key (Option+W on a layout where it starts an accent) to typing", () => {
+    const toggleWebSearch = vi.fn()
+    renderHook(() => useWebSearchShortcuts(toggleWebSearch))
+    const textarea = typeInto()
+
+    const event = pressFrom(textarea, { key: "Dead", code: "KeyW", altKey: true })
 
     expect(toggleWebSearch).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(false)

@@ -161,6 +161,7 @@ def client():
     api = _FakeAPI()
     app = FastAPI()
     app.include_router(endpoint.router, prefix="/api/v1/notes")
+    app.dependency_overrides[endpoint.get_request_user] = lambda: SimpleNamespace(id_str=api.owner_user_id)
     app.dependency_overrides[endpoint.get_semantic_api] = lambda: api
     app.dependency_overrides[endpoint.require_semantic_read] = lambda: _principal(
         (NOTES_GRAPH_READ, NOTES_GRAPH_SEMANTIC_MANAGE)

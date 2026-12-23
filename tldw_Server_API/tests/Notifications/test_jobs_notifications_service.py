@@ -59,7 +59,7 @@ async def test_job_completed_event_creates_notification(jobs_notifications_env):
 
 
 @pytest.mark.asyncio
-async def test_run_once_advances_cursor_and_creates_failed_notification(jobs_notifications_env):
+async def test_run_once_advances_cursor_and_creates_failed_notification(bridge_db):
     user_id = 992
     cdb = CollectionsDatabase.for_user(user_id=user_id)
     cdb.update_notification_preferences(job_failed_enabled=True)
@@ -100,3 +100,254 @@ async def test_run_once_advances_cursor_and_creates_failed_notification(jobs_not
     state = cdb.get_notification_bridge_state(consumer_name="jobs_notifications_test")
     assert state.last_event_id > 0
 
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def bridge_db(request, monkeypatch, tmp_path, jobs_notifications_env):
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    if request.param == "postgres":
+        config = request.getfixturevalue("pg_database_config")
+        monkeypatch.setenv("JOBS_DB_URL", request.getfixturevalue("pg_temp_db")["dsn"])
+    else:
+        config = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "bridge.db"))
+        monkeypatch.delenv("JOBS_DB_URL", raising=False)
+    backend = DatabaseBackendFactory.create_backend(config)
+    monkeypatch.setattr(
+        CollectionsDatabase, "for_user", lambda user_id: CollectionsDatabase.from_backend(user_id, backend)
+    )
+    try:
+        yield CollectionsDatabase.from_backend(21, backend)
+    finally:
+        CollectionsDatabase._bootstrapped_backend_targets.discard(CollectionsDatabase._backend_target_key(backend))
+        backend.get_pool().close_all()
+
+
+def _events(*ids):
+    return [
+        {
+            "id": i,
+            "event_type": "job.completed" if i % 2 else "job.failed",
+            "job_id": i,
+            "owner_user_id": "21",
+            "domain": "documents",
+            "job_type": "archive",
+        }
+        for i in ids
+    ]
+
+
+@pytest.mark.parametrize("configured", [None, "notification-pod"])
+def test_independent_services_have_distinct_lease_ids_even_with_the_same_pid(
+    monkeypatch, configured, jobs_notifications_env
+):
+    from tldw_Server_API.app.services import jobs_notifications_service as jobs_bridge
+
+    monkeypatch.setattr(jobs_bridge.os, "getpid", lambda: 777)
+    first = JobsNotificationsService(lease_owner_id=configured)
+    other = JobsNotificationsService(lease_owner_id=configured)
+    assert first.lease_owner_id != other.lease_owner_id
+    if configured:
+        assert configured in first.lease_owner_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", [None, "same-pod"])
+async def test_slow_worker_loses_checkpoint_to_same_label_replacement(bridge_db, monkeypatch, label):
+    import asyncio
+
+    monkeypatch.setattr("os.getpid", lambda: 777)
+    first, other = (
+        JobsNotificationsService(consumer_name="takeover", lease_owner_id=label, bridge_state_user_id=21)
+        for _ in range(2)
+    )
+    bridge_db.update_notification_preferences(job_completed_enabled=True, job_failed_enabled=True)
+    monkeypatch.setattr(first, "_fetch_events_after", lambda **kwargs: _events(1, 2))
+    monkeypatch.setattr(other, "_fetch_events_after", lambda **kwargs: _events(1, 2, 3))
+    from tldw_Server_API.app.services import jobs_notifications_service as bridge_module
+
+    elapsed = [0.0]
+    monkeypatch.setattr(bridge_module, "monotonic", lambda: elapsed[0])
+    ready, resume = asyncio.Event(), asyncio.Event()
+    process = first.process_event
+    visited = []
+
+    async def slow(event):
+        visited.append(event["id"])
+        result = await process(event)
+        if event["id"] == 1:
+            ready.set()
+            await resume.wait()
+        return result
+
+    monkeypatch.setattr(first, "process_event", slow)
+    pending = asyncio.create_task(first.run_once())
+    try:
+        await asyncio.wait_for(ready.wait(), 5)
+        before = bridge_db.get_notification_bridge_state(consumer_name="takeover")
+        assert (await other.run_once())["claimed"] is False
+        # Advance the recorded deadline beyond expiry while the first delivery is in flight.
+        bridge_db.backend.execute(
+            "UPDATE notification_bridge_state SET lease_expires_at = ? WHERE consumer_name = ?",
+            ("2001-01-01T00:00:00+00:00", "takeover"),
+        )
+        elapsed[0] += first.lease_seconds + 1
+        replacement = await other.run_once()
+        assert replacement["cursor"] == 3
+        owned = bridge_db.get_notification_bridge_state(consumer_name="takeover")
+        assert owned.lease_owner_id != before.lease_owner_id
+    finally:
+        resume.set()
+        stale = await asyncio.wait_for(pending, 5)
+    assert visited == [1]
+    assert stale["claimed"] and stale["checkpointed"] is False and stale["cursor"] == 3
+    assert bridge_db.get_notification_bridge_state(consumer_name="takeover") == owned
+    assert sorted(row.dedupe_key for row in bridge_db.list_user_notifications()) == [
+        "jobs-event:1",
+        "jobs-event:2",
+        "jobs-event:3",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_notification_retry_preserves_order_and_preferences_after_partial_delivery(bridge_db, monkeypatch):
+    service = JobsNotificationsService(consumer_name="retry", bridge_state_user_id=21)
+    bridge_db.update_notification_preferences(job_completed_enabled=False, job_failed_enabled=True)
+    source = _events(1, 2, 3, 4)
+    fetched, visited = [], []
+
+    def fetch(after_id, limit):
+        fetched.append(after_id)
+        return [row for row in source if row["id"] > after_id][:limit]
+
+    monkeypatch.setattr(service, "_fetch_events_after", fetch)
+    original = service.process_event
+
+    async def interrupted(row):
+        visited.append(row["id"])
+        result = await original(row)
+        if visited == [1, 2]:
+            raise RuntimeError("interrupted after notification insert")
+        return result
+
+    monkeypatch.setattr(service, "process_event", interrupted)
+    first = await service.run_once()
+    assert (first["cursor"], first["failed"]) == (1, 1)
+    second = await service.run_once()
+    assert second["cursor"] == 4
+    assert visited == [1, 2, 2, 3, 4] and fetched == [0, 1]
+    assert sorted(row.dedupe_key for row in bridge_db.list_user_notifications()) == ["jobs-event:2", "jobs-event:4"]
+
+
+def test_checkpoint_requires_live_owner_and_monotonic_cursor(bridge_db):
+    key = {"consumer_name": "fundamentals", "lease_owner_id": "unique-worker", "lease_seconds": 10}
+    assert bridge_db.update_notification_bridge_state(last_event_id=7, **key) is None
+    assert bridge_db.try_claim_notification_bridge_lease(**key).last_event_id == 0
+    accepted = bridge_db.update_notification_bridge_state(last_event_id=7, **key)
+    assert accepted.last_event_id == 7
+    assert bridge_db.update_notification_bridge_state(last_event_id=6, **key) is None
+    assert bridge_db.update_notification_bridge_state(last_event_id=11, **{**key, "lease_owner_id": "other"}) is None
+    assert bridge_db.get_notification_bridge_state(consumer_name="fundamentals") == accepted
+    bridge_db.backend.execute(
+        "UPDATE notification_bridge_state SET lease_expires_at = ? WHERE consumer_name = ?",
+        ("2001-01-01T00:00:00+00:00", "fundamentals"),
+    )
+    assert bridge_db.update_notification_bridge_state(last_event_id=11, **key) is None
+    assert bridge_db.try_claim_notification_bridge_lease(**{**key, "lease_owner_id": "other"}).last_event_id == 7
+
+
+@pytest.mark.asyncio
+async def test_cancelled_poller_replays_notification_after_takeover(bridge_db, monkeypatch):
+    import asyncio
+
+    first, replacement = (
+        JobsNotificationsService(consumer_name="cancelled", bridge_state_user_id=21) for _ in range(2)
+    )
+    bridge_db.update_notification_preferences(job_failed_enabled=True)
+
+    def search(*, after_id, limit):
+        return _events(2)[:limit] if after_id == 0 else []
+
+    monkeypatch.setattr(first, "_fetch_events_after", search)
+    monkeypatch.setattr(replacement, "_fetch_events_after", search)
+    inserted, never = asyncio.Event(), asyncio.Event()
+    process = first.process_event
+
+    async def pause_after_insert(row):
+        await process(row)
+        inserted.set()
+        await never.wait()
+
+    monkeypatch.setattr(first, "process_event", pause_after_insert)
+    active = asyncio.create_task(first.run_once())
+    try:
+        await asyncio.wait_for(inserted.wait(), 5)
+    finally:
+        active.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await active
+    assert bridge_db.get_notification_bridge_state(consumer_name="cancelled").last_event_id == 0
+    assert not (await replacement.run_once())["claimed"]
+    bridge_db.backend.execute(
+        "UPDATE notification_bridge_state SET lease_expires_at = ? WHERE consumer_name = ?",
+        ("2001-01-01T00:00:00+00:00", "cancelled"),
+    )
+    result = await replacement.run_once()
+    assert result["checkpointed"] and result["cursor"] == 2
+    assert [row.dedupe_key for row in bridge_db.list_user_notifications()] == ["jobs-event:2"]
+
+
+@pytest.mark.asyncio
+async def test_long_healthy_poll_renews_and_commits_ordered_prefix(bridge_db, monkeypatch):
+    from tldw_Server_API.app.services import jobs_notifications_service as module
+
+    service = JobsNotificationsService(consumer_name="renew", lease_seconds=10, bridge_state_user_id=21)
+    elapsed = [0.0]
+    monkeypatch.setattr(module, "monotonic", lambda: elapsed[0])
+    monkeypatch.setattr(service, "_fetch_events_after", lambda **kwargs: _events(1, 2, 3))
+    prefixes = []
+
+    async def process(row):
+        prefixes.append(bridge_db.get_notification_bridge_state(consumer_name="renew").last_event_id)
+        elapsed[0] += 6.0
+
+    monkeypatch.setattr(service, "process_event", process)
+    result = await service.run_once()
+    assert prefixes == [0, 1, 2]
+    assert result["checkpointed"] and result["cursor"] == 3
+
+
+@pytest.mark.asyncio
+async def test_older_poll_token_cannot_write_after_the_same_service_claims_again(bridge_db, monkeypatch):
+    service = JobsNotificationsService(consumer_name="generations", bridge_state_user_id=21)
+    monkeypatch.setattr(service, "_fetch_events_after", lambda **kwargs: [])
+    assert (await service.run_once())["checkpointed"]
+    prior = bridge_db.get_notification_bridge_state(consumer_name="generations").lease_owner_id
+    assert (await service.run_once())["checkpointed"]
+    current = bridge_db.get_notification_bridge_state(consumer_name="generations")
+    assert current.lease_owner_id != prior
+    assert (
+        bridge_db.update_notification_bridge_state(
+            consumer_name="generations", lease_owner_id=prior, lease_seconds=30, last_event_id=8
+        )
+        is None
+    )
+    assert bridge_db.get_notification_bridge_state(consumer_name="generations") == current
+
+
+def test_independent_claims_of_an_empty_consumer_have_one_winner(bridge_db):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    ready = Barrier(2)
+
+    def claim(token):
+        with CollectionsDatabase.for_user(user_id=21) as db:
+            ready.wait(timeout=5)
+            return db.try_claim_notification_bridge_lease(consumer_name="race", lease_owner_id=token, lease_seconds=10)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(claim, ("first", "second")))
+    winners = [row for row in results if row is not None]
+    assert len(winners) == 1
+    assert bridge_db.get_notification_bridge_state(consumer_name="race") == winners[0]

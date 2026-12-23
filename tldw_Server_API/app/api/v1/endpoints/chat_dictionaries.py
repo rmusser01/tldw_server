@@ -5,7 +5,7 @@ import json
 import re
 import time
 import warnings
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from decimal import Decimal
 from typing import Any
 
@@ -85,7 +85,7 @@ class _DictionaryIdRequest(Request):
 
 
 class _DictionaryRoute(APIRoute):
-    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
         handler = super().get_route_handler()
         id_models = (ChatDictionaryCreate, ChatDictionaryUpdate, ProcessTextRequest, ImportDictionaryJSONRequest)
         if self.body_field is None or self.body_field.field_info.annotation not in id_models:
@@ -450,8 +450,7 @@ async def create_chat_dictionary(
             tags=dictionary.tags,
             included_dictionary_ids=dictionary.included_dictionary_ids,
         )
-        dict_data = service.get_dictionary(dict_id)
-        entries = service.get_entries(dictionary_id=dict_id) if dict_data else []
+        dict_data = service.get_dictionary_with_entry_count(dict_id)
     except (ConflictError, InputError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, (ConflictError, InputError)):
             logger.error("Error creating dictionary")
@@ -469,7 +468,6 @@ async def create_chat_dictionary(
             detail="Dictionary created but could not be retrieved",
         )
 
-    dict_data["entry_count"] = len(entries)
     return ChatDictionaryResponse(**dict_data)
 
 
@@ -620,8 +618,7 @@ async def update_chat_dictionary(
             expected_version=update.version,
         )
 
-        dict_data = service.get_dictionary(dictionary_id) if success else None
-        entries = service.get_entries(dictionary_id=dictionary_id) if success else []
+        dict_data = service.get_dictionary_with_entry_count(dictionary_id) if success else None
     except (ConflictError, InputError, CharactersRAGDBError) as e:
         if isinstance(e, CharactersRAGDBError) and not isinstance(e, (ConflictError, InputError)):
             logger.error("Error updating dictionary")
@@ -637,8 +634,6 @@ async def update_chat_dictionary(
 
     if not success or not dict_data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dictionary not found")
-
-    dict_data["entry_count"] = len(entries)
 
     return ChatDictionaryResponse(**dict_data)
 

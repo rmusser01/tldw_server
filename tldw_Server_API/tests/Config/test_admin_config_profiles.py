@@ -179,6 +179,35 @@ def test_edit_response_keeps_legacy_secret_for_explicit_admin_access(admin):
     assert client.get(BASE + "/export").json()["sections"]["Main"]["api_key"] == "fixture-credential"  # nosec B101
 
 
+def test_credentials_are_hidden_in_edit_and_effective_views_only(admin, monkeypatch):
+    client, ini, _ = admin
+    dsn = "postgresql://fixture-user:fixture-value@db.example/store"
+    settings = {"database_url": dsn, "redis_url": "redis://host/0?password=fixture-value", "max_tokens": "1200"}
+    edited = client.put(BASE + "/sections/AuthNZ", json={"values": settings})
+    assert edited.status_code == 200
+    assert "fixture-value" not in edited.text
+    assert edited.json()["values"]["database_url"] == "<redacted>"
+    assert dsn in ini.read_text(encoding="utf-8")
+    assert client.get(BASE + "/export").json()["sections"]["AuthNZ"]["database_url"] == dsn
+
+    monkeypatch.setattr(config_admin, "get_evaluations_snapshot", lambda: {
+        "config": {"clients": [{"address": "redis://fixture-value@localhost/0"}]},
+        "sources": {"clients": "env"},
+    })
+    response = client.get(BASE + "/effective", params={"sections": ["config_txt", "evaluations"]})
+    assert response.status_code == 200
+    assert "fixture-value" not in response.text
+    values = response.json()["values"]
+    for key in ("database_url", "redis_url"):
+        assert values["config_txt"]["AuthNZ." + key] == {
+            "value": "<redacted>", "redacted": True, "source": "config",
+        }
+    assert values["config_txt"]["AuthNZ.max_tokens"] == {"value": "1200", "redacted": False, "source": "config"}
+    assert values["evaluations"]["clients[0].address"] == {
+        "value": "<redacted>", "redacted": True, "source": "env",
+    }
+
+
 def test_failed_ini_publication_retains_file_and_cache(admin, monkeypatch):
     client, ini, _ = admin
     before = ini.read_bytes()
@@ -274,6 +303,7 @@ def test_windows_snapshot_has_protected_owner_and_system_dacl(admin):
         {"A": {"value": "invalid 25%"}},
         {"A": {"value": "%(missing)s"}},
         {"A": {"value": "line1\rline2"}},
+        {"A": {"value": "line1\r    line2"}},
         {"": {"value": "ok"}},
         {"   ": {"value": "ok"}},
         {"Bad\nSec": {"value": "ok"}},
@@ -304,6 +334,7 @@ def test_invalid_import_preserves_ini_and_previous_rollback(admin, sections):
         ("Main", {"path": "%(missing)s"}),
         ("Main", {"literal": "invalid 25%"}),
         ("Main", {"value": "line1\rline2"}),
+        ("Main", {"value": "line1\r    line2"}),
         ("Main", {"": "ok"}),
         ("Main", {"bad\nkey": "ok"}),
         ("Main", {"bad\rkey": "ok"}),
@@ -323,3 +354,15 @@ def test_invalid_section_update_returns_422_and_preserves_ini(admin, section_pat
     assert result.status_code == 422  # nosec B101
     assert (ini.read_bytes(), profiles.read_bytes()) == previous  # nosec B101
     assert client.get(BASE + "/export").status_code == 200  # nosec B101
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_multiline_section_update_accepts_normal_newlines(admin, newline):
+    client, ini, _ = admin
+    result = client.put(
+        BASE + "/sections/Main", json={"values": {"value": f"line1{newline}line2"}}
+    )
+    assert result.status_code == 200  # nosec B101
+    parser = configparser.ConfigParser()
+    parser.read(ini, encoding="utf-8")
+    assert parser.get("Main", "value") == "line1\nline2"  # nosec B101

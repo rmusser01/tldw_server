@@ -173,7 +173,7 @@ def permanently_delete_items(
         error_message="db_instance required.",
     )
     if not isinstance(chunk_size, int) or chunk_size < 1:
-        raise ValueError("chunk_size must be a positive integer.")  # noqa: TRY003
+        raise ValueError("chunk_size must be a positive integer.")
     unique_ids = list(dict.fromkeys(int(mid) for mid in media_ids))
     deleted_total = 0
     for chunk_start in range(0, len(unique_ids), chunk_size):
@@ -210,10 +210,10 @@ def permanently_delete_items(
                 deleted_ids_out.extend(deleted_ids)
         except (sqlite3.Error, BackendDatabaseError, DatabaseError) as exc:
             logger.error(f"Error permanently deleting media batch: {exc}", exc_info=True)
-            raise DatabaseError(f"Failed permanently delete batch: {exc}") from exc  # noqa: TRY003
+            raise DatabaseError(f"Failed permanently delete batch: {exc}") from exc
         except _MAINTENANCE_NONCRITICAL_EXCEPTIONS as exc:
             logger.error(f"Unexpected error permanently deleting media batch: {exc}", exc_info=True)
-            raise DatabaseError(f"Unexpected permanent delete batch error: {exc}") from exc  # noqa: TRY003
+            raise DatabaseError(f"Unexpected permanent delete batch error: {exc}") from exc
         if deleted_ids:
             _invalidate_intra_doc_vectors(deleted_ids)
     return deleted_total

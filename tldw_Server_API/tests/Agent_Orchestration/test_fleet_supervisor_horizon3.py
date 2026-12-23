@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import (
+from tldw_Server_API.app.core.Agent_Client_Protocol.event_bus import (
     get_or_create_session_event_bus,
 )
 from tldw_Server_API.app.core.Agent_Client_Protocol.interactive_controls import (

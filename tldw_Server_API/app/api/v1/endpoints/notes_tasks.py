@@ -21,10 +21,7 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     require_expected_user,
 )
 from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
-from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
-    NOTES_SYNC_EXCEPTIONS,
-    notes_sync_http_error,
-)
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesRecoveryRoute, require_product_notes_admission
 from tldw_Server_API.app.api.v1.schemas.notes_tasks_schemas import (
     TaskActivityListResponse,
     TaskActivityPatchRequest,
@@ -47,6 +44,10 @@ from tldw_Server_API.app.api.v1.schemas.notes_tasks_schemas import (
     TaskStatusValue,
     TaskUpdateRequest,
 )
+from tldw_Server_API.app.api.v1.utils.notes_sync_errors import (
+    NOTES_SYNC_EXCEPTIONS,
+    notes_sync_http_error,
+)
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import (
     CharactersRAGDB,
     CharactersRAGDBError,
@@ -60,7 +61,7 @@ from tldw_Server_API.app.core.Notes_Tasks.service import (
     resolve_task_compatibility_scope,
 )
 
-router = APIRouter()
+router = APIRouter(route_class=NotesRecoveryRoute, dependencies=[Depends(require_product_notes_admission)])
 
 
 def get_notes_task_service() -> NotesTaskService:

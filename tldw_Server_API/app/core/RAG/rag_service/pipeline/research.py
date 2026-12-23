@@ -21,7 +21,7 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
         and not state._classification.skip_search
     ):
         try:
-            if state._classification.search_local_db and {"sql", "claims"}.intersection(state.retrieval_sources):
+            if state._classification.search_local_db and {"sql", "claims"}.intersection(state.retrieval_sources or ()):
                 # These sources use the standard pipeline's SQL service and claims retrieval stage.
                 return
             _research_start = time.time()
@@ -111,7 +111,8 @@ async def run_research_loop(rcfg: RagRunConfig, state: "PipelineState") -> None:
             )
 
             # Convert research results to Document objects
-            from ..types import DataSource as _DS, Document as _Doc  # noqa: I001
+            from ..types import DataSource as _DS
+            from ..types import Document as _Doc
 
             _research_docs = []
             for r_item in _research_output.all_results:

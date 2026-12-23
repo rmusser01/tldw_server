@@ -109,12 +109,22 @@ for (const viewport of [
         page.getByRole('button', { name: 'Advanced controls', exact: true })
       ).toHaveCount(0);
       await expect(input).toHaveValue('Keep this draft while I choose a tool.');
+      await expect(panel.getByRole('button', { name: 'Advanced model settings', exact: true })).toBeVisible();
+      // Each Tools row keeps its control beside its name; wider windows pair the rows two by two.
+      const rowControls = [
+        ['sources', 'Sources', 'knowledge-search-toggle'],
+        ['webSearch', 'Web search', 'web-search-toggle'],
+        ['interactive', 'Interactive answer', 'openui-request-mode-toggle'],
+      ] as const;
       const relatedRows = [
         [model, page.getByTestId('dictation-button')],
-        [page.getByTestId('chat-prompt-select'), panel.getByRole('button', { name: 'System prompts', exact: true })],
-        [panel.getByRole('button', { name: 'Chat Settings', exact: true }), panel.getByRole('button', { name: 'Generation style', exact: true })],
-        [panel.getByTestId('composer-formatting-guide-toggle'), panel.getByTestId('openui-request-mode-toggle')],
-        [panel.getByTestId('knowledge-search-toggle'), panel.getByTestId('web-search-toggle')],
+        ...rowControls.map(([row, name, control]) => [
+          panel.locator(`[data-tools-row="${row}"]`).getByText(name, { exact: true }),
+          panel.getByTestId(control),
+        ]),
+        ...(viewport.name === 'mobile'
+          ? []
+          : [[panel.getByTestId('knowledge-search-toggle'), panel.getByTestId('web-search-toggle')]]),
       ];
       for (const row of relatedRows) {
         const boxes = await Promise.all(row.map(async (control) =>

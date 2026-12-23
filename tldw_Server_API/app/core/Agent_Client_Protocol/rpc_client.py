@@ -26,6 +26,10 @@ class ACPResponseError(RuntimeError):
         self.error = error or {}
 
 
+class ACPTransportError(ACPResponseError):
+    """The connection cannot deliver a request or its reply."""
+
+
 @dataclass
 class ACPMessage:
     jsonrpc: str
@@ -43,7 +47,9 @@ NotificationHandler = Callable[[ACPMessage], Awaitable[None]]
 class ACPProtocolClient:
     """Own requests and callbacks for one reader and one serialized writer."""
 
-    rpc_timeout_sec: float
+    rpc_timeout_sec: float | None
+    _request_handler: RequestHandler | None
+    _notification_handler: NotificationHandler | None
 
     def _init_protocol(self) -> None:
         self._closed = False
@@ -83,29 +89,29 @@ class ACPProtocolClient:
     ) -> ACPMessage:
         """Wait for a reply or reader shutdown, even while the write is blocked."""
         if not self.is_running:
-            raise ACPResponseError("ACP connection closed")
+            raise ACPTransportError("ACP connection closed")
         timeout = self.rpc_timeout_sec if timeout_sec is None else float(timeout_sec)
         request_id = self._next_id
         self._next_id += 1
         key = str(request_id)
         loop = asyncio.get_running_loop()
-        reply = loop.create_future()
+        reply: asyncio.Future[ACPMessage] = loop.create_future()
         self._pending[key] = reply
         if on_response_received is not None:
             self._response_observers[key] = on_response_received
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
         write = self._start_write(payload)
         try:
-            async with asyncio.timeout(timeout if timeout > 0 else None):
+            async with asyncio.timeout(timeout if timeout is not None and timeout > 0 else None):
                 await asyncio.wait((write, reply), return_when=asyncio.FIRST_COMPLETED)
                 if not reply.done():
                     await write
                 response = await reply
         except TimeoutError as exc:
-            raise ACPResponseError(f"ACP call timed out waiting for {method}", code=-32000) from exc
+            raise ACPTransportError(f"ACP call timed out waiting for {method}", code=-32000) from exc
         except OSError as exc:
             await self._end_connection("ACP connection closed after write failure")
-            raise ACPResponseError("ACP connection closed after write failure") from exc
+            raise ACPTransportError("ACP connection closed after write failure") from exc
         finally:
             self._pending.pop(key, None)
             self._response_observers.pop(key, None)
@@ -124,21 +130,23 @@ class ACPProtocolClient:
 
     async def notify(self, method: str, params: Any | None = None) -> None:
         if not self.is_running:
-            raise ACPResponseError("ACP connection closed")
+            raise ACPTransportError("ACP connection closed")
         try:
-            async with asyncio.timeout(self.rpc_timeout_sec if self.rpc_timeout_sec > 0 else None):
+            timeout = self.rpc_timeout_sec
+            async with asyncio.timeout(timeout if timeout is not None and timeout > 0 else None):
                 await self._start_write({"jsonrpc": "2.0", "method": method, "params": params})
         except asyncio.CancelledError:
             # A caller cancellation remains cancellation. A send cancelled by
             # shutdown belongs to the closed generation, even after restart.
-            if asyncio.current_task().cancelling():
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
                 raise
-            raise ACPResponseError("ACP connection closed") from None
+            raise ACPTransportError("ACP connection closed") from None
         except TimeoutError as exc:
-            raise ACPResponseError(f"ACP send timed out for {method}", code=-32000) from exc
+            raise ACPTransportError(f"ACP send timed out for {method}", code=-32000) from exc
         except OSError as exc:
             await self._end_connection("ACP connection closed after write failure")
-            raise ACPResponseError("ACP connection closed after write failure") from exc
+            raise ACPTransportError("ACP connection closed after write failure") from exc
 
     def _receive(self, payload: dict[str, Any]) -> None:
         """Correlate replies inline; run ordered callbacks up to their first wait."""
@@ -225,7 +233,7 @@ class ACPProtocolClient:
         self._closed = True
         for reply in self._pending.values():
             if not reply.done():
-                reply.set_exception(ACPResponseError(reason))
+                reply.set_exception(ACPTransportError(reason))
         self._pending.clear()
         self._response_observers.clear()
         if self._permission_sessions is not None:

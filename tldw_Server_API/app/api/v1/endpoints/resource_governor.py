@@ -10,6 +10,7 @@ from loguru import logger
 
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import RequireRole, get_auth_principal, get_db_read_transaction
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
+from tldw_Server_API.app.core.config_sections.server import resource_governor_policy_store_env
 
 router = APIRouter()
 
@@ -56,11 +57,13 @@ def _get_or_init_governor() -> Any | None:
 
             loader = getattr(app.state, "rg_policy_loader", None)
             if loader is not None:
-                gov = MemoryResourceGovernor(policy_loader=loader)
                 from tldw_Server_API.app.core.config import rg_enabled as _rg_enabled_flag
 
-                if bool(_rg_enabled_flag(True)):
-                    app.state.rg_governor = gov  # diagnostics only when disabled
+                enabled = _rg_enabled_flag(True)
+                # Disabled diagnostics use the current policy for this request only.
+                gov = MemoryResourceGovernor(policy_loader=loader, subscribe_to_policy_changes=enabled)
+                if enabled:
+                    app.state.rg_governor = gov
         except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
             # Keep behavior consistent with previous code path: best-effort only.
             logger.debug("Resource governor lazy-init skipped")
@@ -86,7 +89,7 @@ async def get_resource_governor_policy(
         loader = getattr(app.state, "rg_policy_loader", None)
         # Prefer process env for store selection when app.state is unset
         try:
-            store_env = os.getenv("RG_POLICY_STORE")
+            store_env = resource_governor_policy_store_env()
         except _RG_ENDPOINT_NONCRITICAL_EXCEPTIONS:
             store_env = None
         env_store = (store_env or "").strip().lower() or None
@@ -198,10 +201,10 @@ async def get_resource_governor_policy(
 # --- Policy admin endpoints (gated by RequireRole('admin')) ---
 from pydantic import BaseModel, Field
 
+import tldw_Server_API.app.core.Resource_Governance.policy_admin as _policy_admin
 from tldw_Server_API.app.core.Resource_Governance.policy_admin import (
     PolicyVersionConflictError,
 )
-import tldw_Server_API.app.core.Resource_Governance.policy_admin as _policy_admin
 
 
 class PolicyAudience(BaseModel):
@@ -221,7 +224,7 @@ async def governor_audiences(
     """Estimate scoped users and grouped 24-hour LLM usage for a batch of declared audiences."""
     from tldw_Server_API.app.services.governor_audiences import estimate_audiences
 
-    groups = [(item.scope, item.scope_id) for item in body.audiences]
+    groups: list[tuple[str, str]] = [(item.scope, item.scope_id) for item in body.audiences]
     return {"items": await estimate_audiences(db, principal, groups, body.user_id)}
 
 
@@ -244,16 +247,20 @@ async def upsert_policy(
         if body.mode is None:
             await admin.upsert_policy(policy_id, body.payload, version=body.version)
         else:
-            store = os.getenv("RG_POLICY_STORE") or getattr(_get_app().state, "rg_policy_store", "file")
+            store = resource_governor_policy_store_env() or getattr(_get_app().state, "rg_policy_store", "file")
             if str(store).strip().lower() != "db":
                 return JSONResponse({"detail": "The active policy file is read-only."}, status_code=409)
-            if body.mode == "update" and (body.version is None or body.version < 1):
+            if body.mode == "create":
+                expected_version = 0
+            elif body.version is None or body.version < 1:
                 return JSONResponse({"detail": "Updating a policy requires its current version."}, status_code=422)
-            await admin.write_policy_if_current(policy_id, body.payload, 0 if body.mode == "create" else int(body.version))
+            else:
+                expected_version = body.version
+            await admin.write_policy_if_current(policy_id, body.payload, expected_version)
         # Best-effort loader refresh when using DB store
         try:
             app = _get_app()
-            _env_store = (os.getenv("RG_POLICY_STORE") or "").strip().lower()
+            _env_store = (resource_governor_policy_store_env() or "").strip().lower()
             _store_mode = getattr(app.state, "rg_policy_store", None) or (_env_store or "file")
             if _env_store and _store_mode != _env_store:
                 _store_mode = _env_store
@@ -316,7 +323,7 @@ async def delete_policy(
         # Best-effort loader refresh when using DB store
         try:
             app = _get_app()
-            _env_store = (os.getenv("RG_POLICY_STORE") or "").strip().lower()
+            _env_store = (resource_governor_policy_store_env() or "").strip().lower()
             _store_mode = getattr(app.state, "rg_policy_store", None) or (_env_store or "file")
             if _env_store and _store_mode != _env_store:
                 _store_mode = _env_store

@@ -2,6 +2,8 @@
 # Runs test cases against prompts
 
 import asyncio
+import json
+import math
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Optional
@@ -19,6 +21,7 @@ from ....core.Chat.streaming_utils import (
     provider_result_contains_error,
     sanitized_provider_stream_exception,
 )
+from ....core.DB_Management.prompt_studio_db.repositories.test_runs import AblationRunParams
 from ....core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError, raise_detached_error
 from ....core.LLM_Calls.adapter_utils import (
     ensure_app_config,
@@ -32,9 +35,15 @@ from ....core.Provider_Credentials.provider_credential_runtime import (
     ProviderCallCredentials,
     is_runtime_issued_provider_call_credentials,
 )
+from ....core.Usage.llm_usage_normalizer import normalize_llm_usage
 from ..structured_prompts import StructuredPromptAssemblyError
 from .gateway_call import call_prompt_studio_llm
-from .optimization_budget import OptimizationTokenBudget, check_provider_budget, reported_tokens
+from .optimization_budget import (
+    OptimizationBudgetExhausted,
+    OptimizationTokenBudget,
+    check_provider_budget,
+    measured_totals,
+)
 from .program_evaluator import ProgramEvaluator
 from .prompt_executor import PromptExecutor
 
@@ -47,6 +56,117 @@ class _BoundedProviderResponseError(RuntimeError):
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__("Provider returned an error response")
+
+
+def _validate_binding(binding: dict, prompt_id: int, case_id: int) -> None:
+    """Reject substituted IDs or extra worker metadata before inference."""
+    from .ablation import PROTOCOL
+    from .ablation_scores import VARIANTS
+
+    if (
+        set(binding) != {"optimization_uuid", "protocol", "variant", "case_id", "prompt_id", "preview_digest"}
+        or binding["protocol"] != PROTOCOL
+        or binding["variant"] not in VARIANTS
+        or type(binding["case_id"]) is not int
+        or binding["case_id"] != case_id
+        or type(binding["prompt_id"]) is not int
+        or binding["prompt_id"] != prompt_id
+        or not all(isinstance(binding[key], str) and binding[key] for key in ("optimization_uuid", "preview_digest"))
+    ):
+        raise ValueError("Invalid ablation binding")
+
+
+def _observed_usage(provider: str, response: Any, latency_ms: float) -> dict:
+    """Keep observed counts and actual charges only, distinguishing missing values from zero."""
+    result: dict[str, Any] = {"latency_ms": latency_ms}
+    if isinstance(response, list) and response:
+        response = response[0]
+    if not isinstance(response, dict):
+        return result
+    usage = response.get("usage") or response.get("usageMetadata")
+    if not isinstance(usage, dict):
+        return result
+    # Estimates may be marked on the whole response or on its usage block.
+    if any(
+        item.get("estimated")
+        or item.get("is_estimated")
+        or item.get("is_estimate")
+        or item.get("estimate_source") not in (None, "provider_usage")
+        for item in (response, usage)
+    ):
+        return result
+    for key in ("prompt_tokens", "input_tokens", "promptTokenCount", "prompt_token_count"):
+        value = usage.get(key)
+        if type(value) is int and 0 <= value <= 2**63 - 1:
+            result["input_tokens"] = value
+            break
+    if any(
+        item.get("cost_estimated")
+        or item.get("cost_is_estimated")
+        or item.get("is_cost_estimated")
+        or item.get("estimated_cost")
+        or item.get("cost_estimate")
+        or "estimat" in str(item.get("cost_source", "")).lower()
+        for item in (response, usage)
+    ):
+        return result
+    cost = usage.get("cost")
+    currency = usage.get("currency")
+    if "openrouter" in provider.lower():
+        cost = normalize_llm_usage(provider=provider, usage=usage).reported_cost_usd
+        currency = "USD"
+    if (
+        cost is not None
+        and type(cost) in (float, int)
+        and 0 <= cost <= 1e100
+        and isinstance(currency, str)
+        and len(currency) == 3
+        and currency.isascii()
+        and currency.isalpha()
+        and currency.isupper()
+    ):
+        result.update(cost=cost, currency=currency)
+    return result
+
+
+def _normalized_json_value(value: Any) -> Any:
+    """Normalize finite integral floats to int while keeping booleans distinct."""
+    if isinstance(value, dict):
+        return {k: _normalized_json_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalized_json_value(item) for item in value]
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    return value
+
+
+def _score_named_fields(expected: dict[str, Any], text: str) -> float:
+    """Compare the output fields captured when the case was generated, with equal weight."""
+    single_text = len(expected) == 1 and isinstance(next(iter(expected.values())), str)
+    if single_text and text.strip() == next(iter(expected.values())):
+        # Literal translations such as "null" are also valid JSON tokens.
+        return 1.0
+    try:
+        answer = json.loads(text)
+    except json.JSONDecodeError:
+        if single_text:
+            return 0.0
+        raise
+
+    if not isinstance(answer, dict):
+        if len(expected) != 1:
+            raise ValueError("Multiple output fields require a JSON object")
+        answer = {next(iter(expected)): answer}
+
+    # Canonical JSON distinguishes booleans from numbers even inside arrays and
+    # nested objects. Missing fields cannot match an explicit null.
+    matches = sum(
+        name in answer
+        and json.dumps(_normalized_json_value(answer[name]), sort_keys=True, allow_nan=False)
+        == json.dumps(_normalized_json_value(reference), sort_keys=True, allow_nan=False)
+        for name, reference in expected.items()
+    )
+    return matches / len(expected)
 
 
 class TestRunner:
@@ -62,6 +182,20 @@ class TestRunner:
             db_manager: Database manager instance
         """
         self.db = db_manager
+
+    @classmethod
+    def _stored_response(cls, params: dict, actual: dict, binding: dict | None, *, truncate: bool) -> tuple[dict, dict]:
+        """Compute output state from the uncut answer. Keep legacy truncation markers on ordinary runs."""
+        limit = cls.MAX_PERSISTED_OUTPUT_CHARS
+        if binding is None:
+            return params, cls._truncate_value(actual, limit) if truncate else actual
+        answer = actual.get("response")
+        state = "unavailable"
+        outputs = {}
+        if isinstance(answer, str):
+            state = "truncated" if len(answer) > limit else "complete"
+            outputs["response"] = answer[:limit]
+        return AblationRunParams(params, ablation=dict(binding), output_limit=limit, output_state=state), outputs
 
     def _call_adapter(
         self,
@@ -141,9 +275,10 @@ class TestRunner:
         credentials_resolved: bool = False,
         provider_credentials: ProviderCallCredentials | None = None,
         timeout_seconds: Optional[float] = None,
-        persist_run: bool = True,
+        persist_run: bool | None = True,
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
         strict_provider_errors: bool = False,
+        ablation_binding: dict | None = None,
     ) -> dict[str, Any]:
         """
         Run a single test case against a prompt.
@@ -158,6 +293,8 @@ class TestRunner:
         Returns:
             Test run result
         """
+        if ablation_binding is not None:
+            _validate_binding(ablation_binding, prompt_id, test_case_id)
         start_time = time.time()
         _log = logger.bind(ps_component="test_runner", prompt_id=prompt_id, test_case_id=test_case_id, model=model)
         _log.info("PS testrun.start temperature={} max_tokens={}", temperature, max_tokens)
@@ -175,6 +312,8 @@ class TestRunner:
         # Assembly errors are input failures; provider errors stay sanitized.
         prompt_request = None
         tokens_used = None
+        usage = {}
+        cost_estimate = None
         budget = check_provider_budget()
         try:
             signature = None
@@ -183,12 +322,14 @@ class TestRunner:
                 if signature and signature.get("deleted"):
                     signature = None
 
-            prompt_request = PromptExecutor(self.db)._build_prompt_request(prompt, signature, inputs)
+            prompt_request = PromptExecutor._build_prompt_request(
+                prompt, signature, inputs, strict=ablation_binding is not None
+            )
             messages_payload = prompt_request.get("messages") or [
                 {"role": "user", "content": prompt_request.get("prompt", "")}
             ]
 
-            async def _dispatch_and_extract() -> tuple[str, int | None]:
+            async def _dispatch_and_extract() -> tuple[str, int | None, float | None]:
                 adapter_kwargs: dict[str, Any] = {
                     "provider": provider,
                     "model": model,
@@ -205,28 +346,38 @@ class TestRunner:
                     adapter_kwargs["budget"] = budget
                 if provider_credentials is not None:
                     adapter_kwargs["provider_credentials"] = provider_credentials
+
+                def call_adapter() -> Any:
+                    """Measure only the adapter call, excluding queueing, grading and writes."""
+                    if ablation_binding is None:
+                        return self._call_adapter(**adapter_kwargs)
+                    started = time.perf_counter()
+                    response = self._call_adapter(**adapter_kwargs)
+                    usage.update(_observed_usage(provider, response, (time.perf_counter() - started) * 1000))
+                    return response
+
                 response = await await_bounded_sync_call(
-                    lambda: self._call_adapter(**adapter_kwargs),
+                    call_adapter,
                     pool=SYNC_ADAPTER_CALL_POOL,
                     exhaustion_message="Prompt Studio adapter capacity is exhausted",
                 )
                 text = self._extract_response_text(response)
-                tokens = reported_tokens(provider, response)
+                tokens, cost = measured_totals(provider, response)
                 if budget is not None:
                     budget.estimate_unreported(tokens, text)
-                return text, tokens
+                return text, tokens, cost
 
-            response_text, tokens_used = await await_owned_worker(
+            response_text, tokens_used, cost_estimate = await await_owned_worker(
                 _dispatch_and_extract(),
                 on_cancel_success=on_provider_success,
             )
-            if on_provider_success is not None:
+            if ablation_binding is None and on_provider_success is not None:
                 await await_owned_worker(on_provider_success())
 
             actual_output = {"response": response_text}
             _log.info("PS testrun.llm.done time_ms={}", int((time.time() - start_time) * 1000))
 
-        except LLMQuotaExceededError:
+        except (LLMQuotaExceededError, OptimizationBudgetExhausted):
             raise  # the user's limit: neither a provider outage nor a failed run scored 0.0
         except LLMPolicyRefusal as refusal:
             # Moderation is deterministic: never retried. A job fails; otherwise the case is a sample error.
@@ -235,6 +386,8 @@ class TestRunner:
             _log.warning("PS testrun.llm.refused time_ms={}", int((time.time() - start_time) * 1000))
             actual_output = {"error": str(refusal.detail), "error_code": REFUSAL_ERROR_CODE}
         except Exception as e:
+            if ablation_binding is not None and (prompt_request is None or isinstance(e, PermissionError)):
+                raise
             if prompt_request is None and isinstance(e, StructuredPromptAssemblyError):
                 if strict_provider_errors:
                     raise
@@ -260,28 +413,58 @@ class TestRunner:
                     "error_code": safe_error.code,
                 }
 
+        else:
+            # Lease/access failures in this callback must never become provider errors.
+            if ablation_binding is not None and on_provider_success is not None:
+                await await_owned_worker(on_provider_success())
+
         execution_time_ms = int((time.time() - start_time) * 1000)
 
+        review_scores = None
+        mode = test_case.get("grading_mode")
+        if mode in ("human_review", "exact_response"):
+            score = None
+            if "error" in actual_output:
+                outcome = "execution_error"
+            elif mode == "human_review":
+                outcome = "human_review"
+            else:
+                reference = expected.get("response")
+                if not isinstance(reference, str) or not reference.strip():
+                    if ablation_binding is None:
+                        raise ValueError("An exact-response case requires a nonblank reference answer")
+                    outcome = "grading_failed"
+                else:
+                    score = float(actual_output["response"].strip() == reference.strip())
+                    outcome = "passed" if score == 1 else "failed"
+            review_scores = {"grading_mode": mode, "outcome": outcome, "aggregate_score": score}
+
         stored_run: dict[str, Any] = {}
-        if persist_run:
+        # Optimizers pass None to defer the single write until the correct grader has run.
+        if persist_run is True or (persist_run is None and review_scores is not None):
+            params, outputs = self._stored_response(
+                {"provider": provider, "temperature": temperature, "max_tokens": max_tokens},
+                actual_output,
+                ablation_binding,
+                truncate=review_scores is not None,
+            )
             stored_run = self.db.create_test_run(
                 project_id=prompt.get("project_id") or test_case.get("project_id"),
                 prompt_id=prompt_id,
                 test_case_id=test_case_id,
                 model_name=model,
-                model_params={
-                    "provider": provider,
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                },
+                model_params=params,
                 inputs=inputs,
-                outputs=actual_output,
+                outputs=outputs,
                 expected_outputs=expected,
+                **({"scores": review_scores} if review_scores else {}),
                 execution_time_ms=execution_time_ms,
                 tokens_used=tokens_used,
+                cost_estimate=cost_estimate,
                 client_id=self.db.client_id,
             )
-            _log.info("PS testrun.persisted id={} exec_ms={}", stored_run.get("id"), execution_time_ms)
+            if ablation_binding is None:
+                _log.info("PS testrun.persisted id={} exec_ms={}", stored_run.get("id"), execution_time_ms)
 
         return {
             "id": stored_run.get("id"),
@@ -289,10 +472,20 @@ class TestRunner:
             "prompt_id": stored_run.get("prompt_id", prompt_id) if stored_run else prompt_id,
             "inputs": stored_run.get("inputs", inputs) if stored_run else inputs,
             "expected": stored_run.get("expected_outputs", expected) if stored_run else expected,
-            "actual": stored_run.get("outputs", actual_output) if stored_run else actual_output,
+            "actual": actual_output
+            if review_scores
+            else (stored_run.get("outputs", actual_output) if stored_run else actual_output),
+            **({"scores": review_scores, "success": "error" not in actual_output} if review_scores else {}),
             "model": stored_run.get("model_name", model) if stored_run else model,
             "execution_time_ms": execution_time_ms,
             "tokens_used": tokens_used,
+            "cost_estimate": cost_estimate,
+            **({"usage": usage} if ablation_binding is not None else {}),
+            **(
+                {"grading_failed": True, "success": False}
+                if (review_scores or {}).get("outcome") == "grading_failed"
+                else {}
+            ),
         }
 
     @staticmethod
@@ -441,12 +634,15 @@ class TestRunner:
         provider_credentials: ProviderCallCredentials | None = None,
         on_provider_success: Callable[[], Awaitable[None]] | None = None,
         strict_provider_errors: bool = False,
+        ablation_binding: dict | None = None,
     ) -> dict[str, Any]:
         """Compatibility wrapper used by optimizers.
 
         Executes a single test case using model_config and returns a dict that
         includes a simple 'scores' map for downstream selection logic.
         """
+        if ablation_binding is not None:
+            ablation_binding = dict(ablation_binding)
         params = (model_config or {}).get("parameters", {})
         model = (model_config or {}).get("model", "gpt-3.5-turbo")
         provider = (model_config or {}).get("provider") or (model_config or {}).get("api_name") or "openai"
@@ -474,27 +670,28 @@ class TestRunner:
             credentials_resolved=credentials_resolved,
             provider_credentials=provider_credentials,
             timeout_seconds=timeout_seconds,
-            persist_run=False,
+            persist_run=None,
             on_provider_success=on_provider_success,
             strict_provider_errors=strict_provider_errors,
+            **({"ablation_binding": ablation_binding} if ablation_binding is not None else {}),
         )
-        # Determine if this is a program test case and if evaluator is enabled
+        if (result.get("scores") or {}).get("grading_mode") in ("exact_response", "human_review"):
+            return result
+
         try:
             test_case = self.db.get_test_case(test_case_id)
         except Exception:
+            if ablation_binding is not None:
+                raise
             test_case = None
-
-        runner_hint = None
-        if isinstance(test_case, dict):
-            runner_hint = (
-                (test_case.get("expected_outputs") or {}).get("runner")
-                or (test_case.get("expected_outputs") or {}).get("_runner")
-                or (test_case.get("inputs") or {}).get("runner")
-                or (test_case.get("inputs") or {}).get("_runner")
-            )
+        expected = result.get("expected") or {}
+        fields = expected if isinstance(expected, dict) else {}
+        inputs = result.get("inputs") or {}
+        runner_hint = fields.get("runner") or fields.get("_runner") or inputs.get("runner") or inputs.get("_runner")
 
         eval_res = None
         reward = None
+        grading_failed = False
         run_success = "error" not in (result.get("actual") or {})
         if str(runner_hint or "").lower() == "python":
             # Sandboxed program evaluator (feature-gated per project)
@@ -502,22 +699,52 @@ class TestRunner:
             try:
                 project_id = (self.db.get_prompt(prompt_id) or {}).get("project_id")
             except Exception:
+                if ablation_binding is not None:
+                    raise
                 project_id = None
-            eval_res = pe.evaluate(
-                project_id=project_id,
-                db=self.db,
-                llm_output=result.get("actual", {}).get("response", ""),
-                spec=(self.db.get_test_case(test_case_id) or {}).get("expected_outputs") or {},
+            try:
+                eval_res = pe.evaluate(
+                    project_id=project_id,
+                    db=self.db,
+                    llm_output=result.get("actual", {}).get("response", ""),
+                    spec=fields,
+                )
+            except (ValueError, TypeError, ArithmeticError):
+                if ablation_binding is None:
+                    raise
+                grading_failed = True
+                run_success = False
+                score = None
+            else:
+                if ablation_binding is not None and eval_res.metrics.get("mode") != "sandbox":
+                    raise PermissionError("Program evaluation is no longer enabled")
+                reward = eval_res.reward
+                score = max(0.0, min(1.0, reward / 10.0))
+                run_success = bool(eval_res.success)
+                _log.info("PS single_test.code_eval reward={} score={}", round(reward, 3), round(score, 3))
+        elif not run_success:
+            score = 0.0
+        elif not fields or any(not isinstance(key, str) or not key.strip() for key in fields):
+            score = 0.0
+            run_success = False
+            result["actual"].update(
+                error_code="unsupported_expected_output",
+                error="Expected outputs must be a nonempty object with named fields.",
             )
-            reward = eval_res.reward
-            score = max(0.0, min(1.0, reward / 10.0))
-            run_success = bool(eval_res.success)
-            _log.info("PS single_test.code_eval reward={} score={}", round(reward, 3), round(score, 3))
+        elif fields.keys() != {"response"} or isinstance(fields["response"], (dict, list)):
+            try:
+                score = _score_named_fields(fields, result["actual"]["response"])
+            except (ValueError, RecursionError):
+                score = 0.0
+                run_success = False
+                result["actual"].update(
+                    error_code="invalid_structured_output",
+                    error="Expected a JSON object with the declared output fields.",
+                )
         else:
-            # Provide a basic aggregate score based on expected vs actual overlap
-            expected = result.get("expected", {}) or {}
+            # Preserve the original scalar response overlap grader.
             actual = result.get("actual", {}) or {}
-            exp = str(expected.get("response", "")).lower()
+            exp = str(fields["response"]).lower()
             act = str(actual.get("response", "")).lower()
             if not exp and not act:
                 score = 0.0
@@ -532,7 +759,7 @@ class TestRunner:
                 score = (len(ew & aw) / max(1, len(ew))) if ew else 0.0
 
         outputs_for_storage = result.get("actual") or {}
-        if eval_res is not None:
+        if eval_res is not None and ablation_binding is None:
             outputs_for_storage = {
                 "program_eval": {
                     "success": bool(eval_res.success),
@@ -545,10 +772,17 @@ class TestRunner:
                 },
                 "response_preview": (result.get("actual") or {}).get("response", ""),
             }
-        outputs_for_storage = self._truncate_value(outputs_for_storage, self.MAX_PERSISTED_OUTPUT_CHARS)
+        model_params, outputs_for_storage = self._stored_response(
+            {"provider": provider, "temperature": temperature, "max_tokens": max_tokens},
+            outputs_for_storage,
+            ablation_binding,
+            truncate=True,
+        )
 
-        scores_payload: dict[str, Any] = {"aggregate_score": float(score)}
-        sample_error = (result.get("actual") or {}).get("error_code") == REFUSAL_ERROR_CODE
+        scores_payload: dict[str, Any] = {"aggregate_score": score}
+        sample_error = (result.get("actual") or {}).get("error_code") in (
+            REFUSAL_ERROR_CODE, "unsupported_expected_output",
+        )
         if sample_error:
             scores_payload["sample_error"] = True
         if reward is not None:
@@ -559,6 +793,8 @@ class TestRunner:
         try:
             prompt_row = self.db.get_prompt(prompt_id) or {}
         except Exception:
+            if ablation_binding is not None:
+                raise
             prompt_row = {}
         project_id = prompt_row.get("project_id") or (test_case or {}).get("project_id")
         if project_id is None:
@@ -569,24 +805,23 @@ class TestRunner:
             prompt_id=prompt_id,
             test_case_id=test_case_id,
             model_name=model,
-            model_params={
-                "provider": provider,
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-            },
+            model_params=model_params,
             inputs=result.get("inputs") or {},
             outputs=outputs_for_storage,
             expected_outputs=result.get("expected") or {},
             scores=scores_payload,
             execution_time_ms=result.get("execution_time_ms"),
             tokens_used=result.get("tokens_used"),
+            cost_estimate=result.get("cost_estimate"),
             client_id=self.db.client_id,
         )
 
         result = dict(result)
         result["id"] = stored_run.get("id")
         result["success"] = bool(run_success)
-        result["scores"] = {"aggregate_score": float(score)}
+        result["scores"] = {"aggregate_score": score}
+        if grading_failed:
+            result["grading_failed"] = True
         if sample_error:
             result["scores"]["sample_error"] = True
         if reward is not None:
@@ -601,9 +836,11 @@ class TestRunner:
                 "reward": float(eval_res.reward),
                 "error": eval_res.error,
             }
+        if ablation_binding is not None:
+            return result
         _log.info(
             "PS single_test.done aggregate_score={} success={} duration_ms={} test_run_id={}",
-            round(float(score), 3),
+            round(float(score), 3) if score is not None else None,
             bool(run_success),
             int((time.perf_counter() - t0) * 1000),
             stored_run.get("id"),

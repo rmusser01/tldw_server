@@ -61,6 +61,7 @@ import {
 } from "./PlaygroundContextRail";
 import {
   PlaygroundRuntimeInspector,
+  runtimeSettingSource,
   type RuntimeSettingSummary,
   type RuntimeToolChoice,
 } from "./PlaygroundRuntimeInspector";
@@ -83,13 +84,12 @@ import {
   openMcpSettings,
   openModelSettings,
   openModelSelector,
-  openPromptSelector,
+  openInstructions,
   openSearchAndContext,
   setTemporaryChatFromCockpit,
   toggleWebSearchFromCockpit,
 } from "./playground-cockpit-actions";
 import {
-  formatCockpitMessageCount,
   getCockpitMessageCount,
 } from "./playground-cockpit-state";
 import { buildPlaygroundCompositionPreviewSummary } from "./playground-composition-preview";
@@ -109,6 +109,7 @@ import {
   getRecentChatFromWebUI,
 } from "@/db/dexie/helpers";
 import {
+  CHAT_LEVEL_SETTING_KEYS,
   type ChatModelSettings,
   useStoreChatModelSettings,
 } from "@/store/model";
@@ -144,6 +145,7 @@ import {
 import { usePlaygroundDropTarget } from "./hooks/usePlaygroundDropTarget";
 import { useTranslation } from "react-i18next";
 import { useStoreMessageOption, type Message } from "@/store/option";
+import { useChatToolState } from "@/hooks/chat/useChatToolState";
 import { useArtifactsStore } from "@/store/artifacts";
 import { DEGRADED_STATE_LABEL, READY_STATE_LABEL } from "@/design-system";
 import { useSetting } from "@/hooks/useSetting";
@@ -622,7 +624,7 @@ const PlaygroundContent = () => {
     serverChatAssistantKind,
     serverChatTitle,
     serverChatLoadState,
-    serverChatLoadError,
+    serverChatLoadRecovery,
     serverChatState,
     serverChatTopic,
     serverChatSource,
@@ -718,7 +720,22 @@ const PlaygroundContent = () => {
     activeSettingsScope,
     setActiveSettingsScope,
     scopedSettingsByModelKey,
+    globalSettings,
+    chatLevelKeys,
+    pendingChatPrompt,
+    setChatLevelKeys,
   } = useStoreChatModelSettings();
+  // The same mount can replay layout effects under Strict Mode.
+  const initialChatPrompt = React.useRef(pendingChatPrompt);
+  // Claim ownership before any shared prompt persistence effect can hydrate.
+  React.useLayoutEffect(() => {
+    // In /chat, Instructions and Style belong to the chat; the side panel keeps them per model.
+    setChatLevelKeys(CHAT_LEVEL_SETTING_KEYS, initialChatPrompt.current);
+    queueMicrotask(() => { initialChatPrompt.current = undefined; });
+    return () => setChatLevelKeys([]);
+  }, [setChatLevelKeys]);
+  // The one owner of each chat's web search, model tools, instructions and style.
+  const chatToolReadFailed = useChatToolState();
   const [selectedSystemPromptRecord, setSelectedSystemPromptRecord] =
     React.useState<{ id?: string; title?: string; name?: string } | null>(null);
   const [selectedSystemPromptStatus, setSelectedSystemPromptStatus] =
@@ -1528,14 +1545,28 @@ const PlaygroundContent = () => {
 
   const handlePrepareResearchFollowUp = React.useCallback(
     async (target: ResearchFollowUpTarget) => {
+      const { owner, view } = historySelection.getCurrent();
+      const threadKey = `${serverChatId ?? ""}::${historyId ?? ""}`;
       const attempt = {};
       followUpAttemptRef.current = attempt;
       let attachmentRevision = researchAttachmentIntentRef.current;
-      const source = captureChatDraftSource(() => followUpMountedRef.current &&
-        followUpAttemptRef.current === attempt &&
-        researchAttachmentIntentRef.current === attachmentRevision && renderedResearchFence() &&
-        useStoreMessageOption.getState().chatDraftRevision === researchDraftRevision &&
-        routeLocationKeyRef.current === routeLocationKey);
+      const source = captureChatDraftSource(() => {
+        const live = historySelection.getCurrent();
+        return followUpMountedRef.current &&
+          followUpAttemptRef.current === attempt &&
+          researchAttachmentIntentRef.current === attachmentRevision &&
+          renderedResearchFence() &&
+          useStoreMessageOption.getState().chatDraftRevision === researchDraftRevision &&
+          routeLocationKeyRef.current === routeLocationKey &&
+          previousThreadRef.current === threadKey &&
+          view === historySelection.view &&
+          owner === historySelection.owner &&
+          live.view === view &&
+          live.owner === owner &&
+          owner?.kind !== "unavailable" &&
+          owner?.validate_lease?.() !== false &&
+          historySelection.settingsMode(serverChatId) !== "pending";
+      });
       if (!source.isQuickPromptCurrent()) return;
       attachmentRevision = ++researchAttachmentIntentRef.current;
       if (attachedResearchContext?.run_id !== target.run_id) {
@@ -1563,6 +1594,9 @@ const PlaygroundContent = () => {
       researchDraftRevision,
       routeLocationKey,
       setSelectedQuickPrompt,
+      historySelection,
+      serverChatId,
+      historyId,
     ],
   );
 
@@ -1913,22 +1947,6 @@ const PlaygroundContent = () => {
             setMessages(formatToMessage(recentChat.messages));
           }
 
-          const lastUsedPrompt = recentChat?.history?.last_used_prompt;
-          if (lastUsedPrompt) {
-            if (lastUsedPrompt.prompt_id) {
-              const prompt = await getPromptById(lastUsedPrompt.prompt_id);
-              if (!canPublish()) return;
-              if (prompt) {
-                setSelectedSystemPrompt(lastUsedPrompt.prompt_id);
-                if (!lastUsedPrompt.prompt_content?.trim()) {
-                  setSystemPrompt(prompt.content);
-                }
-              }
-            }
-            if (lastUsedPrompt.prompt_content?.trim()) {
-              setSystemPrompt(lastUsedPrompt.prompt_content);
-            }
-          }
         }
       } finally {
         snapshot.release();
@@ -2855,8 +2873,8 @@ const PlaygroundContent = () => {
     setSelectedSystemPrompt("");
     setSystemPrompt("");
   }, [setSelectedQuickPrompt, setSelectedSystemPrompt, setSystemPrompt]);
-  const openPromptSelectorFromCockpit = React.useCallback(() => {
-    openPromptSelector({
+  const openInstructionsFromCockpit = React.useCallback(() => {
+    openInstructions({
       returnFocusSelector: COCKPIT_PROMPT_SELECT_TRIGGER_SELECTOR,
     });
   }, []);
@@ -3041,7 +3059,7 @@ const PlaygroundContent = () => {
     historyId,
     serverChatTitle,
     serverChatLoadState,
-    serverChatLoadError,
+    serverChatLoadRecovery,
     serverChatState,
     serverChatTopic,
     serverChatSource,
@@ -3327,7 +3345,7 @@ const PlaygroundContent = () => {
             detail: toText(
               t(
                 "playground:cockpit.webSearchPlanned",
-                "Selected for the next message.",
+                "On for this chat.",
               ),
             ),
             state: "active" as const,
@@ -3341,14 +3359,14 @@ const PlaygroundContent = () => {
         ? {
             id: `prompt-${promptSummary.state}`,
             kind: "prompt" as const,
-            label: toText(t("playground:cockpit.prompt", "Prompt")),
+            label: toText(t("playground:cockpit.prompt", "Instructions")),
             title: promptSummary.label,
             detail: promptSummary.detail,
             state: "active" as const,
-            onOpen: openPromptSelectorFromCockpit,
+            onOpen: openInstructionsFromCockpit,
             onRemove: clearPromptContextFromCockpit,
             openLabel: toText(
-              t("playground:cockpit.selectPrompt", "Select a prompt"),
+              t("playground:cockpit.selectPrompt", "Edit instructions"),
             ),
             removeLabel: toText(
               t(
@@ -3500,21 +3518,8 @@ const PlaygroundContent = () => {
       })),
     ] satisfies Array<PlaygroundContextSource | null>
   ).filter(isPlaygroundContextSource);
-  const activeScopedModelSettings =
-    activeSettingsScope && scopedSettingsByModelKey
-      ? scopedSettingsByModelKey[activeSettingsScope]
-      : undefined;
-  const getRuntimeSettingSource = (
-    key: keyof ChatModelSettings,
-  ): RuntimeSettingSummary["source"] =>
-    activeSettingsScope
-      ? Object.prototype.hasOwnProperty.call(
-          activeScopedModelSettings || {},
-          key,
-        )
-        ? "override"
-        : "default"
-      : undefined;
+  const getRuntimeSettingSource = (key: keyof ChatModelSettings) =>
+    runtimeSettingSource(key, { activeSettingsScope, scopedSettingsByModelKey, chatLevelKeys, globalSettings });
   const runtimeSettingSummaryItems: Array<RuntimeSettingSummary | null> = [
     typeof temperature === "number"
       ? {
@@ -3968,11 +3973,11 @@ const PlaygroundContent = () => {
           className="inline-flex min-h-[30px] items-center rounded-md border border-border bg-surface2 px-2.5 py-1 text-xs font-medium text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           data-cockpit-prompt-select-trigger
           aria-label={toText(
-            t("playground:cockpit.selectPrompt", "Select a prompt"),
+            t("playground:cockpit.selectPrompt", "Edit instructions"),
           )}
-          onClick={openPromptSelectorFromCockpit}
+          onClick={openInstructionsFromCockpit}
         >
-          {toText(t("playground:cockpit.selectPrompt", "Select prompt"))}
+          {toText(t("playground:cockpit.selectPrompt", "Edit instructions"))}
         </button>
       }
       assistantControl={
@@ -4048,15 +4053,6 @@ const PlaygroundContent = () => {
       toolSummary={cockpitToolSummary}
       setupRecoveryMode={setupRecoveryMode}
     />
-  );
-  const composerMessageCount = cockpitMessageCount;
-  const composerMessageCountLabel = formatCockpitMessageCount(
-    t("playground:status.messageCount", {
-      defaultValue:
-        composerMessageCount === 1 ? "{{count}} message" : "{{count}} messages",
-      count: composerMessageCount,
-    } as any),
-    composerMessageCount,
   );
   const nonLatestBranchState = React.useMemo(() => {
     if (historySelection?.capture?.status !== "captured") {
@@ -4350,7 +4346,7 @@ const PlaygroundContent = () => {
               </div>
             )}
             {!focusModeActive && (
-              <div className="border-b border-border/60 px-2 py-1 sm:px-4">
+              <div className="border-b border-border/60 px-2 py-1 sm:px-4 [@media(max-height:320px)]:py-0">
               <div
                 role="group"
                 aria-label={toText(t("playground:regions.viewToolbar", "Conversation view"))}
@@ -4726,7 +4722,7 @@ const PlaygroundContent = () => {
                 data-testid={
                   stickyChatInput ? "playground-chat-transcript" : undefined
                 }
-                className={`custom-scrollbar flex-1 min-h-[20%] w-full overflow-x-hidden overflow-y-auto px-2 sm:px-4 [@media(max-height:500px)]:min-h-[min(42dvh,45%)] ${
+                className={`custom-scrollbar flex-1 min-h-[20%] w-full overflow-x-hidden overflow-y-auto px-2 sm:px-4 [@media(max-height:500px)]:min-h-[min(42dvh,max(100px,45%))] ${
                   exitFocusPillVisible ? "pt-14 scroll-pt-14" : ""
                 }`}
               >
@@ -4737,6 +4733,7 @@ const PlaygroundContent = () => {
                       messageView={messageView}
                       scrollParentRef={containerRef}
                       navigationRef={chatTimelineRef}
+                      onNavigateTranscript={pauseAutoScroll}
                       showStarterDeck={showStarterDeck}
                       searchQuery={threadSearchHighlightQuery(threadSearchOpen, threadSearchQuery)}
                       matchedMessageIndices={threadSearchMatchSet}
@@ -4782,7 +4779,7 @@ const PlaygroundContent = () => {
                   ? "playground-chat-composer-dock"
                   : "playground-chat-composer-region"
               }
-              className={`relative flex max-h-[60%] min-h-0 w-full shrink flex-col [@media(max-height:500px)]:min-h-[4.5rem] ${
+              className={`relative flex max-h-[60%] min-h-0 w-full shrink flex-col [@media(max-height:500px)]:min-h-[4.5rem] [@media(max-height:320px)]:!min-h-[3.75rem] ${
                 stickyChatInput
                   ? "sticky bottom-0 z-20 border-t border-border bg-surface/95 backdrop-blur"
                   : ""
@@ -4800,6 +4797,13 @@ const PlaygroundContent = () => {
                 ref={composerDockScrollRef}
                 className="min-h-0 overflow-y-auto overscroll-contain"
               >
+                {chatToolReadFailed && (
+                  <div role="alert" className="px-4 py-2 text-sm text-text">
+                    {t("playground:chatToolsReadFailed", {
+                      defaultValue: "Chat could not load this chat’s instructions and tool settings. Check them before sending. Changes won’t be saved until you reopen the chat.",
+                    })}
+                  </div>
+                )}
                 <PlaygroundForm
                   connectionSetupInTimeline={showStarterDeck && !characterWorkflowActive}
                   onCharacterRouteApplyReady={onCharacterRouteApplyReady}
@@ -4829,8 +4833,6 @@ const PlaygroundContent = () => {
                     handleSelectAttachedResearchContextHistory
                   }
                   onDraftPresenceChange={handleComposerDraftPresenceChange}
-                  composerMessageCount={composerMessageCount}
-                  composerMessageCountLabel={composerMessageCountLabel}
                   characterWorkflowActive={characterWorkflowActive}
                   characterChatSendBlocker={characterChatSendBlocker}
                   characterChatModelUsability={activeChatModelUsability}

@@ -123,7 +123,7 @@ export const CostEstimation: React.FC<Props> = ({
             </div>
           </div>
         </div>
-        <div className="mt-2 text-[10px] text-text-subtle">
+        <div className="mt-2 text-caption text-text-subtle">
           {t(
             "playground:cost.disclaimer",
             "Estimates are approximate and may vary based on actual API usage."
@@ -176,7 +176,7 @@ export const CostEstimation: React.FC<Props> = ({
             </span>
             {tier && tier !== "free" && (
               <span
-                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                className={`rounded px-1.5 py-0.5 text-caption font-medium ${
                   TIER_BG_COLORS[tier]
                 } ${TIER_COLORS[tier]}`}>
                 {tier.charAt(0).toUpperCase() + tier.slice(1)}
@@ -208,6 +208,29 @@ type SessionCostProps = {
     }
   }>
   className?: string
+}
+
+/** The session's cost line for the token meter's tooltip ("Cost: $0.01"), or null without pricing or usage. */
+export const useSessionCost = (
+  modelId: string | null | undefined,
+  provider: string | undefined,
+  messages: SessionCostProps["messages"]
+): string | null => {
+  const { t } = useTranslation(["playground"])
+  return React.useMemo(() => {
+    let input = 0
+    let output = 0
+    for (const msg of messages) {
+      const info = msg.generationInfo
+      if (info) {
+        input += info.prompt_eval_count ?? info.usage?.prompt_tokens ?? 0
+        output += info.eval_count ?? info.usage?.completion_tokens ?? 0
+      }
+    }
+    const pricing = modelId ? getModelPricing(modelId, provider) : null
+    if (!pricing || input === 0) return null
+    return `${t("playground:cost.costLabel", "Cost")}: ${formatCost(estimateCost(input, output, pricing))}`
+  }, [modelId, provider, messages, t])
 }
 
 export const SessionCostEstimation: React.FC<SessionCostProps> = ({

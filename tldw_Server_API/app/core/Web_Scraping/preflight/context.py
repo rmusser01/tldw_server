@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from loguru import logger
 
-from ..runtime.controls import ParentControls, observe_physical
+from ..runtime.controls import Counter, ParentControls, observe_physical
 from ..runtime.controls import ParentStop as ParentStop
 from ..runtime.policy import OutboundPolicyChecker
 from ..runtime.requests import RuntimeRequestContext
@@ -132,12 +132,10 @@ class PreflightRuntimeControls:
             if limit is not None and current + amount > limit:
                 raise ProbeBudgetExhausted()
             if self.parent is not None:
-                reservation = self.parent.reserve(
-                    {"request": "network_requests", "browser": "browser_attempts", "active_probe": "active_probes"}[
-                        kind
-                    ],
-                    amount,
-                )
+                counters: dict[BudgetKind, Counter] = {
+                    "request": "network_requests", "browser": "browser_attempts", "active_probe": "active_probes"
+                }
+                reservation = self.parent.reserve(counters[kind], amount)
                 try:
                     reservation.commit()
                 finally:
@@ -268,7 +266,12 @@ class PreflightRuntimeControls:
         loop = asyncio.get_running_loop()
         remaining_s = max(0.0, deadline - loop.time())
         if remaining_s > 0:
-            await asyncio.wait(tasks, timeout=remaining_s)
+            _, pending = await asyncio.wait(tasks, timeout=remaining_s)
+            while pending and loop.time() < deadline:
+                _, pending = await asyncio.wait(
+                    pending,
+                    timeout=max(0.0, deadline - loop.time()),
+                )
         else:
             # Give newly-created force tasks and released graceful work a turn.
             await asyncio.sleep(0)
@@ -306,6 +309,12 @@ class PreflightRuntimeControls:
             timeout=max(0.0, graceful_deadline - loop.time()),
             return_when=asyncio.FIRST_COMPLETED,
         )
+        while graceful_task not in done and loop.time() < graceful_deadline:
+            done, _ = await asyncio.wait(
+                {graceful_task},
+                timeout=max(0.0, graceful_deadline - loop.time()),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
         if graceful_task in done:
             self._consume_cleanup_task(graceful_task)
         else:

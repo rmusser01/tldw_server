@@ -10,8 +10,7 @@ import math
 import sqlite3
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
-from typing import Any, Optional
-from uuid import uuid4
+from typing import Any, Optional, TypedDict
 
 from loguru import logger
 
@@ -169,11 +168,6 @@ class MCTSOptimizer:
             or scorer_provider_credentials is not None
             or on_scorer_provider_success is not None
         )
-        provider_call_kwargs = (
-            {"provider_credentials": provider_credentials}
-            if provider_credentials is not None
-            else {}
-        )
         scorer_dispatch_state = {"dispatched": False}
         ws_throttle_every = int(params.get("ws_throttle_every") or max(1, int(n_sims // 50) or 1))
         trace_top_k = int(params.get("trace_top_k") or 3)
@@ -201,9 +195,17 @@ class MCTSOptimizer:
 
         # Baseline evaluation
         best_prompt_id = initial_prompt_id
-        baseline_kwargs = dict(provider_call_kwargs)
+        class BaselineOptions(TypedDict, total=False):
+            provider_credentials: ProviderCallCredentials
+            on_provider_success: Callable[[], Awaitable[None]] | None
+            strict_provider_errors: bool
+
+        baseline_kwargs: BaselineOptions = {}
+        if provider_credentials is not None:
+            baseline_kwargs["provider_credentials"] = provider_credentials
         if strict_provider_errors:
-            baseline_kwargs.update(on_provider_success=on_provider_success, strict_provider_errors=True)
+            baseline_kwargs["on_provider_success"] = on_provider_success
+            baseline_kwargs["strict_provider_errors"] = True
         try:
             best_score = await budget.run(
                 self._evaluate_prompt(
@@ -986,13 +988,6 @@ class MCTSOptimizer:
             FROM prompt_studio_prompts
             WHERE project_id = ? AND name = ?
         """
-        insert_sql = """
-            INSERT INTO prompt_studio_prompts (
-                uuid, project_id, signature_id, name, system_prompt,
-                user_prompt, version_number, parent_version_id, client_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            RETURNING id
-        """
         with self.db.transaction() as conn:
             cursor = self.db._cursor_exec(conn, select_sql, (base_prompt["project_id"], new_name))
             row = cursor.fetchone()
@@ -1001,31 +996,16 @@ class MCTSOptimizer:
             else:
                 next_version = int(base_prompt.get("version_number") or 0) + 1
 
-            cursor = self.db._cursor_exec(
-                conn,
-                insert_sql,
-                (
-                    str(uuid4()),
-                    base_prompt["project_id"],
-                    base_prompt.get("signature_id"),
-                    new_name,
-                    system_text,
-                    user_text,
-                    next_version,
-                    base_prompt.get("id"),
-                    self.db.client_id,
-                ),
+            candidate = self.db.create_prompt(
+                base_prompt["project_id"],
+                new_name,
+                signature_id=base_prompt.get("signature_id"),
+                system_prompt=system_text,
+                user_prompt=user_text,
+                version_number=next_version,
+                parent_version_id=base_prompt["id"],
             )
-            row = cursor.fetchone()
-            if row is None:
-                new_id = getattr(cursor, "lastrowid", None)
-            elif isinstance(row, dict):
-                new_id = row.get("id")
-            else:
-                new_id = row[0]
-            if new_id is None:
-                raise RuntimeError("Failed to create MCTS prompt version")
-            return int(new_id)
+            return int(candidate["id"])
 
     async def _evaluate_prompt(
         self,

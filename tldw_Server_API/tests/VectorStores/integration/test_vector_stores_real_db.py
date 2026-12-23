@@ -1,6 +1,7 @@
 import os
 import pathlib
-import asyncio
+import re
+
 import pytest
 pytestmark = pytest.mark.integration
 from fastapi.testclient import TestClient
@@ -18,6 +19,7 @@ def testing_env(monkeypatch, tmp_path):
     os.environ['TESTING'] = 'true'
     from tldw_Server_API.app.core import config as cfg
     # Ensure base dir is a Path for DB helpers
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     monkeypatch.setitem(cfg.settings, 'USER_DB_BASE_DIR', pathlib.Path(tmp_path))
     yield
     os.environ.pop('TESTING', None)
@@ -188,6 +190,17 @@ def test_query_by_text_with_embeddings_optional(client):
     sid = s['id']
     body = {'records': [{'content': 'alpha bravo charlie'}, {'content': 'bravo delta echo'}]}
     r = client.post(f"/api/v1/vector_stores/{sid}/vectors", json=body)
+    if r.status_code == 422:
+        # A configured model can produce a different width from the fixture's eight.
+        mismatch = re.fullmatch(r"Auto-embedded vector length ([1-9][0-9]*) != store dimension 8", r.json()["detail"])
+        assert mismatch is not None, r.json()
+        width = int(mismatch.group(1))
+        assert width != 8
+        sized = client.post("/api/v1/vector_stores", json={"name": "EmbQSized", "dimensions": width})
+        assert sized.status_code == 200
+        sid = sized.json()["id"]
+        r = client.post(f"/api/v1/vector_stores/{sid}/vectors", json=body)
+        assert r.status_code == 200, r.json()
     # If embeddings are not available, this may 500, or 503 once the runtime's circuit breaker is open
     # (it is process-wide, so an earlier test in the worker can open it); handle skip in query stage below
     if r.status_code not in (200, 500, 503):
@@ -412,3 +425,224 @@ def test_duplicate_name_conflict(client):
     # Try to duplicate A using name of B
     d = client.post(f"/api/v1/vector_stores/{aid}/duplicate", json={'new_name': 'DupConflictB'})
     assert d.status_code == 409
+
+
+@pytest.mark.parametrize("count,shape", [(1, "native"), (2, "native"), (2, "legacy")])
+def test_duplicate_copies_one_aligned_chroma_page(client, monkeypatch, tmp_path, count, shape):
+    import numpy as np
+    from chromadb.api.models.Collection import Collection
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    created = client.post("/api/v1/vector_stores", json={"name": f"Source {shape} {count}", "dimensions": 3})
+    assert created.status_code == 200, created.text
+    source_id = created.json()["id"]
+    records = [
+        {"id": f"v-{index}", "values": [0.5, float(index), 0.25], "content": f"text {index}", "metadata": {"i": index}}
+        for index in range(count)
+    ]
+    url = f"/api/v1/vector_stores/{source_id}"
+    response = client.post(url + "/vectors", json={"records": records})
+    assert response.status_code == 200, response.text
+    read_offsets = []
+    original_get = Collection.get
+
+    def read(collection, *args, **kwargs):
+        page = original_get(collection, *args, **kwargs)
+        if collection.name == source_id and "offset" in kwargs and "documents" in kwargs.get("include", []):
+            read_offsets.append(kwargs["offset"])
+            if page["ids"]:
+                assert isinstance(page["embeddings"], np.ndarray)
+                if shape == "legacy":
+                    page["embeddings"] = page["embeddings"].tolist()
+        return page
+
+    monkeypatch.setattr(Collection, "get", read)
+    response = client.post(url + "/duplicate", json={"new_name": f"Copied {shape} {count}"})
+    assert response.status_code == 200, response.text
+    assert response.json()["upserted"] == count
+    assert read_offsets == [0]
+
+    destination_id = response.json()["destination_id"]
+    from tldw_Server_API.app.core.config import settings
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+
+    manager = ChromaDBManager(user_id="1", user_embedding_config=settings)
+    try:
+        dest = manager.get_collection(destination_id)
+        saved = dest.get(include=["embeddings", "documents", "metadatas"])
+        source = manager.get_collection(source_id).get(include=["embeddings", "documents", "metadatas"])
+        for column in ("ids", "documents", "metadatas"):
+            assert saved[column] == source[column]
+        np.testing.assert_array_equal(saved["embeddings"], source["embeddings"])
+    finally:
+        manager.close()
+
+
+@pytest.mark.parametrize("failure_offset", [0, 1], ids=["first-page", "after-one-write"])
+def test_duplicate_failed_copy_releases_destination_name(client, monkeypatch, tmp_path, failure_offset):
+    from chromadb.api.models.Collection import Collection
+
+    from tldw_Server_API.app.core.config import settings
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+
+    monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
+    monkeypatch.setenv("CHROMADB_FORCE_STUB", "0")
+    src = client.post("/api/v1/vector_stores", json={"name": "Source", "dimensions": 3}).json()["id"]
+    url = f"/api/v1/vector_stores/{src}"
+    records = [{"id": str(i), "values": [1., float(i), 3.], "content": str(i)} for i in range(2)]
+    assert client.post(url + "/vectors", json={"records": records}).status_code == 200
+    original = Collection.get
+    reads = []
+
+    def read(collection, *args, **kwargs):
+        if collection.name == src and "offset" in kwargs and "embeddings" in kwargs.get("include", []):
+            kwargs["limit"] = 1
+            result = original(collection, *args, **kwargs)
+            offset = kwargs["offset"]
+            if offset == failure_offset and offset not in reads:
+                result["documents"] = []
+            reads.append(offset)
+            return result
+        return original(collection, *args, **kwargs)
+
+    monkeypatch.setattr(Collection, "get", read)
+    with ChromaDBManager(user_id="1", user_embedding_config=settings) as manager:
+        before = {col.name for col in manager.list_collections()}
+        failed = client.post(url + "/duplicate", json={"new_name": "Retry copy"})
+        assert failed.status_code == 500
+        assert reads == list(range(failure_offset + 1))
+        assert {col.name for col in manager.list_collections()} == before
+
+    retry = client.post(url + "/duplicate", json={"new_name": "Retry copy"})
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["upserted"] == 2
+
+
+@pytest.fixture
+def registry_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Trace the actual metadata SELECTs, including the owner passed into the connection factory."""
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    reads = []
+    connect = registry._connect
+
+    def traced_connect(owner):
+        connection = connect(owner)
+
+        def trace(statement: str) -> None:
+            sql = " ".join(statement.split())
+            if sql.upper().startswith("SELECT ") and "FROM VECTOR_STORES" in sql.upper():
+                reads.append((str(owner), sql))
+
+        connection.set_trace_callback(trace)
+        return connection
+
+    monkeypatch.setattr(registry, "_connect", traced_connect)
+    return reads
+
+
+def _seed_registry(owner: str, size: int) -> None:
+    """Populate unrelated metadata without instantiating extra collections."""
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    registry.init_meta_db(owner)
+    with closing(registry._connect(owner)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO vector_stores (id, name, name_lower, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            ((f"vs_{i}", f"Store {i}", f"store {i}", i, i) for i in range(size)),
+        )
+
+
+def _assert_single_id_lookup(reads: list[tuple[str, str]], store_id: str) -> None:
+    """EXPLAIN the exact SELECT observed at the registry boundary."""
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    assert len(reads) == 1
+    owner, statement = reads.pop()
+    assert owner == "1"
+    assert store_id in statement
+    with closing(registry._connect(owner)) as connection:
+        plan = connection.execute("EXPLAIN QUERY PLAN " + statement).fetchall()
+    assert len(plan) == 1
+    assert "SEARCH vector_stores USING INDEX" in plan[0][3]
+    assert "(id=?)" in plan[0][3]
+
+
+@pytest.mark.parametrize("operation", ["get", "delete"])
+def test_registry_point_routes_use_one_owner_index_search(client, registry_reads, operation: str) -> None:
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    _seed_registry("1", 512)
+    created = client.post("/api/v1/vector_stores", json={"name": "Adapter name", "dimensions": 8})
+    assert created.status_code == 200, created.text
+    store_id = created.json()["id"]
+    path = f"/api/v1/vector_stores/{store_id}"
+    registry.rename_store("1", store_id, "Registry name")
+    registry.init_meta_db("2")
+    registry.register_store("2", store_id, "Different owner")
+    if operation == "delete":
+        record = {"id": "one", "values": [0.25] * 8, "content": "example"}
+        assert client.post(f"{path}/vectors", json={"records": [record]}).status_code == 200
+    registry_reads.clear()
+
+    if operation == "get":
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.json()["name"] == response.json()["metadata"]["name"] == "Registry name"
+    else:
+        response = client.delete(f"{path}/vectors/one")
+        assert response.status_code == 200
+        assert response.json() == {"id": "one", "deleted": True}
+    _assert_single_id_lookup(registry_reads, store_id)
+
+
+def test_legacy_collection_keeps_read_fallback_and_requires_registration_for_vector_delete(client, registry_reads):
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    store_id = client.post("/api/v1/vector_stores", json={"name": "Legacy", "dimensions": 8}).json()["id"]
+    path = f"/api/v1/vector_stores/{store_id}"
+    registry.delete_store("1", store_id)
+    registry.init_meta_db("2")
+    registry.register_store("2", store_id, "Other")
+    assert client.get(path).json()["name"] == "Legacy"
+    missing = client.delete(f"{path}/vectors/missing")
+    assert missing.status_code == 404
+    assert missing.json()["detail"] == "Vector store not found"
+
+    for name in ("Registered", "Renamed"):
+        registry_reads.clear()
+        updated = client.patch(path, json={"name": name})
+        assert updated.status_code == 200
+        assert updated.json()["name"] == name
+        # Rename also performs an indexed uniqueness check by normalized name.
+        _assert_single_id_lookup([read for read in registry_reads if "WHERE name_lower" not in read[1]], store_id)
+        assert registry.find_store_by_name("1", name)["id"] == store_id
+    assert registry.find_store_by_name("2", "Other")["id"] == store_id
+
+
+def test_admin_registry_counts_return_one_scalar_per_owner(client, registry_reads) -> None:
+    from contextlib import closing
+
+    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
+    from tldw_Server_API.app.core.Embeddings import vector_store_meta_db as registry
+
+    sizes = {"1": 513, "2": 1, "3": 0}
+    for owner, size in sizes.items():
+        _seed_registry(owner, size)
+    DatabasePaths.get_user_base_directory("4")
+    registry_reads.clear()
+    response = client.get("/api/v1/vector_stores/admin/users")
+    assert response.status_code == 200, response.text
+    rows = {row["user_id"]: row for row in response.json()["data"]}
+    assert {owner: rows[owner]["store_count"] for owner in sizes} == sizes
+    assert rows["4"]["store_count"] == 0
+    assert sorted(owner for owner, _ in registry_reads) == sorted(sizes)
+    for owner, statement in registry_reads.copy():
+        assert "COUNT(" in statement.upper()
+        with closing(registry._connect(owner)) as connection:
+            assert connection.execute(statement).fetchall() == [(sizes[owner],)]

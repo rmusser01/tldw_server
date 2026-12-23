@@ -101,7 +101,7 @@ export class DatabaseMigration {
               if (messages.some((message) => message.history_id !== history.id)) {
                 throw new Error("Message belongs to a different history")
               }
-              await db.transaction("rw", [db.chatHistories, db.messages, db.compareStates, db.sessionFiles, db.searchTokens], async () => {
+              await db.transaction("rw", [db.chatHistories, db.messages, db.compareStates, db.chatToolStates, db.sessionFiles, db.searchTokens], async () => {
                 const existing = await db.chatHistories.get(history.id)
                 const saved = await db.messages.bulkGet(messages.map((message) => message.id))
                 if (saved.some((message) => message && message.history_id !== history.id)) {

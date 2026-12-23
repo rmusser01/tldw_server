@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import uuid
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,13 +14,12 @@ from hypothesis import strategies as st
 from tldw_Server_API.app.api.v1.schemas.notes_graph import (
     EdgeType,
     NoteGraphRequest,
-    TimeRange,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.note_graph_projection_store import (
     ProjectionStatus,
     WikilinkProjectionEdge,
 )
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import InputError
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, InputError
 from tldw_Server_API.app.core.Notes.wikilinks import parse_wikilinks
 from tldw_Server_API.app.core.Notes_Graph import graph_service as graph_service_module
 from tldw_Server_API.app.core.Notes_Graph.graph_cache import GraphCache
@@ -28,6 +28,7 @@ from tldw_Server_API.app.core.Notes_Graph.graph_service import (
     _decode_cursor,
     _encode_cursor,
 )
+from tldw_Server_API.tests.Notes_Graph.filtered_seed_contract import assert_filtered_graph_seeds
 
 pytestmark = pytest.mark.unit
 
@@ -229,6 +230,20 @@ def test_projection_query_node_limit_is_never_exceeded(
     )
 
     assert max_nodes == 1_000
+
+
+@pytest.mark.parametrize("filter_kind", ["tag", "source"])
+def test_sqlite_filtered_graph_seeds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    filter_kind: str,
+) -> None:
+    """Tag and source filters select matching notes before limiting the seed set."""
+    db = CharactersRAGDB(db_path=str(tmp_path / "graph.db"), client_id="935803")
+    try:
+        assert_filtered_graph_seeds(db, monkeypatch, filter_kind)
+    finally:
+        db.close_all_connections()
 
 
 class TestTagFilterSeeds:
@@ -1181,7 +1196,7 @@ class TestTimeRangeFilter:
         svc = NoteGraphService(user_id="u1", db=db)
         req = NoteGraphRequest(
             radius=1,
-            time_range=TimeRange(start="2025-01-01T00:00:00"),
+            time_start="2025-01-01T00:00:00",
         )
         resp = svc.generate_graph(req)
         note_ids = {n.id for n in resp.nodes if n.type == "note"}
@@ -1202,7 +1217,7 @@ class TestTimeRangeFilter:
         svc = NoteGraphService(user_id="u1", db=db)
         req = NoteGraphRequest(
             radius=1,
-            time_range=TimeRange(start="2025-03-15T12:00:00"),
+            time_start="2025-03-15T12:00:00",
         )
         resp = svc.generate_graph(req)
         note_ids = {n.id for n in resp.nodes if n.type == "note"}
@@ -1223,7 +1238,7 @@ class TestTimeRangeFilter:
         # Filter by created_at — note was created in 2024, filter requires 2025+
         req = NoteGraphRequest(
             radius=1,
-            time_range=TimeRange(start="2025-01-01T00:00:00"),
+            time_start="2025-01-01T00:00:00",
             time_range_field="created_at",
         )
         resp = svc.generate_graph(req)
@@ -1245,7 +1260,7 @@ class TestTimeRangeFilter:
         # Filter by updated_at — last_modified is 2025-06, filter requires 2025-01+
         req = NoteGraphRequest(
             radius=1,
-            time_range=TimeRange(start="2025-01-01T00:00:00"),
+            time_start="2025-01-01T00:00:00",
             time_range_field="updated_at",
         )
         resp = svc.generate_graph(req)
@@ -1266,7 +1281,7 @@ class TestTimeRangeFilter:
         svc = NoteGraphService(user_id="u1", db=db)
         req = NoteGraphRequest(
             radius=1,
-            time_range=TimeRange(start="2026-01-01T00:00:00-08:00"),
+            time_start="2026-01-01T00:00:00-08:00",
             time_range_field="updated_at",
         )
 

@@ -5,6 +5,7 @@ import io
 import os
 import re
 import tempfile
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -42,6 +43,7 @@ _SEARCH = {
     "search_engine_api_key_tavily": "TAVILY_API_KEY",
     "search_engine_api_key_serper": "SERPER_API_KEY",
     "search_engine_api_key_baidu": "BAIDU_API_KEY",
+    "search_engine_api_key_deepseek": "DEEPSEEK_SEARCH_API_KEY",
     "search_engine_api_key_yandex": "YANDEX_API_KEY",
     "search_engine_id_yandex": "YANDEX_SEARCH_ID",
 }
@@ -104,7 +106,7 @@ def env_values(text: str) -> dict[str, str | None]:
 
 def planned_updates(
     sources: dict[FoundKey, str],
-    existing: dict[str, str | None],
+    existing: Mapping[str, str | None],
     force: bool,
 ) -> tuple[dict[str, str], list[FoundKey]]:
     """Choose a single durable value per name, and retain differing source aliases."""
@@ -163,6 +165,8 @@ def _replace_binding(original: str, value: str) -> str:
         suffix = rest
     else:
         trailer = re.search(r"(?:[ \t]+#[^\r\n]*)?[ \t]*(?:\r\n|\n|\r)?\Z", rest)
+        if trailer is None:
+            raise MigrationError("Cannot locate .env binding suffix. Source retained.")
         suffix = trailer.group()
     if "=" not in start:
         key_prefix = start.rstrip(" \t")
@@ -208,7 +212,7 @@ def verify_env(text: str, expected: dict[str, str]) -> None:
 
 def file_only_values(text: str) -> dict[str, str | None]:
     """Resolve in file order, without relying on variables unique to the migration process."""
-    stored = {}
+    stored: dict[str, str | None] = {}
     for key, value in DotEnv(None, stream=io.StringIO(text)).parse():
         stored[key] = None if value is None else "".join(atom.resolve(stored) for atom in parse_variables(value))
     return stored
@@ -274,7 +278,7 @@ def redact_ini(text: str, entries: list[FoundKey]) -> str:
         option = re.match(r"(\s*([^:=]+?)[ \t]*[:=][ \t]*)([^\r\n]*)(\r\n|\n|\r)?\Z", line)
         key = option[2].strip().lower() if option else None
         indent, hide = current_indent, (section, key) in targets
-        if hide:
+        if hide and option is not None:
             result.append(f"{option[1]}<{key}>{option[4] or ''}")
         else:
             result.append(line)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,11 @@ from tldw_Server_API.app.core.Sync.v2.materializers import (
     ChatMessageMaterializer,
     NotesMaterializer,
 )
-from tldw_Server_API.app.core.Sync.v2.models import M1_SYNC_DOMAINS, WORKSPACE_SYNC_DOMAINS
+from tldw_Server_API.app.core.Sync.v2.models import (
+    M1_SYNC_DOMAINS,
+    WORKSPACE_SYNC_DOMAINS,
+    SyncEnvelopeCreate,
+)
 from tldw_Server_API.app.core.Sync.v2.security import server_trusted_encryption_status_from_config
 from tldw_Server_API.app.core.Sync.v2.server_origin import SERVER_ORIGIN_DEVICE_ID
 from tldw_Server_API.app.core.Sync.v2.service import SyncV2Service, SyncV2Settings
@@ -74,7 +79,7 @@ def harness(tmp_path: Path) -> SyncE2EHarness:
     default_sync_v2_registry.cache_clear()
     chacha_db = CharactersRAGDB(
         db_path=str(tmp_path / "ChaChaNotes.db"),
-        client_id="server-user-1",
+        client_id=str(_test_user().id),
     )
     workspace_permissions = {("user-1", "workspace-1", "sync")}
     service = SyncV2Service(
@@ -87,7 +92,6 @@ def harness(tmp_path: Path) -> SyncE2EHarness:
             "notes.note": NotesMaterializer(chacha_db),
         },
         clock=_clock,
-        id_factory=lambda prefix: f"{prefix}-generated",
         workspace_access_checker=(
             lambda user_id, workspace_id, permission: (
                 user_id,
@@ -97,6 +101,7 @@ def harness(tmp_path: Path) -> SyncE2EHarness:
             in workspace_permissions
         ),
         settings=SyncV2Settings(
+            pull_token_signing_secret=secrets.token_hex(32),
             max_batch_size=20,
             max_pull_page_size=20,
             restore_manifest_scan_limit=100,
@@ -116,7 +121,7 @@ def m2_harness(tmp_path: Path) -> SyncE2EHarness:
     default_sync_v2_registry.cache_clear()
     chacha_db = CharactersRAGDB(
         db_path=str(tmp_path / "ChaChaNotes.db"),
-        client_id="server-user-1",
+        client_id=str(_test_user().id),
     )
     workspace_permissions = {("user-1", "workspace-1", "sync")}
     service = SyncV2Service(
@@ -128,8 +133,6 @@ def m2_harness(tmp_path: Path) -> SyncE2EHarness:
             "chat.message": ChatMessageMaterializer(chacha_db),
             "notes.note": NotesMaterializer(chacha_db),
         },
-        clock=_clock,
-        id_factory=lambda prefix: f"{prefix}-generated",
         blob_store=LocalSyncBlobStore(tmp_path / "sync_blobs"),
         workspace_access_checker=(
             lambda user_id, workspace_id, permission: (
@@ -157,11 +160,6 @@ def m2_harness(tmp_path: Path) -> SyncE2EHarness:
         chacha_db=chacha_db,
         workspace_permissions=workspace_permissions,
     )
-
-
-@pytest.fixture()
-def client(harness: SyncE2EHarness) -> TestClient:
-    return harness.client
 
 
 def _sync_client(service: SyncV2Service, user: User) -> TestClient:
@@ -207,7 +205,14 @@ def _sync_and_notes_client(
     return TestClient(app)
 
 
-def _register_device(client: TestClient, device_id: str, display_name: str) -> None:
+def _register_device(
+    client: TestClient,
+    device_id: str,
+    display_name: str,
+    *,
+    workspace: bool = False,
+) -> None:
+    domains = [*M1_SYNC_DOMAINS, *WORKSPACE_SYNC_DOMAINS] if workspace else list(M1_SYNC_DOMAINS)
     response = client.post(
         "/api/v1/sync/devices/register",
         json={
@@ -215,7 +220,7 @@ def _register_device(client: TestClient, device_id: str, display_name: str) -> N
             "display_name": display_name,
             "client_type": "chatbook",
             "client_version": "0.1.0",
-            "capabilities": {"domains": list(M1_SYNC_DOMAINS)},
+            "capabilities": {"requested_domains": domains},
         },
     )
     assert response.status_code == 200
@@ -341,6 +346,13 @@ def _attachment_ref_envelope(**overrides: Any) -> dict[str, Any]:
     return payload
 
 
+def _seed_legacy_attachment(service: SyncV2Service, **overrides: Any) -> None:
+    """Preserve pre-upgrade attachment history for restore through the public API."""
+    service.store.insert_envelope(
+        SyncEnvelopeCreate(**_attachment_ref_envelope(**overrides), apply_status="applied")
+    )
+
+
 def _workspace_envelope(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "client_envelope_id": "env-workspace-1",
@@ -423,8 +435,9 @@ def _push_dataset(
 
 
 def test_chatbook_sync_v2_restore_preview_and_pull_roundtrip(
-    client: TestClient,
+    harness: SyncE2EHarness,
 ) -> None:
+    client = harness.client
     _register_device(client, "device-a", "Laptop A")
     _register_device(client, "device-b", "Laptop B")
     _enroll_dataset(client)
@@ -444,9 +457,10 @@ def test_chatbook_sync_v2_restore_preview_and_pull_roundtrip(
     note = _note_envelope()
     conversation = _conversation_envelope()
     message = _message_envelope()
-    attachment_ref = _attachment_ref_envelope()
-
-    pushed = _push(client, [note, conversation, message, attachment_ref])
+    pushed = _push(client, [note, conversation, message])
+    rejected = _push(client, [_attachment_ref_envelope()])
+    assert [item["error_code"] for item in rejected["rejected"]] == ["attachment_ref_v1_immutable"]
+    _seed_legacy_attachment(harness.service)
     duplicate = _push(client, [note])
 
     manifest = client.get("/api/v1/sync/restore-manifest", params={"dataset_id": "dataset-1"})
@@ -494,7 +508,6 @@ def test_chatbook_sync_v2_restore_preview_and_pull_roundtrip(
         "env-note-1",
         "env-conversation-1",
         "env-message-1",
-        "env-attachment-ref-1",
     ]
     assert duplicate["accepted"][0]["server_cursor"] == pushed["accepted"][0]["server_cursor"]
     assert manifest.status_code == 200
@@ -551,19 +564,15 @@ def test_chatbook_sync_v2_m2_uploaded_blob_restore_completeness_roundtrip(
     client = m2_harness.client
     payload = b"uploaded attachment payload"
     payload_hash = _sha256(payload)
-    attachment_ref = _attachment_ref_envelope(
-        payload={
-            "attachment_id": "attachment-1",
-            "parent_domain": "notes.note",
-            "parent_object_id": "note-1",
-            "content_type": "application/octet-stream",
-            "size_bytes": len(payload),
-            "payload_hash": payload_hash,
-            "availability": "client_local",
-        },
-        payload_hash=payload_hash,
-        payload_size_bytes=len(payload),
-    )
+    attachment_metadata = {
+        "attachment_id": "attachment-1",
+        "parent_domain": "notes.note",
+        "parent_object_id": "note-1",
+        "content_type": "application/octet-stream",
+        "size_bytes": len(payload),
+        "payload_hash": payload_hash,
+        "availability": "client_local",
+    }
 
     _register_device(client, "device-a", "Laptop A")
     _register_device(client, "device-b", "Laptop B")
@@ -578,7 +587,10 @@ def test_chatbook_sync_v2_m2_uploaded_blob_restore_completeness_roundtrip(
             "kdf_metadata": {"algorithm": "scrypt", "salt": "opaque-salt"},
         },
     )
-    pushed = _push(client, [_note_envelope(), attachment_ref])
+    pushed = _push(client, [_note_envelope()])
+    _seed_legacy_attachment(
+        m2_harness.service, payload=attachment_metadata, payload_hash=payload_hash, payload_size_bytes=len(payload)
+    )
     blob_incomplete = client.post(
         "/api/v1/sync/restore/preview",
         json={"dataset_ids": ["dataset-1"], "selected_attachment_ids": ["attachment-1"]},
@@ -671,6 +683,43 @@ def test_chatbook_sync_v2_m2_uploaded_blob_restore_completeness_roundtrip(
     assert downloaded.content == payload
 
 
+def test_chatbook_expired_upload_requires_a_new_session(
+    m2_harness: SyncE2EHarness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An expired upload returns a terminal client error before accepting bytes."""
+    client = m2_harness.client
+    _register_device(client, "device-a", "Laptop A")
+    _enroll_dataset(client)
+    digest = _sha256(b"x")
+    created = client.post(
+        "/api/v1/sync/blob-uploads",
+        json={
+            "dataset_id": "dataset-1",
+            "device_id": "device-a",
+            "domain": "notes.note",
+            "object_id": "note-1",
+            "attachment_id": "attachment-1",
+            "content_type": "application/octet-stream",
+            "size_bytes": 1,
+            "payload_hash": digest,
+            "chunk_size": 1,
+            "chunk_count": 1,
+            "idempotency_key": "expired-upload",
+        },
+    )
+    assert created.status_code == 200
+    session = created.json()
+    monkeypatch.setattr(m2_harness.service, "clock", lambda: session["expires_at"])
+    expired = client.put(
+        f"/api/v1/sync/blob-uploads/{session['upload_id']}/chunks/0",
+        params={"dataset_id": "dataset-1", "offset_bytes": 0, "chunk_hash": digest},
+        content=b"x",
+    )
+    assert expired.status_code == 410
+    assert expired.json()["detail"]["error_code"] == "sync_blob_upload_expired"
+
+
 def test_chatbook_sync_v2_two_device_pagination_echo_and_cross_user_isolation(
     harness: SyncE2EHarness,
 ) -> None:
@@ -684,10 +733,11 @@ def test_chatbook_sync_v2_two_device_pagination_echo_and_cross_user_isolation(
             _note_envelope(),
             _conversation_envelope(),
             _message_envelope(),
-            _attachment_ref_envelope(),
         ],
     )
     assert pushed["conflicts"] == []
+    assert pushed["rejected"] == []
+    _seed_legacy_attachment(harness.service)
 
     same_device_echo = client.get(
         "/api/v1/sync/pull",
@@ -775,9 +825,9 @@ def test_chatbook_sync_v2_two_device_pagination_echo_and_cross_user_isolation(
     assert hidden_manifest.status_code == 404
     assert forbidden_preview.status_code == 404
     assert forbidden_conflicts.status_code == 404
-    assert rejected_resolution.status_code == 200
-    assert rejected_resolution.json()["resolved"] == []
-    assert rejected_resolution.json()["rejected"][0]["conflict_id"] == conflict_id
+    assert rejected_resolution.status_code == 404
+    assert rejected_resolution.json()["detail"]["error_code"] == "sync_resource_not_found"
+    assert conflict_id not in rejected_resolution.text
     assert forbidden_attachment.status_code == 501
 
 
@@ -814,24 +864,39 @@ def test_chatbook_sync_v2_restore_conflicts_tombstones_and_message_stable_ids(
                 payload_hash="sha256:conversation-conflict-server",
             ),
             _message_envelope(client_sequence=5),
-            _attachment_ref_envelope(client_sequence=6),
         ],
     )
+    _seed_legacy_attachment(harness.service, client_sequence=6)
+    original = _message_envelope(client_sequence=5)
+    replay = _push(client, [original])
+    message_state = harness.service.store.get_object_state("dataset-1", "chat.message", "message-1")
+    assert message_state is not None
+    assert replay["accepted"][0]["server_cursor"] == message_state.latest_server_cursor
     duplicate_message = _push(
         client,
         [
             _message_envelope(
                 client_envelope_id="env-message-duplicate",
                 client_sequence=7,
+                base_server_cursor=message_state.latest_server_cursor,
+                base_object_revision=message_state.object_revision,
+                base_object_hash=message_state.object_hash,
             )
         ],
     )
+    assert [item["client_envelope_id"] for item in duplicate_message["accepted"]] == ["env-message-duplicate"]
+    assert harness.chacha_db.count_messages_for_conversation("conversation-1", include_deleted=True) == 1
+    message_state = harness.service.store.get_object_state("dataset-1", "chat.message", "message-1")
+    assert message_state is not None
     divergent_message = _push(
         client,
         [
             _message_envelope(
                 client_envelope_id="env-message-divergent",
                 client_sequence=8,
+                base_server_cursor=message_state.latest_server_cursor,
+                base_object_revision=message_state.object_revision,
+                base_object_hash=message_state.object_hash,
                 payload={
                     "conversation_id": "conversation-1",
                     "role": "user",
@@ -845,6 +910,18 @@ def test_chatbook_sync_v2_restore_conflicts_tombstones_and_message_stable_ids(
     assert duplicate_message["conflicts"] == []
     assert divergent_message["accepted"] == []
     assert divergent_message["conflicts"][0]["domain"] == "chat.message"
+
+    conflict = divergent_message["conflicts"][0]
+    resolved = client.post(
+        "/api/v1/sync/conflicts/resolve",
+        json={
+            "dataset_id": "dataset-1",
+            "device_id": "device-a",
+            "resolutions": [{"conflict_id": conflict["conflict_id"], "action": "skip"}],
+        },
+    )
+    assert resolved.status_code == 200
+    assert [item["conflict_id"] for item in resolved.json()["resolved"]] == [conflict["conflict_id"]]
 
     dataset_id = "dataset-1"
     note_state = harness.service.store.get_object_state(dataset_id, "notes.note", "note-1")
@@ -925,9 +1002,139 @@ def test_chatbook_sync_v2_restore_conflicts_tombstones_and_message_stable_ids(
     stored_messages = harness.chacha_db.get_messages_for_conversation("conversation-1", include_deleted=True)
     assert {item["id"] for item in stored_messages} == {
         "message-1",
-        "message-1__sync_conflict__8",
+        f"message-1__sync_conflict__{conflict['server_cursor']}",
     }
     assert all(item["deleted"] in (1, True) for item in stored_messages)
+
+
+@pytest.mark.parametrize("versioned_pull", [False, True], ids=["legacy-cursor", "versioned-cursor"])
+def test_old_client_note_revisions_survive_pull_replay_and_a_second_device_edit(
+    harness: SyncE2EHarness,
+    versioned_pull: bool,
+) -> None:
+    """Restore every applied revision after a legacy writer omitted object_revision."""
+    client = harness.client
+    _register_device(client, "device-a", "Laptop A")
+    reader_domains = ["notes.note"]
+    if versioned_pull:
+        reader_domains.append("attachment.ref")
+        registered = client.post(
+            "/api/v1/sync/devices/register",
+            json={
+                "device_id": "device-b",
+                "display_name": "Laptop B",
+                "client_type": "chatbook",
+                "capabilities": {
+                    "requested_domains": reader_domains,
+                    "supported_adapter_versions": {"notes.note": [1], "attachment.ref": [2]},
+                },
+            },
+        )
+        assert registered.status_code == 200
+    else:
+        _register_device(client, "device-b", "Laptop B")
+    _enroll_dataset(client)
+    create = _note_envelope()
+    del create["object_revision"]
+    first = _push(client, [create])["accepted"][0]
+
+    update = {
+        **create,
+        "client_envelope_id": "note-edit-legacy",
+        "client_sequence": 2,
+        "base_server_cursor": first["server_cursor"],
+        "base_object_revision": first["object_revision"],
+        "base_object_hash": create["payload_hash"],
+        "payload": {"title": "Private note", "content": "Edited on A"},
+        "payload_hash": "sha256:note-edited",
+    }
+    second = _push(client, [update])["accepted"][0]
+    delete = {
+        **update,
+        "client_envelope_id": "note-delete-legacy",
+        "client_sequence": 3,
+        "operation": "tombstone",
+        "base_server_cursor": second["server_cursor"],
+        "base_object_revision": second["object_revision"],
+        "base_object_hash": update["payload_hash"],
+        "payload": {"deleted": True},
+        "payload_hash": "sha256:note-deleted",
+    }
+    third = _push(client, [delete])["accepted"][0]
+    pull_params = {"dataset_id": "dataset-1", "device_id": "device-b", "domain": reader_domains}
+    if not versioned_pull:
+        pull_params["cursor"] = "0"
+        before_restore = client.get("/api/v1/sync/pull", params=pull_params)
+        assert before_restore.status_code == 200, before_restore.text
+        assert before_restore.json()["envelopes"][-1]["object_revision"] == third["object_revision"]
+    restore = {
+        **update,
+        "client_envelope_id": "note-restore-legacy",
+        "client_sequence": 4,
+        "base_server_cursor": third["server_cursor"],
+        "base_object_revision": third["object_revision"],
+        "base_object_hash": delete["payload_hash"],
+        "routing_metadata": {"restore_intent": True},
+    }
+    fourth = _push(client, [restore])["accepted"][0]
+
+    pulled = client.get("/api/v1/sync/pull", params=pull_params)
+    assert pulled.status_code == 200, pulled.text
+    assert ("." in pulled.json()["next_cursor"]) == versioned_pull
+    envelopes = pulled.json()["envelopes"]
+    assert [item["object_revision"] for item in envelopes] == [1, 2, 3, 4]
+    assert [entry["object_revision"] for entry in (first, second, third, fourth)] == [1, 2, 3, 4]
+    assert _push(client, [update])["accepted"][0]["server_cursor"] == second["server_cursor"]
+
+    head = envelopes[-1]
+    edit = {
+        **update,
+        "client_envelope_id": "note-edit-on-b",
+        "device_id": "device-b",
+        "client_sequence": 1,
+        "base_server_cursor": head["server_cursor"],
+        "base_object_revision": head["object_revision"],
+        "base_object_hash": head["payload_hash"],
+        "payload": {"title": "Restored note", "content": "Edited on B"},
+        "payload_hash": "sha256:edit-on-b",
+    }
+    edited = _push_dataset(client, dataset_id="dataset-1", device_id="device-b", envelopes=[edit])
+    assert edited["accepted"][0]["object_revision"] == 5
+    assert harness.chacha_db.get_note_by_id("note-1")["content"] == "Edited on B"
+
+
+def test_legacy_tombstone_of_unprojected_note_returns_its_actual_revision(
+    harness: SyncE2EHarness,
+) -> None:
+    """A valid historical cursor can name a create that never reached Notes."""
+    client = harness.client
+    _register_device(client, "device-a", "Laptop A")
+    _register_device(client, "device-b", "Laptop B")
+    _enroll_dataset(client)
+    store = harness.service.store
+    skipped = store.insert_envelope(SyncEnvelopeCreate(**_note_envelope()))
+    store.mark_envelope_apply_status(skipped.server_cursor, apply_status="superseded")
+    tombstone = _note_envelope(
+        operation="tombstone",
+        client_envelope_id="delete-unprojected",
+        client_sequence=2,
+        base_server_cursor=skipped.server_cursor,
+        base_object_revision=skipped.object_revision,
+        base_object_hash=skipped.payload_hash,
+        payload={"deleted": True},
+        payload_hash="sha256:tombstone",
+    )
+    del tombstone["object_revision"]
+    applied = _push(client, [tombstone])["accepted"][0]
+    assert applied["object_revision"] == 1
+    pulled = client.get(
+        "/api/v1/sync/pull",
+        params={"dataset_id": "dataset-1", "device_id": "device-b", "cursor": "0", "domain": "notes.note"},
+    )
+    assert pulled.status_code == 200
+    assert [(item["client_envelope_id"], item["object_revision"]) for item in pulled.json()["envelopes"]] == [
+        ("delete-unprojected", 1)
+    ]
 
 
 def test_chatbook_sync_v2_server_frontend_note_write_pulls_as_server_origin(
@@ -978,7 +1185,7 @@ def test_chatbook_sync_v2_m3_multi_device_workspace_key_retention_and_diagnostic
     secret = "wrapped:m3-passphrase-secret"
     salt = "m3-secret-salt"
 
-    _register_device(client, "device-a", "Laptop A")
+    _register_device(client, "device-a", "Laptop A", workspace=True)
     _register_device(client, "device-b", "Laptop B")
     _enroll_dataset(client)
 
@@ -1136,19 +1343,33 @@ def test_chatbook_sync_v2_m3_multi_device_workspace_key_retention_and_diagnostic
         for candidate in pre_ack_retention.json()["candidates"]
     )
 
+    ack = {"domain": "notes.note", "through_server_sequence": latest_cursor, "applied_at": _clock()}
+    premature = client.post(
+        "/api/v1/sync/device-acknowledgments",
+        json={"dataset_id": "dataset-1", "device_id": "device-a", "domain_acks": [ack]},
+    )
+    assert premature.status_code == 409
+    assert premature.json()["detail"]["error_code"] == "sync_ack_exceeds_delivered_watermark"
+    own_pull = client.get(
+        "/api/v1/sync/pull",
+        params={
+            "dataset_id": "dataset-1",
+            "device_id": "device-a",
+            "cursor": "0",
+            "domain": "notes.note",
+            "include_own_changes": "true",
+        },
+    )
+    assert own_pull.status_code == 200
+    assert own_pull.json()["envelopes"][-1]["server_cursor"] == latest_cursor
+
     for device_id in ("device-a", "device-b"):
         acked = client.post(
             "/api/v1/sync/device-acknowledgments",
             json={
                 "dataset_id": "dataset-1",
                 "device_id": device_id,
-                "domain_acks": [
-                    {
-                        "domain": "notes.note",
-                        "through_server_sequence": latest_cursor,
-                        "applied_at": _clock(),
-                    }
-                ],
+                "domain_acks": [ack],
             },
         )
         assert acked.status_code == 200

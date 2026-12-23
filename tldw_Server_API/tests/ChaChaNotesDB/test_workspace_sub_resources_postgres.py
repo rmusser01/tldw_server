@@ -7,16 +7,23 @@ import pytest
 from tldw_Server_API.app.core.DB_Management.backends.base import DatabaseConfig
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.chacha import postgres_schema
-from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
+from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, ConflictError
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(30)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(30, func_only=True)]
+
+
+@pytest.fixture
+def migrated_workspace_db(pg_database_config: DatabaseConfig) -> CharactersRAGDB:
+    """Provision the full native schema before timing the source review workflow."""
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    return CharactersRAGDB(db_path=":memory:", client_id="workspace-source-pg-test", backend=backend)
 
 
 def test_postgres_workspace_source_review_schema_backfill_and_batch_transition(
-    pg_database_config: DatabaseConfig,
+    migrated_workspace_db: CharactersRAGDB,
 ) -> None:
-    backend = DatabaseBackendFactory.create_backend(pg_database_config)
-    db = CharactersRAGDB(db_path=":memory:", client_id="workspace-source-pg-test", backend=backend)
+    db = migrated_workspace_db
+    backend = db.backend
 
     try:
         db.workspace_store.upsert_workspace("ws-pg", "Postgres Workspace")
@@ -142,4 +149,35 @@ def test_postgres_workspace_source_review_schema_backfill_and_batch_transition(
         assert unrelated["review_state"] == "needs_review"
         assert unrelated["version"] == 1
     finally:
-        db.close_connection()
+        db.close_all_connections()
+
+
+def test_postgres_workspace_artifact_provenance_and_replacement_guard(
+    migrated_workspace_db: CharactersRAGDB,
+) -> None:
+    """Promotions read nominated headers and must not replace a recreated version one."""
+    db = migrated_workspace_db
+    store = db.workspace_store
+    try:
+        store.upsert_workspace("ws-pg", "Postgres Workspace")
+        item = {"id": "brief", "artifact_type": "workspace_brief", "title": "brief", "content": "before"}
+        store.add_workspace_artifact("ws-pg", {**item, "producer_metadata": {"producer_id": "1"}})
+        store.add_workspace_artifact("ws-pg", {**item, "id": "other"})
+        headers = store.get_workspace_artifact_provenance("ws-pg", ["brief", "missing", "brief"])
+        assert list(headers) == ["brief"]
+        assert "content" not in headers["brief"]
+        assert headers["brief"]["producer_metadata"] == {"producer_id": "1"}
+        guard = headers["brief"]["producer_metadata_json"]
+        updated = store.update_workspace_artifact(
+            "ws-pg", "brief", {"content": "after"}, expected_version=1, expected_producer_metadata_json=guard
+        )
+        assert updated["version"] == 2
+        store.delete_workspace_artifact("ws-pg", "brief")
+        store.add_workspace_artifact("ws-pg", item)
+        with pytest.raises(ConflictError):
+            store.update_workspace_artifact(
+                "ws-pg", "brief", {"content": "stale"}, expected_version=1, expected_producer_metadata_json=guard
+            )
+        assert store.get_workspace_artifact("ws-pg", "brief")["content"] == "before"
+    finally:
+        db.close_all_connections()

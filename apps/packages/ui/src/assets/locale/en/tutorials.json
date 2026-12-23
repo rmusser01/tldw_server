@@ -1,5 +1,21 @@
 {
+  "guide": {
+    "pageHelp": "Help with this page",
+    "ask": "Ask about this page",
+    "question": "Question for the guide",
+    "submit": "Ask guide",
+    "cancel": "Cancel question",
+    "noModel": "Choose a model in Chat to ask the guide.",
+    "disclosure": "Your question and the help text for visible controls go to this Chat model.",
+    "failed": "The guide couldn't show a step. Try again or choose a tour below.",
+    "narrate": "Narrate tour",
+    "stop": "Stop narration",
+    "chat": "Let's start in Chat. Ask a question here. If the model list is empty, set up a provider in Settings first.",
+    "knowledge": "Looking for something you saved? Open Knowledge to ask questions about your sources and check the citations.",
+    "analysis": "Have two sources to compare? Open Analysis to read their transcripts or summaries side by side."
+  },
   "controls": {
+    "avatarGuide": "Guide tours with an avatar",
     "back": "Back",
     "close": "Close",
     "finish": "Finish",
@@ -45,14 +61,14 @@
       "newChatTitle": "Start Fresh",
       "newChatContent": "Click here to start a new conversation. Your previous chats are saved in the sidebar for easy access.",
       "customizeTitle": "Customize Responses",
-      "customizeContent": "A system prompt guides how the assistant replies. Use chat customization controls to choose one or adjust the response; create reusable prompts in the Prompts workspace.",
+      "customizeContent": "Tools holds what this chat uses: Sources, Web search, Instructions, Character, Style and Model tools, plus Interactive answer for your next message. Create reusable instructions in the Prompts workspace.",
       "newChatContentV2": "Start a new conversation from the sidebar or with the New chat shortcut listed in keyboard help. Saved conversations can be reopened with Find conversations. A Temporary conversation asks before you discard it."
     },
     "tools": {
       "label": "Tools & Attachments",
       "description": "Discover Search & Context, file uploads, and advanced tools",
-      "toolsButtonTitle": "Tools & Attachments",
-      "toolsButtonContent": "Open Search & Context, upload files, configure MCP tools, and more advanced features here.",
+      "toolsButtonTitle": "More tools",
+      "toolsButtonContent": "More tools holds image generation, OCR for attached images, web search settings, voice settings and the raw chat view.",
       "knowledgeTitle": "Search & Context",
       "knowledgeContent": "Search your documents, notes and media, and add what you find to the chat as context. Great for research and fact-checking.",
       "webSearchTitle": "Web search",
@@ -61,8 +77,8 @@
       "uploadContent": "Upload images or documents to discuss them with the AI. Vision-capable models can analyze images directly.",
       "ingestTitle": "Quick Ingest",
       "ingestContent": "Use Quick Ingest to add web pages, PDFs, or other content to your knowledge base for later reference.",
-      "mcpTitle": "MCP Tools",
-      "mcpContent": "MCP (Model Context Protocol) tools let the AI interact with external services and execute actions on your behalf."
+      "mcpTitle": "Model tools",
+      "mcpContent": "Model tools let the model call tools from your connected MCP servers. Choose Off, Auto or Always."
     },
     "voice": {
       "label": "Voice Chat",
@@ -77,6 +93,18 @@
       "settingsContent": "Configure voice chat settings including the voice model, auto-send timing, and trigger phrases."
     }
   },
+  "chatWorkspace": {
+    "basics": {
+      "label": "Chat Workspace Basics",
+      "description": "Prepare workspace chat, stage sources, and check send status",
+      "scopeTitle": "Workspace and Assistant",
+      "scopeContent": "Use the active workspace from Research Workspace and choose a model in Chat before returning here. Inspector reports the workspace, model, and persona, including inherited defaults. On narrow screens, switch between Chat, Sources, and Inspector.",
+      "sourcesTitle": "Review Staged Sources",
+      "sourcesContent": "Browse opens a bounded read-only preview without staging or sending. Stage adds a ready source to the next send; review it in Chat first. Ready media is sent as retrieval context. Insert summary instead adds a text list of source names and clears staging, not the source contents.",
+      "statusTitle": "Send Status and Recovery",
+      "statusContent": "The status strip and Inspector show readiness, streaming, and errors. Offline or failed sends keep the current draft and staged context for retry while this page stays open. Stop cancels generation. Switching workspaces or leaving this page can discard unsent work."
+    }
+  },
   "researchWorkspace": {
     "basics": {
       "label": "Research Workspace Basics",
@@ -85,7 +113,7 @@
       "headerContent": "Use the header to rename, switch, import, and manage workspaces while tracking system status.",
       "sourcesTitle": "Sources Pane",
       "sourcesContent": "Add and select sources here. Your selected source set controls what the chat and studio use.",
-      "chatTitle": "Chat Workspace",
+      "chatTitle": "Source Chat",
       "chatContent": "Ask questions against your selected sources and review grounded answers before generating outputs.",
       "studioTitle": "Studio Outputs",
       "studioContent": "Turn source context into summaries, reports, quizzes, flashcards, and other artifacts.",
@@ -116,7 +144,7 @@
       "label": "Knowledge Basics",
       "description": "Search your indexed sources and review grounded answers with citations",
       "searchTitle": "Ask a Question",
-      "searchContent": "Ask a question your saved sources can answer, such as “What decisions were made in the last meeting?”",
+      "searchContent": "Type a question about your saved sources in this text field. For example, “What decisions were made in the last meeting?”",
       "sourcesTitle": "Choose Sources",
       "sourcesContent": "Select which source groups to query so answers stay scoped to what you care about.",
       "contextTitle": "Search Context Bar",

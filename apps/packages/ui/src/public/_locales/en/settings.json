@@ -6829,5 +6829,17 @@
   },
   "manageCharacters_quickChat_savedModelGuidance": {
     "message": "This chat uses its saved model and provider. Review its settings in full chat."
+  },
+  "formatAnswersMarkdown": {
+    "message": "Ask models to format answers in Markdown"
+  },
+  "formatAnswersMarkdownHelp": {
+    "message": "Adds a short formatting guide to what each chat sends. Not sent in character chats."
+  },
+  "defaultInstructions": {
+    "message": "Default instructions"
+  },
+  "defaultInstructionsHelp": {
+    "message": "Sent in new chats until you give a chat its own instructions."
   }
 }

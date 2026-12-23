@@ -82,9 +82,17 @@ from tldw_Server_API.app.core.Web_Scraping.extraction import (
 )
 from tldw_Server_API.app.core.Web_Scraping.extraction_async import run_extraction_in_thread
 from tldw_Server_API.app.core.Web_Scraping.filters import (
-    ContentTypeFilter,
-    FilterChain,
-    URLPatternFilter,
+    ContentTypeFilter as ContentTypeFilter,
+)
+from tldw_Server_API.app.core.Web_Scraping.filters import (
+    FilterChain as FilterChain,
+)
+from tldw_Server_API.app.core.Web_Scraping.filters import (
+    URLPatternFilter as URLPatternFilter,
+)
+from tldw_Server_API.app.core.Web_Scraping.filters import is_content_page
+from tldw_Server_API.app.core.Web_Scraping.filters import (
+    should_scrape_url as should_scrape_url,
 )
 from tldw_Server_API.app.core.Web_Scraping.orchestration.article_browser import (
     GuardedArticleBrowser,
@@ -397,7 +405,7 @@ async def scrape_and_summarize_multiple(
         custom_title = custom_titles[i] if i < len(custom_titles) else None
         try:
             if rate_limiter is not None:
-                with suppress(_ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS):
+                with suppress(*_ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS):
                     await rate_limiter.acquire()
             # Scrape the article
             article = await scrape_article(
@@ -560,7 +568,7 @@ def _scrape_sitemap_urls_concurrently(urls: list) -> list:
 
     workers = min(_sitemap_worker_count(), len(urls))
     if workers <= 1:
-        results = []
+        results: list[dict[str, Any] | None] = []
         for url in urls:
             try:
                 results.append(scrape_article_blocking(url))
@@ -602,42 +610,6 @@ def scrape_from_filtered_sitemap(sitemap_file: str, filter_function) -> list:
     except (xET.ParseError, DefusedXmlException) as e:
         logging.error(f"Error parsing sitemap: {e}")
         return []
-
-
-def is_content_page(url: str) -> bool:
-    """
-    Determine if a URL is likely to be a content page.
-    This is a basic implementation and may need to be adjusted based on the specific website structure.
-
-    :param url: The URL to check
-    :return: True if the URL is likely a content page, False otherwise
-    """
-    # Exclude common non-content pages
-    exclude_patterns = [
-        "/tag/",
-        "/category/",
-        "/author/",
-        "/search/",
-        "/page/",
-        "wp-content",
-        "wp-includes",
-        "wp-json",
-        "wp-admin",
-        "login",
-        "register",
-        "cart",
-        "checkout",
-        "account",
-        ".jpg",
-        ".png",
-        ".gif",
-        ".pdf",
-        ".zip",
-    ]
-    chain = FilterChain(
-        [ContentTypeFilter(), URLPatternFilter(include_patterns=None, exclude_patterns=exclude_patterns)]
-    )
-    return chain.apply(url)
 
 
 def scrape_and_convert_with_filter(source: str, output_file: str, filter_function=is_content_page, level: int = None):
@@ -758,7 +730,7 @@ async def _legacy_collector(url: str, *, profile: str, options: dict[str, Any]) 
         profile=profile,
         options=options,
         supplied=frozenset(options),
-        config=load_and_log_configs().get("web_scraper", {}),
+        config=(load_and_log_configs() or {}).get("web_scraper", {}),
         credentials={},
     )
     return to_legacy_crawl(report, profile=profile)
@@ -1248,7 +1220,7 @@ def _configure_sync_crawl_capacity(capacity: int) -> None:
         gate.capacity = capacity
 
 
-def _run_crawl_sync(coroutine: Coroutine[Any, Any, Any]) -> Any:
+def _run_crawl_sync(coroutine: Coroutine[Any, Any, list]) -> list:
     """Return logical completion while a private loop services actual owned drain."""
     try:
         release = _get_sync_crawl_admission().acquire()
@@ -1289,7 +1261,7 @@ def _run_crawl_sync(coroutine: Coroutine[Any, Any, Any]) -> Any:
         release()
 
     try:
-        completion = Future()
+        completion: Future[list] = Future()
         context = contextvars.copy_context()
         thread = threading.Thread(target=lambda: context.run(run), name="crawl-compat-drain", daemon=True)
         thread.start()
@@ -1354,7 +1326,7 @@ async def recursive_scrape(
             "allow_llm_extraction": allow_llm_extraction,
         },
         supplied=frozenset({"max_pages", "max_depth", "delay", "resume_file", "allow_llm_extraction"}),
-        config=load_and_log_configs().get("web_scraper", {}),
+        config=(load_and_log_configs() or {}).get("web_scraper", {}),
         credentials={"user_agent": user_agent, "custom_cookies": custom_cookies},
         checkpoint=checkpoint,
         hooks=CrawlHooks(progress_callback=progress_callback),
@@ -1421,40 +1393,6 @@ async def scrape_article_async(
     except _ARTICLE_EXTRACTOR_NONCRITICAL_EXCEPTIONS as e:
         logging.error(f"Error scraping article {url}: {str(e)}")
         return {"url": url, "extraction_successful": False, "error": str(e)}
-
-
-def should_scrape_url(url: str) -> bool:
-    """Deprecated: use FilterChain externally where possible.
-
-    Kept for backward compatibility and implemented via FilterChain
-    using include/exclude substring patterns and content type check.
-    """
-    exclude_patterns = [
-        "/tag/",
-        "/category/",
-        "/author/",
-        "/search/",
-        "/page/",
-        "wp-content",
-        "wp-includes",
-        "wp-json",
-        "wp-admin",
-        "login",
-        "register",
-        "cart",
-        "checkout",
-        "account",
-        ".jpg",
-        ".png",
-        ".gif",
-        ".pdf",
-        ".zip",
-    ]
-    include_patterns = ["/article/", "/post/", "/blog/"]
-    chain = FilterChain(
-        [ContentTypeFilter(), URLPatternFilter(include_patterns=include_patterns, exclude_patterns=exclude_patterns)]
-    )
-    return chain.apply(url)
 
 
 async def scrape_with_retry(url: str, max_retries: int = 3, retry_delay: float = 5.0):

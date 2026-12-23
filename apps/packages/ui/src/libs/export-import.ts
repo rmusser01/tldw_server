@@ -50,6 +50,7 @@ const KNOWN_BACKUP_TOP_KEYS = new Set([
   "models",
   "sessionFiles",
   "compareStates",
+  "chatToolStates",
   "canvasDocuments",
   "canvasRevisions",
   "canvasAnnotations"
@@ -282,6 +283,13 @@ export const buildFullGraphBackupBundle = async (ownerId: string) => {
     )
   })
 
+  const allChatToolStates = await safeToArray(db.chatToolStates)
+  const chatToolStates = allChatToolStates.filter((row) => {
+    if (!row || typeof row !== "object") return false
+    const rec = row as Record<string, unknown>
+    return typeof rec.history_id === "string" && exportedChatIds.has(rec.history_id)
+  })
+
   const allCanvasDocuments = await safeToArray(db.chatCanvasDocuments)
   const canvasDocuments = allCanvasDocuments.filter((row) => {
     if (!row || typeof row !== "object") return false
@@ -335,6 +343,7 @@ export const buildFullGraphBackupBundle = async (ownerId: string) => {
       "models",
       "sessionFiles",
       "compareStates",
+      "chatToolStates",
       "canvasDocuments",
       "canvasRevisions",
       "canvasAnnotations"
@@ -355,6 +364,7 @@ export const buildFullGraphBackupBundle = async (ownerId: string) => {
     models,
     sessionFiles,
     compareStates,
+    chatToolStates,
     canvasDocuments,
     canvasRevisions,
     canvasAnnotations
@@ -418,6 +428,7 @@ export const importFullGraphBackupBundle = async (
     db.chatHistories,
     db.messages,
     db.compareStates,
+    db.chatToolStates,
     db.searchTokens,
     db.prompts,
     db.sessionFiles,
@@ -667,6 +678,24 @@ export const importFullGraphBackupBundle = async (
       }
       if (toPut.length > 0) {
         await db.compareStates.bulkPut(toPut as never)
+      }
+    }
+
+    if (
+      Array.isArray(data.chatToolStates) &&
+      typeof db.chatToolStates?.bulkPut === "function"
+    ) {
+      const toPut: Record<string, unknown>[] = []
+      for (const raw of data.chatToolStates) {
+        if (!raw || typeof raw !== "object") continue
+        const rec = { ...(raw as Record<string, unknown>) }
+        const hid = typeof rec.history_id === "string" ? rec.history_id : null
+        if (!hid || skippedSet.has(hid)) continue
+        if (renamedIds[hid]) rec.history_id = renamedIds[hid]
+        toPut.push(rec)
+      }
+      if (toPut.length > 0) {
+        await db.chatToolStates.bulkPut(toPut as never)
       }
     }
 

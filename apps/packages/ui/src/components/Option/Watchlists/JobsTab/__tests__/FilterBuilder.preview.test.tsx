@@ -145,7 +145,7 @@ describe("FilterBuilder preview panel", () => {
     }
   })
 
-  it("exposes include-only gating toggle and live sample title/text tester on unsaved monitors", () => {
+  it("exposes tri-state include-only gating segmented control and live sample tester on unsaved monitors", () => {
     const onRequireIncludeChange = vi.fn()
     render(
       <FilterBuilder
@@ -159,12 +159,18 @@ describe("FilterBuilder preview panel", () => {
         ]}
         onChange={vi.fn()}
         requireInclude={null}
+        inheritedRequireInclude={true}
         onRequireIncludeChange={onRequireIncludeChange}
       />
     )
 
     expect(screen.getByTestId("filter-require-include-section")).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("filter-require-include-switch"))
+    expect(screen.getByTestId("filter-require-include-inherit")).toHaveTextContent(
+      "Inherit (currently: On)"
+    )
+    fireEvent.click(screen.getByTestId("filter-require-include-off"))
+    expect(onRequireIncludeChange).toHaveBeenCalledWith(false)
+    fireEvent.click(screen.getByTestId("filter-require-include-on"))
     expect(onRequireIncludeChange).toHaveBeenCalledWith(true)
 
     const sampleInput = screen.getByTestId("filter-sample-title-input")
@@ -173,5 +179,53 @@ describe("FilterBuilder preview panel", () => {
 
     fireEvent.change(sampleInput, { target: { value: "Quarterly security report" } })
     expect(screen.getByTestId("filter-sample-result")).toHaveTextContent("Ingest")
+  })
+
+  it("supports testing author and date_range filters in the sample tester", () => {
+    render(
+      <FilterBuilder
+        value={[
+          {
+            type: "author",
+            action: "exclude",
+            value: { names: ["Bot Account"], match: "any" },
+            is_active: true
+          },
+          {
+            type: "date_range",
+            action: "include",
+            value: { since: "2026-01-01", until: "2026-12-31" },
+            is_active: true
+          }
+        ]}
+        onChange={vi.fn()}
+        requireInclude={true}
+      />
+    )
+
+    fireEvent.change(screen.getByTestId("filter-sample-author-input"), {
+      target: { value: "Bot Account" }
+    })
+    expect(screen.getByTestId("filter-sample-result")).toHaveTextContent("Filtered")
+
+    fireEvent.change(screen.getByTestId("filter-sample-author-input"), {
+      target: { value: "Jane Doe" }
+    })
+    fireEvent.change(screen.getByTestId("filter-sample-date-input"), {
+      target: { value: "2026-06-15" }
+    })
+    expect(screen.getByTestId("filter-sample-result")).toHaveTextContent("Ingest")
+  })
+
+  it("shows uncertainty instead of a false exclusion for an inherited include policy", () => {
+    render(
+      <FilterBuilder
+        value={[{ type: "keyword", action: "include", value: { keywords: ["science"] } }]}
+        onChange={vi.fn()}
+        requireInclude={null}
+      />
+    )
+    fireEvent.change(screen.getByTestId("filter-sample-title-input"), { target: { value: "Local news" } })
+    expect(screen.getByTestId("filter-sample-result")).toHaveTextContent("Depends on inherited policy")
   })
 })

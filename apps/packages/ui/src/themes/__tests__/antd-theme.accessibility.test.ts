@@ -4,7 +4,7 @@ import postcss from "postcss"
 import { theme } from "antd"
 import { describe, expect, it } from "vitest"
 import { buildAntdThemeConfig, rgbTripleToHex } from "../antd-theme"
-import { contrastRatio } from "../contrast"
+import { contrastRatio, firstReadableColor } from "../contrast"
 import { getBuiltinPresets, getDefaultTheme } from "../presets"
 import type { RGBTriple, ThemeColorTokens, ThemeDefinition } from "../types"
 
@@ -105,15 +105,29 @@ describe("antd theme text contrast", () => {
     expect(ratio(design.colorTextPlaceholder, tokens.surface2)).toBeGreaterThanOrEqual(4.5)
   })
 
-  it.each(cases)("keeps description and tertiary text readable on every surface in $name", ({ preset, mode }) => {
+  it.each(cases)("keeps secondary text in the theme palette and readable on every surface in $name", ({ preset, mode }) => {
     const { tokens, design } = build(preset, mode)
-    const failures = surfaces(tokens).flatMap(([name, background]) =>
-      (["colorTextDescription", "colorTextTertiary"] as const)
+    const backgrounds = surfaces(tokens)
+    expect(design.colorTextSecondary).toBe(
+      rgbTripleToHex(firstReadableColor([tokens.textMuted, tokens.text], backgrounds.map(([, color]) => color)))
+    )
+    const failures = backgrounds.flatMap(([name, background]) =>
+      (["colorTextSecondary", "colorTextDescription", "colorTextTertiary"] as const)
         .map((token) => [token, ratio(design[token], background)] as const)
         .filter(([, value]) => value < 4.5)
         .map(([token, value]) => `${token}/${name}=${value.toFixed(2)}`)
     )
     expect(failures).toEqual([])
+  })
+
+  it("keeps custom typography and uses readable text when the muted color is too faint", () => {
+    const preset = getDefaultTheme()
+    const tokens = { ...preset.palette.light, textMuted: preset.palette.light.surface }
+    const typography = { ...preset.typography, fontSizeBody: 17 }
+    const design = theme.getDesignToken(buildAntdThemeConfig(tokens, false, typography))
+
+    expect(design.fontSize).toBe(17)
+    expect(design.colorTextSecondary).toBe(rgbTripleToHex(tokens.text))
   })
 
   // Solarized and Nord links measured 3.30-4.44:1 when neither primary shade
@@ -350,5 +364,25 @@ describe("default palette text tokens", () => {
     expect(values.get("--color-focus")).toBe(tokens.focus)
     expect(values.get("--color-danger")).toBe(tokens.danger)
     expect(values.get("--color-warn")).toBe(tokens.warn)
+  })
+})
+
+describe("antd control heights", () => {
+  it.each([
+    { density: undefined, expected: [28, 32, 40] },
+    { density: "default", expected: [28, 32, 40] },
+    { density: "comfortable", expected: [28, 32, 40] },
+    { density: "compact", expected: [21, 28, 35] },
+  ] as const)("uses the expected control heights for $density density", ({ density, expected }) => {
+    const preset = getDefaultTheme()
+    const layout = density ? { ...preset.layout, density } : undefined
+
+    for (const mode of MODES) {
+      const config = buildAntdThemeConfig(
+        preset.palette[mode], mode === "dark", preset.typography, preset.shape, layout
+      )
+      const tokens = theme.getDesignToken(config)
+      expect([tokens.controlHeightSM, tokens.controlHeight, tokens.controlHeightLG], mode).toEqual(expected)
+    }
   })
 })

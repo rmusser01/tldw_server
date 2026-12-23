@@ -1,6 +1,6 @@
 import React from "react"
 import type { TFunction } from "i18next"
-import { Dropdown, Tooltip } from "antd"
+import { Tooltip } from "antd"
 import {
   Archive,
   ArchiveRestore,
@@ -26,6 +26,7 @@ import {
   XCircle
 } from "lucide-react"
 
+import { MenuButton } from "@/components/a11y/MenuButton"
 import type { ServerChatHistoryItem } from "@/hooks/useServerChatHistory"
 import type { ConversationState } from "@/services/tldw/TldwApiClient"
 import { CONVERSATION_STATE_OPTIONS } from "@/utils/conversation-state"
@@ -342,6 +343,9 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
     }
   ]
   const menuItems = isTrashView ? trashMenuItems : activeMenuItems
+  const menuLabel = `${t("option:header.moreActions", {
+    defaultValue: "More actions"
+  })}: ${chat.title}`
 
   // A topic that repeats the title adds nothing to the row (CS-08).
   const topicLabel =
@@ -470,25 +474,22 @@ export const ServerChatRow = React.memo((props: ServerChatRowAllProps) => {
       </button>
       {!selectionMode && !readOnly && (
         <div className="shrink-0">
-          <Dropdown
-            menu={{ items: menuItems, id: `server-chat-actions-${chat.id}` }}
-            trigger={["click"]}
+          <MenuButton
+            menu={{ items: menuItems, "aria-label": menuLabel }}
             placement="bottomRight"
             open={openMenuFor === chat.id}
             onOpenChange={(open) => setOpenMenuFor(open ? chat.id : null)}>
-            <button
-              type="button"
-              onClick={(event) => event.stopPropagation()}
-              className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus h-9 w-9 sm:min-w-0 sm:min-h-0"
-              aria-label={`${t("option:header.moreActions", {
-                defaultValue: "More actions"
-              })}: ${chat.title}`}
-              aria-haspopup="menu"
-              aria-expanded={openMenuFor === chat.id}
-              aria-controls={`server-chat-actions-${chat.id}`}>
-              <MoreHorizontal className="size-3.5" />
-            </button>
-          </Dropdown>
+            {(triggerProps) => (
+              <button
+                {...triggerProps}
+                type="button"
+                onClick={(event) => event.stopPropagation()}
+                className="rounded p-1 text-text-subtle hover:bg-surface2 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus h-9 w-9 sm:min-w-0 sm:min-h-0"
+                aria-label={menuLabel}>
+                <MoreHorizontal className="size-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </MenuButton>
         </div>
       )}
     </div>

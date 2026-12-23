@@ -23,6 +23,21 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime.safe_metadata_write
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import MediaDbLike
 from tldw_Server_API.app.core.Ingestion_Media_Processing.logging_safety import exception_type_for_log
 
+# Equal range bounds keep media_id in the index order on both backends.
+# PostgreSQL can drop that order key for a plain equality and read the
+# global version_number index instead. Wrap the deleted comparison so
+# SQLite can use the media/version key before ANALYZE.
+LATEST_SOURCE_METADATA = """
+(
+    SELECT dv.safe_metadata
+    FROM DocumentVersions dv
+    WHERE dv.media_id BETWEEN m.id AND m.id
+      AND COALESCE(dv.deleted = 0, FALSE)
+    ORDER BY dv.media_id DESC, dv.version_number DESC, dv.id DESC
+    LIMIT 1
+) AS safe_metadata
+"""
+
 
 class DocumentVersionsRepository:
     """Repository for document version persistence and lookup."""
@@ -39,7 +54,8 @@ class DocumentVersionsRepository:
         query = "SELECT uuid FROM Media WHERE id=? AND deleted=0 AND is_trash=0 AND system_operation_id IS NULL"
         if self.session.backend_type == BackendType.POSTGRESQL:
             query += " FOR UPDATE"
-        return self.session._fetchone_with_connection(conn, query, (media_id,))
+        parent: dict[str, Any] | None = self.session._fetchone_with_connection(conn, query, (media_id,))
+        return parent
 
     @contextmanager
     def active_version_for_update(
@@ -80,7 +96,7 @@ class DocumentVersionsRepository:
 
                 media_info = self._lock_active_parent(conn, media_id)
                 if not media_info:
-                    raise InactiveMediaParentError(f"Parent Media ID {media_id} not found or deleted.")  # noqa: TRY003, TRY301
+                    raise InactiveMediaParentError(f"Parent Media ID {media_id} not found or deleted.")
                 media_uuid = media_info["uuid"]
 
                 next_version_row = _fetchone(
@@ -424,15 +440,17 @@ class DocumentVersionsRepository:
         logger.debug("Attempting soft delete DocVersion UUID: {}", version_uuid)
         try:
             with db.transaction() as conn:
-                version_info = db._fetchone_with_connection(
-                    conn,
+                lookup = (
                     "SELECT dv.id, dv.media_id, dv.version, m.uuid as media_uuid "
                     "FROM DocumentVersions dv "
                     "JOIN Media m ON dv.media_id = m.id "
                     "WHERE dv.uuid = ? AND dv.deleted = 0 "
-                    "AND m.system_operation_id IS NULL",
-                    (version_uuid,),
+                    "AND m.system_operation_id IS NULL"
                 )
+                # Creation takes the same parent lock. SQLite already holds its writer slot.
+                if db.backend_type == BackendType.POSTGRESQL:
+                    lookup += " FOR UPDATE OF m"
+                version_info = db._fetchone_with_connection(conn, lookup, (version_uuid,))
                 if not version_info:
                     logger.warning("DocVersion UUID {} not found/deleted.", version_uuid)
                     return False

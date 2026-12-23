@@ -51,6 +51,33 @@ describe("useVisualIdentityResolver", () => {
     clearVisualIdentityResolverCaches()
   })
 
+  it("retires the previous portrait while changing actors and rejects late results after switching accounts", async () => {
+    const pending = deferred<ReturnType<typeof visualIdentityResolution>>()
+    const replacement = deferred<ReturnType<typeof visualIdentityResolution>>()
+    const client = { resolveVisualIdentityBinding: vi.fn()
+      .mockResolvedValueOnce(visualIdentityResolution({ assetUrl: "/first" }))
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValueOnce(replacement.promise) }
+    const { result, rerender } = renderHook(
+      (actorId) => useVisualIdentityResolver({ actorKind: "character", actorId, expressionKey: "happy", client }),
+      { initialProps: 42 }
+    )
+    await waitFor(() => expect(result.current.resolution?.asset_url).toBe("/first"))
+    rerender(43)
+    expect(result.current.resolution).toBeNull()
+    act(() => { window.dispatchEvent(new Event("tldw:auth-principal-changed")) })
+    expect(client.resolveVisualIdentityBinding).toHaveBeenCalledTimes(3)
+    await act(async () => pending.resolve(visualIdentityResolution({ actorId: 43, assetUrl: "/old-owner" })))
+    expect(result.current.resolution).toBeNull()
+    await act(async () => replacement.resolve(visualIdentityResolution({ actorId: 43, assetUrl: "/new-owner" })))
+    expect(result.current.resolution?.asset_url).toBe("/new-owner")
+    const next = deferred<ReturnType<typeof visualIdentityResolution>>()
+    client.resolveVisualIdentityBinding.mockReturnValueOnce(next.promise)
+    act(() => { window.dispatchEvent(new CustomEvent("tldw:config-updated", { detail: { authorityChanged: true } })) })
+    expect(result.current.resolution).toBeNull()
+    expect(client.resolveVisualIdentityBinding).toHaveBeenCalledTimes(4)
+  })
+
   it("resolves the active actor expression through the client", async () => {
     const resolveVisualIdentityBinding = vi.fn(async () => ({
       actor_kind: "character" as const,

@@ -154,7 +154,7 @@ def test_unrelated_database_errors_are_not_retried(db: CharactersRAGDB, monkeypa
     """Propagate unrelated storage errors after exactly one database attempt."""
     attempts = []
 
-    def fail(query: str, params: Any) -> NoReturn:
+    def fail(query: str, params: Any, **_kwargs: Any) -> NoReturn:
         """Inject a non-parser storage failure and record its sole attempted query."""
         attempts.append(query)
         raise CharactersRAGDBError("storage failure") from sqlite3.OperationalError(message)
@@ -172,16 +172,16 @@ def test_literal_retry_failure_is_propagated_without_further_retries(db: Charact
     original = db.execute_query
     attempts = []
 
-    def fail_after_parse_error(query: str, params: Any) -> Any:
+    def fail_after_parse_error(query: str, params: Any, **kwargs: Any) -> Any:
         """Allow the original FTS parse error, then fail the single literal fallback."""
         attempts.append(params)
         if len(attempts) == 1:
-            return original(query, params)
+            return original(query, params, **kwargs)
         raise CharactersRAGDBError("literal read failed") from sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(db, "execute_query", fail_after_parse_error)
     with pytest.raises(CharactersRAGDBError, match="literal read failed"):
-        _ids(db, "cedar-maple", paged=paged)
+        _ids(db, "cedar -maple", paged=paged)  # FTS5 rejects the NOT operator here
     assert len(attempts) == 2
 
 

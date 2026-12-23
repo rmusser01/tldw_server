@@ -276,6 +276,43 @@ def test_same_second_report_sidecars_keep_their_own_evidence(client_with_user, m
         assert client.get(f"/api/v1/watchlists/outputs/{output_id}/evidence").json() == snapshot
 
 
+def test_overlapping_output_requests_for_one_run_get_distinct_versions(client_with_user, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from tldw_Server_API.app.api.v1.endpoints import watchlists
+
+    seed = _seed_report_case(client_with_user)
+    # Initialize the dependency databases and verify rejected input consumes no number.
+    invalid = client_with_user.post(
+        "/api/v1/watchlists/outputs", json={"run_id": seed["run_id"], "template_version": 1}
+    )
+    assert invalid.status_code == 400
+    render = watchlists._render_default_markdown
+    both_rendering = Barrier(2)
+
+    def overlapping_render(*args, **kwargs):
+        both_rendering.wait(timeout=10)
+        return render(*args, **kwargs)
+
+    def publish(_):
+        # Each connection owns an event loop; the fixture runs the single app lifespan.
+        client = TestClient(client_with_user.app)
+        try:
+            result = client.post("/api/v1/watchlists/outputs", json={"run_id": seed["run_id"], "format": "md"})
+            assert result.status_code == 200, result.text
+            return result.json()
+        finally:
+            client.close()
+
+    monkeypatch.setattr(watchlists, "_render_default_markdown", overlapping_render)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outputs = list(pool.map(publish, range(2)))
+    assert sorted(o["metadata"]["version"] for o in outputs) == [1, 2]
+    assert all(o["title"].endswith(f"-Output-{o['metadata']['version']}") for o in outputs)
+    assert len({o["id"] for o in outputs}) == 2
+
+
 def test_create_output_persists_immutable_report_evidence_and_readiness_endpoints(client_with_user):
     client = client_with_user
     seeded = _seed_report_case(client)
@@ -425,3 +462,185 @@ def test_output_evidence_rejects_non_watchlists_and_cross_user_artifacts(client_
     user_state["id"] = 888
     cross_user_response = client.get(f"/api/v1/watchlists/outputs/{int(foreign.id)}/evidence")
     assert cross_user_response.status_code == 404, cross_user_response.text
+
+
+@pytest.mark.parametrize("empty", [True, False])
+def test_explicit_selection_never_falls_back_or_drops_missing_items(
+    client_with_user: TestClient, empty: bool
+) -> None:
+    """An empty or partially unavailable selection cannot produce a different report."""
+    seeded = _seed_report_case(client_with_user)
+    response = client_with_user.post(
+        "/api/v1/watchlists/outputs",
+        json={
+            "run_id": seeded["run_id"],
+            "item_ids": [] if empty else [*seeded["included_item_ids"], 987654321],
+        },
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "items_not_found"
+
+
+def test_combined_report_preserves_order_scope_and_private_evidence(
+    client_with_user: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Explicit multi-run selection cannot inherit a monitor's delivery or enrichment."""
+    from unittest.mock import AsyncMock, Mock
+
+    from tldw_Server_API.app.api.v1.endpoints import watchlists
+    from tldw_Server_API.app.core.Watchlists import audio_briefing_workflow
+
+    client = client_with_user
+    seeded = _seed_report_case(client)
+    scope = seeded["watchlist"]["id"]
+    db = WatchlistsDatabase.for_user(888)
+    source = _create_source(client, label="third", watchlist_id=scope)
+    job = _create_job(client, watchlist_id=scope, source_ids=[source["id"]])
+    run = db.create_run(job["id"], status="finished")
+    extra = db.record_scraped_item(
+        run_id=run.id, job_id=job["id"], source_id=source["id"], media_id=None, media_uuid=None,
+        url="https://third.example/story", title="Third story", summary="Another article",
+        content="Article body", published_at=None, tags=[], status="ingested",
+    )
+    notify = Mock()
+    audio = AsyncMock()
+    monkeypatch.setattr(watchlists, "NotificationsService", notify)
+    monkeypatch.setattr(audio_briefing_workflow, "trigger_audio_briefing", audio)
+    db.update_job(seeded["job"]["id"], {"output_prefs_json": json.dumps({
+        "generate_audio": True, "tts_brief": {"enabled": True},
+        "deliveries": {"email": {"enabled": True}, "chatbook": {"enabled": True}},
+        "template_name": "unavailable-template",
+    })})
+    ids = [extra.id, seeded["included_item_ids"][0]]
+    path = "/api/v1/watchlists/outputs"
+    legacy = {"run_id": seeded["run_id"], "item_ids": ids}
+    assert client.post(path, json=legacy).json()["detail"] == "items_must_belong_to_run"
+    request = {**legacy, "selection_watchlist_id": scope}
+    created = client.post(path, json=request)
+    assert created.status_code == 200, created.text
+    output = created.json()
+    assert output["title"] == f"Combined report {output['version']}"
+    assert output["metadata"]["item_ids"] == ids
+    assert "delivery_plan" not in output["metadata"]
+    notify.return_value.deliver_email.assert_not_called()
+    notify.return_value.deliver_chatbook.assert_not_called()
+    audio.assert_not_called()
+    snapshot = client.get(f"{path}/{output['id']}/evidence").json()["snapshot"]
+    assert snapshot["excluded_items"] == []
+    assert [(item["id"], item["run_id"], item["job_id"]) for item in snapshot["included_items"]] == [
+        (extra.id, run.id, job["id"]),
+        (ids[1], seeded["run_id"], seeded["job"]["id"]),
+    ]
+    assert snapshot["included_items"][0]["source_name"] == "third feed"
+    for patch in (
+        {"item_ids": None}, {"item_ids": [extra.id]}, {"item_ids": ids * 2},
+        {"generate_audio": True}, {"summarize": True}, {"deliveries": {"email": {"enabled": True}}},
+    ):
+        assert client.post(path, json={**request, **patch}).status_code in {400, 422}
+    other = _create_watchlist(client, domain="news")
+    db.update_job(job["id"], {"watchlist_id": other["id"]})
+    assert client.post(path, json=request).status_code == 400
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_exclusions_count_the_whole_run_and_limit_only_the_preview(client_with_user, monkeypatch, explicit):
+    client = client_with_user
+    seeded = _seed_report_case(client)
+    db = WatchlistsDatabase.for_user(888)
+    source_id = db.get_item(seeded["excluded_item_id"]).source_id
+    run_id = seeded["run_id"]
+    job_id = seeded["job"]["id"]
+    # In default mode every excluded item is older than the first thousand ingested items.
+    statuses = ["filtered"] * 4 + ["ingested"] * 1005
+    with db.backend.transaction() as conn:
+        db.backend.execute_many(
+            "INSERT INTO scraped_items (run_id, job_id, source_id, title, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (run_id, job_id, source_id, f"Item {i}", status, "2024-01-01T00:00:00+00:00")
+                for i, status in enumerate(statuses)
+            ],
+            connection=conn,
+        )
+    monkeypatch.setattr("tldw_Server_API.app.api.v1.endpoints.watchlists.REPORT_EXCLUDED_ITEMS_MAX", 2)
+    payload = {"run_id": run_id, "title": "Whole run", "format": "md", "retention_seconds": 0}
+    if explicit:
+        payload["item_ids"] = seeded["included_item_ids"]
+    response = client.post("/api/v1/watchlists/outputs", json=payload)
+    assert response.status_code == 200, response.text  # nosec B101
+    output = response.json()
+    evidence = client.get(f"/api/v1/watchlists/outputs/{output['id']}/evidence").json()["snapshot"]
+    expected = 1010 if explicit else 4
+    assert output["metadata"]["excluded_item_total_count"] == expected  # nosec B101
+    assert evidence["excluded_total_count"] == expected  # nosec B101
+    assert evidence["excluded_items_truncated"] is True  # nosec B101
+    assert evidence["excluded_count"] == 2  # nosec B101
+    assert [item["title"] for item in evidence["excluded_items"]] == (  # nosec B101
+        ["Background item", "Item 1008"] if explicit else ["Item 3", "Item 2"]
+    )
+
+
+def test_disabled_exclusions_skip_all_exclusion_reads(client_with_user, monkeypatch):
+    client = client_with_user
+    seeded = _seed_report_case(client)
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("explicit selection with exclusions disabled must not list candidates")
+
+    monkeypatch.setattr(WatchlistsDatabase, "list_items", unexpected_read)
+    monkeypatch.setattr(WatchlistsDatabase, "report_exclusions", unexpected_read)
+    response = client.post(
+        "/api/v1/watchlists/outputs",
+        json={
+            "run_id": seeded["run_id"],
+            "item_ids": seeded["included_item_ids"],
+            "include_excluded_items": False,
+            "title": "Selected",
+            "format": "md",
+        },
+    )
+    assert response.status_code == 200, response.text  # nosec B101
+    metadata = response.json()["metadata"]
+    assert metadata["excluded_item_count"] == metadata["excluded_item_total_count"] == 0  # nosec B101
+    assert not metadata["excluded_items_truncated"]  # nosec B101
+
+
+@pytest.mark.parametrize("postgres", [False, pytest.param(True, marks=pytest.mark.postgres)])
+def test_exclusion_projection_scopes_selection_and_handles_zero_preview(postgres, request, tmp_path):
+    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, DatabaseConfig
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    config = (
+        request.getfixturevalue("pg_database_config")
+        if postgres
+        else DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=str(tmp_path / "reports.db"))
+    )
+    backend = DatabaseBackendFactory.create_backend(config)
+    try:
+        db = WatchlistsDatabase("7", backend=backend)
+        with backend.transaction() as conn:
+            backend.execute(
+                "INSERT INTO scrape_jobs (id, user_id, name, created_at, updated_at) "
+                "VALUES (1, '7', 'Owned', '2025', '2025'), (2, '8', 'Other', '2025', '2025')",
+                connection=conn,
+            )
+            backend.execute_many(
+                "INSERT INTO scraped_items (id, run_id, job_id, source_id, status, created_at) "
+                "VALUES (?, ?, ?, 1, ?, '2025')",
+                [
+                    (1, 11, 1, "filtered"),
+                    (2, 11, 1, "ingested"),
+                    (3, 11, 1, "error"),
+                    (4, 12, 1, "error"),
+                    (5, 11, 2, "error"),
+                ],
+                connection=conn,
+            )
+        default = db.report_exclusions(run_id=11, included_ids=[2], explicit=False, limit=0)
+        assert default == ([], 2)  # nosec B101
+        rows, count = db.report_exclusions(run_id=11, included_ids=[1], explicit=True, limit=2)
+        assert count == 2  # nosec B101
+        assert [row["id"] for row in rows] == [3, 2]  # nosec B101
+        assert all(set(row) == {"id", "title", "url", "status", "queued_for_briefing"} for row in rows)  # nosec B101
+        assert db.report_exclusions(run_id=11, included_ids=list(range(1, 2001)), explicit=True, limit=2) == ([], 0)  # nosec B101
+    finally:
+        backend.get_pool().close_all()

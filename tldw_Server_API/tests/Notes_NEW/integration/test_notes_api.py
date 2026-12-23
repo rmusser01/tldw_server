@@ -510,6 +510,73 @@ def test_list_and_search_pagination_and_404s(client_with_notes_db: TestClient):
     assert del_no_header.status_code in (400, 422)
 
 
+
+def test_list_and_search_can_cut_note_bodies(client_with_notes_db: TestClient):
+    """content_preview_chars trims each body for lists and pickers (W7-9c); omitted keeps it whole."""
+    client = client_with_notes_db
+    body = "Opening line about previews\n" + "x" * 400
+    created = client.post("/api/v1/notes/", json={"title": "Preview note", "content": body}).json()
+    tag = client.post("/api/v1/notes/keywords/", json={"keyword": "previewtag"}).json()
+    assert client.post(f"/api/v1/notes/{created['id']}/keywords/{tag['id']}").status_code == 200
+
+    def contents(path: str, **params) -> list[str]:
+        response = client.get(path, params={"legacy_aliases": False, **params})
+        assert response.status_code == 200, response.text
+        return [item["content"] for item in response.json()["items"]]
+
+    # The default payload keeps whole bodies, for the list and every search path.
+    assert contents("/api/v1/notes/") == [body]
+    assert contents("/api/v1/notes/search/", query="previews") == [body]
+
+    assert contents("/api/v1/notes/", content_preview_chars=12) == [body[:12]]
+    assert contents("/api/v1/notes/", content_preview_chars=0) == [""]
+    assert contents("/api/v1/notes/search/", query="previews", content_preview_chars=7) == [body[:7]]
+    assert contents("/api/v1/notes/search/", tokens=["previewtag"], content_preview_chars=7) == [body[:7]]
+    assert contents(
+        "/api/v1/notes/search/", query="Preview", title_only=True, content_preview_chars=0
+    ) == [""]
+
+    # A cut body still gets its match excerpt, which comes from the whole body.
+    search = client.get(
+        "/api/v1/notes/search/", params={"query": "previews", "content_preview_chars": 0}
+    ).json()
+    assert search["items"][0]["snippet"]
+
+    assert client.get("/api/v1/notes/", params={"content_preview_chars": -1}).status_code == 422
+
+def test_each_listed_note_says_whether_its_body_was_cut(client_with_notes_db: TestClient):
+    """content_truncated tells a client the body it holds is not the whole note, so it
+    never saves a cut body back (W7-9c review). It is false whenever nothing was cut."""
+    client = client_with_notes_db
+    long_body = "A long body " * 20
+    client.post("/api/v1/notes/", json={"title": "Long", "content": long_body})
+    client.post("/api/v1/notes/", json={"title": "Short", "content": "Tiny"})
+
+    def truncated(path: str, **params) -> dict[str, bool]:
+        response = client.get(path, params={"legacy_aliases": False, **params})
+        assert response.status_code == 200, response.text
+        return {item["title"]: item["content_truncated"] for item in response.json()["items"]}
+
+    assert truncated("/api/v1/notes/") == {"Long": False, "Short": False}
+    assert truncated("/api/v1/notes/", content_preview_chars=4) == {"Long": True, "Short": False}
+    assert truncated("/api/v1/notes/", content_preview_chars=0) == {"Long": True, "Short": True}
+    assert truncated("/api/v1/notes/search/", query="body") == {"Long": False}
+    assert truncated("/api/v1/notes/search/", query="body", content_preview_chars=4) == {"Long": True}
+    assert truncated(
+        "/api/v1/notes/search/", query="Short", title_only=True, content_preview_chars=40
+    ) == {"Short": False}
+
+
+def test_the_contract_lists_content_truncated_as_always_present(client_with_notes_db: TestClient):
+    """Every listed note carries content_truncated, so generated clients see a required
+    field and never treat a missing flag as a whole body."""
+    schemas = client_with_notes_db.app.openapi()["components"]["schemas"]
+
+    assert "content_truncated" in schemas["NoteListItem"]["required"]
+    assert "content_truncated" in schemas["NoteSearchResult"]["required"]
+    assert "content_truncated" not in schemas["NoteResponse"]["properties"]
+
+
 def test_create_note_invalid_links_404(client_with_notes_db: TestClient):
     client = client_with_notes_db
 
@@ -544,6 +611,30 @@ def test_keywords_only_update_bumps_version(client_with_notes_db: TestClient):
     reread = client.get(f"/api/v1/notes/{note_id}").json()
     assert reread.get("version") == original_version + 1
 
+
+
+def test_keyword_link_and_unlink_routes_bump_version(client_with_notes_db: TestClient):
+    """Linking or unlinking one tag is an edit, like a tags-only PATCH (#3157, W5-6)."""
+    client = client_with_notes_db
+
+    created = client.post("/api/v1/notes/", json={"title": "L", "content": "V"}).json()
+    note_id = created["id"]
+    original_version = created["version"]
+    keyword_id = client.post("/api/v1/notes/keywords/", json={"keyword": "linked"}).json()["id"]
+
+    def version() -> int:
+        return client.get(f"/api/v1/notes/{note_id}").json()["version"]
+
+    assert client.post(f"/api/v1/notes/{note_id}/keywords/{keyword_id}").status_code == 200
+    assert version() == original_version + 1
+    # Linking again changes nothing, so the version stays.
+    assert client.post(f"/api/v1/notes/{note_id}/keywords/{keyword_id}").status_code == 200
+    assert version() == original_version + 1
+
+    assert client.delete(f"/api/v1/notes/{note_id}/keywords/{keyword_id}").status_code == 200
+    assert version() == original_version + 2
+    assert client.delete(f"/api/v1/notes/{note_id}/keywords/{keyword_id}").status_code == 200
+    assert version() == original_version + 2
 
 def test_bulk_create_reports_missing_note_fetch(client_with_bulk_stub: TestClient):
     client = client_with_bulk_stub

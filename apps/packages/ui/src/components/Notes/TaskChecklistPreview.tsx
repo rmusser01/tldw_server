@@ -136,11 +136,11 @@ const TaskChecklistPreview: React.FC<TaskChecklistPreviewProps> = ({
                 row
               )}
               <span
-                className="notes-task-checklist-preview__badges flex flex-wrap items-center gap-1"
+                className="notes-task-checklist-preview__badges flex flex-wrap items-center gap-1 text-caption font-medium"
                 aria-live="polite"
               >
                 {meta?.due_date ? (
-                  <span className="notes-task-checklist-preview__badge rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                  <span className="notes-task-checklist-preview__badge rounded-full border border-border bg-surface px-1.5 py-0.5 text-text-muted">
                     {t("option:notesSearch.taskDueBadge", {
                       defaultValue: "Due {{date}}",
                       date: meta.due_date
@@ -148,22 +148,22 @@ const TaskChecklistPreview: React.FC<TaskChecklistPreviewProps> = ({
                   </span>
                 ) : null}
                 {meta?.priority ? (
-                  <span className="notes-task-checklist-preview__badge rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                  <span className="notes-task-checklist-preview__badge rounded-full border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-primary">
                     {meta.priority}
                   </span>
                 ) : null}
                 {meta?.estimate ? (
-                  <span className="notes-task-checklist-preview__badge rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                  <span className="notes-task-checklist-preview__badge rounded-full border border-border bg-surface px-1.5 py-0.5 text-text-muted">
                     {meta.estimate}
                   </span>
                 ) : null}
                 {projectionLabel ? (
-                  <span className="notes-task-checklist-preview__badge rounded-full border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-[10px] font-medium text-warn">
+                  <span className="notes-task-checklist-preview__badge rounded-full border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-warn">
                     {projectionLabel}
                   </span>
                 ) : null}
                 {item.hasChildContent ? (
-                  <span className="notes-task-checklist-preview__badge rounded-full border border-border bg-surface px-1.5 py-0.5 text-[10px] font-medium text-text-muted">
+                  <span className="notes-task-checklist-preview__badge rounded-full border border-border bg-surface px-1.5 py-0.5 text-text-muted">
                     {t("option:notesSearch.taskHasDetailsBadge", { defaultValue: "Has details" })}
                   </span>
                 ) : null}

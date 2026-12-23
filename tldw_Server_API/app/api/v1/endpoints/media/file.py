@@ -4,14 +4,13 @@
 from __future__ import annotations
 
 import base64
-from builtins import anext
-from collections.abc import AsyncIterator
 import hashlib
 import hmac
 import json
-import os
 import time
-from typing import Any
+from builtins import anext
+from collections.abc import AsyncIterator
+from typing import Any, Literal
 from urllib.parse import quote
 
 import anyio
@@ -24,6 +23,7 @@ import tldw_Server_API.app.core.Storage as _Storage
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import User, get_request_user
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
+from tldw_Server_API.app.core.config_sections.auth import jwt_secret_key_env, single_user_api_key_env
 from tldw_Server_API.app.core.Storage.storage_interface import StorageBackend, StorageError
 
 router = APIRouter(tags=["Media Files"])
@@ -40,12 +40,25 @@ _INSECURE_SECRET_PLACEHOLDERS = frozenset(
 )
 
 
+def _original_storage(storage_path: str, media_id: int, user: User):
+    """Imported archives keep their checked original under this user's data directory."""
+    if storage_path.startswith("imported_media/"):
+        from tldw_Server_API.app.core.Sync.v2.media_originals import storage_for
+
+        try:
+            return storage_for(str(_resolve_authenticated_user_id(user)), media_id, "", storage_path)
+        except ValueError as error:
+            raise HTTPException(404, "Original file is unavailable.") from error
+    return _Storage.get_storage_backend()
+
+
+
 def _resolve_authenticated_user_id(current_user: User) -> int:
     """Resolve a strictly positive integer user ID from the authenticated principal."""
     raw_id = getattr(current_user, "id_int", None)
     if raw_id is None:
         raw_id = getattr(current_user, "id", None)
-    if isinstance(raw_id, bool):
+    if raw_id is None or isinstance(raw_id, bool):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authenticated user identity is invalid",
@@ -75,21 +88,21 @@ def _get_stream_token_secret() -> bytes:
         from tldw_Server_API.app.core.AuthNZ.settings import get_settings as get_auth_settings
 
         auth_settings = get_auth_settings()
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
         logger.debug("Auth settings unavailable when resolving stream token secret: {}", type(exc).__name__)
         auth_settings = None
 
     candidates: tuple[Any, ...] = (
         getattr(auth_settings, "JWT_SECRET_KEY", None) if auth_settings is not None else None,
-        os.getenv("JWT_SECRET_KEY"),
+        jwt_secret_key_env(),
         getattr(auth_settings, "SINGLE_USER_API_KEY", None) if auth_settings is not None else None,
-        os.getenv("SINGLE_USER_API_KEY"),
+        single_user_api_key_env(),
     )
     for configured in candidates:
         if isinstance(configured, str):
             stripped = configured.strip()
             if stripped and stripped.lower() not in _INSECURE_SECRET_PLACEHOLDERS:
-                return hashlib.sha256(f"media-stream:{stripped}".encode("utf-8")).digest()
+                return hashlib.sha256(f"media-stream:{stripped}".encode()).digest()
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Media stream signing secret is not configured",
@@ -244,7 +257,7 @@ class _OpenedFileResponse(StreamingResponse):
 
 
 async def _file_response(
-    db: Any, media_id: int, file_type: str, *, head: bool = False,
+    db: Any, media_id: int, file_type: str, *, user: User, head: bool = False,
     range_header: str | None = None, if_none_match: str | None = None,
     allow_inline_media: bool = False,
 ) -> Response:
@@ -252,7 +265,6 @@ async def _file_response(
     if not record:
         detail = "File not found" if head else f"No {file_type} file available for this media item"
         raise HTTPException(404, detail)
-    storage = _Storage.get_storage_backend()
     for attempt in range(2):
         path = record.get("storage_path")
         if not path:
@@ -260,6 +272,7 @@ async def _file_response(
                 raise HTTPException(404, "File record corrupted")
             logger.error("File record has empty storage path")
             raise HTTPException(500, "File record is corrupted")
+        storage = _original_storage(path, media_id, user)
         try:
             exists = await storage.exists(path)
         except StorageError as exc:
@@ -273,7 +286,7 @@ async def _file_response(
             is_inline_mime = mime == "application/pdf" or (
                 allow_inline_media and (mime.startswith("audio/") or mime.startswith("video/"))
             )
-            disposition = "inline" if head or is_inline_mime else "attachment"
+            disposition: Literal["inline", "attachment"] = "inline" if head or is_inline_mime else "attachment"
             headers = {
                 "Content-Disposition": content_disposition(disposition, filename),
                 "Cache-Control": "private, max-age=3600",
@@ -389,7 +402,7 @@ async def get_media_file(
             detail="Media not found or is inactive/trashed",
         )
 
-    return await _file_response(db, media_id, file_type, range_header=range_header, if_none_match=if_none_match)
+    return await _file_response(db, media_id, file_type, user=current_user, range_header=range_header, if_none_match=if_none_match)
 
 
 @router.head(
@@ -420,7 +433,7 @@ async def head_media_file(
             detail="Media not found",
         )
 
-    return await _file_response(db, media_id, file_type, head=True)
+    return await _file_response(db, media_id, file_type, user=current_user, head=True)
 
 
 @router.post(
@@ -498,6 +511,7 @@ async def stream_media_file_with_token(
         file_type,
         range_header=range_header,
         if_none_match=if_none_match,
+        user=current_user,
         allow_inline_media=True,
     )
     stream_response.headers["Cache-Control"] = "no-store"

@@ -9,8 +9,9 @@
  * - In the extension it always opens the extension's own full page, the one
  *   target that carries the open chat (the history-selection address), with a
  *   short-lived copy of the draft and page references. A new Character or
- *   Persona chat opens on its route without the copy, because a copy retires
- *   that route on arrival. Attachments stay in the panel, and it says so.
+ *   Persona chat's route travels inside the copy, because the full page
+ *   retires a link's own character parameters when a copy arrives (W7-9a).
+ *   Attachments stay in the panel, and it says so.
  * - When the user has configured a WebUI URL, the Tools menu also offers
  *   "Open in WebUI" (`webUi`): the draft, and settings if the user allows it
  *   there. The chat and its attachments stay here.
@@ -25,6 +26,7 @@ import { useAntdNotification } from "@/hooks/useAntdNotification"
 import { CHAT_PATH } from "@/routes/route-paths"
 import {
   buildSidepanelChatHandoffRoute,
+  characterRouteIntent,
   consumeSidepanelChatHandoff,
   createSidepanelChatHandoff,
   type SidepanelChatHandoffPageContext
@@ -252,18 +254,11 @@ export function useSidepanelOpenFullPage(
       const basePath = characterRoute ? expected.fullAppChatPath : conversationPath
       const hasDraft = expected.draftText.trim().length > 0
       const wantsCopy = hasDraft || expected.hasVisiblePageContext
-      if (characterRoute || !wantsCopy) {
+      if (!wantsCopy) {
         const opened = await openExtensionRoute(basePath, isCurrent)
         if (!isCurrent()) return false
         if (!opened) notifyFailure()
-        else if (characterRoute && wantsCopy)
-          notification.warning({
-            message:
-              selectedAssistant?.kind === "persona"
-                ? t("sidepanel:openFullPage.personaDraftStays", "A new Persona chat opens without your draft. It stays here.")
-                : t("sidepanel:openFullPage.characterDraftStays", "A new Character chat opens without your draft. It stays here.")
-          })
-        if (opened) warnAttachmentsStay(expected)
+        else warnAttachmentsStay(expected)
         return opened
       }
 
@@ -285,7 +280,9 @@ export function useSidepanelOpenFullPage(
             {
               draftText: expected.draftText,
               pageContext,
-              routeIntent: { path: CHAT_PATH }
+              routeIntent: characterRoute
+                ? characterRouteIntent(expected.fullAppChatPath)
+                : { path: CHAT_PATH }
             },
             isCurrent
           )
@@ -295,7 +292,9 @@ export function useSidepanelOpenFullPage(
             return false
           }
           packageId = pkg.id
-          route = buildSidepanelChatHandoffRoute(basePath, pkg.id)
+          // The full page retires a link's own character parameters when a copy
+          // arrives, so the copy carries the new chat's route instead (W7-9a).
+          route = buildSidepanelChatHandoffRoute(characterRoute ? CHAT_PATH : basePath, pkg.id)
           shortened = Boolean(
             pkg.draft.truncated ||
               pkg.pageContext?.truncated ||
@@ -326,7 +325,7 @@ export function useSidepanelOpenFullPage(
         })
       return true
     },
-    [notification, notifyFailure, selectedAssistant?.kind, t, warnAttachmentsStay]
+    [notification, notifyFailure, t, warnAttachmentsStay]
   )
 
   const run = React.useCallback(async (webUiUrl?: string): Promise<boolean> => {

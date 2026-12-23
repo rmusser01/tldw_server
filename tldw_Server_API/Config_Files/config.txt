@@ -209,6 +209,7 @@ kept_video_max_storage_mb = 500
 kept_video_retention_hours = 2
 
 [Chat-Dictionaries]
+# Legacy settings retained for compatibility. These three keys have no effect on generated replies.
 enable_chat_dictionaries = True
 post_gen_replacement = False
 post_gen_replacement_dict = ./Helper_Scripts/Chat_Dictionaries/Post_Gen_Replacements.md
@@ -1557,6 +1558,9 @@ search_engine_api_key_exa = <exa_api_key>
 search_engine_api_url_exa = https://api.exa.ai/search
 search_engine_api_key_firecrawl = <firecrawl_api_key>
 search_engine_api_url_firecrawl = https://api.firecrawl.dev/v2/search
+search_engine_api_key_deepseek =
+search_engine_api_url_deepseek = https://api.deepseek.com/v1/tools/search
+search_engine_deepseek_need_content = False
 search_engine_api_key_yandex = 1e1b1b1b1b1b1b1b1
 search_engine_id_yandex = 1e1b1b1b1b1b1b1b1
 

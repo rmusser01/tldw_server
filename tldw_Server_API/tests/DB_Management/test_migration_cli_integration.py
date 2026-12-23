@@ -227,6 +227,49 @@ def test_cli_rejects_unsupported_media_version(tmp_path, monkeypatch, capsys):
         assert conn.execute("SELECT version FROM schema_version").fetchone() == (21,)
 
 
+@pytest.mark.parametrize("issue", [None, "checksum_mismatch", "migration_file_missing", "migration_version_gap"])
+def test_verify_process_status_matches_catalog_integrity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, issue: str | None
+) -> None:
+    """Deployment scripts can rely on the process status and still see the cause."""
+    catalog = tmp_path / "catalog"
+    catalog.mkdir()
+    db_path = tmp_path / "verify.db"
+    monkeypatch.setenv("TLDW_DB_PATH", str(db_path))
+    applied = catalog / "001_owned.json"
+    entry = {"version": 1, "name": "owned", "up_sql": "CREATE TABLE owned (id INTEGER)"}
+    applied.write_text(json.dumps(entry), encoding="utf-8")
+    args = ["--db-path", str(db_path), "--migrations-dir", str(catalog)]
+    _run_migrate_cli(monkeypatch, *args, "migrate", "--no-backup")
+    if issue == "checksum_mismatch":
+        applied.write_text(json.dumps({**entry, "up_sql": "CREATE TABLE changed (id INTEGER)"}), encoding="utf-8")
+    elif issue == "migration_file_missing":
+        applied.unlink()
+    elif issue == "migration_version_gap":
+        (catalog / "003_next.json").write_text(
+            json.dumps({"version": 3, "name": "next", "up_sql": "CREATE TABLE later (id INTEGER)"}), encoding="utf-8"
+        )
+
+    before = db_path.read_bytes()
+    result = subprocess.run(  # nosec B603 - fixed Python module with test-owned temporary paths
+        [sys.executable, "-m", migrate_db_cli.__name__, *args, "verify"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert db_path.read_bytes() == before
+    if issue is None:
+        assert result.returncode == 0, result.stderr
+        assert "All migrations verified successfully" in result.stdout
+    else:
+        assert f"Issue: {issue}" in result.stdout, result.stderr
+        assert "Message:" in result.stdout
+        if issue == "checksum_mismatch":
+            assert "Expected:" in result.stdout and "Actual:" in result.stdout
+        assert result.returncode == 1
+
+
 def test_cli_explicit_custom_catalog_upgrades_and_rolls_back(tmp_path, monkeypatch, capsys):
     catalog = tmp_path / "custom"
     catalog.mkdir()
@@ -403,17 +446,16 @@ def _drop_postgres_database(config: DatabaseConfig) -> None:
 
 
 @pytest.fixture()
-def temp_postgres_config() -> DatabaseConfig:
+def temp_postgres_config() -> Iterator[DatabaseConfig]:
     if not _postgres_server_reachable():
         pytest.skip("Postgres not reachable; skipping Postgres-backed tests")
 
     base = _base_postgres_config()
     cfg = _create_temp_postgres_database(base)
     try:
-        return cfg
+        yield cfg
     finally:
-        # pytest won't run this finally here; actual cleanup is done in tests' teardown where used
-        ...
+        _drop_postgres_database(cfg)
 
 
 @pytest.fixture()
@@ -606,12 +648,56 @@ def _postgres_counts(config: DatabaseConfig) -> tuple[int, int]:
     return media_count, claims_count
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("fail_copy", [False, True], ids=["copy", "rollback"])
+def test_content_migration_distinguishes_fts_storage_from_application_tables(
+    tmp_path,
+    temp_postgres_config,
+    monkeypatch,
+    fail_copy,
+):
+    source = tmp_path / "content-search.db"
+    with closing(sqlite3.connect(source)) as conn, conn:
+        conn.execute("CREATE VIRTUAL TABLE search_index USING fts5(body)")
+        conn.execute("INSERT INTO search_index(body) VALUES ('indexed text')")
+        conn.execute("CREATE TABLE archive_fts_data(payload TEXT)")
+        conn.execute("CREATE TABLE editorial_fts_content(payload TEXT)")
+        conn.execute("CREATE VIRTUAL TABLE editorial_fts USING fts5(payload, content='editorial_fts_content')")
+        conn.execute("INSERT INTO archive_fts_data VALUES ('article')")
+        conn.execute("INSERT INTO editorial_fts_content VALUES (?)", ("invalid" if fail_copy else "content",))
+
+    target = DatabaseBackendFactory.create_backend(temp_postgres_config)
+    try:
+        with target.transaction() as conn:
+            conn.execute("CREATE TABLE archive_fts_data(payload TEXT)")
+            conn.execute("CREATE TABLE editorial_fts_content(payload TEXT CHECK (payload <> 'invalid'))")
+            conn.execute("INSERT INTO archive_fts_data VALUES ('old data')")
+            conn.execute("INSERT INTO editorial_fts_content VALUES ('old content')")
+        writer = DatabaseBackendFactory.create_backend(temp_postgres_config)
+        monkeypatch.setattr(DatabaseBackendFactory, "create_backend", lambda _: writer)
+        if fail_copy:
+            with pytest.raises(DatabaseError, match="batch execution failed"):
+                migration_tools.migrate_sqlite_to_postgres(source, temp_postgres_config, batch_size=1)
+        else:
+            migration_tools.migrate_sqlite_to_postgres(source, temp_postgres_config, batch_size=1)
+        assert writer.get_pool().get_stats()["closed"]
+        assert target.execute("SELECT payload FROM archive_fts_data").scalar == ("old data" if fail_copy else "article")
+        assert target.execute("SELECT payload FROM editorial_fts_content").scalar == (
+            "old content" if fail_copy else "content"
+        )
+    finally:
+        target.get_pool().close_all()
+
+
 @requires_postgres_driver
 @pytest.mark.integration
 def test_migration_cli_transfers_content_rows(sqlite_media_db: Path, temp_postgres_config: DatabaseConfig) -> None:
     backend = DatabaseBackendFactory.create_backend(temp_postgres_config)
-    pg_media_db = MediaDatabase(db_path=":memory:", client_id="migration-target", backend=backend)
-    pg_media_db.close_connection()
+    try:
+        pg_media_db = MediaDatabase(db_path=":memory:", client_id="migration-target", backend=backend)
+        pg_media_db.close_connection()
+    finally:
+        backend.get_pool().close_all()
 
     migration_tools.migrate_sqlite_to_postgres(sqlite_media_db, temp_postgres_config, label="content", batch_size=16)
 
@@ -658,8 +744,6 @@ def test_migration_cli_transfers_content_rows(sqlite_media_db: Path, temp_postgr
         pytest.fail(
             f"Expected migrated claim text to round-trip, got {migrated_claim!r}"
         )
-    # Cleanup temporary DB
-    _drop_postgres_database(temp_postgres_config)
 
 
 def _postgres_workflow_counts(config: DatabaseConfig) -> tuple[int, int, int, int]:
@@ -712,6 +796,10 @@ def _sqlite_workflow_counts(path: Path) -> tuple[int, int, int, int]:
 @pytest.mark.integration
 def test_migration_cli_transfers_workflow_rows(sqlite_workflows_db: Path, workflow_target: WorkflowTarget) -> None:
     config, backend = workflow_target
+    source_db = WorkflowsDatabase(str(sqlite_workflows_db))
+    receipt = source_db.reserve_submission("tenant", "owner", "in-flight")
+    source_db.release_submission(receipt, finished=False)
+    source_db.close()
     with closing(sqlite3.connect(sqlite_workflows_db)) as source, source:
         source.execute("ALTER TABLE workflow_runs DROP COLUMN status_reason")
         source.execute("UPDATE workflow_runs SET cancel_requested = 'FALSE'")
@@ -737,6 +825,8 @@ def test_migration_cli_transfers_workflow_rows(sqlite_workflows_db: Path, workfl
     )
     assert cli.returncode == 0, cli.stderr  # nosec B101
     assert "Completed migration of workflows database (1 definitions, 1 runs)" in cli.stderr  # nosec B101
+    restored = WorkflowsDatabase(backend=backend).reserve_submission("tenant", "owner", "in-flight")
+    assert (restored.run_id, restored.created_at) == (receipt.run_id, receipt.created_at)  # nosec B101
     migrated = backend.execute("SELECT cancel_requested, status_reason FROM workflow_runs").one
     assert migrated == {"cancel_requested": False, "status_reason": None}  # nosec B101
 
@@ -757,7 +847,6 @@ def workflow_target(temp_postgres_config: DatabaseConfig) -> Iterator[WorkflowTa
         yield temp_postgres_config, backend
     finally:
         backend.get_pool().close_all()
-        _drop_postgres_database(temp_postgres_config)
 
 
 @pytest.mark.integration
@@ -978,20 +1067,9 @@ async def test_workflow_import_retains_history_and_resumes_wait_after_repeat(
     )
     service = SimpleNamespace(get_session=lambda **_: completed)
     monkeypatch.setattr(research_adapter, "_build_research_service", lambda: service)
-    monkeypatch.setattr(research_wait_bridge, "_build_workflows_db", lambda: target)
-    pending = []
-    schedule = research_wait_bridge._schedule_resume
-
-    def track_resume(**kwargs):
-        task = schedule(**kwargs)
-        pending.append(task)
-        return task
-
-    monkeypatch.setattr(research_wait_bridge, "_schedule_resume", track_resume)
-    checkpoint = {"research_run_id": "research-run", "checkpoint_id": "checkpoint"}
+    checkpoint = {"research_run_id": "research-run", "checkpoint_id": "checkpoint",
+                  "owner_user_id": target.get_run(run_id).user_id, "tenant_id": target.get_run(run_id).tenant_id, "db": target}
     assert await research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(**checkpoint) == 1  # nosec B101
-    task, = pending
-    await task
     assert target.get_run(run_id).status == "succeeded"  # nosec B101
     assert await research_wait_bridge.resume_workflows_waiting_on_research_checkpoint(**checkpoint) == 0  # nosec B101
     restored_wait = target.get_research_wait_link(workflow_run_id=run_id, step_id="step-1")

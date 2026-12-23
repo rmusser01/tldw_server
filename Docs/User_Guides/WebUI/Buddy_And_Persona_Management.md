@@ -37,6 +37,55 @@ Open **Avatar options** and choose **Expressions → Static** or **Dynamic**. Yo
 
 Drag the movement handle below the avatar with your pointer, or focus it and use the arrow keys. Hold **Shift** for larger keyboard steps. **Home**, or **Reset position** in Avatar options, returns it to the upper-right starting position below the navigation, clear of the bottom composer. Previously saved placements are preserved. The position stays within the application viewport.
 
+### Character expressions
+
+In WebUI and extension Options, attach an avatar to a specific character conversation to see it react to that character’s replies. The portrait can change while the reply streams. After a successful save, the avatar can show the last matching expression for up to two seconds. It skips the reaction if it stays busy for a second, if you stop the reply, or if you reopen a saved turn.
+
+For example, a character’s standalone `Emote: sad smile` line requests `sad-smile`. The avatar needs that exact custom state in its sprite pack. An asset named `sad_smile` won’t match. Static mode and reduced motion require a still PNG. Animated PNGs are skipped. Speaking, thinking and other built-in states stay under app control. Workspace attachments and Persona Live keep their usual behavior.
+
+## Take a guided tour
+
+On a page with a tour, press **?**, choose **Tutorials**, and select **Start**
+or **Replay**. **Guide tours with an avatar** is on by default. Clear the
+checkbox to use standard tours. Your choice stays in this browser.
+
+Try **Getting Started** on Home. Your active avatar points to each highlighted
+control. Transparent-video avatars use their reviewed raster artwork during
+the tour. If no artwork is available, Pixel Migu steps in without creating an
+attachment. On narrow screens, when space is tight, or with
+reduced motion enabled, look for the portrait in the tour bubble.
+
+Use **Back**, **Next**, **Skip tour** or **Finish** as usual. The avatar
+greets you, explains the steps and celebrates the last one, then returns
+to its saved position. For a small reaction outside tours, move your mouse
+back and forth over an idle avatar with **Dynamic** expressions enabled.
+The hearts are local and respect reduced motion.
+
+Choose **Narrate tour** inside a guided step to hear that step and the
+ones you visit next. This sends the written instructions to your configured
+speech service. A step stays silent while other browser speech is playing.
+**Stop narration** keeps the tour open. Skipping, finishing or hiding the tab
+also stops narration. Each tour starts silent.
+
+## Ask the guide to point something out
+
+Choose a model in Chat. On Home, open **? → Tutorials** or choose
+**Help with this page** from the avatar controls. With **Guide tours with
+an avatar** enabled, select **Ask about this page**, enter “Where can I
+find my knowledge library?” and choose **Ask guide**.
+
+The guide sends your question and the written help for available tutorial
+controls to the displayed model. It doesn't include your drafts or attached
+conversation. The answer can point to one control or appear as text in Help.
+You decide what to click. Answers aren't narrated and don't count toward
+tour completion. On pages without tours, the question form is unavailable.
+
+For a local setup, select the model your llama.cpp server is serving in
+Chat. For narration, choose the tldw speech provider, model `kokoro` and
+voice `af_heart` with the backend on automatic. This uses the server's
+installed Kokoro voices. If a small model points to the wrong control,
+try a more capable model or follow the written tour.
+
 ## Optional Speech And Dictation
 
 **Read new responses aloud** is off until you enable it. Newly detected responses join a single speech queue and are introduced by their conversation name. Use **Pause speech**, **Resume speech**, or **Skip** to control playback. Enabling speech does not replay the initial history or mark results read. Playback uses the application's configured speech service.

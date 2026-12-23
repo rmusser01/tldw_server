@@ -104,6 +104,9 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
       />
     )
 
+    expect(screen.getByTestId("workbench-changes-panel")).toHaveClass("text-caption")
+    expect(screen.getByText("Turn changes")).toHaveClass("text-body")
+
     fireEvent.change(screen.getByLabelText("Hunk feedback comment"), {
       target: { value: "Export b as well" },
     })
@@ -122,6 +125,12 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
     await waitFor(() =>
       expect(screen.getByTestId("workbench-undo-conflict-banner")).toBeTruthy()
     )
+    expect(onGuardedUndo).toHaveBeenCalledWith({
+      workspaceId: "ws-1",
+      attemptId: "att-1",
+      paths: undefined,
+      expectedNewSha256ByPath: { "src/index.ts": "newsha" },
+    })
     expect(screen.getByText(/was modified since the turn completed/)).toBeTruthy()
   })
 
@@ -148,12 +157,14 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
     })
 
     const { unmount } = render(<WorkbenchTerminalPanel workspaceId="ws-1" />)
+    expect(screen.getByTestId("workbench-terminal-panel")).toHaveClass("text-caption")
+    expect(screen.getByText("Persistent Terminal")).toHaveClass("text-body")
     expect(screen.getByTestId("workbench-terminal-authority-badge").textContent).toContain(
       "User CLI (owner-only)"
     )
-    expect(screen.getByTestId("workbench-terminal-output").textContent).toContain(
-      "pytest: 58 passed"
-    )
+    const output = screen.getByTestId("workbench-terminal-output")
+    expect(output).toHaveClass("font-mono", "leading-normal")
+    expect(output.textContent).toContain("pytest: 58 passed")
 
     // Unmount simulating Zone 4 tab switch -> terminal stays alive in store & remounts cleanly!
     unmount()
@@ -225,6 +236,10 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
       />
     )
 
+    expect(screen.getByTestId("workbench-fleet-panel")).toHaveClass("text-caption")
+    expect(screen.getByText("Subagent Fleet & Worktrees")).toHaveClass("text-body")
+    expect(screen.getByText("+new line")).toHaveClass("font-mono", "leading-normal")
+
     // Unknown cost (never $0.00!)
     expect(screen.getByTestId("workbench-fleet-cost").textContent).toBe("Unknown")
 
@@ -260,13 +275,17 @@ describe("Horizon 3.7 Zone 4 Agent Workbench Tabs & Route Consolidation", () => 
       />
     )
 
+    expect(
+      screen.getByRole("region", { name: "Workspace binding and staged sources" })
+    ).toHaveClass("text-caption")
+    expect(screen.getByText("Workspace Binding")).toHaveClass("text-body")
     expect(screen.getByTestId("workspace-binding-readiness").textContent).toBe("Bound & ready")
     fireEvent.click(screen.getByRole("button", { name: /Benchmarks\.csv/ }))
     expect(onToggleSourceStage).toHaveBeenCalledWith("src-2")
 
     // Route consolidation query preservation
     expect(buildChatWorkspaceRedirectTarget("?workspace=ws-alpha&chat=c-9")).toBe(
-      "/chat?workspace=ws-alpha&chat=c-9"
+      "/chat?workspace=ws-alpha&chat=c-9&mode=workspace"
     )
     expect(buildChatWorkspaceRedirectTarget("")).toBe("/chat?mode=agent")
   })

@@ -106,7 +106,7 @@ Creates a new evaluation definition.
 #### List Evaluations
 `GET /api/v1/evaluations`
 
-Lists evaluations with pagination support.
+Evaluations are ordered by creation time and then ID in the requested direction. Pass `next_cursor` as `after` with the same filters and order to continue. An unknown, deleted, or filtered-out ID returns an empty page.
 
 **Query Parameters:**
 - `limit` (integer, 1-100, default: 20) - Number of items per page
@@ -279,7 +279,7 @@ Starts an asynchronous evaluation run.
 #### List Runs
 `GET /api/v1/evaluations/{eval_id}/runs`
 
-Lists runs for a specific evaluation.
+Lists runs for a specific evaluation, newest first. Equal creation times are ordered by descending run ID. Pass `next_cursor` as `after` to continue. A run ID outside the selected evaluation, owner, or status returns an empty page.
 
 **Path Parameters:**
 - `eval_id` (string) - Evaluation ID

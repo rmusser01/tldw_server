@@ -104,6 +104,12 @@ export interface WatchlistSourceUpdate {
   tags?: string[]
   settings?: Record<string, unknown> | null
   group_ids?: number[]
+  watchlist_ids?: number[]
+}
+
+export interface WatchlistSourceWriteResult {
+  was_created?: boolean | null
+  was_attached?: boolean | null
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -115,7 +121,10 @@ export interface WatchlistGroup {
   name: string
   description?: string | null
   parent_group_id?: number | null
+  source_count?: number
 }
+
+export type WatchlistSourceHealthFilter = "healthy" | "paused" | "error" | "inactive"
 
 export interface WatchlistGroupCreate {
   name: string
@@ -408,6 +417,7 @@ export interface WatchlistRun {
   id: number
   job_id: number
   status: RunStatus
+  created_at?: string | null
   started_at?: string | null
   finished_at?: string | null
   stats?: RunStats | null
@@ -685,6 +695,7 @@ export interface ScrapedItemBatchScope extends ScrapedItemAlertFilterParams {
   run_id?: number
   job_id?: number
   source_id?: number
+  group_id?: number
   status?: string
   reviewed?: boolean
   queued_for_briefing?: boolean
@@ -731,6 +742,7 @@ export interface WatchlistItemSavedViewFilters extends ScrapedItemAlertFilterPar
   run_id?: number
   job_id?: number
   source_id?: number
+  group_id?: number
   status?: string
   reviewed?: boolean
   queued_for_briefing?: boolean
@@ -772,6 +784,7 @@ export interface WatchlistItemSavedView {
 
 export type WatchlistContentAlertRuleKind =
   | "keyword"
+  | "phrase"
   | "regex"
   | "descriptor"
   | "classification"
@@ -915,6 +928,8 @@ export interface WatchlistReportEvidenceAlert {
 }
 
 export interface WatchlistReportEvidenceItem {
+  run_id?: number | null
+  job_id?: number | null
   id: number
   title?: string | null
   url?: string | null
@@ -981,7 +996,15 @@ export interface WatchlistOutput {
   created_at: string
 }
 
+export interface WatchlistOutputDeleteResponse {
+  success: boolean
+  output_id: number
+  restore_window_seconds: number
+  restore_expires_at: string
+}
+
 export interface WatchlistOutputCreate {
+  selection_watchlist_id?: number
   run_id: number
   item_ids?: number[]
   title?: string
@@ -1068,6 +1091,8 @@ export interface WatchlistTemplate {
   composer_schema_version?: string | null
   composer_sync_hash?: string | null
   composer_sync_status?: "in_sync" | "needs_repair" | "recovered_from_code" | null
+  is_published?: boolean
+  read_only?: boolean
 }
 
 export interface WatchlistTemplateCreate {
@@ -1080,6 +1105,8 @@ export interface WatchlistTemplateCreate {
   composer_schema_version?: string | null
   composer_sync_hash?: string | null
   composer_sync_status?: "in_sync" | "needs_repair" | "recovered_from_code" | null
+  is_published?: boolean
+  read_only?: boolean
 }
 
 export interface WatchlistTemplateVersionSummary {
@@ -1108,6 +1135,7 @@ export interface WatchlistSettings {
   forum_default_top_n?: number
   sharing_mode?: string
   watchlists_backend?: "sqlite" | "postgres" | string
+  require_include_default?: boolean
 }
 
 export interface WatchlistsOnboardingTelemetryPayload {
@@ -1219,6 +1247,21 @@ export interface PaginatedResponse<T> {
   has_more?: boolean
 }
 
+export interface WatchlistSourcesListResponse extends PaginatedResponse<WatchlistSource> {
+  paused_count?: number
+}
+
+export interface WatchlistContentAlertMarkAllReadRequest {
+  severity?: WatchlistContentAlertSeverity
+  rule_id?: number
+  source_id?: number
+  q?: string
+}
+
+export interface WatchlistContentAlertMarkAllReadResponse {
+  updated: number
+}
+
 export interface SourceCheckNowItem {
   source_id: number
   status: "ok" | "error" | "not_found" | "inactive"
@@ -1234,7 +1277,7 @@ export interface SourcesCheckNowResponse {
   failed: number
 }
 
-export interface SourcesBulkCreateItem {
+export interface SourcesBulkCreateItem extends WatchlistSourceWriteResult {
   name?: string | null
   url: string
   id?: number | null
@@ -1260,6 +1303,9 @@ export interface SourcesImportItem {
 export interface SourcesImportResponse {
   items: SourcesImportItem[]
   total: number
+  created: number
+  skipped: number
+  errors: number
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1272,6 +1318,7 @@ export interface PreviewItem {
   url?: string | null
   title?: string | null
   summary?: string | null
+  author?: string | null
   published_at?: string | null
   decision: "ingest" | "filtered"
   matched_action?: "include" | "exclude" | "flag" | null

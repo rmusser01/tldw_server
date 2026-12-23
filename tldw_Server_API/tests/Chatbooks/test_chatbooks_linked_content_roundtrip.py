@@ -150,7 +150,7 @@ async def test_native_conversation_reexport_preserves_message_evidence(linked_ar
 
 async def test_native_conversation_metadata_write_failure_rolls_back(linked_archive, monkeypatch):
     _source, destination, service, path, ids, _question, _answer = linked_archive
-    monkeypatch.setattr(destination.message_store, "set_message_rag_context", lambda *_args: False)
+    monkeypatch.setattr(destination.message_store, "set_message_rag_context", lambda *_args, **_kwargs: False)
     okay, _message, result = await service.import_chatbook(
         str(path),
         content_selections={ContentType.CONVERSATION: ids[ContentType.CONVERSATION]},

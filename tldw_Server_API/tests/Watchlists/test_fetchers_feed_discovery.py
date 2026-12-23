@@ -33,9 +33,15 @@ def test_discover_feed_links(html, expected):
 
 
 @pytest.mark.asyncio
-async def test_fetching_a_web_page_reports_its_feeds(monkeypatch):
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+async def test_fetching_a_web_page_reports_its_feeds(monkeypatch, encoding):
     async def fake_afetch(**_kwargs):
-        return SimpleNamespace(status_code=200, headers={"content-type": "text/html"}, text=PAGE)
+        return SimpleNamespace(
+            status_code=200,
+            headers={"content-type": f"text/html; charset={encoding}"},
+            content=PAGE.encode(encoding),
+            text=PAGE,
+        )
 
     monkeypatch.setattr(http_client, "afetch", fake_afetch)
     monkeypatch.setattr(fetchers, "is_url_allowed_for_tenant", lambda *_args: True)

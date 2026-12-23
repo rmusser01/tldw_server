@@ -17,13 +17,7 @@ from tldw_Server_API.app.core.DB_Management.media_db.runtime import (
 )
 from tldw_Server_API.app.core.RAG.rag_service import analytics_db
 
-_COLLECTIONS_AUTHORITY_SQL = (
-    "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
-    "THEN has_schema_privilege(current_user,'public','CREATE') "
-    "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
-    "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
-    "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL AS audiobook_revision"
-)
+_COLLECTIONS_AUTHORITY_SQL = collections_db._POSTGRES_COLLECTIONS_AUTHORITY_SQL
 
 
 class _FakePool:
@@ -98,7 +92,7 @@ class _FakeBackend:
             return QueryResult(rows=[{"ready": True}], rowcount=1)
         if query == _COLLECTIONS_AUTHORITY_SQL:
             self.authority_probes.append(query)
-            return QueryResult(rows=[{"can_migrate": True, "audiobook_revision": True}], rowcount=1)
+            return QueryResult(rows=[{"can_migrate": True, "schema_current": True}], rowcount=1)
         self.execute_calls.append((query, params, connection))
         if connection is not None:
             return QueryResult(rows=[{"backend": self.label}], rowcount=1)
@@ -445,7 +439,7 @@ def test_collections_database_pins_backend_for_multi_query_read_operations(
                 return QueryResult(rows=[{"ready": True}], rowcount=1)
             if query == _COLLECTIONS_AUTHORITY_SQL:
                 backend.authority_probes.append(query)
-                return QueryResult(rows=[{"can_migrate": True, "audiobook_revision": True}], rowcount=1)
+                return QueryResult(rows=[{"can_migrate": True, "schema_current": True}], rowcount=1)
             backend.execute_calls.append((query, params, connection))
             if "COUNT(*) AS cnt FROM output_templates" in query:
                 if backend is old_backend:
@@ -910,7 +904,7 @@ def test_watchlists_database_pins_backend_for_multi_query_read_operations(
                     holder["backend"] = new_backend
                 return QueryResult(rows=[source_row], rowcount=1)
             if "FROM source_tags" in query:
-                return QueryResult(rows=[{"name": backend.label}], rowcount=1)
+                return QueryResult(rows=[{"source_id": source_row["id"], "name": backend.label}], rowcount=1)
             return QueryResult(rows=[], rowcount=0)
 
         return execute
@@ -1012,11 +1006,6 @@ def test_watchlists_database_pins_backend_for_multi_query_write_operations(
         ),
     )
     monkeypatch.setattr(watchlists_db.WatchlistsDatabase, "_ensure_schema_for_key", lambda self, backend, db_key: None)
-    monkeypatch.setattr(
-        watchlists_db,
-        "prepare_backend_statement",
-        lambda *_args, **_kwargs: ("INSERT INTO sources", ()),
-    )
 
     db = watchlists_db.WatchlistsDatabase(user_id="1")
 
@@ -1028,9 +1017,14 @@ def test_watchlists_database_pins_backend_for_multi_query_write_operations(
     )
 
     assert source.id == 101
-    old_queries = [query for query, _params, _connection in old_backend.execute_calls]
-    assert old_queries[0] == "INSERT INTO sources"
-    assert any("FROM watchlists" in query for query in old_queries)
-    assert any("FROM sources WHERE id" in query for query in old_queries)
-    assert any("INSERT INTO watchlist_sources" in query for query in old_queries)
+    lookup, insert, membership = old_backend.execute_calls[:3]
+    assert "FROM watchlists" in lookup[0]
+    assert lookup[1] == (201, "1")
+    assert insert[0].startswith("INSERT INTO sources ")
+    assert insert[2] is not None
+    assert membership[0].startswith("INSERT INTO watchlist_sources")
+    assert membership[1] is not None
+    assert membership[1][:2] == (201, source.id)
+    assert membership[2] is insert[2]
+    assert any("FROM sources WHERE id" in query for query, _, _ in old_backend.execute_calls)
     assert new_backend.execute_calls == []

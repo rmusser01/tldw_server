@@ -31,3 +31,16 @@ describe("PlaygroundForm composer options guard", () => {
     expect(noticesIndex).toBeGreaterThan(toolbarIndex)
   })
 })
+
+describe("PlaygroundForm advanced model settings", () => {
+  const source = fs.readFileSync(path.resolve(__dirname, "../PlaygroundForm.tsx"), "utf8")
+
+  it("opens the model picker from Change model", () => {
+    const field = source.slice(source.indexOf('id: "model",'), source.indexOf('id: "character",'))
+    expect(field).toContain("onClick: openModelApiSelector")
+  })
+
+  it("names the advanced window Advanced model settings in /chat", () => {
+    expect(source).toMatch(/<LazyCurrentChatModelSettings[\s\S]*?title=\{toText\(t\("playground:composer\.tools\.advancedSettings", "Advanced model settings"\)\)\}/)
+  })
+})

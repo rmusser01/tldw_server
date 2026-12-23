@@ -53,8 +53,8 @@ def test_anthropic_messages_parser_treats_any_done_spelling_as_done(line):
 
 
 @pytest.mark.parametrize("line", _DONE_SPELLINGS)
-def test_chat_endpoint_inspector_marks_any_done_spelling_complete(line):
-    from tldw_Server_API.app.api.v1.endpoints.chat import _inspect_provider_stream_chunk
+def test_chat_stream_inspector_marks_any_done_spelling_complete(line):
+    from tldw_Server_API.app.core.Chat.completion_stream_response import _inspect_provider_stream_chunk
 
     assert _inspect_provider_stream_chunk(f"{line}\n\n") == (None, False, True)
 

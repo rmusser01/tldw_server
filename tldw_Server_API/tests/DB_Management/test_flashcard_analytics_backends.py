@@ -1,6 +1,6 @@
 """Study analytics preserve UTC metrics and caller-owned transactions."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI
@@ -66,36 +66,83 @@ def _saved_card(db):
     return deck, card
 
 
-@pytest.mark.parametrize("populated", [False, True], ids=["empty-history", "populated-history"])
-def test_saved_card_analytics_http_and_following_reads(analytics_db, populated):
+@pytest.fixture
+def analytics_client(analytics_db):
     from tldw_Server_API.app.api.v1.API_Deps.ChaCha_Notes_DB_Deps import get_chacha_db_for_user
     from tldw_Server_API.app.api.v1.endpoints.flashcards import router
 
+    app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)
+    app.include_router(router, prefix="/api/v1")
+    app.dependency_overrides[get_chacha_db_for_user] = lambda: analytics_db
+    with TestClient(app) as client:
+        yield client
+
+
+@pytest.mark.parametrize("populated", [False, True], ids=["empty-history", "populated-history"])
+def test_saved_card_analytics_http_and_following_reads(analytics_db, analytics_client, populated):
     db = analytics_db
     deck, card = _saved_card(db)
     if populated:
         _seed_review(db, card)
         _seed_review(db, card, "2026-09-16T00:45:00Z", rating=1, answer_time_ms=4000, was_lapse=True)
         _seed_review(db, card, "2026-09-15T00:30:00Z")
-    app = FastAPI()
-    app.add_middleware(ChaChaOperationMiddleware)
-    app.include_router(router, prefix="/api/v1")
-    app.dependency_overrides[get_chacha_db_for_user] = lambda: db
-    with TestClient(app) as client:
-        response = client.get("/api/v1/flashcards/analytics/summary")
+    client = analytics_client
+    response = client.get("/api/v1/flashcards/analytics/summary")
+    assert response.status_code == 200
+    result = response.json()
+    assert result["reviewed_today"] == (2 if populated else 0)
+    assert result["study_streak_days"] == (2 if populated else 0)
+    assert result["retention_rate_today"] == (50.0 if populated else None)
+    assert result["lapse_rate_today"] == (50.0 if populated else None)
+    assert result["avg_answer_time_ms_today"] == (3000.0 if populated else None)
+    assert result["decks"][0]["total"] == 1
+    assert client.get("/api/v1/flashcards/decks").status_code == 200
+    queue = client.get("/api/v1/flashcards", params={"deck_id": deck, "due_status": "all", "order_by": "due_at"})
+    assert queue.status_code == 200
+    assert [row["uuid"] for row in queue.json()["items"]] == [card]
+    assert client.get("/api/v1/flashcards/review-sessions", params={"status": "completed"}).json() == []
+
+
+def test_mounted_streak_counts_all_consecutive_days_and_stops_at_first_gap(analytics_db, analytics_client, monkeypatch):
+    db = analytics_db
+    deck, card = _saved_card(db)
+    today = date(2026, 9, 16)
+    # Include a future review and a second review today. Neither extends a streak.
+    timestamps = [f"{today - timedelta(days=n)}T12:00:00Z" for n in range(-1, 401)]
+    _seed_review(db, card)
+    with db.transaction() as conn:
+        conn.executemany(
+            """INSERT INTO flashcard_reviews(card_id, reviewed_at, rating, client_id)
+               SELECT id, ?, 3, ? FROM flashcards WHERE uuid = ?""",
+            [(stamp, db.client_id, card) for stamp in timestamps],
+        )
+
+    metrics_queries = []
+    execute = db.execute_query
+
+    def record_query(sql, *args, **kwargs):
+        if "FROM flashcard_reviews" in sql:
+            metrics_queries.append(sql)
+        return execute(sql, *args, **kwargs)
+
+    monkeypatch.setattr(db, "execute_query", record_query)
+
+    def summary():
+        response = analytics_client.get("/api/v1/flashcards/analytics/summary", params={"deck_id": deck})
         assert response.status_code == 200
-        result = response.json()
-        assert result["reviewed_today"] == (2 if populated else 0)
-        assert result["study_streak_days"] == (2 if populated else 0)
-        assert result["retention_rate_today"] == (50.0 if populated else None)
-        assert result["lapse_rate_today"] == (50.0 if populated else None)
-        assert result["avg_answer_time_ms_today"] == (3000.0 if populated else None)
-        assert result["decks"][0]["total"] == 1
-        assert client.get("/api/v1/flashcards/decks").status_code == 200
-        queue = client.get("/api/v1/flashcards", params={"deck_id": deck, "due_status": "all", "order_by": "due_at"})
-        assert queue.status_code == 200
-        assert [row["uuid"] for row in queue.json()["items"]] == [card]
-        assert client.get("/api/v1/flashcards/review-sessions", params={"status": "completed"}).json() == []
+        return response.json()["study_streak_days"]
+
+    assert summary() == 401
+    with db.transaction() as conn:
+        gap = today - timedelta(days=201)
+        conn.execute("UPDATE flashcard_reviews SET deleted = ? WHERE reviewed_at = ?", (True, f"{gap}T12:00:00Z"))
+    assert summary() == 201
+    with db.transaction() as conn:
+        conn.execute("UPDATE flashcard_reviews SET deleted = ? WHERE reviewed_at >= ?", (True, f"{today}T00:00:00Z"))
+    assert summary() == 0
+    # A single database aggregate per summary, independent of the streak length.
+    assert len(metrics_queries) == 3
 
 
 def test_analytics_preserves_visibility_and_deleted_filters(analytics_db):
@@ -110,22 +157,40 @@ def test_analytics_preserves_visibility_and_deleted_filters(analytics_db):
         cards.append(db.flashcard_store.add_flashcard({"deck_id": deck, "front": "Scope?", "back": "Fixture"}))
     for card in cards:
         _seed_review(db, card)
+    for card in (cards[2], cards[3], cards[4]):
+        _seed_review(db, card, "2026-09-15T00:30:00Z")
+    for card in (cards[3], cards[4]):
+        _seed_review(db, card, "2026-09-14T00:30:00Z")
     # Seed historical deletion state without exercising independent delete endpoints.
     with db.transaction() as conn:
         conn.execute("UPDATE flashcards SET deleted = ? WHERE uuid = ?", (True, cards[-1]))
         conn.execute("UPDATE decks SET deleted = ? WHERE id = ?", (True, deleted_deck))
     cases = [
-        ({}, {global_deck, other_deck}),
-        ({"deck_id": global_deck}, {global_deck}),
-        ({"workspace_id": "ws-rowan"}, {workspace_deck}),
-        ({"include_workspace_items": True}, {global_deck, other_deck, workspace_deck}),
+        ({}, {global_deck, other_deck}, 1),
+        ({"deck_id": global_deck}, {global_deck}, 1),
+        ({"workspace_id": "ws-rowan"}, {workspace_deck}, 2),
+        ({"include_workspace_items": True}, {global_deck, other_deck, workspace_deck}, 2),
     ]
-    for filters, expected_decks in cases:
+    for filters, expected_decks, expected_streak in cases:
         result = db.flashcard_store.get_flashcard_analytics_summary(**filters)
         assert result["reviewed_today"] == len(expected_decks)
-        assert result["study_streak_days"] == 1
+        assert result["study_streak_days"] == expected_streak
         assert {row["deck_id"] for row in result["decks"]} == expected_decks
         assert all(row["total"] == 1 for row in result["decks"])
+
+
+def test_utc_streak_uses_offsets_crossing_local_calendar_dates(analytics_db):
+    db = analytics_db
+    _, card = _saved_card(db)
+    # Both local dates are yesterday, but the second review is after UTC midnight.
+    _seed_review(db, card, "2026-09-15T13:30:00-10:00")
+    _seed_review(db, card, "2026-09-15T14:30:00-10:00")
+    result = db.flashcard_store.get_flashcard_analytics_summary()
+    assert (result["study_streak_days"], result["reviewed_today"]) == (2, 1)
+    # Tomorrow in UTC cannot contribute to today's recall or to the streak.
+    _seed_review(db, card, "2026-09-16T23:30:00-10:00", was_lapse=True)
+    result = db.flashcard_store.get_flashcard_analytics_summary()
+    assert (result["study_streak_days"], result["reviewed_today"], result["lapse_rate_today"]) == (2, 1, 0.0)
 
 
 @pytest.mark.parametrize("session_timezone", ["Pacific/Honolulu", "Pacific/Kiritimati"])
@@ -144,7 +209,7 @@ def test_postgres_streak_uses_utc_days_with_offset_input(pg_analytics, session_t
     assert raw.info.transaction_status.name == "IDLE"
 
 
-@pytest.mark.parametrize("failed_select", ["reviewed_today", "review_day", "total_count"])
+@pytest.mark.parametrize("failed_select", ["reviewed_today", "total_count"])
 def test_failed_owned_analytics_read_recovers_without_poisoning_queue(pg_analytics, monkeypatch, failed_select):
     db = pg_analytics
     deck, card = _saved_card(db)
@@ -284,8 +349,10 @@ def test_postgres_lapse_metrics_exclude_other_owner(pg_analytics, tmp_path):
         _, other_card = _saved_card(other)
         other.flashcard_store.review_flashcard(other_card, 5)
         other.flashcard_store.review_flashcard(other_card, 0)
+        _seed_review(other, other_card, "2026-09-15T00:30:00Z")
         own_summary = db.flashcard_store.get_flashcard_analytics_summary()
         other_summary = other.flashcard_store.get_flashcard_analytics_summary()
+        assert (own_summary["study_streak_days"], other_summary["study_streak_days"]) == (1, 2)
         assert (own_summary["reviewed_today"], own_summary["lapse_rate_today"]) == (1, 0.0)
         assert (other_summary["reviewed_today"], other_summary["lapse_rate_today"]) == (2, 50.0)
     finally:

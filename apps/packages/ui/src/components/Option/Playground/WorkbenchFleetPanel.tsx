@@ -58,14 +58,14 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
   }
 
   return (
-    <div data-testid="workbench-fleet-panel" className="flex flex-col gap-3 p-3 text-xs text-text">
-      <div className="flex items-center justify-between border-b border-border pb-2">
-        <div className="flex items-center gap-2">
-          <Network className="size-4 text-primary" aria-hidden="true" />
-          <span className="font-semibold text-text">Subagent Fleet & Worktrees</span>
+    <div data-testid="workbench-fleet-panel" className="flex min-w-0 flex-col gap-3 p-3 text-caption text-text">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border pb-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Network className="size-4 shrink-0 text-primary" aria-hidden="true" />
+          <span className="text-body font-semibold">Subagent Fleet & Worktrees</span>
         </div>
         {parentSessionId ? (
-          <code className="font-mono text-[10px] text-text-muted">
+          <code className="font-mono text-text-muted">
             {parentSessionId.slice(0, 12)}
           </code>
         ) : null}
@@ -74,7 +74,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
       {/* Cache-aware + child spend summary (A15/D01) */}
       <div
         data-testid="workbench-fleet-usage-summary"
-        className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-surface2/60 p-2.5 text-[11px]"
+        className="grid grid-cols-2 gap-2 break-words rounded-lg border border-border bg-surface2/60 p-2.5"
       >
         <div>
           <span className="block text-text-muted">Total tokens</span>
@@ -108,7 +108,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
 
       {/* Subagent children tree */}
       <div className="space-y-2">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+        <h3 className="font-semibold text-text">
           Subagents ({childrenRuns.length})
         </h3>
         {childrenRuns.length === 0 ? (
@@ -126,22 +126,20 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                 className="rounded-lg border border-border bg-surface p-2.5"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 font-medium text-text">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start gap-1.5 font-medium text-text">
                       {child.status === "running" ? (
-                        <Loader2 className="size-3.5 animate-spin text-primary" aria-hidden="true" />
+                        <Loader2 className="mt-px size-3.5 shrink-0 animate-spin text-primary" aria-hidden="true" />
                       ) : child.status === "completed" ? (
-                        <CheckCircle2 className="size-3.5 text-primary" aria-hidden="true" />
+                        <CheckCircle2 className="mt-px size-3.5 shrink-0 text-primary" aria-hidden="true" />
                       ) : (
-                        <XCircle className="size-3.5 text-danger" aria-hidden="true" />
+                        <XCircle className="mt-px size-3.5 shrink-0 text-danger" aria-hidden="true" />
                       )}
-                      <span className="truncate">{child.label || child.child_id}</span>
+                      <span className="min-w-0 break-words">{child.label || child.child_id}</span>
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-text-muted">
-                      <span>Status: {child.status}</span>
-                      <span>·</span>
-                      <span>Consent: {child.consent_scope}</span>
-                      <span>·</span>
+                    <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-text-muted">
+                      <span className="min-w-0 break-words">Status: {child.status}</span>
+                      <span className="min-w-0 break-words">Consent: {child.consent_scope}</span>
                       <span className="tabular-nums">{child.used_tokens} tok</span>
                     </div>
                   </div>
@@ -149,7 +147,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => onCancelChild(child.child_id)}
-                      className="rounded border border-danger/40 px-2 py-0.5 text-[11px] font-medium text-danger hover:bg-surface2"
+                      className="min-h-7 shrink-0 rounded-md border border-danger/40 px-2 py-1 font-medium text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     >
                       Cancel
                     </button>
@@ -157,13 +155,13 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                 </div>
 
                 {child.result_summary ? (
-                  <p className="mt-1.5 rounded bg-surface2 p-1.5 text-[11px] text-text-muted">
+                  <p className="mt-1.5 break-words rounded bg-surface2 p-1.5 text-text-muted">
                     {child.result_summary}
                   </p>
                 ) : null}
 
                 {child.status === "running" && (onSteerChild || onFollowUpChild) ? (
-                  <div className="mt-2 flex items-center gap-1">
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     <input
                       type="text"
                       value={draft}
@@ -175,7 +173,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                       }
                       placeholder="Steer or follow up with subagent..."
                       aria-label={`Steer ${child.label || child.child_id}`}
-                      className="min-w-0 flex-1 rounded border border-border bg-surface2 px-2 py-1 text-[11px] text-text placeholder:text-text-muted"
+                      className="min-h-8 min-w-0 grow basis-36 rounded-md border border-border bg-surface2 px-2 py-1 text-caption text-text placeholder:text-text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     />
                     {onSteerChild ? (
                       <button
@@ -185,7 +183,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                           onSteerChild(child.child_id, draft.trim())
                           setSteerDraftByChild((prev) => ({ ...prev, [child.child_id]: "" }))
                         }}
-                        className="inline-flex items-center gap-1 rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground hover:bg-primaryStrong disabled:opacity-50"
+                        className="inline-flex min-h-8 items-center gap-1 rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50"
                       >
                         <Send className="size-3" aria-hidden="true" />
                         Steer
@@ -201,7 +199,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
 
       {/* Survivor Git Worktrees (W08) */}
       <div className="space-y-2">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-text-muted">
+        <h3 className="font-semibold text-text">
           Worktree Review ({worktrees.length})
         </h3>
         {worktrees.length === 0 ? (
@@ -215,27 +213,23 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
               data-testid={`worktree-card-${wt.worktree_id}`}
               className="rounded-lg border border-border bg-surface p-2.5"
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 font-mono text-[11px] font-medium text-text">
-                    <GitBranch className="size-3.5 text-primary" aria-hidden="true" />
-                    <span className="truncate">{wt.branch_name}</span>
-                  </div>
-                  <div className="mt-0.5 text-[10px] text-text-muted">
-                    Status: {wt.status} · Base: {wt.base_commit.slice(0, 8)}
-                  </div>
-                </div>
+              <div className="flex items-start gap-1.5 font-mono font-medium text-text">
+                <GitBranch className="mt-px size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                <span className="min-w-0 break-words">{wt.branch_name}</span>
+              </div>
+              <div className="mt-0.5 break-words text-text-muted">
+                Status: {wt.status} · Base: {wt.base_commit.slice(0, 8)}
               </div>
 
               {wt.status === "failed_setup" ? (
-                <div className="mt-2 flex items-start gap-1.5 rounded border border-danger/40 bg-surface2 p-2 text-[11px] text-danger">
+                <div className="mt-2 flex items-start gap-1.5 rounded border border-danger/40 bg-surface2 p-2 text-danger">
                   <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                  <span>Worktree setup failed: {wt.error || "Check git repository state."}</span>
+                  <span className="min-w-0 break-words">Worktree setup failed: {wt.error || "Check git repository state."}</span>
                 </div>
               ) : null}
 
               {wt.patch ? (
-                <pre className="mt-2 max-h-32 overflow-auto rounded border border-border bg-surface2 p-2 font-mono text-[10px] text-text">
+                <pre className="mt-2 max-h-32 overflow-auto rounded border border-border bg-surface2 p-2 font-mono leading-normal text-text">
                   {wt.patch}
                 </pre>
               ) : null}
@@ -245,7 +239,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => onPreviewWorktreeDiff(wt.worktree_id)}
-                    className="rounded border border-border bg-surface2 px-2 py-1 text-[11px] text-text hover:bg-surface"
+                    className="min-h-7 rounded-md border border-border bg-surface2 px-2 py-1 text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     View Diff
                   </button>
@@ -254,7 +248,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => onDiscardWorktree(wt.worktree_id)}
-                    className="inline-flex items-center gap-1 rounded border border-danger/40 px-2 py-1 text-[11px] text-danger hover:bg-surface2"
+                    className="inline-flex min-h-7 items-center gap-1 rounded-md border border-danger/40 px-2 py-1 text-danger hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   >
                     <Trash2 className="size-3" aria-hidden="true" />
                     Discard
@@ -268,7 +262,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                         setConfirmApplyWorktreeId(null)
                         onApplyWorktree(wt.worktree_id, wt.base_commit)
                       }}
-                      className="rounded bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:bg-primaryStrong"
+                      className="min-h-7 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     >
                       Confirm Apply
                     </button>
@@ -276,7 +270,7 @@ export const WorkbenchFleetPanel: React.FC<WorkbenchFleetPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => setConfirmApplyWorktreeId(wt.worktree_id)}
-                      className="rounded bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:bg-primaryStrong"
+                      className="min-h-7 rounded-md bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primaryStrong hover:text-primary-strong-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                     >
                       Apply to Workspace
                     </button>

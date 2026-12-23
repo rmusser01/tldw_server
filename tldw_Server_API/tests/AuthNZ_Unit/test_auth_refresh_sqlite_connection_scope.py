@@ -127,8 +127,8 @@ async def test_competing_sqlite_writer_is_retryable_without_spending_refresh(ref
     # fails. (A pool transaction held by this task would be refused at once instead, without reaching BEGIN.)
     original_configure = database.configure_sqlite_connection_async
 
-    async def configure_for_bounded_lock_test(conn):
-        await original_configure(conn, busy_timeout_ms=50)
+    async def configure_for_bounded_lock_test(conn, **kwargs):
+        await original_configure(conn, **{**kwargs, "busy_timeout_ms": 50})
 
     monkeypatch.setattr(database, "configure_sqlite_connection_async", configure_for_bounded_lock_test)
 
@@ -248,7 +248,7 @@ async def test_refresh_cancellation_propagates_with_transaction_rollback(refresh
 
     with monkeypatch.context() as patch:
         if boundary == "scope":
-            patch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.list_memberships_for_user", cancel)
+            patch.setattr("tldw_Server_API.app.core.AuthNZ.orgs_teams.list_active_scope_memberships_for_user", cancel)
         elif boundary == "blacklist-write":
             patch.setattr(h.blacklist, "revoke_token", cancel)
         else:

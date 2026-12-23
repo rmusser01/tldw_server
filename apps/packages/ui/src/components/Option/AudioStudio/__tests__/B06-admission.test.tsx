@@ -2,8 +2,8 @@ import React from "react"
 import { act, renderHook, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-const service = vi.hoisted(() => ({ create: vi.fn(), list: vi.fn() }))
-vi.mock("@/services/audio-studio", () => ({ createAudioStudioGeneration: (...args: unknown[]) => service.create(...args), listAudioStudioJobs: (...args: unknown[]) => service.list(...args) }))
+const service = vi.hoisted(() => ({ create: vi.fn(), list: vi.fn(), queueReady: vi.fn() }))
+vi.mock("@/services/audio-studio", () => ({ createAudioStudioGeneration: (...args: unknown[]) => service.create(...args), listAudioStudioJobs: (...args: unknown[]) => service.list(...args), queueReadyExport: (...args: unknown[]) => service.queueReady(...args) }))
 vi.mock("../AudioStudioSession", () => ({ useAudioStudioSession: () => ({ ownerKey: "owner-seven", options: { assertCurrent: () => {} } }) }))
 import { useCreateAudioStudioGeneration } from "@/hooks/useAudioStudioGeneration"
 import { restoreAudioStudioIntents, admitAudioStudioJob } from "../audioStudioAdmission"
@@ -12,6 +12,56 @@ const payload = (key: string) => ({ kind: "speech", provider: "tts", idempotency
 const wrapper = ({ children }: React.PropsWithChildren) => <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
 beforeEach(() => { vi.resetAllMocks(); sessionStorage.clear(); useAudioStudioStore.getState().resetAudioStudio(); service.list.mockResolvedValue([]) })
 describe("B06 shared admission intent", () => {
+  const readyRequest = {
+    idempotency_key: "ready-original-key",
+    review_id: "review-one",
+    omitted_section_ids: ["scratch"],
+  }
+
+  it("replays the original Ready request after a lost response and reload alongside legacy work", async () => {
+    service.create.mockResolvedValue({ job_id: "legacy", status: "queued" })
+    await admitAudioStudioJob("owner-seven", "p", "generation", payload("legacy-operation-key"))
+    service.list.mockResolvedValue([{ job_id: "legacy", status: "queued" }])
+    service.queueReady.mockRejectedValueOnce(new Error("response dropped"))
+      .mockResolvedValueOnce({ job_id: "ready", status: "queued" })
+    await expect(admitAudioStudioJob("owner-seven", "p", "ready_export", readyRequest))
+      .rejects.toThrow("response dropped")
+    useAudioStudioStore.getState().resetAudioStudio()
+    restoreAudioStudioIntents("owner-seven")
+    expect(useAudioStudioStore.getState().jobIntents.p.job_id).toBe("legacy")
+
+    await expect(admitAudioStudioJob("owner-seven", "p", "ready_export", {
+      ...readyRequest, idempotency_key: "ready-new-random-key",
+    })).resolves.toMatchObject({ job_id: "ready" })
+    expect(service.queueReady.mock.calls.map((call) => call[1])).toEqual([readyRequest, readyRequest])
+  })
+
+  it("requires renewed review after the Ready admission replay window", async () => {
+    const time = vi.spyOn(Date, "now").mockReturnValue(1000)
+    try {
+      service.queueReady.mockRejectedValueOnce(new Error("response dropped"))
+      await expect(admitAudioStudioJob("owner-seven", "p", "ready_export", readyRequest))
+        .rejects.toThrow("response dropped")
+      time.mockReturnValue(1000 + (30 * 24 * 60 * 60 * 1000) + 1)
+      useAudioStudioStore.getState().resetAudioStudio()
+      restoreAudioStudioIntents("owner-seven")
+      await expect(admitAudioStudioJob("owner-seven", "p", "ready_export", readyRequest))
+        .rejects.toThrow(/review.*again/i)
+      expect(service.queueReady).toHaveBeenCalledTimes(1)
+      expect(useAudioStudioStore.getState().jobIntents).toEqual({})
+    } finally {
+      time.mockRestore()
+    }
+  })
+
+  it("restores a stored pre-pilot admission without a first submission time", () => {
+    sessionStorage.setItem("tldw:audio-studio:admissions:owner-seven", JSON.stringify({
+      p: { kind: "generation", body: payload("legacy-stored-key"), job_id: "legacy" },
+    }))
+    restoreAudioStudioIntents("owner-seven")
+    expect(useAudioStudioStore.getState().jobIntents.p.job_id).toBe("legacy")
+  })
+
   it("locks two entry points before either request completes", async () => {
     let finish!: (value: unknown) => void
     service.create.mockReturnValueOnce(new Promise((resolve) => { finish = resolve })).mockResolvedValue({ job_id: "duplicate", status: "queued" })

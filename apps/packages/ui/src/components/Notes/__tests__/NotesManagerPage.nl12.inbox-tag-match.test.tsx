@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import NotesManagerPage from "../NotesManagerPage"
+import { openNotesViewSelect } from "./notes-view-select-test-utils"
 
 // NL-12 (decision 16): Inbox is the one way to list captured notes, and the
 // any/all toggle counts and applies to the tags the reader picked, not the
@@ -231,18 +232,47 @@ describe("NotesManagerPage NL-12 Inbox and tag match", { timeout: 60_000 }, () =
   }
 
   const openInbox = async () => {
-    fireEvent.click(screen.getByTestId("notes-view-mode-inbox"))
+    fireEvent.click(screen.getByRole("radio", { name: "Inbox" }))
     await waitFor(() => {
       expect(tokenFilters().at(-1)).toEqual(["captured"])
     })
   }
+
+  it("keeps the Inbox scope when switching to Timeline and back (R2-ORG-01)", async () => {
+    renderPage()
+    await screen.findByTestId("notes-open-button-n-thesis")
+    await openInbox()
+
+    await openNotesViewSelect()
+    fireEvent.click(screen.getByTestId("notes-view-mode-timeline"))
+    await waitFor(() => {
+      expect(screen.getByTestId("notes-view-select")).toHaveTextContent("Timeline")
+    })
+    expect(screen.getByRole("radio", { name: "Inbox" })).toBeChecked()
+    expect(tokenFilters().at(-1)).toEqual(["captured"])
+
+    const callsBefore = mockBgRequest.mock.calls.length
+    fireEvent.click(screen.getByTestId("notes-mode-active"))
+    await waitFor(() => {
+      expect(screen.getByRole("radio", { name: "Inbox" })).not.toBeChecked()
+    })
+    // Without Inbox the list is unfiltered again: the next list request carries no captured tag.
+    await waitFor(() => {
+      const listPaths = mockBgRequest.mock.calls
+        .slice(callsBefore)
+        .map(([request]) => String(request?.path || ""))
+        .filter((path) => path.startsWith("/api/v1/notes/?") || path.startsWith("/api/v1/notes/search"))
+      expect(listPaths.length).toBeGreaterThan(0)
+      expect(listPaths.every((path) => !path.includes("tokens=captured"))).toBe(true)
+    })
+  })
 
   it("has no Captured chip next to the Inbox view", async () => {
     renderPage()
     await screen.findByTestId("notes-open-button-n-thesis")
 
     expect(screen.queryByTestId("notes-captured-filter")).not.toBeInTheDocument()
-    expect(screen.getByTestId("notes-view-mode-inbox")).toBeInTheDocument()
+    expect(screen.getByRole("radio", { name: "Inbox" })).toBeInTheDocument()
   })
 
   it("offers no match choice for Inbox plus one tag, and keeps both required", async () => {

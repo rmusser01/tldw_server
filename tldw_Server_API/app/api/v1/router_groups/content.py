@@ -405,6 +405,13 @@ def iter_content_router_specs() -> Iterable[RouterSpec]:
     # Collections and reading endpoints
     for collections_spec in (
         ImportedRouterSpec(
+            import_path="tldw_Server_API.app.api.v1.endpoints.personal_collections",
+            log_name="personal_collections",
+            prefix=API_V1_PREFIX,
+            tags=("personal-collections",),
+            route_key="personal-collections",
+        ),
+        ImportedRouterSpec(
             import_path="tldw_Server_API.app.api.v1.endpoints.collections_feeds",
             log_name="collections_feeds",
             prefix=f"{API_V1_PREFIX}",

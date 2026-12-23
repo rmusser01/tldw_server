@@ -60,10 +60,6 @@ vi.mock("antd", () => ({
   Modal: ({ open, children }: any) => (open ? <div>{children}</div> : null),
   Select: () => <div data-testid="project-select" />,
   Empty: ({ description }: any) => <div>{description}</div>,
-  Alert: ({ title, description }: {
-    title?: React.ReactNode
-    description?: React.ReactNode
-  }) => <div role="alert">{title}{description}</div>,
   Skeleton: () => <div>Loading</div>,
   Space: ({ children }: any) => <div>{children}</div>,
   Button: ({ children, onClick, disabled, loading, type }: any) => (
@@ -97,7 +93,7 @@ describe("ProjectSelector", () => {
     })
   })
 
-  it("shows a project lookup failure without offering empty-list project creation", () => {
+  it("shows project lookup failures in a design-system alert without offering project creation", () => {
     useQueryMock.mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -106,10 +102,13 @@ describe("ProjectSelector", () => {
 
     render(<ProjectSelector open onClose={vi.fn()} onSelect={vi.fn()} />)
 
-    expect(screen.getByRole("alert")).toHaveTextContent("Authentication required")
+    const alert = screen.getByRole("alert")
+    expect(alert).toHaveTextContent("Failed to load projects")
+    expect(alert).toHaveTextContent("Authentication required")
     expect(screen.queryByRole("button", { name: "Create project" })).not.toBeInTheDocument()
     expect(screen.queryByPlaceholderText("Enter project name")).not.toBeInTheDocument()
     expect(createProjectMock).not.toHaveBeenCalled()
+    expect(alert).toHaveAttribute("data-ds-component", "Alert")
   })
 
   it("refuses project creation while its authenticated owner is unavailable", async () => {

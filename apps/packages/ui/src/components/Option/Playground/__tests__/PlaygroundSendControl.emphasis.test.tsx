@@ -44,7 +44,7 @@ describe("PlaygroundSendControl emphasis", () => {
 
     const label = screen.getByText("Send")
     expect(label).not.toHaveClass("uppercase")
-    expect(label).toHaveClass("text-[13px]")
+    expect(label).toHaveClass("text-control")
   })
 
   it("dims Send while there is nothing to send and restores it once there is", () => {

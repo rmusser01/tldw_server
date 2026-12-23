@@ -196,11 +196,27 @@ async def consume_daily_cap(
                 "daily_reset_seconds": int(retry_after),
                 "daily_day_utc": day,
                 "daily_inserted": bool(result.inserted),
+                "daily_entry_id": result.entry_id,
             },
         )
     except _LEDGER_NONCRITICAL_EXCEPTIONS as exc:  # pragma: no cover - defensive
         logger.debug(f"RG daily caps: consume failed for {entity_scope}:{entity_value}:{category}: {exc}")
         return True, 0, {}
+
+
+async def discard_unpublished_daily_cap(
+    *, entity_scope: str, entity_value: str, category: str, units: int, op_id: str, day_utc: str, entry_id: int,
+) -> bool:
+    """Remove a provisional charge only when its row ID, operation identity and units still match."""
+    ledger = await _get_ledger()
+    if ledger is None or LedgerEntry is None:
+        return False
+    try:
+        entry = LedgerEntry(entity_scope, entity_value, category, units, op_id, datetime.now(timezone.utc))
+        return await ledger.discard_unpublished(entry, day_utc=day_utc, entry_id=entry_id)
+    except _LEDGER_NONCRITICAL_EXCEPTIONS as exc:
+        logger.debug("RG daily caps: could not cancel unpublished {} charge: {}", category, exc)
+        return False
 
 
 async def reconcile_daily_cap(

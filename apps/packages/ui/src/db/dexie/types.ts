@@ -188,6 +188,26 @@ export type SearchTokenRow = {
   history_id: string;
 };
 
+/** The six sampling settings Style owns; an empty object means the model default. */
+export type ChatStyleValues = {
+  temperature?: number;
+  topP?: number;
+  topK?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  repeatPenalty?: number;
+};
+
+/** What one chat keeps for its life: web search, model tools, instructions and style. */
+export type ChatToolStateRecord = {
+  history_id: string;
+  webSearch: boolean;
+  toolChoice: "none" | "auto" | "required";
+  instructions: { systemPrompt: string; templateId: string | null; selectedSystemPrompt: string | null };
+  style: ChatStyleValues;
+  updatedAt: number;
+};
+
 export type CompareState = {
   history_id: string;
   compareMode: boolean;
@@ -348,7 +368,13 @@ export type HistoryTurnRecovery = {
   model_id?: string;
 } & (
   | { persistence?: "client"; input_id: string; assistant_id: string }
-  | { persistence: "server"; input_id?: string; assistant_id?: string }
+  | {
+      persistence: "server"; input_id?: string; assistant_id?: string;
+      /** Credential-free observations, not server input or inference authority. */
+      logical_user_message_id?: string;
+      finalized_selection?: import("@/types/history-selection").HistorySelectionV1;
+      observed_result?: import("@/types/history-durable-turn").HistoryDurableResultReceiptV1;
+    }
 );
 
 export type HistoryBookmark = HistoryBookmarkScope & {

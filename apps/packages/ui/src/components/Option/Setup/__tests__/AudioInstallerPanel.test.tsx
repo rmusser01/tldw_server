@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import React from "react"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest"
 
 import { AudioInstallerPanel } from "../AudioInstallerPanel"
@@ -353,7 +353,36 @@ describe("AudioInstallerPanel", () => {
     expect(screen.getByText("completed")).toBeInTheDocument()
   })
 
-  it("runs verification and shows remediation details", async () => {
+  it("shows install issues as a list in a design-system alert", async () => {
+    mocks.bgRequest.mockImplementation((init: { path: string }) => {
+      if (String(init.path).includes("/audio/recommendations")) {
+        return Promise.resolve(createResponse(recommendationPayload))
+      }
+      if (String(init.path).includes("/install-status")) {
+        return Promise.resolve(
+          createResponse({
+            status: "failed",
+            steps: [],
+            errors: ["Model download failed.", "Not enough free disk space."]
+          })
+        )
+      }
+      throw new Error(`Unexpected request: ${init.path}`)
+    })
+
+    render(<AudioInstallerPanel />)
+
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Installer issues")
+    const list = within(alert).getByRole("list")
+    expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Model download failed.",
+      "Not enough free disk space."
+    ])
+    expect(alert).toHaveAttribute("data-ds-component", "Alert")
+  })
+
+  it("runs verification and shows a remediation list in a design-system alert", async () => {
     mocks.bgRequest.mockImplementation((init: { path: string; method?: string; body?: string }) => {
       const target = String(init.path)
       if (target.includes("/audio/recommendations")) {
@@ -379,7 +408,8 @@ describe("AudioInstallerPanel", () => {
                 code: "espeak_ng",
                 action: "safe_rerun",
                 message: "Install eSpeak NG before relying on Kokoro."
-              }
+              },
+              "Run verification again after installing requirements."
             ]
           })
         )
@@ -403,7 +433,14 @@ describe("AudioInstallerPanel", () => {
 
     expect(await screen.findByText("Verification result")).toBeInTheDocument()
     expect(await screen.findByText("partial")).toBeInTheDocument()
-    expect(await screen.findByText("Install eSpeak NG before relying on Kokoro.")).toBeInTheDocument()
+    const alert = screen.getByRole("alert")
+    expect(alert).toHaveTextContent("Remediation")
+    const list = within(alert).getByRole("list")
+    expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Install eSpeak NG before relying on Kokoro.",
+      "Run verification again after installing requirements."
+    ])
+    expect(alert).toHaveAttribute("data-ds-component", "Alert")
   })
 
   it("renders curated tts choices and submits the selected choice", async () => {
@@ -491,12 +528,21 @@ describe("AudioInstallerPanel", () => {
     fireEvent.click(screen.getByRole("radio", { name: "KittenTTS" }))
     fireEvent.click(screen.getByRole("button", { name: "Run verification" }))
 
-    expect(await screen.findByText("Installer request failed")).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Installer request failed")
+    expect(alert).toHaveTextContent("Request failed: 500")
+    expect(alert).toHaveAttribute("data-ds-component", "Alert")
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }))
 
     await waitFor(() => {
+      expect(screen.queryByText("Installer request failed")).not.toBeInTheDocument()
       expect(screen.getByRole("radio", { name: "KittenTTS" })).toBeChecked()
     })
+    expect(
+      mocks.bgRequest.mock.calls.filter(
+        ([init]) => init.path === "/api/v1/setup/admin/audio/recommendations"
+      )
+    ).toHaveLength(2)
   })
 
   it("shows an admin-only message when access is forbidden", async () => {
@@ -509,10 +555,11 @@ describe("AudioInstallerPanel", () => {
 
     render(<AudioInstallerPanel />)
 
-    expect(
-      await screen.findByText("Audio model installation requires server admin access.")
-    ).toBeInTheDocument()
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Admin access required")
+    expect(alert).toHaveTextContent("Audio model installation requires server admin access.")
     expect(screen.queryByRole("button", { name: /Provision bundle/ })).not.toBeInTheDocument()
+    expect(alert).toHaveAttribute("data-ds-component", "Alert")
   })
 
   it("shows an unavailable message when the admin installer endpoint is missing", async () => {
@@ -525,8 +572,10 @@ describe("AudioInstallerPanel", () => {
 
     render(<AudioInstallerPanel />)
 
-    expect(
-      await screen.findByText("This server does not expose the admin audio installer yet.")
-    ).toBeInTheDocument()
+    const alert = await screen.findByRole("alert")
+    expect(alert).toHaveTextContent("Audio installer unavailable")
+    expect(alert).toHaveTextContent("This server does not expose the admin audio installer yet.")
+    expect(screen.queryByRole("button", { name: /Provision bundle/ })).not.toBeInTheDocument()
+    expect(alert).toHaveAttribute("data-ds-component", "Alert")
   })
 })

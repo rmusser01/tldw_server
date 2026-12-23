@@ -8,6 +8,7 @@ import {
   resolveBuildProfile,
 } from "../../scripts/resolve-build-profile.mjs"
 import { validateNetworkingConfig } from "./validate-networking-config.mjs"
+import { prepareAudioMass } from "./prepare-audiomass.mjs"
 
 // Quickstart builds on main intentionally default to loopback so the local
 // "user-ready" artifact still works against the standard bundled backend path.
@@ -76,6 +77,7 @@ export async function runBuildWithProfile({
   })
   const shapedEnv = shapeWebuiBuildEnv(profile, env)
   const { command, args } = getNextBuildCommand(bundler)
+  await prepareAudioMass(cwd)
   execFileSync(command, args, {
     cwd,
     env: shapedEnv,

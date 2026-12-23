@@ -360,7 +360,7 @@ export function useMediaReviewActions(s: MediaReviewState): MediaReviewActions &
     const selectionToRestore = [...selectedIds]
     const focusToRestore = focusedId
     const activeElement = document.activeElement as HTMLElement | null
-    const activeResultRow = activeElement?.closest<HTMLElement>("[data-media-id][role='button']")
+    const activeResultRow = activeElement?.closest<HTMLElement>("[data-media-id]")
     const activeResultRowId = activeResultRow?.dataset.mediaId ?? null
     const restoreFocusId =
       activeResultRowId ??
@@ -395,10 +395,10 @@ export function useMediaReviewActions(s: MediaReviewState): MediaReviewActions &
                 typeof CSS !== "undefined" && typeof CSS.escape === "function"
                   ? CSS.escape(String(focusId))
                   : String(focusId).replace(/["\\]/g, "\\$&")
-              const row = container.querySelector<HTMLElement>(
-                `[data-media-id="${selectorValue}"][role="button"]`
+              const previewButton = container.querySelector<HTMLElement>(
+                `[data-media-id="${selectorValue}"] [data-result-preview]`
               )
-              if (row) row.focus()
+              if (previewButton) previewButton.focus()
             }, 140)
             message.success(t('mediaPage.selectionRestored', 'Selection restored'))
           }}

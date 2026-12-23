@@ -10,9 +10,38 @@ Stdlib only. An unset slot raises ``UnboundLocalError``, as the local it replace
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict, TypeVar
+
+if TYPE_CHECKING:
+    from pathlib import Path
+    from types import TracebackType
+
+    from fastapi import HTTPException
+    from starlette.responses import StreamingResponse
+
+    from tldw_Server_API.app.core.Audit.unified_audit_service import AuditContext
+    from tldw_Server_API.app.core.Chat.chat_metrics import ChatMetricsCollector
+    from tldw_Server_API.app.core.Chat.chat_request_schemas import ChatCompletionRequest
+    from tldw_Server_API.app.core.Chat.completion_execution import _StreamingBillingRecorder
+    from tldw_Server_API.app.core.Chat.conversation_scope import ConversationScopeParams
+    from tldw_Server_API.app.core.Chat.history_selection_schemas import HistorySelectionV1
+    from tldw_Server_API.app.core.Chat.prompt_cost_guardrails import PromptCostGuardrailDecision
+    from tldw_Server_API.app.core.Chat.provider_manager import ProviderManager
+    from tldw_Server_API.app.core.Chat.request_queue import QueueStreamChannel, RateLimitedQueue
+    from tldw_Server_API.app.core.Chat.response_processor import NonStreamChoice
+    from tldw_Server_API.app.core.LLM_Calls.routing.models import RoutingDecision
+    from tldw_Server_API.app.core.Moderation.models import ModerationPolicy
+    from tldw_Server_API.app.core.Moderation.moderation_service import ModerationService
+    from tldw_Server_API.app.core.Moderation.supervised_policy import GuardianModerationProxy, SupervisedPolicyEngine
+    from tldw_Server_API.app.core.Monitoring.self_monitoring_service import SelfMonitoringService
+    from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (
+        ProviderCallCredentials,
+        ProviderCredentialRuntime,
+    )
+    from tldw_Server_API.app.core.Streaming.streams import SSEStream
 
 PARAMS: tuple[str, ...] = (
     "current_loop",
@@ -45,6 +74,9 @@ PARAMS: tuple[str, ...] = (
     "self_monitoring_service",
     "assistant_parent_message_id",
     "continuation_metadata",
+    "selected_durable_text_only",
+    "on_projection_rejected",
+    "normalize_string_response",
     "estimated_request_tokens",
 )
 
@@ -84,6 +116,40 @@ LOCALS: tuple[str, ...] = (
 
 class NonStreamCall:
     """The state of one non-streaming chat call: one slot per name, no defaults."""
+
+    cleaned_args: dict[str, Any]
+    selected_provider: str
+    model: str
+    assistant_message_id: str | None
+    bounded_error: BaseException
+    content_text_for_usage: str
+    content_to_save: object
+    defer_structured_persistence: bool
+    encoded_payload: dict[str, Any]
+    fallback_provider: str | None
+    first_choice: NonStreamChoice | None
+    first_turn_function_call: dict[str, Any] | None
+    first_turn_tool_calls: list[dict[str, Any]] | None
+    function_call_to_save: dict[str, Any] | None
+    llm_response: object
+    llm_start_time: float
+    metrics_recorded: bool
+    normalized_continuation_metadata: dict[str, Any] | None
+    pending_assistant_payload: dict[str, Any] | None
+    pending_tool_messages: list[dict[str, Any]]
+    processed_choices: list[NonStreamChoice]
+    prompt_guardrail_decision: PromptCostGuardrailDecision | None
+    provider_failure_type: str | None
+    provider_use_lock: asyncio.Lock
+    provider_use_recorded: bool
+    queue_enabled: bool
+    queue_failure_recorded: bool
+    queue_for_exec: RateLimitedQueue | None
+    run_first_metric_context: dict[str, Any] | None
+    structured_metadata: dict[str, Any] | None
+    tool_auto_continue_meta: dict[str, bool] | None
+    tool_calls_to_save: list[dict[str, Any]] | None
+    tool_execution_payload: list[dict[str, Any]] | None
 
     PARAMS = PARAMS
     LOCALS = LOCALS
@@ -142,7 +208,9 @@ STREAM_PARAMS: tuple[str, ...] = (
     "provider_factory_timeout",
     "native_persistence",
     "forward_usage_chunk",
+    "on_usage_claimed",
     "estimated_request_tokens",
+    "visual_turn",
 )
 
 STREAM_LOCALS: tuple[str, ...] = (
@@ -184,6 +252,7 @@ STREAM_LOCALS: tuple[str, ...] = (
     "stream_metrics_recorded",
     "stream_mod_state",
     "stream_usage_recorded",
+    "stream_usage_done",
     "streaming_generator",
     "usage_credential_source",
 )
@@ -191,6 +260,53 @@ STREAM_LOCALS: tuple[str, ...] = (
 
 class StreamCall:
     """The state of one streaming chat call: one slot per name, no defaults."""
+
+    cleaned_args: dict[str, Any]
+    selected_provider: str
+    model: str
+    llm_call_func: Callable[[], object]
+    queue_request_id: str | None
+    _fallback_stream_ok: bool
+    capture_moonshot_reasoning: bool
+    chunk_seq: int
+    clean_success_lock: asyncio.Lock
+    clean_success_recorded: bool
+    client_moonshot_history: bool
+    done_seen: bool
+    eff_policy: ModerationPolicy
+    error_payload: dict[str, Any]
+    factory_budget_seconds: float
+    fallback_provider: str | None
+    keep_partial_replies: bool
+    llm_start_time: float
+    loop_compat_enabled: bool
+    loop_compat_run_id: str
+    mandatory_moderation_audit_tasks: list[asyncio.Task[Any]]
+    moderation: ModerationService
+    normalized_continuation_metadata: dict[str, Any] | None
+    provider_factory_deadline: float | None
+    provider_output_lock: asyncio.Lock
+    provider_output_recorded: bool
+    queue_for_exec: RateLimitedQueue | None
+    queue_future: asyncio.Future[Any] | None
+    raw_stream_iter: AsyncIterator[str] | Iterator[str] | None
+    refreshed_args: dict[str, Any]
+    refreshed_model: str | None
+    req_user_id: str | int | None
+    response: StreamingResponse
+    run_first_metric_context: dict[str, Any] | None
+    sse_stream: SSEStream
+    stream_buffer_limit: int
+    stream_channel: QueueStreamChannel
+    stream_failure_recorded: bool
+    stream_holdback: str
+    stream_id: str
+    stream_metrics_recorded: bool
+    stream_mod_state: dict[str, Any]
+    stream_usage_recorded: bool
+    stream_usage_done: asyncio.Future[None] | None
+    streaming_generator: AsyncGenerator[str, None]
+    usage_credential_source: str | None
 
     PARAMS = STREAM_PARAMS
     LOCALS = STREAM_LOCALS
@@ -216,11 +332,7 @@ CHAT_COMPLETION_PARAMS: tuple[str, ...] = (
     "scope_type",
     "workspace_id",
     "chat_db",
-    "routing_decision_store",
     "current_user",
-    "Authorization",
-    "Token",
-    "X_API_KEY",
     "audit_service",
     "usage_log",
     "billing_org_id",
@@ -243,7 +355,6 @@ CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
     "_rg_handle_id",
     "_self_mon_service",
     "_supervised_engine",
-    "_test_mode_flag",
     "_track_request_cm",
     "active_credential",
     "allow_provider_fallback_for_request",
@@ -299,6 +410,7 @@ CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
     "provider_auth_is_resolved",
     "provider_manager",
     "provider_requires_api_key",
+    "raw_api_provider_input",
     "raw_model_input",
     "rebuild_call_params_for_provider",
     "refreshed_args",
@@ -308,8 +420,10 @@ CHAT_COMPLETION_LOCALS: tuple[str, ...] = (
     "request_model_was_explicit",
     "rg_finalized",
     "routing_decision",
+    "selected_durable",
     "selected_model",
     "selected_provider",
+    "selected_request_digest",
     "should_persist",
     "should_record_persona_telemetry",
     "stream_attempt_index",
@@ -346,12 +460,128 @@ CHAT_COMPLETION_CLOSURE_SLOTS: tuple[str, ...] = (
 )
 
 
+if TYPE_CHECKING:
+    _T = TypeVar("_T")
+
+    class _PreflightBudget(Protocol):
+        async def __call__(self, awaitable: Awaitable[_T]) -> _T: ...
+
+    class _CompletionBilling(_StreamingBillingRecorder, Protocol):
+        async def __aexit__(
+            self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: TracebackType | None,
+        ) -> None: ...
+
+    class _ActiveCredential(TypedDict):
+        provider: str
+        handle: ProviderCallCredentials
+
+
 class ChatCompletionCall:
     """The state of one ``create_chat_completion`` call (TASK-13950.26 PR F): one slot per name, no defaults.
 
     The handler reads and writes them as ``state.<name>``. ``ChatCompletionCall()`` starts empty; the handler's
-    prologue builds it with ``from_call_locals(locals())``, which sets only the parameters.
+    prologue builds it with ``from_call_locals(locals())``, which copies only parameters read by the pipeline.
     """
+
+    _active_provider_uses_openai_oauth: Callable[[], bool]
+    _await_in_stream_preflight_budget: _PreflightBudget
+    _billing_enforcer: _CompletionBilling | None
+    _billing_enforcer_entered: bool
+    _dep_user_id: str | None
+    _estimated_request_tokens: int
+    _execute_stream_response: Callable[[Callable[[], object], dict[str, Any], int], Awaitable[StreamingResponse]]
+    _get_moderation_with_guardian: Callable[[], ModerationService | GuardianModerationProxy]
+    _is_auth_401_error: Callable[[BaseException], bool]
+    _mark_provider_used: Callable[[str], Awaitable[bool]]
+    _on_stream_full_reply_for_persona_telemetry: Callable[[str], Awaitable[None]]
+    _record_openai_oauth_retry: Callable[[str], None]
+    _rg_handle_id: str | None
+    _self_mon_service: SelfMonitoringService | None
+    _supervised_engine: SupervisedPolicyEngine | None
+    _track_request_cm: contextlib.AbstractAsyncContextManager[object]
+    analyzed_source_sha256: str | None
+    client_id: str
+    credential_runtime: ProviderCredentialRuntime
+    current_loop: asyncio.AbstractEventLoop
+    enforce_image_size: bool
+    explicit_model_requested: bool
+    explicit_provider_requested: bool
+    max_image_bytes: int | None
+    media_analysis_id: int | None
+    metrics: ChatMetricsCollector
+    raw_model_input: str | None
+    request_id: str
+    routing_decision: RoutingDecision | None
+    strict_model_selection: bool
+    user_base_dir: Path | None
+    active_credential: _ActiveCredential
+    app_config_override: dict[str, Any] | None
+    assistant_context: dict[str, Any] | None
+    assistant_parent_message_id: str | None
+    attempted_providers: list[str]
+    character_card_for_context: dict[str, Any] | None
+    character_db_id_for_context: int | None
+    chat_macro_intent: dict[str, Any] | None
+    cleaned_args: dict[str, Any]
+    completion_save_message: Callable[..., Awaitable[str | None]]
+    context: AuditContext | None
+    continuation_meta: dict[str, Any] | None
+    continuation_runtime: dict[str, Any]
+    conversation_scope: ConversationScopeParams
+    credential_handle: ProviderCallCredentials
+    credential_handles: dict[str, ProviderCallCredentials]
+    credential_runtime_owned_by_stream: bool
+    existing_input_selection: dict[str, Any] | None
+    final_conversation_id: str | None
+    final_system_message: str | None
+    history_admission: dict[str, Any] | None
+    initial_provider: str
+    input_moderation_chat_type: str | None
+    llm_call_func: Callable[[], object]
+    model: str | None
+    native_history_selection: HistorySelectionV1 | None
+    native_stream_failure: HTTPException | None
+    oauth_retry_state: dict[str, bool]
+    output_moderation_chat_type: str | None
+    override_error: dict[str, str] | None
+    persona_alias_used: bool
+    persona_budget_adjustment_reason: str | None
+    persona_budget_auto_adjusted: bool
+    persona_budget_tokens_used: int
+    persona_debug_meta: dict[str, Any] | None
+    persona_debug_requested: bool
+    persona_selected_exemplars: list[dict[str, Any]]
+    primed_chunks: tuple[object, ...]
+    provider: str
+    provider_api_key: str | None
+    provider_auth_is_resolved: Callable[..., bool]
+    provider_manager: ProviderManager | None
+    provider_requires_api_key: Callable[[str], bool]
+    rebuild_call_params_for_provider: Callable[..., Coroutine[Any, Any, tuple[dict[str, Any], str | None]]]
+    refreshed_args: dict[str, Any]
+    refreshed_model: str | None
+    request_json: str
+    request_model_was_explicit: bool
+    selected_model: str | None
+    selected_provider: str
+    should_persist: bool
+    should_record_persona_telemetry: bool
+    stream_attempt_index: int
+    stream_error_state: dict[str, Any]
+    stream_response: StreamingResponse
+    system_message_id: str | None
+    target_api_provider: str
+    telemetry_assistant_id: str
+    telemetry_assistant_kind: str
+    templated_llm_payload: list[dict[str, Any]]
+    trusted_terminal_local_response: bool
+    user_id: str
+    validation_request_data: ChatCompletionRequest
+    selected_durable: bool
+    selected_request_digest: str | None
+    allow_provider_fallback_for_request: bool
+    raw_api_provider_input: str | None
+    rg_finalized: bool
 
     PARAMS = CHAT_COMPLETION_PARAMS
     LOCALS = CHAT_COMPLETION_LOCALS
@@ -359,7 +589,7 @@ class ChatCompletionCall:
 
     @classmethod
     def from_call_locals(cls, values: Mapping[str, Any], /) -> ChatCompletionCall:
-        """Build the state from the handler's ``locals()``, taken as its first statement (parameters only)."""
+        """Copy the pipeline's parameters from the handler's initial ``locals()``."""
         self = cls()
         for name in CHAT_COMPLETION_PARAMS:
             setattr(self, name, values[name])

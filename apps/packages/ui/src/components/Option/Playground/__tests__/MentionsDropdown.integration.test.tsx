@@ -1,47 +1,46 @@
 // @vitest-environment jsdom
 import React from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import { MentionsDropdown } from "../MentionsDropdown"
-import type { TabInfo } from "~/hooks/useTabMentions"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (_key: string, fallback?: string) => fallback || _key
+    t: (key: string, fallback?: string | { count: number; defaultValue: string }) =>
+      typeof fallback === "string"
+        ? fallback
+        : (fallback?.defaultValue ?? key).replace("{{count}}", String(fallback?.count))
   })
 }))
 
-const createTabs = (): TabInfo[] => [
+const groupedTabs = [
   {
-    id: 1,
-    title: "Design doc",
-    url: "https://docs.example.com/design"
+    category: "docs.example.com",
+    items: [
+      { id: 1, title: "Design doc", url: "https://docs.example.com/design" },
+      { id: 3, title: "Release notes", url: "https://docs.example.com/release" }
+    ]
   },
   {
-    id: 2,
-    title: "API reference",
-    url: "https://api.example.com/reference"
-  },
-  {
-    id: 3,
-    title: "Release notes",
-    url: "https://docs.example.com/release"
+    category: "api.example.com",
+    items: [
+      { id: 2, title: "API reference", url: "https://api.example.com/reference" }
+    ]
   }
 ]
 
 const renderDropdown = (
   overrides: Partial<React.ComponentProps<typeof MentionsDropdown>> = {}
 ) => {
-  const textarea = document.createElement("textarea")
-  document.body.appendChild(textarea)
-  const textareaRef = { current: textarea } as React.RefObject<HTMLTextAreaElement>
   const props: React.ComponentProps<typeof MentionsDropdown> = {
     show: true,
-    tabs: createTabs(),
+    groupedTabs,
+    activeIndex: 0,
+    listboxId: "tab-options",
     mentionPosition: { start: 0, end: 3, query: "doc" },
     onSelectTab: vi.fn(),
+    onActiveIndexChange: vi.fn(),
     onClose: vi.fn(),
-    textareaRef,
     refetchTabs: vi.fn().mockResolvedValue(undefined),
     onMentionsOpen: vi.fn().mockResolvedValue(undefined),
     ...overrides
@@ -51,35 +50,28 @@ const renderDropdown = (
 }
 
 describe("MentionsDropdown integration", () => {
-  it("groups tabs by hostname category and renders listbox semantics", () => {
+  it("renders named hostname groups without controls inside the listbox", () => {
     renderDropdown()
 
-    expect(screen.getByRole("listbox", { name: "Tab mention suggestions" })).toBeInTheDocument()
-    expect(screen.getByTestId("mentions-category-docs.example.com")).toBeInTheDocument()
-    expect(screen.getByTestId("mentions-category-api.example.com")).toBeInTheDocument()
+    const listbox = screen.getByRole("listbox", { name: "Tab mention suggestions" })
+    expect(listbox).toHaveAttribute("id", "tab-options")
+    const docs = within(listbox).getByRole("group", { name: "docs.example.com" })
+    expect(within(docs).getAllByRole("option")).toHaveLength(2)
+    const api = within(listbox).getByRole("group", { name: "api.example.com" })
+    expect(within(api).getByRole("option", { name: "API reference" })).toHaveAttribute(
+      "id", "tab-options-option-2"
+    )
+    expect(within(listbox).queryByRole("button")).toBeNull()
   })
 
-  it("uses grouped render order for keyboard selection and supports escape close", () => {
-    const onSelectTab = vi.fn()
-    const onClose = vi.fn()
-    renderDropdown({ onSelectTab, onClose })
-
-    fireEvent.keyDown(document, { key: "ArrowDown" })
-    fireEvent.keyDown(document, { key: "Enter" })
-
-    expect(onSelectTab).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 3, title: "Release notes" })
-    )
-
-    fireEvent.keyDown(document, { key: "ArrowDown" })
-    fireEvent.keyDown(document, { key: "Enter" })
-
-    expect(onSelectTab).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ id: 2, title: "API reference" })
-    )
-
-    fireEvent.keyDown(document, { key: "Escape" })
-    expect(onClose).toHaveBeenCalledTimes(1)
+  it("keeps tab options out of the tab order and handles pointer selection", () => {
+    const { props } = renderDropdown()
+    const option = screen.getByRole("option", { name: "Release notes" })
+    expect(option).not.toHaveAttribute("tabindex")
+    expect(fireEvent.mouseDown(option)).toBe(false)
+    fireEvent.mouseEnter(option)
+    expect(props.onActiveIndexChange).toHaveBeenCalledWith(1)
+    fireEvent.click(option)
+    expect(props.onSelectTab).toHaveBeenCalledWith(groupedTabs[0].items[1])
   })
 })
