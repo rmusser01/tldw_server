@@ -157,7 +157,7 @@ def test_command_admission_authorizes_redacted_arguments_and_checks_injection(
     from tldw_Server_API.app.core.Chat import completion_admission
 
     monkeypatch.setenv("CHAT_COMMANDS_ENABLED", "1")
-    monkeypatch.setattr(command_router, "_buckets", {})
+    monkeypatch.setattr(command_router, "_buckets", command_router.UserCommandBuckets())
     monkeypatch.setattr(command_router, "_global_buckets", {})
     authorize = Mock(wraps=command_router.authorize_command)
     monkeypatch.setattr(command_router, "authorize_command", authorize)

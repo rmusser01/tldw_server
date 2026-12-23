@@ -101,8 +101,15 @@ export const getSourceHealthCategory = (
   if (isSourcePaused(source)) return "paused"
   if (!source.active) return "inactive"
   const visual = getSourceStatusVisual(source.status, source.active)
+  const normalized = normalizeStatus(source.status ?? "")
+  const isQuietDeferral =
+    (source.consec_errors ?? 0) === 0 &&
+    (normalized.startsWith("not modified") || normalized.startsWith("304") || normalized === "deferred")
   const hasFutureBackoff =
     typeof source.defer_until === "string" && Date.parse(source.defer_until) > Date.now()
+  if (isQuietDeferral) {
+    return "healthy"
+  }
   if (
     visual.color === "red" ||
     visual.color === "gold" ||

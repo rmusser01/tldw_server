@@ -18,6 +18,7 @@ from mcp_unified.interfaces.storage import (
     ExternalRegistryStore,
     ExternalRegistryStoreUnavailableError,
     ExternalServerAlreadyExistsError,
+    GatewayPatchConflictError,
 )
 from mcp_unified.storage.models import AuditEvent, ExternalServerDefinition
 
@@ -38,7 +39,7 @@ _PATCH_FIELDS = frozenset(
         "auto_start",
     }
 )
-_TEXT_LIST_FIELDS = ("command", "env_allowlist", "credential_slots")
+_TEXT_LIST_FIELDS = ("env_allowlist", "credential_slots")
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,7 +259,19 @@ class GatewayExternalRegistryManager:
             deep=True,
         )
         try:
-            stored = await self.external_registry_store.update_server(updated)
+            stored = await self.external_registry_store.update_server(updated, expected=server)
+        except GatewayPatchConflictError as exc:
+            await self._audit_expected_failure(
+                "external_server.patch_failed",
+                reason_code="external_server_patch_conflict",
+                server_id=normalized_server_id,
+                target_id=normalized_server_id,
+            )
+            raise self._error(
+                "External server changed during patch. Reload and retry.",
+                reason_code="external_server_patch_conflict",
+                server_id=normalized_server_id,
+            ) from exc
         except ExternalRegistryStoreUnavailableError as exc:
             await self._audit_expected_failure(
                 "external_server.patch_failed",
@@ -532,10 +545,15 @@ class GatewayExternalRegistryManager:
         self,
         server: ExternalServerDefinition,
     ) -> ExternalServerDefinition:
-        updates = {
+        updates: dict[str, Any] = {
             field: self._normalize_text_list(getattr(server, field))
             for field in _TEXT_LIST_FIELDS
         }
+        updates["command"] = (
+            [server.command[0].strip(), *server.command[1:]]
+            if server.command
+            else []
+        )
         return server.model_copy(update=updates, deep=True)
 
     @staticmethod

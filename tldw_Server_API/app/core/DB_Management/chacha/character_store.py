@@ -337,6 +337,16 @@ class CharacterStore:
             logger.error(f"Database error fetching character card IDs {normalized_ids}: {e}")
             raise
 
+    def active_id_by_name(self, name: str) -> int | None:
+        """Resolve a live owner's card without loading image, text or JSON fields."""
+        owner_filter, owner_params = self._owner_filter()
+        row = self._db.execute_query(
+            "SELECT id FROM character_cards WHERE name = ? AND deleted = ?" + owner_filter,  # nosec B608 - fixed owner predicate
+            (name, self._deleted_value(False), *owner_params),
+            read_only=True,
+        ).fetchone()
+        return int(row["id"]) if row else None
+
     def get_character_card_by_name(self, name: str, *, include_deleted: bool = False) -> dict[str, Any] | None:
         """
         Retrieve a specific character card by its unique name.
@@ -1071,7 +1081,9 @@ class CharacterStore:
                     f"client-expected version {expected_version} to final DB version "
                     f"{next_version_val}. {log_msg_fields_updated}"
                 )
-                return True
+            if "name" in card_data:
+                self._db.default_character_state.invalidate(character_id)
+            return True
 
         except sqlite3.IntegrityError as e:
             if "UNIQUE constraint failed: character_cards.name" in str(e):
@@ -1261,7 +1273,8 @@ class CharacterStore:
                     f"Soft-deleted character card ID {character_id} "
                     f"(was version {expected_version}), new version {next_version_val}."
                 )
-                return True
+            self._db.default_character_state.invalidate(character_id)
+            return True
         except ConflictError:
             raise
         except BackendDatabaseError as e:

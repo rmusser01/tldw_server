@@ -6,13 +6,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 import pytest
-
 from mcp_unified.gateway.credential_grants import (
     GatewayCredentialGrantManagementError,
     GatewayCredentialGrantManager,
 )
 from mcp_unified.gateway.external_registry import GatewayStoreMetadata
-from mcp_unified.interfaces.storage import CredentialGrantAlreadyExistsError
+from mcp_unified.interfaces.storage import CredentialGrantAlreadyExistsError, GatewayPatchConflictError
 from mcp_unified.profiles.models import MCPProfile
 from mcp_unified.profiles.store import InMemoryProfileStore
 from mcp_unified.storage.models import (
@@ -59,7 +58,11 @@ class _InMemoryCredentialGrantStore:
         self._grants[grant.id] = grant.model_copy(deep=True)
         return grant.model_copy(deep=True)
 
-    async def upsert_grant(self, grant: CredentialGrant) -> CredentialGrant:
+    async def upsert_grant(
+        self, grant: CredentialGrant, *, expected: CredentialGrant | None = None
+    ) -> CredentialGrant:
+        if expected is not None and self._grants.get(grant.id) != expected:
+            raise GatewayPatchConflictError(grant.id)
         self._grants[grant.id] = grant.model_copy(deep=True)
         return grant.model_copy(deep=True)
 

@@ -293,8 +293,10 @@ def test_preview_scopes_history_and_does_not_create_alerts(client_with_user):
     assert "Emergency" in result["examples"][0]["snippet"]
     limited = client.post(url, json={**draft, "source_constraints": {"source_tags": ["other"]}})
     assert limited.json()["eligible"] == 0
-    exact = client.post(url, json={**draft, "match_mode": "exact", "pattern": result["examples"][0]["title"]})
-    assert exact.json()["matched"] == 0
+    exact_title = client.post(url, json={**draft, "match_mode": "exact", "pattern": result["examples"][0]["title"]})
+    assert exact_title.json()["matched"] == 1
+    exact_partial = client.post(url, json={**draft, "match_mode": "exact", "pattern": "emerg"})
+    assert exact_partial.json()["matched"] == 0
     invalid = client.post(url, json={**draft, "match_mode": "regex", "pattern": "("})
     assert invalid.status_code == 400
     assert client.get(f"{base}/content-alert-rules").json()["total"] == 1
