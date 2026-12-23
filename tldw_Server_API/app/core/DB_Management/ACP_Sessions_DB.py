@@ -1483,6 +1483,43 @@ class ACPSessionsDB:
         )
         return expired
 
+    def apply_macro_expiry_projection(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        now: datetime,
+        retention_seconds: int,
+    ) -> list[dict[str, Any]]:
+        """Annotate macro origin without N+1 on unlinked rows and project expired metadata."""
+        if not rows:
+            return rows
+        conn = self._get_conn()
+        for row in rows:
+            sid = str(row.get("session_id") or "")
+            has_origin = bool(
+                row.get("has_macro_origin")
+                or row.get("linked_run_id")
+                or row.get("linked_root_session_id")
+            )
+            if not has_origin and sid and (row.get("forked_from") or row.get("ancestry_chain_json")):
+                has_origin = self._has_macro_origin_in_conn(conn, sid)
+            row["has_macro_origin"] = has_origin
+            if not has_origin:
+                continue
+            if row.get("linked_history_status") == "expired":
+                row["message_count"] = 0
+                continue
+            _, expired = _linked_anchor_expired_seconds(
+                row.get("linked_conversation_activity_at"),
+                row.get("created_at"),
+                now=now,
+                retention_seconds=retention_seconds,
+            )
+            if expired:
+                row["linked_history_status"] = "expired"
+                row["message_count"] = 0
+        return rows
+
     def read_session_with_messages(
         self,
         session_id: str,

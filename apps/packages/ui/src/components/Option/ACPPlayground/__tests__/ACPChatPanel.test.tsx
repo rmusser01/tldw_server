@@ -145,4 +145,39 @@ describe("ACPChatPanel", () => {
     expect(screen.getByRole("textbox")).toBeDisabled()
     expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull()
   })
+
+  it("blocks input while pendingPromptState is non-idle and keeps draft when sendPrompt returns false", () => {
+    useACPSessionsStore.getState().createSession({ cwd: "/tmp/project" })
+    const sendPrompt = vi.fn().mockReturnValue(false)
+
+    const { rerender } = render(
+      <ACPChatPanel
+        state="connected"
+        isConnected={true}
+        updates={[]}
+        connect={vi.fn().mockResolvedValue(undefined)}
+        sendPrompt={sendPrompt}
+        cancel={vi.fn()}
+        pendingPromptState="pending"
+      />
+    )
+    expect(screen.getByRole("textbox")).toBeDisabled()
+
+    rerender(
+      <ACPChatPanel
+        state="connected"
+        isConnected={true}
+        updates={[]}
+        connect={vi.fn().mockResolvedValue(undefined)}
+        sendPrompt={sendPrompt}
+        cancel={vi.fn()}
+        pendingPromptState="idle"
+      />
+    )
+    const textbox = screen.getByRole("textbox")
+    fireEvent.change(textbox, { target: { value: "Keep this draft" } })
+    fireEvent.keyDown(textbox, { key: "Enter", code: "Enter" })
+    expect(sendPrompt).toHaveBeenCalledTimes(1)
+    expect(textbox).toHaveValue("Keep this draft")
+  })
 })

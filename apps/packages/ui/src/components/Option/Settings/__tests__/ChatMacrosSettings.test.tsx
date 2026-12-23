@@ -592,4 +592,21 @@ describe("ChatMacrosSettings", () => {
     )
     expect(toggle).toHaveAttribute("aria-checked", "true")
   })
+
+  it("shows retention settings save error on the Macros tab", async () => {
+    const user = userEvent.setup()
+    mocks.updateChatMacroSettings.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      error: "Retention save failed"
+    })
+    render(<ChatMacrosSettings />)
+
+    const toggle = await screen.findByRole("switch", {
+      name: /Retain ACP scratch branches by default/i
+    })
+    await user.click(toggle)
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Retention save failed")
+  })
 })

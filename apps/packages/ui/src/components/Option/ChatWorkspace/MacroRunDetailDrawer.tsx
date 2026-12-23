@@ -84,12 +84,22 @@ const branchTitle = (branch: ChatMacroBranchSummary): string =>
 const hasACPChild = (branch: ChatMacroBranchSummary): boolean =>
   Boolean(branch.acp_latest_session_id || branch.acp_child_session_id)
 
-const canRenderOpenInACP = (runStatus: string, branch: ChatMacroBranchSummary): boolean => {
+const canRenderOpenInACP = (
+  runStatus: string,
+  branch: ChatMacroBranchSummary,
+  actionState: BranchActionState
+): boolean => {
   if (!TERMINAL_RUN_STATUSES.has(runStatus)) return false
   if (branch.execution_strategy === "chat_native") return false
   if (!hasACPChild(branch)) return false
   if (!branch.acp_history_status || branch.acp_history_status === "none") return false
-  return Boolean(branch.permitted_actions?.includes("open_acp"))
+  return (
+    Boolean(branch.permitted_actions?.includes("open_acp"))
+    || isBranchOpenUnsafe(branch)
+    || actionState.status === "submitting"
+    || actionState.status === "polling"
+    || actionState.status === "uncertain_error"
+  )
 }
 
 const isBranchOpenUnsafe = (branch: ChatMacroBranchSummary): boolean =>
@@ -174,23 +184,26 @@ export const MacroRunDetailDrawer = ({
 }: MacroRunDetailDrawerProps) => {
   const inRouter = useInRouterContext()
   const navigateRef = React.useRef<((path: string) => void) | null>(null)
-  const { ownerKey, serverScopeKey, isCurrent } = useVerifiedChatOwner({})
-  const ownerSnapshot = ownerKey || serverScopeKey
-    ? `${ownerKey ?? ""}::${serverScopeKey ?? ""}`
-    : null
-  const ownerSnapshotRef = React.useRef<string | null>(ownerSnapshot)
-  const establishedOwnerRef = React.useRef<string | null>(ownerSnapshot)
-
   const [detail, setDetail] = React.useState<ChatMacroRunDetailResponse | null>(null)
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [branchActions, setBranchActions] = React.useState<Record<string, BranchActionState>>({})
+  const [ownerRevision, setOwnerRevision] = React.useState(0)
 
   const branchActionsRef = React.useRef<Record<string, BranchActionState>>({})
   const pollTimersRef = React.useRef<Record<string, ReturnType<typeof setTimeout>>>({})
   const pollAttemptsRef = React.useRef<Record<string, number>>({})
   const actionEpochRef = React.useRef(0)
   const mountedRef = React.useRef(true)
+  const schedulePollRef = React.useRef<
+    ((
+      targetRunId: string,
+      branchId: string,
+      capturedEpoch: number,
+      capturedOwner: string | null,
+      expectedMinGeneration: number
+    ) => void) | null
+  >(null)
 
   const updateBranchAction = React.useCallback((branchId: string, next: BranchActionState) => {
     branchActionsRef.current = { ...branchActionsRef.current, [branchId]: next }
@@ -216,6 +229,26 @@ export const MacroRunDetailDrawer = ({
     setBranchActions({})
   }, [])
 
+  const handleAccountChange = React.useCallback(() => {
+    cancelAllPendingActions()
+    setDetail(null)
+    setError(null)
+  }, [cancelAllPendingActions])
+
+  const { ownerKey, serverScopeKey, isCurrent } = useVerifiedChatOwner({
+    onAccountChange: handleAccountChange
+  })
+  const ownerSnapshot = ownerKey || serverScopeKey
+    ? `${ownerKey ?? ""}::${serverScopeKey ?? ""}`
+    : null
+  const ownerSnapshotRef = React.useRef<string | null>(ownerSnapshot)
+  const establishedOwnerRef = React.useRef<string | null>(ownerSnapshot)
+  const isCurrentRef = React.useRef(isCurrent)
+
+  React.useEffect(() => {
+    isCurrentRef.current = isCurrent
+  }, [isCurrent])
+
   React.useEffect(() => {
     mountedRef.current = true
     return () => {
@@ -232,6 +265,9 @@ export const MacroRunDetailDrawer = ({
     ownerSnapshotRef.current = ownerSnapshot
     if (establishedOwnerRef.current !== null && ownerSnapshot !== establishedOwnerRef.current) {
       cancelAllPendingActions()
+      setDetail(null)
+      setError(null)
+      setOwnerRevision((revision) => revision + 1)
     }
     if (ownerSnapshot !== null) {
       establishedOwnerRef.current = ownerSnapshot
@@ -244,11 +280,16 @@ export const MacroRunDetailDrawer = ({
       if (actionEpochRef.current !== capturedEpoch) return false
       if (capturedOwner !== null) {
         if (ownerSnapshotRef.current !== capturedOwner) return false
-        if (typeof isCurrent === "function" && !isCurrent()) return false
+        if (typeof isCurrentRef.current === "function" && !isCurrentRef.current()) return false
+      } else if (
+        ownerSnapshotRef.current !== null
+        && (typeof isCurrentRef.current !== "function" || !isCurrentRef.current())
+      ) {
+        return false
       }
       return true
     },
-    [isCurrent]
+    []
   )
 
   const navigateToACPSession = React.useCallback(
@@ -269,22 +310,39 @@ export const MacroRunDetailDrawer = ({
     [onOpenACPSession]
   )
 
+  type RefreshResult =
+    | { status: "ok"; data: ChatMacroRunDetailResponse }
+    | { status: "fatal"; errorCode: string | null; message: string }
+    | { status: "transient" }
+
   const refreshRunDetail = React.useCallback(
     async (
       targetRunId: string,
       capturedEpoch: number,
       capturedOwner: string | null
-    ): Promise<ChatMacroRunDetailResponse | null> => {
+    ): Promise<RefreshResult> => {
       try {
         const response = await getChatMacroRun(targetRunId)
-        if (!isActionValid(capturedEpoch, capturedOwner)) return null
+        if (!isActionValid(capturedEpoch, capturedOwner)) return { status: "transient" }
         if (!response.ok || !response.data) {
-          return null
+          if (response.status === 403 || response.status === 404) {
+            const errorCode = extractChatMacroErrorCode(response)
+            const fallbackCode = response.status === 403 ? "permission_denied" : "session_not_found"
+            const resolvedCode = errorCode ?? fallbackCode
+            const message =
+              CONFLICT_MESSAGES[resolvedCode]
+              || sanitizeServerErrorMessage(
+                response.error,
+                `Unable to refresh macro run (${response.status}).`
+              )
+            return { status: "fatal", errorCode: resolvedCode, message }
+          }
+          return { status: "transient" }
         }
         setDetail(response.data)
-        return response.data
+        return { status: "ok", data: response.data }
       } catch {
-        return null
+        return { status: "transient" }
       }
     },
     [isActionValid]
@@ -295,7 +353,8 @@ export const MacroRunDetailDrawer = ({
       targetRunId: string,
       branchId: string,
       capturedEpoch: number,
-      capturedOwner: string | null
+      capturedOwner: string | null,
+      expectedMinGeneration: number
     ) => {
       clearPollTimer(branchId)
       const attempts = (pollAttemptsRef.current[branchId] ?? 0) + 1
@@ -312,13 +371,29 @@ export const MacroRunDetailDrawer = ({
       pollTimersRef.current[branchId] = setTimeout(() => {
         void (async () => {
           if (!isActionValid(capturedEpoch, capturedOwner)) return
-          const refreshed = await refreshRunDetail(targetRunId, capturedEpoch, capturedOwner)
+          const result = await refreshRunDetail(targetRunId, capturedEpoch, capturedOwner)
           if (!isActionValid(capturedEpoch, capturedOwner)) return
-          if (!refreshed) {
-            schedulePoll(targetRunId, branchId, capturedEpoch, capturedOwner)
+          if (result.status === "fatal") {
+            clearPollTimer(branchId)
+            updateBranchAction(branchId, {
+              pendingRequest: null,
+              status: "conflict_error",
+              errorCode: result.errorCode,
+              message: result.message
+            })
             return
           }
-          const branch = refreshed.branches.find((item) => item.branch_id === branchId)
+          if (result.status !== "ok") {
+            schedulePollRef.current?.(
+              targetRunId,
+              branchId,
+              capturedEpoch,
+              capturedOwner,
+              expectedMinGeneration
+            )
+            return
+          }
+          const branch = result.data.branches.find((item) => item.branch_id === branchId)
           if (!branch) {
             clearPollTimer(branchId)
             updateBranchAction(branchId, {
@@ -332,6 +407,7 @@ export const MacroRunDetailDrawer = ({
           if (
             branch.acp_runtime_status === "active"
             && branch.acp_latest_session_id
+            && (branch.acp_generation ?? 0) >= expectedMinGeneration
             && branch.acp_history_status !== "expired"
             && branch.active_operation?.state !== "pending"
           ) {
@@ -381,25 +457,33 @@ export const MacroRunDetailDrawer = ({
             })
             return
           }
-          schedulePoll(targetRunId, branchId, capturedEpoch, capturedOwner)
+          schedulePollRef.current?.(
+            targetRunId,
+            branchId,
+            capturedEpoch,
+            capturedOwner,
+            expectedMinGeneration
+          )
         })()
       }, OPEN_POLL_INTERVAL_MS)
     },
     [clearPollTimer, isActionValid, navigateToACPSession, refreshRunDetail, updateBranchAction]
   )
 
+  React.useEffect(() => {
+    schedulePollRef.current = schedulePoll
+  }, [schedulePoll])
+
   const submitOpenBranch = React.useCallback(
-    async (branch: ChatMacroBranchSummary, reuseExistingKey: boolean) => {
+    async (branch: ChatMacroBranchSummary) => {
       if (!runId) return
       const existing = branchActionsRef.current[branch.branch_id] ?? EMPTY_ACTION_STATE
       const request: ChatMacroOpenACPBranchRequest =
-        reuseExistingKey && existing.pendingRequest
-          ? existing.pendingRequest
-          : {
-              idempotency_key: mintIdempotencyKey(),
-              expected_generation: branch.acp_generation ?? 0,
-              expected_history_revision: branch.acp_history_revision ?? 0
-            }
+        existing.pendingRequest ?? {
+          idempotency_key: mintIdempotencyKey(),
+          expected_generation: branch.acp_generation ?? 0,
+          expected_history_revision: branch.acp_history_revision ?? 0
+        }
       const capturedEpoch = actionEpochRef.current
       const capturedOwner = ownerSnapshotRef.current
       clearPollTimer(branch.branch_id)
@@ -422,13 +506,23 @@ export const MacroRunDetailDrawer = ({
             return
           }
           if (response.status === 202 || response.data.status === "pending") {
+            const expectedMinGeneration =
+              typeof response.data.generation === "number" && response.data.generation > 0
+                ? response.data.generation
+                : request.expected_generation + 1
             updateBranchAction(branch.branch_id, {
               pendingRequest: request,
               status: "polling",
               message: null,
               errorCode: null
             })
-            schedulePoll(runId, branch.branch_id, capturedEpoch, capturedOwner)
+            schedulePoll(
+              runId,
+              branch.branch_id,
+              capturedEpoch,
+              capturedOwner,
+              expectedMinGeneration
+            )
             return
           }
         }
@@ -515,7 +609,7 @@ export const MacroRunDetailDrawer = ({
     return () => {
       cancelled = true
     }
-  }, [cancelAllPendingActions, open, runId])
+  }, [cancelAllPendingActions, open, ownerRevision, runId])
 
   if (!open) return null
 
@@ -581,11 +675,13 @@ export const MacroRunDetailDrawer = ({
                     const actionState = branchActions[branch.branch_id] ?? EMPTY_ACTION_STATE
                     const retentionBadge = getRetentionBadge(branch)
                     const operationBadge = getOperationBadge(branch, actionState)
-                    const showOpenAction = canRenderOpenInACP(detail.run.status, branch)
+                    const showOpenAction = canRenderOpenInACP(detail.run.status, branch, actionState)
                     const openDisabled =
-                      isBranchOpenUnsafe(branch)
+                      !branch.permitted_actions?.includes("open_acp")
+                      || isBranchOpenUnsafe(branch)
                       || actionState.status === "submitting"
                       || actionState.status === "polling"
+                      || actionState.status === "uncertain_error"
                     const disclosureId = `macro-branch-disclosure-${branch.branch_id}`
                     return (
                       <article
@@ -648,7 +744,7 @@ export const MacroRunDetailDrawer = ({
                                 type="button"
                                 disabled={openDisabled}
                                 aria-describedby={disclosureId}
-                                onClick={() => void submitOpenBranch(branch, false)}
+                                onClick={() => void submitOpenBranch(branch)}
                                 className="inline-flex min-h-[30px] items-center rounded-md border border-primary/40 bg-primary px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-primaryStrong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 Open in ACP
@@ -656,20 +752,20 @@ export const MacroRunDetailDrawer = ({
                               {actionState.status === "uncertain_error" && actionState.pendingRequest ? (
                                 <button
                                   type="button"
-                                  disabled={isBranchOpenUnsafe(branch)}
-                                  onClick={() => void submitOpenBranch(branch, true)}
+                                  disabled={isBranchOpenUnsafe(branch) || !branch.permitted_actions?.includes("open_acp")}
+                                  onClick={() => void submitOpenBranch(branch)}
                                   className="inline-flex min-h-[30px] items-center rounded-md border border-border bg-surface px-2.5 py-1 text-xs font-medium text-text transition-colors hover:bg-surface2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                   Retry Open
                                 </button>
                               ) : null}
                             </div>
-                            {actionState.message ? (
-                              <p className="text-xs font-medium text-danger" role="alert">
-                                {actionState.message}
-                              </p>
-                            ) : null}
                           </div>
+                        ) : null}
+                        {actionState.message ? (
+                          <p className="mt-2 text-xs font-medium text-danger" role="alert">
+                            {actionState.message}
+                          </p>
                         ) : null}
                       </article>
                     )

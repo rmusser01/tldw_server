@@ -212,6 +212,11 @@ export const ACPSessionPanel: React.FC<ACPSessionPanelProps> = ({
       try {
         const detail = await restClient.getSessionDetail(sessionId)
         applySessionDetail(detail)
+        const refreshedForkReason = getLinkedForkDisabledReason(detail)
+        if (refreshedForkReason) {
+          setGlobalError(refreshedForkReason)
+          return
+        }
         if (Array.isArray(detail.messages) && detail.messages.length > 0) {
           messageIndex = detail.messages.length - 1
         }
@@ -262,6 +267,15 @@ export const ACPSessionPanel: React.FC<ACPSessionPanelProps> = ({
 
       setActiveSession(serverSessionId)
     } catch (error) {
+      const typedError = error as { code?: string; errorCode?: string; message?: string }
+      const errCode = typedError?.errorCode || typedError?.code
+      if (
+        errCode === "linked_session_fork_unsupported"
+        || (typeof typedError?.message === "string" && typedError.message.includes("linked_session_fork_unsupported"))
+      ) {
+        setGlobalError(getLinkedForkDisabledReason({ hasMacroOrigin: true }))
+        return
+      }
       if (!isServerBacked) {
         createLocalFork(sourceSession)
         return

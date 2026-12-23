@@ -476,4 +476,44 @@ describe("ACPSessionPanel filters and sorting", () => {
     expect(screen.getByText("Gen 2")).toBeInTheDocument()
     expect(screen.getByText("Saved")).toBeInTheDocument()
   })
+
+  it("re-checks refreshed detail before forking and never falls back to local fork on linked_session_fork_unsupported", async () => {
+    const store = useACPSessionsStore.getState()
+    const staleId = store.createSession({ cwd: "/workspace/stale", name: "Stale Local" })
+    const fetchMock = vi.fn().mockImplementation((url: RequestInfo | URL) => {
+      const urlString = String(url)
+      if (urlString.includes(`/api/v1/acp/sessions/${staleId}/detail`)) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            session_id: staleId,
+            user_id: 1,
+            agent_type: "custom",
+            name: "Stale Local",
+            status: "active",
+            created_at: "2026-09-27T00:00:00.000Z",
+            message_count: 1,
+            usage: { prompt_tokens: 1, completion_tokens: 0, total_tokens: 1 },
+            tags: [],
+            has_websocket: false,
+            has_macro_origin: true,
+            messages: [{ role: "user", content: "hi" }],
+            cwd: "/workspace/stale",
+          }),
+        })
+      }
+      throw new Error(`Unexpected fork call: ${urlString}`)
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    render(<ACPSessionPanel />)
+    await waitFor(() => expect(getConfigMock).toHaveBeenCalled())
+    fireEvent.click(screen.getByTestId(`acp-session-fork-${staleId}`))
+    await waitFor(() =>
+      expect(useACPSessionsStore.getState().globalError).toContain("linked_session_fork_unsupported")
+    )
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/fork"))).toBe(false)
+    expect(useACPSessionsStore.getState().getSessions()).toHaveLength(1)
+  })
 })

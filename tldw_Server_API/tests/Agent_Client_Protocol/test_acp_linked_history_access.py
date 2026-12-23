@@ -1494,6 +1494,13 @@ async def test_session_list_and_detail_expose_sanitized_macro_origin_metadata(
         # Register an ordinary unlinked session and a descendant referencing the linked session.
         await env["session_store"].register_session("ordinary-meta-1", user_id=1, agent_type="custom", name="Ordinary")
         env["db"].register_session("desc-meta-1", user_id=1, forked_from=linked_sid, name="Descendant")
+        seeded_iso = env["now_box"][0].isoformat()
+        conn = env["db"]._get_conn()
+        conn.execute(
+            "UPDATE sessions SET created_at = ?, last_activity_at = ?, message_count = 3 WHERE session_id = ?",
+            (seeded_iso, seeded_iso, "desc-meta-1"),
+        )
+        conn.commit()
 
         fake_client = _FakeRunnerClient(allowed_user_id=1)
 
@@ -1546,5 +1553,45 @@ async def test_session_list_and_detail_expose_sanitized_macro_origin_metadata(
         assert by_id["ordinary-meta-1"].linked_run_id is None
         assert by_id["desc-meta-1"].has_macro_origin is True
         assert "cleanup_handle" not in listing.model_dump_json()
+
+        # Ordinary unlinked rows must not trigger N+1 has_macro_origin lookups.
+        origin_calls: list[str] = []
+        orig_has_origin = env["db"].has_macro_origin
+
+        def _spy_has_origin(sid: str) -> bool:
+            origin_calls.append(sid)
+            return orig_has_origin(sid)
+
+        monkeypatch.setattr(env["db"], "has_macro_origin", _spy_has_origin)
+        runs_page = await env["session_store"].list_runs(user_id=1, limit=50, offset=0)
+        runs_by_id = {item["session_id"]: item for item in runs_page["items"]}
+        assert runs_by_id["ordinary-meta-1"]["has_macro_origin"] is False
+        assert runs_by_id["desc-meta-1"]["has_macro_origin"] is True
+        assert "ordinary-meta-1" not in origin_calls
+
+        origin_calls.clear()
+        listing_spied = await acp_endpoints.acp_list_sessions(
+            status_filter=None, agent_type=None, workspace_id=None, limit=50, offset=0, user=user1
+        )
+        by_id_spied = {item.session_id: item for item in listing_spied.sessions}
+        assert by_id_spied["ordinary-meta-1"].has_macro_origin is False
+        assert by_id_spied["desc-meta-1"].has_macro_origin is True
+        assert "ordinary-meta-1" not in origin_calls
+
+        # Pre-purge expiry must surface linked_history_status='expired' and message_count=0 in list_sessions and list_runs.
+        env["now_box"][0] = env["now_box"][0] + timedelta(days=8)
+        expired_listing = await acp_endpoints.acp_list_sessions(
+            status_filter=None, agent_type=None, workspace_id=None, limit=50, offset=0, user=user1
+        )
+        expired_by_id = {item.session_id: item for item in expired_listing.sessions}
+        assert expired_by_id[linked_sid].linked_history_status == "expired"
+        assert expired_by_id[linked_sid].message_count == 0
+        assert expired_by_id["desc-meta-1"].linked_history_status == "expired"
+        assert expired_by_id["desc-meta-1"].message_count == 0
+
+        expired_runs = await env["session_store"].list_runs(user_id=1, limit=50, offset=0)
+        expired_runs_by_id = {item["session_id"]: item for item in expired_runs["items"]}
+        assert expired_runs_by_id[linked_sid]["linked_history_status"] == "expired"
+        assert expired_runs_by_id[linked_sid]["message_count"] == 0
     finally:
         env["db"].close()

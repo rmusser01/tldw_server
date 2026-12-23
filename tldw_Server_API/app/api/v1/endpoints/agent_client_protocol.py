@@ -4690,7 +4690,7 @@ async def acp_list_sessions(
         )
         info["runtime_available"] = runtime_available
         info["workspace_context"] = _build_acp_workspace_context(rec)
-        if not info.get("has_macro_origin"):
+        if not info.get("has_macro_origin") and (rec.forked_from or rec.ancestry_chain):
             info["has_macro_origin"] = await _is_macro_origin_session(store, rec.session_id)
         sessions.append(ACPSessionInfo(**info))
     return ACPSessionListResponse(

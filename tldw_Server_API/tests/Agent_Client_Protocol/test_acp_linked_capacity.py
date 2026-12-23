@@ -1277,7 +1277,18 @@ async def test_admin_close_and_store_stop_delegate_fail_closed_for_linked_sessio
         assert rec.linked_run_id == "run-1"
         assert rec.linked_branch_id == "branch-1"
         assert rec.linked_generation == 1
-        assert "linked_run_id" not in rec.to_info_dict()
+        info = rec.to_info_dict()
+        assert info["linked_run_id"] == "run-1"
+        assert info["linked_branch_id"] == "branch-1"
+        assert info["linked_generation"] == 1
+        assert info["has_macro_origin"] is True
+        for private_key in (
+            "linked_stop_intent_at",
+            "linked_stop_reason",
+            "linked_conversation_activity_at",
+            "cleanup_handle",
+        ):
+            assert private_key not in info
 
         monkeypatch.setattr(
             admin_acp_agents._admin_acp_sessions_service,

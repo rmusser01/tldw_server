@@ -624,4 +624,312 @@ describe("MacroRunDetailDrawer", () => {
 
     expect(onOpenACPSession).not.toHaveBeenCalled()
   })
+
+  it("keeps disabled Open in ACP button and conflict alert visible when Stage 4 returns permitted_actions=[]", async () => {
+    mocks.getChatMacroRun
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: {
+          run: { run_id: "run-1", macro_name: "wrapup", macro_command: "wrapup", status: "completed" },
+          branches: [
+            makeBranch({
+              branch_id: "b-cleanup",
+              label: "Cleanup Branch",
+              acp_history_status: "saved",
+              lifecycle_state: "cleanup_pending",
+              permitted_actions: []
+            }),
+            makeBranch({
+              branch_id: "b-expired",
+              label: "Expired Branch",
+              acp_history_status: "expired",
+              lifecycle_state: "expired",
+              permitted_actions: []
+            }),
+            makeBranch({
+              branch_id: "b-recovery",
+              label: "Recovery Branch",
+              acp_history_status: "saved",
+              lifecycle_state: "recovery_required",
+              permitted_actions: []
+            }),
+            makeBranch({
+              branch_id: "b-open",
+              label: "Openable Branch",
+              acp_history_status: "saved",
+              lifecycle_state: "saved",
+              permitted_actions: ["open_acp"]
+            })
+          ]
+        }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: {
+          run: { run_id: "run-1", macro_name: "wrapup", macro_command: "wrapup", status: "completed" },
+          branches: [
+            makeBranch({
+              branch_id: "b-open",
+              label: "Openable Branch",
+              acp_history_status: "expired",
+              lifecycle_state: "expired",
+              permitted_actions: []
+            })
+          ]
+        }
+      })
+    mocks.openChatMacroACPBranch.mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      error: "history_expired",
+      data: { detail: { code: "history_expired", message: "history_expired" } }
+    })
+
+    render(<MacroRunDetailDrawer runId="run-1" open onClose={vi.fn()} />)
+    await screen.findByText("Openable Branch")
+
+    const buttons = screen.getAllByRole("button", { name: "Open in ACP" })
+    expect(buttons).toHaveLength(4)
+    expect(buttons[0]).toBeDisabled()
+    expect(buttons[1]).toBeDisabled()
+    expect(buttons[2]).toBeDisabled()
+    expect(buttons[3]).not.toBeDisabled()
+
+    fireEvent.click(buttons[3])
+    expect(await screen.findByRole("alert")).toHaveTextContent(/expired/i)
+    expect(screen.getByRole("button", { name: "Open in ACP" })).toBeDisabled()
+  })
+
+  it("disables primary Open in ACP during uncertain_error and ignores stale lower-generation active poll rows", async () => {
+    vi.useFakeTimers()
+    const onOpenACPSession = vi.fn()
+    mocks.getChatMacroRun
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: {
+          run: { run_id: "run-1", macro_name: "wrapup", macro_command: "wrapup", status: "completed" },
+          branches: [makeBranch({ acp_generation: 1 })]
+        }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: {
+          run: { run_id: "run-1", macro_name: "wrapup", macro_command: "wrapup", status: "completed" },
+          branches: [
+            makeBranch({
+              acp_generation: 1,
+              acp_runtime_status: "active",
+              acp_latest_session_id: "acp-stale-gen-1",
+              lifecycle_state: "active",
+              active_operation: {
+                operation_id: "op-pend",
+                kind: "reopen",
+                state: "pending",
+                runtime_state: "creating",
+                generation: 2
+              }
+            })
+          ]
+        }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: {
+          run: { run_id: "run-1", macro_name: "wrapup", macro_command: "wrapup", status: "completed" },
+          branches: [
+            makeBranch({
+              acp_generation: 2,
+              acp_runtime_status: "active",
+              acp_latest_session_id: "acp-fresh-gen-2",
+              lifecycle_state: "active",
+              active_operation: {
+                operation_id: "op-pend",
+                kind: "reopen",
+                state: "completed",
+                runtime_state: "active",
+                generation: 2
+              }
+            })
+          ]
+        }
+      })
+    mocks.openChatMacroACPBranch
+      .mockResolvedValueOnce({ ok: false, status: 503, error: "unavailable" })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 202,
+        data: {
+          status: "pending",
+          operation_id: "op-pend",
+          run_id: "run-1",
+          branch_id: "b1",
+          session_id: null,
+          generation: 2,
+          history_revision: 2,
+          poll_url: "/api/v1/chat/macros/runs/run-1",
+          restore_boundary: "history_only"
+        }
+      })
+
+    render(
+      <MacroRunDetailDrawer
+        runId="run-1"
+        open
+        onClose={vi.fn()}
+        onOpenACPSession={onOpenACPSession}
+      />
+    )
+    await act(async () => { await Promise.resolve() })
+    fireEvent.click(screen.getByRole("button", { name: "Open in ACP" }))
+    await act(async () => { await Promise.resolve() })
+
+    expect(screen.getByRole("button", { name: "Open in ACP" })).toBeDisabled()
+    fireEvent.click(screen.getByRole("button", { name: "Retry Open" }))
+    await act(async () => { await Promise.resolve() })
+
+    expect(mocks.openChatMacroACPBranch.mock.calls[0][2].idempotency_key).toBe(
+      mocks.openChatMacroACPBranch.mock.calls[1][2].idempotency_key
+    )
+
+    // Poll #1 returns stale generation 1 even though active — must NOT navigate yet!
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+    expect(onOpenACPSession).not.toHaveBeenCalled()
+
+    // Poll #2 returns generation 2 — now navigates!
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+    expect(onOpenACPSession).toHaveBeenCalledWith("acp-fresh-gen-2")
+  })
+
+  it("stops polling immediately on 403/404 run detail responses", async () => {
+    vi.useFakeTimers()
+    mocks.getChatMacroRun
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        data: {
+          run: { run_id: "run-1", macro_name: "wrapup", macro_command: "wrapup", status: "completed" },
+          branches: [makeBranch()]
+        }
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        error: "permission_denied",
+        data: { detail: { code: "permission_denied", message: "permission_denied" } }
+      })
+    mocks.openChatMacroACPBranch.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      data: {
+        status: "pending",
+        operation_id: "op-403",
+        run_id: "run-1",
+        branch_id: "b1",
+        session_id: null,
+        generation: 2,
+        history_revision: 2,
+        poll_url: "/api/v1/chat/macros/runs/run-1",
+        restore_boundary: "history_only"
+      }
+    })
+
+    render(<MacroRunDetailDrawer runId="run-1" open onClose={vi.fn()} />)
+    await act(async () => { await Promise.resolve() })
+    fireEvent.click(screen.getByRole("button", { name: "Open in ACP" }))
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
+    expect(screen.getByRole("alert")).toHaveTextContent(/permission/i)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(mocks.getChatMacroRun).toHaveBeenCalledTimes(2)
+  })
+
+  it("cancels pending open and clears stale detail when account switches during initial null owner resolution", async () => {
+    const onOpenACPSession = vi.fn()
+    let resolveOpen!: (value: unknown) => void
+    let isOwnerCurrent = true
+    mocks.owner = {
+      ownerKey: null,
+      serverScopeKey: null,
+      isCurrent: () => isOwnerCurrent
+    }
+    mocks.getChatMacroRun.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: {
+        run: { run_id: "run-1", macro_name: "wrapup", macro_command: "wrapup", status: "completed" },
+        branches: [makeBranch({ label: "Owner 1 Secret Branch" })]
+      }
+    })
+    mocks.openChatMacroACPBranch.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveOpen = resolve
+      })
+    )
+
+    const { rerender } = render(
+      <MacroRunDetailDrawer
+        runId="run-1"
+        open
+        onClose={vi.fn()}
+        onOpenACPSession={onOpenACPSession}
+      />
+    )
+    fireEvent.click(await screen.findByRole("button", { name: "Open in ACP" }))
+
+    isOwnerCurrent = false
+    mocks.owner = {
+      ownerKey: "user:2",
+      serverScopeKey: "scope:2",
+      isCurrent: () => isOwnerCurrent
+    }
+    rerender(
+      <MacroRunDetailDrawer
+        runId="run-1"
+        open
+        onClose={vi.fn()}
+        onOpenACPSession={onOpenACPSession}
+      />
+    )
+    await act(async () => {
+      resolveOpen({
+        ok: true,
+        status: 200,
+        data: {
+          status: "ready",
+          operation_id: "op-late",
+          run_id: "run-1",
+          branch_id: "b1",
+          session_id: "acp-owner-1",
+          generation: 2,
+          history_revision: 2,
+          poll_url: "/api/v1/chat/macros/runs/run-1",
+          restore_boundary: "history_only"
+        }
+      })
+      await Promise.resolve()
+    })
+    expect(onOpenACPSession).not.toHaveBeenCalled()
+
+    // Switching from established user:2 to user:3 clears stale detail immediately.
+    mocks.getChatMacroRun.mockReturnValueOnce(new Promise(() => {}))
+    mocks.owner = {
+      ownerKey: "user:3",
+      serverScopeKey: "scope:3",
+      isCurrent: () => true
+    }
+    rerender(
+      <MacroRunDetailDrawer
+        runId="run-1"
+        open
+        onClose={vi.fn()}
+        onOpenACPSession={onOpenACPSession}
+      />
+    )
+    await waitFor(() => expect(screen.queryByText("Owner 1 Secret Branch")).toBeNull())
+  })
 })

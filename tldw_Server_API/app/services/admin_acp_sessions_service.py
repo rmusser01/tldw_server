@@ -517,10 +517,17 @@ class ACPSessionStore:
             linked_history_status=d.get("linked_history_status"),
             linked_stop_intent_at=d.get("linked_stop_intent_at"),
             linked_stop_reason=d.get("linked_stop_reason"),
-            has_macro_origin=bool(
-                d.get("has_macro_origin") or d.get("linked_run_id") or d.get("linked_root_session_id")
-            ),
+            has_macro_origin=self._resolve_has_macro_origin(d),
         )
+
+    def _resolve_has_macro_origin(self, d: dict[str, Any]) -> bool:
+        if d.get("has_macro_origin") or d.get("linked_run_id") or d.get("linked_root_session_id"):
+            return True
+        if "has_macro_origin" in d:
+            return False
+        if d.get("forked_from") or d.get("ancestry_chain_json"):
+            return self._db.has_macro_origin(str(d["session_id"]))
+        return False
 
     # ------------------------------------------------------------------
     # Quota configuration
@@ -886,6 +893,11 @@ class ACPSessionStore:
             workspace_id=workspace_id,
             limit=limit, offset=offset,
         )
+        self._db.apply_macro_expiry_projection(
+            rows,
+            now=self._clock(),
+            retention_seconds=self._retention_seconds(),
+        )
         records = [self._dict_to_record(d) for d in rows]
         return records, total
 
@@ -1086,6 +1098,11 @@ class ACPSessionStore:
             to_date=to_date,
             limit=limit,
             offset=offset,
+        )
+        self._db.apply_macro_expiry_projection(
+            rows,
+            now=self._clock(),
+            retention_seconds=self._retention_seconds(),
         )
         records = [self._dict_to_record(d) for d in rows]
         items = [rec.to_info_dict() for rec in records]

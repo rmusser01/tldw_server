@@ -473,4 +473,56 @@ describe("useACPSession", () => {
     expect(result.current.pendingPromptKey).toBeNull()
   })
 
+  it("refuses unkeyed fallback when linkedGeneration is missing, avoids pending deadlock on disconnected send, and clears key on definitive WS errors", async () => {
+    const { result, rerender } = renderHook(
+      ({ linkedGeneration }: { linkedGeneration: number | null }) =>
+        useACPSession({
+          sessionId: "linked-3",
+          isLinkedSession: true,
+          linkedGeneration,
+        }),
+      { initialProps: { linkedGeneration: null as number | null } }
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const ws = MockWebSocket.instances[0]
+
+    // Disconnected send returns false and does not lock pendingPromptKey.
+    act(() => {
+      const sent = result.current.sendPrompt([{ role: "user", content: "Offline" }])
+      expect(sent).toBe(false)
+    })
+    expect(result.current.pendingPromptKey).toBeNull()
+
+    // Connected linked session with missing generation refuses unkeyed dispatch.
+    act(() => {
+      ws.open()
+      ws.emitMessage({ type: "connected", session_id: "linked-3" })
+      const sent = result.current.sendPrompt([{ role: "user", content: "No gen" }])
+      expect(sent).toBe(false)
+    })
+    expect(ws.sent).toEqual([])
+    expect(result.current.pendingPromptKey).toBeNull()
+    expect(result.current.error).toMatch(/generation/i)
+
+    // With valid generation, definitive non-recovery WS error clears pendingPromptKey to unblock next turn.
+    rerender({ linkedGeneration: 2 })
+    act(() => {
+      const sent = result.current.sendPrompt([{ role: "user", content: "Rate limited" }])
+      expect(sent).toBe(true)
+    })
+    expect(result.current.pendingPromptKey).toBeTruthy()
+    act(() => {
+      ws.emitMessage({
+        type: "error",
+        code: "rate_limited",
+        message: "rate_limited",
+        session_id: "linked-3",
+      })
+    })
+    expect(result.current.pendingPromptKey).toBeNull()
+    expect(result.current.pendingPromptState).toBe("idle")
+  })
+
 })

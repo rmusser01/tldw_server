@@ -303,7 +303,7 @@ export const ChatMacrosSettings = () => {
 
   const toggleRetainScratchBranches = React.useCallback(async () => {
     if (!settings || retentionBusy) return
-    const nextValue = !Boolean(settings.retain_scratch_branches)
+    const nextValue = !settings.retain_scratch_branches
     setRetentionBusy(true)
     setSettingsError(null)
     try {
@@ -405,6 +405,19 @@ export const ChatMacrosSettings = () => {
           {label("profiles", "Output profiles")}
         </button>
       </div>
+
+      {!settingsLoading && settingsError ? (
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2" role="alert">
+          <span className="min-w-0 flex-1 text-sm font-medium text-danger">{settingsError}</span>
+          <button
+            type="button"
+            className="text-sm font-medium text-danger underline decoration-danger/50 underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            onClick={() => void refreshSettings()}
+          >
+            {label("retrySettings", "Retry settings")}
+          </button>
+        </div>
+      ) : null}
 
       <div
         id="chat-macros-panel"
@@ -568,18 +581,6 @@ export const ChatMacrosSettings = () => {
         hidden={activeTab !== "profiles"}
       >
           {settingsLoading ? <p className="text-sm text-text-muted">{label("loadingProfiles", "Loading output profiles")}</p> : null}
-          {!settingsLoading && settingsError ? (
-            <div className="flex flex-wrap items-center gap-3 rounded-md border border-danger/40 bg-danger/10 px-3 py-2" role="alert">
-              <span className="min-w-0 flex-1 text-sm font-medium text-danger">{settingsError}</span>
-              <button
-                type="button"
-                className="text-sm font-medium text-danger underline decoration-danger/50 underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
-                onClick={() => void refreshSettings()}
-              >
-                {label("retrySettings", "Retry settings")}
-              </button>
-            </div>
-          ) : null}
           {settings ? (
             <OutputProfileEditor settings={settings} onSaved={handleSettingsSaved} />
           ) : null}

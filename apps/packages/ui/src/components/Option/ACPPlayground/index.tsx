@@ -287,8 +287,9 @@ export const ACPPlaygroundContent: React.FC = () => {
   })
 
   const submitPrompt: typeof sendPrompt = (messages) => {
-    sendPrompt(messages)
-    if (activeSessionId) addUpdate(activeSessionId, { type: "prompt_start", data: {} })
+    const sent = sendPrompt(messages)
+    if (sent && activeSessionId) addUpdate(activeSessionId, { type: "prompt_start", data: {} })
+    return sent
   }
 
   // Cleanup expired sessions on mount

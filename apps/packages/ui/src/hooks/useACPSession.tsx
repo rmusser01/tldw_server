@@ -93,8 +93,8 @@ export interface UseACPSessionReturn {
   connect: () => Promise<void>
   /** Disconnect from the session */
   disconnect: () => void
-  /** Send a prompt to the session */
-  sendPrompt: (messages: Array<{ role: "system" | "user" | "assistant"; content: string }>) => void
+  /** Send a prompt to the session; returns false if blocked or not dispatched */
+  sendPrompt: (messages: Array<{ role: "system" | "user" | "assistant"; content: string }>) => boolean
   /** Poll receipt status for an unresolved linked prompt turn without re-dispatching */
   retryPendingPrompt: () => Promise<ACPPromptOperationStatusResponse | null>
   /** Approve a permission request */
@@ -437,6 +437,8 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
             if (pendingPromptKeyRef.current) {
               setPendingPrompt(pendingPromptKeyRef.current, "recovery_required")
             }
+          } else if (isLinkedSessionRef.current) {
+            clearPendingPrompt()
           }
           setError(message.message)
           updateState("error")
@@ -558,13 +560,21 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
   // Send a prompt
   const sendPrompt = React.useCallback((
     messages: Array<{ role: "system" | "user" | "assistant"; content: string }>
-  ) => {
+  ): boolean => {
     if (!sessionIdRef.current) {
       throw new Error("No session ID")
     }
-    if (isLinkedSessionRef.current && linkedGenerationRef.current && linkedGenerationRef.current >= 1) {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      setError("WebSocket not connected")
+      return false
+    }
+    if (isLinkedSessionRef.current) {
+      if (!linkedGenerationRef.current || linkedGenerationRef.current < 1) {
+        setError("Missing linked session generation; refresh the session before sending.")
+        return false
+      }
       if (pendingPromptKeyRef.current) {
-        return
+        return false
       }
       const key = mintPromptIdempotencyKey()
       promptPollAttemptsRef.current = 0
@@ -577,7 +587,7 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
         prompt: messages,
       })
       updateState("running")
-      return
+      return true
     }
     sendMessage({
       type: "prompt",
@@ -585,6 +595,7 @@ export function useACPSession(options: UseACPSessionOptions = {}): UseACPSession
       prompt: messages,
     })
     updateState("running")
+    return true
   }, [sendMessage, setPendingPrompt, updateState])
 
   // Approve a permission request

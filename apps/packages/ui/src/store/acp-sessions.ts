@@ -356,9 +356,12 @@ export const createACPSessionsStore = (
             const nextUpdatedAt = toIsoDate(serverSession.last_activity_at) ?? baseSession.updatedAt
             const mergedUsage = mergeUsage(existing?.usage, serverSession.usage)
 
-            const nextHistoryStatus =
-              serverSession.linked_history_status ?? baseSession.linkedHistoryStatus ?? null
-            const isExpiredLinked = nextHistoryStatus === "expired"
+            const isExpiredLinked =
+              baseSession.linkedHistoryStatus === "expired"
+              || serverSession.linked_history_status === "expired"
+            const nextHistoryStatus = isExpiredLinked
+              ? "expired"
+              : (serverSession.linked_history_status ?? baseSession.linkedHistoryStatus ?? null)
             mergedSessions[serverSessionId] = {
               ...baseSession,
               id: serverSessionId,
@@ -470,7 +473,9 @@ export const createACPSessionsStore = (
             updatedAt: toIsoDate(detail.last_activity_at) ?? new Date(),
           }
 
-          const isExpiredLinked = detail.linked_history_status === "expired"
+          const isExpiredLinked =
+            baseSession.linkedHistoryStatus === "expired"
+            || detail.linked_history_status === "expired"
           const hydrateHistory = !isExpiredLinked
             && existing?.state !== "running" && existing?.state !== "waiting_permission"
             && Array.isArray(detail.messages)
@@ -538,7 +543,9 @@ export const createACPSessionsStore = (
                 linkedBranchId: detail.linked_branch_id ?? baseSession.linkedBranchId ?? null,
                 linkedGeneration: detail.linked_generation ?? baseSession.linkedGeneration ?? null,
                 linkedRootSessionId: detail.linked_root_session_id ?? baseSession.linkedRootSessionId ?? null,
-                linkedHistoryStatus: detail.linked_history_status ?? baseSession.linkedHistoryStatus ?? null,
+                linkedHistoryStatus: isExpiredLinked
+                  ? "expired"
+                  : (detail.linked_history_status ?? baseSession.linkedHistoryStatus ?? null),
                 hasMacroOrigin: Boolean(
                   detail.has_macro_origin
                   || detail.linked_run_id
@@ -577,7 +584,10 @@ export const createACPSessionsStore = (
               [sessionId]: {
                 ...existing,
                 usage: mergeUsage(existing.usage, incomingUsage),
-                messageCount: Math.max(existing.messageCount ?? 0, usagePayload.message_count),
+                messageCount:
+                  existing.linkedHistoryStatus === "expired"
+                    ? 0
+                    : Math.max(existing.messageCount ?? 0, usagePayload.message_count),
                 lastActivityAt: toIsoDate(usagePayload.last_activity_at),
                 updatedAt: toIsoDate(usagePayload.last_activity_at) ?? existing.updatedAt,
               },
@@ -752,7 +762,7 @@ export const createACPSessionsStore = (
       addUpdate: (sessionId: string, update: Omit<ACPUpdate, "timestamp">) => {
         set((state) => {
           const session = state.sessions[sessionId]
-          if (!session) return state
+          if (!session || session.linkedHistoryStatus === "expired") return state
 
           const newUpdate: ACPUpdate = {
             ...update,
@@ -896,7 +906,33 @@ export const createACPSessionsStore = (
       invalidateExpiredSessionCache: (sessionId: string) => {
         set((state) => {
           const session = state.sessions[sessionId]
-          if (!session) return state
+          const now = new Date()
+          if (!session) {
+            return {
+              sessions: {
+                ...state.sessions,
+                [sessionId]: {
+                  id: sessionId,
+                  cwd: "/",
+                  name: "Expired macro branch",
+                  forkParentSessionId: null,
+                  tags: [],
+                  state: "disconnected",
+                  backendStatus: "closed",
+                  runtimeAvailable: false,
+                  messageCount: 0,
+                  usage: null,
+                  lastActivityAt: null,
+                  linkedHistoryStatus: "expired",
+                  hasMacroOrigin: true,
+                  updates: [],
+                  pendingPermissions: [],
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              },
+            }
+          }
 
           return {
             sessions: {
@@ -910,7 +946,7 @@ export const createACPSessionsStore = (
                 backendStatus: "closed",
                 runtimeAvailable: false,
                 state: "disconnected",
-                updatedAt: new Date(),
+                updatedAt: now,
               },
             },
           }

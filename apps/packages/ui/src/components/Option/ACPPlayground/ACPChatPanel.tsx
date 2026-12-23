@@ -204,7 +204,7 @@ interface ACPChatPanelProps {
   state: ACPSessionState
   isConnected: boolean
   updates: ACPUpdate[]
-  sendPrompt: (messages: Array<{ role: "system" | "user" | "assistant"; content: string }>) => void
+  sendPrompt: (messages: Array<{ role: "system" | "user" | "assistant"; content: string }>) => boolean | void
   cancel: () => void
   connect: () => Promise<void>
   error?: string | null
@@ -242,7 +242,11 @@ export const ACPChatPanel: React.FC<ACPChatPanelProps> = ({
     || activeSession?.linkedRootSessionId
   )
   const isHistoryExpired = activeSession?.linkedHistoryStatus === "expired"
-  const inputBlocked = !isConnected || runtimeUnavailable || isHistoryExpired
+  const inputBlocked =
+    !isConnected
+    || runtimeUnavailable
+    || isHistoryExpired
+    || pendingPromptState !== "idle"
   const visibleUpdates = isHistoryExpired ? [] : updates
 
   // Auto-scroll to bottom
@@ -253,8 +257,10 @@ export const ACPChatPanel: React.FC<ACPChatPanelProps> = ({
   const handleSend = () => {
     if (!inputValue.trim() || inputBlocked) return
 
-    sendPrompt([{ role: "user", content: inputValue.trim() }])
-    setInputValue("")
+    const sent = sendPrompt([{ role: "user", content: inputValue.trim() }])
+    if (sent !== false) {
+      setInputValue("")
+    }
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
