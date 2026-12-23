@@ -20,7 +20,7 @@ from tldw_Server_API.app.core.exceptions import (
 )
 from tldw_Server_API.app.core.http_client import RetryPolicy, fetch
 
-_WEATHER_NONCRITICAL_EXCEPTIONS = (
+WEATHER_PROVIDER_ERRORS = (
     AttributeError,
     ConnectionError,
     EgressPolicyError,
@@ -236,7 +236,7 @@ class OpenWeatherClient(WeatherClient):
             if response.status_code >= 400:
                 return WeatherResult(
                     ok=False,
-                    summary=f"Weather information is unavailable for {location or 'your area'}.",
+                    summary="Weather information is unavailable.",
                     metadata={
                         "provider": "openweather",
                         "error": "http_error",
@@ -248,10 +248,10 @@ class OpenWeatherClient(WeatherClient):
                 raise ValueError("Unexpected weather provider payload")
             summary, metadata = self._parse_summary(data, location_hint=location)
             return WeatherResult(ok=True, summary=summary, metadata=metadata)
-        except _WEATHER_NONCRITICAL_EXCEPTIONS as exc:
+        except WEATHER_PROVIDER_ERRORS as exc:
             return WeatherResult(
                 ok=False,
-                summary=f"Weather information is unavailable for {location or 'your area'}.",
+                summary="Weather information is unavailable.",
                 metadata={
                     "provider": "openweather",
                     "error": "exception",

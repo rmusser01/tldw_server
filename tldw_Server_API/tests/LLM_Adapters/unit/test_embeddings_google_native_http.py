@@ -50,7 +50,7 @@ def test_google_embeddings_adapter_native_http_single(monkeypatch):
 
 
 @pytest.mark.unit
-def test_google_embeddings_adapter_native_http_multi(monkeypatch):
+def test_google_embeddings_adapter_native_http_single_only_model(monkeypatch):
     monkeypatch.setenv("LLM_EMBEDDINGS_NATIVE_HTTP_GOOGLE", "1")
 
     from tldw_Server_API.app.core.LLM_Calls.providers.google_embeddings_adapter import (
@@ -93,7 +93,7 @@ def test_google_embeddings_adapter_native_http_multi(monkeypatch):
         return _FakeClient()
 
     with patch("tldw_Server_API.app.core.http_client.fetch", fetch_through(_fake_create_client)):
-        out = adapter.embed({"input": ["a", "b"], "model": "text-embedding-004", "api_key": "g"})
+        out = adapter.embed({"input": ["a", "b"], "model": "text-embedding-004", "api_key": "g", "max_batch_size": 1})
         assert isinstance(out, dict)
         embs = [d["embedding"] for d in out.get("data", [])]
         assert embs == [[0.1, 0.2], [0.3, 0.4]]

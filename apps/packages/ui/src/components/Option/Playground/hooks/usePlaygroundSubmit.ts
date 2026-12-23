@@ -393,6 +393,11 @@ export function usePlaygroundSubmit(deps: UsePlaygroundSubmitDeps) {
             contextRevisionRef.current.revision === contextRevision + 1 &&
             contextRevisionRef.current.key === ownSlashToggleKey))
       if (!isCurrent()) return
+      // An unpicked "/note" is not a message for the model (decision [4]).
+      if (isUnpickedNoteCommand(value.message)) {
+        form.setFieldError("message", t("playground:noteMentions.unpicked", "Pick a note, or remove /note to send this as a message."))
+        return
+      }
       const intent = resolveSubmissionIntent(value.message)
       if (intent?.unknownSlashCommand && deps.confirmOrRejectUnknownSlash) {
         const confirmation = deps.confirmOrRejectUnknownSlash(value.message)
@@ -402,11 +407,6 @@ export function usePlaygroundSubmit(deps: UsePlaygroundSubmitDeps) {
           }
           return
         }
-      }
-      // An unpicked "/note" is not a message for the model (decision [4]).
-      if (isUnpickedNoteCommand(value.message)) {
-        form.setFieldError("message", t("playground:noteMentions.unpicked", "Pick a note, or remove /note to send this as a message."))
-        return
       }
       if (intent.handled && /^\/web(?:\s|$)/i.test(value.message.trimStart())) {
         ownSlashToggleKey = contextKeyFor(!webSearch)

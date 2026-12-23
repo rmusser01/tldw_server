@@ -12,6 +12,7 @@ Important fields:
 - `enabled_modules`: booleans derived from registered FastAPI routes.
 - `features`: route-derived feature flags such as `asset_generation`, `scripted_story`, `story_start`, and `tts_jobs`.
 - `limits`: pack, slot, choice, and runtime timeout bounds.
+- `visible_policy_profiles` and `visible_generation_profiles` list all enabled global profiles, including the seeded defaults. Refresh discovery after an administrator adds, renames, or disables a profile. These public summaries expose only `id`, `name`, and `visible` (`true`).
 - `route_migration`: the canonical `/api/v1/vn/vn-*` namespace and legacy paths it supersedes.
 
 Example:
@@ -90,6 +91,10 @@ Custom frontends can build guided script editors from the backend-owned authorin
 - `POST /api/v1/vn/vn-scripts/scripts/{script_id}/versions/{version_id}/playtest`
 
 The scripts list returns metadata. Fetch `GET /api/v1/vn/vn-scripts/scripts/{script_id}/draft` for the stored program, revision, and saved diagnostics. The stored graph uses the script and draft read at the start of the request. Its `base_revision`, content hash, outline, and audio diagnostics stay consistent if an edit is saved while the request resolves audio.
+
+Graph label nodes and the outline report static reachability across the full script, even when output limits omit a label, operation, or edge. Edge counts describe the displayed graph.
+
+Playtest `visited_labels` lists the distinct labels the interpreter entered across explored paths. A skipped jump, an unexplored choice, or a jump target still pending at the step limit does not count as a visit. Playtests stop at pending generation without calling a model.
 
 `GET /vn-authoring-catalog` returns preview-safe metadata:
 

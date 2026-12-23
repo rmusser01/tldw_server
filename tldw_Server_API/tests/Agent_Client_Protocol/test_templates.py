@@ -529,3 +529,67 @@ async def test_build_snapshot_falls_back_to_flat_templates() -> None:
     )
     merged = snapshot.resolved_policy_document.get("tool_tier_overrides", {})
     assert merged == {"*": "individual"}
+
+
+def test_shared_ancestor_applies_once_across_scopes(db: ACPSessionsDB, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later leaf must not replay common defaults over the persona's values."""
+    root = db.create_config_template(
+        name="base", scope="system", config_json=json.dumps({"allowed_tools": ["a"], "theme": "plain"})
+    )
+    system = db.create_config_template(
+        name="shared",
+        scope="system",
+        base_template_id=root,
+        config_json=json.dumps({"display": "full", "allowed_tools": ["b"]}),
+    )
+    db.create_config_template(
+        name="shared",
+        scope="persona",
+        scope_id="p",
+        base_template_id=root,
+        config_json=json.dumps({"display": "compact", "theme": "dark", "allowed_tools": ["c"]}),
+    )
+    db.create_config_template(
+        name="shared",
+        scope="session",
+        scope_id="s",
+        base_template_id=system,
+        config_json=json.dumps({"display": None, "style": "simple", "allowed_tools": ["a", "d"]}),
+    )
+    calls: list[int] = []
+    lookup = db.get_config_template
+
+    def counted(template_id: int) -> dict[str, Any] | None:
+        calls.append(template_id)
+        return lookup(template_id)
+
+    monkeypatch.setattr(db, "get_config_template", counted)
+    assert resolve_for_session(db, "s", "p", "shared") == {
+        "display": "compact",
+        "theme": "dark",
+        "style": "simple",
+        "allowed_tools": ["a", "b", "c", "d"],
+    }
+    assert calls == [root]
+
+
+def test_depth_limit_counts_cached_ancestors(db: ACPSessionsDB) -> None:
+    """Exactly twenty parent links are supported, including on a shared path."""
+    parent = db.create_config_template(name="root", scope="system", config_json='{"origin": "root"}')
+    for level in range(1, 21):
+        parent = db.create_config_template(
+            name=f"level-{level}", scope="system", base_template_id=parent, config_json="{}"
+        )
+    assert resolve_for_session(db, None, None, "level-20") == {"origin": "root"}
+    db.create_config_template(name="level-20", scope="session", scope_id="s", base_template_id=parent, config_json="{}")
+    with pytest.raises(ValueError, match="depth"):
+        resolve_for_session(db, "s", None, "level-20")
+
+
+@pytest.mark.parametrize("payload", ["invalid", "[]", "null"])
+def test_malformed_parent_is_not_a_complete_template(db: ACPSessionsDB, payload: str) -> None:
+    """Invalid persisted parent documents must not silently become empty defaults."""
+    parent = db.create_config_template(name="base", scope="system", config_json=payload)
+    db.create_config_template(name="child", scope="system", base_template_id=parent, config_json="{}")
+    with pytest.raises(ValueError, match="config"):
+        resolve_for_session(db, None, None, "child")
