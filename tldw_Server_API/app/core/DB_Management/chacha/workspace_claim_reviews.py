@@ -37,7 +37,11 @@ if TYPE_CHECKING:
 
 
 class OwnerStore:
-    """Private workspace records in the authenticated owner's database."""
+    """Private workspace records in the authenticated owner's database.
+
+    Write inside `db.transaction()`, never `savepoint_transaction()`. On PostgreSQL the latter joins a transaction
+    that an earlier plain read in the same request left open, and nothing commits it.
+    """
 
     def __init__(self, db: CharactersRAGDB) -> None:
         self.db = db
@@ -228,7 +232,7 @@ class ClaimReviewStore(OwnerStore):
         if current != checked.inputs:
             raise ReviewConflict
         fingerprint = digest(canonical(asdict(checked)))
-        with self.db.savepoint_transaction() as conn:
+        with self.db.transaction() as conn:
             live, content = self._live(conn, base, current)
             prior = self._receipt(conn, base, checked.operation_id, fingerprint)
             if prior:
@@ -407,7 +411,7 @@ class ClaimReviewStore(OwnerStore):
         if type(expected_review_version) is not int or expected_review_version < 0:
             raise InvalidReview("Invalid review version.")
         fingerprint = digest(canonical(["decision", asdict(base), occurrence, expected_review_version, action, reason]))
-        with self.db.savepoint_transaction() as conn:
+        with self.db.transaction() as conn:
             live, _ = self._live(conn, base, current)
             run = self._run(conn, base, current)
             prior = self._receipt(conn, base, operation_id, fingerprint)

@@ -2,12 +2,11 @@
 
 from collections import Counter
 from dataclasses import asdict, replace
+from itertools import product
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 
 from tldw_Server_API.app.core.Claims_Extraction import artifact_verification as verification
 from tldw_Server_API.app.core.Claims_Extraction import claims_engine
@@ -202,21 +201,21 @@ def _perfect():
     return [{"id": row["id"], "label": row["label"]} for row in cases()]
 
 
-@given(missed=st.integers(0, 10), false_conflicts=st.integers(0, 20))
-def test_release_threshold_is_exact_and_order_independent(missed, false_conflicts):
+def test_release_threshold_is_exact_and_order_independent():
     from tldw_Server_API.tests.Research_Workspace.disagreement_eval import evaluate
 
-    predictions = _perfect()
-    positives = [row for row in predictions if row["label"] == "direct_conflict"]
-    negatives = [row for row in predictions if row["label"] != "direct_conflict"]
-    for row in positives[:missed]:
-        row["label"] = "unresolved"
-    for row in negatives[:false_conflicts]:
-        row["label"] = "direct_conflict"
-    report = evaluate(predictions[::-1])
-    assert report["meets_pair_target"] == (missed <= 1 and false_conflicts == 0)
-    assert report["confusion"]["direct_conflict"]["direct_conflict"] == 10 - missed
-    assert len(report["errors"]) == missed + false_conflicts
+    for missed, false_conflicts in product(range(11), range(21)):
+        predictions = _perfect()
+        positives = [row for row in predictions if row["label"] == "direct_conflict"]
+        negatives = [row for row in predictions if row["label"] != "direct_conflict"]
+        for row in positives[:missed]:
+            row["label"] = "unresolved"
+        for row in negatives[:false_conflicts]:
+            row["label"] = "direct_conflict"
+        report = evaluate(predictions[::-1])
+        assert report["meets_pair_target"] == (missed <= 1 and false_conflicts == 0)
+        assert report["confusion"]["direct_conflict"]["direct_conflict"] == 10 - missed
+        assert len(report["errors"]) == missed + false_conflicts
 
 
 @pytest.mark.parametrize("bad", ["missing", "duplicate", "foreign", "unknown"])

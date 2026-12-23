@@ -2,7 +2,7 @@
 
 import shutil
 import sqlite3
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -303,6 +303,44 @@ def test_a_failed_write_leaves_no_trace_and_only_one_writer_wins(library, monkey
     assert (now.revision, now.run_id) == (draft.revision + 1, winner.run_id)
 
 
+def test_a_result_is_never_saved_beside_a_cancellation(library, tmp_path):
+    """The cancellation is written first and committed while the worker saves."""
+    store = library.workspace_store.comparisons
+    op = store.reserve("real", _request(), operation_id=str(uuid4()))
+    attempt = Attempt(str(uuid4()), str(uuid4()), digest("completion"))
+    op = store.bind(op, attempt.job_uuid)
+    backend = library.backend if library.backend_type.value == "postgresql" else None
+    second = CharactersRAGDB(tmp_path / "library.db", "101", backend=backend)
+
+    def save():
+        with _scope():
+            try:
+                return second.workspace_store.comparisons.stage(op, attempt, _extraction(), _manifest())
+            except ReviewConflict:
+                return "refused"
+            finally:
+                second.close_connection()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with library.transaction() as conn:
+            conn.execute("UPDATE workspace_comparison_operations SET failure_code='canceled'")
+            saving = pool.submit(save)
+            wait([saving], timeout=2)
+        assert saving.result(timeout=60) == "refused"
+    assert _rows(library)["candidates"] == 0
+
+
+def test_a_request_that_never_got_a_job_is_forgotten_after_a_day(local):
+    store = local.workspace_store.comparisons
+    store.reserve("real", _request(), operation_id=str(uuid4()))
+    kept = _installed(store)
+    with local.transaction() as conn:
+        conn.execute("UPDATE workspace_comparison_heads SET created_at='2026-01-01T00:00:00+00:00'")
+    store.reserve("real", _request(), operation_id=str(uuid4()))
+    assert _rows(local)["heads"] == 2
+    assert store.read("real", kept.comparison_id, _manifest()) == kept
+
+
 def test_the_owner_can_remove_a_note_that_a_new_run_kept(local):
     store = local.workspace_store.comparisons
     draft = _installed(store)
@@ -524,7 +562,7 @@ def test_changed_inputs_withhold_the_result_and_a_new_policy_only_marks_it(local
         with pytest.raises(ReviewConflict):
             store.apply(draft, _split(draft), current)
     assert store.read("real", draft.comparison_id, _manifest(policy_digest=digest("new policy"))).outdated
-    assert store.requested("real", draft.comparison_id) == IDS
+    assert store.asked("real", draft.comparison_id).request.source_ids == IDS
     # An unrelated new source leaves the comparison alone. Removing one of its own does not.
     local.workspace_store.add_workspace_source("real", {"id": "d", "media_id": 4, "selected": True})
     assert store.read("real", draft.comparison_id, _manifest()) == draft
@@ -565,7 +603,7 @@ def test_deletion_closes_reads_and_a_late_result_cannot_recreate_the_comparison(
         lambda: store.read("real", draft.comparison_id, _manifest()),
         lambda: store.apply(draft, _split(draft), _manifest()),
         lambda: store.install(op, done, _manifest()),
-        lambda: store.requested("real", draft.comparison_id),
+        lambda: store.asked("real", draft.comparison_id),
     ):
         with pytest.raises(ReviewUnavailable):
             action()

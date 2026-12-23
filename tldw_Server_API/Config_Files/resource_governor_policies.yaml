@@ -361,6 +361,7 @@ route_map:
     "/api/v1/tools*": core.default
     "/api/v1/claims*": core.default
     "/api/v1/workspaces/*/artifacts/*/ledger*": core.default
+    "/api/v1/workspaces/*/comparisons*": core.default
     "/api/v1/notes*": core.default
     "/api/v1/skills*": core.default
     "/api/v1/personalization*": core.default

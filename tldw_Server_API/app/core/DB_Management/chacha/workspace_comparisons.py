@@ -26,6 +26,8 @@ from ...Research_Workspace.claim_ledger import (
 from ...Research_Workspace.disagreements import Position
 from ...Research_Workspace.structured_drafts import (
     SCHEMA_VERSION,
+    Asked,
+    AskedState,
     Attempt,
     Completion,
     Draft,
@@ -65,7 +67,7 @@ class ComparisonStore(OwnerStore):
         """Lock the workspace, then this comparison. Missing and foreign ones look the same."""
         self._workspace(conn, base.workspace_id)
         key = (self._owner(), base.workspace_id, base.comparison_id)
-        sql = f"SELECT revision, run_id FROM workspace_comparison_heads WHERE {_KEY}"  # nosec B608 -- constant key.
+        sql = f"SELECT revision, run_id FROM workspace_comparison_heads WHERE {_KEY} AND deleted_at IS NULL"  # nosec B608 -- constant key.
         if self.db.backend_type == BackendType.POSTGRESQL:
             sql += " FOR UPDATE"
         head = conn.execute(sql, key).fetchone()
@@ -177,13 +179,48 @@ class ComparisonStore(OwnerStore):
 
     # Owner reads and corrections
 
+    def _asked(self, conn: Any, key: tuple[str, str, str], head: dict) -> Asked:
+        """Find the owner's own request. It holds nothing taken from a source."""
+        rows = conn.execute(
+            f"""SELECT operation_id, request_json, job_uuid, outcome_id, failure_code, recovery_deadline
+                FROM workspace_comparison_operations WHERE {_KEY} AND kind='run'
+                ORDER BY outcome_id IS NULL, base_revision DESC, created_at DESC""",  # nosec B608 -- constant key.
+            key,
+        ).fetchall()
+        now = datetime.now(timezone.utc)
+        waiting = [
+            row["operation_id"]
+            for row in rows
+            if row["job_uuid"]
+            and not (row["outcome_id"] or row["failure_code"])
+            and datetime.fromisoformat(row["recovery_deadline"]) > now
+        ]
+        state: AskedState = "pending" if waiting else "ended"
+        if head["run_id"] or rows[0]["outcome_id"]:
+            state = "ready" if head["run_id"] else "closed"
+        request = _REQUEST.validate_json(rows[0]["request_json"])
+        return Asked(key[1], key[2], head["revision"], state, request, waiting[0] if waiting else None)
+
     @owns_chacha_checkouts
-    def requested(self, workspace_id: str, comparison_id: str) -> tuple[str, ...]:
-        """The source IDs to resolve again before reading. Nothing else is disclosed."""
+    def asked(self, workspace_id: str, comparison_id: str) -> Asked:
+        """What the owner asked, also while nothing is readable. A closed comparison needs a new run."""
         with self.db.transaction() as conn:
-            key, head = self._head(conn, Version(workspace_id, comparison_id, 0))
-            machine = self._machine(conn, key, head["run_id"])
-            return tuple(item.source_id for item in machine.request.manifest.coverage)
+            return self._asked(conn, *self._head(conn, Version(workspace_id, comparison_id, 0)))
+
+    @owns_chacha_checkouts
+    def summaries(self, workspace_id: str, *, offset: int, limit: int) -> list[Asked]:
+        """List the newest comparisons first. A request that never got a job is not listed."""
+        with self.db.transaction() as conn:
+            self._workspace(conn, workspace_id)
+            heads = conn.execute(
+                """SELECT h.comparison_id, h.revision, h.run_id FROM workspace_comparison_heads h
+                   WHERE h.owner_id=? AND h.workspace_id=? AND h.deleted_at IS NULL AND EXISTS (
+                       SELECT 1 FROM workspace_comparison_operations o WHERE o.owner_id=h.owner_id
+                       AND o.workspace_id=h.workspace_id AND o.comparison_id=h.comparison_id AND o.job_uuid IS NOT NULL)
+                   ORDER BY h.created_at DESC, h.comparison_id LIMIT ? OFFSET ?""",
+                (self._owner(), workspace_id, limit, offset),
+            ).fetchall()
+            return [self._asked(conn, (self._owner(), workspace_id, h["comparison_id"]), dict(h)) for h in heads]
 
     @owns_chacha_checkouts
     def read(self, workspace_id: str, comparison_id: str, current: Manifest) -> Draft:
@@ -222,7 +259,7 @@ class ComparisonStore(OwnerStore):
         """Append one correction to the revision the owner saw, or return the same retry's receipt."""
         address = [base.workspace_id, base.comparison_id, base.revision]
         fingerprint = digest(canonical(["edit", *address, asdict(edit)]))
-        with self.db.savepoint_transaction() as conn:
+        with self.db.transaction() as conn:
             key, draft, events = self._draft(conn, base, current)
             prior = self._operation(conn, base.workspace_id, edit.operation_id)
             if prior:
@@ -263,13 +300,31 @@ class ComparisonStore(OwnerStore):
         require_uuid(operation_id)
         with self.db.transaction() as conn:
             row = self._operation(conn, workspace_id, operation_id)
-        if not row or row["kind"] != "run":
+        return self._reservation(row)
+
+    @owns_chacha_checkouts
+    def locate(self, comparison_id: str, operation_id: str) -> Reservation | None:
+        """Find a job's request. The job names no workspace, because its name could be private."""
+        require_uuid(comparison_id)
+        require_uuid(operation_id)
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                """SELECT * FROM workspace_comparison_operations
+                   WHERE owner_id=? AND comparison_id=? AND operation_id=? LIMIT 2""",
+                (self._owner(), comparison_id, operation_id),
+            ).fetchall()
+        return self._reservation(dict(rows[0])) if len(rows) == 1 else None
+
+    @staticmethod
+    def _reservation(row: dict | None) -> Reservation | None:
+        """An edit has no job, and a deleted comparison keeps only the fact that the ID was used."""
+        if not row or row["kind"] != "run" or not row["request_json"]:
             return None
         return Reservation(
-            workspace_id,
+            row["workspace_id"],
             row["comparison_id"],
             row["base_revision"],
-            operation_id,
+            row["operation_id"],
             _REQUEST.validate_json(row["request_json"]),
             row["request_digest"],
             datetime.fromisoformat(row["recovery_deadline"]),
@@ -287,15 +342,27 @@ class ComparisonStore(OwnerStore):
         address = [target.workspace_id, target.comparison_id, target.revision] if target else []
         asked = replace(request, manifest=request.manifest.content())
         fingerprint = digest(canonical(["run", workspace_id, address, asdict(asked)]))
-        with self.db.savepoint_transaction() as conn:
+        with self.db.transaction() as conn:
             self._workspace(conn, workspace_id)
             self._sources(conn, workspace_id, request.manifest)
+            now = datetime.now(timezone.utc)
+            # Forget deleted comparisons, and questions that never got a job.
+            past = (now - WINDOW).isoformat()
+            conn.execute(
+                """DELETE FROM workspace_comparison_heads AS h WHERE h.owner_id=? AND (h.deleted_at<=? OR (
+                       h.created_at<=? AND h.deleted_at IS NULL AND NOT EXISTS (
+                           SELECT 1 FROM workspace_comparison_operations o WHERE o.owner_id=h.owner_id
+                           AND o.workspace_id=h.workspace_id AND o.comparison_id=h.comparison_id
+                           AND o.job_uuid IS NOT NULL)))""",
+                (self._owner(), past, past),
+            )
             prior = self._operation(conn, workspace_id, operation_id)
             if prior:
                 if prior["request_digest"] != fingerprint:
                     raise ReviewConflict
+                if not prior["request_json"]:
+                    raise ReviewUnavailable
             else:
-                now = datetime.now(timezone.utc)
                 if target:
                     key, head = self._head(conn, target)
                     if target.workspace_id != workspace_id or head["revision"] != target.revision:
@@ -349,6 +416,12 @@ class ComparisonStore(OwnerStore):
         """Match the caller's request and job with the recorded ones under the head lock."""
         key, head = self._head(conn, op)
         self._sources(conn, op.workspace_id, current)
+        if self.db.backend_type == BackendType.POSTGRESQL:
+            # Canceling takes only this row, so hold it until the result is saved or refused.
+            conn.execute(
+                f"SELECT 1 FROM workspace_comparison_operations WHERE {_KEY} AND operation_id=? FOR UPDATE",  # nosec B608 -- constant key.
+                (*key, op.operation_id),
+            )
         saved: Reservation | None = self.lookup(op.workspace_id, op.operation_id)
         if (
             not saved
@@ -371,6 +444,66 @@ class ComparisonStore(OwnerStore):
         ):
             raise ReviewConflict
 
+    @owns_chacha_checkouts
+    def confirm(self, op: Reservation, attempt: Attempt, current: Manifest) -> None:
+        """Check that a result could still be installed, before paying for it."""
+        with self.db.transaction() as conn:
+            _, head, saved = self._pending(conn, op, attempt, current)
+            self._require_open(head, saved, current)
+
+    @owns_chacha_checkouts
+    def retire(self, op: Reservation, code: str) -> None:
+        """End a request without a result, unless it already ended. No staged result outlives this."""
+        key = (self._owner(), op.workspace_id, op.comparison_id, op.operation_id)
+        with self.db.transaction() as conn:
+            conn.execute(
+                f"""UPDATE workspace_comparison_operations SET failure_code=? WHERE {_KEY} AND operation_id=?
+                    AND kind='run' AND outcome_id IS NULL AND failure_code IS NULL""",  # nosec B608 -- constant key.
+                (code, *key),
+            )
+            conn.execute(f"DELETE FROM workspace_comparison_candidates WHERE {_KEY} AND operation_id=?", key)  # nosec B608 -- constant key.
+
+    @owns_chacha_checkouts
+    def delete(self, base: Version, operation_id: str) -> tuple[str, ...]:
+        """Erase the revision the owner saw and return the jobs to stop. Used IDs stay known for 24 hours."""
+        require_uuid(operation_id)
+        fingerprint = digest(canonical(["delete", base.workspace_id, base.comparison_id, base.revision]))
+        with self.db.transaction() as conn:
+            self._workspace(conn, base.workspace_id)
+            prior = self._operation(conn, base.workspace_id, operation_id)
+            if prior and prior["request_digest"] != fingerprint:
+                raise ReviewConflict
+            if not prior:
+                key, head = self._head(conn, base)
+                if head["revision"] != base.revision:
+                    raise ReviewConflict
+                now = self.db.ctx.utc_now_iso()
+                conn.execute(
+                    f"""UPDATE workspace_comparison_operations SET failure_code='deleted' WHERE {_KEY}
+                        AND kind='run' AND outcome_id IS NULL AND failure_code IS NULL""",  # nosec B608 -- constant key.
+                    key,
+                )
+                conn.execute(f"UPDATE workspace_comparison_operations SET request_json=NULL WHERE {_KEY}", key)  # nosec B608 -- constant key.
+                for table in ("candidates", "versions", "runs"):
+                    conn.execute(f"DELETE FROM workspace_comparison_{table} WHERE {_KEY}", key)  # nosec B608 -- constants.
+                conn.execute(
+                    """INSERT INTO workspace_comparison_operations
+                       (owner_id, workspace_id, comparison_id, operation_id, kind, request_digest, base_revision,
+                        outcome_id, created_at) VALUES (?,?,?,?,'delete',?,?,?,?)""",
+                    (*key, operation_id, fingerprint, base.revision, base.comparison_id, now),
+                )
+                conn.execute(
+                    f"""UPDATE workspace_comparison_heads SET run_id=NULL, revision=revision+1, deleted_at=?
+                        WHERE {_KEY}""",  # nosec B608 -- constant key.
+                    (datetime.now(timezone.utc).isoformat(), *key),
+                )
+            rows = conn.execute(
+                f"""SELECT job_uuid FROM workspace_comparison_operations
+                    WHERE {_KEY} AND failure_code='deleted' AND job_uuid IS NOT NULL""",  # nosec B608 -- constant key.
+                (self._owner(), base.workspace_id, base.comparison_id),
+            ).fetchall()
+            return tuple(row["job_uuid"] for row in rows)
+
     @staticmethod
     def _candidate(conn: Any, key: tuple[str, str, str], operation_id: str, done: Completion) -> Any:
         """The staged result of exactly this attempt."""
@@ -387,7 +520,7 @@ class ComparisonStore(OwnerStore):
         if len(raw.encode()) > MAX_RESULT_BYTES:
             raise InvalidReview("The comparison result is too large.")
         done = Completion(attempt.job_uuid, attempt.attempt_id, attempt.completion_digest, digest(raw))
-        with self.db.savepoint_transaction() as conn:
+        with self.db.transaction() as conn:
             key, head, saved = self._pending(conn, op, attempt, current)
             self._require_open(head, saved, current)
             conn.execute(
@@ -411,7 +544,7 @@ class ComparisonStore(OwnerStore):
         """Publish exactly one finished attempt, unless the owner changed something first."""
         proof = tuple(vars(done).values())
         match = f"{_KEY} AND operation_id=?"
-        with self.db.savepoint_transaction() as conn:
+        with self.db.transaction() as conn:
             key, head, saved = self._pending(conn, op, done, current)
             if saved.outcome:
                 same = conn.execute(
@@ -444,16 +577,24 @@ class ComparisonStore(OwnerStore):
                     self.db.ctx.utc_now_iso(),
                 ),
             )
-            conn.execute(f"DELETE FROM workspace_comparison_candidates WHERE {match}", (*key, op.operation_id))  # nosec B608 -- constant key.
-            conn.execute(
-                f"UPDATE workspace_comparison_operations SET outcome_id=? WHERE {match}",  # nosec B608 -- constant key.
+            # Canceling does not wait for the head lock, so the last word is this row.
+            taken = conn.execute(
+                f"""UPDATE workspace_comparison_operations SET outcome_id=? WHERE {match}
+                    AND outcome_id IS NULL AND failure_code IS NULL""",  # nosec B608 -- constant key.
                 (event_id, *key, op.operation_id),
             )
-            view = View(machine.groups, note=self._note(conn, key, head["run_id"], saved.request.question))
+            if taken.rowcount != 1:
+                raise ReviewConflict
+            conn.execute(f"DELETE FROM workspace_comparison_candidates WHERE {match}", (*key, op.operation_id))  # nosec B608 -- constant key.
+            view = View(machine.groups, note=self._note(conn, key, saved.request.question))
             return self._append(conn, key, head["revision"], run_id, event_id, op.operation_id, view)
 
-    def _note(self, conn: Any, key: tuple[str, str, str], run_id: str | None, question: str) -> Any:
-        """The owner's note names no positions, so it outlives a new run of the same question."""
-        if not run_id or self._machine(conn, key, run_id).request.question != question:
+    def _note(self, conn: Any, key: tuple[str, str, str], question: str) -> Any:
+        """The owner's note names no positions, so it outlives a new run of the same question, also after a restore."""
+        last = conn.execute(
+            f"SELECT run_id, view_json FROM workspace_comparison_versions WHERE {_KEY} ORDER BY revision DESC LIMIT 1",  # nosec B608 -- constant key.
+            key,
+        ).fetchone()
+        if not last or self._machine(conn, key, last["run_id"]).request.question != question:
             return None
-        return _VIEW.validate_json(self._events(conn, key, run_id)[-1]["view_json"]).note
+        return _VIEW.validate_json(last["view_json"]).note

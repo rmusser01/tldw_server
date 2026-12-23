@@ -2,14 +2,16 @@
 
 import json
 import re
+import threading
 import time
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from loguru import logger
 
 from tldw_Server_API.app.core.Claims_Extraction import claims_engine
-from tldw_Server_API.app.core.exceptions import LLMPolicyRefusal, LLMQuotaExceededError
+from tldw_Server_API.app.core.exceptions import ChatRateLimitError, LLMPolicyRefusal, LLMQuotaExceededError
 from tldw_Server_API.app.core.RAG.rag_service.types import VerificationStatus
 from tldw_Server_API.app.core.Research_Workspace import comparison_evidence as evidence
 from tldw_Server_API.app.core.Research_Workspace.claim_ledger import (
@@ -993,7 +995,8 @@ async def test_a_check_without_a_verdict_is_not_a_refusal(selection, judge, monk
 
         def throttle(**options):
             calls.append(1)
-            return (True, "unhealthy") if len(calls) > 2 else (False, None)  # The two findings come first.
+            # Two extractions and their two findings come first.
+            return (True, "unhealthy") if len(calls) > 4 else (False, None)
 
         monkeypatch.setattr(claims_engine, "should_throttle_claims_provider", throttle)
     judge.scope_reply = reply
@@ -1035,3 +1038,196 @@ async def test_a_provider_failure_costs_only_its_own_source(selection, judge, fa
     result = await run
     assert [p.source_id for p in result.positions] == ["left"]
     assert [s.state for s in result.searches] == ["found", "incomplete"]
+
+
+def _slow_or_throttled(monkeypatch, problem):
+    """Trouble that starts with the second extraction."""
+    seen = []
+
+    def throttle(**options):
+        seen.append(options)
+        return (True, "unhealthy") if problem == "throttled" and len(seen) > 1 else (False, None)
+
+    monkeypatch.setattr(claims_engine, "should_throttle_claims_provider", throttle)
+    if problem == "timeout":
+        monkeypatch.setattr(claims_engine, "CLAIMS_PROVIDER_CALL_TIMEOUT_SECONDS", 0.5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["timeout", "throttled"])
+async def test_extraction_follows_the_engine_deadline_and_throttling(selection, judge, monkeypatch, problem):
+    full = _model(selection, {**OPPOSED, "left": _reply()}, judge)
+    asked = []
+
+    def ask(endpoint, data, prompt, key, system, *args, **kwargs):
+        asked.append(prompt)
+        if problem == "timeout" and "Trainee" in prompt:
+            time.sleep(1.5)
+        return full(endpoint, data, prompt, key, system, *args, **kwargs)
+
+    _slow_or_throttled(monkeypatch, problem)
+    result = await evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask)
+    assert [s.state for s in result.searches] == ["no_position", "incomplete"] and not result.positions
+    assert len(asked) == (2 if problem == "timeout" else 1)
+
+
+@pytest.mark.asyncio
+async def test_every_model_call_is_recorded_as_usage(selection, judge, monkeypatch):
+    recorded = []
+
+    async def record(**options):
+        recorded.append(options["operation"])
+
+    monkeypatch.setattr(claims_engine, "_log_claims_llm_usage", record)
+    await _extract(selection, OPPOSED, judge, ONLY_POPULATION)
+    assert sorted(recorded) == ["claims_extract"] * 2 + ["claims_verify"] * 4
+
+
+@pytest.mark.asyncio
+async def test_a_run_past_its_deadline_keeps_what_it_has(selection, judge, monkeypatch):
+    monkeypatch.setattr(evidence, "MAX_SECONDS", 0.3)
+    full = _model(selection, OPPOSED, judge)
+
+    def ask(endpoint, data, prompt, key, system, *args, **kwargs):
+        if system == evidence._SYSTEM:
+            time.sleep(0.5)
+        return full(endpoint, data, prompt, key, system, *args, **kwargs)
+
+    result = await evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask)
+    assert [s.state for s in result.searches] == ["found", "incomplete"]
+    assert [(p.source_id, p.status) for p in result.positions] == [("left", "verified")]
+    assert len(full.prompts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_inside_a_long_document_stops_between_windows(selection, judge, monkeypatch):
+    _short(selection)
+    selection.rows[1]["content"] = "Output rose here. " * 40
+    monkeypatch.setattr(evidence, "WINDOW", 100)
+    monkeypatch.setattr(evidence, "OVERLAP", 10)
+    monkeypatch.setattr(evidence, "MAX_SECONDS", 0.3)
+    asked = []
+
+    def ask(endpoint, data, prompt, key, system, *args, **kwargs):
+        asked.append(prompt)
+        time.sleep(0.2)
+        return _reply()
+
+    result = await evidence.extract_positions(_select(selection), QUESTION, SCOPE, analyze_fn=ask)
+    assert [s.state for s in result.searches] == ["incomplete", "incomplete"]
+    assert len(asked) < 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["finding", "scope"])
+async def test_a_judge_error_cannot_carry_the_prompt_into_the_logs(selection, judge, stage):
+    lines = []
+
+    def fail(*args):
+        raise RuntimeError("provider said SECRET-PASSAGE")
+
+    if stage == "finding":
+        judge.reply = lambda key, claim, excerpt: fail() if "increase" in claim else _supported(key, claim, excerpt)
+    else:
+        judge.scope_reply = fail
+    sink = logger.add(lines.append, level="TRACE", format="{message} {exception}", backtrace=True, diagnose=True)
+    try:
+        await _extract(selection, OPPOSED, judge, ONLY_POPULATION)
+    finally:
+        logger.remove(sink)
+    assert "judge failed" in "".join(lines) and "SECRET-PASSAGE" not in "".join(lines)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trouble", ["unreadable search", "unreadable checks", "failed checks"])
+async def test_a_run_that_learned_nothing_fails_instead_of_looking_empty(selection, judge, trouble):
+    """Its result would replace the owner's earlier findings and corrections."""
+
+    def limited(*args):
+        raise ChatRateLimitError("slow down")
+
+    if trouble != "unreadable search":
+        judge.reply = limited if trouble == "failed checks" else lambda *args: "Sorry, I cannot do that."
+    answers = dict.fromkeys(OPPOSED, "Sorry, I cannot do that.") if trouble == "unreadable search" else OPPOSED
+    with pytest.raises(evidence._SearchFailed):
+        await _extract(selection, answers, judge)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["finding", "scope"])
+async def test_a_provider_error_costs_only_its_own_check(selection, judge, stage):
+    seen = []
+
+    def limited_once(*args):
+        seen.append(1)
+        if len(seen) == 1:
+            raise ChatRateLimitError("slow down")
+        return (_supported if stage == "finding" else _applies)(*args)
+
+    setattr(judge, "reply" if stage == "finding" else "scope_reply", limited_once)
+    result = await _extract(selection, OPPOSED, judge, ONLY_POPULATION)
+    assert [s.state for s in result.searches] == ["found", "found"]
+    statuses = [p.status for p in result.positions]
+    if stage == "finding":
+        assert statuses[0] != "verified" and statuses[1] == "verified"
+    else:
+        assert statuses == ["verified"] * 2
+        assert sorted(p.scope_gaps for p in result.positions) == [(), (("population", "not_checked"),)]
+
+
+@pytest.mark.asyncio
+async def test_no_private_text_is_logged_when_the_real_model_call_fails(selection, judge, monkeypatch):
+    """Only the gateway is replaced, so every layer above it is the real one."""
+    from tldw_Server_API.app.core.Chat import chat_service
+
+    def reset(**options):
+        raise ConnectionError(f"rejected: {options}")
+
+    monkeypatch.setattr(chat_service, "perform_chat_api_call", reset)
+    lines = []
+    sink = logger.add(lines.append, level="TRACE", format="{message} {exception}", backtrace=True, diagnose=True)
+    try:
+        with pytest.raises(evidence._SearchFailed):
+            await evidence.extract_positions(_select(selection), QUESTION, SCOPE)
+    finally:
+        logger.remove(sink)
+    assert "ConnectionError" in "".join(lines)
+    assert QUESTION not in "".join(lines) and "experienced staff" not in "".join(lines)
+
+
+@pytest.mark.asyncio
+async def test_replies_are_read_away_from_the_event_loop(selection, judge, monkeypatch):
+    real, readers = evidence._read_reply, []
+
+    def read(*args):
+        readers.append(threading.current_thread())
+        return real(*args)
+
+    monkeypatch.setattr(evidence, "_read_reply", read)
+    await _extract(selection, OPPOSED, judge)
+    assert len(readers) == 2 and threading.main_thread() not in readers
+
+
+def test_repeated_words_are_found_quickly():
+    """One reply like this took 16 seconds."""
+    quote = "a " * 239 + "a"
+    reply = _reply(*[_item("increase", **{name: _said("a", quote) for name in KNOWN})] * 30)
+    started = time.perf_counter()
+    found, complete = evidence._read_reply(reply, "left", QUESTION, SCOPE, 0, "a " * 12_000)
+    assert time.perf_counter() - started < 3
+    assert len(found) == 30 and complete
+
+
+@pytest.mark.parametrize(
+    ("text", "quote", "places"),
+    [
+        ("one  Two\n three", "ONE two three", ((0, 15),)),
+        ("cat concat cat", "cat", ((0, 3), (11, 14))),
+        ("1.5 mg and 5 mg, 5 mg", "5 mg", ((11, 15), (17, 21))),
+        ("in 1.5 or 1, or 1", "1", ((10, 11), (16, 17))),
+        ("20% (n=5)", "% (n=5)", ((2, 9),)),
+        ("STRASSE Stra\u00dfe \u0130x", "stra\u00dfe \u0130X", ((8, 17),)),
+    ],
+)
+def test_quoted_words_keep_their_exact_place(text, quote, places):
+    assert evidence._places(evidence._flat(text), 0, quote) == places

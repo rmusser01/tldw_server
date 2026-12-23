@@ -9,6 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 from ..Claims_Extraction import artifact_verification as verifier
+from ..DB_Management.chacha.operation_scope import chacha_operation
 from ..DB_Management.chacha.workspace_claim_rechecks import RecheckStore, Reservation
 from ..Jobs.operations.contracts import CreateJobCommand, IdempotentOperationCommand, IdempotentOperationConflict
 from ..RAG.rag_service.types import VerificationStatus
@@ -18,6 +19,8 @@ from .output_jobs import RESEARCH_WORKSPACE_OUTPUT_JOB_DOMAIN as DOMAIN
 from .output_jobs import research_workspace_output_jobs_queue
 
 JOB_TYPE = "research_workspace.claim_recheck"
+UNAVAILABLE = "claim_recheck_unavailable"
+RECOVERED = ("completed",)
 
 
 class QuotaExceeded(Exception):
@@ -28,22 +31,24 @@ class JobsUnavailable(Exception):
     """A recheck could not be safely admitted."""
 
 
-def _command(op: Reservation) -> IdempotentOperationCommand:
-    """Only opaque private references travel through generic Jobs surfaces."""
-    key = digest(canonical(op.key))
-    scope = "claim-recheck:" + key
+def opaque_command(
+    job_type: str, key: tuple[str, ...], op: Any, payload: dict, queue: str
+) -> IdempotentOperationCommand:
+    """Only opaque private references travel through generic Jobs surfaces. The key starts with the owner."""
+    identity = digest(canonical(key))
+    scope = f"{job_type.rpartition('.')[2].replace('_', '-')}:{identity}"
     return IdempotentOperationCommand(
         job=CreateJobCommand(
             domain=DOMAIN,
-            queue=op.queue,
-            job_type=JOB_TYPE,
-            owner_user_id=op.base.owner_id,
+            queue=queue,
+            job_type=job_type,
+            owner_user_id=key[0],
             priority=5,
             max_retries=0,
             batch_group=scope,
-            payload={"ledger_id": op.base.ledger_id, "operation_id": op.operation_id},
+            payload=payload,
         ),
-        key_digest=key,
+        key_digest=identity,
         request_fingerprint=op.fingerprint,
         operation_scope=scope,
         # Jobs requires at least 30 days of replay protection. Installation still ends after 24 hours.
@@ -52,20 +57,65 @@ def _command(op: Reservation) -> IdempotentOperationCommand:
     )
 
 
-def _job(jobs: Any, op: Reservation) -> dict:
-    if not op.job_uuid:
+def owned_job(jobs: Any, command: IdempotentOperationCommand, job_uuid: str | None) -> dict:
+    """Load the exact job that a recorded request admitted."""
+    asked = command.job
+    if not job_uuid:
         raise ReviewConflict
-    job: dict | None = jobs.get_job_or_archived_by_uuid(op.job_uuid, domain=DOMAIN, owner_user_id=op.base.owner_id)
+    job: dict | None = jobs.get_job_or_archived_by_uuid(job_uuid, domain=DOMAIN, owner_user_id=asked.owner_user_id)
     if (
         not job
-        or job["uuid"] != op.job_uuid
+        or job["uuid"] != job_uuid
         or job["domain"] != DOMAIN
-        or job["job_type"] != JOB_TYPE
-        or str(job["owner_user_id"]) != op.base.owner_id
-        or job["payload"] != _command(op).job.payload
+        or job["job_type"] != asked.job_type
+        or str(job["owner_user_id"]) != asked.owner_user_id
+        or job["payload"] != asked.payload
     ):
         raise ReviewConflict
     return job
+
+
+def bound_job(job: dict, jobs: Any, command: IdempotentOperationCommand, op: Any, bind: Any) -> tuple[Any, dict]:
+    """Match a worker's job with its request. The worker may win the race with the request's own binding."""
+    if not op.job_uuid:
+        admission = jobs.replay_idempotent_operation(command)
+        if not admission or admission.job["uuid"] != job["uuid"]:
+            raise ReviewConflict
+        bind(op, job["uuid"])
+        op = replace(op, job_uuid=job["uuid"])
+    actual = owned_job(jobs, command, op.job_uuid)
+    if actual["id"] != job["id"] or actual["uuid"] != job["uuid"]:
+        raise ReviewConflict
+    return op, actual
+
+
+def admit(jobs: Any, command: IdempotentOperationCommand, *, current: bool) -> str:
+    """Admit or recover one job. Only a current request may start new work."""
+    try:
+        admission = jobs.admit_idempotent_operation(command) if current else jobs.replay_idempotent_operation(command)
+    except IdempotentOperationConflict as exc:
+        raise ReviewConflict from exc
+    except ValueError as exc:
+        if any(
+            key in str(exc).lower()
+            for key in ("quota", "maximum concurrent job limit", "jobs_owner_scope_admission_limit_exceeded")
+        ):
+            raise QuotaExceeded from exc
+        raise JobsUnavailable from exc
+    except (OSError, RuntimeError) as exc:
+        raise JobsUnavailable from exc
+    if not admission:
+        raise ReviewConflict
+    return str(admission.job["uuid"])
+
+
+def _command(op: Reservation) -> IdempotentOperationCommand:
+    payload = {"ledger_id": op.base.ledger_id, "operation_id": op.operation_id}
+    return opaque_command(JOB_TYPE, op.key, op, payload, op.queue)
+
+
+def _job(jobs: Any, op: Reservation) -> dict:
+    return owned_job(jobs, _command(op), op.job_uuid)
 
 
 def _bound(job: dict, jobs: Any, store: RecheckStore) -> tuple[Reservation, dict]:
@@ -79,17 +129,7 @@ def _bound(job: dict, jobs: Any, store: RecheckStore) -> tuple[Reservation, dict
     op = store.lookup(payload["ledger_id"], payload["operation_id"])
     if not op or op.expires <= datetime.now(timezone.utc):
         raise ReviewUnavailable
-    if not op.job_uuid:
-        # Worker won the race with the request's receipt binding.
-        admission = jobs.replay_idempotent_operation(_command(op))
-        if not admission or admission.job["uuid"] != job["uuid"]:
-            raise ReviewConflict
-        store.bind(op, job["uuid"])
-        op = replace(op, job_uuid=job["uuid"])
-    actual = _job(jobs, op)
-    if actual["id"] != job["id"] or actual["uuid"] != job["uuid"]:
-        raise ReviewConflict
-    return op, actual
+    return bound_job(job, jobs, _command(op), op, store.bind)
 
 
 def status(op: Reservation, jobs: Any) -> dict:
@@ -120,27 +160,10 @@ def submit(base: Head, operation: str, targets: tuple[str, ...], jobs: Any, db: 
         op.require_live(evidence.inputs)
         if not jobs.should_enforce_leases():
             raise ReviewConflict
-        try:
-            if store.head(base.workspace_id, base.artifact_id) == base:
-                admission = jobs.admit_idempotent_operation(_command(op))
-            else:
-                # A lost binding can be recovered, but a stale reservation cannot start new work.
-                admission = jobs.replay_idempotent_operation(_command(op))
-                if not admission:
-                    raise ReviewConflict
-        except IdempotentOperationConflict as exc:
-            raise ReviewConflict from exc
-        except ValueError as exc:
-            if any(
-                key in str(exc).lower()
-                for key in ("quota", "maximum concurrent job limit", "jobs_owner_scope_admission_limit_exceeded")
-            ):
-                raise QuotaExceeded from exc
-            raise JobsUnavailable from exc
-        except (OSError, RuntimeError) as exc:
-            raise JobsUnavailable from exc
-        store.bind(op, admission.job["uuid"])
-        op = replace(op, job_uuid=admission.job["uuid"])
+        # A lost binding can be recovered, but a stale reservation cannot start new work.
+        job_uuid = admit(jobs, _command(op), current=store.head(base.workspace_id, base.artifact_id) == base)
+        store.bind(op, job_uuid)
+        op = replace(op, job_uuid=job_uuid)
     actual = _job(jobs, op)
     if actual["status"] == "completed":
         reconcile(actual, jobs, db, media)
@@ -209,7 +232,9 @@ async def execute(job: dict, jobs: Any, db: Any, media: Any) -> dict:
     with jobs.lock_live_lease(job["id"], lease) as valid:
         if not valid:
             raise ReviewConflict
-    staged: dict = store.stage(op, run)
+    # Giving the checkout back ended the worker's own operation (ADR-080).
+    with chacha_operation(independent=True):
+        staged: dict = store.stage(op, run)
     return staged
 
 

@@ -96,7 +96,7 @@ class RecheckStore(ClaimReviewStore):
         """Pin the original request before external admission, including an expiry for safe replay."""
         require_uuid(operation)
         fingerprint = digest(canonical(["recheck", asdict(base), targets]))
-        with self.db.savepoint_transaction() as conn:
+        with self.db.transaction() as conn:
             live, _ = self._live(conn, base, inputs)
             existing: Reservation | None = self.lookup(base.ledger_id, operation, expected=base)
             if existing:
@@ -155,7 +155,7 @@ class RecheckStore(ClaimReviewStore):
         raw = _RUN.dump_json(run).decode()
         if len(raw.encode()) > 4 * 1024 * 1024:
             raise InvalidReview("Oversized recheck.")
-        with self.db.savepoint_transaction() as conn:
+        with self.db.transaction() as conn:
             live, content = self._live(conn, run.base, run.inputs)
             if live != run.base or run.base != reservation.base or run.job_uuid != reservation.job_uuid:
                 raise ReviewConflict
@@ -185,7 +185,7 @@ class RecheckStore(ClaimReviewStore):
         """Retire a completed result that lost its input or revision race."""
         if self._owner() != op.base.owner_id:
             raise ReviewUnavailable
-        with self.db.savepoint_transaction() as conn:
+        with self.db.transaction() as conn:
             changed = conn.execute(
                 """UPDATE workspace_claim_operations SET failure_code='superseded'
                    WHERE owner_id=? AND workspace_id=? AND artifact_id=? AND ledger_id=? AND operation_id=?
@@ -203,7 +203,7 @@ class RecheckStore(ClaimReviewStore):
     def publish(self, reservation: Reservation, result: dict, completion_digest: str, current: Inputs) -> str:
         """Install only the exact successful lease. Reject edits and competing commits atomically."""
         base = reservation.base
-        with self.db.savepoint_transaction() as conn:
+        with self.db.transaction() as conn:
             live, content = self._live(conn, base, current)
             op = self.lookup(base.ledger_id, reservation.operation_id, expected=base)
             if not op or op.job_uuid != reservation.job_uuid:

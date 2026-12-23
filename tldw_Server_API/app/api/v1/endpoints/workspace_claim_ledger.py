@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Annotated, Any
+from typing import Annotated, Any, ClassVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -48,22 +48,24 @@ from tldw_Server_API.app.core.Workspaces import claim_worksheet
 class LedgerRoute(NotesPublicationRoute):
     """Never cache private responses or expose a foreign card or raw provider failure."""
 
+    refusals: ClassVar[dict[type[Exception], tuple[int, str]]] = {
+        ReviewUnavailable: (404, "Claim Ledger unavailable"),
+        ReviewConflict: (409, "Review the latest saved version and evidence."),
+        InvalidReview: (422, "Invalid review or recheck scope."),
+        claim_recheck_jobs.QuotaExceeded: (429, "Recheck quota exceeded."),
+        IdempotentOperationUnavailableError: (503, "Recheck admission unavailable."),
+        claim_recheck_jobs.JobsUnavailable: (503, "Recheck admission unavailable."),
+    }
+
     def get_route_handler(self):
         handler = super().get_route_handler()
 
         async def handle(request: Request):
             try:
                 response = await handler(request)
-            except ReviewUnavailable:
-                response = JSONResponse({"detail": "Claim Ledger unavailable"}, 404)
-            except ReviewConflict:
-                response = JSONResponse({"detail": "Review the latest saved version and evidence."}, 409)
-            except InvalidReview:
-                response = JSONResponse({"detail": "Invalid review or recheck scope."}, 422)
-            except claim_recheck_jobs.QuotaExceeded:
-                response = JSONResponse({"detail": "Recheck quota exceeded."}, 429)
-            except (IdempotentOperationUnavailableError, claim_recheck_jobs.JobsUnavailable):
-                response = JSONResponse({"detail": "Recheck admission unavailable."}, 503)
+            except tuple(self.refusals) as exc:
+                status, detail = next(answer for kind, answer in self.refusals.items() if isinstance(exc, kind))
+                response = JSONResponse({"detail": detail}, status)
             response.headers["Cache-Control"] = "private, no-store"
             return response
 

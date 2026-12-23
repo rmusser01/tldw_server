@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict, replace
 from dataclasses import dataclass as plain
-from dataclasses import replace
 from datetime import datetime
 from typing import Annotated, Literal, get_args
 from uuid import uuid4
@@ -12,7 +12,7 @@ from pydantic import AfterValidator, ConfigDict, Field
 from pydantic.dataclasses import dataclass
 
 from ..RAG.rag_service.types import VerificationStatus
-from .claim_ledger import Digest, Identifier, InvalidReview, Source, require_uuid
+from .claim_ledger import Digest, Identifier, InvalidReview, Source, canonical, digest, require_uuid
 from .disagreements import DIMENSIONS, DIRECTIONS, NOT_APPLICABLE, Gap, Label, Position, Relation, Scope, relate
 
 SCHEMA_VERSION = 1  # A new version must still read the question and note of older runs, or reruns lose them.
@@ -27,12 +27,13 @@ def _uuid(value: str) -> str:
 
 Uuid = Annotated[str, AfterValidator(_uuid)]
 # Rust's regex engine runs this in linear time. PostgreSQL text cannot hold a null byte.
-_WORDS = r"^[^\x00]*[^\s\x00][^\x00]*$"
+WORDS = r"^[^\x00]*[^\s\x00][^\x00]*$"
 # Findings answer the question with single spaces, so the request holds the same text.
-Question = Annotated[str, Field(max_length=MAX_QUESTION, pattern=_WORDS), AfterValidator(lambda q: " ".join(q.split()))]
-Reason = Annotated[str, Field(max_length=1000, pattern=_WORDS)]
+Question = Annotated[str, Field(max_length=MAX_QUESTION, pattern=WORDS), AfterValidator(lambda q: " ".join(q.split()))]
+Reason = Annotated[str, Field(max_length=1000, pattern=WORDS)]
 
 CoverageState = Literal["usable", "duplicate", "empty", "unavailable", "unsupported", "over_budget"]
+AskedState = Literal["ready", "pending", "ended", "closed"]
 SearchState = Literal["found", "no_position", "incomplete"]
 
 
@@ -70,6 +71,11 @@ class Manifest:
         """A later policy marks an old result as outdated. It does not take the result away."""
         return replace(self, policy_digest=other.policy_digest).content() == other.content()
 
+    @property
+    def fingerprint(self) -> str:
+        """What the owner confirms before a run. It changes with any document or with the policy."""
+        return digest(canonical(asdict(self.content())))
+
 
 @dataclass(frozen=True, config=_STRICT)
 class Request:
@@ -82,6 +88,10 @@ class Request:
     def __post_init__(self) -> None:
         if len(self.manifest.sources) < 2:
             raise InvalidReview("Choose at least two different readable sources.")
+
+    @property
+    def source_ids(self) -> tuple[str, ...]:
+        return tuple(item.source_id for item in self.manifest.coverage)
 
 
 # What the machine found
@@ -319,6 +329,15 @@ class Draft(Version):
 
     def undo_command(self, event_id: str, *, operation_id: str, reason: str) -> Undo:
         return Undo(event_id=event_id, operation_id=operation_id, reason=reason)
+
+
+@plain(frozen=True)
+class Asked(Version):
+    """What the owner asked for, with nothing taken from a source. A closed one was readable once."""
+
+    state: AskedState
+    request: Request
+    pending_operation_id: str | None
 
 
 @plain(frozen=True)

@@ -88,21 +88,22 @@ class Evidence:
                 quoted.append({"doc_id": ref["doc_id"], "snippet": text[start:end]})
         return self.passages(quoted)
 
+    def quote(self, ref: Passage) -> dict:
+        """Read one checked range from the live document, or refuse if its words changed."""
+        doc = self.documents.get(ref.source_id)
+        if not doc or not (0 <= ref.start < ref.end <= len(doc.content)):
+            raise ReviewConflict
+        snippet = doc.content[ref.start : ref.end]
+        if digest(snippet) != ref.passage_digest:
+            raise ReviewConflict
+        return {"source_id": ref.source_id, "start": ref.start, "end": ref.end, "snippet": snippet}
+
     def present(self, row: dict) -> dict:
         """Rehydrate only checked ranges under the current authorization."""
         raw = row["evidence_json"]
         if digest(raw) != row["evidence_digest"]:
             raise ReviewConflict
-        excerpts = []
-        for value in json.loads(raw):
-            ref = Passage(**value)
-            doc = self.documents.get(ref.source_id)
-            if not doc or not (0 <= ref.start < ref.end <= len(doc.content)):
-                raise ReviewConflict
-            snippet = doc.content[ref.start : ref.end]
-            if digest(snippet) != ref.passage_digest:
-                raise ReviewConflict
-            excerpts.append({"source_id": ref.source_id, "start": ref.start, "end": ref.end, "snippet": snippet})
+        excerpts = [self.quote(Passage(**value)) for value in json.loads(raw)]
         fields = (
             "occurrence_id",
             "unit_key",

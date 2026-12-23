@@ -225,7 +225,7 @@ def test_correction_receipt_and_undo(store, draft, current, edit):
 
 ## Stage 3 · Owner API and Jobs (D1–D5)
 
-**Status** — Not Started. **Goal** — Submit a bounded, explicitly requested comparison, observe progress and reopen the exact saved revision. **Success criteria** — Only an authorized successful attempt advances the expected head. No passage or rationale leaks through status. **Tests** — Owner isolation, admission replay, lost response, cancellation, late result, concurrent edit, permission loss and live content drift.
+**Status** — Complete (TASK-17738), switched off by default. **Goal** — Submit a bounded, explicitly requested comparison, observe progress and reopen the exact saved revision. **Success criteria** — Only an authorized successful attempt advances the expected head. No passage or rationale leaks through status. **Tests** — Owner isolation, admission replay, lost response, cancellation, late result, concurrent edit, permission loss and live content drift.
 
 **Files** — Add `A/{schemas,endpoints}/workspace_comparisons.py`, `R/comparison_jobs.py`, `tldw_Server_API/app/services/workspace_comparison_worker.py`, `T/test_comparison_api.py` and `T/test_comparison_jobs.py`. Modify `A/endpoints/workspaces.py`, `tldw_Server_API/app/services/research_workspace_output_jobs_worker.py` and `T/test_output_jobs_worker.py`. Register the route policy under [ADR-018](../../ADR/018-resource-governance-endpoint-policy-and-route-map.md). Follow [ADR-080](../../ADR/080-chacha-postgres-checkouts-owned-by-entry-points.md) and [ADR-094](../../ADR/094-jobs-resource-admission-and-domain-publication.md).
 
@@ -241,8 +241,8 @@ def test_correction_receipt_and_undo(store, draft, current, edit):
 | GET `/{comparison_id}/history` | Page authorized events in revision order. Apply the same freshness guard as detail. |
 | DELETE `/{comparison_id}` | Expected revision and operation UUID. Retire the comparison and cancel pending installation. Retain a minimal replay receipt for the bounded retry window. |
 
-- [ ] **3.1** Adapt the ledger API's isolated authenticated app, real SQLite Jobs leases, PostgreSQL parameterization and stubbed judge. Verify 401 missing identity, 412 mismatched expected user, 403 lost Media permission, opaque 404 foreign comparison, 409 stale fingerprint or revision, 422 insufficient inputs, 429 exhausted quota. Test malformed inputs and denied reads before lookup by observing zero model and Jobs calls.
-- [ ] **3.2** Write the admission and binding tests. Start with an owner, two usable selected associations and a third unselected sentinel. Replaying the exact operation returns the original job UUID. Changing the question conflicts. Only the original attempt can install. Keep both the question and source IDs out of Jobs payloads.
+- [x] **3.1** Adapt the ledger API's isolated authenticated app, real SQLite Jobs leases, PostgreSQL parameterization and stubbed judge. Verify 401 missing identity, 412 mismatched expected user, 403 lost Media permission, opaque 404 foreign comparison, 409 stale fingerprint or revision, 422 insufficient inputs, 429 exhausted quota. Test malformed inputs and denied reads before lookup by observing zero model and Jobs calls.
+- [x] **3.2** Write the admission and binding tests. Start with an owner, two usable selected associations and a third unselected sentinel. Replaying the exact operation returns the original job UUID. Changing the question conflicts. Only the original attempt can install. Keep both the question and source IDs out of Jobs payloads.
 
 ```python
 # In T/test_comparison_api.py, client is the authenticated TestClient for workspace "real".
@@ -264,14 +264,36 @@ def test_exact_comparison_admission(client):
     assert client.post(base, json=command | {"question": "Different?"}).status_code == 409
 ```
 
-- [ ] **3.3** Reserve intent and hash the canonical command and manifest inside the owner store. Admit `research_workspace.comparison` through the Jobs idempotent operation service with an owner-scoped key, opaque IDs, quota and bounded replay window. Bind the UUID, handle admission timeouts with exact retry, expose status and use existing Jobs cancellation. Keep the previous head readable while a newer run is pending. Do not broaden the worker allowlist to arbitrary types.
-- [ ] **3.4** Implement `execute(job, jobs, db, media)` and `reconcile(job, jobs, db, media)` in `R/comparison_jobs.py`. Recheck account, reservation, owner, lease, scope and input fingerprints before loading. Close checkouts before inference. Verify per source, bound candidate pairs and stage private results. Report counts only. Reload the completed Jobs record and match job UUID, attempt, completion token digest, reservation and manifest. Recheck durable Media access, live evidence and the expected revision before atomic installation. Expire abandoned candidates. Recover missed callbacks using bounded scans and the same guard.
-- [ ] **3.5** Test deletion during inference, same-ID replacement, revoked permission, changed **uncited** input, worker crash, lease loss, partial extraction and a correction winning the race. Confirm a canceled, failed or superseded attempt leaves the old version untouched. Reopen without inference. Assert private sentinels are absent from Jobs, errors and logs, on SQLite and PostgreSQL and for every failure in this list. Run the following gates and commit the disabled service with rollback instructions.
+- [x] **3.3** Reserve intent and hash the canonical command and manifest inside the owner store. Admit `research_workspace.comparison` through the Jobs idempotent operation service with an owner-scoped key, opaque IDs, quota and bounded replay window. Bind the UUID, handle admission timeouts with exact retry, expose status and use existing Jobs cancellation. Keep the previous head readable while a newer run is pending. Do not broaden the worker allowlist to arbitrary types.
+- [x] **3.4** Implement `execute(job, jobs, db, media)` and `reconcile(job, jobs, db, media)` in `R/comparison_jobs.py`. Recheck account, reservation, owner, lease, scope and input fingerprints before loading. Close checkouts before inference. Verify per source, bound candidate pairs and stage private results. Report counts only. Reload the completed Jobs record and match job UUID, attempt, completion token digest, reservation and manifest. Recheck durable Media access, live evidence and the expected revision before atomic installation. Expire abandoned candidates. Recover missed callbacks using bounded scans and the same guard.
+- [x] **3.5** Test deletion during inference, same-ID replacement, revoked permission, changed **uncited** input, worker crash, lease loss, partial extraction and a correction winning the race. Confirm a canceled, failed or superseded attempt leaves the old version untouched. Reopen without inference. Assert private sentinels are absent from Jobs, errors and logs, on SQLite and PostgreSQL and for every failure in this list. Run the following gates and commit the disabled service with rollback instructions.
 
 ```sh
 python -m pytest -q "$T/test_comparison_api.py" "$T/test_comparison_jobs.py" "$T/test_output_jobs_worker.py" "$T/test_claim_ledger_api.py"
 python Helper_Scripts/ci/rg_route_map_lint.py
 ```
+
+### Stage 3 implementation notes
+
+- `RESEARCH_WORKSPACE_COMPARISONS_ENABLED` switches the whole service and is off by default. While it is off, every route answers 404, queued jobs wait without calling a model, and nothing is installed. The worker reads the switch when it starts.
+- **Rollback.** Unset the switch and restart. Saved comparisons stay in the owner's database and are readable again when the switch returns. A request that waits longer than 24 hours expires. The schema is not downgraded, so an older build refuses to open the upgraded database. Restore a backup made before the upgrade if you need that build.
+- There is no `workspace_comparison_worker.py`. Comparisons run in their own loop of the output worker, so a long one does not hold up Studio outputs or rechecks. They share the worker module, admission, recovery scan and account check of Claim Ledger rechecks, in `workspace_claim_recheck_worker.py` and `R/claim_recheck_jobs.py`.
+- Jobs holds the comparison ID, the operation ID, digests and counts. It does not hold the workspace ID, because an owner may choose a telling one.
+- `DELETE /operations/{operation_id}` was added to cancel a run, because the generic Jobs cancellation would not end the request. Canceling ends the request first, so a run that finishes in the same moment is not installed.
+- A crashed run fails and is not repeated, because a repeat would pay for the model calls again. The owner can ask again.
+- One run may take 30 minutes. Each model call has the Claims engine's deadline of 60 seconds, its throttling and its usage record. A slow local model may therefore leave a long source `incomplete`. The other sources are kept.
+- A source that is refused, over quota or unreadable is `incomplete`. A run fails if no source could be searched, or if the model gave no verdict on any finding. Otherwise its empty result would replace the owner's earlier findings and corrections.
+- One failed check costs only that finding, which stays unverified, or that scope value, which stays `not_checked`.
+- Canceling or deleting stops the model calls within about 5 seconds, plus the call in progress.
+- An account may have one comparison waiting or running. Another request gets 429. All comparisons run one after another.
+- A deleted comparison leaves its used IDs for 24 hours, so an exact retry gets the same answer. The question, findings and history are erased at once.
+- The recovery scan covers 48 hours. The second day removes results left behind by requests that expired.
+- **ADR-080.** A worker that gives its PostgreSQL connection back before the model runs has ended its own database operation. Saving the result needs a new one. Without it, every Claim Ledger recheck also failed on PostgreSQL. Both are fixed, and both have a test through the real worker function.
+- **Lost writes.** `savepoint_transaction()` joins a transaction that an earlier plain read left open on PostgreSQL, and nothing commits it. Decisions, rechecks and comparisons could report success and save nothing. The private stores now use `transaction()`. Other modules use the same helper, see TASK-17739.
+- **Logs.** The Claims engine and the shared Claims model call logged a provider's message, and that message can quote the private prompt. They now log only the error type. This also protects rechecks.
+- If the switch goes off between saving a result and installing it, the saved result stays private in the owner's database until the next run or until the workspace is deleted.
+- An independent review found nothing critical and six important problems. All six are fixed, each with a test that failed first. What is left is in TASK-17740.
+- Not covered: no real model was used, and Jobs ran on SQLite in every test. The switch must stay off until the evaluation in Stage 4 passes.
 
 ## Stage 4 · Studio comparison, handoff and evaluation (D1–D6)
 

@@ -13,6 +13,7 @@ from tldw_Server_API.app.api.v1.API_Deps import auth_deps, jobs_deps
 from tldw_Server_API.app.api.v1.API_Deps.DB_Deps import get_media_db_for_user
 from tldw_Server_API.app.api.v1.endpoints import workspaces
 from tldw_Server_API.app.core.Claims_Extraction import artifact_verification as verifier
+from tldw_Server_API.app.core.DB_Management.chacha.operation_scope import ChaChaOperationMiddleware
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Research_Workspace import claim_evidence
@@ -40,6 +41,7 @@ class Media:
 @pytest.fixture
 def env(request, tmp_path, monkeypatch):
     app = FastAPI()
+    app.add_middleware(ChaChaOperationMiddleware)  # As in production: one operation for each request.
     app.include_router(workspaces.router, prefix="/api/v1/workspaces")
     jobs = JobManager(tmp_path / "jobs.db", backend="sqlite", enforce_leases=True)
     actor = SimpleNamespace(id=101, user_id=101, roles=[], permissions=["media.read"])
@@ -474,6 +476,24 @@ def test_real_verifier_report_and_long_excerpt_mapping(monkeypatch):
     assert not evidence.passages([{"doc_id": "media:7", "snippet": "missing"}])
     assert not evidence.passages([{"doc_id": "media:7", "snippet": "13%", "start_offset": 0, "end_offset": 3}])
     assert evidence.passages([{"doc_id": "media:7", "snippet": "13%", "start_offset": 7, "end_offset": 10}])
+
+
+@pytest.mark.parametrize("env", ["sqlite", "postgres"], indirect=True)
+def test_the_worker_saves_and_installs_a_recheck(env, monkeypatch):
+    """The worker owns its database connection and gives it back before the model runs."""
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    from tldw_Server_API.app.services import workspace_claim_recheck_worker as worker
+
+    monkeypatch.setattr(worker, "_authorize", AsyncMock())
+    monkeypatch.setattr(worker, "get_chacha_db_for_user_id", AsyncMock(return_value=env.db))
+    monkeypatch.setattr(worker, "managed_media_db_for_owner", lambda uid: nullcontext(env.media))
+    body, _ = _admit(env)
+    job = _acquire(env)
+    _complete(env, job, asyncio.run(worker.run_attempt(job, env.jobs)))
+    asyncio.run(worker.run_attempt(job, env.jobs, completed=True))
+    assert _status(env, body)["state"] == "installed" and len(env.calls) == 1
 
 
 def test_recovery_pass_uses_existing_jobs_and_never_calls_verifier_twice(env, monkeypatch):

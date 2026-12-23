@@ -10,6 +10,7 @@ import json
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from typing import Any
 from uuid import uuid4
 
@@ -19,6 +20,7 @@ from ..Claims_Extraction import artifact_verification as verifier
 from ..Claims_Extraction.claims_engine import (
     HybridClaimVerifier,
     _claims_local_nli_enabled,
+    _ClaimsProviderCall,
     _resolve_claims_json_parse_mode,
 )
 from ..Claims_Extraction.output_parser import coerce_llm_response_text, resolve_claims_response_format
@@ -29,7 +31,16 @@ from ..RAG.rag_service.types import Document, VerificationStatus
 from .claim_evidence import Evidence, bind_source, judge_config, read_owned_media
 from .claim_ledger import Inputs, InvalidReview, Passage, ReviewUnavailable, canonical, digest
 from .disagreements import DIMENSIONS, DIRECTIONS, NOT_APPLICABLE, Gap, Position, Scope, is_supported
-from .structured_drafts import MAX_QUESTION, Coverage, CoverageState, Extraction, Manifest, Search, SearchState
+from .structured_drafts import (
+    MAX_QUESTION,
+    Coverage,
+    CoverageState,
+    Draft,
+    Extraction,
+    Manifest,
+    Search,
+    SearchState,
+)
 
 KIND = "comparison_position"
 MAX_SOURCES = 100
@@ -39,6 +50,7 @@ WINDOW = 24_000
 OVERLAP = 1_000
 MAX_WINDOWS = 20
 MAX_REPLY_TOKENS = 8_000
+MAX_SECONDS = 30 * 60  # No new source, window or scope check starts after this.
 CONTEXT = 480  # The most of one document the engine shows its judge.
 MAX_LIMITATIONS = 1000
 
@@ -71,7 +83,7 @@ _REFUSED = (LLMPolicyRefusal, LLMQuotaExceededError)
 
 
 class _SearchFailed(Exception):
-    """The provider failed while one source was searched. The cause is the provider's own error."""
+    """The model gave nothing to work with. A provider's own error is the cause."""
 
 
 _TEXT_FIELDS = ("assertion", "magnitude", "limitations")
@@ -191,6 +203,63 @@ def resolve_selection(db: Any, media_db: Any, workspace_id: str, source_ids: tup
     return Selection(workspace_id, tuple(coverage), evidence, policy)
 
 
+def preview(selection: Selection) -> dict:
+    """What a run would read and cost at most, for the owner to confirm. Nothing here calls a model."""
+    windows = {key: _windows(item.documents[key].content) for key, item in selection.evidence.items()}
+    findings = len(windows) * (MAX_POSITIONS // len(windows)) if windows else 0
+    return {
+        "coverage": [
+            {**asdict(item), "truncated": item.source_id in windows and not windows[item.source_id][1]}
+            for item in selection.coverage
+        ],
+        "can_run": selection.can_run,
+        "model_calls": {
+            "reading": sum(len(parts) for parts, _ in windows.values()),
+            "checking_at_most": findings * (1 + len(DIMENSIONS)),
+        },
+        "selection_fingerprint": selection.manifest.fingerprint,
+    }
+
+
+def present(draft: Draft, selection: Selection) -> dict:
+    """Show one version with live quotes. One changed passage withholds all of it."""
+
+    def quotes(refs: tuple[Passage, ...]) -> list[dict]:
+        return [selection.evidence[ref.source_id].quote(ref) for ref in refs]
+
+    def show(position: Position) -> dict:
+        support, gaps = dict(position.scope_passages), dict(position.scope_gaps)
+        names = ("id", "source_id", "assertion", "direction", "magnitude", "limitations", "status")
+        return {
+            **{name: getattr(position, name) for name in names},
+            "passages": quotes(position.passages),
+            "scope": {
+                name: {
+                    "value": getattr(position.scope, name),
+                    "unknown_because": gaps.get(name),
+                    "passages": quotes(support.get(name, ())),
+                }
+                for name in DIMENSIONS
+            },
+        }
+
+    machine = draft.machine
+    return {
+        "run_id": draft.run_id,
+        "coverage": [asdict(item) for item in machine.request.manifest.coverage],
+        "searches": [asdict(item) for item in machine.extraction.searches],
+        "positions": [show(position) for position in machine.extraction.positions],
+        "relations": [
+            {**asdict(relation), "label": draft.label(relation), "machine_label": relation.label}
+            for relation in machine.relations
+        ],
+        "skipped_pairs": machine.skipped,
+        "groups": [asdict(group) for group in draft.groups],
+        "note": asdict(draft.note) if draft.note else None,
+        "undo_event_id": draft.undo_event_id,
+    }
+
+
 def _clean(value: str) -> str:
     """One line of text that every database can store."""
     return " ".join(value.encode("utf-8", "replace").decode().split())
@@ -231,7 +300,7 @@ class _Candidate:
 
 
 def _anchored_scope(
-    entry: dict, asked: Scope, excerpt: str, start: int
+    entry: dict, asked: Scope, shown: tuple[str, list[int]], start: int
 ) -> tuple[Scope, dict[str, tuple[tuple[int, int], ...]], dict[str, Gap]]:
     """Keep stated values the excerpt really words. The owner decides which dimensions do not apply."""
     values: dict[str, str | None] = {}
@@ -246,7 +315,7 @@ def _anchored_scope(
         if value is None:
             gaps[name] = "not_stated"
             continue
-        places = _places(excerpt, start, quote)
+        places = _places(shown, start, quote)
         # "2025" is not what "in 2024" says, however close the two are.
         if quote and places and _numbers(value) <= _numbers(quote):
             values[name], anchors[name] = value, places
@@ -259,17 +328,43 @@ def _numbers(text: str) -> set[str]:
     return set(re.findall(r"\d+(?:[.,]\d+)*", text))
 
 
-def _places(excerpt: str, start: int, quote: Any) -> tuple[tuple[int, int], ...]:
-    """Find whole quoted words in the excerpt the model saw. Case and line breaks may differ."""
+def _flat(text: str) -> tuple[str, list[int]]:
+    """The text without case or repeated spaces, and where each of its characters came from."""
+    letters: list[str] = []
+    origin: list[int] = []
+    for index, letter in enumerate(text):
+        if letter.isspace():
+            if letters and letters[-1] == " ":
+                continue
+            letter = " "
+        plain = letter.casefold()
+        letters.append(plain if len(plain) == 1 else letter)
+        origin.append(index)
+    return "".join(letters), origin
+
+
+def _places(shown: tuple[str, list[int]], start: int, quote: Any) -> tuple[tuple[int, int], ...]:
+    """Find whole quoted words in the flat excerpt the model saw. Case and line breaks may differ."""
     words = quote.split() if isinstance(quote, str) and len(quote) <= CONTEXT else []
     if not words:
         return ()
-    # "5 mg" is not in "1.5 mg", and "1" is not in "1.5".
-    before = r"(?<!\w)(?<!\d[.,])" if re.match(r"\w", words[0]) else ""
-    after = r"(?!\w)(?![.,]\d)" if re.search(r"\w$", words[-1]) else ""
-    pattern = before + r"\s+".join(map(re.escape, words)) + after
-    found = re.finditer(pattern, excerpt, re.IGNORECASE)
-    return tuple((start + m.start(), start + m.end()) for m in found if m.end() - m.start() <= CONTEXT)
+    text, origin = shown
+    # A plain search, because a pattern takes seconds when a document repeats the quoted words.
+    wanted, _ = _flat(" ".join(words))
+    opens, closes = re.match(r"\w", wanted), re.search(r"\w$", wanted)
+    places = []
+    first = text.find(wanted)
+    while first >= 0:
+        end = first + len(wanted)
+        # "5 mg" is not in "1.5 mg", and "1" is not in "1.5".
+        inside = (opens and re.search(r"(?:\w|\d[.,])$", text[max(0, first - 2) : first])) or (
+            closes and re.match(r"\w|[.,]\d", text[end : end + 2])
+        )
+        place = (start + origin[first], start + origin[end - 1] + 1)
+        if not inside and place[1] - place[0] <= CONTEXT:
+            places.append(place)
+        first = text.find(wanted, first + 1 if inside else end)
+    return tuple(places)
 
 
 def _around(text: str, place: tuple[int, int]) -> tuple[int, str]:
@@ -296,15 +391,16 @@ def _windows(text: str) -> tuple[list[tuple[int, str]], bool]:
 
 def _read_reply(
     reply: Any, key: str, question: str, scope: Scope, start: int, excerpt: str
-) -> tuple[list[_Candidate], bool]:
-    """Turn one window's reply into candidates. Anything unreadable makes the window incomplete."""
+) -> tuple[list[_Candidate], bool] | None:
+    """Turn one window's reply into candidates and say whether that is all of them. None means unreadable."""
     try:
         payload = parse_first_json_container(coerce_llm_response_text(reply))
     except StructuredOutputParseError:
         payload = None
     entries = payload.get("positions") if isinstance(payload, dict) else None
     if not isinstance(entries, list):
-        return [], False
+        return None
+    shown = _flat(excerpt)
     found, complete = [], True
     for entry in entries:
         assertion = entry.get("assertion") if isinstance(entry, dict) else None
@@ -312,7 +408,7 @@ def _read_reply(
             complete = False
             continue
         direction = entry.get("direction")
-        stated, anchors, gaps = _anchored_scope(entry, scope, excerpt, start)
+        stated, anchors, gaps = _anchored_scope(entry, scope, shown, start)
         position = Position(
             id=str(uuid4()),
             source_id=key,
@@ -329,50 +425,84 @@ def _read_reply(
     return found, complete
 
 
-async def _search(key: str, item: Evidence, question: str, scope: Scope, ask: Any) -> tuple[list[_Candidate], bool]:
+async def _search(
+    key: str, item: Evidence, question: str, scope: Scope, ask: Any, stopped: asyncio.Event
+) -> tuple[list[_Candidate], bool]:
     """Collect candidate positions from one document. A failed window makes the search incomplete."""
+    heard = False
     windows, complete = _windows(item.documents[key].content)
     temperature = judge_config()[2]
     response_format = resolve_claims_response_format(item.provider, schema_name=KIND, json_schema=_SCHEMA)
     found: list[_Candidate] = []
 
-    def read(start: int, excerpt: str) -> tuple[list[_Candidate], bool]:
+    async def read(start: int, excerpt: str) -> tuple[list[_Candidate], bool] | None:
         prompt = json.dumps({"question": question, "scope": asdict(scope), "excerpt": excerpt}, ensure_ascii=False)
+        call = partial(
+            ask,
+            item.provider,
+            "",
+            prompt,
+            None,
+            _SYSTEM,
+            temp=temperature,
+            model_override=item.model,
+            response_format=response_format,
+            max_tokens=MAX_REPLY_TOKENS,
+        )
         try:
-            reply = ask(
-                item.provider,
-                "",
-                prompt,
-                None,
-                _SYSTEM,
-                temp=temperature,
-                model_override=item.model,
-                response_format=response_format,
-                max_tokens=MAX_REPLY_TOKENS,
+            # The engine's own deadline, throttling, shared pool and usage record.
+            reply = await _ClaimsProviderCall("extract", item.provider, item.model or "", prompt, None, None).extract(
+                call
             )
         except _REFUSED:
             raise
         except Exception as exc:
             raise _SearchFailed from exc
-        return _read_reply(reply, key, question, scope, start, excerpt)
+        # Finding every quote takes a moment, and the API may share this event loop.
+        return await asyncio.to_thread(_read_reply, reply, key, question, scope, start, excerpt)
 
     # ponytail: one window at a time. Run them concurrently under the Jobs limits if long sources prove slow.
     # ponytail: scope is found only in the same 24,000-character window as its finding. Widen WINDOW or add a
     # scope pass over the other windows if the Stage 4 evaluation shows long papers losing it.
     for start, excerpt in windows:
-        candidates, readable = await asyncio.to_thread(read, start, excerpt)
-        complete = complete and readable
+        if stopped.is_set():
+            complete = False
+            break
+        answer = await read(start, excerpt)
+        if answer is None:
+            complete = False
+            continue
+        heard = True
+        candidates, all_read = answer
+        complete = complete and all_read
         for new in candidates:
             # The overlap can show a finding twice, once without the sentence that gives its scope.
             if not any(old.covers(new) for old in found):
                 found = [old for old in found if not new.covers(old)] + [new]
+    if not heard:
+        raise _SearchFailed("No reply about this source could be read.")
     return found, complete
 
 
 async def _judge(
     item: Evidence, documents: list[Document], statements: list[str], ask: Any
-) -> list[tuple[str, dict | None]]:
-    """Ask the engine about each statement. An answer that cannot be mapped back is unverified."""
+) -> tuple[list[tuple[str, dict | None]], bool]:
+    """Ask the engine about each statement, and say whether the model gave any verdict.
+
+    An answer that cannot be mapped back is unverified. So is a statement whose own call failed.
+    """
+    replies: list[Any] = []
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        """The engine reports a timeout, throttling or an unreadable reply as unverified. Keep what came back."""
+        try:
+            replies.append(ask(*args, **kwargs))
+        except _REFUSED:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the engine expects this type, and any other would end the whole run
+            raise ConnectionError(type(exc).__name__) from None
+        return replies[-1]
+
     units = [
         # Without this flag the engine shows only the opening of the document and lets quoted words settle a claim.
         verifier.ArtifactVerificationUnit(
@@ -388,7 +518,7 @@ async def _judge(
         generation_model=None,
         verification_provider=item.provider,
         verification_model=item.model,
-        analyze_fn=ask,
+        analyze_fn=call,
     )
     claims = result.report.get("claims") or []
     counts = Counter(claim["claim_id"] for claim in claims)
@@ -413,18 +543,18 @@ async def _judge(
             answers.append((claim["status"], None if claim.get("requires_external_knowledge") else claim))
         else:
             answers.append((VerificationStatus.UNVERIFIED.value, None))
-    return answers
+    return answers, any(map(_has_verdict, replies))
 
 
-async def _verify(item: Evidence, found: list[_Candidate], ask: Any) -> list[_Candidate]:
+async def _verify(item: Evidence, found: list[_Candidate], ask: Any) -> tuple[list[_Candidate], bool]:
     """Check findings against their own document. Scope stays unknown until it is confirmed."""
     if not found:
-        return []
-    answers = await _judge(item, list(item.documents.values()), [_statement(c.position) for c in found], ask)
+        return [], False
+    answers, heard = await _judge(item, list(item.documents.values()), [_statement(c.position) for c in found], ask)
     return [
         replace(c, position=replace(c.position, status=status, passages=item.cited(claim) if claim else ()))
         for c, (status, claim) in zip(found, answers, strict=True)
-    ]
+    ], heard
 
 
 def _has_verdict(reply: Any) -> bool:
@@ -457,18 +587,11 @@ async def _confirm_scope(
         claim_text = (
             f"Finding: {_statement(position)}\nThe {label} for this finding is {getattr(position.scope, name)}."
         )
-        replies: list[Any] = []
-
-        def tracked(*args: Any, **kwargs: Any) -> Any:
-            """The engine reports a timeout, throttling or an unreadable reply as unverified. Keep what came back."""
-            replies.append(ask(*args, **kwargs))
-            return replies[-1]
-
         async with limit:
             if stopped.is_set() or len(claim_text) > verifier._MAX_TEXT_CHARS_BY_ARTIFACT[KIND]:
                 return "not_checked"
             try:
-                ((status, claim),) = await _judge(item, documents, [claim_text], tracked)
+                ((status, claim),), heard = await _judge(item, documents, [claim_text], ask)
             except _REFUSED as exc:
                 _note_refusal(exc, stopped)
                 return "not_checked"
@@ -485,10 +608,11 @@ async def _confirm_scope(
 
         def words_it(ref: Passage) -> bool:
             said = text[ref.start : ref.end]
-            return _numbers(value) <= _numbers(said) and bool(_places(said, 0, wording) or _places(wording, 0, said))
+            alike = _places(_flat(said), 0, wording) or _places(_flat(wording), 0, said)
+            return _numbers(value) <= _numbers(said) and bool(alike)
 
         kept = sorted({ref for ref in item.passages(quoted) if words_it(ref)}, key=lambda ref: ref.start)
-        return tuple(kept) or ("not_confirmed" if any(map(_has_verdict, replies)) else "not_checked")
+        return tuple(kept) or ("not_confirmed" if heard else "not_checked")
 
     async with asyncio.TaskGroup() as group:
         tasks = {name: group.create_task(confirm(name, places)) for name, places in candidate.anchors.items()}
@@ -507,7 +631,7 @@ def _with_gaps(position: Position, gaps: dict[str, Gap], support: tuple = ()) ->
     )
 
 
-def _note_refusal(exc: BaseException | None, stopped: asyncio.Event) -> None:
+def _note_refusal(exc: BaseException, stopped: asyncio.Event) -> None:
     """A spent quota ends every later call. A policy refusal concerns only the text it was given."""
     logger.warning("Comparison model call failed: {}", type(exc).__name__)
     if isinstance(exc, LLMQuotaExceededError):
@@ -526,26 +650,32 @@ async def extract_positions(selection: Selection, question: str, scope: Scope, *
     max_text = verifier._MAX_TEXT_CHARS_BY_ARTIFACT[KIND]
     checked: list[tuple[Evidence, _Candidate]] = []
     searches: list[Search] = []
-    stopped, refusal = asyncio.Event(), None
+    stopped, refusal, heard = asyncio.Event(), None, _claims_local_nli_enabled()
+    asyncio.get_running_loop().call_later(MAX_SECONDS, stopped.set)
     for key, item in selection.evidence.items():
         if stopped.is_set():
             searches.append(Search(key, "incomplete"))
             continue
         try:
-            found, complete = await _search(key, item, question, scope, ask)
+            found, complete = await _search(key, item, question, scope, ask, stopped)
             kept = [c for c in found if len(_statement(c.position)) <= max_text][:share]
-            checked += [(item, c) for c in await _verify(item, kept, ask)]
+            verified, answered = await _verify(item, kept, ask)
+            checked += [(item, c) for c in verified]
+            heard = heard or answered
         except (*_REFUSED, _SearchFailed) as exc:
             # One source must not cost the owner the others.
             refusal = exc
-            _note_refusal(exc.__cause__ if isinstance(exc, _SearchFailed) else exc, stopped)
+            _note_refusal((exc.__cause__ if isinstance(exc, _SearchFailed) else None) or exc, stopped)
             searches.append(Search(key, "incomplete"))
             continue
         omitted = len(found) - len(kept)
         state: SearchState = "found" if kept else "no_position"
         searches.append(Search(key, state if complete and not omitted else "incomplete", omitted))
+    # A run that learned nothing must not replace the findings and corrections of an earlier one.
     if refusal and all(search.state == "incomplete" for search in searches) and not checked:
         raise (refusal.__cause__ if isinstance(refusal, _SearchFailed) else None) or refusal
+    if checked and not heard:
+        raise _SearchFailed("No finding could be checked.")
 
     # Scope matters only for pairs of supported findings, so spend no calls on the rest. The local entailment model
     # would score each excerpt alone and could accept another study's scope, so it cannot do this check.

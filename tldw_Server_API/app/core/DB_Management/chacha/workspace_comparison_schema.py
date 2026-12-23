@@ -14,10 +14,11 @@ _ATTEMPT = (
 _TABLES = {
     "workspace_comparison_heads": f"""
         {_FIELDS}, revision BIGINT NOT NULL CHECK (revision >= 0), run_id TEXT, created_at TEXT NOT NULL,
+        deleted_at TEXT,
         PRIMARY KEY ({_SCOPE}),
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE""",
     "workspace_comparison_operations": f"""
-        {_FIELDS}, operation_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('run','edit')),
+        {_FIELDS}, operation_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('run','edit','delete')),
         request_digest TEXT NOT NULL, base_revision BIGINT NOT NULL, request_json TEXT, job_uuid TEXT,
         outcome_id TEXT, failure_code TEXT, created_at TEXT NOT NULL, recovery_deadline TEXT,
         PRIMARY KEY ({_SCOPE}, operation_id),
