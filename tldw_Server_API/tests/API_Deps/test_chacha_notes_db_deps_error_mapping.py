@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 import sqlite3
-import threading
+from concurrent.futures import Future
 
 import pytest
 from fastapi import HTTPException
@@ -19,8 +19,7 @@ def clear_chacha_dependency_state() -> Iterator[None]:
     runtime = get_chacha_runtime()
     with runtime._cache_lock:
         runtime._instances.clear()
-        runtime._init_events.clear()
-        runtime._init_errors.clear()
+        runtime._initializations.clear()
     with runtime._health_lock:
         runtime._health.update(
             {
@@ -41,8 +40,7 @@ def clear_chacha_dependency_state() -> Iterator[None]:
     yield
     with runtime._cache_lock:
         runtime._instances.clear()
-        runtime._init_events.clear()
-        runtime._init_errors.clear()
+        runtime._initializations.clear()
 
 
 @pytest.mark.asyncio
@@ -176,16 +174,13 @@ def test_chacha_health_recovers_current_status_after_success(tmp_path):
 @pytest.mark.asyncio
 async def test_chacha_waiter_sanitizes_cached_init_errors(monkeypatch, tmp_path):
     user_dir = tmp_path / "user-456"
-    init_event = threading.Event()
-    init_event.set()
+    outcome = Future()
 
     monkeypatch.setattr(chacha_deps.DatabasePaths, "get_user_base_directory", lambda _user_id: user_dir)
     runtime = get_chacha_runtime()
     with runtime._cache_lock:
-        runtime._init_events[str(user_dir)] = init_event
-        runtime._init_errors[str(user_dir)] = RuntimeError(
-            "chacha backend exploded at /private/db/path"
-        )
+        runtime._initializations[str(user_dir)] = outcome
+        outcome.set_result(RuntimeError("chacha backend exploded at /private/db/path"))
 
     with pytest.raises(HTTPException) as exc_info:
         await chacha_deps._get_or_init_db_instance(456, "client-456")
@@ -197,16 +192,13 @@ async def test_chacha_waiter_sanitizes_cached_init_errors(monkeypatch, tmp_path)
 @pytest.mark.asyncio
 async def test_chacha_waiter_classifies_cached_sqlite_corruption(monkeypatch, tmp_path):
     user_dir = tmp_path / "user-654"
-    init_event = threading.Event()
-    init_event.set()
+    outcome = Future()
 
     monkeypatch.setattr(chacha_deps.DatabasePaths, "get_user_base_directory", lambda _user_id: user_dir)
     runtime = get_chacha_runtime()
     with runtime._cache_lock:
-        runtime._init_events[str(user_dir)] = init_event
-        runtime._init_errors[str(user_dir)] = sqlite3.DatabaseError(
-            "malformed database schema at /private/db/path"
-        )
+        runtime._initializations[str(user_dir)] = outcome
+        outcome.set_result(sqlite3.DatabaseError("malformed database schema at /private/db/path"))
 
     with pytest.raises(HTTPException) as exc_info:
         await chacha_deps._get_or_init_db_instance(654, "client-654")
@@ -219,16 +211,13 @@ async def test_chacha_waiter_classifies_cached_sqlite_corruption(monkeypatch, tm
 @pytest.mark.asyncio
 async def test_chacha_waiter_normalizes_shutdown_abort_detail(monkeypatch, tmp_path):
     user_dir = tmp_path / "user-789"
-    init_event = threading.Event()
-    init_event.set()
+    outcome = Future()
 
     monkeypatch.setattr(chacha_deps.DatabasePaths, "get_user_base_directory", lambda _user_id: user_dir)
     runtime = get_chacha_runtime()
     with runtime._cache_lock:
-        runtime._init_events[str(user_dir)] = init_event
-        runtime._init_errors[str(user_dir)] = ChaChaInitAbortedError(
-            "shutdown sentinel leaked /private/db/path"
-        )
+        runtime._initializations[str(user_dir)] = outcome
+        outcome.set_result(ChaChaInitAbortedError("shutdown sentinel leaked /private/db/path"))
 
     with pytest.raises(HTTPException) as exc_info:
         await chacha_deps._get_or_init_db_instance(789, "client-789")
@@ -242,12 +231,11 @@ def test_create_and_prepare_db_preflight_refuses_malformed_existing_file(monkeyp
     db_path.parent.mkdir(parents=True)
     db_path.write_bytes(b"not a sqlite database")
 
-    class _UnexpectedCharactersRAGDB:
-        def __init__(self, *args, **kwargs):
-            raise AssertionError("CharactersRAGDB should not be constructed for a corrupt existing DB")
+    def unexpected_schema_open(*args, **kwargs):
+        raise AssertionError("SQLite writes cannot start before corruption preflight")
 
     monkeypatch.setattr(chacha_deps.DatabasePaths, "get_chacha_db_path", lambda _user_id: db_path)
-    monkeypatch.setattr(chacha_db_provider, "CharactersRAGDB", _UnexpectedCharactersRAGDB)
+    monkeypatch.setattr(chacha_db_provider.CharactersRAGDB, "_initialize_schema", unexpected_schema_open)
 
     with pytest.raises(chacha_deps.ChaChaDatabaseCorruptionError) as exc_info:
         chacha_db_provider.create_and_prepare_chacha_db(987, "client-987")

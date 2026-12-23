@@ -69,6 +69,8 @@ Use per-item overrides for talk title, speaker, track, talk date, or extra tags 
 
 Durable mode is available when the server supports media collections and ingest jobs. In this mode, Quick Ingest creates a collection and planned collection items before submitting jobs. This gives you stable progress, retry metadata, and a collection review target even when some jobs fail.
 
+If you add talks through `POST /api/v1/media/collections/{collection_id}/items`, omit `ordinal` to append after the highest position. Concurrent appends get distinct positions. An explicit position must be positive and unused in that collection. An occupied position returns HTTP 422 with `media_collection_item_ordinal_duplicate`.
+
 Degraded mode is used when the server does not support the durable collection or job path. Quick Ingest can still process items, but recovery is weaker because run state is local to the browser session.
 
 ## Monitor Processing
