@@ -47,6 +47,7 @@ class Vectors:
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
+    monkeypatch.setenv("TESTING", "true")
     monkeypatch.setenv("USER_DB_BASE_DIR", str(tmp_path))
     return EvaluationsDatabase(str(tmp_path / "evaluations.db"))
 
@@ -71,6 +72,21 @@ def config(**opts):
     )
 
 
+def _ready_identity(cfg, owner, *, media=None, shared=False):
+    snapshot = service.load_snapshot(cfg, media, owner)
+    revision = service._get_model_revision(cfg.arms[0].provider, cfg.arms[0].model)
+    key = service._compute_collection_hash(cfg, 0, corpus_hash=snapshot.digest, revision=revision)
+    return {
+        "collection_hash": key,
+        "dimensions": 2,
+        "stats_json": {"embedding_dim": 2},
+        "metadata_json": dict(
+            revision, corpus_hash=snapshot.digest, collection_hash=key, requested_dimensions=None,
+            embedding_dim=2, shared_collection=shared,
+        ),
+    }
+
+
 def ready(db, vectors, name, *, shared=False, owner="17", seed_result=True, cfg=None):
     if cfg is None:
         cfg = config()
@@ -80,10 +96,9 @@ def ready(db, vectors, name, *, shared=False, owner="17", seed_result=True, cfg=
         arm_index=0,
         provider=cfg.arms[0].provider,
         model_id=cfg.arms[0].model,
-        collection_hash=service._compute_collection_hash(cfg, 0),
         collection_name=name,
         status="ready",
-        metadata_json={"shared_collection": shared},
+        **_ready_identity(cfg, owner, shared=shared),
     )
     (query_id,) = db.insert_abtest_queries(test_id, [{"text": "ordinary text", "expected_ids": [1]}])
     if seed_result:
@@ -94,7 +109,7 @@ def ready(db, vectors, name, *, shared=False, owner="17", seed_result=True, cfg=
     return test_id, arm_id
 
 
-async def score_fixture_arms(db, config, test_id, user_id, arms, *, execution_id):
+async def score_fixture_arms(db, config, test_id, user_id, arms, *, execution_id, media_db=None):
     """Publish one deterministic result per built arm using the admitted execution."""
     prefix = service.abtest_result_prefix(execution_id)
     (query,) = db.get_abtest_queries(test_id)
@@ -256,11 +271,12 @@ def test_failed_physical_release_can_retry_after_reopen(db, vectors, monkeypatch
 def test_refused_reference_write_preserves_searchable_vectors(db, vectors, monkeypatch, operation, ignore):
     source, arm = ready(db, vectors, "previous")
     cfg = config(reuse_existing=False)
+    media = SimpleNamespace(get_media_by_id=lambda _: {"content": "ordinary attached evidence"})
     if operation == "claim":
         cfg = config(reuse_existing=True, media_ids=[1])
         donor = db.create_abtest("donor", cfg.model_dump(), "17")
         db.upsert_abtest_arm(test_id=donor, arm_index=0, provider="openai", model_id=cfg.arms[0].model,
-                             collection_hash=service._compute_collection_hash(cfg, 0), collection_name="live_donor", status="ready")
+                             collection_name="live_donor", status="ready", **_ready_identity(cfg, "17", media=media))
         vectors.collections["live_donor"] = ("other document",)
     with db.get_connection() as conn:
         conn.execute("CREATE TABLE rejected_arm (arm_id TEXT)")
@@ -284,7 +300,6 @@ def test_refused_reference_write_preserves_searchable_vectors(db, vectors, monke
         if operation == "cleanup":
             cleanup(db, source, explicit=True)
         else:
-            media = SimpleNamespace(get_media_by_id=lambda _: {"content": "ordinary attached evidence"})
             asyncio.run(service.build_collections_vector_only(db, cfg, source, "17", media))
     assert vectors.collections["previous"] == ("ordinary text",)  # nosec B101
     assert db.get_abtest_arms(source)[0]["collection_name"] == "previous"  # nosec B101

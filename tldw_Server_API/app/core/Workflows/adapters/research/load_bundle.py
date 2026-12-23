@@ -2,41 +2,18 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
-from tldw_Server_API.app.core.Utils.template_render import apply_template_to_string
-from tldw_Server_API.app.core.Workflows.adapters._common import (
-    resolve_artifacts_dir,
-    resolve_context_user_id,
-)
+from tldw_Server_API.app.core.Workflows.adapters._common import resolve_context_user_id
 from tldw_Server_API.app.core.Workflows.adapters._registry import registry
 from tldw_Server_API.app.core.Workflows.adapters.research._config import (
     DeepResearchLoadBundleConfig,
 )
-
-
-def _build_research_service():
-    from tldw_Server_API.app.core.Research.service import ResearchService
-
-    return ResearchService(research_db_path=None, outputs_dir=None, job_manager=None)
-
-
-def _resolve_run_id(validated: DeepResearchLoadBundleConfig, context: dict[str, Any]) -> str:
-    raw_run_id = validated.run_id
-    rendered_run_id = (
-        apply_template_to_string(raw_run_id, context)
-        if isinstance(raw_run_id, str)
-        else raw_run_id
-    )
-    run_id = str(rendered_run_id or "").strip()
-    if run_id:
-        return run_id
-    run_obj = validated.run if isinstance(validated.run, dict) else {}
-    run_obj_id = str(run_obj.get("run_id") or "").strip()
-    if run_obj_id:
-        return run_obj_id
-    raise ValueError("run_id must not be empty")
+from tldw_Server_API.app.core.Workflows.adapters.research._deep_research import (
+    _build_research_service,
+    _resolve_run_id,
+    write_research_artifact,
+)
 
 
 def _normalize_outline_titles(bundle: dict[str, Any]) -> list[str]:
@@ -70,9 +47,7 @@ def _build_bundle_summary(bundle: dict[str, Any]) -> dict[str, Any]:
         "outline_titles": _normalize_outline_titles(bundle),
         "claim_count": len(claims) if isinstance(claims, list) else 0,
         "source_count": len(source_inventory) if isinstance(source_inventory, list) else 0,
-        "unresolved_question_count": (
-            len(unresolved_questions) if isinstance(unresolved_questions, list) else 0
-        ),
+        "unresolved_question_count": (len(unresolved_questions) if isinstance(unresolved_questions, list) else 0),
     }
 
 
@@ -104,33 +79,10 @@ def _normalize_artifacts(snapshot: Any) -> list[dict[str, Any]]:
     return normalized
 
 
-def _write_bundle_ref_artifact(
-    *,
-    result: dict[str, Any],
-    context: dict[str, Any],
-) -> None:
-    add_artifact = context.get("add_artifact")
-    if not callable(add_artifact):
-        return
-
-    artifact_dir = resolve_artifacts_dir(str(context.get("step_run_id") or "deep_research_load_bundle"))
-    artifact_dir.mkdir(parents=True, exist_ok=True)
-    artifact_path = artifact_dir / "deep_research_bundle_ref.json"
-    artifact_path.write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
-    add_artifact(
-        type="deep_research_bundle_ref",
-        uri=f"file://{artifact_path}",
-        size_bytes=artifact_path.stat().st_size,
-        mime_type="application/json",
-    )
-
-
 @registry.register(
     "deep_research_load_bundle",
     category="research",
-    description=(
-        "Loads references from a completed deep research run without returning the full bundle"
-    ),
+    description=("Loads references from a completed deep research run without returning the full bundle"),
     parallelizable=False,
     tags=["research", "deep-research", "bundle"],
     config_model=DeepResearchLoadBundleConfig,
@@ -165,7 +117,12 @@ async def run_deep_research_load_bundle_adapter(
         "artifacts": _normalize_artifacts(snapshot),
     }
 
-    if validated.save_artifact is not False:
-        _write_bundle_ref_artifact(result=result, context=context)
+    write_research_artifact(
+        result,
+        context,
+        artifact_type="deep_research_bundle_ref",
+        save_artifact=validated.save_artifact,
+        default_step_run_id="deep_research_load_bundle",
+    )
 
     return result

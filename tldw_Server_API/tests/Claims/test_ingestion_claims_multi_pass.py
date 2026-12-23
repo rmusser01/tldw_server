@@ -1,7 +1,10 @@
 from typing import Any
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
+from tldw_Server_API.app.core.Claims_Extraction import ingestion_claims as ingestion
 from tldw_Server_API.app.core.Claims_Extraction.ingestion_claims import extract_claims_for_chunks
 from tldw_Server_API.app.core.config import settings
 
@@ -178,3 +181,72 @@ def test_ingestion_context_window_skips_unaligned_claims_and_alignment_events(
 
     assert claims == []
     assert alignment_events == []
+
+
+@pytest.mark.unit
+@given(
+    candidates=st.lists(
+        st.tuples(
+            st.sampled_from([0, "0", 1, 2]),
+            st.sampled_from(["A B", " a  b ", "b", None]),
+            st.sampled_from([None, (0, 4), (1, 5), (4, 8), (9, 10), (-1, 5), ("2", "6")]),
+        ),
+        max_size=30,
+    )
+)
+@example(
+    candidates=[
+        (0, "A B", (0, 4)),
+        (0, " a  b ", (1, 5)),
+        ("0", "A B", (4, 8)),
+        (0, "A B", None),
+        (0, "A B", (9, 10)),
+        (1, "A B", None),
+        (1, "A B", (0, 4)),
+    ]
+)
+def test_dedupe_preserves_first_seen_order_and_span_semantics(candidates):
+    """Only previously accepted spans can suppress a later pass."""
+    rows = [
+        {"chunk_index": chunk, "claim_text": text, "span": span, "pass": index}
+        for index, (chunk, text, span) in enumerate(candidates)
+    ]
+    expected = []
+    for row in rows:
+        if not any(
+            int(accepted["chunk_index"]) == int(row["chunk_index"])
+            and ingestion._normalize_claim_text(accepted["claim_text"])
+            == ingestion._normalize_claim_text(row["claim_text"])
+            and ingestion._spans_overlap(ingestion._coerce_span(accepted["span"]), ingestion._coerce_span(row["span"]))
+            for accepted in expected
+        ):
+            expected.append(row)
+    assert ingestion._dedupe_claim_candidates(rows) == expected
+
+
+@pytest.mark.unit
+def test_distinct_keys_never_scan_prior_candidates(monkeypatch):
+    from unittest.mock import Mock
+
+    calls = 0
+
+    class Candidate(dict):
+        def get(self, key, default=None):
+            nonlocal calls
+            if key == "chunk_index":
+                calls += 1
+            return super().get(key, default)
+
+    normalize = Mock(wraps=ingestion._normalize_claim_text)
+    overlap = Mock(wraps=ingestion._spans_overlap)
+    monkeypatch.setattr(ingestion, "_normalize_claim_text", normalize)
+    monkeypatch.setattr(ingestion, "_spans_overlap", overlap)
+    rows = [
+        Candidate(chunk_index=chunk, claim_text=text, span=(0, 3))
+        for chunk in range(1000)
+        for text in ("alpha", "beta", "gamma")
+    ]
+    assert ingestion._dedupe_claim_candidates(rows) == rows
+    assert normalize.call_count == len(rows)
+    assert calls == len(rows)
+    overlap.assert_not_called()

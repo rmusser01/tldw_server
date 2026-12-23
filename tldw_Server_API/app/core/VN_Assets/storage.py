@@ -7,7 +7,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import AuthnzGeneratedFilesRepo, SOURCE_FEATURE_VN_ASSETS
+from tldw_Server_API.app.core.AuthNZ.repos.generated_files_repo import (
+    SOURCE_FEATURE_VN_ASSETS,
+    AuthnzGeneratedFilesRepo,
+)
 from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
 from tldw_Server_API.app.core.DB_Management.vn_asset_constants import ITEM_REVIEW_STATUS_APPROVED
 from tldw_Server_API.app.core.Utils.path_utils import safe_join
@@ -171,7 +174,8 @@ async def registered_pack_storage(
     for offset in range(0, len(file_ids), 500):
         for record in await files_repo.get_files_by_ids(file_ids[offset:offset + 500]):
             file_id = int(record["id"])
-            item = references.get(record.get("source_ref"))
+            source_ref = record.get("source_ref")
+            item = references.get(source_ref) if isinstance(source_ref, str) else None
             if item is None or item.generated_file_id != file_id or not generated_file_matches_vn_asset(
                 record, user_id=owner_user_id, item_id=item.id,
             ):

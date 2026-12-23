@@ -69,6 +69,9 @@ PUBLIC_DIAGNOSTICS = frozenset(
     {
         "execution_failed",
         "source_extraction_failed",
+        "source_access_denied",
+        "duplicate_content",
+        "extraction_timeout",
         "deadline_exhausted",
         "budget_exhausted",
         "Job cancelled",
@@ -200,7 +203,7 @@ def bounded_snapshot(
         try:
             charge(2)
             if kind is dict:
-                result = {}
+                result: dict[str, Any] = {}
                 for key, child in item.items():
                     if type(key) is not str:
                         raise ValueError("JSON object keys must be strings")
@@ -214,7 +217,7 @@ def bounded_snapshot(
                     charge(1)
                     result[key] = visit(child, depth + 1, path + (key,))
                 return result
-            result_list = []
+            result_list: list[Any] = []
             for index, child in enumerate(item):
                 if result_list:
                     charge(1)

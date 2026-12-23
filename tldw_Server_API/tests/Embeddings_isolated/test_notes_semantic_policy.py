@@ -992,13 +992,13 @@ def test_notes_sync_embed_refuses_a_denied_host(monkeypatch, provider) -> None:
     ]()
     checked: list[str] = []
 
-    def refuse(url, **_kwargs):  # noqa: ANN001
+    def refuse(url, **_kwargs):
         checked.append(str(url))
         raise EgressPolicyError("host is not allowed")
 
     monkeypatch.setattr(http_client, "_validate_egress_or_raise", refuse)
 
-    async def resolver(name, **_kwargs):  # noqa: ANN001
+    async def resolver(name, **_kwargs):
         return _credentials(provider=provider, base_url=base_url)
 
     executor = NotesEmbeddingExecutor(

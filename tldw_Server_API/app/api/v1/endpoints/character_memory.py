@@ -284,7 +284,7 @@ async def extract_character_memories_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found")
     stored_client_id = conversation.get("client_id")
     request_user_id = current_user.id
-    if not _ids_match(stored_client_id, request_user_id):
+    if stored_client_id is None or not _ids_match(stored_client_id, request_user_id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not your chat session")
     conversation_character_id = conversation.get("character_id")
     if conversation_character_id in (None, "") or not _ids_match(conversation_character_id, character_id):
@@ -297,7 +297,9 @@ async def extract_character_memories_endpoint(
     persona_id = get_or_create_character_persona_profile(db, character_id, char_name, user_id)
 
     # Load messages
-    messages = db.get_recent_memory_messages(body.chat_id, body.message_limit, conversation_client_id=stored_client_id)
+    messages = db.message_store.get_recent_memory_messages(
+        body.chat_id, body.message_limit, conversation_client_id=str(stored_client_id),
+    )
     if not messages:
         return CharacterMemoryExtractResponse(extracted=0, skipped_duplicates=0, memories=[])
 
