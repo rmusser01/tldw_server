@@ -186,7 +186,7 @@ def test_claims_rebuild_service_process_task_uses_managed_media_database(monkeyp
         ],
     )
 
-    def _fake_store_claims(db, media_id, chunk_texts_by_index, claims):
+    def _fake_store_claims(db, media_id, chunk_texts_by_index, claims, extractor="heuristic"):
         store_calls.append(
             {
                 "db": db,
@@ -280,24 +280,27 @@ def test_rebuild_claims_for_media_returns_success_result(monkeypatch, tmp_path):
         ],
     )
 
-    def _fake_store_claims(db, media_id, chunk_texts_by_index, claims):
+    def _fake_store_claims(db, media_id, chunk_texts_by_index, claims, extractor="heuristic"):
         store_calls.append(
             {
                 "db": db,
                 "media_id": media_id,
                 "chunk_texts_by_index": chunk_texts_by_index,
                 "claims": claims,
+                "extractor": extractor,
             }
         )
         return 1
 
     monkeypatch.setattr(claims_rebuild_service, "store_claims", _fake_store_claims)
 
+    monkeypatch.setitem(claims_rebuild_service.settings, "CLAIM_EXTRACTOR_MODE", "anthropic")
     result = claims_rebuild_service.rebuild_claims_for_media(db_path=db_path, media_id=7)
 
     assert result == {"outcome": "ok", "media_id": 7, "deleted": 1, "inserted": 1}
     assert fake_db.deleted_media_ids == [7]
     assert len(store_calls) == 1
+    assert store_calls[0]["extractor"] == "anthropic"
     assert managed_calls == [
         {
             "client_id": claims_rebuild_service.settings.get("SERVER_CLIENT_ID", "SERVER_API_V1"),

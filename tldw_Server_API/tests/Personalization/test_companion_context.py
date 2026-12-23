@@ -172,3 +172,128 @@ def test_load_companion_context_does_not_suppress_unexpected_errors(
 
     with pytest.raises(RuntimeError, match="unexpected failure"):
         load_companion_context(user_id=user_id)
+
+
+def test_companion_filters_strip_unicode_spaces_before_limiting(companion_context_env):
+    """Unicode-padded reflection markers must not displace explicit captures."""
+    db = PersonalizationDB.for_path(companion_context_env / "spaces.db")
+    for key, source, event, mode in [
+        ("saved", "note", "note_saved", "\u2003Explicit\u3000"),
+        ("reflected", "companion_reflection\u00a0", "note_seen", "explicit"),
+        ("generated", "note", "\u202fcompanion_reflection_generated", "explicit"),
+    ]:
+        db.insert_companion_activity_event(
+            user_id="1",
+            source_type=source,
+            event_type=event,
+            source_id=key,
+            surface="notes",
+            dedupe_key=key,
+            provenance={"capture_mode": mode},
+        )
+    goal = db.create_companion_goal(
+        user_id="1", title="Reading", description=None, goal_type="manual", status="\u2002paused"
+    )
+    assert [row["source_id"] for row in db.list_explicit_companion_activity("1", limit=1)] == ["saved"]
+    assert [row["source_id"] for row in db.list_companion_reflections("1", limit=1)] == ["reflected"]
+    assert [row["id"] for row in db.list_companion_context_goals("1", limit=1)] == [goal]
+
+
+def test_context_limits_eligible_rows_before_decoding(companion_context_env, monkeypatch):
+    db = PersonalizationDB.for_path(companion_context_env / "windows.db")
+    db.update_profile("1", enabled=1)
+    source_id = db.insert_companion_activity_event(
+        user_id="1",
+        source_type="note",
+        event_type="note_saved",
+        source_id="source",
+        surface="notes",
+        dedupe_key="source",
+        provenance={"capture_mode": "\tExplicit "},
+        metadata={"title": "Atlas"},
+    )
+    db.insert_companion_activity_events_bulk(
+        user_id="1",
+        events=[
+            {
+                "source_type": "companion_reflection" if i % 4 in (1, 3) else "note",
+                "event_type": "companion_reflection_generated" if i % 4 in (2, 3) else "note_seen",
+                "source_id": str(i),
+                "surface": "background",
+                "dedupe_key": str(i),
+                "provenance": {"capture_mode": "explicit" if i % 4 else "implicit"},
+            }
+            for i in range(60)
+        ],
+    )
+    with db.transaction(immediate=True) as conn:
+        conn.execute("UPDATE companion_activity_events SET provenance_json = 'invalid' WHERE dedupe_key = '0'")
+        conn.executemany(
+            """
+            INSERT INTO companion_goals
+                (id, user_id, title, goal_type, config_json, progress_json, status, created_at, updated_at)
+            VALUES (?, '1', 'Atlas', 'manual', ?, '{}', ?, '2026-01-01', ?)
+            """,
+            [(f"archived-{i}", "invalid", "completed", "2026-03-01") for i in range(10_000)]
+            + [
+                (f"goal-{i}", "{}" if i < 12 else "invalid", "paused" if i % 2 else "active", "2026-02-01")
+                for i in range(16)
+            ],
+        )
+
+    statements = []
+    connect = db._connect
+
+    def traced_connection():
+        connection = connect()
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(db, "_connect", traced_connection)
+    context = load_companion_context(db=db, user_id="1", query="Atlas", max_goals=20, include_candidates=True)
+    assert context["goal_ids"] == [f"goal-{i}" for i in range(12)]
+    assert context["activity_ids"] == [source_id]
+    assert not any("COUNT(" in sql.upper() for sql in statements)
+    for table, window in (
+        ("companion_goals", 12),
+        ("companion_knowledge_cards", 12),
+        ("companion_activity_events", 18),
+    ):
+        reads = [sql for sql in statements if f"FROM {table}" in sql]
+        assert len(reads) == 1
+        assert f"LIMIT {window}" in reads[0]
+
+
+def test_evidence_lookups_use_bounded_batches_and_skip_empty_calls(tmp_path, monkeypatch):
+    db = PersonalizationDB.for_path(tmp_path / "evidence.db")
+    ids = db.insert_companion_activity_events_bulk(
+        user_id="owner",
+        events=[
+            {
+                "source_type": "note",
+                "event_type": "note_saved",
+                "source_id": str(i),
+                "surface": "notes",
+                "dedupe_key": str(i),
+            }
+            for i in range(501)
+        ],
+    )
+    operations = []
+    connect = db._connect
+
+    def traced_connection():
+        operations.append("connect")
+        connection = connect()
+        connection.set_trace_callback(operations.append)
+        return connection
+
+    monkeypatch.setattr(db, "_connect", traced_connection)
+    assert db.get_companion_activity_events_by_ids("owner", []) == []
+    assert db.get_companion_knowledge_cards_by_ids("owner", []) == []
+    assert db.get_companion_goals_by_ids("owner", []) == []
+    assert operations == []
+    items = db.get_companion_activity_events_by_ids("owner", [*reversed(ids), ids[0]])
+    assert [row["id"] for row in items] == ids[::-1]
+    assert operations.count("connect") == 1
+    assert len([op for op in operations if "FROM companion_activity_events" in op]) == 2

@@ -16,8 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from io import BufferedReader
 from pathlib import Path as FilePath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -26,6 +27,7 @@ from fastapi import BackgroundTasks, HTTPException, Request, UploadFile, status
 from loguru import logger
 from starlette.responses import JSONResponse
 
+from tldw_Server_API.app.core.AuthNZ.exceptions import QuotaExceededError, UserRegistrationException
 from tldw_Server_API.app.core.Claims_Extraction.claims_utils import (
     extract_claims_if_requested,
     persist_claims_if_applicable,
@@ -2677,7 +2679,7 @@ async def schedule_media_add_embeddings(
                 provenance_payload: dict[str, Any],
             ) -> None:
                 try:
-                    from tldw_Server_API.app.core.Embeddings.media_embeddings import (  # type: ignore
+                    from tldw_Server_API.app.core.Embeddings.media_embeddings import (
                         generate_embeddings_for_media,
                         get_media_content,
                     )
@@ -2859,6 +2861,44 @@ async def cleanup_superseded_original_files(
     return warnings
 
 
+class _OriginalFileReader:
+    """Digest the sequential copy made by the storage backend, including short reads."""
+
+    def __init__(self, source: BufferedReader) -> None:
+        self._source = source
+        self.digest = hashlib.sha256()
+        self._rewound = False
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        """Reset on the next copy, keeping the digest after a final rewind."""
+        position = self._source.seek(offset, whence)
+        self._rewound = position == 0
+        return position
+
+    def _record(self, data: bytes | memoryview) -> None:
+        if data:
+            if self._rewound:
+                self.digest = hashlib.sha256()
+                self._rewound = False
+            self.digest.update(data)
+
+    def read(self, size: int = -1) -> bytes:
+        """The filesystem backend calls this on its existing reader thread."""
+        chunk = self._source.read(size)
+        self._record(chunk)
+        return chunk
+
+    def readinto(self, buffer: bytearray) -> int:
+        """Support backends that reuse a buffer for the copy."""
+        count = self._source.readinto(buffer)
+        self._record(memoryview(buffer)[:count])
+        return count
+
+    def __getattr__(self, name: str) -> Any:
+        """Forward other file attributes to the validated source."""
+        return getattr(self._source, name)
+
+
 async def _hash_and_store_original_file(
     storage: Any,
     source_file: FilePath,
@@ -2873,29 +2913,17 @@ async def _hash_and_store_original_file(
     if handle is None:
         raise InputError("Original file path rejected outside temp directory.")
     try:
-        # Compute checksum without loading the entire file into memory
-        hasher = hashlib.sha256()
-        while True:
-            chunk = handle.read(1024 * 1024)
-            if not chunk:
-                break
-            hasher.update(chunk)
-        checksum = hasher.hexdigest()
-        try:
-            handle.seek(0)
-        except _PERSISTENCE_NONCRITICAL_EXCEPTIONS:
-            raise InputError("Original file stream is not seekable for storage.") from None
-
-        # Store in permanent storage
+        # The safe opener uses open/fdopen with default buffering in binary read mode.
+        reader = _OriginalFileReader(cast(BufferedReader, handle))
         storage_path = await storage.store(
             user_id=user_id,
             media_id=media_id,
             # Each registration owns its blob, including concurrent reuploads.
             filename=f"original-{uuid4().hex}{source_file.suffix}",
-            data=handle,
+            data=reader,
             mime_type=mime_type,
         )
-        return storage_path, checksum
+        return storage_path, reader.digest.hexdigest()
     except PublishedFileCancelled as cancelled:
         from anyio import CancelScope
 
@@ -3177,24 +3205,37 @@ async def add_media_orchestrate(
                             get_storage_quota_service,
                         )
 
-                        quota_service = get_storage_quota_service()
-                        has_quota, info = await quota_service.check_quota(
-                            current_user.id,
-                            total_uploaded_bytes,
-                            raise_on_exceed=False,
-                        )
-                        if not has_quota:
-                            detail = (
-                                "Storage quota exceeded. "
-                                f"Current: {info['current_usage_mb']}MB, "
-                                f"New: {info['new_size_mb']}MB, "
-                                f"Quota: {info['quota_mb']}MB, "
-                                f"Available: {info['available_mb']}MB"
+                        # Only these handlers reach register_media_original below.
+                        # A specialized handler can retain a file and return earlier.
+                        checks_each_original = form_data.keep_original_file and form_data.media_type in {
+                            "audio",
+                            "video",
+                            "document",
+                            "pdf",
+                            "ebook",
+                            "email",
+                            "json",
+                            "code",
+                        }
+                        if not checks_each_original:
+                            quota_service = get_storage_quota_service()
+                            has_quota, info = await quota_service.check_quota(
+                                current_user.id,
+                                total_uploaded_bytes,
+                                raise_on_exceed=False,
                             )
-                            raise HTTPException(
-                                status_code=HTTP_413_TOO_LARGE,
-                                detail=detail,
-                            )
+                            if not has_quota:
+                                detail = (
+                                    "Storage quota exceeded. "
+                                    f"Current: {info['current_usage_mb']}MB, "
+                                    f"New: {info['new_size_mb']}MB, "
+                                    f"Quota: {info['quota_mb']}MB, "
+                                    f"Available: {info['available_mb']}MB"
+                                )
+                                raise HTTPException(
+                                    status_code=HTTP_413_TOO_LARGE,
+                                    detail=detail,
+                                )
                         # Record upload metrics
                         try:
                             reg = get_metrics_registry()
@@ -3525,7 +3566,6 @@ async def add_media_orchestrate(
 
                         try:
                             # Get file info
-                            file_size = source_file.stat().st_size
                             import mimetypes
 
                             upload_name = next(
@@ -3537,34 +3577,9 @@ async def add_media_orchestrate(
                             else:
                                 mime_type = mimetypes.guess_type(original_filename)[0] or "application/octet-stream"
 
-                            # Check storage quota before storing
-                            try:
-                                from tldw_Server_API.app.services.storage_quota_service import StorageQuotaService
+                            from tldw_Server_API.app.services.storage_quota_service import get_storage_quota_service
 
-                                quota_service = StorageQuotaService()
-                                await quota_service.initialize()
-
-                                has_quota, _info = await quota_service.check_quota(
-                                    user_id=int(current_user.id) if hasattr(current_user, "id") else 0,
-                                    new_bytes=file_size,
-                                    raise_on_exceed=False,
-                                )
-                                if not has_quota:
-                                    logger.warning(
-                                        f"Storage quota exceeded for user {user_id_str}, "
-                                        f"skipping original file storage for media_id={media_id}"
-                                    )
-                                    _ensure_warnings_list(result).append(
-                                        "Original file not stored: storage quota exceeded"
-                                    )
-                                    continue
-                            except ImportError:
-                                # Quota service not available, proceed without check
-                                pass
-                            except _PERSISTENCE_NONCRITICAL_EXCEPTIONS as quota_err:
-                                # Non-fatal quota check failure - log and proceed
-                                logger.debug(f"Quota check failed, proceeding: {quota_err}")
-
+                            quota_service = get_storage_quota_service()
                             # Hash and store in permanent storage
                             storage_path, checksum = await _hash_and_store_original_file(
                                 storage,
@@ -3575,37 +3590,41 @@ async def add_media_orchestrate(
                                 mime_type=mime_type,
                             )
 
-                            # Insert database record
                             try:
-                                db.insert_media_file(
-                                    media_id=media_id,
-                                    file_type="original",
-                                    storage_path=storage_path,
-                                    original_filename=original_filename,
-                                    file_size=file_size,
-                                    mime_type=mime_type,
-                                    checksum=checksum,
-                                    replace_original=True,
+                                file_size = await storage.get_size(storage_path)
+                                await quota_service.register_media_original(
+                                    int(current_user.id), db, media_id=media_id, storage_path=storage_path,
+                                    original_filename=original_filename, file_size=file_size,
+                                    mime_type=mime_type, checksum=checksum,
                                 )
-                            except Exception:  # noqa: BLE001 - cleanup must run for any registration failure
-                                try:
-                                    deleted = await storage.delete(storage_path)
-                                    if not deleted:
+                            except (Exception, asyncio.CancelledError) as registration_error:
+                                # The two databases commit independently. A lost acknowledgement
+                                # cannot authorize deleting bytes already referenced by MediaFiles.
+                                if not isinstance(registration_error, QuotaExceededError) and any(
+                                    row.get("storage_path") == storage_path for row in db.get_media_files(media_id)
+                                ):
+                                    if isinstance(registration_error, asyncio.CancelledError):
+                                        raise
+                                    await quota_service.reconcile_media_originals(int(current_user.id), db)
+                                else:
+                                    try:
+                                        deleted = await storage.delete(storage_path)
+                                        if not deleted:
+                                            logger.warning(
+                                                "Stored original file {} was not deleted after registration failure "
+                                                "for media_id={}",
+                                                storage_path,
+                                                media_id,
+                                            )
+                                    except Exception as cleanup_err:  # noqa: BLE001 - cleanup failure must not mask registration error
                                         logger.warning(
-                                            "Stored original file {} was not deleted after registration failure "
-                                            "for media_id={}",
+                                            "Failed to delete stored original file {} after registration failure "
+                                            "for media_id={}: {}",
                                             storage_path,
                                             media_id,
+                                            cleanup_err,
                                         )
-                                except Exception as cleanup_err:  # noqa: BLE001 - cleanup failure must not mask registration error
-                                    logger.warning(
-                                        "Failed to delete stored original file {} after registration failure "
-                                        "for media_id={}: {}",
-                                        storage_path,
-                                        media_id,
-                                        cleanup_err,
-                                    )
-                                raise
+                                    raise
 
                             logger.info(f"Stored original file for media_id={media_id}: {storage_path}")
                             result["original_file_stored"] = True
@@ -3627,8 +3646,14 @@ async def add_media_orchestrate(
 
                         except asyncio.CancelledError:
                             raise
-                        except (StorageError, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS) as store_err:
-                            reason = "Storage backend unavailable" if isinstance(store_err, StorageError) else str(store_err)
+                        except QuotaExceededError:
+                            result["original_file_stored"] = False
+                            _ensure_warnings_list(result).append("Original file not stored: storage quota exceeded")
+                        except (StorageError, UserRegistrationException, *_PERSISTENCE_NONCRITICAL_EXCEPTIONS) as store_err:
+                            reason = (
+                                "Storage backend unavailable"
+                                if isinstance(store_err, (StorageError, UserRegistrationException)) else str(store_err)
+                            )
                             logger.error("Failed to store original file for media_id={}: {}", media_id, reason)
                             # Non-fatal - don't fail the entire ingestion
                             result["original_file_stored"] = False
