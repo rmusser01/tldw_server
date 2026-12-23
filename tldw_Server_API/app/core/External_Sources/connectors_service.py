@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -10,16 +11,19 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
-from tldw_Server_API.app.core.DB_Management.Connectors_DB import ensure_connectors_tables
-from tldw_Server_API.app.core.DB_Management.Connectors_DB import fetch_owner_source_health
+from tldw_Server_API.app.core.config_sections.auth import load_auth_config
+from tldw_Server_API.app.core.DB_Management.Connectors_DB import (
+    ensure_connectors_tables,
+    execute_binding_upsert,
+    fetch_owner_source_health,
+)
+from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.External_Sources.gmail import GmailConnector
 from tldw_Server_API.app.core.External_Sources.google_drive import GoogleDriveConnector
 from tldw_Server_API.app.core.External_Sources.notion import NotionConnector
 from tldw_Server_API.app.core.External_Sources.onedrive import OneDriveConnector
 from tldw_Server_API.app.core.External_Sources.sync_adapter import FileSyncAdapter
 from tldw_Server_API.app.core.External_Sources.zotero import ZoteroConnector
-from tldw_Server_API.app.core.config_sections.auth import load_auth_config
-from tldw_Server_API.app.core.exceptions import ConnectorServiceError, TransactionPassthroughError
 from tldw_Server_API.app.core.testing import is_production_like_env
 
 _CONNECTORS_NONCRITICAL_EXCEPTIONS = (
@@ -43,25 +47,6 @@ _CONNECTORS_NONCRITICAL_EXCEPTIONS = (
 
 FILE_SYNC_PROVIDERS = frozenset({"drive", "onedrive"})
 REFERENCE_MANAGER_PROVIDERS = frozenset({"zotero"})
-_SYNC_STATE_FIELDS = (
-    "sync_mode",
-    "cursor",
-    "cursor_kind",
-    "bootstrap_cursor",
-    "last_bootstrap_at",
-    "last_sync_started_at",
-    "last_sync_succeeded_at",
-    "last_sync_failed_at",
-    "last_error",
-    "retry_backoff_count",
-    "webhook_status",
-    "webhook_subscription_id",
-    "webhook_expires_at",
-    "webhook_metadata",
-    "needs_full_rescan",
-    "active_job_id",
-    "active_job_started_at",
-)
 _REFERENCE_ITEM_BINDING_FIELDS = (
     "provider_library_id",
     "collection_key",
@@ -302,10 +287,17 @@ def _normalize_oauth_state_row(row: Any) -> dict[str, Any] | None:
     return data
 
 
-def _job_is_active(job: dict[str, Any] | None) -> bool:
-    if not job:
-        return False
-    return str(job.get("status") or "").strip().lower() in {"queued", "processing"}
+async def _active_source_job(jm: Any, job_id: str, user_id: int, source_id: int) -> dict[str, Any] | None:
+    """Resolve a source reservation only to an active connector job owned by this caller."""
+    try:
+        numeric_id = int(job_id)
+    except ValueError:
+        return None
+    job = await asyncio.to_thread(jm.get_job, numeric_id, owner_user_id=str(user_id))
+    if not job or job.get("domain") != "connectors" or job.get("status") not in {"queued", "processing"}:
+        return None
+    payload = job.get("payload")
+    return job if isinstance(payload, dict) and payload.get("source_id") == source_id else None
 
 
 def _coerce_int(value: Any, default: int = 0) -> int:
@@ -329,74 +321,16 @@ def connector_job_counts(job: dict[str, Any]) -> dict[str, int]:
 
 
 def _format_connectors_job(job: dict[str, Any], *, source_id: int, default_type: str) -> dict[str, Any]:
+    status = str(job.get("status") or "queued")
+    api_status = {"processing": "running", "completed": "succeeded", "cancelled": "canceled", "quarantined": "failed"}
     return {
         "id": str(job.get("id") or job.get("job_id") or job.get("uuid")),
         "source_id": source_id,
         "type": str(job.get("job_type") or default_type),
-        "status": str(job.get("status") or "queued"),
+        "status": api_status.get(status, status),
         "progress_pct": _coerce_int(job.get("progress_percent") or job.get("progress_pct") or 0),
         "counts": connector_job_counts(job),
     }
-
-
-async def _sqlite_column_names(db, table_name: str) -> set[str]:
-    cur = await db.execute(f"PRAGMA table_info({table_name})")
-    rows = await cur.fetchall()
-    names: set[str] = set()
-    for row in rows:
-        if hasattr(row, "keys"):
-            names.add(str(row["name"]))
-        else:
-            names.add(str(row[1]))
-    return names
-
-
-async def _ensure_sqlite_column(db, table_name: str, column_name: str, column_sql: str) -> None:
-    if column_name in await _sqlite_column_names(db, table_name):
-        return
-    await db.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_sql}")
-
-
-async def _mark_sources_needing_rescan(db, *, is_pg: bool) -> None:
-    if is_pg:
-        await db.execute(
-            """
-            INSERT INTO external_source_sync_state (
-                source_id,
-                sync_mode,
-                needs_full_rescan
-            )
-            SELECT DISTINCT source_id, 'manual', TRUE
-            FROM external_items
-            WHERE media_id IS NULL
-            ON CONFLICT (source_id) DO UPDATE SET
-                needs_full_rescan = TRUE
-            """
-        )
-        return
-    await db.execute(
-        """
-        INSERT OR IGNORE INTO external_source_sync_state (
-            source_id,
-            sync_mode,
-            needs_full_rescan
-        )
-        SELECT DISTINCT source_id, 'manual', 1
-        FROM external_items
-        WHERE media_id IS NULL
-        """
-    )
-    await db.execute(
-        """
-        UPDATE external_source_sync_state
-        SET needs_full_rescan = 1
-        WHERE source_id IN (
-            SELECT DISTINCT source_id
-            FROM external_items
-            WHERE media_id IS NULL
-        )
-        """
-    )
 
 
 def _is_db_pool_object(db: Any) -> bool:
@@ -448,7 +382,11 @@ def get_file_sync_connector_by_name(name: str) -> FileSyncAdapter:
 
 
 async def _ensure_tables(db) -> None:
-    """Create connector tables if they don't exist in the AuthNZ DB."""
+    """Upgrade the connector schema on one AuthNZ connection."""
+    if _is_db_pool_object(db):
+        async with db.acquire() as connection:
+            await _ensure_tables(connection)
+        return
     is_pg = _is_postgres_connection(db)
     try:
         await ensure_connectors_tables(db, is_postgres=is_pg)
@@ -920,152 +858,31 @@ async def get_source_sync_state(db, *, source_id: int) -> dict[str, Any] | None:
 
 
 async def upsert_source_sync_state(db, *, source_id: int, **updates: Any) -> dict[str, Any]:
-    await _ensure_tables(db)
-    existing = await get_source_sync_state(db, source_id=source_id) or {}
-    data = {"source_id": source_id, "sync_mode": "manual", **existing}
-    for field in _SYNC_STATE_FIELDS:
-        if field in updates:
-            data[field] = updates[field]
+    """Create missing state or patch only the caller's fields, including explicit clears."""
+    from tldw_Server_API.app.core.DB_Management.Connectors_DB import patch_source_sync_state
 
+    await _ensure_tables(db)
     is_pg = _is_postgres_connection(db)
     if is_pg:
         for field in (
             "last_bootstrap_at", "last_sync_started_at", "last_sync_succeeded_at",
             "last_sync_failed_at", "webhook_expires_at", "active_job_started_at",
         ):
-            data[field] = _naive_utc_timestamp(data.get(field))
-    values = [
-        data.get("source_id"),
-        data.get("sync_mode") or "manual",
-        data.get("cursor"),
-        data.get("cursor_kind"),
-        data.get("last_bootstrap_at"),
-        data.get("last_sync_started_at"),
-        data.get("last_sync_succeeded_at"),
-        data.get("last_sync_failed_at"),
-        data.get("last_error"),
-        int(data.get("retry_backoff_count") or 0),
-        data.get("webhook_status"),
-        data.get("webhook_subscription_id"),
-        data.get("webhook_expires_at"),
-        _json_parameter(updates.get("webhook_metadata") or {}),
-        bool(data.get("needs_full_rescan")),
-        data.get("active_job_id"),
-        data.get("active_job_started_at"),
-        data.get("bootstrap_cursor"),
-        # A concurrent renewal can publish a new channel after our initial
-        # read. Keep the current route for every field the caller omitted.
-        "webhook_status" in updates,
-        "webhook_subscription_id" in updates,
-        "webhook_expires_at" in updates,
-        "webhook_metadata" in updates,
-        "bootstrap_cursor" in updates,
-    ]
-    if is_pg:
-        row = await db.fetchrow(
-            """
-            INSERT INTO external_source_sync_state (
-                source_id,
-                sync_mode,
-                cursor,
-                cursor_kind,
-                last_bootstrap_at,
-                last_sync_started_at,
-                last_sync_succeeded_at,
-                last_sync_failed_at,
-                last_error,
-                retry_backoff_count,
-                webhook_status,
-                webhook_subscription_id,
-                webhook_expires_at,
-                webhook_metadata,
-                needs_full_rescan,
-                active_job_id,
-                active_job_started_at,
-                bootstrap_cursor
-            ) VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8,
-                $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
-            )
-            ON CONFLICT (source_id) DO UPDATE SET
-                sync_mode = EXCLUDED.sync_mode,
-                cursor = EXCLUDED.cursor,
-                cursor_kind = EXCLUDED.cursor_kind,
-                last_bootstrap_at = EXCLUDED.last_bootstrap_at,
-                last_sync_started_at = EXCLUDED.last_sync_started_at,
-                last_sync_succeeded_at = EXCLUDED.last_sync_succeeded_at,
-                last_sync_failed_at = EXCLUDED.last_sync_failed_at,
-                last_error = EXCLUDED.last_error,
-                retry_backoff_count = EXCLUDED.retry_backoff_count,
-                webhook_status = CASE WHEN $19 THEN EXCLUDED.webhook_status
-                                 ELSE external_source_sync_state.webhook_status END,
-                webhook_subscription_id = CASE WHEN $20 THEN EXCLUDED.webhook_subscription_id
-                                          ELSE external_source_sync_state.webhook_subscription_id END,
-                webhook_expires_at = CASE WHEN $21 THEN EXCLUDED.webhook_expires_at
-                                     ELSE external_source_sync_state.webhook_expires_at END,
-                webhook_metadata = CASE WHEN $22 THEN EXCLUDED.webhook_metadata
-                                        ELSE external_source_sync_state.webhook_metadata END,
-                needs_full_rescan = EXCLUDED.needs_full_rescan,
-                active_job_id = EXCLUDED.active_job_id,
-                active_job_started_at = EXCLUDED.active_job_started_at,
-                bootstrap_cursor = CASE WHEN $23 THEN EXCLUDED.bootstrap_cursor
-                                        ELSE external_source_sync_state.bootstrap_cursor END
-            RETURNING *
-            """,
-            *values,
-        )
-        return _normalize_sync_state_row(row) or {}
+            if field in updates:
+                updates[field] = _naive_utc_timestamp(updates[field])
+    if "sync_mode" in updates:
+        updates["sync_mode"] = updates["sync_mode"] or "manual"
+    if "retry_backoff_count" in updates:
+        updates["retry_backoff_count"] = int(updates["retry_backoff_count"] or 0)
+    if "needs_full_rescan" in updates:
+        updates["needs_full_rescan"] = bool(updates["needs_full_rescan"])
+    if "webhook_metadata" in updates:
+        updates["webhook_metadata"] = _json_parameter(updates["webhook_metadata"] or {})
 
-    await db.execute(
-        """
-        INSERT INTO external_source_sync_state (
-            source_id,
-            sync_mode,
-            cursor,
-            cursor_kind,
-            last_bootstrap_at,
-            last_sync_started_at,
-            last_sync_succeeded_at,
-            last_sync_failed_at,
-            last_error,
-            retry_backoff_count,
-            webhook_status,
-            webhook_subscription_id,
-            webhook_expires_at,
-            webhook_metadata,
-            needs_full_rescan,
-            active_job_id,
-            active_job_started_at,
-            bootstrap_cursor
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(source_id) DO UPDATE SET
-            sync_mode = excluded.sync_mode,
-            cursor = excluded.cursor,
-            cursor_kind = excluded.cursor_kind,
-            last_bootstrap_at = excluded.last_bootstrap_at,
-            last_sync_started_at = excluded.last_sync_started_at,
-            last_sync_succeeded_at = excluded.last_sync_succeeded_at,
-            last_sync_failed_at = excluded.last_sync_failed_at,
-            last_error = excluded.last_error,
-            retry_backoff_count = excluded.retry_backoff_count,
-            webhook_status = CASE WHEN ? THEN excluded.webhook_status
-                             ELSE external_source_sync_state.webhook_status END,
-            webhook_subscription_id = CASE WHEN ? THEN excluded.webhook_subscription_id
-                                      ELSE external_source_sync_state.webhook_subscription_id END,
-            webhook_expires_at = CASE WHEN ? THEN excluded.webhook_expires_at
-                                 ELSE external_source_sync_state.webhook_expires_at END,
-            webhook_metadata = CASE WHEN ? THEN excluded.webhook_metadata
-                                    ELSE external_source_sync_state.webhook_metadata END,
-            needs_full_rescan = excluded.needs_full_rescan,
-            active_job_id = excluded.active_job_id,
-            active_job_started_at = excluded.active_job_started_at,
-            bootstrap_cursor = CASE WHEN ? THEN excluded.bootstrap_cursor
-                                    ELSE external_source_sync_state.bootstrap_cursor END
-        """,
-        values,
-    )
-    await getattr(db, "commit", lambda: None)()
-    return await get_source_sync_state(db, source_id=source_id) or {}
+    row = await patch_source_sync_state(db, source_id, updates, is_postgres=is_pg)
+    if not is_pg:
+        await db.commit()
+    return _normalize_sync_state_row(row) or {}
 
 
 async def save_drive_watch(
@@ -1421,6 +1238,7 @@ async def release_source_sync_reservation(
     db, *, source_id: int, job_id: str, previous: dict[str, Any] | None = None,
 ) -> None:
     """Release only this source owner, optionally undoing its provisional acknowledgement."""
+    params: tuple[object, ...]
     if previous is None:
         sql = """UPDATE external_source_sync_state SET active_job_id=NULL, active_job_started_at=NULL
                  WHERE source_id=$1 AND active_job_id=$2 RETURNING source_id"""
@@ -1643,9 +1461,11 @@ async def upsert_external_item_binding(
     last_seen_value = last_seen_at or _utc_now_text()
     provider_metadata_value = _json_parameter(provider_metadata or None)
     sync_status_value = sync_status or "active"
+    unbound_key = (source_id, provider, external_id) if media_id is None else None
 
     if is_pg:
-        await db.execute(
+        await execute_binding_upsert(
+            db,
             """
             INSERT INTO external_items (
                 source_id,
@@ -1713,9 +1533,12 @@ async def upsert_external_item_binding(
             _naive_utc_timestamp(remote_deleted_at),
             _naive_utc_timestamp(access_revoked_at),
             provider_metadata_value,
+            is_postgres=True,
+            unbound_key=unbound_key,
         )
     else:
-        await db.execute(
+        await execute_binding_upsert(
+            db,
             """
             INSERT INTO external_items (
                 source_id,
@@ -1785,8 +1608,9 @@ async def upsert_external_item_binding(
                 access_revoked_at,
                 provider_metadata_value,
             ),
+            is_postgres=False,
+            unbound_key=unbound_key,
         )
-        await getattr(db, "commit", lambda: None)()
 
     return await get_external_item_binding(
         db,
@@ -2191,12 +2015,12 @@ async def should_ingest_item(
             r = dict(r)
     # The strongest marker present on both sides decides whether to ingest.
     if content_hash and r.get("hash"):
-        return content_hash != r["hash"]
+        return bool(content_hash != r["hash"])
     if version and r.get("version"):
-        return version != r["version"]
+        return bool(version != r["version"])
     if is_pg and modified_at and isinstance(r.get("modified_at"), datetime):
         try:
-            return _naive_utc_timestamp(modified_at) != r["modified_at"]
+            return bool(_naive_utc_timestamp(modified_at) != r["modified_at"])
         except ValueError:
             return True
     return not (modified_at and r.get("modified_at") and str(modified_at) == str(r.get("modified_at")))
@@ -2219,35 +2043,6 @@ async def record_ingested_item(
         sync_status="active",
         last_content_sync_at=_utc_now_text(),
     )
-
-
-def _today_utc_start_str() -> str:
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
-
-
-def count_connectors_jobs_today(user_id: int) -> int:
-    from tldw_Server_API.app.core.Jobs.manager import JobManager
-    jm = JobManager()
-    conn = jm._connect()
-    try:
-        if jm.backend == "postgres":
-            with jm._pg_cursor(conn) as cur:  # type: ignore[attr-defined]
-                cur.execute(
-                    "SELECT COUNT(*) AS c FROM jobs WHERE domain = %s AND owner_user_id = %s AND created_at >= %s",
-                    ("connectors", str(user_id), _today_utc_start_str()),
-                )
-                row = cur.fetchone()
-                return int(row["c"]) if row else 0
-        else:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM jobs WHERE domain = ? AND owner_user_id = ? AND created_at >= ?",
-                ("connectors", str(user_id), _today_utc_start_str()),
-            ).fetchone()
-            return int(row[0]) if row else 0
-    finally:
-        with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-            conn.close()
 
 
 async def list_accounts(db, user_id: int) -> list[dict[str, Any]]:
@@ -2559,17 +2354,17 @@ async def create_import_job(
     *,
     request_id: str | None = None,
     job_type: str = "import",
+    max_jobs_per_day: int = 0,
 ) -> dict[str, Any]:
-    """Create a generic job in the core Jobs manager for connector import.
+    """Reuse owned source work or atomically admit a new connector job under the daily limit."""
+    from tldw_Server_API.app.core.exceptions import DailyJobQuotaCheckError, DailyJobQuotaExceeded
 
-    Scaffold behavior: creates a job with payload but does not perform ingestion.
-    """
     try:
         from tldw_Server_API.app.core.AuthNZ.database import get_db_pool
         from tldw_Server_API.app.core.Jobs.manager import JobManager
 
         pool = await get_db_pool()
-        jm = JobManager()
+        jm = await asyncio.to_thread(JobManager)
         async with pool.transaction() as db:
             src = await get_source_by_id(db, user_id, source_id)
             if not src:
@@ -2577,11 +2372,9 @@ async def create_import_job(
             sync_state = await get_source_sync_state(db, source_id=source_id)
             active_job_id = str((sync_state or {}).get("active_job_id") or "").strip() or None
             if active_job_id:
-                active_job = None
-                with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-                    active_job = jm.get_job(int(active_job_id))
-                if _job_is_active(active_job):
-                    return _format_connectors_job(active_job or {}, source_id=source_id, default_type=job_type)
+                active_job = await _active_source_job(jm, active_job_id, user_id, source_id)
+                if active_job:
+                    return _format_connectors_job(active_job, source_id=source_id, default_type=job_type)
                 await finish_source_sync_job(
                     db,
                     source_id=source_id,
@@ -2589,7 +2382,7 @@ async def create_import_job(
                     outcome="cleared",
                 )
 
-        payload = {
+        payload: dict[str, int | str] = {
             "source_id": source_id,
             "user_id": user_id,
         }
@@ -2600,7 +2393,9 @@ async def create_import_job(
             if request_id
             else None
         )
-        job = jm.create_job(
+        job = await asyncio.to_thread(
+            jm.create_job,
+            submits_per_day_quota=max_jobs_per_day,
             domain="connectors",
             queue="default",
             job_type=job_type,
@@ -2610,6 +2405,9 @@ async def create_import_job(
             request_id=request_id,
             idempotency_key=idempotency_key,
         )
+        # A replay of a finished job must not reoccupy the active source fence.
+        if job.get("status") not in {"queued", "processing"}:
+            return _format_connectors_job(job, source_id=source_id, default_type=job_type)
         job_id = job.get("id") or job.get("job_id") or job.get("uuid")
         async with pool.transaction() as db:
             sync_state = await reserve_source_sync_job(
@@ -2620,13 +2418,13 @@ async def create_import_job(
             reserved_job_id = str((sync_state or {}).get("active_job_id") or "").strip() or None
             if reserved_job_id and reserved_job_id != str(job_id):
                 with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-                    jm.cancel_job(int(job_id), reason="superseded_by_active_source_job")
-                active_job = None
-                with contextlib.suppress(_CONNECTORS_NONCRITICAL_EXCEPTIONS):
-                    active_job = jm.get_job(int(reserved_job_id))
-                if _job_is_active(active_job):
-                    return _format_connectors_job(active_job or {}, source_id=source_id, default_type=job_type)
+                    await asyncio.to_thread(jm.cancel_job, int(job_id), reason="superseded_by_active_source_job")
+                active_job = await _active_source_job(jm, reserved_job_id, user_id, source_id)
+                if active_job:
+                    return _format_connectors_job(active_job, source_id=source_id, default_type=job_type)
         return _format_connectors_job(job, source_id=source_id, default_type=job_type)
+    except (DailyJobQuotaCheckError, DailyJobQuotaExceeded):
+        raise
     except _CONNECTORS_NONCRITICAL_EXCEPTIONS as exc:
         logger.warning("Failed to create connectors job via JobManager")
         raise ConnectorServiceError("Failed to create connectors job") from exc

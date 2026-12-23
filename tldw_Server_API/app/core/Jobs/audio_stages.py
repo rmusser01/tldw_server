@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, TypedDict
+
+from tldw_Server_API.app.core.config_sections.jobs import jobs_counters_enabled
 
 from .operations.contracts import AdmissionResult, CreateJobCommand
 from .operations.postgres.admission import create_job_admission as postgres_admit
@@ -14,6 +16,16 @@ from .operations.sqlite.admission import create_job_admission as sqlite_admit
 
 if TYPE_CHECKING:
     from .manager import JobManager
+
+class _AdmissionArgs(TypedDict):
+    command: CreateJobCommand
+    uuid_value: str
+    now: datetime
+    max_queued_quota: int
+    submits_per_minute_quota: int
+    counters_enabled: bool
+    join_transaction: bool
+
 
 _NEXT = {
     "audio_download": ("audio_convert",),
@@ -110,16 +122,18 @@ class AudioStageSuccessor:
         command, refusal = prepared
         if refusal is not None:
             raise refusal
-        args = {
+        args: _AdmissionArgs = {
             "command": command,
             "uuid_value": child_uuid,
             "now": manager._clock.now_utc(),
             "max_queued_quota": 0,
             "submits_per_minute_quota": 0,
-            "counters_enabled": manager._is_truthy(os.getenv("JOBS_COUNTERS_ENABLED", "")),
+            "counters_enabled": jobs_counters_enabled(),
             "join_transaction": True,
         }
         admitted = postgres_admit(conn, lambda _: nullcontext(executor), **args) if pg else sqlite_admit(conn, **args)
+        if not isinstance(admitted, AdmissionResult):
+            raise RuntimeError("Audio successors require ordinary job admission")
         child = manager._map_admission_result(admitted)
         if str(child.get("uuid")) != child_uuid:
             raise ValueError("Audio handoff encountered a conflicting successor identity")

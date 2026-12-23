@@ -643,5 +643,24 @@ def test_raised_surface_ceilings_carry_a_new_reason() -> None:
     assert not problems, "\n".join(problems)
 
 
+def test_typed_store_aliases_match_runtime_delegation() -> None:
+    """Each type-only forwarding signature must point at its real store method."""
+    tree = ast.parse((REPO_ROOT / "tldw_Server_API/app" / DB_MODULE).read_text(encoding="utf-8"))
+    stores = delegated_names(tree)
+    typed: dict[str, str] = {}
+    for block in _the_class(tree).body:
+        if not isinstance(block, ast.If) or ast.unparse(block.test) not in TYPE_CHECKING:
+            continue
+        for stmt in block.body:
+            if not isinstance(stmt, ast.Assign) or not _is_call_to(stmt.value, {"_store_signature"}):
+                continue
+            name = ast.unparse(stmt.targets[0])
+            store = "".join(word.title() for word in stores[name].split("_"))
+            typed[name] = ast.unparse(stmt.value.args[0])
+            assert typed[name] == f"{store}.{name}"
+    assert "get_conversation_settings" in typed
+    assert "get_persona_profile" in typed
+
+
 if __name__ == "__main__":
     raise SystemExit(_ceilings.main(SURFACE, measure))
