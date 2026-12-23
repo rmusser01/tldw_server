@@ -27,6 +27,9 @@ from tldw_Server_API.app.core.DB_Management.UserDatabase_v2 import UserDatabase
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Provider_Credentials import llm_provider_overrides as overrides
 from tldw_Server_API.app.core.workspace_vector_contract import validate_vector_payload
+
+# Import this here: a first import while a test fakes vector_deployment_id keeps the fake for the whole run.
+from tldw_Server_API.app.core.Workspaces import vector_execution as run
 from tldw_Server_API.app.core.Workspaces import vector_policy as policy
 from tldw_Server_API.tests.Jobs.conftest import jobs_pg_dsn  # noqa: F401
 from tldw_Server_API.tests.Jobs.workspace_vector_helpers import (
@@ -184,7 +187,6 @@ async def test_revoke_while_waiting_for_prepared_storage_stops_transport(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A grant can disappear during the final guarded generation read after quota."""
-    from tldw_Server_API.app.core.Workspaces import vector_execution as run
     from tldw_Server_API.app.core.Workspaces import vector_publication as publication
 
     journal = publication.journal

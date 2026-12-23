@@ -74,6 +74,8 @@ async def _outlives_every_change(client, manager, claim, route, content, storage
             return False
 
     async def current():
+        # A registration lasts 60 seconds. Like a live worker, renew it: a loaded machine takes longer than that.
+        manager.register_vector_worker(**claim)
         return (await client.get("sources/status")).raise_for_status().json()["sources"][0]["vector_index"]
 
     async def confirm(previous):
@@ -157,7 +159,6 @@ async def test_paid_delivery_and_proof_only_recovery(
     queue = vector_queue("default")
     identity = policy.vector_deployment_id()
     claim = {"worker_id": "indexer", "queue": queue, "deployment_id": identity}
-    manager.register_vector_worker(**claim)
     route = VectorRoute(**claim, lease_seconds=60)
 
     db = CharactersRAGDB(db_path=str(tmp_path / "workspace.db"), client_id=str(owner), owner_user_id=str(owner))
@@ -176,6 +177,7 @@ async def test_paid_delivery_and_proof_only_recovery(
             monkeypatch.setattr(vector_commands, "JobManager", lambda: manager)
             monkeypatch.setattr(api._service_capabilities, "collect_workspace_service_capabilities", AsyncMock(return_value={}))
             path = "sources/s/vector-index"
+            manager.register_vector_worker(**claim)
             async with _workspace_client(principal, db, content, manager) as client:
                 status = (await client.get("sources/status")).raise_for_status().json()
                 context = (await client.get("context")).raise_for_status().json()
