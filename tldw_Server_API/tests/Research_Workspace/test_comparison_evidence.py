@@ -800,6 +800,12 @@ async def test_text_that_cannot_be_stored_is_replaced(selection, judge):
     assert result.positions[0].assertion == "Output ?rose."
 
 
+def test_the_prompt_itself_names_every_field():
+    """Many providers accept only "some JSON" and never see the schema. A renamed direction is lost."""
+    fields = evidence._SCHEMA["properties"]["positions"]["items"]["properties"]
+    assert [name for name in ("positions", "value", "quote", *fields) if f'"{name}":' not in evidence._SYSTEM] == []
+
+
 @pytest.mark.asyncio
 async def test_two_whole_sources_that_leave_a_detail_out_can_conflict(selection, judge):
     answers = {

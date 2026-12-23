@@ -1,5 +1,6 @@
 """Phase 3 characterization tests and the offline release gate. No production Explorer is assumed."""
 
+import json
 from collections import Counter
 from dataclasses import asdict, replace
 from itertools import product
@@ -520,6 +521,39 @@ _READINGS = {
         {"unit": "degrees Celsius"},
     ),
 }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reply", "outcome"), [('{"positions": []}', ("label", "unresolved")), ("no JSON", None)])
+async def test_the_evaluation_shows_the_model_only_the_question_and_the_texts(reply, outcome):
+    from tldw_Server_API.app.core.Research_Workspace.disagreements import DIMENSIONS
+    from tldw_Server_API.tests.Research_Workspace.disagreement_run import predict
+
+    asked = []
+
+    def ask(endpoint, data, prompt, *args, **kwargs):
+        asked.append(json.loads(prompt))
+        return reply
+
+    if outcome is None:
+        # A source that could not be read must never count as a correct "unresolved".
+        with pytest.raises(Exception, match="could be read"):
+            await predict("Did it rise?", "It rose.", "It fell.", analyze_fn=ask)
+    else:
+        assert outcome in (await predict("Did it rise?", "It rose.", "It fell.", analyze_fn=ask)).items()
+    assert [(a.pop("question"), a.pop("excerpt")) for a in asked] == [
+        ("Did it rise?", "It rose."),
+        ("Did it rise?", "It fell."),
+    ]
+    assert asked == [{"scope": dict.fromkeys(DIMENSIONS)}] * 2
+
+
+def test_a_conflict_between_any_two_findings_decides_the_pair():
+    from tldw_Server_API.tests.Research_Workspace.disagreement_run import pair_label
+
+    assert pair_label(["agreement", "direct_conflict", "context_difference"]) == "direct_conflict"
+    assert pair_label(["unresolved", "agreement"]) == "agreement"
+    assert pair_label([]) == "unresolved"
 
 
 @pytest.mark.parametrize("words", [{}, {"increase": "yes", "decrease": "no"}], ids=["measured", "yes or no"])
