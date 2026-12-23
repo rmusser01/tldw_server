@@ -53,7 +53,10 @@ _STOP_ONLY_PREFIX = "stop-only:"
 __all__ = [
     "ACPLinkedSessionService",
     "canonical_prompt_fingerprint",
+    "check_linked_content_access",
     "compute_source_cut_fingerprint",
+    "resolve_linked_retention_seconds",
+    "try_stop_expired_linked_session",
 ]
 
 
@@ -1035,7 +1038,7 @@ class ACPLinkedSessionService:
         validated_key = _validate_idempotency_key(key)
         storage_key = _prompt_storage_key(validated_session_id, validated_generation, validated_key)
 
-        sess = self._store.get_linked_session(validated_session_id)
+        sess = await asyncio.to_thread(self._store.get_linked_session, validated_session_id)
         if sess is None or int(sess["user_id"]) != validated_user_id:
             raise LinkedACPError("operation_not_found")
         if int(sess["linked_generation"] or 0) != validated_generation:
@@ -1047,7 +1050,8 @@ class ACPLinkedSessionService:
             branch_id=str(sess["linked_branch_id"]),
         )
         await self._authorizer(validated_user_id, branch, validated_session_id, "read_receipt")
-        return self._store.get_operation_for_session(
+        return await asyncio.to_thread(
+            self._store.get_operation_for_session,
             validated_user_id,
             validated_session_id,
             validated_generation,
@@ -1073,6 +1077,10 @@ class ACPLinkedSessionService:
             and (rcpt.not_created or (rcpt.runtime_stopped and rcpt.resources_destroyed))
         ):
             return rcpt
+        if rcpt.state == "completed" and rcpt.kind in {"create", "reopen"} and rcpt.runtime_state == "active":
+            active_sess = self._store.get_linked_session(rcpt.session_id) if rcpt.session_id else None
+            if active_sess is not None and active_sess.get("linked_stop_intent_at") is None:
+                return rcpt
 
         candidate_session_id = rcpt.session_id or (
             self._store.get_seeded_linked_session_id(
@@ -1182,6 +1190,7 @@ class ACPLinkedSessionService:
                     if (
                         newly_bound
                         or rcpt.kind == "stop"
+                        or rcpt.state in {"pending", "recovery_required"}
                         or (sess is not None and sess.get("linked_stop_intent_at") is not None)
                     ):
                         await self.stop(None, candidate_session_id, rcpt.generation, rcpt.receipt_id, "reconcile_stop")
@@ -1383,3 +1392,78 @@ class ACPLinkedSessionService:
             delegation=delegation,
         )
         return await self._runtime.request(command)
+
+
+def resolve_linked_retention_seconds(store: Any) -> int:
+    """Resolve linked retention window in seconds from an ACP session store."""
+    raw_days = getattr(store, "_session_retention_days", 30)
+    if type(raw_days) is int:
+        return raw_days * 86400 if raw_days >= 0 else -1
+    return 30 * 86400
+
+
+async def try_stop_expired_linked_session(
+    store: Any,
+    session_id: str,
+    *,
+    linked_svc: ACPLinkedSessionService | None = None,
+) -> None:
+    """Best-effort record stop intent and stop an active expired linked runtime without masking expiry."""
+    getter = getattr(store, "get_session_metadata", None)
+    rec = await getter(session_id) if callable(getter) else None
+    if rec is None or getattr(rec, "linked_run_id", None) is None or getattr(rec, "status", None) != "active":
+        return
+    get_db = getattr(store, "get_db", None)
+    if callable(get_db):
+        try:
+            await asyncio.to_thread(ACPLinkedStore(get_db()).record_stop_intent, session_id, "history_expired")
+        except Exception as exc:  # noqa: BLE001 - Preserve history_expired response if stop intent write fails.
+            logger.debug("Expired linked session stop intent failed ({})", type(exc).__name__)
+    linked_gen = getattr(rec, "linked_generation", None)
+    if linked_svc is not None and type(linked_gen) is int and linked_gen >= 1:
+        op_id = _bounded_key("stop", session_id, f"g{linked_gen}")
+        try:
+            await linked_svc.stop(None, session_id, linked_gen, op_id, "history_expired")
+            return
+        except Exception as exc:  # noqa: BLE001 - Preserve history_expired response if teardown needs recovery.
+            logger.debug("Expired linked session stop failed ({})", type(exc).__name__)
+            return
+    stop_fn = getattr(store, "request_linked_session_stop", None)
+    if callable(stop_fn):
+        try:
+            await stop_fn(session_id, reason="history_expired")
+        except Exception as exc:  # noqa: BLE001 - Preserve history_expired response when handler is unwired.
+            logger.debug("Expired linked session store stop failed ({})", type(exc).__name__)
+
+
+async def check_linked_content_access(
+    user_id: int,
+    session_id: str,
+    *,
+    store: Any,
+    linked_svc: ACPLinkedSessionService | None,
+    retention_seconds: int,
+    now: datetime,
+) -> None:
+    """Enforce owner, current scope, and expiry checks for macro-origin sessions."""
+    get_db = getattr(store, "get_db", None)
+    if callable(get_db):
+        is_macro = await asyncio.to_thread(ACPLinkedStore(get_db()).has_macro_origin, session_id)
+    else:
+        getter = getattr(store, "get_session_metadata", None)
+        rec = await getter(session_id) if callable(getter) else None
+        is_macro = rec is not None and getattr(rec, "linked_run_id", None) is not None
+    if not is_macro:
+        return
+    if linked_svc is not None:
+        await linked_svc.assert_linked_content_access(int(user_id), session_id)
+        return
+    if not callable(get_db):
+        raise LinkedACPError("runtime_unavailable")
+    await asyncio.to_thread(
+        ACPLinkedStore(get_db()).read_authorized_history,
+        int(user_id),
+        session_id,
+        now,
+        retention_seconds,
+    )

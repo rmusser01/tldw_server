@@ -2617,6 +2617,17 @@ class ACPLinkedStore:
             WHERE o.generation = ?
               AND o.kind IN ('stop', 'create', 'reopen')
               AND (
+                  o.state IN ('pending', 'recovery_required')
+                  OR o.kind = 'stop'
+                  OR o.runtime_state != 'active'
+                  OR EXISTS (
+                      SELECT 1
+                      FROM sessions s2
+                      WHERE s2.session_id = ?
+                        AND s2.linked_stop_intent_at IS NOT NULL
+                  )
+              )
+              AND (
                   o.session_id = ?
                   OR (
                       o.session_id IS NULL
@@ -2636,7 +2647,7 @@ class ACPLinkedStore:
                      o.updated_at DESC
             LIMIT 1
             """,
-            (validated_generation, validated_session_id, validated_session_id),
+            (validated_generation, validated_session_id, validated_session_id, validated_session_id),
         ).fetchone()
         return str(row["receipt_id"]) if row is not None else None
 

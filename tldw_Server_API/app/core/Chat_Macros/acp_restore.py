@@ -397,8 +397,11 @@ def sync_branch_projection_from_acp(
     latest_meta = linked_store.get_linked_session(latest_sid) if latest_sid else None
     ops = linked_store.list_branch_operations(branch_ref, limit=20)
     runtime_status = _derive_runtime_status(branch=branch, fence=fence, latest_meta=latest_meta, ops=ops)
-    if runtime_status == "creating" and fence_gen > branch.acp_generation and latest_sid == branch.acp_latest_session_id:
-        # Keep the branch head on the last published session until the open worker binds and CAS-publishes.
+    if fence_gen > branch.acp_generation and any(
+        op.generation == fence_gen and op.kind in {"create", "reopen"} and op.state == "pending"
+        for op in ops
+    ):
+        # Keep the branch head on the last published session until the open worker CAS-publishes.
         return branch
     history_status = _derive_history_status(
         branch=branch,
@@ -415,7 +418,10 @@ def sync_branch_projection_from_acp(
         str(fence["active_receipt_id"]) if fence.get("active_receipt_id") else branch.acp_active_receipt_id
     )
     stop_ops = [op for op in ops if op.kind == "stop" and op.generation == fence_gen]
-    cleanup_receipt_id = stop_ops[0].receipt_id if stop_ops else branch.acp_cleanup_receipt_id
+    clear_cleanup_receipt = not stop_ops and fence_gen > branch.acp_generation
+    cleanup_receipt_id = (
+        stop_ops[0].receipt_id if stop_ops else (None if clear_cleanup_receipt else branch.acp_cleanup_receipt_id)
+    )
 
     updated = repository.sync_acp_branch_projection(
         branch.run_id,
@@ -428,6 +434,7 @@ def sync_branch_projection_from_acp(
         acp_runtime_status=runtime_status,
         acp_active_receipt_id=active_receipt_id,
         acp_cleanup_receipt_id=cleanup_receipt_id,
+        clear_cleanup_receipt_id=clear_cleanup_receipt,
         acp_history_expires_at=expires_at,
         user_id=str(user_id),
     )
@@ -464,10 +471,19 @@ def project_branch_lifecycle(
     branch_ref = BranchRef(user_id=user_id, run_id=branch.run_id, branch_id=branch.branch_id)
     fence = linked_store.get_branch_fence(branch_ref) if linked_store is not None else None
     ops = linked_store.list_branch_operations(branch_ref, limit=20) if linked_store is not None else []
+    fence_gen = int(fence["current_generation"]) if fence is not None else 0
+    has_unpublished_pending_open = fence_gen > branch.acp_generation and any(
+        op.generation == fence_gen and op.kind in {"create", "reopen"} and op.state == "pending"
+        for op in ops
+    )
     latest_sid = (
-        str(fence["latest_session_id"])
-        if fence is not None and fence.get("latest_session_id")
-        else branch.acp_latest_session_id
+        branch.acp_latest_session_id
+        if has_unpublished_pending_open
+        else (
+            str(fence["latest_session_id"])
+            if fence is not None and fence.get("latest_session_id")
+            else branch.acp_latest_session_id
+        )
     )
     root_sid = (
         str(fence["root_session_id"])
@@ -495,7 +511,11 @@ def project_branch_lifecycle(
         else branch.acp_active_receipt_id
     )
     stop_ops = [op for op in ops if op.kind == "stop" and op.generation == generation]
-    cleanup_receipt_id = stop_ops[0].receipt_id if stop_ops else branch.acp_cleanup_receipt_id
+    cleanup_receipt_id = (
+        stop_ops[0].receipt_id
+        if stop_ops
+        else (None if generation > branch.acp_generation else branch.acp_cleanup_receipt_id)
+    )
 
     is_terminal = run_status in _TERMINAL_STATUSES and branch.status in _TERMINAL_STATUSES
     has_recovery = any(op.state == "recovery_required" or op.runtime_state == "unknown" for op in ops)
@@ -928,6 +948,8 @@ async def open_acp_branch(
     rg_lease_handed_off = False
     try:
         if repo is None:
+            if validated_user_id < 1 or await asyncio.to_thread(sqlite_chacha_database_missing, validated_user_id):
+                raise LinkedACPError("branch_not_found")
             owned_db = await get_chacha_db_for_user_id(
                 validated_user_id,
                 client_id=f"chat-macro-open-{validated_user_id}",
@@ -1337,7 +1359,6 @@ async def handle_chat_macro_acp_open_job(
                 current_branch is not None
                 and current_branch.acp_generation == created.generation
                 and current_branch.acp_latest_session_id == new_session_id
-                and current_branch.acp_active_receipt_id == receipt.receipt_id
             )
             if not already_published:
                 await linked_service.stop(
@@ -1512,6 +1533,18 @@ async def handle_chat_macro_acp_reconcile_job(
     if single_target:
         one = store.get_operation_by_id(str(receipt_id))
         if one is not None:
+            if one.state == "completed":
+                if one.runtime_state == "stopped" and (
+                    one.not_created or (one.runtime_stopped and one.resources_destroyed)
+                ):
+                    await _try_sync_after_reconcile(
+                        one,
+                        repository=repository,
+                        linked_service=linked_service,
+                        now_dt=now_dt,
+                    )
+                    return {"reconciled": 1, "in_progress": 0, "exhausted": 0, "error_count": 0}
+                return {"reconciled": 0, "in_progress": 0, "exhausted": 0, "error_count": 0}
             if one.reconcile_attempts >= max_attempts:
                 return {"reconciled": 0, "in_progress": 0, "exhausted": 1, "error_count": 0}
             targets.append(one)
@@ -1529,7 +1562,7 @@ async def handle_chat_macro_acp_reconcile_job(
     retry_error_code: str | None = None
 
     for rcpt in targets:
-        if rcpt.kind == "reopen" and rcpt.session_id is None and not rcpt.not_created:
+        if rcpt.kind == "reopen" and rcpt.state == "pending" and not rcpt.not_created:
             if rcpt.job_key is not None:
                 try:
                     job_row = _lookup_restore_job(

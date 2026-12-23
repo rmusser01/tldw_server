@@ -1321,3 +1321,110 @@ async def test_reconcile_session_unbound_create_and_pending_crash_recovery(
     assert rec_pend.resources_destroyed is True
     assert linked_store.is_session_teardown_verified(sid_pend) is True
     assert sid_pend in fake_runtime.closed_session_ids
+
+
+@pytest.mark.asyncio
+async def test_reconcile_healthy_completed_active_reopen_and_post_bind_crash_slots(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_capacity_limits: LinkedCapacityLimits,
+    fake_runtime: Any,
+) -> None:
+    from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import SourceCut
+
+    src_id, src_idx, src_fp = _make_source_session(linked_db, session_id="src-c1-reopen")
+    cut = SourceCut(session_id=src_id, message_index=src_idx, fingerprint=src_fp)
+    svc = _make_service(linked_store, fake_runtime, linked_capacity_limits, max_turn_bytes=512)
+    baseline_slots = linked_store.capacity_usage(7)["owner_runtime_slots"]
+
+    # 1. Healthy completed active reopen is untouched by reconcile() and excluded from reconcile_session().
+    b_healthy = BranchRef(user_id=7, run_id="r-c1-healthy", branch_id="b-c1-healthy")
+    r_healthy = linked_store.claim_operation(b_healthy, 0, 0, "k-c1-healthy", "reopen", "fp-c1-healthy")
+    created = await svc.create_child(7, r_healthy.receipt_id, cut, mode="interactive")
+    linked_store.mark_completed(r_healthy.receipt_id, refs_reconciled=False)
+    assert created.session_id is not None
+    assert linked_store.capacity_usage(7)["owner_runtime_slots"] == baseline_slots + 1
+
+    lookup_calls_before = [c for c in fake_runtime.commands if c.method == "lookup"]
+    reconciled_healthy = await svc.reconcile(r_healthy.receipt_id)
+    assert reconciled_healthy.state == "completed"
+    assert reconciled_healthy.runtime_state == "active"
+    assert [c for c in fake_runtime.commands if c.method == "lookup"] == lookup_calls_before
+    assert created.session_id not in fake_runtime.closed_session_ids
+
+    with pytest.raises(LinkedACPError, match="^operation_not_found$"):
+        await svc.reconcile_session(7, created.session_id, created.generation)
+    after_session_rec = linked_store.get_operation_by_id(r_healthy.receipt_id)
+    assert after_session_rec is not None
+    assert after_session_rec.state == "completed"
+    assert after_session_rec.runtime_state == "active"
+
+    # 2. Crash after record_runtime (state=pending and state=recovery_required) stops live runtime & releases slot.
+    for idx, crash_state in enumerate(("pending", "recovery_required"), start=1):
+        b_crash = BranchRef(user_id=7, run_id=f"r-c1-crash-{idx}", branch_id=f"b-c1-crash-{idx}")
+        r_crash = linked_store.claim_operation(b_crash, 0, 0, f"k-c1-crash-{idx}", "reopen", f"fp-c1-crash-{idx}")
+        bound = await svc.create_child(7, r_crash.receipt_id, cut, mode="interactive")
+        assert bound.session_id is not None
+        if crash_state == "recovery_required":
+            linked_store.mark_recovery_required(r_crash.receipt_id)
+        before_crash = linked_store.get_operation_by_id(r_crash.receipt_id)
+        assert before_crash is not None and before_crash.state == crash_state
+        sess_meta = linked_store.get_linked_session(bound.session_id)
+        assert sess_meta is not None and sess_meta["linked_stop_intent_at"] is None
+
+        slots_before = linked_store.capacity_usage(7)["owner_runtime_slots"]
+        fake_runtime.next_lookup_response = {
+            "session_id": bound.session_id,
+            "exists": True,
+            "closed": False,
+            "owner_id": "owner-1",
+            "epoch": 1,
+        }
+        stopped = await svc.reconcile(r_crash.receipt_id)
+        assert stopped.runtime_state == "stopped"
+        assert stopped.runtime_stopped is True
+        assert stopped.resources_destroyed is True
+        assert bound.session_id in fake_runtime.closed_session_ids
+        assert linked_store.capacity_usage(7)["owner_runtime_slots"] == slots_before - 1
+
+
+@pytest.mark.asyncio
+async def test_get_prompt_receipt_runs_store_reads_off_event_loop(
+    linked_db: ACPSessionsDB,
+    linked_store: ACPLinkedStore,
+    linked_capacity_limits: LinkedCapacityLimits,
+    fake_runtime: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import SourceCut
+
+    src_id, src_idx, src_fp = _make_source_session(linked_db, session_id="src-m2-offloop")
+    cut = SourceCut(session_id=src_id, message_index=src_idx, fingerprint=src_fp)
+    svc = _make_service(linked_store, fake_runtime, linked_capacity_limits, max_turn_bytes=512)
+    b = BranchRef(user_id=7, run_id="r-m2-offloop", branch_id="b-m2-offloop")
+    rcpt = linked_store.claim_operation(b, 0, 0, "k-m2-create", "create", "fp-m2-create")
+    created = await svc.create_child(7, rcpt.receipt_id, cut, mode="background")
+    assert created.session_id is not None
+
+    loop_thread_id = threading.get_ident()
+    observed_threads: dict[str, int] = {}
+    orig_get_session = linked_store.get_linked_session
+    orig_get_op = linked_store.get_operation_for_session
+
+    def _spied_get_session(session_id: str) -> dict[str, Any] | None:
+        observed_threads["get_linked_session"] = threading.get_ident()
+        return orig_get_session(session_id)
+
+    def _spied_get_op(*args: Any, **kwargs: Any) -> Any:
+        observed_threads["get_operation_for_session"] = threading.get_ident()
+        return orig_get_op(*args, **kwargs)
+
+    monkeypatch.setattr(linked_store, "get_linked_session", _spied_get_session)
+    monkeypatch.setattr(linked_store, "get_operation_for_session", _spied_get_op)
+
+    res = await svc.get_prompt_receipt(7, created.session_id, created.generation, "missing-key")
+    assert res is None
+    assert observed_threads["get_linked_session"] != loop_thread_id
+    assert observed_threads["get_operation_for_session"] != loop_thread_id

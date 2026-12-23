@@ -353,13 +353,6 @@ async def _get_linked_session_context_http(session_id: str) -> tuple[Any, Any] |
         return None  # unreachable; keeps mypy return narrowing explicit
 
 
-def _resolve_linked_retention_seconds(store: Any) -> int:
-    raw_days = getattr(store, "_session_retention_days", 30)
-    if type(raw_days) is int:
-        return raw_days * 86400 if raw_days >= 0 else -1
-    return 30 * 86400
-
-
 def _extract_linked_http_error_code(exc: HTTPException) -> str:
     if isinstance(exc.detail, dict) and isinstance(exc.detail.get("code"), str):
         return exc.detail["code"]
@@ -402,36 +395,15 @@ def _ws_close_code_for_http_status(status_code: int) -> int:
 
 async def _try_stop_expired_linked_session(store: Any, session_id: str) -> None:
     """Best-effort record stop intent and stop an active expired linked runtime without masking expiry."""
-    from tldw_Server_API.app.services.acp_linked_session_service import _bounded_key
+    from tldw_Server_API.app.services.acp_linked_session_service import (
+        try_stop_expired_linked_session,
+    )
 
-    getter = getattr(store, "get_session_metadata", None)
-    rec = await getter(session_id) if callable(getter) else None
-    if rec is None or getattr(rec, "linked_run_id", None) is None or getattr(rec, "status", None) != "active":
-        return
-    get_db = getattr(store, "get_db", None)
-    if callable(get_db):
-        from tldw_Server_API.app.core.DB_Management.acp_linked_store import ACPLinkedStore
-
-        try:
-            await asyncio.to_thread(ACPLinkedStore(get_db()).record_stop_intent, session_id, "history_expired")
-        except Exception as exc:  # noqa: BLE001 - Preserve history_expired response if stop intent write fails.
-            logger.debug("Expired linked session stop intent failed ({})", type(exc).__name__)
-    linked_svc = get_acp_linked_session_service()
-    linked_gen = getattr(rec, "linked_generation", None)
-    if linked_svc is not None and type(linked_gen) is int and linked_gen >= 1:
-        op_id = _bounded_key("stop", session_id, f"g{linked_gen}")
-        try:
-            await linked_svc.stop(None, session_id, linked_gen, op_id, "history_expired")
-            return
-        except Exception as exc:  # noqa: BLE001 - Preserve history_expired response if teardown needs recovery.
-            logger.debug("Expired linked session stop failed ({})", type(exc).__name__)
-            return
-    stop_fn = getattr(store, "request_linked_session_stop", None)
-    if callable(stop_fn):
-        try:
-            await stop_fn(session_id, reason="history_expired")
-        except Exception as exc:  # noqa: BLE001 - Preserve history_expired response when handler is unwired.
-            logger.debug("Expired linked session store stop failed ({})", type(exc).__name__)
+    await try_stop_expired_linked_session(
+        store,
+        session_id,
+        linked_svc=get_acp_linked_session_service(),
+    )
 
 
 async def _enforce_linked_content_access(
@@ -443,29 +415,23 @@ async def _enforce_linked_content_access(
 ) -> bool:
     """Guard macro-linked content reads; return True only when expired metadata is permitted."""
     from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+    from tldw_Server_API.app.services.acp_linked_session_service import (
+        check_linked_content_access,
+        resolve_linked_retention_seconds,
+    )
 
-    if not await _is_macro_origin_session(store, session_id):
-        return False
     linked_svc = get_acp_linked_session_service()
+    clock_fn = getattr(store, "_clock", None)
+    now = clock_fn() if callable(clock_fn) else datetime.now(timezone.utc)
     try:
-        if linked_svc is not None:
-            await linked_svc.assert_linked_content_access(int(user_id), session_id)
-        else:
-            get_db = getattr(store, "get_db", None)
-            if not callable(get_db):
-                raise LinkedACPError("runtime_unavailable")
-            from tldw_Server_API.app.core.DB_Management.acp_linked_store import ACPLinkedStore
-
-            retention_seconds = _resolve_linked_retention_seconds(store)
-            clock_fn = getattr(store, "_clock", None)
-            now = clock_fn() if callable(clock_fn) else datetime.now(timezone.utc)
-            await asyncio.to_thread(
-                ACPLinkedStore(get_db()).read_authorized_history,
-                int(user_id),
-                session_id,
-                now,
-                retention_seconds,
-            )
+        await check_linked_content_access(
+            int(user_id),
+            session_id,
+            store=store,
+            linked_svc=linked_svc,
+            retention_seconds=resolve_linked_retention_seconds(store),
+            now=now,
+        )
     except PermissionError:
         _raise_linked_http_error("permission_denied")
     except LinkedACPError as exc:

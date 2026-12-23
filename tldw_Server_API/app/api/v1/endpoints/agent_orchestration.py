@@ -707,17 +707,77 @@ async def _enrich_task_runs(
         session_record = None
         audit_event_count = 0
         if session_id:
+            list_audit_events: Any | None = None
+            get_linked_svc: Any | None = None
+            try:
+                from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import (
+                    _acp_list_audit_events,
+                    get_acp_linked_session_service,
+                )
+
+                list_audit_events = _acp_list_audit_events
+                get_linked_svc = get_acp_linked_session_service
+            except Exception:
+                list_audit_events = None
+                get_linked_svc = None
             if session_store is not None and hasattr(session_store, "get_session"):
+                linked_svc = get_linked_svc() if callable(get_linked_svc) else None
+                content_allowed = True
                 try:
-                    candidate = await session_store.get_session(session_id)
+                    from datetime import datetime, timezone
+
+                    from tldw_Server_API.app.core.Agent_Client_Protocol.linked_models import LinkedACPError
+                    from tldw_Server_API.app.services.acp_linked_session_service import (
+                        check_linked_content_access,
+                        resolve_linked_retention_seconds,
+                        try_stop_expired_linked_session,
+                    )
+
+                    clock_fn = getattr(session_store, "_clock", None)
+                    now = clock_fn() if callable(clock_fn) else datetime.now(timezone.utc)
+                    try:
+                        await check_linked_content_access(
+                            int(user_id),
+                            session_id,
+                            store=session_store,
+                            linked_svc=linked_svc,
+                            retention_seconds=resolve_linked_retention_seconds(session_store),
+                            now=now,
+                        )
+                    except PermissionError:
+                        content_allowed = False
+                    except LinkedACPError as exc:
+                        if exc.code == "history_expired":
+                            await try_stop_expired_linked_session(
+                                session_store,
+                                session_id,
+                                linked_svc=linked_svc,
+                            )
+                        content_allowed = False
+                    except HTTPException as exc:
+                        if exc.status_code in {403, 404, 409}:
+                            content_allowed = False
+                        else:
+                            raise
+                except HTTPException:
+                    raise
+                except Exception:
+                    logger.warning("Failed linked content access check for ACP session {}", session_id)
+                    content_allowed = False
+                try:
+                    if content_allowed:
+                        candidate = await session_store.get_session(session_id)
+                    elif hasattr(session_store, "get_session_metadata"):
+                        candidate = await session_store.get_session_metadata(session_id)
+                    else:
+                        candidate = None
                     if candidate is not None and int(getattr(candidate, "user_id", user_id)) == int(user_id):
                         session_record = candidate
                 except Exception:
                     logger.warning("Failed to load ACP session {} for run history", session_id)
             try:
-                from tldw_Server_API.app.api.v1.endpoints.agent_client_protocol import _acp_list_audit_events
-
-                audit_event_count = len(_acp_list_audit_events(session_id=session_id))
+                if callable(list_audit_events):
+                    audit_event_count = len(list_audit_events(session_id=session_id))
             except Exception:
                 audit_event_count = 0
             run_dict["session"] = _session_info(

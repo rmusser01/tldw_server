@@ -24,7 +24,9 @@ from tldw_Server_API.app.core.Chat_Macros.acp_restore import (
     handle_chat_macro_acp_open_job,
     handle_chat_macro_acp_reconcile_job,
     open_acp_branch,
+    project_branch_lifecycle,
     restore_job_key,
+    sync_branch_projection_from_acp,
     validate_restore_job,
 )
 from tldw_Server_API.app.core.Chat_Macros.jobs import (
@@ -2164,6 +2166,339 @@ def test_admit_terminal_created_job_and_after_reject_return_ready_without_leakin
             assert res_b.runtime_state == "active"
             assert gov_b.committed == ["handle-b"]
             assert res_b.job_key not in acp_restore_mod._ACTIVE_RG_LEASES
+
+        asyncio.run(_run())
+    finally:
+        _close_env(env)
+
+
+def test_reconcile_job_skips_completed_active_and_guards_bound_inflight_reopen(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _make_env(tmp_path)
+    try:
+        branch_ref, _ = _seed_source_and_retained_branch(
+            acp_db=env["acp_db"],
+            store=env["store"],
+            repo=env["repo"],
+            user_id=11,
+            run_id="run-c1-jobs",
+            branch_id="b-c1-jobs",
+            session_id="child-c1-jobs",
+        )
+        reconcile_calls: list[str] = []
+        orig_reconcile = env["linked_svc"].reconcile
+
+        async def _spied_reconcile(op_id: str) -> OperationReceipt:
+            reconcile_calls.append(op_id)
+            return await orig_reconcile(op_id)
+
+        monkeypatch.setattr(env["linked_svc"], "reconcile", _spied_reconcile)
+
+        async def _run() -> None:
+            # 1. Completed active reopen receipt: single-target reconcile must NOT call linked_service.reconcile.
+            rcpt_active = await open_acp_branch(
+                branch_ref.user_id,
+                branch_ref.run_id,
+                branch_ref.branch_id,
+                1,
+                1,
+                "k-c1-completed-active",
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=env["jm"],
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            job_row = env["jm"].get_job_or_archived_by_idempotency_key(
+                domain=CHAT_MACROS_DOMAIN,
+                queue=chat_macro_jobs_queue(),
+                job_type=CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+                idempotency_key=rcpt_active.job_key,
+                owner_user_id=str(branch_ref.user_id),
+            )
+            assert job_row is not None
+            await handle_chat_macro_acp_open_job(
+                job_row,
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            done = env["store"].get_operation_by_id(rcpt_active.receipt_id)
+            assert done is not None and done.state == "completed" and done.runtime_state == "active"
+
+            res_done = await handle_chat_macro_acp_reconcile_job(
+                {
+                    "id": 501,
+                    "domain": CHAT_MACROS_DOMAIN,
+                    "queue": chat_macro_jobs_queue(),
+                    "job_type": CHAT_MACRO_ACP_RECONCILE_JOB_TYPE,
+                    "payload": {"receipt_id": done.receipt_id, "stale_after_seconds": 0, "max_attempts": 3},
+                },
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=env["jm"],
+                clock=lambda: env["clock_box"][0],
+            )
+            assert res_done["reconciled"] == 0
+            assert reconcile_calls == []
+            after_done = env["store"].get_operation_by_id(done.receipt_id)
+            assert after_done is not None
+            assert after_done.state == "completed"
+            assert after_done.runtime_state == "active"
+
+            # 2. Bound pending reopen whose Job is still running must stay in_progress and NOT be killed.
+            branch_ref_2, _ = _seed_source_and_retained_branch(
+                acp_db=env["acp_db"],
+                store=env["store"],
+                repo=env["repo"],
+                user_id=11,
+                run_id="run-c1-inflight",
+                branch_id="b-c1-inflight",
+                session_id="child-c1-inflight",
+            )
+            rcpt_inflight = await open_acp_branch(
+                branch_ref_2.user_id,
+                branch_ref_2.run_id,
+                branch_ref_2.branch_id,
+                1,
+                1,
+                "k-c1-inflight-bound",
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=env["jm"],
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            job_row_2 = env["jm"].get_job_or_archived_by_idempotency_key(
+                domain=CHAT_MACROS_DOMAIN,
+                queue=chat_macro_jobs_queue(),
+                job_type=CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+                idempotency_key=rcpt_inflight.job_key,
+                owner_user_id=str(branch_ref_2.user_id),
+            )
+            assert job_row_2 is not None
+            conn_j = env["jm"]._connect()
+            try:
+                conn_j.execute("UPDATE jobs SET status='processing' WHERE id=?", (int(job_row_2["id"]),))
+                conn_j.commit()
+            finally:
+                conn_j.close()
+            env["store"].seed_linked_session(
+                session_id="child-c1-inflight-g2",
+                user_id=11,
+                run_id=branch_ref_2.run_id,
+                branch_id=branch_ref_2.branch_id,
+                generation=rcpt_inflight.generation,
+                history_status="saved",
+                needs_bootstrap=False,
+            )
+            env["store"].record_runtime(rcpt_inflight.receipt_id, "child-c1-inflight-g2", "owner-1", 1)
+            bound = env["store"].get_operation_by_id(rcpt_inflight.receipt_id)
+            assert bound is not None and bound.state == "pending" and bound.session_id == "child-c1-inflight-g2"
+
+            res_inflight = await handle_chat_macro_acp_reconcile_job(
+                {
+                    "id": 502,
+                    "domain": CHAT_MACROS_DOMAIN,
+                    "queue": chat_macro_jobs_queue(),
+                    "job_type": CHAT_MACRO_ACP_RECONCILE_JOB_TYPE,
+                    "payload": {"receipt_id": bound.receipt_id, "stale_after_seconds": 0, "max_attempts": 3},
+                },
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=env["jm"],
+                clock=lambda: env["clock_box"][0],
+            )
+            assert res_inflight["in_progress"] == 1
+            assert res_inflight["reconciled"] == 0
+            assert reconcile_calls == []
+            assert not any(
+                c.method == "close" and c.session_id == "child-c1-inflight-g2" for c in env["runtime"].commands
+            )
+
+        asyncio.run(_run())
+    finally:
+        _close_env(env)
+
+
+def test_projection_guards_pending_reopen_clears_stale_cleanup_and_handles_retry_after_prompt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _make_env(tmp_path)
+    try:
+        branch_ref, _ = _seed_source_and_retained_branch(
+            acp_db=env["acp_db"],
+            store=env["store"],
+            repo=env["repo"],
+            user_id=11,
+            run_id="run-i1",
+            branch_id="b-i1",
+            session_id="child-i1-g1",
+        )
+        # Seed a prior-generation cleanup_receipt_id on ChaChaNotes head (gen 1).
+        env["repo"].sync_acp_branch_projection(
+            branch_ref.run_id,
+            branch_ref.branch_id,
+            acp_generation=1,
+            acp_history_revision=1,
+            acp_cleanup_receipt_id="stale-cleanup-g1",
+            user_id="11",
+        )
+        branch_before = env["repo"].get_branch(branch_ref.run_id, branch_ref.branch_id)
+        assert branch_before is not None and branch_before.acp_cleanup_receipt_id == "stale-cleanup-g1"
+
+        async def _run() -> None:
+            # 1 & 2. Pending reopen post-record_runtime must NOT project into ChaChaNotes or leak new_session_id.
+            rcpt = await open_acp_branch(
+                branch_ref.user_id,
+                branch_ref.run_id,
+                branch_ref.branch_id,
+                1,
+                1,
+                "k-i1-reopen",
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                job_manager=env["jm"],
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            source_cut = env["store"].capture_source_cut(
+                11,
+                "child-i1-g1",
+                now=env["clock_box"][0],
+                retention_days=30,
+            )
+            bound = await env["linked_svc"].create_child(11, rcpt.receipt_id, source_cut, mode="interactive")
+            assert bound.session_id is not None
+            new_sid = bound.session_id
+
+            synced_pending = sync_branch_projection_from_acp(
+                branch_before,
+                user_id=11,
+                repository=env["repo"],
+                linked_store=env["store"],
+                retention_days=30,
+                now=env["clock_box"][0],
+            )
+            assert synced_pending.acp_generation == 1
+            assert synced_pending.acp_latest_session_id == "child-i1-g1"
+            reloaded_pending = env["repo"].get_branch(branch_ref.run_id, branch_ref.branch_id)
+            assert reloaded_pending is not None
+            assert reloaded_pending.acp_generation == 1
+            assert reloaded_pending.acp_latest_session_id == "child-i1-g1"
+
+            lifecycle_pending = project_branch_lifecycle(
+                branch_before,
+                user_id=11,
+                run_status="completed",
+                linked_store=env["store"],
+                retention_days=30,
+                now=env["clock_box"][0],
+            )
+            assert lifecycle_pending["acp_latest_session_id"] == "child-i1-g1"
+            assert lifecycle_pending["acp_cleanup_receipt_id"] is None
+
+            # 3. Once gen 2 reopen completes with no gen-2 stop_ops, sync clears stale acp_cleanup_receipt_id.
+            env["store"].mark_completed(rcpt.receipt_id, refs_reconciled=False)
+            synced_done = sync_branch_projection_from_acp(
+                branch_before,
+                user_id=11,
+                repository=env["repo"],
+                linked_store=env["store"],
+                retention_days=30,
+                now=env["clock_box"][0],
+            )
+            assert synced_done.acp_generation == 2
+            assert synced_done.acp_latest_session_id == new_sid
+            assert synced_done.acp_cleanup_receipt_id is None
+
+            # 4. Retry open job after advance_acp_head when acp_active_receipt_id already moved to a prompt receipt.
+            env["repo"].sync_acp_branch_projection(
+                branch_ref.run_id,
+                branch_ref.branch_id,
+                acp_generation=2,
+                acp_history_revision=1,
+                acp_active_receipt_id="prompt-rcpt-after-open",
+                user_id="11",
+            )
+            env["acp_db"]._get_conn().execute(
+                "UPDATE acp_linked_operation_receipts SET state='pending' WHERE receipt_id=?",
+                (rcpt.receipt_id,),
+            )
+            env["acp_db"]._get_conn().commit()
+            job_row = env["jm"].get_job_or_archived_by_idempotency_key(
+                domain=CHAT_MACROS_DOMAIN,
+                queue=chat_macro_jobs_queue(),
+                job_type=CHAT_MACRO_ACP_OPEN_JOB_TYPE,
+                idempotency_key=rcpt.job_key,
+                owner_user_id=str(branch_ref.user_id),
+            )
+            assert job_row is not None
+            stop_calls: list[str] = []
+            orig_stop = env["linked_svc"].stop
+
+            async def _spied_stop(*args: Any, **kwargs: Any) -> Any:
+                stop_calls.append(str(args[-1] if args else kwargs.get("reason")))
+                return await orig_stop(*args, **kwargs)
+
+            monkeypatch.setattr(env["linked_svc"], "stop", _spied_stop)
+            out = await handle_chat_macro_acp_open_job(
+                job_row,
+                repository=env["repo"],
+                linked_service=env["linked_svc"],
+                authorizer=env["authorizer"],
+                clock=lambda: env["clock_box"][0],
+            )
+            assert out["status"] == "ready"
+            assert stop_calls == []
+            assert not any(
+                c.method == "close" and c.session_id == new_sid for c in env["runtime"].commands
+            )
+
+        asyncio.run(_run())
+    finally:
+        _close_env(env)
+
+
+def test_open_acp_branch_does_not_recreate_missing_or_zero_user_sqlite_db(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tldw_Server_API.app.core.Chat_Macros.acp_restore as acp_restore_mod
+
+    env = _make_env(tmp_path)
+    try:
+        db_calls: list[int] = []
+
+        async def _forbid_get_chacha_db(uid: int, **kwargs: Any) -> Any:
+            del kwargs
+            db_calls.append(uid)
+            raise AssertionError("get_chacha_db_for_user_id must not be called")
+
+        monkeypatch.setattr(acp_restore_mod, "get_chacha_db_for_user_id", _forbid_get_chacha_db)
+        monkeypatch.setattr(acp_restore_mod, "sqlite_chacha_database_missing", lambda uid: True)
+
+        async def _run() -> None:
+            for uid in (0, 999):
+                with pytest.raises(LinkedACPError, match="^branch_not_found$"):
+                    await open_acp_branch(
+                        uid,
+                        "run-missing",
+                        "branch-missing",
+                        0,
+                        0,
+                        f"k-missing-{uid}",
+                        repository=None,
+                        linked_service=env["linked_svc"],
+                        job_manager=env["jm"],
+                        authorizer=env["authorizer"],
+                        clock=lambda: env["clock_box"][0],
+                    )
+            assert db_calls == []
 
         asyncio.run(_run())
     finally:

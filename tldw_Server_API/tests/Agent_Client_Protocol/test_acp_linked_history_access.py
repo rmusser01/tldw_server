@@ -1426,3 +1426,57 @@ def test_ws_guard_serializes_concurrent_expiry_single_error_frame(
                 ws.receive_json()
     finally:
         env["db"].close()
+
+
+@pytest.mark.asyncio
+async def test_enrich_task_runs_enforces_linked_service_authz_and_expiry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deny_scope = [False]
+    env = _make_linked_env(tmp_path, retention_days=7, deny_scope=deny_scope)
+    try:
+        marker = "SECRET-LINKED-ORCH-PAYLOAD-42"
+        active = await _open_active_linked(env, run_id="run-i2", branch_id="branch-i2", source_id="src-i2", marker=marker)
+        sid = active.session_id
+        # Give session_store a much wider retention window than linked_service.
+        env["session_store"].configure_retention(session_retention_days=365)
+
+        async def _get_store() -> ACPSessionStore:
+            return env["session_store"]
+
+        monkeypatch.setattr(
+            "tldw_Server_API.app.services.admin_acp_sessions_service.get_acp_session_store",
+            _get_store,
+        )
+        monkeypatch.setattr(acp_endpoints, "get_acp_linked_session_service", lambda: env["linked_service"])
+
+        runs = [
+            types.SimpleNamespace(
+                session_id=sid,
+                agent_type="custom",
+                error=None,
+                to_dict=lambda: {"session_id": sid},
+            )
+        ]
+
+        # 1. Scope revoked (PermissionError) suppresses linked transcript payloads via metadata fallback.
+        deny_scope[0] = True
+        denied_enriched = await agent_orchestration._enrich_task_runs(runs, [], user_id=1)
+        assert marker not in json.dumps(denied_enriched[0])
+        assert denied_enriched[0]["history"]["prompt"] is None
+        assert denied_enriched[0]["history"]["result"] is None
+        assert denied_enriched[0]["history"]["artifacts"] == []
+        assert denied_enriched[0]["history"]["diagnostics"] == []
+
+        # 2. Linked service expiry suppresses linked transcript payloads even when session_store retention is wider.
+        deny_scope[0] = False
+        env["now_box"][0] = env["now_box"][0] + timedelta(days=10)
+        expired_enriched = await agent_orchestration._enrich_task_runs(runs, [], user_id=1)
+        assert marker not in json.dumps(expired_enriched[0])
+        assert expired_enriched[0]["history"]["prompt"] is None
+        assert expired_enriched[0]["history"]["result"] is None
+        assert expired_enriched[0]["history"]["artifacts"] == []
+        assert expired_enriched[0]["history"]["diagnostics"] == []
+    finally:
+        env["db"].close()
