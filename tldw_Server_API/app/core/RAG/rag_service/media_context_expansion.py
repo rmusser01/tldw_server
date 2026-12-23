@@ -205,11 +205,13 @@ def ranking_view(documents: list[Document]) -> list[Document]:
     for doc in documents:
         metadata = getattr(doc, "metadata", None) or {}
         start, end = metadata.get("ranked_start_char"), metadata.get("ranked_end_char")
+        left, right = doc.start_char, doc.end_char
         # A redacted or sanitized passage no longer lines up with its offsets, so rank it as it stands.
-        if start is None or end is None or len(doc.content) != doc.end_char - doc.start_char:
+        if (start is None or end is None or left is None or right is None
+                or len(doc.content) != right - left):
             view.append(doc)
         else:
-            view.append(replace(doc, content=doc.content[start - doc.start_char:end - doc.start_char],
+            view.append(replace(doc, content=doc.content[start - left:end - left],
                                 start_char=start, end_char=end))
     return view
 

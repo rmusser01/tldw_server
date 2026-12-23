@@ -6,6 +6,7 @@ import pytest
 
 from tldw_Server_API.app.core.RAG.rag_service import unified_pipeline as up
 from tldw_Server_API.app.core.RAG.rag_service.advanced_reranking import FlashRankReranker, RerankingConfig
+from tldw_Server_API.app.core.RAG.rag_service.media_context_expansion import ranking_view
 from tldw_Server_API.app.core.RAG.rag_service.types import DataSource, Document
 
 pytestmark = pytest.mark.unit
@@ -123,3 +124,11 @@ async def test_ranking_scores_the_original_hit_and_returns_the_finished_passage(
     assert ("finished", *expected) in seen
     returned = {doc["id"]: doc["content"] for doc in (d if isinstance(d, dict) else vars(d) for d in result.documents)}
     assert returned["finished"] == content
+
+
+def test_a_finished_passage_without_its_own_offsets_is_ranked_as_it_stands():
+    doc = Document(
+        id="finished", content="Permits last a year.", source=DataSource.MEDIA_DB, score=0.5,
+        metadata={"ranked_start_char": 100, "ranked_end_char": 110},
+    )
+    assert ranking_view([doc]) == [doc]
