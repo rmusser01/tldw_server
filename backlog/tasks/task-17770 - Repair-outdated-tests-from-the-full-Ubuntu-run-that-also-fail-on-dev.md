@@ -29,6 +29,7 @@ ADR required: no. Test and harness repairs only; no product behaviour, contract,
 Repaired 53 of the 169 ids, the in-app MCP tree start-up (root conftest loads the app package first) and three outdated MCP tests. 93 ids are left to open PRs, 20 fail only without cached tokenizer files, and 3 are product issues reported without a change: host terminal access by single-user mode, double chat request serialization, and three layering edges.
 
 Evidence: 52 of the 53 ids pass; the endpoint patch ratchet still needs the slides change in PR 5939. Changed test files: 1549 passed, 21 failed under run_local_ci.py --fast; 1092 passed, 22 failed, 1 error in a second run of the 33 middleware files. The 15 shared failures are 12 workspace note edits (PR 5891), 2 stale workspace upsert fakes that fail on dev too, and 1 worker start limit. In-app MCP tree: 4891 passed, 21 failed, from an import error. Ruff, mypy, shard, suppression and static lint gates pass; Bandit findings are unchanged at 20.
+Follow-up 2026-12-23: three references in test_conversation_enrichment_operation_lifecycle.py now read get_recent_tagging_messages from message_store, where 1702f9c8f6b left it. Before: 3 failed on SQLite. After: the whole file passes on SQLite and PostgreSQL (33).
 <!-- SECTION:IMPLEMENTATION_NOTES:END -->
 
 ## Final Summary
