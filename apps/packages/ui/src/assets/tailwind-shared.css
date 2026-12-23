@@ -116,6 +116,8 @@
   --shadow-md: 0 6px 18px rgba(0,0,0,0.08);
   --font-family: "Inter", system-ui, sans-serif;
   --font-family-mono: "Courier New", monospace;
+  /* Highlighted code follows the same monospace setting as inline code. */
+  --font-mono: var(--font-family-mono);
   --font-size-body: 14px;
   --font-size-message: 15px;
   --font-size-caption: 12px;
@@ -255,7 +257,11 @@ body {
 }
 
 @layer components {
-  @media (width < 400px) {
+  .markdown-table-scroll-region {
+    container: markdown-table / inline-size;
+  }
+
+  @container markdown-table (width < 400px) {
     .markdown-table[data-stackable],
     .markdown-table[data-stackable] > caption,
     .markdown-table[data-stackable] > tbody,
@@ -1170,6 +1176,34 @@ body {
   }
 }
 
+.watchlists-root button:focus-visible,
+.watchlists-root [role="tab"]:focus-visible,
+.watchlists-root [role="menuitem"]:focus-visible,
+.watchlists-portal button:focus-visible,
+.watchlists-portal [role="tab"]:focus-visible,
+.watchlists-portal [role="menuitem"]:focus-visible {
+  outline: 2px solid rgb(var(--color-focus, var(--color-primary)));
+  outline-offset: 2px;
+}
+
+.watchlists-root ::selection,
+.watchlists-portal ::selection {
+  background-color: rgb(var(--color-primary) / 0.18);
+  color: rgb(var(--color-text));
+}
+
+.watchlists-root input,
+.watchlists-root textarea,
+.watchlists-portal input,
+.watchlists-portal textarea {
+  caret-color: rgb(var(--color-primary));
+}
+
+.watchlists-root a,
+.watchlists-portal a {
+  text-underline-offset: 0.2em;
+}
+
 @media (pointer: coarse) {
   .watchlists-pipeline-wizard .ant-input,
   .watchlists-pipeline-wizard .ant-input-number,
@@ -1179,20 +1213,75 @@ body {
   .watchlists-pipeline-wizard .ant-select-selection-search-input,
   .watchlists-pipeline-wizard .ant-radio-wrapper,
   .watchlists-pipeline-wizard .ant-checkbox-wrapper,
-  .watchlists-pipeline-wizard .ant-switch,
-  .watchlists-pipeline-wizard .ant-btn {
+  .watchlists-pipeline-wizard .ant-btn,
+  .watchlists-root .ant-input,
+  .watchlists-root .ant-input-number,
+  .watchlists-root .ant-input-number-input-wrap,
+  .watchlists-root .ant-input-number-input,
+  .watchlists-root .ant-select-selector,
+  .watchlists-root .ant-select-selection-search-input,
+  .watchlists-root .ant-radio-wrapper,
+  .watchlists-root .ant-checkbox-wrapper,
+  .watchlists-root .ant-btn,
+  .watchlists-root input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  .watchlists-root select,
+  .watchlists-root button:not(.ant-switch):not(.watchlists-inline-link),
+  .watchlists-portal .ant-input,
+  .watchlists-portal .ant-input-number,
+  .watchlists-portal .ant-input-number-input-wrap,
+  .watchlists-portal .ant-input-number-input,
+  .watchlists-portal .ant-select-selector,
+  .watchlists-portal .ant-select-selection-search-input,
+  .watchlists-portal .ant-radio-wrapper,
+  .watchlists-portal .ant-checkbox-wrapper,
+  .watchlists-portal .ant-btn,
+  .watchlists-portal input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  .watchlists-portal select,
+  .watchlists-portal button:not(.ant-switch):not(.watchlists-inline-link) {
     min-height: 44px !important;
   }
 
   .watchlists-pipeline-wizard .ant-radio-wrapper,
   .watchlists-pipeline-wizard .ant-checkbox-wrapper,
-  .watchlists-pipeline-wizard .ant-switch,
-  .watchlists-pipeline-wizard .ant-btn {
+  .watchlists-pipeline-wizard .ant-btn,
+  .watchlists-root .ant-radio-wrapper,
+  .watchlists-root .ant-checkbox-wrapper,
+  .watchlists-root .ant-btn,
+  .watchlists-root button:not(.ant-switch):not(.watchlists-inline-link),
+  .watchlists-portal .ant-radio-wrapper,
+  .watchlists-portal .ant-checkbox-wrapper,
+  .watchlists-portal .ant-btn,
+  .watchlists-portal button:not(.ant-switch):not(.watchlists-inline-link) {
     min-width: 44px !important;
   }
 
+  /* Expand AntD Switch touch hit target to >=44x44 without distorting the track geometry */
+  .watchlists-pipeline-wizard .ant-switch,
+  .watchlists-root .ant-switch,
+  .watchlists-portal .ant-switch {
+    position: relative;
+  }
+
+  .watchlists-pipeline-wizard .ant-switch::after,
+  .watchlists-root .ant-switch::after,
+  .watchlists-portal .ant-switch::after {
+    content: "";
+    position: absolute;
+    inset: -11px -4px;
+  }
+
+  .watchlists-pipeline-wizard .ant-switch-small::after,
+  .watchlists-root .ant-switch-small::after,
+  .watchlists-portal .ant-switch-small::after {
+    inset: -14px -8px;
+  }
+
   .watchlists-pipeline-wizard .ant-radio-wrapper,
-  .watchlists-pipeline-wizard .ant-checkbox-wrapper {
+  .watchlists-pipeline-wizard .ant-checkbox-wrapper,
+  .watchlists-root .ant-radio-wrapper,
+  .watchlists-root .ant-checkbox-wrapper,
+  .watchlists-portal .ant-radio-wrapper,
+  .watchlists-portal .ant-checkbox-wrapper {
     display: inline-flex;
     align-items: center;
   }

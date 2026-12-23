@@ -420,7 +420,7 @@ describe("usePlaygroundQueueManagement document processing", () => {
         {
           ...makeFile(),
           processingStatus: "blocked",
-          processingBlockedReason: "Ingest is unavailable"
+          processingBlockedReason: "GET /api/v1/media/private-file"
         }
       ],
       recoveryActions: ["switch_to_add_to_chat"],
@@ -447,9 +447,8 @@ describe("usePlaygroundQueueManagement document processing", () => {
       return { queue, form, files, documents, context }
     })
 
-    await expect(
-      act(async () => {
-        await queueMock.args.sendQueuedRequest({
+    await act(async () => {
+      await expect(queueMock.args.sendQueuedRequest({
           id: "queued-blocked",
           promptText: "summarize",
           image: "",
@@ -467,9 +466,12 @@ describe("usePlaygroundQueueManagement document processing", () => {
           sourceContext: {
             uploadedFiles: [makeFile()]
           }
-        }, () => {})
-      })
-    ).rejects.toThrow("Ingest is unavailable")
+      }, () => {})).rejects.toThrow("Review the attached document in the composer before running this request again.")
+    })
+    expect(deps.notificationApi.error).toHaveBeenCalledWith({
+      message: "Document processing blocked",
+      description: "Review the attached document in the composer before running this request again."
+    })
 
     expect(deps.setSelectedModel).toHaveBeenCalledWith("openai:gpt-4o-mini")
     expect(useStoreMessageOption.getState()).toMatchObject({ selectedModel: "openai:gpt-4o-mini", toolChoice: "none" })

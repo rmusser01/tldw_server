@@ -12,11 +12,20 @@ interface KeyboardShortcutActions {
 
 const ALL_TAB_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
 
-/** antd keeps closed dialogs in the page, hidden on an ancestor. */
-export const isDialogOpen = (): boolean =>
-  Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some(
-    (dialog) => !dialog.closest('[style*="display: none"]')
-  )
+/** antd keeps closed overlays in the page, hidden via inline display:none or *-hidden class. */
+export const isDialogOpen = (): boolean => {
+  const isVisible = (el: HTMLElement): boolean =>
+    !el.closest('[style*="display: none"]') &&
+    !el.classList.contains("ant-popover-hidden") &&
+    !el.classList.contains("ant-select-dropdown-hidden") &&
+    !el.classList.contains("ant-dropdown-hidden")
+
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[role="dialog"], .ant-popover, .ant-select-dropdown, .ant-dropdown'
+    )
+  ).some(isVisible)
+}
 
 /**
  * Page-level single-key shortcuts. Cmd/Ctrl+K belongs to the app-wide palette,
@@ -37,11 +46,12 @@ export const useWatchlistsKeyboardShortcuts = (
         action()
       }
 
+      const lowerKey = event.key.toLowerCase()
       const activeTabKeys = ALL_TAB_KEYS.slice(0, Math.max(0, Math.min(ALL_TAB_KEYS.length, maxTabCount)))
       if (activeTabKeys.includes(event.key)) run(() => actions.onSwitchTab(Number(event.key) - 1))
       else if (event.key === ".") run(actions.onOpenCommandPalette)
-      else if (event.key === "n") run(actions.onNewEntity)
-      else if (event.key === "r") run(actions.onRefresh)
+      else if (lowerKey === "n") run(actions.onNewEntity)
+      else if (lowerKey === "r") run(actions.onRefresh)
       else if (event.key === "?" || (event.shiftKey && event.key === "/")) run(actions.onShowHelp)
       else if (event.key === "/") run(actions.onFocusSearch)
     },

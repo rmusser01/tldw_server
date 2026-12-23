@@ -246,7 +246,10 @@ export const getRunStalledHint = (
   )
 
 export const resolveStalledRunNotification = (
-  run: Pick<WatchlistRun, "id" | "status" | "started_at" | "finished_at">,
+  run: Pick<WatchlistRun, "id" | "status" | "started_at" | "finished_at"> & {
+    created_at?: string | null
+    stats?: Record<string, unknown> | null
+  },
   nowMs: number,
   stalledThresholdMs: number,
   t?: Translator
@@ -254,7 +257,13 @@ export const resolveStalledRunNotification = (
   const status = normalizeStatus(run.status)
   if (!isWatchlistRunActive(status)) return null
   if (run.finished_at) return null
-  const startedAtMs = parseEpochMs(run.started_at)
+  const stats = run.stats && typeof run.stats === "object" ? run.stats : null
+  const referenceIso =
+    run.started_at ??
+    run.created_at ??
+    (typeof stats?.queued_at === "string" ? stats.queued_at : null) ??
+    (typeof stats?.created_at === "string" ? stats.created_at : null)
+  const startedAtMs = parseEpochMs(referenceIso)
   if (startedAtMs == null) return null
   const elapsedMs = nowMs - startedAtMs
   if (elapsedMs < stalledThresholdMs) return null

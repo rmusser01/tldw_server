@@ -1,12 +1,14 @@
 import React from "react"
 import { useTranslation } from "react-i18next"
 import type { AudioCaptureRequestedSource } from "@/audio"
+import { classifyDictationError } from "@/hooks/useDictationStrategy"
 import { useMicStream } from "@/hooks/useMicStream"
 import { useAntdNotification } from "@/hooks/useAntdNotification"
 import type { SttSettings } from "@/hooks/useSttSettings"
 import { tldwClient } from "@/services/tldw/TldwApiClient"
 import { getRuntimeSingleUserApiKeyOverride } from "@/services/tldw/runtime-auth-override"
 import { arrayBufferToBase64 } from "@/utils/compress"
+import { describeServerDictationError } from "@/utils/server-error-message"
 
 export interface UseServerDictationOptions {
   canUseServerStt: boolean
@@ -82,7 +84,7 @@ const buildSttConfig = (
 export const useServerDictation = (
   options: UseServerDictationOptions
 ): UseServerDictationResult => {
-  const { t } = useTranslation(["playground"])
+  const { t } = useTranslation(["playground", "common"])
   const notification = useAntdNotification()
   const {
     canUseServerStt,
@@ -117,10 +119,11 @@ export const useServerDictation = (
   )
 
   const notifyError = React.useCallback(
-    (description: React.ReactNode) => {
+    (error: unknown, source?: "server" | "connection") => {
+      const errorClass = classifyDictationError(source === "server" ? { details: error } : error)
       notification.error({
         message: t("playground:actions.speechErrorTitle", "Dictation failed"),
-        description
+        description: describeServerDictationError(error, errorClass, t, source === "connection" ? "connection" : "retry")
       })
     },
     [notification, t]
@@ -256,14 +259,7 @@ export const useServerDictation = (
             setIsServerDictating(true)
           } catch (error) {
             reportError(error)
-            notifyError(
-              error instanceof Error && error.message
-                ? error.message
-                : t(
-                    "playground:actions.speechMicError",
-                    "Unable to access your microphone. Check browser permissions and try again."
-                  )
-            )
+            notifyError(error)
             try {
               ws.close()
             } catch {}
@@ -334,14 +330,14 @@ export const useServerDictation = (
         }
         if (type === "error") {
           reportError(payload)
-          notifyError(String(payload.message || "Dictation websocket error"))
+          notifyError(payload, "server")
         }
       }
 
       ws.onerror = () => {
         const error = new Error("Dictation websocket error")
         reportError(error)
-        notifyError(error.message)
+        notifyError(error, "connection")
         cleanupSocket(ws)
       }
 
@@ -357,14 +353,7 @@ export const useServerDictation = (
     } catch (error) {
       startingRef.current = false
       reportError(error)
-      notifyError(
-        error instanceof Error && error.message
-          ? error.message
-          : t(
-              "playground:actions.speechErrorBody",
-              "Transcription request failed. Check tldw server health."
-            )
-      )
+      notifyError(error, "connection")
     }
   }, [
     canUseServerStt,
