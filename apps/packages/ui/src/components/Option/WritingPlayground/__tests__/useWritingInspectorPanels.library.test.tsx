@@ -48,6 +48,15 @@ describe("useWritingInspectorPanels session list", () => {
     expect(view.result.current.libraryOpen).toBe(true)
   })
 
+  it("starts closed on a narrow screen when a session is already active", () => {
+    window.innerWidth = 390
+    const seen: boolean[] = []
+    renderHook(() => {
+      seen.push(useWritingInspectorPanels(deps("session-1")).libraryOpen)
+    })
+    expect(seen).not.toContain(true)
+  })
+
   it("keeps the pinned sidebar open when a session is picked on a wide screen", () => {
     const view = renderPanels(1440)
     view.rerender({ id: "session-1" })

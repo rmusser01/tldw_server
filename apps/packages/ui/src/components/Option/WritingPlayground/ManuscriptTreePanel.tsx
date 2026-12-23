@@ -27,6 +27,7 @@ type ManuscriptTreePanelProps = {
   onBeforeSelectNode?: (
     selection: ManuscriptTreeSelection
   ) => boolean | Promise<boolean>
+  onSceneSelected?: () => void
 }
 
 type VersionedDataNode = Omit<DataNode, "children"> & {
@@ -38,7 +39,8 @@ type VersionedDataNode = Omit<DataNode, "children"> & {
 
 export function ManuscriptTreePanel({
   isOnline,
-  onBeforeSelectNode
+  onBeforeSelectNode,
+  onSceneSelected
 }: ManuscriptTreePanelProps) {
   const activeProjectId = useWritingPlaygroundStore((s) => s.activeProjectId)
   const setActiveProjectId = useWritingPlaygroundStore((s) => s.setActiveProjectId)
@@ -121,9 +123,10 @@ export function ManuscriptTreePanel({
       if (allowed === false) return false
       setActiveNodeId(nodeId)
       setActiveNodeType(nodeType)
+      if (nodeType === "scene") onSceneSelected?.()
       return true
     },
-    [onBeforeSelectNode, setActiveNodeId, setActiveNodeType]
+    [onBeforeSelectNode, onSceneSelected, setActiveNodeId, setActiveNodeType]
   )
 
   const selectProject = useCallback(
