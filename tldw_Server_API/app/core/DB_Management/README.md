@@ -87,6 +87,7 @@ Central data stores and database abstractions for content, prompts, notes, evalu
   - Utilities: `DB_Manager.py`, `db_path_utils.py`, `db_migration.py`, `migration_tools.py`, `transaction_utils.py`, `async_db_wrapper.py`, `content_backend.py`, `scope_context.py`, `DB_Backups.py`.
 - Extension Points:
   - Add a new content DB: create a module with a clear public API, define schema/migrations (SQLite JSON or SQL), implement FTS/indexes, and optionally Postgres DDL + RLS. Expose factory wiring in `DB_Manager.py` if app-wide.
+  - SQLite ChaCha compatibility repairs record SQLite’s schema cookie in the `chacha_sqlite_repairs_v1` entry of `db_schema_version` after all installers succeed. A missing marker or changed catalog triggers maintenance under a sibling `.schema.lock` file. A normal reopen checks the installed history and versions without taking a writer lock. Keep the file in place after release so concurrent initializers share the same lock. If a new compatibility repair ships without a schema migration, change the marker name so existing files receive the repair once. For index contents damaged without a schema change, use `CharactersRAGDB.rebuild_full_text_indexes()`.
   - Extend Media v2: bump `_CURRENT_SCHEMA_VERSION` and add migration; keep soft-delete/versioning and sync_log semantics consistent; add indices where read paths need them.
   - Postgres content mode: ensure `tldw_Server_API/app/core/DB_Management/backends/pg_rls_policies.py` and `validate_postgres_content_backend()` cover new tables and policies.
 - Coding Patterns:

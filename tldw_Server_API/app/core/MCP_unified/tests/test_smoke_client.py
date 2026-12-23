@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -1732,6 +1733,89 @@ async def test_live_websocket_transport_adds_profile_header_and_auth_headers() -
 
 
 @pytest.mark.asyncio
+async def test_live_websocket_cancel_releases_single_and_batch_before_send() -> None:
+    """Cancelling queued requests releases every id without closing the socket."""
+    from mcp_unified.smoke.transports import LiveWebSocketTransport
+
+    transport = LiveWebSocketTransport("ws://127.0.0.1/mcp")
+    connection = AsyncMock()
+    transport._connection = connection
+    single = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    batch = [dict(single, id=2), dict(single, id=3)]
+    try:
+        async with transport._send_lock:
+            tasks = [asyncio.create_task(transport.request(item)) for item in (single, batch)]
+            await asyncio.sleep(0)
+            waiting = list(transport._pending.values())
+            assert len(waiting) == 3  # nosec B101
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            assert not transport._pending  # nosec B101
+            assert all(future.cancelled() for future in waiting)  # nosec B101
+            connection.send.assert_not_awaited()
+            connection.close.assert_not_awaited()
+
+        followup = asyncio.create_task(transport.request(single))
+        await asyncio.sleep(0)
+        reply = {"jsonrpc": "2.0", "id": 1, "result": {}}
+        transport._handle_message(reply)
+        assert await followup == reply  # nosec B101
+    finally:
+        await transport.close()
+    connection.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_live_websocket_batch_cleanup_preserves_reused_id() -> None:
+    """A partial batch no longer owns an id after the receiver delivers its reply."""
+    from mcp_unified.smoke.transports import LiveWebSocketTransport
+
+    transport = LiveWebSocketTransport("ws://127.0.0.1/mcp")
+    transport._connection = AsyncMock()
+    first = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    reply = {"jsonrpc": "2.0", "id": 1, "result": {}}
+    try:
+        batch = asyncio.create_task(transport.request([first, dict(first, id=2)]))
+        await asyncio.sleep(0)
+        transport._handle_message(reply)
+        followup = asyncio.create_task(transport.request(first))
+        await asyncio.sleep(0)
+        batch.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await batch
+        assert set(transport._pending) == {1}  # nosec B101
+        transport._handle_message(reply)
+        assert await followup == reply  # nosec B101
+    finally:
+        await transport.close()
+
+
+@pytest.mark.asyncio
+async def test_live_websocket_timeout_late_reply_and_shutdown() -> None:
+    """Expired replies remain unexpected and shutdown still fails active requests."""
+    from mcp_unified.smoke.transports import LiveWebSocketTransport, McpSmokeTransportError
+
+    transport = LiveWebSocketTransport("ws://127.0.0.1/mcp", timeout=0)
+    transport._connection = AsyncMock()
+    request = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+    with pytest.raises(McpSmokeTransportError, match="transport_websocket_response_timeout"):
+        await transport.request(request)
+    with pytest.raises(McpSmokeTransportError, match="transport_unexpected_websocket_response"):
+        transport._handle_message({"jsonrpc": "2.0", "id": 1, "result": {}})
+
+    transport.timeout = None
+    active = asyncio.create_task(transport.request(dict(request, id=2)))
+    await asyncio.sleep(0)
+    await transport.close()
+    with pytest.raises(McpSmokeTransportError, match="transport_websocket_closed"):
+        await active
+    assert not transport._pending  # nosec B101
+
+
+@pytest.mark.asyncio
 async def test_live_websocket_pending_registration_rolls_back_batch_conflicts() -> None:
     from mcp_unified.smoke.transports import (
         LiveWebSocketTransport,
@@ -3057,3 +3141,46 @@ class _RealWorldJsonRpcFixture:
             "id": request_id,
             "error": {"code": code, "message": message},
         }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "step_name"),
+    [
+        ("echo.search", "tools/call"),
+        ("artifact.read", "artifact read"),
+        ("artifact.summarize", "artifact summarize"),
+        ("artifact.write", "artifact write"),
+        ("artifact.stat", "artifact verification"),
+    ],
+)
+async def test_smoke_fails_on_returned_tool_result_error(tmp_path: Path, tool: str, step_name: str) -> None:
+    """An otherwise valid tool response carrying isError cannot pass a smoke step."""
+    from mcp_unified.smoke.fixtures import SmokeFixtureGatewayRuntime
+    from mcp_unified.smoke.reporting import report_to_json
+    from mcp_unified.smoke.scenarios import run_baseline_scenario, run_real_world_scenario
+    from mcp_unified.smoke.transports import InProcessGatewayTransport
+
+    class ErrorTransport(InProcessGatewayTransport):
+        async def request(self, payload: dict[str, object] | list[object]) -> object | None:
+            response = await super().request(payload)
+            params = payload.get("params") if isinstance(payload, dict) else None
+            if isinstance(params, dict) and params.get("name") == tool and isinstance(response, dict):
+                result = response["result"]
+                result["isError"] = True
+                result["content"] = [{"type": "text", "text": "private-response-body"}]
+                result["diagnostic"] = "private-upstream-detail"
+            return response
+
+    runtime = SmokeFixtureGatewayRuntime(artifact_root=tmp_path, include_denied_tool=True)
+    if tool == "echo.search":
+        report = await run_baseline_scenario(ErrorTransport(runtime), mode="best_effort")
+    else:
+        report = await run_real_world_scenario(ErrorTransport(runtime), mode="strict", artifact_dir=tmp_path)
+    step = next(step for step in report.steps if step.name == step_name)
+    assert not report.ok
+    assert not step.ok
+    assert step.reason_code == "tool_result_error"
+    assert "private-" not in json.dumps(report_to_json(report))
+    if tool == "artifact.summarize":
+        assert not (tmp_path / "output" / "user-stories.md").exists()

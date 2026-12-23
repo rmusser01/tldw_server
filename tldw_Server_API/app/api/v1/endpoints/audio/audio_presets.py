@@ -10,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from starlette import status
 
+import tldw_Server_API.app.core.TTS.tts_config as _tts_config
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     TokenScopeGuard,
     User,
@@ -38,7 +39,6 @@ from tldw_Server_API.app.core.TTS.gateway_preflight import (
 )
 from tldw_Server_API.app.core.TTS.kokoro_voice_mix import normalize_voice_mix_config
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
-import tldw_Server_API.app.core.TTS.tts_config as _tts_config
 
 
 class _AudioPresetRoute(APIRoute):

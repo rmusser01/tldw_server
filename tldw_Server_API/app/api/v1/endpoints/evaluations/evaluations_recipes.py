@@ -36,12 +36,12 @@ from tldw_Server_API.app.core.Evaluations.recipe_runs_jobs_worker import (
     recipe_run_jobs_worker_enabled,
 )
 from tldw_Server_API.app.core.Evaluations.recipes.persona_dialogue_tree_robustness import PersonaWorkLimitError
+from tldw_Server_API.app.core.Evaluations import recipe_runs_service
 from tldw_Server_API.app.core.Evaluations.recipe_runs_service import (
     RecipeDefinitionNotFoundError,
     RecipeDefinitionNotLaunchableError,
     RecipeRunNotFoundError,
     RecipeRunsService,
-    get_recipe_runs_service_for_user,
 )
 from tldw_Server_API.app.core.Evaluations.recipes.embeddings_recipe_hints import (
     ConfigUpdater,
@@ -58,7 +58,7 @@ recipes_router = APIRouter()
 
 def _service_for_user(current_user: User) -> RecipeRunsService:
     stable_user_id = getattr(current_user, "id_str", None) or str(current_user.id)
-    return get_recipe_runs_service_for_user(stable_user_id)
+    return recipe_runs_service.get_recipe_runs_service_for_user(stable_user_id)
 
 
 def _get_manifest_or_404(service: RecipeRunsService, recipe_id: str) -> RecipeManifest:

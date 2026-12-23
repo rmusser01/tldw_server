@@ -105,6 +105,44 @@ def _postgres_rank(
     return f"ts_rank({rank_args}, to_tsquery('english', ?))"
 
 
+def _media_search_columns(*, picker_only: bool) -> list[str]:
+    """Limit picker rows to their lightweight projection."""
+    if picker_only:
+        return ["m.id", "m.title", "m.type", "m.ingestion_date", "m.last_modified", "m.chunking_status"]
+    return [
+        "m.id",
+        "m.uuid",
+        "m.url",
+        "m.title",
+        "m.content",
+        "m.type",
+        "m.author",
+        "m.ingestion_date",
+        "m.transcription_model",
+        "m.is_trash",
+        "m.trash_date",
+        "m.chunking_status",
+        "m.vector_processing",
+        "m.content_hash",
+        "m.last_modified",
+        "m.version",
+        "m.client_id",
+        "m.deleted",
+    ]
+
+
+def _is_sqlite_fts_query_error(err: Exception) -> bool:
+    msg = str(err).lower()
+    return (
+        "unable to use function match" in msg
+        or "no such column" in msg
+        or "no such table: media_fts" in msg
+        or "fts5: syntax error" in msg
+        or "unterminated string" in msg
+        or ("malformed" in msg and "match" in msg)
+    )
+
+
 class MediaSearchRepository:
     """Repository for canonical media search reads."""
 
@@ -154,7 +192,7 @@ class MediaSearchRepository:
             search_fields = []
 
         text_fields = [field for field in ("title", "content", "author", "type") if field in search_fields]
-        indexed_fields = [field for field in text_fields if field in ("title", "content")]
+        indexed_fields: list[str] = [field for field in text_fields if field in ("title", "content")]
         supplied_boost_fields = boost_fields if isinstance(boost_fields, dict) else None
         boost_fields_supplied = bool(supplied_boost_fields)
 
@@ -189,41 +227,9 @@ class MediaSearchRepository:
                 search_query = search_query[:max_chars]
 
         offset = (page - 1) * results_per_page
-        base_select_parts = [
-            "m.id",
-            "m.uuid",
-            "m.url",
-            "m.title",
-            "m.content",
-            "m.type",
-            "m.author",
-            "m.ingestion_date",
-            "m.transcription_model",
-            "m.is_trash",
-            "m.trash_date",
-            "m.chunking_status",
-            "m.vector_processing",
-            "m.content_hash",
-            "m.last_modified",
-            "m.version",
-            "m.client_id",
-            "m.deleted",
-        ]
-        if picker_only:
-            base_select_parts = ["m.id", "m.title", "m.type", "m.ingestion_date", "m.last_modified", "m.chunking_status"]
+        base_select_parts = _media_search_columns(picker_only=picker_only)
         conditions: list[str] = ["m.system_operation_id IS NULL"]
         params: list[Any] = []
-
-        def _is_sqlite_fts_query_error(err: Exception) -> bool:
-            msg = str(err).lower()
-            return (
-                "unable to use function match" in msg
-                or "no such column" in msg
-                or "no such table: media_fts" in msg
-                or "fts5: syntax error" in msg
-                or "unterminated string" in msg
-                or ("malformed" in msg and "match" in msg)
-            )
 
         if not include_deleted:
             conditions.append("m.deleted = 0")
@@ -297,7 +303,7 @@ class MediaSearchRepository:
             "date_desc": "m.ingestion_date DESC, m.last_modified DESC, m.id DESC",
             "date_asc": "m.ingestion_date ASC, m.last_modified ASC, m.id ASC",
             "last_modified_asc": "m.last_modified ASC, m.id ASC",
-        }.get(sort_by, default_order)
+        }.get(sort_by or "", default_order)
         if sort_by in ("title_asc", "title_desc"):
             direction = "ASC" if sort_by == "title_asc" else "DESC"
             if backend_type == BackendType.POSTGRESQL:
