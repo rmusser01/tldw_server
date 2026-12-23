@@ -127,7 +127,7 @@ vi.mock("@/store/workspace", async original => ({
   ...await original<typeof import("@/store/workspace")>(),
   useWorkspaceStore: Object.assign(
     (selector: (state: typeof testState) => unknown) => selector(testState),
-    { getState: () => testState }
+    { getState: () => testState, subscribe: vi.fn(() => () => {}) }
   ),
   createWorkspaceStorage: () => ({
     getItem: vi.fn(() => null),
@@ -158,9 +158,9 @@ vi.mock("@/services/background-proxy", () => ({
   bgRequest: mockBgRequest
 }))
 
-vi.mock("@/store/workspace-migration", () => ({
-  runResearchWorkspaceMigration: mockRunResearchWorkspaceMigration,
-  RESEARCH_WORKSPACE_MIGRATION_TOMBSTONE_PREFIX: "tldw:research-workspace:migration:tombstone"
+vi.mock("@/store/workspace-migration", async original => ({
+  ...await original<typeof import("@/store/workspace-migration")>(),
+  runResearchWorkspaceMigration: mockRunResearchWorkspaceMigration
 }))
 
 vi.mock("@/services/service-prompts", () => ({

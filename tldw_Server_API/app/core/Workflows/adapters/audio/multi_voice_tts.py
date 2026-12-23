@@ -36,6 +36,7 @@ from tldw_Server_API.app.core.Workflows.adapters._common import (
     AsyncFileWriter,
     public_program_artifact_metadata,
     resolve_artifacts_dir,
+    resolve_context_user_int,
     resolve_workflow_file_path,
     resolve_workflow_file_uri,
     watchlist_artifact_metadata,
@@ -91,6 +92,8 @@ async def _synthesize_section(
     speed: float,
     output_path: Path,
     provider: str | None = None,
+    *,
+    user_id: int | None = None,
 ) -> dict[str, str | None]:
     """Write a complete section and return the route reported by its provider."""
     from tldw_Server_API.app.core.TTS.adapter_registry import TTSAdapterRegistry
@@ -113,7 +116,7 @@ async def _synthesize_section(
 
     size_bytes = 0
     service = await get_tts_service_v2()
-    stream = service.generate_speech(req, provider=provider, fallback=False)
+    stream = service.generate_speech(req, provider=provider, fallback=False, user_id=user_id)
     async with contextlib.aclosing(stream), AsyncFileWriter(output_path) as writer:
         async for chunk in stream:
             data = bytes(chunk)
@@ -670,14 +673,15 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
         routes = [(default_provider, default_model, kokoro_voice)]
         if fallback_route:
             routes.append(fallback_route)
-        speech = None
+        speech: dict[str, str | bool | None] | None = None
         try_system = allow_system_tts_fallback
         for attempt, (provider, model, voice) in enumerate(routes):
             if _cancelled(context):
                 return {"__status__": "cancelled"}
             try:
-                speech = await _synthesize_section(
-                    clean_text, model, voice, fmt, speed, section_path, provider=provider
+                route = await _synthesize_section(
+                    clean_text, model, voice, fmt, speed, section_path, provider=provider,
+                    user_id=resolve_context_user_int(context),
                 )
             except Exception as exc:  # noqa: BLE001 - optional host engines also handle legacy SDK initialization errors.
                 if attempt:
@@ -694,7 +698,7 @@ async def run_multi_voice_tts_adapter(config: dict[str, Any], context: dict[str,
                     try_system = False
                 break
             else:
-                speech["fallback"] = bool(attempt)
+                speech = {**route, "fallback": bool(attempt)}
                 if attempt:
                     speech["fallback_reason"] = "primary_tts_failed"
                 break

@@ -85,13 +85,14 @@
   --color-warn: 168 82 7;
   --color-danger: 190 45 74;
   /* What text-primary, text-success, text-warn and text-danger paint with:
-     each colour moved towards --color-text until it reaches 4.5:1 on the
-     page, card and panel surfaces and on its own /10 tint (#3124). Custom
-     themes derive them in themes/text-on-tint.ts. */
-  --color-primary-text: 43 92 188;
-  --color-success-text: 7 112 82;
-  --color-warn-text: 154 77 10;
-  --color-danger-text: 174 44 71;
+     each colour moved towards --color-text until it reaches 4.6:1 (AA plus a
+     margin) on the page, card and panel surfaces and on its own /10, /15 and
+     /20 tints (#3124, W5-7). Custom themes derive them in
+     themes/text-on-tint.ts. */
+  --color-primary-text: 41 84 168;
+  --color-success-text: 11 99 75;
+  --color-warn-text: 134 70 15;
+  --color-danger-text: 158 43 67;
   --color-muted: 102 112 133;
   --color-border: 226 221 211;
   --color-border-strong: 207 200 186;
@@ -115,6 +116,8 @@
   --shadow-md: 0 6px 18px rgba(0,0,0,0.08);
   --font-family: "Inter", system-ui, sans-serif;
   --font-family-mono: "Courier New", monospace;
+  /* Highlighted code follows the same monospace setting as inline code. */
+  --font-mono: var(--font-family-mono);
   --font-size-body: 14px;
   --font-size-message: 15px;
   --font-size-caption: 12px;
@@ -162,10 +165,10 @@
   --color-success: 59 214 150;
   --color-warn: 247 185 85;
   --color-danger: 255 107 139;
-  --color-primary-text: 99 146 254;
+  --color-primary-text: 120 159 252;
   --color-success-text: 59 214 150;
   --color-warn-text: 247 185 85;
-  --color-danger-text: 255 107 139;
+  --color-danger-text: 253 120 149;
   --color-muted: 154 163 178;
   --color-border: 43 49 59;
   --color-border-strong: 59 67 80;
@@ -254,7 +257,11 @@ body {
 }
 
 @layer components {
-  @media (width < 400px) {
+  .markdown-table-scroll-region {
+    container: markdown-table / inline-size;
+  }
+
+  @container markdown-table (width < 400px) {
     .markdown-table[data-stackable],
     .markdown-table[data-stackable] > caption,
     .markdown-table[data-stackable] > tbody,
@@ -930,17 +937,18 @@ body {
   color: rgb(var(--color-text)) !important;
 }
 
+/* danger-text on a 0.08 / 0.12 tint stays at or above 4.5:1 on every light surface (R2-VIS-01). */
 .ant-btn-default.ant-btn-dangerous {
-  background-color: rgb(var(--color-danger) / 0.12) !important;
+  background-color: rgb(var(--color-danger) / 0.08) !important;
   border-color: rgb(var(--color-danger)) !important;
-  color: rgb(var(--color-danger)) !important;
+  color: rgb(var(--color-danger-text)) !important;
 }
 
 .ant-btn-default.ant-btn-dangerous:hover,
 .ant-btn-default.ant-btn-dangerous:focus {
-  background-color: rgb(var(--color-danger) / 0.18) !important;
+  background-color: rgb(var(--color-danger) / 0.12) !important;
   border-color: rgb(var(--color-danger)) !important;
-  color: rgb(var(--color-danger)) !important;
+  color: rgb(var(--color-danger-text)) !important;
 }
 
 .ant-input-disabled,
@@ -1168,6 +1176,34 @@ body {
   }
 }
 
+.watchlists-root button:focus-visible,
+.watchlists-root [role="tab"]:focus-visible,
+.watchlists-root [role="menuitem"]:focus-visible,
+.watchlists-portal button:focus-visible,
+.watchlists-portal [role="tab"]:focus-visible,
+.watchlists-portal [role="menuitem"]:focus-visible {
+  outline: 2px solid rgb(var(--color-focus, var(--color-primary)));
+  outline-offset: 2px;
+}
+
+.watchlists-root ::selection,
+.watchlists-portal ::selection {
+  background-color: rgb(var(--color-primary) / 0.18);
+  color: rgb(var(--color-text));
+}
+
+.watchlists-root input,
+.watchlists-root textarea,
+.watchlists-portal input,
+.watchlists-portal textarea {
+  caret-color: rgb(var(--color-primary));
+}
+
+.watchlists-root a,
+.watchlists-portal a {
+  text-underline-offset: 0.2em;
+}
+
 @media (pointer: coarse) {
   .watchlists-pipeline-wizard .ant-input,
   .watchlists-pipeline-wizard .ant-input-number,
@@ -1177,20 +1213,75 @@ body {
   .watchlists-pipeline-wizard .ant-select-selection-search-input,
   .watchlists-pipeline-wizard .ant-radio-wrapper,
   .watchlists-pipeline-wizard .ant-checkbox-wrapper,
-  .watchlists-pipeline-wizard .ant-switch,
-  .watchlists-pipeline-wizard .ant-btn {
+  .watchlists-pipeline-wizard .ant-btn,
+  .watchlists-root .ant-input,
+  .watchlists-root .ant-input-number,
+  .watchlists-root .ant-input-number-input-wrap,
+  .watchlists-root .ant-input-number-input,
+  .watchlists-root .ant-select-selector,
+  .watchlists-root .ant-select-selection-search-input,
+  .watchlists-root .ant-radio-wrapper,
+  .watchlists-root .ant-checkbox-wrapper,
+  .watchlists-root .ant-btn,
+  .watchlists-root input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  .watchlists-root select,
+  .watchlists-root button:not(.ant-switch):not(.watchlists-inline-link),
+  .watchlists-portal .ant-input,
+  .watchlists-portal .ant-input-number,
+  .watchlists-portal .ant-input-number-input-wrap,
+  .watchlists-portal .ant-input-number-input,
+  .watchlists-portal .ant-select-selector,
+  .watchlists-portal .ant-select-selection-search-input,
+  .watchlists-portal .ant-radio-wrapper,
+  .watchlists-portal .ant-checkbox-wrapper,
+  .watchlists-portal .ant-btn,
+  .watchlists-portal input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  .watchlists-portal select,
+  .watchlists-portal button:not(.ant-switch):not(.watchlists-inline-link) {
     min-height: 44px !important;
   }
 
   .watchlists-pipeline-wizard .ant-radio-wrapper,
   .watchlists-pipeline-wizard .ant-checkbox-wrapper,
-  .watchlists-pipeline-wizard .ant-switch,
-  .watchlists-pipeline-wizard .ant-btn {
+  .watchlists-pipeline-wizard .ant-btn,
+  .watchlists-root .ant-radio-wrapper,
+  .watchlists-root .ant-checkbox-wrapper,
+  .watchlists-root .ant-btn,
+  .watchlists-root button:not(.ant-switch):not(.watchlists-inline-link),
+  .watchlists-portal .ant-radio-wrapper,
+  .watchlists-portal .ant-checkbox-wrapper,
+  .watchlists-portal .ant-btn,
+  .watchlists-portal button:not(.ant-switch):not(.watchlists-inline-link) {
     min-width: 44px !important;
   }
 
+  /* Expand AntD Switch touch hit target to >=44x44 without distorting the track geometry */
+  .watchlists-pipeline-wizard .ant-switch,
+  .watchlists-root .ant-switch,
+  .watchlists-portal .ant-switch {
+    position: relative;
+  }
+
+  .watchlists-pipeline-wizard .ant-switch::after,
+  .watchlists-root .ant-switch::after,
+  .watchlists-portal .ant-switch::after {
+    content: "";
+    position: absolute;
+    inset: -11px -4px;
+  }
+
+  .watchlists-pipeline-wizard .ant-switch-small::after,
+  .watchlists-root .ant-switch-small::after,
+  .watchlists-portal .ant-switch-small::after {
+    inset: -14px -8px;
+  }
+
   .watchlists-pipeline-wizard .ant-radio-wrapper,
-  .watchlists-pipeline-wizard .ant-checkbox-wrapper {
+  .watchlists-pipeline-wizard .ant-checkbox-wrapper,
+  .watchlists-root .ant-radio-wrapper,
+  .watchlists-root .ant-checkbox-wrapper,
+  .watchlists-portal .ant-radio-wrapper,
+  .watchlists-portal .ant-checkbox-wrapper {
     display: inline-flex;
     align-items: center;
   }
@@ -1398,6 +1489,23 @@ body {
   padding-bottom: 0.35rem;
 }
 
+/* Dark primary-strong (#3e6ae0) is tuned for white text on it (4.8:1); used
+   as text on dark surfaces it is only 3.1-3.6:1 (2026-12-11 /media review F11).
+   Text takes the primary-text token instead (4.7:1 on tinted #232c3e, 5.9:1 on
+   #171a1f); backgrounds keep primary-strong. */
+.dark .text-primaryStrong,
+.dark .hover\:text-primaryStrong:hover {
+  color: rgb(var(--color-primary-text));
+}
+
+.dark .text-primaryStrong\/90 {
+  color: rgb(var(--color-primary-text) / 0.9);
+}
+
+.dark .text-primaryStrong\/80 {
+  color: rgb(var(--color-primary-text) / 0.8);
+}
+
 /* PDF Search Highlights */
 .pdf-search-match {
   background-color: rgba(255, 255, 0, 0.4) !important;
@@ -1588,5 +1696,25 @@ a[href]:focus-visible:not([class*="focus:"]):not([class*="focus-visible:"]) {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* At high desktop zoom, keep the transcript and Send visible together.
+   Touch screens retain their larger targets. */
+@media (max-height: 320px) and (pointer: fine) {
+  header .chat-header-row {
+    min-height: 44px;
+    padding: 0 2px;
+    gap: 2px;
+  }
+
+  .chat-header-row .chat-header-title {
+    min-width: 72px;
+  }
+
+  .chat-header-row button {
+    min-height: 32px;
+    min-width: 32px;
+    padding-inline: 6px;
   }
 }

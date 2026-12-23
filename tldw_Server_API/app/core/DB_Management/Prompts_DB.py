@@ -46,10 +46,13 @@ from typing import Any, Optional, Union
 from loguru import logger
 from loguru import logger as logging
 
+from tldw_Server_API.app.core.DB_Management import prompt_artifact_exchange, prompt_artifact_store
 from tldw_Server_API.app.core.DB_Management.prompt_export_files import markdown_member_names, private_export_file
 from tldw_Server_API.app.core.DB_Management.prompts_db_helpers import (
+    PROMPT_BODY_FIELDS,
     build_structured_prompt_searchable_text,
     deserialize_prompt_record,
+    native_artifact_type,
     normalize_keyword,
     normalize_text_for_search,
     prepare_recipe_storage_fields,
@@ -127,7 +130,8 @@ _PROMPT_RESTORE_FIELDS = (*_PROMPT_TEXT_FIELDS, "prompt_format", "prompt_schema_
 
 # --- Database Class ---
 class PromptsDatabase:
-    _CURRENT_SCHEMA_VERSION = 7
+    _CURRENT_SCHEMA_VERSION = 8
+    user_id: str | None = None  # Populated by the authenticated per-user database factory.
 
     _TABLES_SQL_V1 = """
     PRAGMA foreign_keys = ON;
@@ -318,6 +322,7 @@ class PromptsDatabase:
         if not client_id:
             raise ValueError("Client ID cannot be empty or None.")  # noqa: TRY003
         self.client_id = client_id
+        self._artifact_schema_ready = False
 
         # Ensure parent directory exists if it's a file-based DB
         if not self.is_memory_db:
@@ -331,6 +336,8 @@ class PromptsDatabase:
 
         # Initialize thread-local storage for connections
         self._local = threading.local()
+        self._connections_lock = threading.Lock()
+        self._open_connections: set[sqlite3.Connection] = set()
 
         # Flag to track successful initialization before logging completion
         initialization_successful = False
@@ -339,6 +346,7 @@ class PromptsDatabase:
             # This establishes the first connection for the current thread
             # and applies/verifies the schema.
             self._initialize_schema()
+            self._artifact_schema_ready = self._CURRENT_SCHEMA_VERSION >= 8
             initialization_successful = True  # Mark as successful if no exception occurred
         except (DatabaseError, SchemaError, sqlite3.Error) as e:
             # Catch specific DB/Schema errors and general SQLite errors during init
@@ -379,13 +387,10 @@ class PromptsDatabase:
             except (sqlite3.ProgrammingError, sqlite3.OperationalError):
                 logging.warning(f"Thread-local connection to {self.db_path_str} was closed. Reopening.")
                 is_closed = True
-                try:
-                    conn.close()
-                except _PROMPTS_NONCRITICAL_EXCEPTIONS as e:
-                    logging.warning(f"Failed to close database connection: {e}")
-                self._local.conn = None
+                self.close_connection()
 
         if is_closed:
+            conn = None
             try:
                 conn = sqlite3.connect(
                     self.db_path_str,
@@ -413,28 +418,46 @@ class PromptsDatabase:
                     deterministic=True,
                 )
                 self._local.conn = conn
+                with self._connections_lock:
+                    self._open_connections.add(conn)
                 logging.debug(
                     f"Opened/Reopened SQLite connection to {self.db_path_str} [Client: {self.client_id}, Thread: {threading.current_thread().name}]")
             except sqlite3.Error as e:
                 logging.error(f"Failed to connect to database at {self.db_path_str}: {e}", exc_info=True)
-                self._local.conn = None
                 raise DatabaseError(f"Failed to connect to database '{self.db_path_str}': {e}") from e  # noqa: TRY003
+            finally:
+                if conn is not None and getattr(self._local, "conn", None) is not conn:
+                    self._close_handle(conn)
         return self._local.conn
 
     def get_connection(self) -> sqlite3.Connection:
         return self._get_thread_connection()
 
-    def close_connection(self):
-        if hasattr(self._local, 'conn') and self._local.conn is not None:
-            try:
-                conn = self._local.conn
-                self._local.conn = None
-                conn.close()
-                logging.debug(f"Closed connection for thread {threading.current_thread().name}.")
-            except sqlite3.Error as e:
-                logging.warning(f"Error closing connection: {e}")
-            finally:
-                if hasattr(self._local, 'conn'): self._local.conn = None  # noqa: E701
+    def close_connection(self) -> None:
+        """Release only this thread's handle, including temporary setup connections."""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            self._local.conn = None
+            with self._connections_lock:
+                self._open_connections.discard(conn)
+            self._close_handle(conn)
+
+    @staticmethod
+    def _close_handle(conn: sqlite3.Connection) -> None:
+        """A failed close must not prevent the remaining handles from closing."""
+        try:
+            conn.close()
+        except sqlite3.Error as exc:
+            logging.warning("Error closing prompt connection: {}", type(exc).__name__)
+
+    def close_all_connections(self) -> None:
+        """Release every thread's handle once the last borrower has finished."""
+        with self._connections_lock:
+            connections = self._open_connections
+            self._open_connections = set()
+            self._local = threading.local()
+        for conn in connections:
+            self._close_handle(conn)
 
     # Simple alias for test fixtures and callers expecting a generic close()
     def close(self):
@@ -559,6 +582,8 @@ class PromptsDatabase:
                 logging.debug("Started transaction.")
             yield conn  # yield connection
             if not in_outer:
+                if self._artifact_schema_ready:
+                    prompt_artifact_exchange.capture_dirty(conn)
                 conn.commit()
                 logging.debug("Committed transaction.")
         except BaseException as e:
@@ -571,6 +596,8 @@ class PromptsDatabase:
                     logging.error(f"Rollback FAILED: {type(rb_err).__name__}", exc_info=False)
                     if getattr(self._local, "conn", None) is conn:
                         self._local.conn = None
+                    with self._connections_lock:
+                        self._open_connections.discard(conn)
                     try:
                         conn.close()
                     except Exception as close_err:  # noqa: BLE001
@@ -978,12 +1005,15 @@ class PromptsDatabase:
                             if initial_version >= 5:
                                 self._rebuild_prompts_fts(conn)
                             conn.execute("UPDATE schema_version SET version = 7 WHERE version = 6")
+                        elif version == 8:
+                            prompt_artifact_exchange.install_schema(conn, self._TRIGGERS_SQL_V1)
+                            conn.execute("UPDATE schema_version SET version = 8 WHERE version = 7")
                         else:
                             raise SchemaError(f"No migration defined for schema version {version}.")
                     current_db_version = self._get_db_version(conn)
                     if current_db_version != target_version:
                         raise SchemaError(f"Expected schema version {target_version}, found {current_db_version}.")
-            elif target_version >= 7 and conn.execute(
+            if target_version >= 7 and conn.execute(
                 "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('prompts_fts', 'prompt_keywords_fts')"
             ).fetchone()[0] != 2:
                 with self.transaction():
@@ -1044,7 +1074,7 @@ class PromptsDatabase:
                         payload: Optional[dict] = None) -> int | None:
         if not entity or not entity_uuid or not operation:
             logging.error("Sync log attempt with missing entity, uuid, or operation.")
-            return
+            return None
         current_time = self._get_current_utc_timestamp_str()
         client_id = self.client_id
         payload_json = json.dumps(payload, separators=(',', ':')) if payload else None
@@ -1284,7 +1314,7 @@ class PromptsDatabase:
                         return kw_id, kw_uuid
                     else:  # Already active, just return its ID and UUID
                         logger.debug(
-                            f"Keyword '{normalized_keyword}' already exists and is active. Reusing ID: {kw_id}, UUID: {kw_uuid}")
+                            f"Reusing active prompt keyword ID {kw_id}")
                         return kw_id, kw_uuid
                 else:  # New keyword
                     new_uuid = self._generate_uuid()
@@ -1300,7 +1330,7 @@ class PromptsDatabase:
                     self._update_fts_prompt_keyword(conn, kw_id, normalized_keyword)
                     return kw_id, new_uuid
         except (InputError, ConflictError, DatabaseError, sqlite3.Error) as e:
-            logger.error(f"Error in add_keyword (prompt) for '{keyword_text}': {e}", exc_info=True)
+            logger.error("Prompt keyword write failed: {}", type(e).__name__)
             if isinstance(e, (InputError, ConflictError, DatabaseError)):
                 raise
             else:
@@ -1372,6 +1402,10 @@ class PromptsDatabase:
             # For a simple check, returning None on error is acceptable if the next step handles it.
             return None
 
+    def apply_prompt_artifact(self, conn: sqlite3.Connection, item_id: str, record: dict) -> None:
+        """Apply one verified sync write in its native transaction with keyword links, FTS and history."""
+        prompt_artifact_store.apply_artifact(self, conn, item_id, record)
+
     def add_prompt(self, name: str, author: Optional[str], details: Optional[str],
                    system_prompt: Optional[str] = None, user_prompt: Optional[str] = None,
                    prompt_format: str = "legacy",
@@ -1401,11 +1435,28 @@ class PromptsDatabase:
         except ValueError as error:
             raise InputError(str(error)) from error
 
+        # Earlier schema fixtures use the same native writers to build an old database.
+        kind_args = (native_artifact_type(prompt_definition),) if self._artifact_schema_ready else ()
+        kind_assignment = "artifact_type=?, " if kind_args else ""
+        kind_column = "artifact_type, " if kind_args else ""
+        kind_param = "?, " if kind_args else ""
         try:
             with self.transaction() as conn:
                 cursor = conn.cursor()
-                cursor.execute("SELECT * FROM Prompts WHERE name = ?", (name,))
+                lookup = "SELECT * FROM Prompts WHERE name = ?"
+                if self._artifact_schema_ready:
+                    lookup += " AND deleted=0"
+                cursor.execute(lookup, (name,))
                 existing = cursor.fetchone()
+                if existing is None and self._artifact_schema_ready:
+                    if overwrite:
+                        matches = self._trash_named(conn, name)
+                        if len(matches) > 1:
+                            raise ConflictError("More than one trashed prompt has this name. Restore by ID.")
+                        existing = matches[0] if matches else None
+                    prompt_artifact_store.release_trash_storage_name(
+                        conn, name, except_uuid=existing["uuid"] if existing else None,
+                    )
 
                 prompt_id: Optional[int] = None
                 prompt_uuid: Optional[str] = None
@@ -1420,6 +1471,10 @@ class PromptsDatabase:
                         raise ConflictError(f"Prompt '{name}' already exists.")  # RAISE ERROR  # noqa: TRY003, TRY301
                         #return prompt_id, prompt_uuid, f"Prompt '{name}' already exists. Skipped."
 
+                    if self._deserialize_prompt_record(dict(existing)).get("compatibility_only"):
+                        raise ConflictError("This prompt definition can only be edited in its originating library.")
+                    if keywords is None and is_deleted:
+                        keywords = self._stored_trash_fields(conn, existing).get("keywords")
                     if not is_deleted:
                         self._delete_fts_prompt(conn, existing)
 
@@ -1435,8 +1490,8 @@ class PromptsDatabase:
                         'last_modified': current_time, 'version': new_version, 'client_id': client_id, 'deleted': 0,
                         'uuid': prompt_uuid
                     }
-                    cursor.execute("""UPDATE Prompts
-                                      SET author=?,
+                    cursor.execute(f"""UPDATE Prompts
+                                      SET {kind_assignment}name=?, author=?,
                                           details=?,
                                           system_prompt=?,
                                           user_prompt=?,
@@ -1449,7 +1504,7 @@ class PromptsDatabase:
                                           deleted=0
                                       WHERE id = ?
                                         AND version = ?""",
-                                   (author, details, system_prompt, user_prompt, prompt_format, prompt_schema_version,
+                                   (*kind_args, name, author, details, system_prompt, user_prompt, prompt_format, prompt_schema_version,
                                     prompt_definition_json, current_time, new_version, client_id,
                                     prompt_id, current_version))
                     if cursor.rowcount == 0:
@@ -1493,8 +1548,8 @@ class PromptsDatabase:
                         'client_id': client_id, 'deleted': 0
                     }
                     cursor.execute(
-                        """INSERT INTO Prompts (
-                            name,
+                        f"""INSERT INTO Prompts (
+                            {kind_column}name,
                             author,
                             details,
                             system_prompt,
@@ -1510,9 +1565,9 @@ class PromptsDatabase:
                             client_id,
                             deleted
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)""",
+                        VALUES ({kind_param}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)""",
                         (
-                            name,
+                            *kind_args, name,
                             author,
                             details,
                             system_prompt,
@@ -1624,7 +1679,10 @@ class PromptsDatabase:
         except sqlite3.Error as exc:
             raise DatabaseError(f"Keyword update failed for prompt {prompt_id}: {exc}") from exc
 
-    def update_prompt_by_id(self, prompt_id: int, update_data: dict[str, Any]) -> tuple[Optional[str], str]:
+    def update_prompt_by_id(
+        self, prompt_id: int, update_data: dict[str, Any], *, expected_version: int | None = None,
+        expected_keywords: list[str] | None = None,
+    ) -> tuple[Optional[str], str]:
         """
         Updates an existing prompt identified by its ID.
         Handles name changes and ensures the new name doesn't conflict with other existing prompts.
@@ -1633,6 +1691,8 @@ class PromptsDatabase:
             prompt_id: The ID of the prompt to update.
             update_data: A dictionary containing fields to update (name, author, details, system_prompt, user_prompt).
                          Keywords are handled separately by `update_keywords_for_prompt`.
+            expected_version: Row version observed by the editor, when supplied.
+            expected_keywords: Original keyword membership when a caller edits the links.
 
         Returns:
             A tuple (updated_prompt_uuid, message_string).
@@ -1665,29 +1725,51 @@ class PromptsDatabase:
                 if not existing_prompt_state:
                     return None, f"Prompt with ID {prompt_id} not found."  # Or raise InputError("Prompt not found")
 
+                if expected_version is not None and existing_prompt_state["version"] != expected_version:
+                    raise ConflictError("The prompt changed after it was opened.")
+                trash = self._stored_trash_fields(conn, existing_prompt_state)
+                if expected_keywords is not None:
+                    current_keywords = trash.get("keywords") if trash else self.fetch_keywords_for_prompt(prompt_id)
+                    if set(current_keywords) != set(expected_keywords):
+                        raise ConflictError("The prompt keywords changed after it was opened.")
+                if trash and update_data.get("keywords") is None:
+                    update_data["keywords"] = trash["keywords"]
                 existing_definition = existing_prompt_state["prompt_definition_json"]
-                try:
-                    update_data.update(
-                        prepare_recipe_storage_fields(
+                existing_native = self._deserialize_prompt_record(dict(existing_prompt_state))
+                if existing_native is None:
+                    raise DatabaseError("Stored prompt could not be decoded")
+                body_fields = PROMPT_BODY_FIELDS.intersection(update_data)
+                if existing_native.get("compatibility_only"):
+                    if any(update_data[field] != existing_native.get(field) for field in body_fields):
+                        raise ConflictError("This prompt definition can only be edited in its originating library.")
+                    for field in body_fields:
+                        del update_data[field]
+                elif body_fields:
+                    try:
+                        update_data.update(prepare_recipe_storage_fields(
                             update_data.get("prompt_format", existing_prompt_state["prompt_format"]),
                             update_data.get("prompt_schema_version", existing_prompt_state["prompt_schema_version"]),
                             update_data.get("prompt_definition", existing_definition),
                             system_prompt=update_data.get("system_prompt"),
                             user_prompt=update_data.get("user_prompt"),
-                        )
-                    )
-                except ValueError as error:
-                    raise InputError(str(error)) from error
+                        ))
+                    except ValueError as error:
+                        raise InputError(str(error)) from error
 
                 original_uuid = existing_prompt_state['uuid']
                 original_name = existing_prompt_state['name']
                 current_version = existing_prompt_state['version']
                 is_deleted = existing_prompt_state['deleted']
 
-                new_name = update_data.get('name', original_name).strip()
+                authored_name = trash.get("name", original_name)
+                new_name = update_data.get("name", authored_name)
+                if new_name != authored_name:
+                    new_name = new_name.strip()
 
                 # If name is changing, check for conflict with *other* prompts
                 if new_name != original_name:
+                    if self._artifact_schema_ready:
+                        prompt_artifact_store.release_trash_storage_name(conn, new_name, except_uuid=original_uuid)
                     cursor.execute("SELECT id FROM Prompts WHERE name = ? AND id != ? AND deleted = 0",
                                    (new_name, prompt_id))
                     conflicting_prompt = cursor.fetchone()
@@ -1701,7 +1783,7 @@ class PromptsDatabase:
                 params = []
 
                 # Build SET clause dynamically
-                if 'name' in update_data and update_data['name'].strip() != original_name:  # Only if actually changing
+                if new_name != original_name:
                     set_clauses.append("name = ?")
                     params.append(new_name)
                 if 'author' in update_data:
@@ -1722,6 +1804,9 @@ class PromptsDatabase:
                 if 'prompt_schema_version' in update_data:
                     set_clauses.append("prompt_schema_version = ?")
                     params.append(update_data.get('prompt_schema_version'))
+                if self._artifact_schema_ready and 'prompt_definition' in update_data:
+                    set_clauses.append("artifact_type = ?")
+                    params.append(native_artifact_type(update_data["prompt_definition"]))
                 if 'prompt_definition' in update_data:
                     set_clauses.append("prompt_definition_json = ?")
                     try:
@@ -1767,6 +1852,8 @@ class PromptsDatabase:
                 # Fetch the full updated row for payload
                 cursor.execute("SELECT * FROM Prompts WHERE id = ?", (prompt_id,))
                 updated_payload = self._deserialize_prompt_record(dict(cursor.fetchone()))
+                if updated_payload is None:
+                    raise DatabaseError("Updated prompt could not be decoded")
                 change_id = self._log_sync_event(conn, 'Prompts', original_uuid, 'update', new_version)
 
                 # Update FTS
@@ -1916,44 +2003,22 @@ class PromptsDatabase:
                 prompt_id, prompt_uuid, current_version = prompt_info['id'], prompt_info['uuid'], prompt_info['version']
                 new_version = current_version + 1
 
-                # Soft delete the prompt
-                cursor.execute("UPDATE Prompts SET deleted=1, last_modified=?, version=?, client_id=? WHERE id=? AND version=?",
-                               (current_time, new_version, client_id, prompt_id, current_version))
+                original_name = prompt_info["name"]
+                if self._artifact_schema_ready:
+                    prompt_artifact_store.keep_trash_snapshot(
+                        conn, prompt_uuid, original_name, self.fetch_keywords_for_prompt(prompt_id)
+                    )
+                storage_name = prompt_artifact_store.trash_storage_name(conn, original_name, prompt_uuid)
+                cursor.execute(
+                    "UPDATE Prompts SET name=?, deleted=1, last_modified=?, version=?, client_id=? WHERE id=? AND version=?",
+                    (storage_name, current_time, new_version, client_id, prompt_id, current_version),
+                )
                 if cursor.rowcount == 0:
                     raise ConflictError("Prompts", prompt_id)  # noqa: TRY301
 
                 delete_payload = {'uuid': prompt_uuid, 'last_modified': current_time, 'version': new_version, 'client_id': client_id, 'deleted': 1}
                 self._log_sync_event(conn, 'Prompts', prompt_uuid, 'delete', new_version, delete_payload)
                 self._delete_fts_prompt(conn, prompt_info)
-
-                # Rename the deleted prompt to free the original name for future creates
-                # Strategy: prepend 'Deleted-' to the original name. If that collides, append an incrementing
-                # counter in the style 'Deleted 2 - <name>', 'Deleted 3 - <name>', etc., until unique.
-                try:
-                    cursor.execute("SELECT name FROM Prompts WHERE id = ?", (prompt_id,))
-                    rown = cursor.fetchone()
-                    if rown and isinstance(rown['name'], str) and rown['name'].strip():
-                        original_name = rown['name']
-                        base_candidate = f"Deleted-{original_name}"
-                        candidate = base_candidate
-                        suffix = 1
-                        # Ensure uniqueness across all records (active and deleted)
-                        while True:
-                            cursor.execute("SELECT id FROM Prompts WHERE name = ? AND id != ?", (candidate, prompt_id))
-                            conflict = cursor.fetchone()
-                            if not conflict:
-                                break
-                            suffix += 1
-                            candidate = f"Deleted {suffix} - {original_name}"
-                        try:
-                            cursor.execute("UPDATE Prompts SET name = ? WHERE id = ?", (candidate, prompt_id))
-                        except sqlite3.IntegrityError:
-                            # In the unlikely event of a race, fall back to a UUID-suffixed name
-                            fallback = f"Deleted-{original_name}-{prompt_uuid[:8]}"
-                            cursor.execute("UPDATE Prompts SET name = ? WHERE id = ?", (fallback, prompt_id))
-                except sqlite3.Error:
-                    # Non-fatal: name renaming is a best-effort to free original name
-                    pass
 
                 # Explicitly unlink keywords and log those events
                 cursor.execute("""
@@ -1964,12 +2029,10 @@ class PromptsDatabase:
                                """, (prompt_id,))
                 keywords_to_unlink = cursor.fetchall()
 
+                # Soft deletion does not cascade. Remove stale links too, but only
+                # emit unlink events for memberships that were still active.
+                cursor.execute("DELETE FROM PromptKeywordLinks WHERE prompt_id = ?", (prompt_id,))
                 if keywords_to_unlink:
-                    # The FK ON DELETE CASCADE on PromptKeywordLinks will remove rows.
-                    # However, we want to log these 'unlink' events.
-                    # So, we fetch them first, then rely on cascade or delete them explicitly.
-                    # For clarity and explicit logging, let's delete them explicitly.
-                    cursor.execute("DELETE FROM PromptKeywordLinks WHERE prompt_id = ?", (prompt_id,))
                     link_sync_version = 1
                     for kw_to_unlink in keywords_to_unlink:
                         keyword_uuid_val = kw_to_unlink['keyword_uuid']
@@ -2153,39 +2216,35 @@ class PromptsDatabase:
             raise InputError("Offset must be a non-negative integer.")  # noqa: TRY003
 
         try:
-            collection_rows = self.execute_query(
+            rows = self.execute_query(
                 """
-                SELECT id, name, description
-                FROM PromptCollections
-                ORDER BY updated_at DESC, id DESC
-                LIMIT ? OFFSET ?
+                WITH page AS (
+                    SELECT id, name, description, updated_at
+                    FROM PromptCollections
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT ? OFFSET ?
+                )
+                SELECT page.id, page.name, page.description, p.id AS prompt_id
+                FROM page
+                LEFT JOIN PromptCollectionItems pci ON pci.collection_id = page.id
+                LEFT JOIN Prompts p ON p.id = pci.prompt_id AND p.deleted = 0
+                ORDER BY page.updated_at DESC, page.id DESC, pci.sort_order ASC, pci.prompt_id ASC
                 """,
                 (limit, offset),
-            ).fetchall()
-
-            collections: list[dict[str, Any]] = []
-            for collection_row in collection_rows:
-                collection_id = int(collection_row["id"])
-                prompt_rows = self.execute_query(
-                    """
-                    SELECT pci.prompt_id
-                    FROM PromptCollectionItems pci
-                    JOIN Prompts p ON p.id = pci.prompt_id
-                    WHERE pci.collection_id = ? AND p.deleted = 0
-                    ORDER BY pci.sort_order ASC, pci.prompt_id ASC
-                    """,
-                    (collection_id,),
-                ).fetchall()
-                collections.append(
-                    {
+            )
+            collections: dict[int, dict[str, Any]] = {}
+            for row in rows:
+                collection_id = int(row["id"])
+                if collection_id not in collections:
+                    collections[collection_id] = {
                         "collection_id": collection_id,
-                        "name": collection_row["name"],
-                        "description": collection_row["description"],
-                        "prompt_ids": [int(row["prompt_id"]) for row in prompt_rows],
+                        "name": row["name"],
+                        "description": row["description"],
+                        "prompt_ids": [],
                     }
-                )
-
-            return collections
+                if row["prompt_id"] is not None:
+                    collections[collection_id]["prompt_ids"].append(int(row["prompt_id"]))
+            return list(collections.values())
         except (InputError, DatabaseError, sqlite3.Error) as e:
             logger.error(f"Error listing prompt collections: {e}", exc_info=True)
             if isinstance(e, (InputError, DatabaseError)):
@@ -2317,7 +2376,7 @@ class PromptsDatabase:
             DatabaseError: If a database error occurs during deletion.
         """
         if not isinstance(collection_id, int) or collection_id <= 0:
-            raise InputError("Collection ID must be a positive integer.")  # noqa: TRY003
+            raise InputError("Collection ID must be a positive integer.")
 
         try:
             with self.transaction() as conn:
@@ -2341,7 +2400,7 @@ class PromptsDatabase:
             logger.error(f"Error deleting prompt collection {collection_id}: {e}", exc_info=True)
             if isinstance(e, (InputError, DatabaseError)):
                 raise
-            raise DatabaseError(f"Failed to delete prompt collection: {e}") from e  # noqa: TRY003
+            raise DatabaseError(f"Failed to delete prompt collection: {e}") from e
 
     # --- Read Methods ---
     def get_prompt_by_id(self, prompt_id: int, include_deleted: bool = False) -> Optional[dict]:
@@ -2370,14 +2429,35 @@ class PromptsDatabase:
             logger.error(f"Error fetching prompt by UUID {prompt_uuid}: {e}")
             raise DatabaseError(f"Failed fetch prompt by UUID: {e}") from e  # noqa: TRY003
 
+    def _stored_trash_fields(self, conn, row) -> dict:
+        """Read the authored name and membership before reactivating a native Trash row."""
+        if row["deleted"] and self._artifact_schema_ready:
+            trash = conn.execute(
+                "SELECT name,keywords_json FROM prompt_artifact_trash WHERE prompt_uuid=?", (row["uuid"],)
+            ).fetchone()
+            if trash:
+                return {"name": trash["name"], "keywords": json.loads(trash["keywords_json"])}
+        return {}
+
+    @staticmethod
+    def _trash_named(conn, name):
+        return conn.execute(
+            """SELECT p.* FROM prompt_artifact_trash t JOIN Prompts p ON p.uuid=t.prompt_uuid
+               WHERE p.deleted=1 AND t.name=? LIMIT 2""", (name,),
+        ).fetchall()
+
     def get_prompt_by_name(self, name: str, include_deleted: bool = False) -> Optional[dict]:
         query = "SELECT * FROM Prompts WHERE name = ?"
         params = [name]
-        if not include_deleted:
+        if not include_deleted or self._artifact_schema_ready:
             query += " AND deleted = 0"
         try:
             cursor = self.execute_query(query, tuple(params))
             result = cursor.fetchone()
+            if result is None and include_deleted and self._artifact_schema_ready:
+                matches = self._trash_named(self.get_connection(), name)
+                if len(matches) == 1:
+                    result = dict(matches[0], name=name)
             return self._deserialize_prompt_record(dict(result)) if result else None
         except (DatabaseError, sqlite3.Error) as e:
             logger.error(f"Error fetching prompt by name '{name}': {e}")
@@ -2428,15 +2508,16 @@ class PromptsDatabase:
 
                 results_data = []
                 if total_items > 0:
+                    kind_column = ", artifact_type" if self._artifact_schema_ready else ""
                     # Select desired fields, e.g., id, name, uuid, author
-                    query = """SELECT id, name, uuid, author, details, last_modified, usage_count, last_used_at FROM Prompts
+                    query = """SELECT id, name, uuid, author, details, last_modified, usage_count, last_used_at{kind_column} FROM Prompts
                                 {where_clause} ORDER BY {order_clause}
                                 LIMIT ? OFFSET ?""".format_map(locals())  # nosec B608
                     cursor.execute(query, (per_page, offset))
                     results_data = [dict(row) for row in cursor.fetchall()]
                     # Normalize author formatting only (do not mutate other fields)
                     for it in results_data:
-                        with suppress(_PROMPTS_NONCRITICAL_EXCEPTIONS):
+                        with suppress(*_PROMPTS_NONCRITICAL_EXCEPTIONS):
                             it['author'] = (it.get('author') or '').strip()
 
                 # Enrich each prompt with keywords for downstream filtering/searching that rely on list output
@@ -2481,6 +2562,8 @@ class PromptsDatabase:
         keywords = self.fetch_keywords_for_prompt(prompt_data['id'], include_deleted=include_deleted) # Pass prompt_id
         prompt_data_dict = dict(prompt_data)
         prompt_data_dict['keywords'] = keywords
+        if include_deleted:
+            prompt_data_dict.update(self._stored_trash_fields(self.get_connection(), prompt_data_dict))
         return prompt_data_dict
 
     def fetch_all_keywords(
@@ -2600,7 +2683,7 @@ class PromptsDatabase:
                     keywords_by_prompt_id.setdefault(int(row['prompt_id']), []).append(row['keyword'])
             except (DatabaseError, sqlite3.Error) as e:
                 logger.error(f"Error batch-fetching keywords for {len(chunk)} prompts: {e}")
-                raise DatabaseError("Failed to batch-fetch prompt keywords") from e  # noqa: TRY003
+                raise DatabaseError("Failed to batch-fetch prompt keywords") from e
         return keywords_by_prompt_id
 
     def fetch_existing_prompt_ids(self, prompt_ids: list[int], include_deleted: bool = False) -> set[int]:
@@ -2624,16 +2707,25 @@ class PromptsDatabase:
                 existing.update(int(row['id']) for row in cursor.fetchall())
             except (DatabaseError, sqlite3.Error) as e:
                 logger.error(f"Error checking {len(chunk)} prompt ids: {e}")
-                raise DatabaseError("Failed to check prompt ids") from e  # noqa: TRY003
+                raise DatabaseError("Failed to check prompt ids") from e
         return existing
 
-    def search_prompts(self,
-                       search_query: Optional[str],
-                       search_fields: Optional[list[str]] = None,  # e.g. ['name', 'details', 'keywords']
-                       page: int = 1,
-                       results_per_page: int = 20,
-                       include_deleted: bool = False
-                       ) -> tuple[list[dict[str, Any]], int]:
+    def search_prompts(
+        self,
+        search_query: Optional[str],
+        search_fields: Optional[list[str]] = None,  # e.g. ['name', 'details', 'keywords']
+        page: int = 1,
+        results_per_page: int = 20,
+        include_deleted: bool = False,
+        *,
+        offset: Optional[int] = None,
+        allowed_prompt_ids: Optional[list[int]] = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Search visible prompts using either page numbering or an explicit row offset.
+
+        The scope applies to both the count and the page. An empty list denies
+        all prompts, while None leaves the library unrestricted.
+        """
         if page < 1: raise ValueError("Page must be >= 1")  # noqa: E701, TRY003
         if results_per_page < 1: raise ValueError("Results per page must be >= 1")  # noqa: E701, TRY003
 
@@ -2646,7 +2738,10 @@ class PromptsDatabase:
         elif not search_fields:
             search_fields = []
 
-        offset = (page - 1) * results_per_page
+        if offset is None:
+            offset = (page - 1) * results_per_page
+        elif offset < 0:
+            raise ValueError("Offset must be nonnegative")  # noqa: TRY003 -- match page validation errors
 
         base_select = "SELECT p.*"
         count_select = "SELECT COUNT(p.id)"
@@ -2657,6 +2752,13 @@ class PromptsDatabase:
 
         if not include_deleted:
             conditions.append("p.deleted = 0")
+
+        if allowed_prompt_ids is not None:
+            if not allowed_prompt_ids:
+                return [], 0
+            # One bound array avoids exceeding SQLite's variable limit on large scopes.
+            conditions.append("p.id IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(allowed_prompt_ids))
 
         # Handle field-prefixed query patterns
         # Case-insensitive prefix handling for field-specific filters
@@ -2674,11 +2776,11 @@ class PromptsDatabase:
             author_value = author_value.strip()
             # Exact author match (case-insensitive)
             cond = "p.author = ? COLLATE NOCASE"
-            conditions = ["p.deleted = 0", cond] if not include_deleted else [cond]
+            conditions.append(cond)
             where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
             results_sql = f"{base_select} {from_clause} {where_clause} {order_by_clause} LIMIT ? OFFSET ?"
             count_sql = f"{count_select} {from_clause} {where_clause}"
-            params = [author_value]
+            params.append(author_value)
             try:
                 total_matches = self.execute_query(count_sql, tuple(params)).fetchone()[0]
                 results_list = []
@@ -2715,17 +2817,15 @@ class PromptsDatabase:
                 if not prompt_ids:
                     return [], 0
                 id_placeholders = ','.join('?' * len(prompt_ids))
-                conditions = []
-                if not include_deleted:
-                    conditions.append("p.deleted = 0")
+                params.extend(prompt_ids)
                 conditions.append(f"p.id IN ({id_placeholders})")
                 where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
                 results_sql = f"{base_select} {from_clause} {where_clause} {order_by_clause} LIMIT ? OFFSET ?"
                 count_sql = f"{count_select} {from_clause} {where_clause}"
-                total_matches = self.execute_query(count_sql, tuple(prompt_ids)).fetchone()[0]
+                total_matches = self.execute_query(count_sql, tuple(params)).fetchone()[0]
                 results_list = []
                 if total_matches > 0:
-                    paginated_params = tuple(prompt_ids + [results_per_page, offset])
+                    paginated_params = tuple(params + [results_per_page, offset])
                     results_cursor = self.execute_query(results_sql, paginated_params)
                     results_list = [dict(row) for row in results_cursor.fetchall()]
                     if results_list:
@@ -2847,9 +2947,8 @@ class PromptsDatabase:
                     naive_cond, naive_params = self._build_prompt_like_conditions(search_query, search_fields)
                     if naive_cond is None:
                         return [], 0
-                    naive_conditions = [naive_cond]
-                    if not include_deleted:
-                        naive_conditions.insert(0, "p.deleted = 0")
+                    naive_conditions = [*conditions, naive_cond]
+                    naive_params = [*params, *naive_params]
                     naive_where = f"WHERE {' AND '.join(naive_conditions)}"
                     count_sql = f"{count_select} {from_clause} {naive_where}"
                     total_matches = self.execute_query(count_sql, tuple(naive_params)).fetchone()[0]
@@ -2868,10 +2967,10 @@ class PromptsDatabase:
                             for res in results_list:
                                 if res.get('id') is not None:
                                     res['keywords'] = keywords_map.get(int(res['id']), [])
-                    return results_list, total_matches  # noqa: TRY300
+                    return results_list, total_matches
                 except _PROMPTS_NONCRITICAL_EXCEPTIONS as fe:
                     logging.warning(f"Bounded naive listing search failed: {fe}")
-                return [], 0  # noqa: TRY300
+                return [], 0
 
             # Get total count
             count_sql = f"{count_select} {from_clause} {where_clause}"
@@ -3214,10 +3313,10 @@ def export_prompts_formatted(db_instance: PromptsDatabase,
         ):
             raise InputError("single_text_recipe_export_requires_json")  # noqa: TRY003
 
-        # Fetch associated keywords for each prompt if needed
         if include_associated_keywords:
-            for prompt_dict in prompts_data:
-                prompt_dict['keywords_list'] = db_instance.fetch_keywords_for_prompt(prompt_dict['id'], include_deleted=False)
+            keywords_by_prompt = db_instance.fetch_keywords_for_prompts([prompt["id"] for prompt in prompts_data])
+            for prompt in prompts_data:
+                prompt["keywords_list"] = keywords_by_prompt.get(prompt["id"], [])
 
         # --- Perform Export ---
         if export_format == 'csv':

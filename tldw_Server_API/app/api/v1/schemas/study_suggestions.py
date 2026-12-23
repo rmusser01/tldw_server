@@ -75,7 +75,9 @@ class SuggestionSnapshotResponse(BaseModel):
     """Read response for a snapshot plus live evidence hydration."""
 
     snapshot: SuggestionSnapshotResource
-    live_evidence: dict[str, Any]
+    live_evidence: dict[str, Any] = Field(
+        description="Current source evidence keyed by topic ID. Unavailable entries include the availability and reason."
+    )
 
 
 class SuggestionActionRequest(BaseModel):

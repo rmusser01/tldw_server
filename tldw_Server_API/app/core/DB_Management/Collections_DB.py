@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hashlib
 import json
 import os
 import re
@@ -37,6 +38,7 @@ from tldw_Server_API.app.core.Collections.utils import (
     hash_text_sha256,
 )
 from tldw_Server_API.app.core.config import load_comprehensive_config, settings
+from tldw_Server_API.app.core.DB_Management import personal_collections, reading_bookmark_store, reading_content_schema
 from tldw_Server_API.app.core.DB_Management.content_backend import (
     backend_target_key,
     get_content_backend,
@@ -61,6 +63,8 @@ from tldw_Server_API.app.core.DB_Management.tag_identity import (
     match_tag_ids,
     tags_containing,
 )
+from tldw_Server_API.app.core.DB_Management.watchlist_enrichment_index import INDEX_NAME as _ENRICHMENT_INDEX
+from tldw_Server_API.app.core.DB_Management.watchlist_enrichment_index import ensure_pending_index
 from tldw_Server_API.app.core.exceptions import (
     InvalidStorageUserIdError,
     StoragePathValidationError,
@@ -70,6 +74,7 @@ from tldw_Server_API.app.core.testing import is_truthy
 from tldw_Server_API.app.core.Utils.iso_datetime import parse_iso_utc
 from tldw_Server_API.app.core.Utils.keyword_identity import dedupe_keywords, normalize_keyword_identity
 from tldw_Server_API.app.core.Utils.reminder_schedule import build_reminder_trigger
+from tldw_Server_API.app.core.Watchlists import template_store
 
 from .backends.base import BackendType, DatabaseBackend, DatabaseConfig, DatabaseError, UniqueConstraintError
 from .backends.factory import (
@@ -86,6 +91,11 @@ from .backends.pg_rls_policies import (
 )
 from .backends.query_utils import prepare_backend_statement
 from .db_path_utils import DatabasePaths, normalize_output_storage_filename
+from .watchlist_output_versions import (
+    allocate_output_version,
+    ensure_output_versions,
+    output_versions_ready,
+)
 
 
 class FileExportChanged(DatabaseError):
@@ -282,6 +292,47 @@ def _resolve_output_size_bytes(user_id: str, storage_path: str | None) -> int | 
         logger.warning("audiobook_quota: failed to stat {}: {}", storage_path, exc)
     return None
 
+
+def _settings_project_id(settings_json: str | None) -> str:
+    """Use an empty string for examined settings without a usable legacy ID."""
+    if not settings_json:
+        return ""
+    try:
+        settings = json.loads(settings_json)
+    except (TypeError, ValueError, RecursionError):
+        return ""
+    value = settings.get("project_id") if isinstance(settings, dict) else None
+    if not isinstance(value, str) or "\x00" in value:
+        return ""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return ""
+    return value
+
+
+def _project_alias_key(value: str) -> str:
+    """Keep the lookup key within PostgreSQL index limits even for oversized historical values."""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest() if value else ""
+
+
+_AUDIOBOOK_PROJECT_DDL = """
+CREATE TABLE IF NOT EXISTS audiobook_projects (
+    id {key} PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    project_id TEXT,
+    project_id_checked_at TEXT,
+    settings_project_key TEXT,
+    title TEXT,
+    source_ref TEXT,
+    status TEXT,
+    settings_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audiobook_projects_user ON audiobook_projects(user_id);
+"""
+
 # Reuse the partial-index predicate verbatim in the pending-owner lookup.
 _PENDING_AUDIOBOOK_PROJECT_ID = (
     "(project_id IS NULL OR project_id = '') AND settings_json IS NOT NULL AND settings_json <> '' "
@@ -403,6 +454,10 @@ class ContentItemRow:
     tags: list[str]
     is_new: bool = False
     content_changed: bool = False
+
+
+class AudiobookProjectOwnershipConflict(ValueError):
+    """Historical projects with ambiguous delivery ownership must remain untouched."""
 
 
 class QuickIngestPlanConflict(ValueError):
@@ -683,6 +738,81 @@ class AudioStudioSectionRow:
     deleted_at: str | None
 
 
+@dataclass(frozen=True)
+class AudioStudioSectionAudioHead:
+    """Independent revision and Ready pointers for one saved section."""
+
+    audio_state_version: int = 0
+    edit_revision_id: str | None = None
+    ready_artifact_id: str | None = None
+
+
+@dataclass(frozen=True)
+class AudioStudioSectionAudioSnapshot:
+    """Owner-scoped section and audio pointers from one database read."""
+
+    project: AudioStudioProjectRow
+    section_id: str
+    head: AudioStudioSectionAudioHead
+
+
+@dataclass(frozen=True)
+class AudioStudioStoredSectionEdit:
+    """Current section pointer, immutable revision, and optional original receipt."""
+
+    section: AudioStudioSectionAudioSnapshot
+    revision: AudioStudioRevisionRow | None
+    receipt: AudioStudioIdempotencyRecordRow | None
+
+
+@dataclass(frozen=True)
+class AudioStudioSectionStageRow:
+    """One durable upload intent and its original quota identity."""
+
+    stage_id: str
+    project_row_id: int
+    section_id: str
+    user_id: str
+    user_uuid: str
+    request_key: str
+    byte_length: int
+    sha256: str
+    derived_from_json: str | None
+    expires_at: str
+    state: str
+    wav_info_json: str | None
+    artifact_id: str | None
+
+
+@dataclass(frozen=True)
+class AudioStudioReadyExportAttemptRow:
+    """Durable file and quota ownership for one worker attempt."""
+
+    attempt_id: str
+    project_row_id: int
+    user_id: str
+    user_uuid: str
+    job_uuid: str
+    expires_at: str
+    state: str
+
+
+@dataclass(frozen=True)
+class AudioStudioSectionAudioPurge:
+    """Owned pilot allocations eligible for archived project removal."""
+
+    artifacts: int
+    stages: list[AudioStudioSectionStageRow]
+    exports: list[AudioStudioReadyExportAttemptRow]
+
+
+class AudioStudioSectionAudioPurged(ValueError):
+    """The archived project's section-editing state was retired by an operator."""
+
+    def __init__(self) -> None:
+        super().__init__("section_audio_purged")
+
+
 @dataclass
 class AudioStudioTrackRow:
     id: int
@@ -746,6 +876,51 @@ class AudioStudioArtifactRow:
     deleted_at: str | None
 
 
+@dataclass(frozen=True)
+class AudioStudioReadySection:
+    """A live section, its audio state and the eligible selected artifact if present."""
+
+    section: AudioStudioSectionRow
+    head: AudioStudioSectionAudioHead
+    ready: AudioStudioArtifactRow | None
+
+
+def require_audio_studio_section_source(artifact: AudioStudioArtifactRow, section_id: str) -> None:
+    """Require a generated take or committed edit source from this exact section."""
+    if (
+        artifact.artifact_type not in {"generated_audio", "section_audio_source"}
+        or artifact.source_resource_kind != "section"
+        or artifact.source_resource_id != section_id
+    ):
+        raise KeyError("section_audio_source_not_found")
+
+
+def _is_ready_audio_metadata(artifact: AudioStudioArtifactRow) -> bool:
+    """Check indexed WAV identity without opening a file inside a database transaction."""
+    if artifact.artifact_type == "generated_audio":
+        # ACE-Step only generates music, including artifacts that predate generation_kind.
+        if artifact.provider == "ace_step":
+            return False
+        try:
+            metadata = json.loads(artifact.metadata_json or "{}")
+        except (TypeError, ValueError):
+            metadata = {}
+        if isinstance(metadata, dict) and metadata.get("generation_kind") == "music":
+            return False
+    return bool(
+        artifact.artifact_type in {"generated_audio", "section_audio_mix"}
+        and artifact.source_resource_kind == "section"
+        and artifact.archived_at is None
+        and (artifact.mime_type or "").partition(";")[0].strip().lower()
+        in {"audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"}
+        and artifact.size_bytes is not None
+        and artifact.size_bytes >= 44
+        and artifact.storage_path
+        and len(artifact.content_hash or "") == 64
+        and all(char in "0123456789abcdef" for char in artifact.content_hash.lower())
+    )
+
+
 @dataclass
 class AudioStudioGenerationJobRow:
     id: int
@@ -776,6 +951,17 @@ class AudioStudioIdempotencyRecordRow:
     updated_at: str
 
 
+_PrepareSectionManifest = Callable[
+    [
+        Callable[[str], AudioStudioSectionStageRow],
+        Callable[[str], AudioStudioArtifactRow],
+        Callable[[str, str | None], AudioStudioArtifactRow],
+        str,
+    ],
+    tuple[dict[str, Any], dict[str, str], dict[str, Any], int],
+]
+
+
 def _pin_collections_public_operation(method):
     @functools.wraps(method)
     def wrapper(self: CollectionsDatabase, *args: Any, **kwargs: Any):
@@ -800,6 +986,18 @@ def _decorate_collections_public_operations(cls: type[CollectionsDatabase]) -> t
 # Spans the whole of ensure_schema(): the first table it creates through the
 # last, so a partially built database fails verification.
 _COLLECTIONS_REQUIRED_TABLES = (
+    "personal_collections",
+    "personal_collection_versions",
+    "personal_collection_creations",
+    "personal_collection_devices",
+    "personal_collection_receipts",
+    "reading_content_devices",
+    "reading_content_items",
+    "reading_content_receipts",
+    "reading_bookmark_store",
+    "reading_bookmark_devices",
+    "reading_bookmark_items",
+    "reading_bookmark_receipts",
     "reading_import_receipts",
     "output_templates",
     "outputs",
@@ -808,9 +1006,40 @@ _COLLECTIONS_REQUIRED_TABLES = (
     "file_artifact_export_cleanup",
     "file_export_handoffs",
     "audio_studio_idempotency_keys",
+    "audio_studio_section_audio",
+    "audio_studio_section_audio_stages",
+    "audio_studio_section_source_pins",
+    "audio_studio_ready_export_attempts",
     "quick_ingest_plans",
     "quick_ingest_plan_sources",
     "quick_ingest_plan_attempts",
+)
+
+# A partially linked or duplicate snooze still belongs to the earliest linked
+# notification. Apply dismissal, paging and archive-page filters only afterwards.
+_ACTIVE_SNOOZE_OWNERS = """
+    FROM reminder_tasks AS t
+    LEFT JOIN user_notifications AS n ON n.user_id = t.user_id AND n.id = (
+        SELECT MIN(owner.id) FROM user_notifications AS owner
+        WHERE owner.user_id = t.user_id AND owner.snooze_task_id = t.id
+    )
+    WHERE t.user_id = ? AND t.enabled AND t.schedule_kind = 'one_time' AND t.run_at <> ''
+"""
+_UNLINKED_SNOOZE = " AND n.id IS NULL AND substr(t.title, 1, ?) = ?"
+
+
+_POSTGRES_COLLECTIONS_AUTHORITY_SQL = (
+    "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
+    "THEN has_schema_privilege(current_user,'public','CREATE') "
+    "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
+    "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
+    "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL "
+    "AND to_regclass('public.idx_audiobook_settings_id') IS NOT NULL "
+    "AND to_regclass('public.personal_collections') IS NOT NULL "
+    "AND to_regclass('public.personal_collection_versions') IS NOT NULL "
+    "AND to_regclass('public.personal_collection_creations') IS NOT NULL "
+    "AND to_regclass('public.personal_collection_devices') IS NOT NULL "
+    "AND to_regclass('public.personal_collection_receipts') IS NOT NULL AS schema_current"
 )
 
 # These indexes also mark the completed historical column upgrades on an in-place SQLite restore.
@@ -826,6 +1055,28 @@ _COLLECTIONS_MIGRATED_INDEXES = {
 
 # Required readable columns and uniqueness after canonical owner backfills.
 _POSTGRES_COLLECTIONS_SCHEMA = {
+    "personal_collections": ("scan_id user_id id revision record_json record_bytes", "scan_id"),
+    "personal_collection_versions": ("user_id id owner_epoch revision head", "user_id id owner_epoch revision"),
+    "personal_collection_creations": ("user_id id request_hash", "user_id id"),
+    "personal_collection_devices": ("user_id dataset_id device_id", "user_id dataset_id device_id"),
+    "personal_collection_receipts": (
+        "user_id dataset_id device_id mutation_id request_hash accepted_head", "user_id dataset_id device_id mutation_id"
+    ),
+    "reading_content_devices": ("user_id dataset_id device_id", "user_id dataset_id device_id"),
+    "reading_content_items": (
+        "scan_id user_id dataset_id portable_id kind native_key parent_id record_json native_hash pending revision",
+        "scan_id",
+    ),
+    "reading_content_receipts": (
+        "user_id dataset_id device_id mutation_id request_hash accepted_head", "user_id dataset_id device_id mutation_id"
+    ),
+    "reading_bookmark_store": ("singleton generation", "singleton"),
+    "reading_bookmark_devices": ("user_id dataset_id device_id", "user_id dataset_id device_id"),
+    "reading_bookmark_items": ("scan_id user_id portable_id native_id revision", "scan_id"),
+    "reading_bookmark_receipts": (
+        "user_id dataset_id device_id mutation_id request_hash accepted_head", "user_id dataset_id device_id mutation_id"
+    ),
+    "watchlist_output_versions": ("user_id run_id last_version", "user_id run_id"),
     "file_export_handoffs": ("generation user_id request_key request_digest file_id settings_json published retired", "generation"),
     "reading_import_receipts": ("user_id job_uuid result_json", "user_id job_uuid"),
     "output_templates": (
@@ -885,7 +1136,7 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
         "id",
     ),
     "audiobook_projects": (
-        "id user_id project_id project_id_checked_at title source_ref status settings_json created_at updated_at", "id"
+        "id user_id project_id project_id_checked_at settings_project_key title source_ref status settings_json created_at updated_at", "id"
     ),
     "audiobook_chapters": (
         "id project_id chapter_index title start_offset end_offset voice_profile_id speed metadata_json",
@@ -911,6 +1162,20 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
         "id project_row_id section_id workflow title body_text speaker_id order_index "
         "settings_json current_revision_id archived_at deleted deleted_at",
         "id",
+    ),
+    "audio_studio_section_audio": (
+        "project_row_id section_id user_id audio_state_version edit_revision_id ready_artifact_id",
+        "project_row_id section_id",
+    ),
+    "audio_studio_section_audio_stages": (
+        "stage_id project_row_id section_id user_id user_uuid request_key byte_length sha256 "
+        "derived_from_json expires_at state wav_info_json artifact_id",
+        "stage_id",
+    ),
+    "audio_studio_section_source_pins": ("project_row_id artifact_id user_id", "project_row_id artifact_id"),
+    "audio_studio_ready_export_attempts": (
+        "attempt_id project_row_id user_id user_uuid job_uuid expires_at state",
+        "attempt_id",
     ),
     "audio_studio_tracks": (
         "id project_row_id track_id name kind order_index muted solo volume settings_json "
@@ -974,6 +1239,10 @@ _POSTGRES_COLLECTIONS_SCHEMA = {
     "content_item_note_links": ("user_id item_id note_id created_at", "user_id item_id note_id"),
 }
 _POSTGRES_COLLECTIONS_UNIQUE_KEYS = {
+    "audio_studio_section_audio_stages": ("user_id project_row_id section_id request_key",),
+    "personal_collections": ["user_id id"],
+    "reading_content_items": ["user_id dataset_id portable_id", "user_id dataset_id kind native_key"],
+    "reading_bookmark_items": ["user_id portable_id", "user_id native_id"],
     "file_export_handoffs": ["user_id request_key", "file_id"],
     "quick_ingest_plan_attempts": ["user_id item_id retry_count"],
     "quick_ingest_plan_sources": ["user_id item_id"],
@@ -1431,17 +1700,81 @@ SQLITE_CONTENT_DDL = """
             """
 
 
+_SECTION_AUDIO_DDL = """
+    CREATE TABLE IF NOT EXISTS audio_studio_section_audio (
+        project_row_id BIGINT NOT NULL,
+        section_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        audio_state_version BIGINT NOT NULL DEFAULT 0 CHECK (audio_state_version >= 0),
+        edit_revision_id TEXT,
+        ready_artifact_id TEXT,
+        PRIMARY KEY (project_row_id, section_id),
+        FOREIGN KEY (project_row_id, section_id)
+            REFERENCES audio_studio_sections (project_row_id, section_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_audio_studio_section_audio_owner
+        ON audio_studio_section_audio (user_id, project_row_id);
+    CREATE TABLE IF NOT EXISTS audio_studio_section_audio_stages (
+        stage_id TEXT PRIMARY KEY NOT NULL,
+        project_row_id BIGINT NOT NULL,
+        section_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        user_uuid TEXT NOT NULL,
+        request_key TEXT NOT NULL,
+        byte_length BIGINT NOT NULL CHECK (byte_length > 0),
+        sha256 TEXT NOT NULL,
+        derived_from_json TEXT,
+        expires_at TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('pending','reserved','uploaded','promoted','retired','expired')),
+        wav_info_json TEXT,
+        artifact_id TEXT,
+        UNIQUE (user_id, project_row_id, section_id, request_key),
+        FOREIGN KEY (project_row_id, section_id)
+            REFERENCES audio_studio_sections (project_row_id, section_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_audio_studio_stages_expiry
+        ON audio_studio_section_audio_stages (user_id, state, expires_at);
+    CREATE TABLE IF NOT EXISTS audio_studio_section_source_pins (
+        project_row_id BIGINT NOT NULL,
+        artifact_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        PRIMARY KEY (project_row_id, artifact_id),
+        FOREIGN KEY (project_row_id, artifact_id)
+            REFERENCES audio_studio_artifacts (project_row_id, artifact_id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS audio_studio_ready_export_attempts (
+        attempt_id TEXT PRIMARY KEY NOT NULL,
+        project_row_id BIGINT NOT NULL REFERENCES audio_studio_projects (id),
+        user_id TEXT NOT NULL,
+        user_uuid TEXT NOT NULL,
+        job_uuid TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('active','retired','expired','published','published_clean'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_audio_studio_ready_attempts_expiry
+        ON audio_studio_ready_export_attempts (user_id, state, expires_at);
+"""
+
+
 def _create_collection_content_tables(backend: DatabaseBackend) -> None:
     """Give new or existing PostgreSQL ledgers enforced owner policies before committing schema setup."""
     if backend.backend_type == BackendType.POSTGRESQL:
-        schema = POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + "\n".join(
+        schema = POSTGRES_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL
+        schema += reading_bookmark_store.ledger_schema(postgres=True)
+        schema += personal_collections.schema(postgres=True)
+        schema += reading_content_schema.ledger_schema(postgres=True) + "\n".join(
             build_quick_ingest_plan_rls_sql() + build_collections_owner_rls_sql()
         )
         with backend.transaction() as conn:
             backend.create_tables(schema, connection=conn)
             _validate_postgres_plan_policies(backend, connection=conn)
     else:
-        backend.create_tables(SQLITE_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL)
+        backend.create_tables(
+            SQLITE_CONTENT_DDL + READING_IMPORT_RECEIPT_DDL + QUICK_INGEST_PLAN_DDL + _SECTION_AUDIO_DDL
+            + reading_bookmark_store.ledger_schema(postgres=False)
+            + personal_collections.schema(postgres=False)
+            + reading_content_schema.ledger_schema(postgres=False)
+        )
 
 
 @_decorate_collections_public_operations
@@ -1450,7 +1783,9 @@ class CollectionsDatabase:
 
     _bootstrapped_backend_targets: set[str] = set()
 
-    def __init__(self, user_id: int | str, backend: DatabaseBackend | None = None):
+    def __init__(
+        self, user_id: int | str, backend: DatabaseBackend | None = None, *, _initialize_schema: bool = True,
+    ):
         self.user_id = str(user_id)
         self._owns_backend = False
         self._local = threading.local()
@@ -1465,6 +1800,8 @@ class CollectionsDatabase:
         self._backend = backend
         self._fts_available = False
         self._fts_supports_direct_delete = True
+        if not _initialize_schema:
+            return
         if self._backend.backend_type == BackendType.POSTGRESQL:
             self._bootstrap_current_postgres_catalog(self._backend)
         else:
@@ -1477,7 +1814,10 @@ class CollectionsDatabase:
                 "collections",
                 getattr(getattr(self._backend, "config", None), "sqlite_path", None),
                 self._ensure_schema_and_tag_identity,
-                verify=lambda: self._collections_schema_present() and render_removals_ready(self._backend),
+                verify=lambda: (
+                    self._collections_schema_present() and render_removals_ready(self._backend)
+                    and output_versions_ready(self._backend)
+                ),
             )
             self._initialize_owner_data()
 
@@ -1489,6 +1829,32 @@ class CollectionsDatabase:
     def from_backend(cls, user_id: int | str, backend: DatabaseBackend) -> CollectionsDatabase:
         """Construct using an existing backend (avoids path resolution and int casting)."""
         return cls(user_id=user_id, backend=backend)
+
+    @classmethod
+    @contextlib.contextmanager
+    def existing_for_audio_studio_purge(
+        cls, user_id: int, *, read_only: bool,
+    ) -> Generator[CollectionsDatabase, None, None]:
+        """Open the configured catalog without creating or migrating it."""
+        parser = load_comprehensive_config()
+        content = load_content_db_settings(parser)
+        with contextlib.ExitStack() as stack:
+            if content.backend_type == BackendType.POSTGRESQL:
+                backend = get_content_backend(parser)
+                if backend is None:
+                    raise DatabaseError("PostgreSQL content backend unavailable")
+            elif content.backend_type == BackendType.SQLITE:
+                path = DatabasePaths.resolve_user_base_directory(user_id) / DatabasePaths.MEDIA_DB_NAME
+                if not path.is_file():
+                    raise KeyError("audio_studio_project_not_found")
+                mode = "ro" if read_only else "rw"
+                backend = DatabaseBackendFactory.create_backend(DatabaseConfig(
+                    backend_type=BackendType.SQLITE, sqlite_path=path.as_uri() + f"?mode={mode}", sqlite_wal_mode=False,
+                ))
+                stack.callback(release_managed_backend, backend)
+            else:
+                raise DatabaseError("Audio Studio Collections backend unavailable")
+            yield cls(user_id, backend, _initialize_schema=False)
 
     @property
     def backend(self) -> DatabaseBackend:
@@ -1537,8 +1903,8 @@ class CollectionsDatabase:
         return self._backend
 
     def _bootstrap_current_postgres_catalog(self, backend: DatabaseBackend) -> None:
-        """An in-place restore can predate deletion receipts while retaining its cached target identity."""
-        if not render_removals_ready(backend):
+        """An in-place restore can predate output tracking while retaining its cached target identity."""
+        if not render_removals_ready(backend) or not output_versions_ready(backend):
             type(self)._bootstrapped_backend_targets.discard(self._backend_target_key(backend))
         self._ensure_bootstrap_for_backend(backend)
 
@@ -1552,19 +1918,13 @@ class CollectionsDatabase:
 
     @staticmethod
     def _postgres_schema_state(backend: DatabaseBackend) -> tuple[bool, bool]:
-        """Read effective migration authority and the current audiobook upgrade marker together."""
-        row = backend.execute(
-            "SELECT CASE WHEN to_regclass('public.output_templates') IS NULL "
-            "THEN has_schema_privilege(current_user,'public','CREATE') "
-            "ELSE pg_has_role(current_user,(SELECT relowner FROM pg_class "
-            "WHERE oid=to_regclass('public.output_templates')),'USAGE') END AS can_migrate, "
-            "to_regclass('public.idx_audiobook_projects_pending_id') IS NOT NULL AS audiobook_revision"
-        ).first
-        if not row or type(row.get("can_migrate")) is not bool or type(row.get("audiobook_revision")) is not bool:
+        """Read migration authority and upgrade markers, including after an in-place restore."""
+        row = backend.execute(_POSTGRES_COLLECTIONS_AUTHORITY_SQL).first
+        if not row or type(row.get("can_migrate")) is not bool or type(row.get("schema_current")) is not bool:
             raise DatabaseError("Collections PostgreSQL schema authority is unavailable")
-        if not row["can_migrate"] and not row["audiobook_revision"]:
-            raise DatabaseError("Collections PostgreSQL audiobook identifiers require owner migration")
-        return row["can_migrate"], row["audiobook_revision"]
+        if not row["can_migrate"] and not row["schema_current"]:
+            raise DatabaseError("Collections PostgreSQL schema requires owner migration")
+        return row["can_migrate"], row["schema_current"]
 
     @staticmethod
     def _validate_postgres_runtime_schema(backend: DatabaseBackend) -> None:
@@ -1572,6 +1932,14 @@ class CollectionsDatabase:
         _validate_postgres_plan_policies(backend)
         if not render_removals_ready(backend):
             raise DatabaseError("Collections presentation render removal tracking requires owner migration")
+        if not output_versions_ready(backend):
+            raise DatabaseError("Collections Watchlist output versions require owner migration")
+        access = backend.execute(
+            "SELECT has_table_privilege(current_user, 'public.watchlist_output_versions', 'INSERT') AND "
+            "has_table_privilege(current_user, 'public.watchlist_output_versions', 'UPDATE') AS ready"
+        ).first
+        if not access or not access["ready"]:
+            raise DatabaseError("Collections Watchlist output version grants require owner migration")
         _validate_file_export_access(backend)
         columns = backend.execute(
             "SELECT table_name,column_name, "
@@ -1656,13 +2024,14 @@ class CollectionsDatabase:
         logs them and rebuilds. The pending-audiobook index also distinguishes a
         restored pre-upgrade snapshot that already had every required table.
         """
-        expected_indexes = (*_COLLECTIONS_MIGRATED_INDEXES, "idx_outputs_pending_purge")
+        expected_indexes = (*_COLLECTIONS_MIGRATED_INDEXES, "idx_outputs_pending_purge", _ENRICHMENT_INDEX)
         table_placeholders = ", ".join("?" for _ in _COLLECTIONS_REQUIRED_TABLES)
         index_placeholders = ", ".join("?" for _ in expected_indexes)
         rows = self._backend.execute(
             f"SELECT name FROM sqlite_master WHERE (type='table' AND name IN ({table_placeholders})) "  # nosec B608
             f"OR (type='index' AND name IN ({index_placeholders})) "
-            "OR (type='index' AND tbl_name='audiobook_projects' AND name='idx_audiobook_projects_pending_id')",
+            "OR (type='index' AND tbl_name='audiobook_projects' "
+            "AND name IN ('idx_audiobook_projects_pending_id', 'idx_audiobook_settings_id'))",
             (*_COLLECTIONS_REQUIRED_TABLES, *expected_indexes),
         )
         # QueryResult yields dict rows, so the column has to be named:
@@ -1672,7 +2041,7 @@ class CollectionsDatabase:
         if not (
             found.issuperset(_COLLECTIONS_REQUIRED_TABLES)
             and found.issuperset(expected_indexes)
-            and "idx_audiobook_projects_pending_id" in found
+            and {"idx_audiobook_projects_pending_id", "idx_audiobook_settings_id"} <= found
         ):
             return False
         # A warm adapter skips ensure_schema(), so it must inspect this file's
@@ -1775,12 +2144,12 @@ class CollectionsDatabase:
         self._backend_refresh_suspended = True
         try:
             self._backend = backend
-            can_migrate, audiobook_revision = self._postgres_schema_state(backend)
+            can_migrate, schema_current = self._postgres_schema_state(backend)
             if can_migrate:
                 key = self._backend_target_key(backend)
-                if not audiobook_revision:
+                if not schema_current:
                     type(self)._bootstrapped_backend_targets.discard(key)
-                if not audiobook_revision or key not in type(self)._bootstrapped_backend_targets:
+                if not schema_current or key not in type(self)._bootstrapped_backend_targets:
                     self._migrate_postgres_schema(backend)
                     if key:
                         type(self)._bootstrapped_backend_targets.add(key)
@@ -1791,31 +2160,10 @@ class CollectionsDatabase:
             self._backend_refresh_suspended = previous_suspend
 
     def _resolve_backend(self) -> tuple[DatabaseBackend, bool]:
-        backend_mode_env = (os.getenv("TLDW_CONTENT_DB_BACKEND") or "").strip().lower()
-        if backend_mode_env in {"postgres", "postgresql"}:
-            parser = load_comprehensive_config()
-            resolved = get_content_backend(parser)
-            if resolved is None:
-                raise DatabaseError("PostgreSQL content backend requested but not initialized")
+        resolved = get_content_backend(load_comprehensive_config())
+        if resolved is not None:
             self._owns_backend = False
             return resolved, True
-
-        try:
-            parser = load_comprehensive_config()
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-            parser = None
-
-        if parser is not None:
-            try:
-                content_settings = load_content_db_settings(parser)
-                if content_settings.backend_type == BackendType.POSTGRESQL:
-                    resolved = get_content_backend(parser)
-                    if resolved is None:
-                        raise DatabaseError("PostgreSQL content backend requested but not initialized")
-                    self._owns_backend = False
-                    return resolved, True
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
-                pass
 
         db_path = str(DatabasePaths.get_media_db_path(int(self.user_id)))
         cfg = DatabaseConfig(backend_type=BackendType.SQLITE, sqlite_path=db_path)
@@ -2021,6 +2369,33 @@ class CollectionsDatabase:
             if row.get("name")
         }
 
+    def _index_audiobook_settings(self) -> None:
+        """Fill pre-upgrade aliases in bounded pages without overwriting concurrent edits."""
+        after_id = 0
+        while True:
+            rows = self.backend.execute(
+                "SELECT id, settings_json FROM audiobook_projects "
+                "WHERE user_id = ? AND settings_project_key IS NULL AND id > ? ORDER BY id LIMIT 250",
+                (self.user_id, after_id),
+            ).rows
+            if not rows:
+                return
+            self.backend.execute_many(
+                "UPDATE audiobook_projects SET settings_project_key = ? "
+                "WHERE user_id = ? AND id = ? AND settings_project_key IS NULL "
+                "AND COALESCE(settings_json, '') = ?",
+                [
+                    (
+                        _project_alias_key(_settings_project_id(row["settings_json"])),
+                        self.user_id, row["id"], row["settings_json"] or "",
+                    )
+                    for row in rows
+                ],
+            )
+            if len(rows) < 250:
+                return
+            after_id = rows[-1]["id"]
+
     def _backfill_audiobook_project_ids(self) -> int:
         """Reconcile only this owner's previously unexamined settings revisions."""
         try:
@@ -2034,13 +2409,7 @@ class CollectionsDatabase:
             return 0
         updated = 0
         for row in rows:
-            try:
-                settings = json.loads(row["settings_json"])
-            except (TypeError, ValueError, RecursionError):
-                settings = None
-            project_id = settings.get("project_id") if isinstance(settings, dict) else None
-            if not isinstance(project_id, str) or not project_id:
-                project_id = None
+            project_id = _settings_project_id(row["settings_json"]) or None
             try:
                 result = self.backend.execute(
                     "UPDATE audiobook_projects SET project_id = COALESCE(?, project_id), "  # nosec B608 -- constant index predicate, bound values
@@ -2053,6 +2422,7 @@ class CollectionsDatabase:
                 continue
             if project_id is not None:
                 updated += result.rowcount
+        self._index_audiobook_settings()
         if updated:
             logger.debug("collections backfill: audiobook_projects.project_id updated {} rows", updated)
         return updated
@@ -2097,6 +2467,26 @@ class CollectionsDatabase:
             self._create_schema_tables()
             self._ensure_audiobook_pending_index(backend)
         self._backfill_audiobook_project_ids()
+
+    def _ensure_audiobook_identity_columns(self) -> None:
+        """Upgrade owner-scoped primary and legacy project lookups on both stores."""
+        audiobook_project_columns = self._table_columns("audiobook_projects")
+        # Unchecked legacy settings remain eligible when an owner edits the
+        # project. Keep the request-time lookup proportional to pending work.
+        for column in ("project_id", "project_id_checked_at", "settings_project_key"):
+            if column not in audiobook_project_columns:
+                try:
+                    self.backend.execute(f"ALTER TABLE audiobook_projects ADD COLUMN {column} TEXT")
+                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
+                    # Another SQLite process may have migrated this file concurrently.
+                    if not _is_backfill_noop_error(exc):
+                        raise
+        self.backend.execute(
+            "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_project_id ON audiobook_projects(user_id, project_id)"
+        )
+        self.backend.execute(
+            "CREATE INDEX IF NOT EXISTS idx_audiobook_settings_id ON audiobook_projects(user_id, settings_project_key, id)"
+        )
 
     def _create_schema_tables(self) -> None:
         if self.backend.backend_type == BackendType.POSTGRESQL:
@@ -2305,20 +2695,7 @@ class CollectionsDatabase:
                 PRIMARY KEY (user_id, storage_path)
             );
 
-            CREATE TABLE IF NOT EXISTS audiobook_projects (
-                id BIGSERIAL PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                project_id TEXT,
-                project_id_checked_at TEXT,
-                title TEXT,
-                source_ref TEXT,
-                status TEXT,
-                settings_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_projects_user ON audiobook_projects(user_id);
-
+            """ + _AUDIOBOOK_PROJECT_DDL.format(key="BIGSERIAL") + """
             CREATE TABLE IF NOT EXISTS audiobook_chapters (
                 id BIGSERIAL PRIMARY KEY,
                 project_id BIGINT NOT NULL,
@@ -2724,20 +3101,7 @@ class CollectionsDatabase:
                 PRIMARY KEY (user_id, storage_path)
             );
 
-            CREATE TABLE IF NOT EXISTS audiobook_projects (
-                id INTEGER PRIMARY KEY,
-                user_id TEXT NOT NULL,
-                project_id TEXT,
-                project_id_checked_at TEXT,
-                title TEXT,
-                source_ref TEXT,
-                status TEXT,
-                settings_json TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_audiobook_projects_user ON audiobook_projects(user_id);
-
+            """ + _AUDIOBOOK_PROJECT_DDL.format(key="INTEGER") + """
             CREATE TABLE IF NOT EXISTS audiobook_chapters (
                 id INTEGER PRIMARY KEY,
                 project_id INTEGER NOT NULL,
@@ -2952,7 +3316,6 @@ class CollectionsDatabase:
         output_columns = self._table_columns("outputs")
         digest_columns = self._table_columns("reading_digest_schedules")
         file_artifact_columns = self._table_columns("file_artifacts")
-        audiobook_project_columns = self._table_columns("audiobook_projects")
         # Backfill columns for existing tables
         if "metadata_json" not in output_template_columns:
             try:
@@ -3019,8 +3382,10 @@ class CollectionsDatabase:
                     logger.debug("collections backfill: outputs.idempotency_key already exists or skipped")
                 else:
                     raise
+        ensure_output_versions(self.backend)
         self._ensure_output_idempotency_index()
         ensure_render_removals(self.backend)
+        ensure_pending_index(self.backend)
         try:
             self.backend.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_outputs_user_title_format ON outputs(user_id, title, format) WHERE deleted = 0", ())
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
@@ -3228,19 +3593,7 @@ class CollectionsDatabase:
                     logger.debug("collections backfill: file_artifacts.export_consumed_at already exists or skipped")
                 else:
                     raise
-        # Unchecked legacy settings remain eligible when an owner edits the
-        # project. Keep the request-time lookup proportional to pending work.
-        for column in ("project_id", "project_id_checked_at"):
-            if column not in audiobook_project_columns:
-                try:
-                    self.backend.execute(f"ALTER TABLE audiobook_projects ADD COLUMN {column} TEXT")
-                except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                    # Another SQLite process may have migrated this file concurrently.
-                    if not _is_backfill_noop_error(exc):
-                        raise
-        self.backend.execute(
-            "CREATE INDEX IF NOT EXISTS idx_audiobook_projects_project_id ON audiobook_projects(user_id, project_id)"
-        )
+        self._ensure_audiobook_identity_columns()
         # Collections layer tables
         fts_available = self.backend.backend_type == BackendType.SQLITE
         try:
@@ -3401,13 +3754,9 @@ class CollectionsDatabase:
             return
 
         try:
-            from tldw_Server_API.app.core.Watchlists import template_store
-        except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-            logger.debug("collections: watchlists template store unavailable: {}", exc)
-            return
-
-        try:
-            summaries = template_store.list_templates()
+            source = template_store.collections_seed_source()
+            local = source == "watchlists_templates"
+            summaries = template_store.list_templates() if local else template_store.published_templates()
         except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
             logger.debug("collections: failed to list watchlists templates: {}", exc)
             return
@@ -3422,7 +3771,7 @@ class CollectionsDatabase:
                 continue
             seen.add(name)
             try:
-                record = template_store.load_template(name)
+                record = template_store.load_template(name) if local else summary
             except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
                 logger.debug("collections: failed to load watchlists template {}: {}", name, exc)
                 continue
@@ -3430,7 +3779,7 @@ class CollectionsDatabase:
             type_ = self._infer_output_template_type(record.name, fmt)
             seeded_hash = self._seeded_template_hash(record.content, record.description, fmt, type_)
             desired_meta = {
-                "seeded_from": "watchlists_templates",
+                "seeded_from": source,
                 "seeded_hash": seeded_hash,
                 "seeded_mtime": record.updated_at,
             }
@@ -3463,7 +3812,7 @@ class CollectionsDatabase:
                 except _COLLECTIONS_NONCRITICAL_EXCEPTIONS:
                     current_meta = {}
 
-            if not isinstance(current_meta, dict) or current_meta.get("seeded_from") != "watchlists_templates":
+            if not isinstance(current_meta, dict) or current_meta.get("seeded_from") != source:
                 continue
             if current_meta.get("seeded_locked"):
                 continue
@@ -3646,9 +3995,9 @@ class CollectionsDatabase:
             SELECT cit.item_id AS item_id, ct.name AS name
             FROM content_item_tags cit
             JOIN collection_tags ct ON ct.id = cit.tag_id
-            WHERE cit.item_id IN ({placeholders})
+            WHERE ct.user_id=? AND cit.item_id IN ({placeholders})
             """.format_map(locals()),  # nosec B608
-            tuple(ids),
+            (self.user_id, *ids),
             connection=connection,
         ).rows
         mapping: dict[int, list[str]] = {item_id: [] for item_id in ids}
@@ -3832,6 +4181,8 @@ class CollectionsDatabase:
             has_previous_entry=previous is not None,
             connection=conn,
         )
+        reading_bookmark_store.capture_native(self, conn, previous, row)
+        reading_bookmark_store.capture_kept_edit(self, conn, previous, row)
         return row
 
     def get_content_item_by_media_id(self, media_id: int) -> ContentItemRow:
@@ -4591,6 +4942,21 @@ class CollectionsDatabase:
         )
         return True
 
+    def _lock_media_collection_ordinals(self, collection_id: int, connection: Any) -> None:
+        """Serialize position choices before reading the maximum, including for an empty collection."""
+        postgres = self.backend.backend_type == BackendType.POSTGRESQL
+        # SQLite already holds the writer reservation from BEGIN IMMEDIATE.
+        query = "SELECT id FROM media_collections WHERE id = ? AND user_id = ? AND deleted = ?"
+        if postgres:
+            query += " FOR UPDATE"
+        row = self.backend.execute(
+            query,
+            (int(collection_id), self.user_id, self._coerce_bool_flag(False, postgres=postgres)),
+            connection=connection,
+        ).first
+        if not row:
+            raise KeyError("media_collection_not_found")
+
     def _next_media_collection_ordinal(self, collection_id: int, connection: Any = None) -> int:
         row = self.backend.execute(
             """
@@ -4605,36 +4971,30 @@ class CollectionsDatabase:
             return 1
         return int(row.get("next_ordinal") or 1)
 
-    def _ensure_media_collection_ordinal_available(
+    def _check_media_collection_move(
         self,
-        *,
-        collection_id: int,
+        item: MediaCollectionItemRow,
         ordinal: int,
-        exclude_item_id: int | None = None,
-        connection: Any = None,
+        connection: Any,
     ) -> None:
-        if exclude_item_id is None:
-            row = self.backend.execute(
-                """
-                SELECT id
-                FROM media_collection_items
-                WHERE collection_id = ? AND user_id = ? AND ordinal = ?
-                LIMIT 1
-                """,
-                (int(collection_id), self.user_id, int(ordinal)),
+        """Coordinate explicit moves with appends under the same collection lock."""
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            # Quick Ingest patches also take the item lock before touching the parent.
+            self.backend.execute(
+                "SELECT id FROM media_collection_items WHERE user_id=? AND id=? FOR UPDATE",
+                (self.user_id, item.id),
                 connection=connection,
-            ).first
-        else:
-            row = self.backend.execute(
-                """
-                SELECT id
-                FROM media_collection_items
-                WHERE collection_id = ? AND user_id = ? AND ordinal = ? AND id != ?
-                LIMIT 1
-                """,
-                (int(collection_id), self.user_id, int(ordinal), int(exclude_item_id)),
-                connection=connection,
-            ).first
+            )
+        self._lock_media_collection_ordinals(item.collection_id, connection)
+        row = self.backend.execute(
+            """
+            SELECT id
+            FROM media_collection_items
+            WHERE collection_id = ? AND user_id = ? AND ordinal = ? AND id != ?
+            """,
+            (item.collection_id, self.user_id, ordinal, item.id),
+            connection=connection,
+        ).first
         if row:
             raise ValueError("media_collection_item_ordinal_duplicate")
 
@@ -4665,69 +5025,66 @@ class CollectionsDatabase:
         connection: Any = None,
     ) -> MediaCollectionItemRow:
         """Add an unresolved planned/source item to a media collection."""
-        self.get_media_collection(collection_id, connection=connection, include_items=False)
-        source_url_value = str(source_url or "").strip()
-        if not source_url_value:
-            raise ValueError("media_collection_item_source_url_required")
-        if metadata is not None and not isinstance(metadata, dict):
-            raise ValueError("media_collection_item_metadata_must_be_object")
-        status_value = self._normalize_collection_status(status)
-        ordinal_value = int(ordinal) if ordinal is not None else self._next_media_collection_ordinal(collection_id, connection)
-        if ordinal_value < 1:
-            raise ValueError("media_collection_item_ordinal_invalid")
-        self._ensure_media_collection_ordinal_available(
-            collection_id=collection_id,
-            ordinal=ordinal_value, connection=connection,
-        )
+        with (self.transaction() if connection is None else contextlib.nullcontext(connection)) as conn:
+            self._lock_media_collection_ordinals(collection_id, conn)
+            source_url_value = str(source_url or "").strip()
+            if not source_url_value:
+                raise ValueError("media_collection_item_source_url_required")
+            if metadata is not None and not isinstance(metadata, dict):
+                raise ValueError("media_collection_item_metadata_must_be_object")
+            status_value = self._normalize_collection_status(status)
+            ordinal_value = int(ordinal) if ordinal is not None else self._next_media_collection_ordinal(collection_id, conn)
+            if ordinal_value < 1:
+                raise ValueError("media_collection_item_ordinal_invalid")
 
-        now = _utcnow_iso()
-        result = self._execute_insert(
-            """
-            INSERT INTO media_collection_items (
-                user_id, collection_id, ordinal, source_url, normalized_source_id,
-                source_kind, title, speaker, published_at, track, duplicate_status,
-                status, media_id, content_item_id, latest_job_id, latest_run_id,
-                idempotency_key, retry_count, error_summary, warnings_json,
-                metadata_json, tags_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                self.user_id,
-                int(collection_id),
-                ordinal_value,
-                source_url_value,
-                normalized_source_id.strip() if isinstance(normalized_source_id, str) and normalized_source_id.strip() else None,
-                source_kind.strip() if isinstance(source_kind, str) and source_kind.strip() else None,
-                title.strip() if isinstance(title, str) and title.strip() else None,
-                speaker.strip() if isinstance(speaker, str) and speaker.strip() else None,
-                published_at.strip() if isinstance(published_at, str) and published_at.strip() else None,
-                track.strip() if isinstance(track, str) and track.strip() else None,
-                str(duplicate_status or "unknown").strip() or "unknown",
-                status_value,
-                int(media_id) if media_id is not None else None,
-                int(content_item_id) if content_item_id is not None else None,
-                latest_job_id.strip() if isinstance(latest_job_id, str) and latest_job_id.strip() else None,
-                int(latest_run_id) if latest_run_id is not None else None,
-                idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None,
-                max(0, int(retry_count or 0)),
-                error_summary.strip() if isinstance(error_summary, str) and error_summary.strip() else None,
-                self._json_dumps_or_none(self._normalize_string_list(warnings)),
-                self._json_dumps_or_none(metadata or {}),
-                self._json_dumps_or_none(self._normalize_string_list(tags)),
-                now,
-                now,
-            ),
-            connection=connection,
-        )
-        item_id = self._extract_lastrowid(result)
-        if not item_id:
-            raise DatabaseError("Failed to insert media collection item")
-        self.backend.execute(
-            "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
-            (now, int(collection_id), self.user_id),
-            connection=connection,
-        )
-        return self.get_media_collection_item(item_id, connection=connection)
+            now = _utcnow_iso()
+            inserted = self.backend.execute(
+                """
+                INSERT INTO media_collection_items (
+                    user_id, collection_id, ordinal, source_url, normalized_source_id,
+                    source_kind, title, speaker, published_at, track, duplicate_status,
+                    status, media_id, content_item_id, latest_job_id, latest_run_id,
+                    idempotency_key, retry_count, error_summary, warnings_json,
+                    metadata_json, tags_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (user_id, collection_id, ordinal) DO NOTHING RETURNING id
+                """,
+                (
+                    self.user_id,
+                    int(collection_id),
+                    ordinal_value,
+                    source_url_value,
+                    normalized_source_id.strip() if isinstance(normalized_source_id, str) and normalized_source_id.strip() else None,
+                    source_kind.strip() if isinstance(source_kind, str) and source_kind.strip() else None,
+                    title.strip() if isinstance(title, str) and title.strip() else None,
+                    speaker.strip() if isinstance(speaker, str) and speaker.strip() else None,
+                    published_at.strip() if isinstance(published_at, str) and published_at.strip() else None,
+                    track.strip() if isinstance(track, str) and track.strip() else None,
+                    str(duplicate_status or "unknown").strip() or "unknown",
+                    status_value,
+                    int(media_id) if media_id is not None else None,
+                    int(content_item_id) if content_item_id is not None else None,
+                    latest_job_id.strip() if isinstance(latest_job_id, str) and latest_job_id.strip() else None,
+                    int(latest_run_id) if latest_run_id is not None else None,
+                    idempotency_key.strip() if isinstance(idempotency_key, str) and idempotency_key.strip() else None,
+                    max(0, int(retry_count or 0)),
+                    error_summary.strip() if isinstance(error_summary, str) and error_summary.strip() else None,
+                    self._json_dumps_or_none(self._normalize_string_list(warnings)),
+                    self._json_dumps_or_none(metadata or {}),
+                    self._json_dumps_or_none(self._normalize_string_list(tags)),
+                    now,
+                    now,
+                ),
+                connection=conn,
+            ).first
+            if not inserted:
+                raise ValueError("media_collection_item_ordinal_duplicate")
+            self.backend.execute(
+                "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
+                (now, int(collection_id), self.user_id),
+                connection=conn,
+            )
+            return self.get_media_collection_item(int(inserted["id"]), connection=conn)
 
     def get_media_collection_item(self, item_id: int, *, connection: Any = None) -> MediaCollectionItemRow:
         row = self.backend.execute(
@@ -4810,16 +5167,10 @@ class CollectionsDatabase:
             fields.append(f"{field} = ?")
             params.append(value)
 
-        if ordinal is not None:
-            ordinal_value = int(ordinal)
+        ordinal_value = int(ordinal) if ordinal is not None else None
+        if ordinal_value is not None:
             if ordinal_value < 1:
                 raise ValueError("media_collection_item_ordinal_invalid")
-            self._ensure_media_collection_ordinal_available(
-                collection_id=existing.collection_id,
-                ordinal=ordinal_value,
-                exclude_item_id=existing.id,
-                connection=connection,
-            )
             add_field("ordinal", ordinal_value)
         if title is not None:
             add_field("title", title.strip() if title.strip() else None)
@@ -4857,17 +5208,25 @@ class CollectionsDatabase:
             add_field("tags_json", self._json_dumps_or_none(self._normalize_string_list(tags)))
         if not fields:
             return existing
-        now = _utcnow_iso()
-        add_field("updated_at", now)
-        self.backend.execute(
-            f"UPDATE media_collection_items SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
-            (*params, int(item_id), self.user_id), connection=connection,
+        transaction = (
+            self.transaction()
+            if ordinal_value is not None and connection is None
+            else contextlib.nullcontext(connection)
         )
-        self.backend.execute(
-            "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
-            (now, existing.collection_id, self.user_id), connection=connection,
-        )
-        return self.get_media_collection_item(item_id, connection=connection)
+        with transaction as conn:
+            if ordinal_value is not None:
+                self._check_media_collection_move(existing, ordinal_value, conn)
+            now = _utcnow_iso()
+            add_field("updated_at", now)
+            self.backend.execute(
+                f"UPDATE media_collection_items SET {', '.join(fields)} WHERE id = ? AND user_id = ?",  # nosec B608
+                (*params, int(item_id), self.user_id), connection=conn,
+            )
+            self.backend.execute(
+                "UPDATE media_collections SET updated_at = ? WHERE id = ? AND user_id = ?",
+                (now, existing.collection_id, self.user_id), connection=conn,
+            )
+            return self.get_media_collection_item(item_id, connection=conn)
 
     def update_media_collection_item_status(
         self,
@@ -4936,7 +5295,10 @@ class CollectionsDatabase:
                     "SELECT result_json FROM reading_import_receipts WHERE user_id=? AND job_uuid=?",
                     key, connection=conn,
                 ).first
-                return json.loads(row["result_json"])
+                if row is None:
+                    raise RuntimeError("Reading import receipt unavailable")
+                receipt_result: dict[str, Any] = json.loads(row["result_json"])
+                return receipt_result
             result = apply(conn)
             self.backend.execute(
                 "UPDATE reading_import_receipts SET result_json=? WHERE user_id=? AND job_uuid=?",
@@ -5034,6 +5396,7 @@ class CollectionsDatabase:
             return data
 
         with (contextlib.nullcontext(connection) if connection is not None else self.transaction()) as conn:
+            reading_bookmark_store.writer_barrier(self, conn)
             existing = lookup(conn)
             if existing is None:
                 data = values(None)
@@ -5267,10 +5630,19 @@ class CollectionsDatabase:
         notes: str | None = None,
         read_at: str | None = None,
         clear_read_at: bool = False,
+        expected_item: ContentItemRow | None = None,
+        connection: Any = None,
     ) -> ContentItemRow:
         """Update persisted content item fields and tags."""
-        with self.transaction() as conn:
+        with (self.transaction() if connection is None else contextlib.nullcontext(connection)) as conn:
+            reading_bookmark_store.writer_barrier(self, conn)
             existing = self._read_content_item(item_id, conn, for_update=True)
+            if expected_item is not None and (
+                (existing.id, existing.user_id, existing.origin, existing.created_at, existing.canonical_url)
+                != (expected_item.id, expected_item.user_id, expected_item.origin, expected_item.created_at,
+                    expected_item.canonical_url)
+            ):
+                raise KeyError("content_item_changed")
             updates: list[str] = []
             params: list[Any] = []
             if status is not None:
@@ -5320,12 +5692,14 @@ class CollectionsDatabase:
     def delete_content_item(self, item_id: int) -> None:
         """Hard-delete the owned item, its links and its highlights together."""
         with self.transaction() as connection:
+            reading_bookmark_store.writer_barrier(self, connection)
             query = "SELECT id, title, summary, notes, metadata_json FROM content_items WHERE id = ? AND user_id = ?"
             if self.backend_type == BackendType.POSTGRESQL:
                 query += " FOR UPDATE"
             row = self.backend.execute(query, (item_id, self.user_id), connection=connection).first
             if not row:
                 raise KeyError("content_item_not_found")
+            reading_bookmark_store.retire_native(self, connection, item_id)
             existing_tags = self._fetch_tags_for_item_ids([item_id], connection=connection).get(item_id, [])
             self.backend.execute("DELETE FROM content_item_tags WHERE item_id = ?", (item_id,), connection=connection)
             self.backend.execute(
@@ -5551,9 +5925,27 @@ class CollectionsDatabase:
     # ------------------------
     # Output Templates API
     # ------------------------
+    # The old importer wrote json.dumps to a nullable text column. Match the
+    # exact source pair (including literal underscores), allowing JSON whitespace
+    # without parsing unrelated, potentially malformed metadata. Apply the same
+    # rule before counting, paging, default selection and mutation.
+    _OUTPUT_TEMPLATE_SELECT = (
+        "SELECT id, user_id, name, type, format, body, description, is_default, created_at, updated_at, metadata_json "
+        "FROM output_templates WHERE"
+    )
+    _OUTPUT_TEMPLATE_SCOPE = (
+        "user_id = ? AND (? OR REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(metadata_json, ''), "
+        "' ', ''), '\n', ''), '\r', ''), '\t', '') NOT LIKE ? ESCAPE '!')"
+    )
+
+    def _output_template_scope(self) -> tuple[str, bool, str]:
+        """Keep ownerless imports in place for single-user rollback."""
+        local = template_store.collections_seed_source() == "watchlists_templates"
+        return self.user_id, local, '%"seeded!_from":"watchlists!_templates"%'
+
     def list_output_templates(self, q: str | None, limit: int, offset: int) -> tuple[list[OutputTemplateRow], int]:
-        where = ["user_id = ?"]
-        params: list[Any] = [self.user_id]
+        where = [self._OUTPUT_TEMPLATE_SCOPE]
+        params: list[Any] = list(self._output_template_scope())
         if q:
             where.append("(LOWER(name) LIKE ? OR LOWER(COALESCE(description, '')) LIKE ?)")
             like = f"%{q.lower()}%"
@@ -5563,20 +5955,17 @@ class CollectionsDatabase:
         count_q = f"SELECT COUNT(*) AS cnt FROM output_templates WHERE {where_sql}"  # nosec B608
         total = int(self.backend.execute(count_q, tuple(params)).scalar or 0)
 
-        select_q = (
-            f"SELECT id, user_id, name, type, format, body, description, is_default, created_at, updated_at, metadata_json "  # nosec B608
-            f"FROM output_templates WHERE {where_sql} ORDER BY created_at DESC LIMIT ? OFFSET ?"
-        )
+        select_q = " ".join((self._OUTPUT_TEMPLATE_SELECT, where_sql, "ORDER BY created_at DESC LIMIT ? OFFSET ?"))
         rows = self.backend.execute(select_q, tuple(params + [limit, offset])).rows
         mapped = [OutputTemplateRow(**{**r, "is_default": bool(r.get("is_default", 0))}) for r in rows]
         return mapped, total
 
     def get_default_output_template_by_type(self, type_: str) -> OutputTemplateRow | None:
-        q = (
-            "SELECT id, user_id, name, type, format, body, description, is_default, created_at, updated_at, metadata_json "
-            "FROM output_templates WHERE user_id = ? AND type = ? AND is_default = 1 ORDER BY updated_at DESC LIMIT 1"
-        )
-        row = self.backend.execute(q, (self.user_id, type_)).first
+        q = " ".join((
+            self._OUTPUT_TEMPLATE_SELECT, self._OUTPUT_TEMPLATE_SCOPE,
+            "AND type = ? AND is_default = TRUE ORDER BY updated_at DESC LIMIT 1",
+        ))
+        row = self.backend.execute(q, (*self._output_template_scope(), type_)).first
         if not row:
             return None
         row["is_default"] = bool(row.get("is_default", 0))
@@ -5597,22 +5986,22 @@ class CollectionsDatabase:
         return self.get_output_template(new_id)
 
     def get_output_template(self, template_id: int) -> OutputTemplateRow:
-        q = (
-            "SELECT id, user_id, name, type, format, body, description, is_default, created_at, updated_at, metadata_json "
-            "FROM output_templates WHERE id = ? AND user_id = ?"
-        )
-        row = self.backend.execute(q, (template_id, self.user_id)).first
+        q = " ".join((
+            self._OUTPUT_TEMPLATE_SELECT, self._OUTPUT_TEMPLATE_SCOPE,
+            "AND id = ?",
+        ))
+        row = self.backend.execute(q, (*self._output_template_scope(), template_id)).first
         if not row:
             raise KeyError("template_not_found")
         row["is_default"] = bool(row.get("is_default", 0))
         return OutputTemplateRow(**row)
 
     def get_output_template_by_name(self, name: str) -> OutputTemplateRow:
-        q = (
-            "SELECT id, user_id, name, type, format, body, description, is_default, created_at, updated_at, metadata_json "
-            "FROM output_templates WHERE user_id = ? AND name = ?"
-        )
-        row = self.backend.execute(q, (self.user_id, name)).first
+        q = " ".join((
+            self._OUTPUT_TEMPLATE_SELECT, self._OUTPUT_TEMPLATE_SCOPE,
+            "AND name = ?",
+        ))
+        row = self.backend.execute(q, (*self._output_template_scope(), name)).first
         if not row:
             raise KeyError("template_not_found")
         row["is_default"] = bool(row.get("is_default", 0))
@@ -5632,16 +6021,19 @@ class CollectionsDatabase:
                 params.append(val)
         fields.append("updated_at = ?")
         params.append(_utcnow_iso())
-        params.extend([template_id, self.user_id])
-        q = f"UPDATE output_templates SET {', '.join(fields)} WHERE id = ? AND user_id = ?"  # nosec B608
+        params.extend((*self._output_template_scope(), template_id))
+        q = " ".join((
+            f"UPDATE output_templates SET {', '.join(fields)} WHERE",  # nosec B608
+            self._OUTPUT_TEMPLATE_SCOPE, "AND id = ?",
+        ))
         res = self.backend.execute(q, tuple(params))
         if res.rowcount <= 0:
             raise KeyError("template_not_found")
         return self.get_output_template(template_id)
 
     def delete_output_template(self, template_id: int) -> bool:
-        q = "DELETE FROM output_templates WHERE id = ? AND user_id = ?"
-        res = self.backend.execute(q, (template_id, self.user_id))
+        q = " ".join(("DELETE FROM output_templates WHERE", self._OUTPUT_TEMPLATE_SCOPE, "AND id = ?"))
+        res = self.backend.execute(q, (*self._output_template_scope(), template_id))
         return res.rowcount > 0
 
     # ------------------------
@@ -5707,15 +6099,31 @@ class CollectionsDatabase:
             source += " AND COALESCE(NULLIF(h.color, ''), 'yellow') = ?"
             params.append(color)
         term = (q or "").strip().lower()
-        if term:
-            if self.backend_type == BackendType.SQLITE:
-                source += " AND INSTR(tldw_unicode_lower(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
-            else:
-                source += " AND STRPOS(LOWER(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
-            params.append(term)
-
         offset = (page - 1) * size
         with self._read_snapshot() as connection:
+            if term:
+                if self.backend_type == BackendType.SQLITE:
+                    source += " AND INSTR(tldw_unicode_lower(h.quote || ' ' || COALESCE(h.note, '')), ?) > 0"
+                else:
+                    # PostgreSQL's C locale only lowers ASCII. Prefer the ICU root
+                    # locale, then a UTF-8 libc locale on builds without ICU.
+                    collations = self.backend.execute(
+                        """SELECT to_regcollation('pg_catalog."und-x-icu"') IS NOT NULL AS icu,
+                                  to_regcollation('pg_catalog."C.UTF-8"') IS NOT NULL AS c_utf8,
+                                  to_regcollation('pg_catalog."C.utf8"') IS NOT NULL AS c_utf8_linux""",
+                        connection=connection,
+                    ).first
+                    if collations is None:
+                        raise DatabaseError("Could not determine PostgreSQL highlight search collation")
+                    collation = ""
+                    if collations["icu"]:
+                        collation = ' COLLATE pg_catalog."und-x-icu"'
+                    elif collations["c_utf8"]:
+                        collation = ' COLLATE pg_catalog."C.UTF-8"'
+                    elif collations["c_utf8_linux"]:
+                        collation = ' COLLATE pg_catalog."C.utf8"'
+                    source += f" AND STRPOS(LOWER((h.quote || ' ' || COALESCE(h.note, '')){collation}), ?) > 0"
+                params.append(term)
             total = int(self.backend.execute("SELECT COUNT(*) " + source, tuple(params), connection=connection).scalar)
             if offset >= total:
                 return [], total
@@ -5929,6 +6337,10 @@ class CollectionsDatabase:
         chatbook_path: str | None
         idempotency_key: str | None = None
 
+    def allocate_watchlist_output_version(self, run_id: int) -> int:
+        """Reserve a version shared by all outputs generated in one Watchlist request."""
+        return allocate_output_version(self.backend, self.user_id, run_id)
+
     def create_output_artifact(
         self,
         *,
@@ -5945,6 +6357,7 @@ class CollectionsDatabase:
         retention_until: str | None = None,
         idempotency_key: str | None = None,
         disambiguate_title: bool = False,
+        connection: Any | None = None,
     ) -> CollectionsDatabase.OutputArtifactRow:
         now = _utcnow_iso()
         resolved_storage_path = self.resolve_output_storage_path(storage_path)
@@ -5977,13 +6390,13 @@ class CollectionsDatabase:
             result = self.backend.execute(
                 q + " RETURNING id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
                 "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key",
-                params,
+                params, connection=connection,
             )
             if result.first is not None:
                 return CollectionsDatabase.OutputArtifactRow(**result.first)
             if normalized_idempotency_key is None:
                 raise DatabaseError("Failed to create output artifact")
-            return self.get_output_artifact_by_idempotency_key(normalized_idempotency_key)
+            return self.get_output_artifact_by_idempotency_key(normalized_idempotency_key, connection=connection)
 
         try:
             return insert(title)
@@ -5992,7 +6405,7 @@ class CollectionsDatabase:
                 raise
             # By-name downloads keep their original exact match. Distinct publications can coexist.
             try:
-                self.get_output_artifact_by_title(title, format_)
+                self.get_output_artifact_by_title(title, format_, connection=connection)
             except KeyError:
                 raise exc from None
             return insert(f"{title} ({uuid4().hex[:12]})")
@@ -6002,6 +6415,7 @@ class CollectionsDatabase:
         idempotency_key: str,
         *,
         include_deleted: bool = False,
+        connection: Any | None = None,
     ) -> CollectionsDatabase.OutputArtifactRow:
         """Return the output created for a stable logical operation key."""
         key = str(idempotency_key or "").strip()
@@ -6012,7 +6426,7 @@ class CollectionsDatabase:
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, "
             "metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "
             f"FROM outputs WHERE user_id = ? AND idempotency_key = ?{deleted_clause}",  # nosec B608
-            (self.user_id, key),
+            (self.user_id, key), connection=connection,
         ).first
         if not row:
             raise KeyError("output_not_found")
@@ -6059,6 +6473,23 @@ class CollectionsDatabase:
             raise KeyError("output_not_found")
         return self.get_output_artifact(output_id, connection=connection)
 
+    def patch_output_artifact_metadata(
+        self, output_id: int, *, updates: dict[str, Any], remove: tuple[str, ...] = (),
+        chatbook_path: str | None = None, required_status: str | None = None,
+    ) -> CollectionsDatabase.OutputArtifactRow:
+        """Merge side effects under the output lock; preserve concurrent deliveries and enrichment."""
+        with self.transaction() as conn:
+            row = self.get_output_artifact(output_id, connection=conn, for_update=True)
+            metadata = json.loads(row.metadata_json or "{}")
+            if required_status is not None and metadata.get("enrichment_status") != required_status:
+                return row
+            for key in remove:
+                metadata.pop(key, None)
+            metadata.update(updates)
+            return self.update_output_artifact_metadata(
+                output_id, metadata_json=json.dumps(metadata), chatbook_path=chatbook_path, connection=conn,
+            )
+
     def get_output_artifact(
         self, output_id: int, include_deleted: bool = False, *, connection: Any = None, for_update: bool = False
     ) -> CollectionsDatabase.OutputArtifactRow:
@@ -6075,9 +6506,24 @@ class CollectionsDatabase:
         return CollectionsDatabase.OutputArtifactRow(**row)
 
     def delete_output_artifact(self, output_id: int, *, hard: bool = False) -> bool:
+        with self.transaction() as conn:
+            return self._delete_output_in_transaction(output_id, hard=hard, connection=conn)
+
+    def _delete_output_in_transaction(self, output_id: int, *, hard: bool, connection: Any) -> bool:
+        candidate = self.backend.execute(
+            "SELECT type, deleted FROM outputs WHERE id = ? AND user_id = ?",
+            (output_id, self.user_id), connection=connection,
+        ).first
+        if not candidate:
+            return False
+        if not candidate["deleted"] and _is_audiobook_output_type(candidate["type"]):
+            self.lock_audiobook_usage(connection)
+        query = "SELECT id, type, metadata_json, storage_path, deleted FROM outputs WHERE id = ? AND user_id = ?"
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
         row = self.backend.execute(
-            "SELECT id, type, metadata_json, storage_path, deleted FROM outputs WHERE id = ? AND user_id = ?",
-            (output_id, self.user_id),
+            query,
+            (output_id, self.user_id), connection=connection,
         ).first
         if not row:
             return False
@@ -6094,19 +6540,44 @@ class CollectionsDatabase:
 
         if hard:
             q = "DELETE FROM outputs WHERE id = ? AND user_id = ? AND purge_state IS NULL"
-            res = self.backend.execute(q, (output_id, self.user_id))
+            res = self.backend.execute(q, (output_id, self.user_id), connection=connection)
         else:
             q = "UPDATE outputs SET deleted = 1, deleted_at = ? WHERE id = ? AND user_id = ? AND deleted = 0"
-            res = self.backend.execute(q, (_utcnow_iso(), output_id, self.user_id))
+            res = self.backend.execute(q, (_utcnow_iso(), output_id, self.user_id), connection=connection)
         ok = res.rowcount > 0
         if ok and should_decrement and size_bytes:
-            try:
-                self.update_audiobook_output_usage(-size_bytes)
-            except _COLLECTIONS_NONCRITICAL_EXCEPTIONS as exc:
-                logger.warning("audiobook_quota: failed to decrement usage: {}", exc)
+            self.update_audiobook_output_usage(-size_bytes, connection=connection)
         return ok
 
-    def get_output_artifact_by_title(self, title: str, format_: str | None = None, include_deleted: bool = False) -> CollectionsDatabase.OutputArtifactRow:
+    def restore_output_artifact(self, output_id: int) -> bool:
+        with self.transaction() as conn:
+            candidate = self.backend.execute(
+                "SELECT id, type, metadata_json, storage_path, deleted FROM outputs WHERE id = ? AND user_id = ? AND purge_state IS NULL",
+                (output_id, self.user_id),
+                connection=conn,
+            ).first
+            if not candidate or int(candidate["deleted"] or 0) == 0:
+                return False
+            output_type = candidate["type"]
+            should_increment = _is_audiobook_output_type(output_type)
+            if should_increment:
+                self.lock_audiobook_usage(conn)
+            size_bytes = None
+            if should_increment:
+                size_bytes = _extract_output_byte_size(candidate["metadata_json"])
+                if size_bytes is None:
+                    size_bytes = _resolve_output_size_bytes(self.user_id, candidate["storage_path"])
+            res = self.backend.execute(
+                "UPDATE outputs SET deleted = 0, deleted_at = NULL WHERE id = ? AND user_id = ? AND deleted = 1 AND purge_state IS NULL",
+                (output_id, self.user_id),
+                connection=conn,
+            )
+            ok = res.rowcount > 0
+            if ok and should_increment and size_bytes:
+                self.update_audiobook_output_usage(size_bytes, connection=conn)
+            return ok
+
+    def get_output_artifact_by_title(self, title: str, format_: str | None = None, include_deleted: bool = False, *, connection: Any | None = None) -> CollectionsDatabase.OutputArtifactRow:
         where = ["user_id = ?", "title = ?"]
         params: list[Any] = [self.user_id, title]
         if format_:
@@ -6118,10 +6589,63 @@ class CollectionsDatabase:
             "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "  # nosec B608
             f"FROM outputs WHERE {' AND '.join(where)} ORDER BY created_at DESC LIMIT 1"
         )
-        row = self.backend.execute(q, tuple(params)).first
+        row = self.backend.execute(q, tuple(params), connection=connection).first
         if not row:
             raise KeyError("output_not_found")
         return CollectionsDatabase.OutputArtifactRow(**row)
+
+    def find_subtitle_render(self, title_prefix: str, format_: str) -> OutputArtifactRow | None:
+        """Look up one reusable render, including historical unscoped cache titles."""
+        row = self.backend.execute(
+            "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
+            "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "
+            "FROM outputs WHERE user_id = ? AND type = 'audiobook_subtitle' AND format = ? AND deleted = 0 "
+            "AND (title = ? OR title LIKE ? ESCAPE '^') ORDER BY title LIMIT 1",
+            (self.user_id, format_, title_prefix, title_prefix.replace("_", "^_") + "^_%"),
+        ).first
+        return CollectionsDatabase.OutputArtifactRow(**row) if row else None
+
+    def refresh_subtitle_export(
+        self,
+        output_id: int,
+        *,
+        metadata: dict[str, Any],
+        retention_until: str | None,
+    ) -> None:
+        """Renew one live subtitle output and synchronize its destination link in the same transaction."""
+        encoded = json.dumps(metadata)
+        project = None
+        if metadata.get("project_id"):
+            try:
+                project = self.get_audiobook_project_by_project_id(str(metadata["project_id"]))
+            except KeyError:
+                # Exports may precede project creation. A retry can attach the link later.
+                project = None
+        with self.transaction() as conn:
+            # Updating first serializes retries before checking for a missing link.
+            result = self.backend.execute(
+                "UPDATE outputs SET metadata_json = ?, retention_until = COALESCE(?, retention_until) "
+                "WHERE id = ? AND user_id = ? AND type = 'audiobook_subtitle' AND deleted = 0",
+                (encoded, retention_until, output_id, self.user_id),
+                connection=conn,
+            )
+            if not result.rowcount:
+                raise KeyError("output_not_found")
+            if project is None:
+                return
+            updated = self.backend.execute(
+                "UPDATE audiobook_artifacts SET metadata_json = ? "
+                "WHERE output_id = ? AND project_id = ? AND artifact_type = 'subtitle'",
+                (encoded, output_id, project.id),
+                connection=conn,
+            )
+            if not updated.rowcount:
+                self.backend.execute(
+                    "INSERT INTO audiobook_artifacts (project_id, artifact_type, format, output_id, metadata_json) "
+                    "VALUES (?, 'subtitle', ?, ?, ?)",
+                    (project.id, metadata["format"], output_id, encoded),
+                    connection=conn,
+                )
 
     def list_output_artifacts(
         self,
@@ -6390,32 +6914,114 @@ class CollectionsDatabase:
             return initial
         return int(row["used_bytes"] if isinstance(row, dict) else row[0] or 0)
 
-    def recompute_audiobook_output_usage(self) -> int:
-        try:
-            user_int = int(self.user_id)
-        except (TypeError, ValueError):
-            logger.warning("audiobook_quota: invalid user id for recompute: {}", self.user_id)
-            return 0
-        DatabasePaths.get_user_outputs_dir(user_int)
-        total_bytes = 0
-        offset = 0
-        limit = 200
+    def lock_audiobook_usage(self, connection: Any, *, recompute: bool = False) -> int:
+        """Serialize owner publications and reconstruct missing historical accounting."""
+        created = self.backend.execute(
+            "INSERT INTO audiobook_output_usage (user_id, used_bytes, updated_at) VALUES (?, 0, ?) "
+            "ON CONFLICT(user_id) DO NOTHING RETURNING used_bytes",
+            (self.user_id, _utcnow_iso()), connection=connection,
+        ).first
+        query = "SELECT used_bytes FROM audiobook_output_usage WHERE user_id = ?"
+        if self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        row = self.backend.execute(
+            query,
+            (self.user_id,), connection=connection,
+        ).first
+        if created is None and not recompute:
+            if row is None:
+                raise RuntimeError("Audiobook usage record unavailable")
+            return int(row["used_bytes"])
+        total = 0
+        last_id = 0
         while True:
-            rows, total = self.list_output_artifacts_by_types(
-                types=["audiobook_audio", "audiobook_subtitle", "audiobook_alignment", "audiobook_package"],
-                limit=limit,
-                offset=offset,
-            )
-            for row in rows:
-                size = _extract_output_byte_size(row.metadata_json)
+            page = self.backend.execute(
+                "SELECT id, storage_path, metadata_json FROM outputs WHERE user_id = ? AND deleted = 0 "
+                "AND type IN ('audiobook_audio', 'audiobook_alignment', 'audiobook_subtitle', 'audiobook_package') "
+                "AND id > ? ORDER BY id LIMIT 200", (self.user_id, last_id), connection=connection,
+            ).rows
+            for output in page:
+                size = _extract_output_byte_size(output["metadata_json"])
                 if size is None:
-                    size = _resolve_output_size_bytes(self.user_id, row.storage_path)
-                if size:
-                    total_bytes += size
-            offset += len(rows)
-            if offset >= total or not rows:
+                    size = _resolve_output_size_bytes(self.user_id, output["storage_path"])
+                total += size or 0
+                last_id = output["id"]
+            if len(page) < 200:
                 break
-        return self.set_audiobook_output_usage(total_bytes)
+        self.backend.execute(
+            "UPDATE audiobook_output_usage SET used_bytes = ?, updated_at = ? WHERE user_id = ?",
+            (total, _utcnow_iso(), self.user_id), connection=connection,
+        )
+        return total
+
+    def recompute_audiobook_output_usage(self) -> int:
+        with self.transaction() as conn:
+            return self.lock_audiobook_usage(conn, recompute=True)
+
+    def find_audiobook_job_project(self, project_ref: str, job_id: int, job_uuid: str) -> AudiobookProjectRow | None:
+        """Find this delivery's project, including old projects with proven output ownership."""
+        rows = self.backend.execute(
+            "SELECT p.id, p.settings_json, EXISTS(SELECT 1 FROM audiobook_artifacts a "
+            "JOIN outputs o ON o.id = a.output_id WHERE a.project_id = p.id AND o.user_id = p.user_id "
+            "AND o.job_id = ?) AS owns_output, EXISTS(SELECT 1 FROM audiobook_artifacts a JOIN outputs o "
+            "ON o.id = a.output_id WHERE a.project_id = p.id AND o.user_id = p.user_id AND o.job_id IS NOT NULL) "
+            "AS bound_output FROM audiobook_projects p "
+            "WHERE p.user_id = ? AND p.project_id = ? ORDER BY p.id",
+            (job_id, self.user_id, project_ref),
+        ).rows
+        owned = []
+        unbound = []
+        for row in rows:
+            try:
+                settings = json.loads(row["settings_json"] or "{}")
+            except (TypeError, ValueError):
+                settings = {}
+            identity = settings.get("worker_job_uuid") if isinstance(settings, dict) else None
+            if identity == job_uuid:
+                return self.get_audiobook_project(row["id"])
+            if identity is None:
+                if row["owns_output"]:
+                    owned.append(row["id"])
+                elif not row["bound_output"]:
+                    unbound.append(row["id"])
+        if len(owned) == 1:
+            return self.get_audiobook_project(owned[0])
+        server_allocated = re.fullmatch(r"abk_[0-9a-f]{12}", project_ref) or project_ref == f"abk_{job_id}"
+        if not owned and len(unbound) == 1 and server_allocated:
+            # The mounted submission minted this opaque reference before enqueueing.
+            return self.get_audiobook_project(unbound[0])
+        if owned or unbound:
+            raise AudiobookProjectOwnershipConflict("ambiguous historical audiobook job project")
+        return None
+
+    def audiobook_job_output_ids(self, project_id: int, job_id: int) -> dict[str, int]:
+        """Use project links as replay receipts, including outputs since removed or renamed."""
+        rows = self.backend.execute(
+            "SELECT a.output_id, a.metadata_json, o.storage_path FROM audiobook_artifacts a "
+            "JOIN audiobook_projects p ON p.id = a.project_id "
+            "LEFT JOIN outputs o ON o.id = a.output_id AND o.user_id = p.user_id AND o.job_id = ? "
+            "WHERE p.id = ? AND p.user_id = ?", (job_id, project_id, self.user_id),
+        ).rows
+        result = {}
+        for row in rows:
+            try:
+                meta = json.loads(row["metadata_json"] or "{}")
+            except (TypeError, ValueError):
+                meta = {}
+            path = meta.get("worker_output_path") if isinstance(meta, dict) else None
+            if path or row["storage_path"]:
+                result[path or row["storage_path"]] = row["output_id"]
+        return result
+
+    def find_audiobook_output(self, job_id: int, storage_path: str, connection: Any) -> OutputArtifactRow | None:
+        """A job-allocated path also identifies active pre-idempotency-key outputs."""
+        records = self.backend.execute(
+            "SELECT id FROM outputs WHERE user_id = ? AND job_id = ? AND storage_path = ? AND deleted = 0 LIMIT 2",
+            (self.user_id, job_id, storage_path), connection=connection,
+        ).rows
+        if len(records) > 1:
+            raise AudiobookProjectOwnershipConflict("ambiguous historical audiobook output")
+        return self.get_output_artifact(records[0]["id"], connection=connection) if records else None
 
     def rename_output_artifact(self, output_id: int, new_title: str, new_storage_path: str | None = None) -> CollectionsDatabase.OutputArtifactRow:
         fields = ["title = ?"]
@@ -6445,12 +7051,13 @@ class CollectionsDatabase:
     ) -> AudiobookProjectRow:
         now = _utcnow_iso()
         q = (
-            "INSERT INTO audiobook_projects (user_id, project_id, title, source_ref, status, settings_json, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO audiobook_projects (user_id, project_id, settings_project_key, title, source_ref, status, "
+            "settings_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         params = (
             self.user_id,
             project_id,
+            _project_alias_key(_settings_project_id(settings_json)),
             title,
             source_ref,
             status,
@@ -6475,11 +7082,21 @@ class CollectionsDatabase:
         return AudiobookProjectRow(**row)
 
     def get_audiobook_project_by_project_id(self, project_id: str) -> AudiobookProjectRow:
+        """Prefer a persisted external ID, then the newest matching settings alias for this owner."""
         q = (
             "SELECT id, user_id, project_id, title, source_ref, status, settings_json, created_at, updated_at "
-            "FROM audiobook_projects WHERE user_id = ? AND project_id = ?"
+            "FROM audiobook_projects WHERE user_id = ? AND project_id = ? ORDER BY created_at DESC, id DESC LIMIT 1"
         )
         row = self.backend.execute(q, (self.user_id, project_id)).first
+        if not row and project_id:
+            row = self.backend.execute(
+                "SELECT id, user_id, project_id, title, source_ref, status, settings_json, created_at, updated_at "
+                "FROM audiobook_projects WHERE user_id = ? AND settings_project_key = ? "
+                "ORDER BY created_at DESC, id DESC LIMIT 1",
+                (self.user_id, _project_alias_key(project_id)),
+            ).first
+            if row and _settings_project_id(row["settings_json"]) != project_id:
+                raise KeyError("audiobook_project_not_found")
         if not row:
             raise KeyError("audiobook_project_not_found")
         return AudiobookProjectRow(**row)
@@ -6514,8 +7131,8 @@ class CollectionsDatabase:
         fields = ["status = ?", "updated_at = ?"]
         params: list[Any] = [status, _utcnow_iso()]
         if settings_json is not None:
-            fields.extend(("settings_json = ?", "project_id_checked_at = NULL"))
-            params.append(settings_json)
+            fields.extend(("settings_json = ?", "settings_project_key = ?", "project_id_checked_at = NULL"))
+            params.extend((settings_json, _project_alias_key(_settings_project_id(settings_json))))
         params.extend([project_id, self.user_id])
         q = f"UPDATE audiobook_projects SET {', '.join(fields)} WHERE id = ? AND user_id = ?"  # nosec B608
         res = self.backend.execute(q, tuple(params))
@@ -6534,7 +7151,15 @@ class CollectionsDatabase:
         voice_profile_id: str | None,
         speed: float | None,
         metadata_json: str | None,
+        reuse_existing: bool = False,
     ) -> AudiobookChapterRow:
+        if reuse_existing:
+            existing = self.backend.execute(
+                "SELECT id FROM audiobook_chapters WHERE project_id = ? AND chapter_index = ?",
+                (project_id, chapter_index),
+            ).first
+            if existing:
+                return self.get_audiobook_chapter(existing["id"])
         q = (
             "INSERT INTO audiobook_chapters (project_id, chapter_index, title, start_offset, end_offset, "
             "voice_profile_id, speed, metadata_json) "
@@ -6588,6 +7213,7 @@ class CollectionsDatabase:
         format_: str,
         output_id: int,
         metadata_json: str | None,
+        connection: Any | None = None,
     ) -> AudiobookArtifactRow:
         q = (
             "INSERT INTO audiobook_artifacts (project_id, artifact_type, format, output_id, metadata_json) "
@@ -6600,18 +7226,18 @@ class CollectionsDatabase:
             output_id,
             metadata_json,
         )
-        res = self._execute_insert(q, params)
+        res = self._execute_insert(q, params, connection=connection)
         artifact_id = self._extract_lastrowid(res)
         if artifact_id is None:
             raise DatabaseError("audiobook_artifact_insert_failed")
-        return self.get_audiobook_artifact(artifact_id)
+        return self.get_audiobook_artifact(artifact_id, connection=connection)
 
-    def get_audiobook_artifact(self, artifact_id: int) -> AudiobookArtifactRow:
+    def get_audiobook_artifact(self, artifact_id: int, *, connection: Any | None = None) -> AudiobookArtifactRow:
         q = (
             "SELECT id, project_id, artifact_type, format, output_id, metadata_json "
             "FROM audiobook_artifacts WHERE id = ?"
         )
-        row = self.backend.execute(q, (artifact_id,)).first
+        row = self.backend.execute(q, (artifact_id,), connection=connection).first
         if not row:
             raise KeyError("audiobook_artifact_not_found")
         return AudiobookArtifactRow(**row)
@@ -6738,12 +7364,15 @@ class CollectionsDatabase:
         project_row_id: int,
         include_archived: bool = False,
         connection: Any | None = None,
+        for_update: bool = False,
     ) -> AudioStudioProjectRow:
         q = (
             "SELECT id, user_id, project_id, title, workflow, status, settings_json, current_revision_id, "
             "created_at, updated_at, archived_at, deleted, deleted_at, retention_until "
             "FROM audio_studio_projects WHERE id = ? AND user_id = ? AND deleted = ?"
         )
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            q += " FOR UPDATE"
         row = self.backend.execute(
             q,
             (
@@ -6938,11 +7567,14 @@ class CollectionsDatabase:
         )
 
     def get_audio_studio_revision(self, revision_id: str) -> AudioStudioRevisionRow:
+        return self._get_audio_studio_revision(revision_id)
+
+    def _get_audio_studio_revision(self, revision_id: str, *, connection: Any = None) -> AudioStudioRevisionRow:
         row = self.backend.execute(
             "SELECT revision_id, project_row_id, user_id, parent_revision_id, mutation_kind, resource_kind, "
             "resource_id, content_hash, payload_json, created_at "
             "FROM audio_studio_project_revisions WHERE revision_id = ? AND user_id = ?",
-            (revision_id, self.user_id),
+            (revision_id, self.user_id), connection=connection,
         ).first
         if not row:
             raise KeyError("audio_studio_revision_not_found")
@@ -7310,6 +7942,708 @@ class CollectionsDatabase:
             ),
         ).first
 
+    def _section_audio_snapshot(
+        self, project_row_id: int, section_id: str, connection: Any, *, for_update: bool = False,
+    ) -> AudioStudioSectionAudioSnapshot:
+        project = self._get_audio_studio_project(
+            project_row_id=project_row_id, include_archived=True, connection=connection, for_update=for_update,
+        )
+        if project.archived_at is not None and self._section_audio_purged(project.id, connection):
+            raise AudioStudioSectionAudioPurged()
+        active = self._coerce_bool_flag(False, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+        row = self.backend.execute(
+            "SELECT a.audio_state_version, a.edit_revision_id, a.ready_artifact_id "
+            "FROM audio_studio_sections s LEFT JOIN audio_studio_section_audio a "
+            "ON a.project_row_id = s.project_row_id AND a.section_id = s.section_id AND a.user_id = ? "
+            "WHERE s.project_row_id = ? AND s.section_id = ? AND s.deleted = ? AND s.archived_at IS NULL",
+            (project.user_id, project.id, section_id, active), connection=connection,
+        ).first
+        if row is None or project.workflow not in {"narration", "podcast", "briefing"}:
+            raise KeyError("audio_studio_section_not_found")
+        head = AudioStudioSectionAudioHead(**row) if row["audio_state_version"] is not None else AudioStudioSectionAudioHead()
+        return AudioStudioSectionAudioSnapshot(project, section_id, head)
+
+    def get_audio_studio_section_audio_snapshot(
+        self, project_row_id: int, section_id: str,
+    ) -> AudioStudioSectionAudioSnapshot:
+        """Read the owned section, including a version-zero head on older projects."""
+        with self._read_snapshot() as conn:
+            return self._section_audio_snapshot(project_row_id, section_id, conn)
+
+    @staticmethod
+    def _section_receipt_namespace(project_row_id: int, section_id: str, operation: str) -> str:
+        return f"section_audio:{project_row_id}:{section_id}:{operation}"
+
+    def read_audio_studio_section_edit(
+        self, project_row_id: int, section_id: str, operation: str | None = None, request_key: str | None = None,
+    ) -> AudioStudioStoredSectionEdit:
+        """Get current edit and requested receipt under the same owner snapshot."""
+        with self._read_snapshot() as conn:
+            section = self._section_audio_snapshot(project_row_id, section_id, conn)
+            revision = self._get_audio_studio_revision(
+                section.head.edit_revision_id, connection=conn,
+            ) if section.head.edit_revision_id is not None else None
+            receipt = self._get_audio_studio_idempotency_record(
+                self._section_receipt_namespace(project_row_id, section_id, operation), request_key, connection=conn,
+            ) if operation is not None and request_key is not None else None
+            if receipt is not None and receipt.project_row_id != project_row_id:
+                raise ValueError("audio_studio_idempotency_conflict")
+            return AudioStudioStoredSectionEdit(section, revision, receipt)
+
+    def _section_transaction_receipt(
+        self, snapshot: AudioStudioSectionAudioSnapshot, operation: str, key: str, request_hash: str, connection: Any,
+    ) -> dict[str, Any] | None:
+        receipt = self._get_audio_studio_idempotency_record(
+            self._section_receipt_namespace(snapshot.project.id, snapshot.section_id, operation), key,
+            connection=connection,
+        )
+        if receipt is None:
+            return None
+        if receipt.request_hash != request_hash or receipt.project_row_id != snapshot.project.id:
+            raise ValueError("audio_studio_idempotency_conflict")
+        response: dict[str, Any] = json.loads(receipt.response_json)
+        return response
+
+    def _commit_section_response(
+        self, snapshot: AudioStudioSectionAudioSnapshot, operation: str, key: str, request_hash: str,
+        result: dict[str, Any], connection: Any,
+    ) -> dict[str, Any]:
+        return json.loads(self._insert_audio_studio_receipt(
+            self._section_receipt_namespace(snapshot.project.id, snapshot.section_id, operation), key,
+            snapshot.project.id, request_hash, json.dumps(result, sort_keys=True), _utcnow_iso(), connection,
+        ).response_json)
+
+    def _section_source_artifact(
+        self, snapshot: AudioStudioSectionAudioSnapshot, artifact_id: str, connection: Any,
+    ) -> AudioStudioArtifactRow:
+        artifact = self._section_artifact(snapshot.project.id, artifact_id, connection)
+        require_audio_studio_section_source(artifact, snapshot.section_id)
+        return artifact
+
+    def _promote_section_stage(
+        self, snapshot: AudioStudioSectionAudioSnapshot, stage_id: str, revision_id: str,
+        artifact_type: str, now: str, connection: Any, *, derived_from_artifact_id: str | None = None,
+    ) -> AudioStudioArtifactRow:
+        stage = self._get_section_stage(
+            snapshot.project.id, snapshot.section_id, stage_id, connection=connection, for_update=True,
+        )
+        if stage.state == "promoted":
+            if stage.artifact_id is None:
+                raise ValueError("section_audio_stage_not_uploaded")
+            artifact = self._section_artifact(snapshot.project.id, stage.artifact_id, connection)
+            if artifact.artifact_type == artifact_type and (
+                artifact_type == "section_audio_source" or artifact.source_revision_id == revision_id
+            ):
+                return artifact
+            raise ValueError("section_audio_stage_changed")
+        if stage.state in {"retired", "expired"} or stage.expires_at <= now:
+            raise ValueError("section_audio_stage_expired")
+        if stage.state != "uploaded" or not stage.wav_info_json:
+            raise ValueError("section_audio_stage_not_uploaded")
+        path = DatabasePaths.resolve_audio_studio_section_audio_dir(snapshot.project.user_id) / f"{stage.stage_id}.wav"
+        if path.is_symlink() or not path.is_file() or path.stat().st_size != stage.byte_length:
+            raise ValueError("section_audio_artifact_changed")
+        artifact_id = f"art_{stage.stage_id}"
+        metadata = {"wav_info": json.loads(stage.wav_info_json)}
+        if derived_from_artifact_id is not None:
+            metadata["derived_from_artifact_id"] = derived_from_artifact_id
+        artifact = self._insert_audio_studio_artifact(
+            project_row_id=snapshot.project.id, artifact_id=artifact_id, artifact_type=artifact_type,
+            provider=None, output_id=None, storage_path=path.name, mime_type="audio/wav", size_bytes=stage.byte_length,
+            source_resource_kind="section", source_resource_id=snapshot.section_id, source_revision_id=revision_id,
+            content_hash=stage.sha256, metadata_json=json.dumps(metadata, sort_keys=True), connection=connection,
+        )
+        self.backend.execute(
+            "UPDATE audio_studio_section_audio_stages SET state = 'promoted', artifact_id = ? "
+            "WHERE stage_id = ? AND user_id = ?",
+            (artifact_id, stage_id, self.user_id), connection=connection,
+        )
+        return artifact
+
+    def _pin_section_generated_sources(
+        self, project_row_id: int, hashes: dict[str, str], connection: Any,
+    ) -> None:
+        if hashes:
+            # Generated takes keep their original storage and accounting.
+            placeholders = ", ".join("?" for _ in hashes)
+            self.backend.execute(
+                "INSERT INTO audio_studio_section_source_pins (project_row_id, artifact_id, user_id) "
+                "SELECT project_row_id, artifact_id, ? FROM audio_studio_artifacts "  # nosec B608
+                f"WHERE project_row_id = ? AND artifact_type = 'generated_audio' AND artifact_id IN ({placeholders}) "
+                "ON CONFLICT(project_row_id, artifact_id) DO NOTHING",
+                (self.user_id, project_row_id, *hashes), connection=connection,
+            )
+
+    def save_audio_studio_section_edit(
+        self,
+        *,
+        project_row_id: int,
+        section_id: str,
+        edit_id: str,
+        expected_version: int,
+        request_key: str,
+        request_hash: str,
+        prepare_manifest: _PrepareSectionManifest,
+    ) -> dict[str, Any]:
+        """Promote sources, store the immutable edit, advance its head and commit its receipt."""
+        from hashlib import sha256
+
+        with self.transaction() as conn:
+            snapshot = self._section_audio_snapshot(project_row_id, section_id, conn, for_update=True)
+            replay = self._section_transaction_receipt(snapshot, "save_edit", request_key, request_hash, conn)
+            if replay is not None:
+                return replay
+            self._require_live_section_audio(snapshot)
+            if snapshot.head.audio_state_version != expected_version:
+                raise ValueError("section_audio_stale_version")
+            now = _utcnow_iso()
+
+            def stage(stage_id: str) -> AudioStudioSectionStageRow:
+                return self._get_section_stage(
+                    project_row_id, section_id, stage_id, connection=conn, for_update=True,
+                )
+
+            def source(artifact_id: str) -> AudioStudioArtifactRow:
+                return self._section_source_artifact(snapshot, artifact_id, conn)
+
+            def promote(stage_id: str, original_id: str | None) -> AudioStudioArtifactRow:
+                return self._promote_section_stage(
+                    snapshot, stage_id, edit_id, "section_audio_source", now, conn, derived_from_artifact_id=original_id,
+                )
+
+            manifest, hashes, sources, frames = prepare_manifest(stage, source, promote, now)
+            payload = {
+                "manifest": manifest, "source_hashes": hashes, "sources": sources, "frames": frames,
+                "observed_project_revision_id": snapshot.project.current_revision_id,
+            }
+            payload_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+            self._insert_audio_studio_revision(
+                project_row_id=project_row_id, revision_id=edit_id, parent_revision_id=snapshot.head.edit_revision_id,
+                mutation_kind="section_audio.save", resource_kind="section", resource_id=section_id,
+                content_hash=sha256(payload_json.encode()).hexdigest(), payload_json=payload_json, connection=conn,
+            )
+            version = expected_version + 1
+            self.backend.execute(
+                "INSERT INTO audio_studio_section_audio "
+                "(project_row_id, section_id, user_id, audio_state_version, edit_revision_id) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(project_row_id, section_id) DO UPDATE SET "
+                "audio_state_version = excluded.audio_state_version, edit_revision_id = excluded.edit_revision_id",
+                (project_row_id, section_id, snapshot.project.user_id, version, edit_id), connection=conn,
+            )
+            self._pin_section_generated_sources(project_row_id, hashes, conn)
+            return self._commit_section_response(snapshot, "save_edit", request_key, request_hash, {
+                "edit_id": edit_id, "audio_state_version": version, "manifest": manifest,
+            }, conn)
+
+    def publish_audio_studio_section_mix(
+        self, *, project_row_id: int, section_id: str, edit_id: str, stage_id: str,
+        request_key: str, request_hash: str, format_artifact: Callable[[AudioStudioArtifactRow], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Bind an exact-format mix to the locked current edit."""
+        with self.transaction() as conn:
+            snapshot = self._section_audio_snapshot(project_row_id, section_id, conn, for_update=True)
+            replay = self._section_transaction_receipt(snapshot, "publish_mix", request_key, request_hash, conn)
+            if replay is not None:
+                return replay
+            self._require_live_section_audio(snapshot)
+            if snapshot.head.edit_revision_id != edit_id:
+                raise ValueError("section_audio_stale_edit")
+            revision = self._get_audio_studio_revision(edit_id, connection=conn)
+            frames = json.loads(revision.payload_json)["frames"]
+            stage = self._get_section_stage(project_row_id, section_id, stage_id, connection=conn, for_update=True)
+            now = _utcnow_iso()
+            if stage.state != "promoted" and (stage.state in {"expired", "retired"} or stage.expires_at <= now):
+                raise ValueError("section_audio_stage_expired")
+            if not stage.wav_info_json:
+                raise ValueError("section_audio_stage_not_uploaded")
+            wav = json.loads(stage.wav_info_json)
+            if stage.derived_from_json or frames < 1 or (
+                wav["sample_rate_hz"], wav["channels"], wav["sample_width_bytes"], wav["frames"],
+            ) != (48_000, 2, 2, frames):
+                raise ValueError("section_audio_invalid_mix")
+            artifact = self._promote_section_stage(snapshot, stage_id, edit_id, "section_audio_mix", now, conn)
+            return self._commit_section_response(
+                snapshot, "publish_mix", request_key, request_hash, format_artifact(artifact), conn,
+            )
+
+    def _ready_audio_artifact(
+        self, project_row_id: int, section_id: str, artifact_id: str, connection: Any,
+    ) -> AudioStudioArtifactRow:
+        artifact = self._section_artifact(project_row_id, artifact_id, connection)
+        if artifact.source_resource_id != section_id or not _is_ready_audio_metadata(artifact):
+            raise KeyError("section_audio_ready_source_not_found")
+        if artifact.artifact_type == "section_audio_mix":
+            if artifact.source_revision_id is None:
+                raise KeyError("section_audio_ready_source_not_found")
+            revision = self._get_audio_studio_revision(artifact.source_revision_id, connection=connection)
+            if (
+                revision.project_row_id != project_row_id
+                or revision.resource_kind != "section"
+                or revision.resource_id != section_id
+                or revision.mutation_kind != "section_audio.save"
+            ):
+                raise KeyError("section_audio_ready_source_not_found")
+        return artifact
+
+    def change_audio_studio_section_ready(
+        self, *, project_row_id: int, section_id: str, artifact_id: str | None, expected_version: int,
+        request_key: str, request_hash: str, allow_new_project: bool,
+    ) -> dict[str, Any]:
+        """Set an explicit Ready pointer and its receipt under the section write guard."""
+        with self.transaction() as conn:
+            snapshot = self._section_audio_snapshot(project_row_id, section_id, conn, for_update=True)
+            replay = self._section_transaction_receipt(snapshot, "change_ready", request_key, request_hash, conn)
+            if replay is not None:
+                return replay
+            self._require_live_section_audio(snapshot)
+            if not allow_new_project and not self._has_audio_studio_section_audio(project_row_id, conn):
+                raise KeyError("section_audio_ready_disabled")
+            if snapshot.head.audio_state_version != expected_version:
+                raise ValueError("section_audio_stale_version")
+            if artifact_id is not None:
+                artifact = self._ready_audio_artifact(project_row_id, section_id, artifact_id, conn)
+                if artifact.artifact_type == "generated_audio":
+                    self._pin_section_generated_sources(project_row_id, {artifact_id: artifact.content_hash}, conn)
+            version = expected_version + 1
+            self.backend.execute(
+                "INSERT INTO audio_studio_section_audio "
+                "(project_row_id, section_id, user_id, audio_state_version, ready_artifact_id) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(project_row_id, section_id) DO UPDATE SET "
+                "audio_state_version = excluded.audio_state_version, ready_artifact_id = excluded.ready_artifact_id",
+                (project_row_id, section_id, self.user_id, version, artifact_id), connection=conn,
+            )
+            return self._commit_section_response(snapshot, "change_ready", request_key, request_hash, {
+                "audio_state_version": version, "ready_artifact_id": artifact_id, "edit_id": snapshot.head.edit_revision_id,
+            }, conn)
+
+    def get_audio_studio_ready_snapshot(
+        self, project_row_id: int, *, allow_new_project: bool,
+    ) -> tuple[AudioStudioProjectRow, list[AudioStudioReadySection]]:
+        """Read the ordered section and Ready inputs from one consistent owner snapshot."""
+        with self._read_snapshot() as conn:
+            project = self._get_audio_studio_project(project_row_id=project_row_id, connection=conn)
+            if project.workflow not in {"narration", "podcast", "briefing"} or (
+                not allow_new_project and not self._has_audio_studio_section_audio(project_row_id, conn)
+            ):
+                raise KeyError("section_audio_ready_disabled")
+            active = self._coerce_bool_flag(False, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+            rows = self.backend.execute(
+                "SELECT s.*, a.audio_state_version, a.edit_revision_id, a.ready_artifact_id "
+                "FROM audio_studio_sections s LEFT JOIN audio_studio_section_audio a "
+                "ON a.project_row_id = s.project_row_id AND a.section_id = s.section_id AND a.user_id = ? "
+                "WHERE s.project_row_id = ? AND s.deleted = ? AND s.archived_at IS NULL "
+                "ORDER BY s.order_index, s.section_id",
+                (self.user_id, project_row_id, active), connection=conn,
+            ).rows
+            review = []
+            for row in rows:
+                head = AudioStudioSectionAudioHead(
+                    row.pop("audio_state_version") or 0, row.pop("edit_revision_id"), row.pop("ready_artifact_id"),
+                )
+                section = AudioStudioSectionRow(**row)
+                ready = None
+                if head.ready_artifact_id:
+                    with contextlib.suppress(KeyError):
+                        ready = self._ready_audio_artifact(project_row_id, section.section_id, head.ready_artifact_id, conn)
+                review.append(AudioStudioReadySection(section, head, ready))
+            return project, review
+
+    def _has_audio_studio_section_audio(self, project_row_id: int, connection: Any = None) -> bool:
+        return self.backend.execute(
+            "SELECT 1 FROM audio_studio_section_audio WHERE project_row_id = ? AND user_id = ? LIMIT 1",
+            (project_row_id, self.user_id), connection=connection,
+        ).first is not None
+
+    def has_audio_studio_section_audio(self, project_row_id: int) -> bool:
+        """Check whether the owned project has retained section edits or audio."""
+        self.get_audio_studio_project(project_row_id, include_archived=True)
+        return self._has_audio_studio_section_audio(project_row_id)
+
+    def _section_audio_purged(self, project_row_id: int, connection: Any = None) -> bool:
+        receipt = self._get_audio_studio_idempotency_record(
+            "section_audio_purge", str(project_row_id), connection=connection,
+        )
+        return receipt is not None and receipt.project_row_id == project_row_id
+
+    def is_audio_studio_section_audio_purged(self, project_row_id: int) -> bool:
+        """Report if the owned archived project retired its pilot audio."""
+        self.get_audio_studio_project(project_row_id, include_archived=True)
+        return self._section_audio_purged(project_row_id)
+
+    def _archived_section_audio_allocations(self, project: AudioStudioProjectRow, conn: Any) -> AudioStudioSectionAudioPurge:
+        if project.archived_at is None:
+            raise ValueError("audio_studio_project_not_archived")
+        args = (project.id, self.user_id)
+        stages = self.backend.execute(
+            "SELECT * FROM audio_studio_section_audio_stages WHERE project_row_id = ? AND user_id = ? "
+            "AND state <> 'expired' ORDER BY stage_id", args, connection=conn,
+        ).rows
+        exports = self.backend.execute(
+            "SELECT * FROM audio_studio_ready_export_attempts WHERE project_row_id = ? AND user_id = ? "
+            "AND state <> 'expired' ORDER BY attempt_id", args, connection=conn,
+        ).rows
+        active = self._coerce_bool_flag(False, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+        artifacts = self.backend.execute(
+            "SELECT COUNT(*) AS count FROM audio_studio_artifacts WHERE project_row_id = ? AND deleted = ? "
+            "AND artifact_type IN ('section_audio_source', 'section_audio_mix', 'ready_export_wav')",
+            (project.id, active), connection=conn,
+        ).first
+        if artifacts is None:
+            raise RuntimeError("Section artifact count unavailable")
+        return AudioStudioSectionAudioPurge(
+            int(artifacts["count"]),
+            [AudioStudioSectionStageRow(**row) for row in stages],
+            [AudioStudioReadyExportAttemptRow(**row) for row in exports],
+        )
+
+    def inspect_archived_audio_studio_section_audio(self, project_id: str) -> AudioStudioSectionAudioPurge:
+        """List one archived project's pending pilot allocations from a consistent snapshot."""
+        owned = self.get_audio_studio_project_by_project_id(project_id, include_archived=True)
+        with self._read_snapshot() as conn:
+            project = self._get_audio_studio_project(project_row_id=owned.id, include_archived=True, connection=conn)
+            return self._archived_section_audio_allocations(project, conn)
+
+    def retire_archived_audio_studio_section_audio(self, project_id: str) -> AudioStudioSectionAudioPurge:
+        """Tombstone pilot state and retain the original quota identities for cleanup."""
+        owned = self.get_audio_studio_project_by_project_id(project_id, include_archived=True)
+        with self.transaction() as conn:
+            project = self._get_audio_studio_project(
+                project_row_id=owned.id, include_archived=True, connection=conn, for_update=True,
+            )
+            previous = self._archived_section_audio_allocations(project, conn)
+            now = _utcnow_iso()
+            self._insert_audio_studio_receipt(
+                "section_audio_purge", str(project.id), project.id, "archived", "{}", now, conn,
+            )
+            args = (project.id, self.user_id)
+            self.backend.execute(
+                "UPDATE audio_studio_section_audio_stages SET state = 'retired' "
+                "WHERE project_row_id = ? AND user_id = ? AND state <> 'expired'", args, connection=conn,
+            )
+            self.backend.execute(
+                "UPDATE audio_studio_ready_export_attempts SET state = 'retired' "
+                "WHERE project_row_id = ? AND user_id = ? AND state <> 'expired'", args, connection=conn,
+            )
+            deleted = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+            self.backend.execute(
+                "UPDATE audio_studio_artifacts SET deleted = ?, deleted_at = ?, storage_path = NULL, metadata_json = '{}' "
+                "WHERE project_row_id = ? AND artifact_type IN ('section_audio_source', 'section_audio_mix', 'ready_export_wav') "
+                "AND deleted_at IS NULL",
+                (deleted, now, project.id), connection=conn,
+            )
+            self.backend.execute(
+                "DELETE FROM audio_studio_section_source_pins WHERE project_row_id = ? AND user_id = ?",
+                args, connection=conn,
+            )
+            self.backend.execute(
+                "DELETE FROM audio_studio_section_audio WHERE project_row_id = ? AND user_id = ?",
+                args, connection=conn,
+            )
+            self.backend.execute(
+                "DELETE FROM audio_studio_project_revisions WHERE project_row_id = ? AND user_id = ? "
+                "AND mutation_kind = 'section_audio.save'", args, connection=conn,
+            )
+            self.backend.execute(
+                "UPDATE audio_studio_idempotency_keys SET response_json = '{}', updated_at = ? "
+                "WHERE project_row_id = ? AND user_id = ? AND (namespace LIKE ? OR namespace = 'ready_export_output')",
+                (now, *args, f"section_audio:{project.id}:%"), connection=conn,
+            )
+            return previous
+
+    def begin_audio_studio_ready_export_attempt(
+        self, *, project_row_id: int, attempt_id: str, user_uuid: str, job_uuid: str, expires_at: str,
+    ) -> AudioStudioReadyExportAttemptRow:
+        """Register recoverable private files before reserving or writing bytes."""
+        if not re.fullmatch(r"[0-9a-f]{32}", attempt_id) or expires_at <= _utcnow_iso():
+            raise ValueError("ready_export_invalid_attempt")
+        with self.transaction() as conn:
+            self._get_audio_studio_project(project_row_id=project_row_id, connection=conn, for_update=True)
+            self.backend.execute(
+                "INSERT INTO audio_studio_ready_export_attempts "
+                "(attempt_id, project_row_id, user_id, user_uuid, job_uuid, expires_at, state) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'active')",
+                (attempt_id, project_row_id, self.user_id, user_uuid, job_uuid, expires_at), connection=conn,
+            )
+        return AudioStudioReadyExportAttemptRow(
+            attempt_id, project_row_id, self.user_id, user_uuid, job_uuid, expires_at, "active",
+        )
+
+    def _ready_export_attempt(
+        self, attempt_id: str, connection: Any, *, for_update: bool = False,
+    ) -> AudioStudioReadyExportAttemptRow:
+        query = "SELECT * FROM audio_studio_ready_export_attempts WHERE attempt_id = ? AND user_id = ?"
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        row = self.backend.execute(query, (attempt_id, self.user_id), connection=connection).first
+        if row is None:
+            raise KeyError("ready_export_attempt_not_found")
+        return AudioStudioReadyExportAttemptRow(**row)
+
+    def _ready_export_result(
+        self, project_row_id: int, job_uuid: str, connection: Any, *, review_id: str | None = None,
+    ) -> AudioStudioArtifactRow | None:
+        receipt = self._get_audio_studio_idempotency_record("ready_export_output", job_uuid, connection=connection)
+        if receipt is None:
+            return None
+        if receipt.project_row_id != project_row_id:
+            raise KeyError("ready_export_output_not_found")
+        if review_id is not None and receipt.request_hash != review_id:
+            raise ValueError("ready_export_artifact_changed")
+        artifact_id = json.loads(receipt.response_json).get("artifact_id")
+        if not artifact_id:
+            raise KeyError("ready_export_output_not_found")
+        artifact = self._section_artifact(project_row_id, artifact_id, connection)
+        if artifact.artifact_type != "ready_export_wav" or artifact.archived_at is not None:
+            raise KeyError("ready_export_output_not_found")
+        return artifact
+
+    def get_audio_studio_ready_export_result(
+        self, *, project_row_id: int, job_uuid: str, review_id: str | None = None,
+    ) -> AudioStudioArtifactRow | None:
+        """Resolve an owned Job's published file while its artifact is retained."""
+        with self._read_snapshot() as conn:
+            self._get_audio_studio_project(project_row_id=project_row_id, include_archived=True, connection=conn)
+            return self._ready_export_result(project_row_id, job_uuid, conn, review_id=review_id)
+
+    def publish_audio_studio_ready_export(
+        self, *, attempt: AudioStudioReadyExportAttemptRow, target_revision_id: str, review_id: str,
+        size_bytes: int, content_hash: str, metadata_json: str,
+    ) -> AudioStudioArtifactRow:
+        """Publish one assembled file and its Job receipt under the live project lock."""
+        with self.transaction() as conn:
+            project = self._get_audio_studio_project(
+                project_row_id=attempt.project_row_id, include_archived=True, connection=conn, for_update=True,
+            )
+            existing = self._ready_export_result(project.id, attempt.job_uuid, conn, review_id=review_id)
+            if existing is not None:
+                return existing
+            if project.archived_at is not None:
+                raise KeyError("audio_studio_project_not_found")
+            stored = self._ready_export_attempt(attempt.attempt_id, conn, for_update=True)
+            now = _utcnow_iso()
+            if stored != attempt or stored.state != "active" or stored.expires_at <= now:
+                raise ValueError("ready_export_attempt_inactive")
+            revision = self._get_audio_studio_revision(target_revision_id, connection=conn)
+            if revision.project_row_id != project.id:
+                raise KeyError("audio_studio_revision_not_found")
+            name = f"{stored.attempt_id}.wav"
+            path = DatabasePaths.resolve_audio_studio_section_audio_dir(project.user_id) / name
+            if path.is_symlink() or not path.is_file() or path.stat().st_size != size_bytes:
+                raise ValueError("ready_export_artifact_changed")
+            artifact = self._insert_audio_studio_artifact(
+                project_row_id=project.id, artifact_id=f"art_{stored.attempt_id}", artifact_type="ready_export_wav",
+                provider=None, output_id=None, storage_path=name, mime_type="audio/wav", size_bytes=size_bytes,
+                source_resource_kind="export", source_resource_id=stored.job_uuid, source_revision_id=target_revision_id,
+                content_hash=content_hash, metadata_json=metadata_json, connection=conn,
+            )
+            self.backend.execute(
+                "UPDATE audio_studio_ready_export_attempts SET state = 'published' WHERE attempt_id = ? AND user_id = ?",
+                (stored.attempt_id, self.user_id), connection=conn,
+            )
+            self._insert_audio_studio_receipt(
+                "ready_export_output", stored.job_uuid, project.id, review_id,
+                json.dumps({"artifact_id": artifact.artifact_id}), now, conn,
+            )
+            return artifact
+
+    def list_unpublished_audio_studio_ready_export_attempts(
+        self, *, project_row_id: int, job_uuid: str,
+    ) -> list[AudioStudioReadyExportAttemptRow]:
+        """Find unsettled attempts for the exact owned Job while its worker guard is held."""
+        rows = self.backend.execute(
+            "SELECT * FROM audio_studio_ready_export_attempts WHERE project_row_id = ? AND user_id = ? "
+            "AND job_uuid = ? AND state IN ('active', 'retired')",
+            (project_row_id, self.user_id, job_uuid),
+        ).rows
+        return [AudioStudioReadyExportAttemptRow(**row) for row in rows]
+
+    def list_expired_audio_studio_ready_export_attempts(
+        self, now: str, *, limit: int = 100,
+    ) -> list[AudioStudioReadyExportAttemptRow]:
+        """Find unconfirmed files and unreleased scratch charges for this owner."""
+        rows = self.backend.execute(
+            "SELECT * FROM audio_studio_ready_export_attempts WHERE user_id = ? "
+            "AND (state IN ('retired', 'published') OR (state = 'active' AND expires_at <= ?)) "
+            "ORDER BY expires_at, attempt_id LIMIT ?",
+            (self.user_id, now, limit),
+        ).rows
+        return [AudioStudioReadyExportAttemptRow(**row) for row in rows]
+
+    def retire_audio_studio_ready_export_attempt(
+        self, attempt: AudioStudioReadyExportAttemptRow,
+    ) -> AudioStudioReadyExportAttemptRow:
+        """Prevent an abandoned attempt from publishing before removing its files."""
+        with self.transaction() as conn:
+            self.backend.execute(
+                "UPDATE audio_studio_ready_export_attempts SET state = 'retired' "
+                "WHERE attempt_id = ? AND user_id = ? AND state = 'active'",
+                (attempt.attempt_id, self.user_id), connection=conn,
+            )
+            return self._ready_export_attempt(attempt.attempt_id, conn)
+
+    def settle_audio_studio_ready_export_attempt(self, attempt: AudioStudioReadyExportAttemptRow) -> None:
+        """Finalize cleanup after file deletion and quota release succeed."""
+        self.backend.execute(
+            "UPDATE audio_studio_ready_export_attempts "
+            "SET state = CASE WHEN state = 'published' THEN 'published_clean' ELSE 'expired' END "
+            "WHERE attempt_id = ? AND user_id = ? AND state = ? AND state IN ('published', 'retired')",
+            (attempt.attempt_id, self.user_id, attempt.state),
+        )
+
+    def begin_audio_studio_section_stage(
+        self,
+        *,
+        project_row_id: int,
+        section_id: str,
+        stage_id: str,
+        user_uuid: str,
+        request_key: str,
+        byte_length: int,
+        sha256: str,
+        derived_from_json: str | None,
+        expires_at: str,
+        now: str,
+        owner_budget: int,
+    ) -> AudioStudioSectionStageRow:
+        """Serialize stage intents per owner before calling the quota authority."""
+        with self.transaction() as conn:
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                self.backend.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                    ("audio-studio-stage-owner:" + self.user_id,), connection=conn,
+                )
+            snapshot = self._section_audio_snapshot(project_row_id, section_id, conn, for_update=True)
+            row = self.backend.execute(
+                "SELECT * FROM audio_studio_section_audio_stages "
+                "WHERE user_id = ? AND project_row_id = ? AND section_id = ? AND request_key = ?",
+                (self.user_id, project_row_id, section_id, request_key), connection=conn,
+            ).first
+            if row:
+                before = (row["user_uuid"], row["byte_length"], row["sha256"], row["derived_from_json"])
+                if before != (user_uuid, byte_length, sha256, derived_from_json):
+                    raise ValueError("audio_studio_idempotency_conflict")
+                if row["state"] == "promoted" or (row["state"] == "uploaded" and row["expires_at"] > now):
+                    return AudioStudioSectionStageRow(**row)
+                if row["state"] in {"retired", "expired"} or row["expires_at"] <= now:
+                    raise ValueError("section_audio_stage_expired")
+                self._require_live_section_audio(snapshot)
+                return AudioStudioSectionStageRow(**row)
+            self._require_live_section_audio(snapshot)
+            if derived_from_json is not None:
+                original = json.loads(derived_from_json)
+                if "artifact_id" in original:
+                    self._section_source_artifact(snapshot, original["artifact_id"], conn)
+                else:
+                    source = self._get_section_stage(project_row_id, section_id, original["stage_id"], connection=conn)
+                    if source.state != "promoted" and (
+                        source.state in {"retired", "expired"} or source.expires_at <= now
+                    ):
+                        raise ValueError("section_audio_stage_expired")
+                    if source.state not in {"uploaded", "promoted"}:
+                        raise ValueError("section_audio_stage_not_uploaded")
+            used = self.backend.execute(
+                "SELECT COALESCE(SUM(byte_length), 0) AS used FROM audio_studio_section_audio_stages "
+                "WHERE user_id = ? AND (state IN ('pending','reserved','uploaded') "
+                "OR (state = 'retired' AND artifact_id IS NULL))",
+                (self.user_id,), connection=conn,
+            ).first
+            if used is None:
+                raise RuntimeError("Section staging usage unavailable")
+            if int(used["used"]) + byte_length > owner_budget:
+                raise ValueError("section_audio_staging_budget")
+            stage = AudioStudioSectionStageRow(
+                stage_id, project_row_id, section_id, self.user_id, user_uuid, request_key, byte_length,
+                sha256, derived_from_json, expires_at, "pending", None, None,
+            )
+            self.backend.execute(
+                "INSERT INTO audio_studio_section_audio_stages "
+                "(stage_id, project_row_id, section_id, user_id, user_uuid, request_key, byte_length, "
+                "sha256, derived_from_json, expires_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
+                (stage.stage_id, project_row_id, section_id, self.user_id, user_uuid, request_key, byte_length,
+                 sha256, derived_from_json, expires_at), connection=conn,
+            )
+            return stage
+
+    @staticmethod
+    def _require_live_section_audio(snapshot: AudioStudioSectionAudioSnapshot) -> None:
+        if snapshot.project.archived_at is not None:
+            raise KeyError("audio_studio_project_not_found")
+
+    def _get_section_stage(
+        self, project_row_id: int, section_id: str, stage_id: str,
+        *, connection: Any = None, for_update: bool = False,
+    ) -> AudioStudioSectionStageRow:
+        query = (
+            "SELECT * FROM audio_studio_section_audio_stages "
+            "WHERE user_id = ? AND project_row_id = ? AND section_id = ? AND stage_id = ?"
+        )
+        if for_update and self.backend.backend_type == BackendType.POSTGRESQL:
+            query += " FOR UPDATE"
+        row = self.backend.execute(
+            query, (self.user_id, project_row_id, section_id, stage_id), connection=connection,
+        ).first
+        if row is None:
+            raise KeyError("section_audio_stage_not_found")
+        return AudioStudioSectionStageRow(**row)
+
+    def get_audio_studio_section_stage(
+        self, project_row_id: int, section_id: str, stage_id: str,
+    ) -> AudioStudioSectionStageRow:
+        """Read a stage belonging to the supplied project and section."""
+        return self._get_section_stage(project_row_id, section_id, stage_id)
+
+    def discard_denied_audio_studio_section_stage(self, stage: AudioStudioSectionStageRow) -> None:
+        """Drop an unacknowledged intent after quota definitively denied it under the file guard."""
+        self.backend.execute(
+            "DELETE FROM audio_studio_section_audio_stages "
+            "WHERE stage_id = ? AND project_row_id = ? AND section_id = ? AND user_id = ? AND state = 'pending'",
+            (stage.stage_id, stage.project_row_id, stage.section_id, self.user_id),
+        )
+
+    def advance_audio_studio_section_stage(
+        self, stage: AudioStudioSectionStageRow, state: str, *, wav_info_json: str | None = None,
+    ) -> AudioStudioSectionStageRow:
+        """Commit one stage transition from the version read under its file guard."""
+        with self.transaction() as conn:
+            if state in {"reserved", "uploaded"}:
+                snapshot = self._section_audio_snapshot(stage.project_row_id, stage.section_id, conn, for_update=True)
+                self._require_live_section_audio(snapshot)
+            previous = {"reserved": "pending", "uploaded": "reserved", "expired": "retired"}.get(state)
+            if previous != stage.state:
+                raise ValueError("section_audio_stage_changed")
+            row = self.backend.execute(
+                "UPDATE audio_studio_section_audio_stages SET state = ?, wav_info_json = ? "
+                "WHERE stage_id = ? AND project_row_id = ? AND section_id = ? AND user_id = ? AND state = ? RETURNING *",
+                (state, wav_info_json, stage.stage_id, stage.project_row_id, stage.section_id, self.user_id, previous),
+                connection=conn,
+            ).first
+            if row is None:
+                raise ValueError("section_audio_stage_changed")
+            return AudioStudioSectionStageRow(**row)
+
+    def list_expired_audio_studio_section_stages(self, now: str) -> list[AudioStudioSectionStageRow]:
+        """Find one bounded owner page of stages eligible for cleanup."""
+        rows = self.backend.execute(
+            "SELECT * FROM audio_studio_section_audio_stages "
+            "WHERE user_id = ? AND (state = 'retired' OR (state IN ('pending','reserved','uploaded') AND expires_at <= ?)) "
+            "ORDER BY expires_at, stage_id LIMIT 64",
+            (self.user_id, now),
+        ).rows
+        return [AudioStudioSectionStageRow(**row) for row in rows]
+
+    def retire_audio_studio_section_stage(
+        self, stage: AudioStudioSectionStageRow, now: str,
+    ) -> AudioStudioSectionStageRow | None:
+        """Make expiry terminal before unlinking any bytes or releasing quota."""
+        with self.transaction() as conn:
+            row = self.backend.execute(
+                "UPDATE audio_studio_section_audio_stages SET state = 'retired' "
+                "WHERE stage_id = ? AND user_id = ? "
+                "AND (state = 'retired' OR (state IN ('pending','reserved','uploaded') AND expires_at <= ?)) RETURNING *",
+                (stage.stage_id, self.user_id, now), connection=conn,
+            ).first
+        return AudioStudioSectionStageRow(**row) if row else None
+
     def upsert_audio_studio_section(
         self,
         *,
@@ -7588,13 +8922,43 @@ class CollectionsDatabase:
         content_hash: str,
         metadata_json: str,
     ) -> AudioStudioArtifactRow:
-        self.get_audio_studio_project(project_row_id, include_archived=True)
+        with self.transaction() as conn:
+            self._get_audio_studio_project(project_row_id=project_row_id, include_archived=True, connection=conn)
+            return self._insert_audio_studio_artifact(
+                project_row_id=project_row_id, artifact_id=artifact_id, artifact_type=artifact_type,
+                provider=provider, output_id=output_id, storage_path=storage_path, mime_type=mime_type,
+                size_bytes=size_bytes, source_resource_kind=source_resource_kind, source_resource_id=source_resource_id,
+                source_revision_id=source_revision_id, content_hash=content_hash, metadata_json=metadata_json,
+                connection=conn,
+            )
+
+    def _insert_audio_studio_artifact(
+        self,
+        *,
+        project_row_id: int,
+        artifact_id: str,
+        artifact_type: str,
+        provider: str | None,
+        output_id: int | None,
+        storage_path: str | None,
+        mime_type: str | None,
+        size_bytes: int | None,
+        source_resource_kind: str | None,
+        source_resource_id: str | None,
+        source_revision_id: str | None,
+        content_hash: str,
+        metadata_json: str,
+        connection: Any,
+    ) -> AudioStudioArtifactRow:
         now = _utcnow_iso()
-        self.backend.execute(
+        row = self.backend.execute(
             "INSERT INTO audio_studio_artifacts "
             "(project_row_id, artifact_id, artifact_type, provider, output_id, storage_path, mime_type, size_bytes, "
             "source_resource_kind, source_resource_id, source_revision_id, content_hash, metadata_json, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "RETURNING id, project_row_id, artifact_id, artifact_type, provider, output_id, storage_path, mime_type, "
+            "size_bytes, source_resource_kind, source_resource_id, source_revision_id, content_hash, metadata_json, "
+            "created_at, archived_at, deleted, deleted_at",
             (
                 project_row_id,
                 artifact_id,
@@ -7611,11 +8975,11 @@ class CollectionsDatabase:
                 metadata_json or "{}",
                 now,
             ),
-        )
-        rows = self.list_audio_studio_artifacts(project_row_id=project_row_id, limit=1, artifact_id=artifact_id)
-        if not rows:
+            connection=connection,
+        ).first
+        if not row:
             raise DatabaseError("audio_studio_artifact_insert_failed")
-        return rows[0]
+        return AudioStudioArtifactRow(**row)
 
     def list_audio_studio_artifacts(
         self,
@@ -7624,6 +8988,7 @@ class CollectionsDatabase:
         limit: int = 100,
         offset: int = 0,
         artifact_id: str | None = None,
+        archived_section_only: bool = False,
     ) -> list[AudioStudioArtifactRow]:
         self.get_audio_studio_project(project_row_id, include_archived=True)
         clauses = ["project_row_id = ?", "deleted = ?"]
@@ -7634,6 +8999,13 @@ class CollectionsDatabase:
         if artifact_id is not None:
             clauses.append("artifact_id = ?")
             params.append(artifact_id)
+        if archived_section_only:
+            clauses.append(
+                "(artifact_type IN ('section_audio_source', 'section_audio_mix', 'ready_export_wav') OR EXISTS ("
+                "SELECT 1 FROM audio_studio_section_source_pins p WHERE p.project_row_id = audio_studio_artifacts.project_row_id "
+                "AND p.artifact_id = audio_studio_artifacts.artifact_id AND p.user_id = ?))"
+            )
+            params.append(self.user_id)
         params.extend([limit, offset])
         q = (
             "SELECT id, project_row_id, artifact_id, artifact_type, provider, output_id, storage_path, mime_type, "
@@ -7644,6 +9016,33 @@ class CollectionsDatabase:
         )
         rows = self.backend.execute(q, tuple(params)).rows
         return [AudioStudioArtifactRow(**row) for row in rows]
+
+    def is_audio_studio_section_source_pinned(self, project_row_id: int, artifact_id: str) -> bool:
+        """Check whether an owned edit references this generated take."""
+        return self.backend.execute(
+            "SELECT 1 FROM audio_studio_section_source_pins WHERE project_row_id = ? AND artifact_id = ? AND user_id = ?",
+            (project_row_id, artifact_id, self.user_id),
+        ).first is not None
+
+    def _section_artifact(
+        self, project_row_id: int, artifact_id: str, connection: Any,
+    ) -> AudioStudioArtifactRow:
+        active = self._coerce_bool_flag(False, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+        row = self.backend.execute(
+            "SELECT * FROM audio_studio_artifacts WHERE project_row_id = ? AND artifact_id = ? AND deleted = ?",
+            (project_row_id, artifact_id, active), connection=connection,
+        ).first
+        if row is None:
+            raise KeyError("audio_studio_artifact_not_found")
+        return AudioStudioArtifactRow(**row)
+
+    def get_audio_studio_section_artifacts(
+        self, project_row_id: int, section_id: str, artifact_ids: set[str],
+    ) -> dict[str, AudioStudioArtifactRow]:
+        """Resolve exact artifact IDs under a validated section and project."""
+        with self._read_snapshot() as conn:
+            self._section_audio_snapshot(project_row_id, section_id, conn)
+            return {key: self._section_artifact(project_row_id, key, conn) for key in artifact_ids}
 
     def record_audio_studio_generation_job(
         self,
@@ -7779,15 +9178,22 @@ class CollectionsDatabase:
         with self.transaction() as conn:
             if project_row_id is not None:
                 self._get_audio_studio_project(project_row_id=project_row_id, include_archived=True, connection=conn)
-            self.backend.execute(
-                "INSERT INTO audio_studio_idempotency_keys "
-                "(namespace, key, user_id, project_row_id, request_hash, response_json, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(namespace, key, user_id) DO NOTHING",
-                (namespace, key, self.user_id, project_row_id, request_hash, response_json, now, now),
-                connection=conn,
+            return self._insert_audio_studio_receipt(
+                namespace, key, project_row_id, request_hash, response_json, now, conn,
             )
-            record = self._get_audio_studio_idempotency_record(namespace, key, connection=conn)
+
+    def _insert_audio_studio_receipt(
+        self, namespace: str, key: str, project_row_id: int | None, request_hash: str, response_json: str,
+        now: str, connection: Any,
+    ) -> AudioStudioIdempotencyRecordRow:
+        self.backend.execute(
+            "INSERT INTO audio_studio_idempotency_keys "
+            "(namespace, key, user_id, project_row_id, request_hash, response_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(namespace, key, user_id) DO NOTHING",
+            (namespace, key, self.user_id, project_row_id, request_hash, response_json, now, now),
+            connection=connection,
+        )
+        record = self._get_audio_studio_idempotency_record(namespace, key, connection=connection)
         if record is None:
             raise DatabaseError("audio_studio_idempotency_record_upsert_failed")
         if record.request_hash != request_hash:
@@ -8126,6 +9532,25 @@ class CollectionsDatabase:
         rows = self.backend.execute(q, (*params, limit, offset)).rows
         return [self._reading_digest_row_from_db(row) for row in rows], total
 
+    def find_reading_digest_output(self, job_id: int) -> OutputArtifactRow | None:
+        """Find the owner's first active publication, including jobs rendered before output keys."""
+        row = self.backend.execute(
+            "SELECT id, user_id, job_id, run_id, type, title, format, storage_path, metadata_json, "
+            "workspace_tag, created_at, media_item_id, chatbook_path, idempotency_key "
+            "FROM outputs WHERE user_id = ? AND job_id = ? AND type = 'reading_digest' AND deleted = 0 "
+            "ORDER BY id LIMIT 1",
+            (self.user_id, job_id),
+        ).first
+        return CollectionsDatabase.OutputArtifactRow(**row) if row else None
+
+    def finish_reading_digest_run(self, schedule_id: str, started_at: str, status: str) -> None:
+        """Close only the matching running attempt, leaving later schedule claims intact."""
+        self.backend.execute(
+            "UPDATE reading_digest_schedules SET last_status = ?, updated_at = ? "
+            "WHERE id = ? AND user_id = ? AND last_status = 'running' AND last_run_at = ?",
+            (status, _utcnow_iso(), schedule_id, self.user_id, started_at),
+        )
+
     def set_reading_digest_history(
         self,
         schedule_id: str,
@@ -8170,7 +9595,7 @@ class CollectionsDatabase:
         last_status: str | None,
         disallow_statuses: tuple[str, ...] | None = None,
     ) -> bool:
-        """Attempt to claim a schedule run by updating run timestamps/status.
+        """Claim a run only if the schedule is still enabled and its slot matches.
 
         Params:
             schedule_id: Schedule identifier to claim.
@@ -8187,7 +9612,8 @@ class CollectionsDatabase:
             DatabaseError: Update failure.
         """
         fields = ["next_run_at = ?", "last_run_at = ?", "last_status = ?"]
-        params: list[Any] = [next_run_at, last_run_at, last_status, schedule_id, self.user_id]
+        enabled = self._coerce_bool_flag(True, postgres=self.backend.backend_type == BackendType.POSTGRESQL)
+        params: list[Any] = [next_run_at, last_run_at, last_status, schedule_id, self.user_id, enabled]
         status_clause = ""
         status_params: list[Any] = []
         if disallow_statuses:
@@ -8197,13 +9623,13 @@ class CollectionsDatabase:
         if expected_next_run_at is None:
             q = (
                 f"UPDATE reading_digest_schedules SET {', '.join(fields)} "  # nosec B608
-                "WHERE id = ? AND user_id = ? AND next_run_at IS NULL"
+                "WHERE id = ? AND user_id = ? AND enabled = ? AND next_run_at IS NULL"
                 f"{status_clause}"
             )
         else:
             q = (
                 f"UPDATE reading_digest_schedules SET {', '.join(fields)} "  # nosec B608
-                "WHERE id = ? AND user_id = ? AND next_run_at = ?"
+                "WHERE id = ? AND user_id = ? AND enabled = ? AND next_run_at = ?"
                 f"{status_clause}"
             )
             params.append(expected_next_run_at)
@@ -8745,6 +10171,51 @@ class CollectionsDatabase:
         all_rows.sort(key=lambda row: (str(row.get("created_at") or ""), int(row.get("id") or 0)), reverse=True)
         return [self._notification_row_from_db(row) for row in all_rows]
 
+    def count_notification_snoozes(self, *, title_prefix: str, connection: Any) -> tuple[int, bool]:
+        """Count active dismissed links and flag possible historical tasks in one read."""
+        row = self.backend.execute(
+            """
+            SELECT COUNT(CASE WHEN n.dismissed_at <> '' THEN 1 END) AS total,
+                   COUNT(CASE WHEN n.id IS NULL AND substr(t.title, 1, ?) = ? THEN 1 END) AS legacy
+            """
+            + _ACTIVE_SNOOZE_OWNERS,
+            (len(title_prefix), title_prefix, self.user_id),
+            connection=connection,
+        ).first
+        if row is None:
+            raise DatabaseError("Missing notification snooze count")
+        return int(row["total"]), bool(row["legacy"])
+
+    def list_linked_notification_snoozes(
+        self,
+        *,
+        limit: int,
+        offset: int = 0,
+        notification_ids: list[int] | None = None,
+        connection: Any,
+    ) -> list[tuple[UserNotificationRow, str]]:
+        """Read the requested linked page or annotate only the supplied archive IDs."""
+        query = "SELECT n.*, t.run_at AS snooze_until " + _ACTIVE_SNOOZE_OWNERS + " AND n.dismissed_at <> ''"
+        params: list[Any] = [self.user_id]
+        if notification_ids is not None:
+            if not notification_ids:
+                return []
+            query += " AND n.id IN (" + ", ".join("?" for _ in notification_ids) + ")"
+            params.extend(notification_ids)
+        query += " ORDER BY n.created_at DESC, n.id DESC LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+        rows = self.backend.execute(query, tuple(params), connection=connection).rows
+        return [(self._notification_row_from_db(row), row["snooze_until"]) for row in rows]
+
+    def list_unlinked_snooze_tasks(self, *, title_prefix: str, connection: Any) -> list[ReminderTaskRow]:
+        """Reserve all explicit owners before considering a task for historical matching."""
+        rows = self.backend.execute(
+            "SELECT t.* " + _ACTIVE_SNOOZE_OWNERS + _UNLINKED_SNOOZE,
+            (self.user_id, len(title_prefix), title_prefix),
+            connection=connection,
+        ).rows
+        return [self._reminder_task_row_from_db(row) for row in rows]
+
     def list_user_notification_snooze_task_ids(
         self, *, include_undismissed: bool = False, connection: Any = None
     ) -> list[str]:
@@ -8764,18 +10235,40 @@ class CollectionsDatabase:
     def list_user_legacy_snooze_candidate_notifications(
         self,
         *,
+        title_prefix: str | None = None,
         limit: int = 100,
         offset: int = 0,
         connection: Any = None,
     ) -> list[UserNotificationRow]:
-        """Return dismissed legacy notifications that predate explicit snooze links."""
+        """Optionally restrict the historical scan to signatures of unowned active tasks."""
+        prefix_length = len(title_prefix or "")
         rows = self.backend.execute(
+            """
+            SELECT * FROM user_notifications
+            WHERE user_id = ? AND dismissed_at IS NOT NULL AND snooze_task_id IS NULL
+              AND (? OR (title, message, COALESCE(link_type, ''), COALESCE(link_id, ''), COALESCE(link_url, '')) IN (
+                  SELECT substr(t.title, ?), COALESCE(t.body, ''), COALESCE(t.link_type, ''),
+                         COALESCE(t.link_id, ''), COALESCE(t.link_url, '')
+                  FROM reminder_tasks AS t
+                  WHERE t.user_id = ? AND t.enabled AND t.schedule_kind = 'one_time' AND t.run_at <> ''
+                    AND substr(t.title, 1, ?) = ?
+                    AND NOT EXISTS (
+                        SELECT 1 FROM user_notifications AS owner
+                        WHERE owner.user_id = t.user_id AND owner.snooze_task_id = t.id
+                    )
+              ))
+            ORDER BY dismissed_at, id LIMIT ? OFFSET ?
+            """,
             (
-                "SELECT * FROM user_notifications "
-                "WHERE user_id = ? AND dismissed_at IS NOT NULL AND snooze_task_id IS NULL "
-                "ORDER BY dismissed_at, id LIMIT ? OFFSET ?"
+                self.user_id,
+                title_prefix is None,
+                prefix_length + 1,
+                self.user_id,
+                prefix_length,
+                title_prefix,
+                limit,
+                offset,
             ),
-            (self.user_id, limit, offset),
             connection=connection,
         ).rows
         return [self._notification_row_from_db(row) for row in rows]
@@ -9028,8 +10521,8 @@ class CollectionsDatabase:
         if delete_ids:
             placeholders = ",".join(["?"] * len(delete_ids))
             q = f"DELETE FROM user_notifications WHERE user_id = ? AND id IN ({placeholders})"  # nosec B608
-            params = (self.user_id, *delete_ids)
-            res = self.backend.execute(q, params)
+            delete_params = (self.user_id, *delete_ids)
+            res = self.backend.execute(q, delete_params)
             deleted = int(res.rowcount or 0)
 
         return archived, deleted
@@ -9111,77 +10604,81 @@ class CollectionsDatabase:
             updated_at=_utcnow_iso(),
         )
 
-    def update_notification_bridge_state(
-        self,
-        *,
-        consumer_name: str,
-        last_event_id: int | None = None,
-        lease_owner_id: str | None = None,
-        lease_expires_at: str | None = None,
-    ) -> NotificationBridgeStateRow:
-        current = self.get_notification_bridge_state(consumer_name=consumer_name)
-        next_last_event_id = current.last_event_id if last_event_id is None else int(last_event_id)
-        next_lease_owner_id = current.lease_owner_id if lease_owner_id is None else lease_owner_id
-        next_lease_expires_at = current.lease_expires_at if lease_expires_at is None else lease_expires_at
-        now = _utcnow_iso()
-
-        q = (
-            "INSERT INTO notification_bridge_state (consumer_name, last_event_id, lease_owner_id, lease_expires_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(consumer_name) DO UPDATE SET "
-            "last_event_id = excluded.last_event_id, "
-            "lease_owner_id = excluded.lease_owner_id, "
-            "lease_expires_at = excluded.lease_expires_at, "
-            "updated_at = excluded.updated_at"
-        )
-        self.backend.execute(
-            q,
-            (
-                consumer_name,
-                next_last_event_id,
-                next_lease_owner_id,
-                next_lease_expires_at,
-                now,
-            ),
-        )
-        return self.get_notification_bridge_state(consumer_name=consumer_name)
-
     def try_claim_notification_bridge_lease(
         self,
         *,
         consumer_name: str,
         lease_owner_id: str,
-        lease_expires_at: str,
-        now_iso: str | None = None,
-    ) -> bool:
-        now = now_iso or _utcnow_iso()
-        self.backend.execute(
-            (
-                "INSERT INTO notification_bridge_state (consumer_name, last_event_id, lease_owner_id, lease_expires_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?) "
-                "ON CONFLICT(consumer_name) DO NOTHING"
-            ),
-            (consumer_name, 0, None, None, now),
+        lease_seconds: int,
+        previous_lease_owner_id: str | None = None,
+    ) -> NotificationBridgeStateRow | None:
+        """Claim an available lease or replace this instance's previous poll token."""
+        return self._write_notification_bridge_lease(
+            consumer_name,
+            lease_owner_id,
+            lease_seconds,
+            None,
+            previous_lease_owner_id,
         )
-        q = (
-            "UPDATE notification_bridge_state "
-            "SET lease_owner_id = ?, lease_expires_at = ?, updated_at = ? "
-            "WHERE consumer_name = ? AND ("
-            "lease_owner_id IS NULL OR lease_owner_id = ? OR lease_expires_at IS NULL OR lease_expires_at <= ?"
-            ")"
-        )
-        res = self.backend.execute(
-            q,
-            (
-                lease_owner_id,
-                lease_expires_at,
-                now,
-                consumer_name,
-                lease_owner_id,
-                now,
-            ),
-        )
-        return bool(res.rowcount and res.rowcount > 0)
+
+    def update_notification_bridge_state(
+        self,
+        *,
+        consumer_name: str,
+        lease_owner_id: str,
+        lease_seconds: int,
+        last_event_id: int,
+    ) -> NotificationBridgeStateRow | None:
+        """Checkpoint and renew only a still-live lease without moving its cursor backwards."""
+        return self._write_notification_bridge_lease(consumer_name, lease_owner_id, lease_seconds, last_event_id)
+
+    def _write_notification_bridge_lease(
+        self,
+        consumer: str,
+        owner: str,
+        seconds: int,
+        cursor: int | None,
+        previous_owner: str | None = None,
+    ) -> NotificationBridgeStateRow | None:
+        if not owner or seconds <= 0:
+            raise ValueError("A notification lease needs an owner and a positive duration")
+        with self.transaction() as conn:
+            if cursor is None:
+                self.backend.execute(
+                    "INSERT INTO notification_bridge_state (consumer_name, last_event_id, updated_at) "
+                    "VALUES (?, 0, ?) ON CONFLICT(consumer_name) DO NOTHING",
+                    (consumer, _utcnow_iso()),
+                    connection=conn,
+                )
+            if self.backend.backend_type == BackendType.POSTGRESQL:
+                # Wait for conflicting writers before the clock is sampled. SQLite's
+                # BEGIN IMMEDIATE already owns the write reservation at this point.
+                self.backend.execute(
+                    "SELECT consumer_name FROM notification_bridge_state WHERE consumer_name = ? FOR UPDATE",
+                    (consumer,),
+                    connection=conn,
+                )
+                live = "CAST(lease_expires_at AS TIMESTAMPTZ) > clock_timestamp()"
+                expires = """to_char((clock_timestamp() + ? * interval '1 second') AT TIME ZONE 'UTC',
+                                      'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"')"""
+            else:
+                live = "julianday(lease_expires_at) > julianday('now')"
+                expires = "strftime('%Y-%m-%dT%H:%M:%f000+00:00', 'now', ? || ' seconds')"
+            if cursor is None:
+                guard = f"(lease_owner_id IS NULL OR lease_owner_id = ? OR lease_expires_at IS NULL OR NOT ({live}))"
+                guard_args: tuple[str | int | None, ...] = (previous_owner,)
+            else:
+                guard = f"lease_owner_id = ? AND {live} AND COALESCE(last_event_id, 0) <= ?"
+                guard_args = (owner, cursor)
+            # Only the two fixed backend clock expressions and the operation's guard vary.
+            row = self.backend.execute(
+                f"UPDATE notification_bridge_state SET last_event_id = COALESCE(?, last_event_id), "  # nosec B608
+                f"lease_owner_id = ?, lease_expires_at = {expires}, updated_at = ? "
+                f"WHERE consumer_name = ? AND {guard} RETURNING *",
+                (cursor, owner, seconds, _utcnow_iso(), consumer, *guard_args),
+                connection=conn,
+            ).first
+        return self._notification_bridge_state_row_from_db(row) if row else None
 
     def release_notification_bridge_lease(self, *, consumer_name: str, lease_owner_id: str) -> bool:
         q = (
@@ -9214,7 +10711,7 @@ class CollectionsDatabase:
         last_local_day = date.fromordinal(min(cutoff.toordinal() + 1, date.max.toordinal())).isoformat()
         collation = '"C"' if backend.backend_type == BackendType.POSTGRESQL else "BINARY"
         query = (
-            f"SELECT id, storage_path, {column} AS deadline FROM outputs WHERE {scope} "  # nosec B608 - internal columns
+            f"SELECT id, storage_path, type, deleted, {column} AS deadline FROM outputs WHERE {scope} "  # nosec B608 - internal columns
             f"AND {column} IS NOT NULL AND (substr({column}, 5, 1) <> '-' OR substr({column}, 8, 1) <> '-' "
             f"OR substr({column}, 1, 10) COLLATE {collation} <= ?)"
         )
@@ -9248,17 +10745,30 @@ class CollectionsDatabase:
         column = "retention_until" if grace_days is None else "deleted_at"
         removed = 0
         with backend.transaction() as conn:
+            usage_locked = False
             for batch in self._due_output_batches(backend, now, grace_days, connection=conn):
+                if not usage_locked and any(not row["deleted"] and _is_audiobook_output_type(row["type"]) for row in batch):
+                    self.lock_audiobook_usage(conn)
+                    usage_locked = True
                 pairs = ", ".join(["(?, ?)"] * len(batch))
                 params = [self.user_id]
                 for row in batch:
                     params.extend((row["id"], row["deadline"]))
                 result = backend.execute(
-                    f"DELETE FROM outputs WHERE {scope} AND (id, {column}) IN (VALUES {pairs})",  # nosec B608
+                    f"DELETE FROM outputs WHERE {scope} AND (id, {column}) IN (VALUES {pairs}) RETURNING type, deleted, metadata_json, storage_path",  # nosec B608
                     params,
                     connection=conn,
                 )
-                removed += int(result.rowcount or 0)
+                removed += len(result.rows)
+                released = 0
+                for row in result.rows:
+                    if not row["deleted"] and _is_audiobook_output_type(row["type"]):
+                        size = _extract_output_byte_size(row["metadata_json"])
+                        if size is None:
+                            size = _resolve_output_size_bytes(self.user_id, row["storage_path"])
+                        released += size or 0
+                if released:
+                    self.update_audiobook_output_usage(-released, connection=conn)
         return removed
 
     def purge_expired_outputs(self) -> int:

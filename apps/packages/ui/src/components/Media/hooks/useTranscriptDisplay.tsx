@@ -10,25 +10,34 @@ export const LARGE_PLAIN_CONTENT_THRESHOLD_CHARS = 120_000
 export const LARGE_PLAIN_CONTENT_CHUNK_CHARS = 32_000
 const LARGE_PLAIN_CONTENT_PREFETCH_MARGIN_PX = 640
 
-const normalizeFindQuery = (value: string): string => value.trim().toLowerCase()
+const normalizeFindQuery = (value: string): string => value.trim()
 
 export const findInContentOffsets = (text: string, query: string): number[] => {
-  if (!text) return []
-  const normalizedQuery = normalizeFindQuery(query)
-  if (!normalizedQuery) return []
+  const needle = normalizeFindQuery(query)
+  if (!text || !needle) return []
+  // Match the original string. Lowercasing can expand a single code point (e.g. İ)
+  // and move every subsequent offset away from the DOM's UTF-16 positions.
+  const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const pattern = new RegExp(literal, 'giu')
+  return Array.from(text.matchAll(pattern), match => match.index)
+}
 
-  const haystack = text.toLowerCase()
-  const offsets: number[] = []
-  let fromIndex = 0
-
-  while (fromIndex < haystack.length) {
-    const index = haystack.indexOf(normalizedQuery, fromIndex)
-    if (index === -1) break
-    offsets.push(index)
-    fromIndex = index + Math.max(1, normalizedQuery.length)
+/** Case-insensitive literal matches within each text node under the root. */
+export const findTextRanges = (root: Node, query: string): Range[] => {
+  const ranges: Range[] = []
+  const needle = normalizeFindQuery(query)
+  if (!needle) return ranges
+  const doc = root.ownerDocument ?? document
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    for (const index of findInContentOffsets(node.nodeValue ?? '', needle)) {
+      const range = doc.createRange()
+      range.setStart(node, index)
+      range.setEnd(node, index + needle.length)
+      ranges.push(range)
+    }
   }
-
-  return offsets
+  return ranges
 }
 
 export const getNextFindMatchIndex = (
@@ -295,8 +304,14 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
   const [activeFindMatchIndex, setActiveFindMatchIndex] = useState(-1)
   const findInputRef = useRef<HTMLInputElement | null>(null)
   const findMatchElementRefs = useRef<Array<HTMLElement | null>>([])
+  // A callback ref, so collapsing and re-expanding the content (a new root)
+  // re-runs the highlight effect.
+  const [richFindRoot, richFindRootRef] = useState<HTMLDivElement | null>(null)
+  const [richFindDomVersion, setRichFindDomVersion] = useState(0)
+  const [richFindMatchCount, setRichFindMatchCount] = useState(0)
 
   const normalizedFindQuery = useMemo(() => normalizeFindQuery(findQuery), [findQuery])
+  const richFindActive = effectiveRenderMode !== 'plain' && Boolean(normalizedFindQuery)
 
   const shouldRenderTranscriptTimestampChips =
     hasClickableTranscriptTimestamps &&
@@ -398,15 +413,17 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
     )
   }, [displayContent.length, shouldUseChunkedPlainRendering])
 
-  const findMatchCount = findMatchOffsets.length
+  // Rendered views count what is on screen: markup and link URLs hide source matches.
+  const findMatchCount =
+    effectiveRenderMode === 'plain' ? findMatchOffsets.length : richFindMatchCount
 
   const moveFindMatch = useCallback(
     (direction: 1 | -1) => {
       setActiveFindMatchIndex((prev) =>
-        getNextFindMatchIndex(prev, findMatchOffsets.length, direction)
+        getNextFindMatchIndex(prev, findMatchCount, direction)
       )
     },
-    [findMatchOffsets.length]
+    [findMatchCount]
   )
 
   const closeFindBar = useCallback(() => {
@@ -572,10 +589,47 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
 
     const container = contentScrollContainerRef.current
     const offset = findMatchOffsets[activeFindMatchIndex]
-    if (container && Number.isFinite(offset) && displayContent.length > 0) {
+    if (effectiveRenderMode === 'plain' && container && Number.isFinite(offset) && displayContent.length > 0) {
       scrollToCharOffset(container, offset, displayContent.length)
     }
-  }, [activeFindMatchIndex, displayContent.length, findMatchOffsets, contentScrollContainerRef])
+  }, [activeFindMatchIndex, displayContent.length, effectiveRenderMode, findMatchOffsets, contentScrollContainerRef])
+
+  // Rendered (markdown/HTML) views have no <mark>s: paint matches with the CSS
+  // Custom Highlight API, which leaves the rendered DOM untouched, and scroll
+  // the active match itself (not its paragraph) to the middle of the scroller.
+  // The lazy preview swaps its fallback for the rendered nodes under the same
+  // root, which leaves the ranges on removed text: recount on DOM changes.
+  useEffect(() => {
+    if (!richFindRoot || !richFindActive || typeof MutationObserver === 'undefined') return
+    const observer = new MutationObserver(() => setRichFindDomVersion((version) => version + 1))
+    observer.observe(richFindRoot, { childList: true, subtree: true, characterData: true })
+    return () => observer.disconnect()
+  }, [richFindRoot, richFindActive])
+
+  useEffect(() => {
+    const ranges = richFindActive && richFindRoot ? findTextRanges(richFindRoot, normalizedFindQuery) : []
+    setRichFindMatchCount(ranges.length)
+    if (ranges.length === 0) return
+    const active = ranges[Math.min(Math.max(activeFindMatchIndex, 0), ranges.length - 1)]
+    const registry = typeof CSS !== 'undefined' ? (CSS as any).highlights : undefined
+    const HighlightCtor = (globalThis as any).Highlight
+    if (registry && HighlightCtor) {
+      registry.set('media-find', new HighlightCtor(...ranges))
+      registry.set('media-find-active', new HighlightCtor(active))
+    }
+    const container = contentScrollContainerRef.current
+    if (container && typeof active.getBoundingClientRect === 'function' && typeof container.scrollTo === 'function') {
+      const top = active.getBoundingClientRect().top - container.getBoundingClientRect().top
+      container.scrollTo({
+        top: container.scrollTop + top - container.clientHeight / 2,
+        behavior: smoothScrollBehavior()
+      })
+    }
+    return () => {
+      registry?.delete('media-find')
+      registry?.delete('media-find-active')
+    }
+  }, [activeFindMatchIndex, contentScrollContainerRef, normalizedFindQuery, richFindActive, richFindDomVersion, richFindRoot])
 
   // Ctrl+F handler
   useEffect(() => {
@@ -623,6 +677,7 @@ export function useTranscriptDisplay(deps: UseTranscriptDisplayDeps) {
     activeFindMatchIndex,
     findInputRef,
     findMatchElementRefs,
+    richFindRootRef,
     // Computed
     normalizedFindQuery,
     shouldRenderTranscriptTimestampChips,

@@ -59,7 +59,6 @@ const optionRegistryPaths = new Set([
   "/repo2txt",
   "/chat-workspace",
   "/workspaces",
-  "/prototype-workspaces",
   "/document-workspace"
 ])
 

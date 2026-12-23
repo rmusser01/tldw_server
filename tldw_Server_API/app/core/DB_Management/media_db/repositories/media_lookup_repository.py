@@ -14,6 +14,9 @@ from tldw_Server_API.app.core.DB_Management.media_db.dedupe_urls import (
     media_owner_identity,
 )
 from tldw_Server_API.app.core.DB_Management.media_db.errors import DatabaseError, InputError
+from tldw_Server_API.app.core.DB_Management.media_db.repositories.document_versions_repository import (
+    LATEST_SOURCE_METADATA,
+)
 from tldw_Server_API.app.core.DB_Management.media_db.runtime.validation import (
     MediaDbLike,
     require_media_database_like,
@@ -81,7 +84,7 @@ class MediaLookupRepository:
         """Find an active local upload, consulting version metadata only for legacy rows."""
         db = self.session
         media_filter = "m.url = ? AND m.is_trash = 0 AND m.deleted = 0"
-        params = (url,)
+        params: tuple[str, ...] = (url,)
         is_postgres = getattr(db, "backend_type", None) == BackendType.POSTGRESQL
         if is_postgres:
             media_filter += (
@@ -96,7 +99,7 @@ class MediaLookupRepository:
             query += " AND m.source_hash = ? LIMIT 1"
             row = db.execute_query(query, (*params, source_hash)).fetchone()
             if row is not None:
-                return row["id"]
+                return int(row["id"])
             media_filter += " AND m.source_hash IS NULL"
 
         query = "SELECT m.id, dv.id AS version_id, "
@@ -116,7 +119,7 @@ class MediaLookupRepository:
         query += media_filter
         page_size = 64
         page_filter = ""
-        page_params = params
+        page_params: tuple[str | int, ...] = params
         while True:
             page = db.execute_query(
                 query + page_filter + " ORDER BY dv.id LIMIT ?",
@@ -131,7 +134,7 @@ class MediaLookupRepository:
                 except (TypeError, ValueError, RecursionError):
                     metadata = None
                 if isinstance(metadata, dict) and metadata.get("source_hash") == source_hash:
-                    return version["id"]
+                    return int(version["id"])
             if len(page) < page_size:
                 return None
             page_filter = " AND dv.id > ?"
@@ -273,7 +276,7 @@ class MediaLookupRepository:
         if owner_user_id is not None and (not isinstance(owner_user_id, str) or not owner_user_id.strip()):
             raise InputError("owner_user_id must be a non-empty string.")  # noqa: TRY003
         if for_update and not current_content_only:
-            raise InputError("Only current media content can be locked by the source projection.")  # noqa: TRY003
+            raise InputError("Only current media content can be locked by the source projection.")
 
         prefix_chars = max_chars + 1
         backend_name = getattr(getattr(self.session, "backend_type", None), "name", None)
@@ -638,36 +641,16 @@ class MediaLookupRepository:
             results: list[dict[str, Any]] = []
             if total_items > 0:
                 items_cursor = db.execute_query(
+                    f"SELECT m.*, {LATEST_SOURCE_METADATA} "  # nosec B608
                     """
-                    SELECT
-                        m.id,
-                        m.title,
-                        m.type,
-                        m.ingestion_date,
-                        m.last_modified,
-                        m.chunking_status,
-                        latest_source_metadata.safe_metadata AS safe_metadata
-                    FROM Media m
-                    LEFT JOIN (
-                        SELECT media_id, safe_metadata
-                        FROM (
-                            SELECT
-                                dv.media_id,
-                                dv.safe_metadata,
-                                ROW_NUMBER() OVER (
-                                    PARTITION BY dv.media_id
-                                    ORDER BY dv.version_number DESC, dv.id DESC
-                                ) AS row_number
-                            FROM DocumentVersions dv
-                            WHERE dv.deleted = 0
-                        ) latest_document_versions
-                        WHERE row_number = 1
-                    ) latest_source_metadata ON latest_source_metadata.media_id = m.id
-                    WHERE m.deleted = 0
-                      AND m.is_trash = 0
-                      AND m.system_operation_id IS NULL
+                    FROM (
+                        SELECT id, title, type, ingestion_date, last_modified, chunking_status
+                        FROM Media
+                        WHERE deleted = 0 AND is_trash = 0 AND system_operation_id IS NULL
+                        ORDER BY last_modified DESC, id DESC
+                        LIMIT ? OFFSET ?
+                    ) m
                     ORDER BY m.last_modified DESC, m.id DESC
-                    LIMIT ? OFFSET ?
                     """,
                     (results_per_page, offset),
                 )

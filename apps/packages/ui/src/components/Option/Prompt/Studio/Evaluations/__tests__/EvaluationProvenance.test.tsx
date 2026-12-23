@@ -4,11 +4,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { ConfigProvider } from "antd"
 import { MemoryRouter } from "react-router-dom"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { UNAVAILABLE_STATE_LABEL } from "@/design-system/states"
 import { apiSend } from "@/services/api-send"
 import { usePromptStudioStore } from "@/store/prompt-studio"
 import { EvaluationsTab } from "../EvaluationsTab"
 
 vi.mock("@/services/api-send", () => ({ apiSend: vi.fn() }))
+vi.mock("@/design-system/states", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/design-system/states")>(),
+  UNAVAILABLE_STATE_LABEL: "Registry unavailable"
+}))
 vi.mock("react-i18next", () => ({ useTranslation: () => ({
   t: (key: string, options?: { defaultValue?: string; [key: string]: unknown }) =>
     Object.entries(options ?? {}).reduce((text, [name, value]) => text.replaceAll(`{{${name}}}`, String(value)), options?.defaultValue ?? key)
@@ -97,11 +102,22 @@ describe("saved evaluation provenance through actual list and detail consumers",
     saved.metrics = {}
     mount()
     const row = (await screen.findByText("Rowan completed")).closest("tr")!
-    expect(within(row).getAllByText("Unavailable")).toHaveLength(2)
+    expect(within(row).getAllByText(UNAVAILABLE_STATE_LABEL)).toHaveLength(2)
     expect(within(row).queryByText("0")).not.toBeInTheDocument()
     const dialog = await openDetail()
-    expect(await within(dialog).findAllByText("Unavailable")).toHaveLength(3)
+    expect(await within(dialog).findAllByText(UNAVAILABLE_STATE_LABEL)).toHaveLength(3)
     expect(within(dialog).queryByText("qwen2.5:0.5b")).not.toBeInTheDocument()
+  })
+
+  it("uses the shared fallback for missing provider and model names in a recorded configuration", async () => {
+    saved.model_configs = [{ temperature: 0.3 }]
+    mount()
+
+    const dialog = await openDetail()
+    expect(await within(dialog).findAllByText(UNAVAILABLE_STATE_LABEL)).toHaveLength(2)
+    expect(within(dialog).getByText("Provider")).toBeVisible()
+    expect(within(dialog).getByText("Model")).toBeVisible()
+    expect(within(dialog).getByText("0.3")).toBeVisible()
   })
 
   it("distinguishes an actual empty case list from missing metadata", async () => {
@@ -128,10 +144,10 @@ describe("saved evaluation provenance through actual list and detail consumers",
     saved.aggregate_metrics = { accuracy: null, pass_rate: "invalid", f1: null }
     mount()
     const row = (await screen.findByText("Rowan completed")).closest("tr")!
-    expect(within(row).getByText("Unavailable")).toBeVisible()
+    expect(within(row).getByText(UNAVAILABLE_STATE_LABEL)).toBeVisible()
     expect(within(row).queryByText("0.0%")).not.toBeInTheDocument()
     const dialog = await openDetail()
-    expect(await within(dialog).findByText("Unavailable")).toBeVisible()
+    expect(await within(dialog).findByText(UNAVAILABLE_STATE_LABEL)).toBeVisible()
     expect(within(dialog).queryByText("NaN")).not.toBeInTheDocument()
   })
 

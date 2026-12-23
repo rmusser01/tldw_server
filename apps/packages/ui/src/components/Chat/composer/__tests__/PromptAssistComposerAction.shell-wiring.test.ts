@@ -78,8 +78,9 @@ describe("PromptAssistComposerAction real shell wiring", () => {
     expect(config).toContain(
       "promptAssistAuthorizationRevision={promptAssistAuthorizationRevision}"
     )
-    expect(config).toMatch(
-      /promptAssistContextKey=\{serverChatId[\s\S]*historyId[\s\S]*"local:playground-draft"\}/
+    expect(config).toContain("promptAssistContextKey={promptAssistContextKey}")
+    expect(playgroundFormSource).toMatch(
+      /const promptAssistContextKey = serverChatId\s*\?\s*`server:\$\{serverChatId\}`\s*:\s*historyId\s*\?\s*`local:\$\{historyId\}`\s*:\s*"local:playground-draft"/
     )
     expect(config).toContain("sending={isSending}")
     expect(config).toMatch(/\bsurfaceOpen\s/)
@@ -140,21 +141,22 @@ describe("PromptAssistComposerAction real shell wiring", () => {
     )
   })
 
-  it("owns one WebUI action inside Tools while Send remains in the footer", () => {
+  it("keeps Improve mounted beside Send and hides it while the draft is empty", () => {
     expect(occurrences(toolbarSource, "<PromptAssistComposerAction")).toBe(0)
     expect(occurrences(controlRowSource, "<PromptAssistComposerAction")).toBe(0)
     expect(
       occurrences(playgroundFormSource, "<PromptAssistComposerAction")
     ).toBe(1)
-    expect(occurrences(playgroundFormSource, "{promptAssistAction}")).toBe(1)
-    expect(playgroundFormSource).toContain("promptAssistAction={promptAssistAction}")
-    expect(occurrences(toolbarSource, "{promptAssistAction}")).toBe(1)
-    const tools = toolbarSource.indexOf('id="composer-options-panel"')
-    const action = toolbarSource.indexOf("{promptAssistAction}")
+    expect(playgroundFormSource).toContain("improveAction={improveAction}")
+    expect(playgroundFormSource).not.toContain("promptAssistAction={promptAssistAction}")
+    // Hidden, not unmounted, so the recipe Undo survives an emptied draft.
+    expect(playgroundFormSource).toMatch(/const improveAction = \(\s*<span[^>]*hidden=\{!form\.values\.message\.trim\(\)\}/)
     const footer = toolbarSource.indexOf('data-testid="composer-bottom-bar"')
-    expect(tools).toBeGreaterThan(-1)
-    expect(action).toBeGreaterThan(tools)
-    expect(action).toBeLessThan(footer)
+    const action = toolbarSource.indexOf("{improveAction}")
+    const send = toolbarSource.indexOf('data-testid="composer-inline-send-control"')
+    expect(footer).toBeGreaterThan(-1)
+    expect(action).toBeGreaterThan(footer)
+    expect(action).toBeLessThan(send)
     expect(playgroundFormSource).toMatch(
       /const sendControl = \(\s*<PlaygroundSendControl[\s\S]*?onSubmitForm=\{handleComposerSend\}/
     )

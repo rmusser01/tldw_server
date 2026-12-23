@@ -125,13 +125,29 @@ describe("Persona video creator", () => {
       .not.toBeInTheDocument()
   })
 
+  it("uses a shared alert when staging the source fails", async () => {
+    respond((path) => path === profile + "/sources"
+      ? Promise.reject(new Error("Connection interrupted"))
+      : undefined)
+    await openWizard()
+    upload()
+
+    const failure = await screen.findByRole("alert")
+    expect(failure).toHaveTextContent("The conversion request could not finish. Check the server connection and try again.")
+    expect(screen.getByRole("button", { name: "Analyze source" })).toBeEnabled()
+    expect(failure).toHaveAttribute("data-ds-component", "Alert")
+  })
+
   it("requires adjusted low-confidence stills, a reviewed mapping, and an explicit draft action", async () => {
     respond((path) => path === sourcePath + "/analyze"
       ? ok(job(1, "analyze", { ...analysis, confidence: 0.32, requires_manual_confirmation: true }))
       : undefined)
     const openDraft = await openWizard()
     const file = upload()
-    expect(await screen.findByText(/Low confidence/)).toBeInTheDocument()
+    const warning = await screen.findByRole("alert")
+    expect(warning).toHaveTextContent("Low confidence")
+    expect(warning).toHaveTextContent("Adjust at least one setting, create a preview, and confirm the result before saving.")
+    expect(warning).toHaveAttribute("data-ds-component", "Alert")
     const sent = fetchWithAuth.mock.calls.find(([path]) => path === profile + "/sources")?.[1].body
     expect(sent.get("file")).toBe(file)
     const makePreview = screen.getByRole("button", { name: "Create preview" })
@@ -157,7 +173,11 @@ describe("Persona video creator", () => {
     fireEvent.click(keepSource)
     fireEvent.click(save)
 
-    expect(await screen.findByText("Inactive draft saved")).toBeInTheDocument()
+    await screen.findByText("Inactive draft saved")
+    const savedNotice = screen.getByRole("status")
+    expect(savedNotice).toHaveAttribute("data-ds-component", "Alert")
+    expect(savedNotice).toHaveTextContent("Inactive draft saved")
+    expect(savedNotice).toHaveTextContent("buddy is ready to open in Visual Packs. Activate it there when ready.")
     const request = fetchWithAuth.mock.calls.find(([path]) => path === sourcePath + "/jobs")
     expect(body(request?.[1])).toEqual({
       controls: { ...controls, tolerance: 0.3 },

@@ -2,7 +2,6 @@ import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } fr
 import { quickIngestAuthority, useQuickIngestAuthority } from '@/services/tldw/quick-ingest-authority'
 import { requestScopeFields } from '@/services/tldw/domains/service-prompts'
 import { mediaResultKey } from '@/components/Media/types'
-import { useNavigate } from 'react-router-dom'
 import { useStorage } from '@plasmohq/storage/hook'
 import { tldwClient } from '@/services/tldw/TldwApiClient'
 import {
@@ -212,6 +211,8 @@ export interface UseMediaSelectionDeps {
   setSelectedDetail: React.Dispatch<React.SetStateAction<any>>
   setLastFetchedId: React.Dispatch<React.SetStateAction<string | number | null>>
   refetch: () => Promise<any>
+  /** Switches the page to its Compare view (ViewMediaPage keeps the URL in sync). */
+  openCompareView: () => void
 }
 
 export function useMediaSelection(deps: UseMediaSelectionDeps) {
@@ -220,7 +221,12 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
     selected, setSelected, setSelectedContent, setSelectedDetail, setLastFetchedId,
     refetch
   } = deps
-  const navigate = useNavigate()
+  // Compare is a view of this page: switching in place keeps the Inspector's
+  // selection, which /media-multi (a separate route) would discard. Callers
+  // open it after awaited saves, so use the page's handler from the latest render.
+  const openCompareViewRef = useRef(deps.openCompareView)
+  openCompareViewRef.current = deps.openCompareView
+  const openCompareView = useCallback(() => openCompareViewRef.current(), [])
   const authorityKey = useQuickIngestAuthority()
   const selectedMetadata = useRef(new Map<string, MediaResultItem>())
   const [, setMetadataRevision] = useState(0)
@@ -1569,7 +1575,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
       if (items.length === 0) {
         message.warning(
           t("review:mediaPage.bulkOpenInMultiReviewNone", {
-            defaultValue: "Select items to open in multi-review."
+            defaultValue: "Select items to open in Compare."
           })
         )
         return
@@ -1594,7 +1600,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
           console.warn("Could not update a legacy Media review setting.")
         })
         if (!isCurrent()) return
-        navigate("/media-multi")
+        openCompareView()
       } catch {
         if (!isCurrent()) return
         message.error(
@@ -1605,7 +1611,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
         )
       }
     },
-    [bulkSelectedMediaItems, captureOperation, message, navigate, t]
+    [bulkSelectedMediaItems, captureOperation, message, openCompareView, t]
   )
 
   const handleOpenCollectionInMultiReview = useCallback(async () => {
@@ -1643,7 +1649,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
         }
       )
       if (!isCurrent()) return
-      navigate("/media-multi")
+      openCompareView()
     } catch {
       if (!isCurrent()) return
       message.error(
@@ -1653,7 +1659,7 @@ export function useMediaSelection(deps: UseMediaSelectionDeps) {
         })
       )
     }
-  }, [activeCollection, captureOperation, message, navigate, t])
+  }, [activeCollection, captureOperation, message, openCompareView, t])
 
   const handleDeleteItem = useCallback(
     async (item: MediaResultItem, detail: any | null) => {

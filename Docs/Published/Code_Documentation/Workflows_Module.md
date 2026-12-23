@@ -17,6 +17,7 @@ Key Endpoints
 
 - GET /api/v1/workflows/runs/{run_id}/events?limit=&since=&types=
   - Paged events stream for a run. Use since (event_seq) for incremental polling.
+    New events follow the latest stored sequence for that run, including after an import or upgrade with missing counters.
   - Example:
     curl -H "X-API-KEY: $API_KEY" "http://127.0.0.1:8000/api/v1/workflows/runs/$RUN_ID/events?limit=200"
 
@@ -52,6 +53,12 @@ Operational Tips
 - Permissions: grant workflows.runs.read to users who need visibility into runs beyond ownership; workflows.runs.control for operators.
 - Events polling: clients should poll with since=last_seq and a reasonable limit (e.g., 200-500).
 - Webhooks: set allowlist/denylist and keep DLQ enabled to ensure reliable delivery; monitor attempts and errors via DB queries.
+
+Research checkpoint waits
+
+A `deep_research_wait` step pauses while its research checkpoint needs review. Approval records a pending continuation for matching workflow runs owned by the approving user in the active tenant. The recurring Workflows scheduler also checks up to 50 waiting or pending links when it acquires leadership and on each rescan. It verifies the checkpoint, its session and the session owner against Research before recovering a missed notification. The scan advances through older unresolved waits across successive intervals.
+
+The continuation stays queued until the workflow engine records its first attempt. Cancellation or a new wait generation invalidates the old reservation. Automatic recovery uses the existing `WORKFLOWS_SCHEDULER_ENABLED` setting (enabled by default) and `WORKFLOWS_SCHEDULER_RESCAN_SEC` interval (30 seconds by default).
 
 Character Chat Adapter (`character_chat`)
 

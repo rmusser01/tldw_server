@@ -1,9 +1,15 @@
 import React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { bgRequest } from '@/services/background-proxy'
+import { useCanonicalConnectionConfig } from '@/hooks/useCanonicalConnectionConfig'
+import { tldwAuth } from '@/services/tldw/TldwAuth'
+import { requestScopeFields } from '@/services/tldw/domains/service-prompts'
+import { createServicePromptScopeChangedError } from '@/services/tldw/service-prompt-scope-error'
+import { connectionAuthoritiesMatch, deriveConnectionAuthorityId, deriveSingleUserApiKeyCredentialScope } from '@/services/chat-surface-scope'
+import { createNotesGraphAuthorityScope } from './useNotesGraphAuthorityScope'
 import { useDebounce } from '@/hooks/useDebounce'
 import type { NoteListItem } from '@/components/Notes/notes-manager-types'
-import type { ActiveWikilinkQuery, WikilinkCandidate } from '@/components/Notes/wikilinks'
+import type { ActiveWikilinkQuery, WikilinkCandidate, WikilinkResolutions } from '@/components/Notes/wikilinks'
 import {
   buildWikilinkIndex,
   collectWikilinkTargets,
@@ -105,7 +111,60 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
 
   const [wikilinkSelectionIndex, setWikilinkSelectionIndex] = React.useState(0)
   const [dismissedWikilinkKey, setDismissedWikilinkKey] = React.useState<string | null>(null)
+  // The Rich editor's [[query, so its suggestions search the whole library too (R2-LNK-01).
+  const [richWikilinkQueryText, setRichWikilinkQueryText] = React.useState('')
   const [largePreviewReady, setLargePreviewReady] = React.useState(true)
+  const { config, loading, authorityLoading } = useCanonicalConnectionConfig()
+  const capturedConfig = config ? { ...config } : null
+  const configReady = !(authorityLoading ?? loading) && capturedConfig !== null
+  const [authority, setAuthority] = React.useState({
+    authorityScope, config: capturedConfig, configReady, isOnline, epoch: 0
+  })
+  if (
+    authority.authorityScope !== authorityScope ||
+    !connectionAuthoritiesMatch(capturedConfig, authority.config) ||
+    authority.configReady !== configReady || authority.isOnline !== isOnline
+  ) {
+    setAuthority({ authorityScope, config: capturedConfig, configReady, isOnline, epoch: authority.epoch + 1 })
+  }
+  const authorityEpoch = authority.epoch
+  // Publish only committed renders. An abandoned render cannot invalidate the active owner.
+  const authorityEpochRef = React.useRef<number | null>(null)
+  React.useLayoutEffect(() => {
+    authorityEpochRef.current = authorityEpoch
+    return () => { authorityEpochRef.current = null }
+  }, [authorityEpoch])
+  const connectionAuthority = deriveConnectionAuthorityId(capturedConfig)
+
+  // Invalidate immediately, including an A-B-A change between React renders.
+  React.useEffect(() => {
+    const invalidate = () => {
+      authorityEpochRef.current = null
+      setAuthority(previous => ({ ...previous, epoch: previous.epoch + 1 }))
+    }
+    const configChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ authorityChanged?: boolean; refreshSessionInvalidated?: boolean }>).detail
+      if (detail?.authorityChanged !== false || detail.refreshSessionInvalidated) invalidate()
+    }
+    window.addEventListener('tldw:config-updated', configChanged)
+    window.addEventListener('tldw:auth-principal-changed', invalidate)
+    return () => {
+      window.removeEventListener('tldw:config-updated', configChanged)
+      window.removeEventListener('tldw:auth-principal-changed', invalidate)
+    }
+  }, [])
+
+  const assertOwnerCurrent = (
+    user: { id?: string | number | null; is_active?: boolean } | null | undefined,
+    signal: AbortSignal
+  ) => {
+    if (
+      signal.aborted || authorityEpochRef.current !== authorityEpoch ||
+      !configReady || !isOnline || !capturedConfig || !authorityScope ||
+      user?.is_active !== true || user.id == null ||
+      createNotesGraphAuthorityScope(capturedConfig.serverUrl, user.id) !== authorityScope
+    ) throw createServicePromptScopeChangedError()
+  }
 
   const wikilinkCandidates = React.useMemo(() => {
     const seen = new Set<string>()
@@ -168,22 +227,26 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     return rawActiveWikilinkQuery
   }, [dismissedWikilinkKey, rawActiveWikilinkQuery, rawWikilinkKey])
 
-  const serverLookupsEnabled = isOnline && authorityScope != null
+  const serverLookupsEnabled = isOnline && authorityScope != null && configReady
 
   // Autocomplete searches titles across the whole library, not just the
   // loaded list page (NE-02).
-  const wikilinkQueryText = activeWikilinkQuery?.query.trim() ?? ''
+  const wikilinkQueryText = activeWikilinkQuery?.query.trim() || richWikilinkQueryText.trim()
   const debouncedWikilinkQueryText = useDebounce(wikilinkQueryText, WIKILINK_SUGGEST_DEBOUNCE_MS)
-  const { data: serverWikilinkCandidates } = useQuery({
-    queryKey: ['notes-wikilink-suggest', authorityScope, debouncedWikilinkQueryText],
+  const { data: serverWikilinkCandidates } = useQuery<WikilinkCandidate[]>({
+    queryKey: ['notes-wikilink-suggest', authorityScope, debouncedWikilinkQueryText, connectionAuthority, authorityEpoch],
     enabled: serverLookupsEnabled && !editorDisabled && debouncedWikilinkQueryText.length > 0,
     retry: false,
     refetchOnWindowFocus: false,
     staleTime: 30_000,
     // Keep the previous owner's titles out of a new owner's suggestions.
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[1] === authorityScope ? previous : undefined,
-    queryFn: async () => {
+      previousQuery?.queryKey[1] === authorityScope &&
+      previousQuery.queryKey.at(-2) === connectionAuthority &&
+      previousQuery.queryKey.at(-1) === authorityEpoch ? previous : undefined,
+    queryFn: async ({ signal }) => {
+      const user = await tldwAuth.getCurrentUser()
+      assertOwnerCurrent(user, signal)
       const params = new URLSearchParams({
         query: debouncedWikilinkQueryText,
         title_only: 'true',
@@ -191,8 +254,22 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
       })
       const response = await bgRequest<unknown>({
         path: `/api/v1/notes/search/?${params.toString()}`,
-        method: 'GET'
+        method: 'GET',
+        abortSignal: signal,
+        ...requestScopeFields({
+          config: {
+            serverUrl: capturedConfig!.serverUrl,
+            authMode: capturedConfig!.authMode,
+            authSource: capturedConfig!.authSource,
+            orgId: capturedConfig!.orgId,
+            expectedSingleUserApiKeyScope: capturedConfig!.authMode === 'single-user'
+              ? deriveSingleUserApiKeyCredentialScope('single-user', capturedConfig!.apiKey)
+              : undefined
+          },
+          userId: user.id
+        })
       })
+      assertOwnerCurrent(await tldwAuth.getCurrentUser(), signal)
       return toWikilinkCandidates(response)
     }
   })
@@ -242,26 +319,44 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
   }, [content])
   const debouncedWikilinkTargetsKey = useDebounce(wikilinkTargetsKey, WIKILINK_RESOLVE_DEBOUNCE_MS)
   const sourceNoteId = normalizeGraphNoteId(selectedId)
-  const { data: serverWikilinkResolutions } = useQuery({
-    queryKey: ['notes-wikilink-resolve', authorityScope, sourceNoteId, debouncedWikilinkTargetsKey],
+  const { data: serverWikilinkResolutions } = useQuery<WikilinkResolutions | null>({
+    queryKey: ['notes-wikilink-resolve', authorityScope, sourceNoteId, debouncedWikilinkTargetsKey, connectionAuthority, authorityEpoch],
     enabled: serverLookupsEnabled && debouncedWikilinkTargetsKey !== NO_WIKILINK_TARGETS_KEY,
     retry: false,
     refetchOnWindowFocus: false,
     // Keep earlier answers while a newly typed link resolves, but never
     // another owner's.
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[1] === authorityScope ? previous : undefined,
-    queryFn: async () => {
+      previousQuery?.queryKey[1] === authorityScope &&
+      previousQuery.queryKey.at(-2) === connectionAuthority &&
+      previousQuery.queryKey.at(-1) === authorityEpoch ? previous : undefined,
+    queryFn: async ({ signal }) => {
+      const user = await tldwAuth.getCurrentUser()
+      assertOwnerCurrent(user, signal)
       const [titles, ids] = JSON.parse(debouncedWikilinkTargetsKey) as [string[], string[]]
       const response = await bgRequest<unknown>({
         path: '/api/v1/notes/wikilinks/resolve',
         method: 'POST',
+        abortSignal: signal,
+        ...requestScopeFields({
+          config: {
+            serverUrl: capturedConfig!.serverUrl,
+            authMode: capturedConfig!.authMode,
+            authSource: capturedConfig!.authSource,
+            orgId: capturedConfig!.orgId,
+            expectedSingleUserApiKeyScope: capturedConfig!.authMode === 'single-user'
+              ? deriveSingleUserApiKeyCredentialScope('single-user', capturedConfig!.apiKey)
+              : undefined
+          },
+          userId: user.id
+        }),
         body: {
           titles,
           ids,
           ...(sourceNoteId ? { source_note_id: sourceNoteId } : {})
         }
       })
+      assertOwnerCurrent(await tldwAuth.getCurrentUser(), signal)
       return parseWikilinkResolutions(response)
     }
   })
@@ -407,5 +502,7 @@ export function useNotesWikilinks(deps: UseNotesWikilinksDeps) {
     largePreviewReady,
     applyWikilinkSuggestion,
     handleEditorKeyDown,
+    serverWikilinkCandidates: serverLookupsEnabled ? serverWikilinkCandidates : undefined,
+    setRichWikilinkQueryText,
   }
 }

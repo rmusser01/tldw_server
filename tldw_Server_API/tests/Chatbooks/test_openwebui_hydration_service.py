@@ -34,17 +34,12 @@ class FakeChaChaDB:
         self.messages_by_conversation = messages_by_conversation
         self.metadata_by_message_id = metadata_by_message_id
         self.settings_by_conversation = settings_by_conversation or {}
+        self.message_store = self
 
-    def get_messages_for_conversation(
-        self,
-        conversation_id: str,
-        limit: int = 1000,
-        offset: int = 0,
-        order_by_timestamp: str = "ASC",
-        include_deleted: bool = False,
-    ) -> list[dict[str, Any]]:
-        del limit, offset, order_by_timestamp, include_deleted
-        return list(self.messages_by_conversation.get(conversation_id, []))
+    def iter_live_message_id_pages(self, conversation_id):
+        ids = [row["id"] for row in self.messages_by_conversation.get(conversation_id, [])]
+        if ids:
+            yield ids
 
     def get_message_metadata_map(self, message_ids: list[str]) -> dict[str, dict[str, Any]]:
         return {
@@ -1094,6 +1089,198 @@ def test_register_source_id_less_files_do_not_share_placeholder_content_hash(rea
     )["content_hash"]
 
 
+@pytest.mark.parametrize("start_enabled", [False, True])
+@pytest.mark.asyncio
+async def test_worker_processes_registered_original_once_after_opt_in(
+    real_hydration_db, media_db, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_enabled: bool,
+) -> None:
+    """Run the actual worker and service with a controlled PDF extractor."""
+    from tldw_Server_API.app.core.Chatbooks.services import jobs_worker
+    from tldw_Server_API.app.core.Ingestion_Sources import local_directory
+
+    data_root = tmp_path / "allowed" / "openwebui"
+    source = data_root / "uploads" / "notes.pdf"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(PDF_BYTES)
+    storage = tmp_path / "owned"
+    _write_openwebui_hydration_db(data_root, files=[{
+        "id": "paper", "user_id": "ow-user", "filename": "notes.pdf",
+        "path": "uploads/notes.pdf", "hash": "source-metadata-hash",
+    }])
+    _patch_allowed_roots(monkeypatch, data_root.parent)
+    real_hydration_db.add_message_metadata("msg-a", extra=_metadata(refs=[{"id": "paper"}])["extra"])
+    service = ChatbookService("101", real_hydration_db, user_id_int=101)
+    monkeypatch.setattr(jobs_worker, "_get_service", lambda user_id: service)
+    monkeypatch.setattr(service, "_get_media_db", lambda: media_db)
+    monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(storage))
+    calls = []
+
+    def extract(path: Path, **kwargs: Any) -> dict[str, str]:
+        calls.append((path, path.read_bytes()))
+        if not start_enabled and len(calls) == 1:
+            return {"status": "Error", "error": "parser unavailable"}
+        return {"status": "Success", "content": "Extracted paper"}
+
+    monkeypatch.setattr(local_directory, "process_pdf", extract)
+
+    async def run(job_id: int, enabled: bool) -> dict[str, Any]:
+        return await jobs_worker._handle_job({
+            "id": job_id,
+            "job_type": jobs_worker.OPENWEBUI_ATTACHMENT_HYDRATION_JOB_TYPE,
+            "owner_user_id": "101",
+            "payload": {
+                "openwebui_data_root": str(data_root),
+                "scope": {"conversation_ids": ["conv-a"], "source_user_id": "ow-user"},
+                "process_supported_files": enabled,
+            },
+        })
+
+    def item() -> dict[str, Any]:
+        metadata = real_hydration_db.get_message_metadata("msg-a")
+        registered, = metadata["extra"]["openwebui_import"]["hydration"]["items"]
+        return registered
+
+    first = await run(1, start_enabled)
+    assert first["registered_media_files"] == 1
+    original = item()
+    media_id = original["media_id"]
+    owned = storage / original["storage_path"]
+    source.write_bytes(PDF_BYTES + b"source changed")
+    if not start_enabled:
+        assert original["processing_status"] == "skipped"
+        assert first["processed_files"] == 0
+        assert calls == []
+        failed = await run(2, True)
+        assert failed["warnings"] == ["paper:processing_failed"]
+        assert failed["processed_files"] == 0
+        assert item()["processing_status"] == "failed"
+        assert media_db.get_media_file(media_id)["uuid"] == original["media_file_id"]
+        assert owned.read_bytes() == PDF_BYTES
+        success = await run(3, True)
+        assert success["already_hydrated"] == 1
+    else:
+        success = first
+    assert success["processed_files"] == 1
+    assert success["warnings"] == []
+    assert item()["processing_status"] == "completed"
+    assert not item().get("warning_code")
+    assert media_db.get_media_by_id(media_id)["content"] == "Extracted paper"
+    _add_hydration_message(real_hydration_db, "msg-b")
+    real_hydration_db.add_message_metadata("msg-b", extra=_metadata(refs=[{"id": "paper"}])["extra"])
+    replay = await run(4, True)
+    assert replay["processed_files"] == 0
+    assert replay["already_hydrated"] == 2
+    linked = real_hydration_db.get_message_metadata("msg-b")["extra"]["openwebui_import"]["hydration"]
+    assert linked["items"][0]["processing_status"] == "completed"
+    assert item()["media_id"] == media_id
+    assert item()["processing_status"] == "completed"
+    row, = media_db.get_media_files(media_id)
+    assert row["uuid"] == original["media_file_id"] == item()["media_file_id"]
+    assert calls == [(owned, PDF_BYTES)] * (1 if start_enabled else 2)
+
+
+def test_hydration_extracts_text_but_preserves_user_edits_and_unsupported_files(
+    real_hydration_db, media_db, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a supported, unchanged placeholder is eligible for text extraction."""
+    root = tmp_path / "allowed" / "openwebui"
+    (root / "uploads").mkdir(parents=True)
+    files = []
+    for name in ("paper.txt", "edited.txt", "unknown.bin"):
+        (root / "uploads" / name).write_text("Original text", encoding="utf-8")
+        files.append({
+            "id": name, "user_id": "ow-user", "filename": name, "path": f"uploads/{name}", "hash": name,
+        })
+    _write_openwebui_hydration_db(root, files=files)
+    _patch_allowed_roots(monkeypatch, root.parent)
+    real_hydration_db.add_message_metadata("msg-a", extra=_metadata(refs=files)["extra"])
+    service = ChatbookService("101", real_hydration_db, user_id_int=101)
+    monkeypatch.setattr(service, "_get_media_db", lambda: media_db)
+    monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(tmp_path / "owned"))
+    request = {"openwebui_data_root": str(root), "scope": {"conversation_ids": ["conv-a"]}}
+    initial = service.run_openwebui_attachment_hydration(**request)
+    ids = {row["file_id"]: row["media_id"] for row in initial["items"]}
+    media_db.apply_synced_document_content_update(media_id=ids["edited.txt"], content="My edits")
+    unsupported = media_db.get_media_by_id(ids["unknown.bin"])
+    retry = service.run_openwebui_attachment_hydration(**request, process_supported_files=True)
+    assert retry["summary"]["processed_files"] == 1
+    assert {row["file_id"]: row["processing_status"] for row in retry["items"]} == {
+        "paper.txt": "completed", "edited.txt": "skipped", "unknown.bin": "skipped",
+    }
+    assert media_db.get_media_by_id(ids["paper.txt"])["content"] == "Original text"
+    assert media_db.get_media_by_id(ids["edited.txt"])["content"] == "My edits"
+    assert media_db.get_media_by_id(ids["unknown.bin"]) == unsupported
+
+
+@pytest.mark.parametrize("failure", ["partial-copy", "insert"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_registration_rolls_back_only_new_state_and_retries_cleanly(
+    real_hydration_db, media_db, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, existing: bool,
+) -> None:
+    """Rollback protects existing files and rows, even when the insert already ran."""
+    source = tmp_path / "paper.pdf"
+    source.write_bytes(PDF_BYTES)
+    storage = tmp_path / "owned"
+    storage.mkdir()
+    url = "openwebui://user/101/file/paper"
+    prior = None
+    prior_files = []
+    prior_paths = []
+    if existing:
+        media_id, _, _ = media_db.add_media_with_keywords(
+            url=url, title="Existing paper", media_type="pdf", content="Existing notes", owner_user_id=101,
+        )
+        thumbnail = storage / "thumbnail.png"
+        thumbnail.write_bytes(PNG_BYTES)
+        media_db.insert_media_file(media_id, "thumbnail", thumbnail.name)
+        prior = media_db.get_media_by_id(media_id)
+        prior_files = media_db.get_media_files(media_id)
+        prior_paths.append(thumbnail)
+
+    def register() -> hydration.OpenWebUIHydrationPreviewItem:
+        return hydration.register_non_image_reference(
+            real_hydration_db, media_db, _reference(file_id="paper"), _resolved_file(source, file_id="paper"),
+            owner_user_id=101, storage_root=storage,
+        )
+
+    published_during_copy = []
+    insert = media_db.insert_media_file
+
+    def fail_copy(source: Any, target: Any, **kwargs: Any) -> None:
+        target.write(source.read(4))
+        target.flush()
+        published_during_copy.extend(storage.rglob("original-*.pdf"))
+        raise OSError("disk full")
+
+    def fail_insert(**kwargs: Any) -> None:
+        insert(**kwargs)
+        raise RuntimeError("registration interrupted")
+
+    with monkeypatch.context() as patch:
+        if failure == "partial-copy":
+            patch.setattr(hydration.shutil, "copyfileobj", fail_copy)
+        else:
+            patch.setattr(media_db, "insert_media_file", fail_insert)
+        failed = register()
+
+    assert failed.status == "media_registration_failed"
+    assert media_db.get_media_by_id(failed.media_id) == prior
+    assert media_db.get_media_files(failed.media_id) == prior_files
+    assert [path for path in storage.rglob("*") if path.is_file()] == prior_paths
+    assert published_during_copy == []
+    success = register()
+    assert success.status == "registered_media"
+    if existing:
+        assert success.media_id == prior["id"]
+        assert thumbnail.read_bytes() == PNG_BYTES
+        assert media_db.get_media_by_id(success.media_id)["content"] == "Existing notes"
+    replay = register()
+    assert replay.media_file_id == success.media_file_id
+    originals = [row for row in media_db.get_media_files(success.media_id) if row["file_type"] == "original"]
+    assert [row["uuid"] for row in originals] == [success.media_file_id]
+    assert (storage / success.storage_path).read_bytes() == PDF_BYTES
+
+
 def test_register_non_image_processing_hook_is_optional_and_failure_keeps_media_file(
     real_hydration_db,
     media_db,
@@ -1200,16 +1387,18 @@ def test_register_non_image_reports_media_file_insert_failure_without_terminatin
     assert item.storage_path is not None
 
 
-def test_preview_and_run_hydration_cap_response_items(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("unsupported", "missing", "limit"), [(0, 5, 3), (1003, 0, 1000), (6, 2, 3)])
+def test_preview_and_run_hydration_cap_response_items(tmp_path, monkeypatch, unsupported, missing, limit):
     allowed_root = tmp_path / "allowed"
     data_root = allowed_root / "openwebui"
     uploads_dir = data_root / "uploads"
     uploads_dir.mkdir(parents=True)
     _write_openwebui_hydration_db(data_root)
     _patch_allowed_roots(monkeypatch, allowed_root)
-    monkeypatch.setattr(chatbook_service_mod, "MAX_OPENWEBUI_HYDRATION_RESPONSE_ITEMS", 3)
-    monkeypatch.setattr(chatbook_service_mod, "MAX_PREVIEW_WARNING_ITEMS", 3)
-    refs = [{"id": f"missing-{index}"} for index in range(5)]
+    monkeypatch.setattr(chatbook_service_mod, "MAX_OPENWEBUI_HYDRATION_RESPONSE_ITEMS", limit)
+    monkeypatch.setattr(chatbook_service_mod, "MAX_PREVIEW_WARNING_ITEMS", limit)
+    monkeypatch.setattr(hydration, "MAX_PREVIEW_WARNING_ITEMS", limit)
+    refs = [{"name": "missing-id"}] * unsupported + [{"id": f"missing-{index}"} for index in range(missing)]
     db = FakeChaChaDB(
         messages_by_conversation={"conv-a": [{"id": "msg-a", "conversation_id": "conv-a"}]},
         metadata_by_message_id={"msg-a": _metadata(refs=refs)},
@@ -1227,16 +1416,51 @@ def test_preview_and_run_hydration_cap_response_items(tmp_path, monkeypatch):
         job_id="job-run",
     )
 
-    assert preview["summary"]["referenced_files"] == 5
-    assert preview["summary"]["returned_items"] == 3
-    assert preview["summary"]["omitted_items"] == 2
-    assert len(preview["items"]) == 3
-    assert result["summary"]["referenced_files"] == 5
-    assert result["summary"]["returned_items"] == 3
-    assert result["summary"]["omitted_items"] == 2
-    assert result["summary"]["warning_count"] == 5
-    assert len(result["items"]) == 3
-    assert len(result["warnings"]) == 3
+    total = unsupported + missing
+    for response in (preview, result):
+        summary = response["summary"]
+        assert summary["referenced_files"] == summary["warning_count"] == total
+        assert summary["unsupported_files"] == unsupported
+        assert summary["missing_files"] == missing
+        assert summary["returned_items"] == len(response["items"]) == limit
+        assert summary["omitted_items"] == total - limit
+    assert len(result["warnings"]) == limit
+
+
+@pytest.mark.parametrize(
+    ("data", "kind", "mime"),
+    [
+        (PNG_BYTES, "image", "image/png"),
+        (b"\xff\xd8\xff", "image", "image/jpeg"),
+        (b"GIF87a", "image", "image/gif"),
+        (b"GIF89a", "image", "image/gif"),
+        (b"RIFF1234WEBP", "image", "image/webp"),
+        (PDF_BYTES, "document", "application/pdf"),
+        (b"RIFF1234WEB", "file", None),
+        (b"", "file", None),
+    ],
+)
+def test_image_sniffing_matches_preview(tmp_path, data, kind, mime):
+    path = tmp_path / "upload"
+    path.write_bytes(data)
+    assert hydration.classify_openwebui_file(path) == (kind, mime)
+    assert hydration._sniff_image_mime(data) == (mime if kind == "image" else None)
+
+
+def test_image_identity_hashes_only_without_a_source_id(monkeypatch):
+    sha256 = hashlib.sha256
+    calls = []
+
+    def digest(data):
+        calls.append(data)
+        return sha256(data)
+
+    monkeypatch.setattr(hydration.hashlib, "sha256", digest)
+    assert hydration._source_key_for_reference(_reference(), PNG_BYTES) == "openwebui:file:file-image"
+    assert not calls
+    key = hydration._source_key_for_reference(_reference(file_id=""), PNG_BYTES)
+    assert key == f"openwebui:hash:{sha256(PNG_BYTES).hexdigest()}"
+    assert calls == [PNG_BYTES]
 
 
 @pytest.mark.parametrize("failure_stage", ["copy", "registration"])
@@ -1373,3 +1597,131 @@ def test_legacy_replay_without_cached_checksum_uses_registered_original(real_hyd
     )
     assert replay.media_file_id == first.media_file_id
     assert replay.checksum == hashlib.sha256(PDF_BYTES).hexdigest()
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def selection_db(request, tmp_path, monkeypatch):
+    """Use an actual ChaCha destination and an OpenWebUI source for both service paths."""
+    from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
+
+    backend = None
+    if request.param == "postgres":
+        backend = DatabaseBackendFactory.create_backend(request.getfixturevalue("pg_database_config"))
+    db = CharactersRAGDB(str(tmp_path / "selection.db"), client_id="101", backend=backend)
+    try:
+        character = db.add_character_card({"name": "Imported"})
+        db.add_conversation({"id": "conv-a", "character_id": character, "title": "Files"})
+        db.upsert_conversation_settings(
+            "conv-a",
+            {
+                "openwebui_import": {
+                    "metadata": {
+                        "row_id": "source-chat",
+                        "import_scope_id": "scope-a",
+                        "source_user_id": "ow-user",
+                    }
+                }
+            },
+        )
+        root = tmp_path / "openwebui"
+        uploads = root / "uploads"
+        uploads.mkdir(parents=True)
+        (uploads / "file-image_image.png").write_bytes(PNG_BYTES)
+        _write_openwebui_hydration_db(root)
+        _patch_allowed_roots(monkeypatch, tmp_path)
+        service = ChatbookService("101", db, user_id_int=101)
+        monkeypatch.setattr(service, "_get_media_db", lambda: None)
+        monkeypatch.setenv("OPENWEBUI_HYDRATION_MEDIA_STORAGE_PATH", str(tmp_path / "hydrated"))
+        yield db, service, root
+    finally:
+        db.close_all_connections()
+
+
+def _add_source_file_links(root, source_ids):
+    with sqlite3.connect(root / "webui.db") as conn:
+        conn.executemany(
+            "INSERT INTO chat_file (id, chat_id, file_id, message_id, user_id, created_at, updated_at) "
+            "VALUES (?, 'source-chat', 'file-image', ?, 'ow-user', 1, 1)",
+            [(str(i), source_id) for i, source_id in enumerate(source_ids)],
+        )
+
+
+def test_hydration_reads_every_live_message_without_selecting_blobs(selection_db, monkeypatch):
+    db, service, root = selection_db
+    # Equal sort times put the page boundary on the ID tie-breaker.
+    db.execute_many(
+        "INSERT INTO messages (id, conversation_id, sender, content, timestamp, last_modified, deleted, client_id) "
+        "VALUES (?, 'conv-a', 'user', 'Imported', '2026-01-01 00:00:00', '2026-01-01 00:00:00', ?, '101')",
+        [(f"msg-{i:04}", i == 0) for i in range(1002)],
+        commit=True,
+    )
+    for i in (0, 1, 1000, 1001):
+        db.add_message_metadata(
+            f"msg-{i:04}",
+            extra=_metadata(
+                refs=["file-image"] if i != 1001 else [],
+                source_message_id=f"source-{i}",
+            )["extra"],
+        )
+    _add_source_file_links(root, ["source-1001"])
+    queries = []
+    metadata_batch_sizes = []
+    execute_query = db.execute_query
+    get_metadata = db.message_store.get_message_metadata_map
+
+    def trace_query(query, *args, **kwargs):
+        sql = query.lower()
+        if "image_data" in sql or "message_images" in sql or "m.content" in sql:
+            queries.append(sql.splitlines()[0])
+        return execute_query(query, *args, **kwargs)
+
+    def trace_metadata(ids):
+        metadata_batch_sizes.append(len(ids))
+        return get_metadata(ids)
+
+    monkeypatch.setattr(db, "execute_query", trace_query)
+    monkeypatch.setattr(db.message_store, "get_message_metadata_map", trace_metadata)
+    args = {"openwebui_data_root": str(root), "scope": {"import_scope_id": "scope-a"}}
+    preview = service.preview_openwebui_attachment_hydration(**args)
+    expected = [("msg-0001", "message_metadata"), ("msg-1000", "message_metadata"), ("msg-1001", "chat_file")]
+    assert [(item["message_id"], item["source"]) for item in preview["items"]] == expected  # nosec B101
+    assert preview["summary"]["resolved_files"] == 3  # nosec B101
+    assert not queries  # nosec B101
+    assert metadata_batch_sizes and max(metadata_batch_sizes) <= 500  # nosec B101
+    run = service.run_openwebui_attachment_hydration(**args, job_id="page-job")
+    assert [(item["message_id"], item["source"]) for item in run["items"]] == expected  # nosec B101
+    assert run["summary"]["hydrated_images"] == 3  # nosec B101
+
+    db.execute_query("UPDATE conversations SET deleted = TRUE WHERE id = ?", ("conv-a",), commit=True)
+    hidden = service.preview_openwebui_attachment_hydration(
+        openwebui_data_root=str(root),
+        scope={"conversation_ids": ["conv-a"], "source_user_id": "ow-user"},
+    )
+    assert hidden["items"] == []  # nosec B101
+
+
+def test_hydration_keeps_one_reference_per_destination_and_file(selection_db, monkeypatch):
+    db, service, root = selection_db
+    for name in ("a", "b"):
+        _add_hydration_message(db, f"msg-{name}")
+        db.add_message_metadata(f"msg-{name}", extra=_metadata(refs=["file-image"], source_message_id=name)["extra"])
+    _add_source_file_links(root, ["a", None])
+    args = {"openwebui_data_root": str(root), "scope": {"conversation_ids": ["conv-a"], "source_user_id": "ow-user"}}
+    expected = [("msg-a", "message_metadata"), ("msg-b", "message_metadata"), (None, "chat_file")]
+    preview = service.preview_openwebui_attachment_hydration(**args)
+    assert [(item["message_id"], item["source"]) for item in preview["items"]] == expected  # nosec B101
+    assert preview["summary"]["referenced_files"] == preview["summary"]["resolved_files"] == 3  # nosec B101
+
+    source_opens = []
+    open_source = hydration.open_safe_local_path
+
+    def track_source(path, allowed_root, *, mode):
+        source_opens.append(path)
+        return open_source(path, allowed_root, mode=mode)
+
+    monkeypatch.setattr(hydration, "open_safe_local_path", track_source)
+    run = service.run_openwebui_attachment_hydration(**args, job_id="dedupe-job")
+    assert [(item["message_id"], item["source"]) for item in run["items"]] == expected  # nosec B101
+    assert run["summary"]["referenced_files"] == 3  # nosec B101
+    assert source_opens == [root / "uploads" / "file-image_image.png"] * 2  # nosec B101
+    for message_id in ("msg-a", "msg-b"):
+        assert [image["image_data"] for image in db.get_message_images(message_id)] == [PNG_BYTES]  # nosec B101

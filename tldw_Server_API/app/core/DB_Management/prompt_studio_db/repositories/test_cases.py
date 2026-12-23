@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from collections.abc import Iterable, Iterator
@@ -10,7 +11,11 @@ from typing import Any, Optional, Union
 
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.backends.fts_translator import FTSQueryTranslator
-from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import DB_ERRORS, is_unique_violation
+from tldw_Server_API.app.core.DB_Management.prompt_studio_db.repositories._common import (
+    DB_ERRORS,
+    is_unique_violation,
+    json_or_none,
+)
 from tldw_Server_API.app.core.DB_Management.Prompts_DB import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.DB_Management.retry_policy import run_with_contention_retry
 
@@ -32,6 +37,25 @@ _INSERT_SQL = """
     )
     RETURNING *
 """
+
+
+def ensure_review_columns(conn: Any, *, postgres: bool) -> None:
+    """Provision the capture columns and indexes on fresh and existing case tables."""
+    columns = ("grading_mode", "family_uuid", "capture_uuid", "capture_creator", "capture_digest", "review_evidence")
+    if postgres:
+        rows = conn.execute("SELECT attname FROM pg_attribute WHERE attrelid = 'prompt_studio_test_cases'::regclass "
+                            "AND NOT attisdropped").fetchall()
+        present = {row[0] for row in rows}
+    else:
+        present = {row[1] for row in conn.execute("PRAGMA table_info(prompt_studio_test_cases)").fetchall()}
+    for name in columns:
+        if name not in present:
+            modifier = "IF NOT EXISTS " if postgres else ""
+            conn.execute(f"ALTER TABLE prompt_studio_test_cases ADD COLUMN {modifier}{name} TEXT")  # nosec B608 - fixed schema names
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_ps_case_capture "
+                 "ON prompt_studio_test_cases(project_id, capture_creator, capture_uuid) WHERE capture_uuid IS NOT NULL")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ps_case_family "
+                 "ON prompt_studio_test_cases(project_id, family_uuid) WHERE family_uuid IS NOT NULL")
 
 
 def _tag_columns(tags: str | Iterable[str] | None) -> tuple[str | None, str | None]:
@@ -71,6 +95,11 @@ def _format_record(record: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]
     if record is None:
         return None
     normalised = dict(record)
+    for private in ("capture_creator", "capture_digest", "capture_uuid", "review_evidence"):
+        normalised.pop(private, None)
+    if normalised.get("grading_mode") is None:
+        normalised.pop("grading_mode", None)
+        normalised.pop("family_uuid", None)
     normalised["tags"] = _parse_tags(normalised.get("tags"), normalised.pop("tag_list_json", None))
     for field in ("is_golden", "is_generated", "deleted"):
         if normalised.get(field) is not None:
@@ -81,11 +110,6 @@ def _format_record(record: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]
             with suppress(json.JSONDecodeError, TypeError):
                 normalised[field] = json.loads(value)
     return normalised
-
-
-def _json_unless_empty(value: Any) -> Optional[str]:
-    """Callers treat empty outputs as absent (see test_case_generator/test_case_io)."""
-    return json.dumps(value) if value else None
 
 
 class TestCasesRepository:
@@ -131,8 +155,8 @@ class TestCasesRepository:
             name,
             case.get("description"),
             json.dumps(case.get("inputs") or {}),
-            _json_unless_empty(case.get("expected_outputs")),
-            _json_unless_empty(case.get("actual_outputs")),
+            json_or_none(case.get("expected_outputs")),
+            json_or_none(case.get("actual_outputs")),
             *_tag_columns(case.get("tags")),
             bool(case.get("is_golden", False)),
             bool(case.get("is_generated", False)),
@@ -145,11 +169,11 @@ class TestCasesRepository:
             cursor = db._cursor_exec(conn, _INSERT_SQL, params)
         except (*DB_ERRORS, ConflictError) as exc:
             if is_unique_violation(exc):
-                raise ConflictError("Test case conflicts with an existing record") from exc  # noqa: TRY003
+                raise ConflictError("Test case conflicts with an existing record") from exc
             raise
         row = cursor.fetchone()
         if row is None:
-            raise ConflictError(f"Test case with name '{name}' already exists")  # noqa: TRY003
+            raise ConflictError(f"Test case with name '{name}' already exists")
         return self._format(cursor, row) or {}
 
     # --- writes --------------------------------------------------------------
@@ -178,6 +202,64 @@ class TestCasesRepository:
         }
 
         return self.create_bulk(project_id, [case], client_id=client_id)[0]
+
+    def create_reviewed(self, project_id: int, case: dict[str, Any], capture: dict[str, Any],
+                        *, creator: str, limit: int) -> dict[str, Any]:
+        """Resolve the source, replay a prior confirmation or create inside one transaction."""
+        try:
+            canonical = json.dumps([case, capture], sort_keys=True, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise InputError("Capture must contain finite JSON values") from exc
+        digest = hashlib.sha256(canonical.encode()).hexdigest()
+        key = capture["capture_uuid"]
+        db = self.session
+
+        def save() -> dict[str, Any]:
+            with self._create_transaction(project_id) as conn:
+                source = db._cursor_exec(conn, "SELECT uuid, family_uuid FROM prompt_studio_prompts "
+                                         "WHERE id = ? AND project_id = ? AND deleted = FALSE",
+                                         (capture["source_prompt_id"], project_id)).fetchone()
+                if source is None:
+                    raise InputError("Source prompt not found")
+                if not source[1]:
+                    raise ConflictError("The source prompt family is unavailable")
+                cursor = db._cursor_exec(conn, "SELECT * FROM prompt_studio_test_cases WHERE project_id = ? "
+                                         "AND capture_creator = ? AND capture_uuid = ?", (project_id, creator, key))
+                row = cursor.fetchone()
+                if row is not None:
+                    existing = db._row_to_dict(cursor, row)
+                    if existing["capture_digest"] != digest or existing["deleted"]:
+                        raise ConflictError("Capture key has already been used")
+                    return _format_record(existing) or {}
+                total = db._cursor_exec(conn, "SELECT COUNT(*) FROM prompt_studio_test_cases WHERE project_id = ? "
+                                        "AND deleted = FALSE", (project_id,)).fetchone()[0]
+                if total >= limit:
+                    raise InputError("Project test case limit reached")
+                record = self._insert(conn, project_id, {**case, "name": case.get("name") or f"Review {key}"}, None)
+                evidence = {**capture, "source_prompt_uuid": str(source[0]), "family_uuid": str(source[1])}
+                updated = db._cursor_exec(conn, "UPDATE prompt_studio_test_cases SET grading_mode = ?, family_uuid = ?, "
+                                          "capture_uuid = ?, capture_creator = ?, capture_digest = ?, review_evidence = ? "
+                                          "WHERE id = ? RETURNING *", (capture["grading_mode"], source[1], key, creator,
+                                                                       digest, json.dumps(evidence), record["id"]))
+                return self._format(updated, updated.fetchone()) or {}
+
+        try:
+            return run_with_contention_retry(save)
+        except DB_ERRORS as exc:
+            raise DatabaseError("Failed to save reviewed case") from exc
+
+    def reviewed_detail(self, test_case_id: int) -> dict[str, Any] | None:
+        """Only the authorized detail projection includes the original observed output."""
+        cursor = self.session._execute("SELECT * FROM prompt_studio_test_cases WHERE id = ? AND deleted = FALSE",
+                                       (test_case_id,))
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        record = self.session._row_to_dict(cursor, row)
+        formatted = _format_record(record) or {}
+        if record.get("review_evidence"):
+            formatted["review_capture"] = json.loads(record["review_evidence"])
+        return formatted
 
     def create_bulk(
         self,
@@ -298,10 +380,14 @@ class TestCasesRepository:
         tags: list[str] | None = None,
         search: str | None = None,
         include_deleted: bool = False,
+        family_uuid: str | None = None,
     ) -> tuple[str, list[Any]]:
         db = self.session
         conditions = ["project_id = ?"]
         params: list[Any] = [project_id]
+        if family_uuid is not None:
+            conditions.append("family_uuid = ?")
+            params.append(family_uuid)
         if not include_deleted:
             conditions.append("deleted = FALSE")
         if signature_id is not None:
@@ -338,7 +424,7 @@ class TestCasesRepository:
                     while True:
                         cursor = conn.execute(f"FETCH FORWARD {_EXPORT_PAGE_SIZE} FROM ps_case_export")
                         rows = cursor.fetchall()
-                        records.extend(self._format(cursor, row) for row in rows)
+                        records.extend(record for row in rows if (record := self._format(cursor, row)) is not None)
                         if len(rows) < _EXPORT_PAGE_SIZE:
                             break
                     conn.execute("CLOSE ps_case_export")
@@ -346,13 +432,13 @@ class TestCasesRepository:
                 # An active SQLite SELECT pins its view without requesting a writer lock.
                 with closing(db._execute(query, params)) as cursor:
                     while rows := cursor.fetchmany(_EXPORT_PAGE_SIZE):
-                        records.extend(self._format(cursor, row) for row in rows)
+                        records.extend(record for row in rows if (record := self._format(cursor, row)) is not None)
             return records
 
         try:
             return run_with_contention_retry(_read)
         except DB_ERRORS as exc:
-            raise DatabaseError(f"Failed to export test cases for project {project_id}: {exc}") from exc  # noqa: TRY003
+            raise DatabaseError(f"Failed to export test cases for project {project_id}: {exc}") from exc
 
     def list(
         self,
@@ -366,11 +452,12 @@ class TestCasesRepository:
         page: int = 1,
         per_page: int = 20,
         return_pagination: bool = False,
+        family_uuid: str | None = None,
     ) -> Union[dict[str, Any], list[dict[str, Any]]]:
         db = self.session
         where_clause, params = self._selection(
             project_id, signature_id=signature_id, is_golden=is_golden, tags=tags,
-            search=search, include_deleted=include_deleted,
+            search=search, include_deleted=include_deleted, family_uuid=family_uuid,
         )
         list_sql = (
             f"SELECT * FROM prompt_studio_test_cases{where_clause}"  # nosec B608

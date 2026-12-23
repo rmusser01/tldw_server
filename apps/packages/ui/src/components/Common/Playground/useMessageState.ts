@@ -18,6 +18,7 @@ import {
   decodeChatErrorPayload,
   type ChatErrorPayload
 } from "@/utils/chat-error-message"
+import { formatChatErrorActionText } from "@/utils/chat-error-copy"
 import { buildChatTextClass } from "@/utils/chat-style"
 import {
   resolveAvatarColumnAlignment,
@@ -41,7 +42,6 @@ import {
 } from "@/utils/character-mood"
 import type { PlaygroundMessageProps } from "./message-types"
 import {
-  DEFAULT_TLDW_TTS_MODEL,
   DEFAULT_TTS_PROVIDER
 } from "@/services/tts"
 
@@ -257,7 +257,6 @@ export function useMessageState(props: MessageStateProps) {
   )
   const [userPersonaImage] = useStorage("chatUserPersonaImage", "")
   const [ttsProvider] = useStorage("ttsProvider", DEFAULT_TTS_PROVIDER)
-  const [tldwTtsModel] = useStorage("tldwTtsModel", DEFAULT_TLDW_TTS_MODEL)
 
   // ── Translation ───────────────────────────────────────────────────────────
   const { t } = useTranslation(["common", "playground"])
@@ -284,8 +283,7 @@ export function useMessageState(props: MessageStateProps) {
   // ── TTS ───────────────────────────────────────────────────────────────────
   const { cancel, isSpeaking, speak } = useTTS()
   const { healthState: audioHealthState, voicesAvailable } = useTldwAudioStatus({
-    requireVoices: ttsProvider === "tldw",
-    tldwTtsModel
+    requireVoices: ttsProvider === "tldw"
   })
 
   // ── Disco Skills ──────────────────────────────────────────────────────────
@@ -320,12 +318,7 @@ export function useMessageState(props: MessageStateProps) {
 
   // ── Derived: error state ──────────────────────────────────────────────────
   const errorPayload = decodeChatErrorPayload(props.message)
-  const errorFriendlyText = React.useMemo(() => {
-    if (!errorPayload) return null
-    return [errorPayload.summary, errorPayload.hint, errorPayload.detail]
-      .filter(Boolean)
-      .join("\n")
-  }, [errorPayload])
+  const errorFriendlyText = errorPayload ? formatChatErrorActionText(errorPayload) : null
 
   // ── Derived: usage / cost ─────────────────────────────────────────────────
   const messageUsage = React.useMemo(

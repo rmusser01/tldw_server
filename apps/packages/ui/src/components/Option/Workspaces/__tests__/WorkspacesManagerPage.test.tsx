@@ -10,6 +10,7 @@ import type {
 import { WORKSPACE_STORAGE_KEY } from "@/store/research-workspace-legacy-storage-inventory"
 
 const apiMocks = vi.hoisted(() => ({
+  resolveScope: vi.fn(),
   listWorkspaces: vi.fn(),
   getWorkspaceContext: vi.fn(),
   upsertWorkspace: vi.fn(),
@@ -24,6 +25,10 @@ vi.mock("@/hooks/useTldwApiClient", () => ({
   useTldwApiClient: () => apiMocks
 }))
 
+vi.mock("@/services/service-prompts", () => ({
+  resolveServicePromptScope: apiMocks.resolveScope
+}))
+
 vi.mock("react-router-dom", async () => {
   const actual = await vi.importActual<typeof import("react-router-dom")>(
     "react-router-dom"
@@ -35,6 +40,11 @@ vi.mock("react-router-dom", async () => {
 })
 
 import { WorkspacesManagerPage } from "../WorkspacesManagerPage"
+
+const requestScope = {
+  config: { serverUrl: "https://workspace.invalid", authMode: "multi-user" },
+  userId: "directory-owner"
+} as const
 
 const workspace = (
   overrides: Partial<WorkspaceApiResponse> = {}
@@ -127,6 +137,7 @@ describe("WorkspacesManagerPage", () => {
     vi.stubGlobal("crypto", {
       randomUUID: () => "test-workspace-id"
     })
+    apiMocks.resolveScope.mockResolvedValue(requestScope)
     apiMocks.listWorkspaces.mockResolvedValue({ items: [], total: 0 })
     apiMocks.getWorkspaceContext.mockResolvedValue(
       contextFor(workspace({ id: "fallback" }))
@@ -136,6 +147,7 @@ describe("WorkspacesManagerPage", () => {
         workspace({
           id,
           name: String(payload.name ?? id),
+          description: payload.description,
           workspace_profile: payload.workspace_profile ?? "research"
         })
     )
@@ -149,6 +161,7 @@ describe("WorkspacesManagerPage", () => {
     apiMocks.listWorkspaces.mockReturnValueOnce(new Promise(() => undefined))
     const { unmount } = renderManager()
     expect(screen.getByText("Loading Workspaces")).toBeInTheDocument()
+    await waitFor(() => expect(apiMocks.listWorkspaces).toHaveBeenCalledTimes(1))
     unmount()
 
     apiMocks.listWorkspaces.mockRejectedValueOnce(new Error("offline"))
@@ -253,7 +266,10 @@ describe("WorkspacesManagerPage", () => {
 
   it("opens any of 39 visible summaries while details are pending and leaves the archived row idle", async () => {
     const rows = Array.from({ length: 40 }, (_, i) => workspace({
-      id: `ws-${i}`, name: `Directory row ${i}`, archived: i === 0
+      id: `ws-${i}`,
+      name: `Directory row ${i}`,
+      archived: i === 0,
+      workspace_profile: i === 38 ? "project" : "research"
     }))
     apiMocks.listWorkspaces.mockResolvedValue({ items: rows, total: rows.length })
     apiMocks.getWorkspaceContext.mockReturnValue(new Promise(() => {}))
@@ -262,10 +278,37 @@ describe("WorkspacesManagerPage", () => {
     expect(await screen.findByText("Showing 39 of 40 Workspaces")).toBeVisible()
     expect(apiMocks.getWorkspaceContext.mock.calls.map(([id]) => id)).toEqual(["ws-1"])
     await user.click(screen.getByRole("button", { name: "Open Directory row 39" }))
-    expect(routerMocks.navigate).toHaveBeenCalledWith("/research-workspace?source_workspace_id=ws-39")
+    expect(routerMocks.navigate).toHaveBeenLastCalledWith("/research-workspace?workspace=ws-39")
+    await user.click(screen.getByRole("button", { name: "Open Directory row 38" }))
+    expect(routerMocks.navigate).toHaveBeenLastCalledWith("/research-workspace?source_workspace_id=ws-38")
     await user.click(screen.getByRole("button", { name: "Manage Directory row 20" }))
     expect(apiMocks.getWorkspaceContext.mock.calls.map(([id]) => id)).toEqual(["ws-1", "ws-20"])
     expect(apiMocks.getWorkspaceContext.mock.calls[0][1].signal.aborted).toBe(true)
+  })
+
+  it("passes one connection scope and separate cancellation signals to directory and detail reads", async () => {
+    const row = workspace()
+    apiMocks.listWorkspaces.mockResolvedValue({ items: [row], total: 1 })
+    apiMocks.getWorkspaceContext.mockReturnValue(new Promise(() => undefined))
+    const user = userEvent.setup()
+    renderManager()
+
+    await screen.findByRole("button", { name: "Open Climate Review" })
+    const listRead = apiMocks.listWorkspaces.mock.calls[0][0]
+    const detailRead = apiMocks.getWorkspaceContext.mock.calls[0][1]
+    expect(apiMocks.resolveScope).toHaveBeenCalledWith({
+      signal: listRead.signal,
+      verifyBrowserPrincipal: true
+    })
+    expect(listRead.requestScope).toEqual(requestScope)
+    expect(detailRead.requestScope).toBe(listRead.requestScope)
+    expect(detailRead.signal).not.toBe(listRead.signal)
+
+    await user.click(screen.getByRole("button", { name: "Refresh Workspace directory" }))
+    await screen.findByRole("button", { name: "Open Climate Review" })
+    expect(detailRead.signal.aborted).toBe(true)
+    expect(apiMocks.resolveScope).toHaveBeenCalledTimes(2)
+    expect(apiMocks.getWorkspaceContext.mock.calls[1][1].signal.aborted).toBe(false)
   })
 
   it("retries an individual detail failure while keeping its authoritative list row actionable", async () => {
@@ -343,6 +386,62 @@ describe("WorkspacesManagerPage", () => {
     expect(screen.queryByText("Old account")).not.toBeInTheDocument()
   })
 
+  it.each(["before", "after"])(
+    "keeps a successful archive when a same-account refresh returns %s the mutation",
+    async (order) => {
+      const row = workspace()
+      const archived = { ...row, archived: true, version: row.version + 1 }
+      const staleList = { items: [row], total: 1 }
+      let finishRefresh!: (value: typeof staleList) => void
+      let finishArchive!: (value: WorkspaceApiResponse) => void
+      apiMocks.listWorkspaces
+        .mockResolvedValueOnce(staleList)
+        .mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve }))
+        .mockResolvedValue({ items: [archived], total: 1 })
+      apiMocks.patchWorkspace.mockImplementationOnce(
+        () => new Promise(resolve => { finishArchive = resolve })
+      )
+
+      const user = userEvent.setup()
+      renderManager()
+      await user.click(await screen.findByRole("button", { name: "Archive Climate Review" }))
+      expect(apiMocks.patchWorkspace).toHaveBeenCalledWith(row.id, { archived: true, version: row.version })
+      await user.click(screen.getByRole("button", { name: "Refresh Workspace directory" }))
+      expect(apiMocks.listWorkspaces).toHaveBeenCalledTimes(2)
+
+      if (order === "before") await act(async () => finishRefresh(staleList))
+      await act(async () => finishArchive(archived))
+      if (order === "after") await act(async () => finishRefresh(staleList))
+
+      expect(await screen.findByText("No Workspaces match the current filters.")).toBeVisible()
+      await user.click(screen.getByRole("checkbox", { name: "Show archived" }))
+      expect(await screen.findByRole("button", { name: "Unarchive Climate Review" })).toBeEnabled()
+    }
+  )
+
+  it("does not refresh or apply an old account's archive after switching accounts", async () => {
+    const old = workspace({ name: "Old account" })
+    const current = workspace({ name: "Current account" })
+    let finishArchive!: (value: WorkspaceApiResponse) => void
+    apiMocks.listWorkspaces
+      .mockResolvedValueOnce({ items: [old], total: 1 })
+      .mockResolvedValueOnce({ items: [current], total: 1 })
+    apiMocks.patchWorkspace.mockImplementationOnce(
+      () => new Promise(resolve => { finishArchive = resolve })
+    )
+    const user = userEvent.setup()
+    renderManager()
+    await user.click(await screen.findByRole("button", { name: "Archive Old account" }))
+    act(() => window.dispatchEvent(new CustomEvent("tldw:auth-principal-changed")))
+    expect(await screen.findByRole("button", { name: "Archive Current account" })).toBeEnabled()
+
+    await act(async () => finishArchive({ ...old, archived: true, version: old.version + 1 }))
+
+    expect(screen.getByRole("button", { name: "Archive Current account" })).toBeEnabled()
+    expect(screen.queryByText("Old account")).not.toBeInTheDocument()
+    expect(apiMocks.listWorkspaces).toHaveBeenCalledTimes(2)
+  })
+
   it("creates Research Workspaces and Project Workspace shells through the server upsert contract", async () => {
     const user = userEvent.setup()
     renderManager()
@@ -352,11 +451,13 @@ describe("WorkspacesManagerPage", () => {
       screen.getAllByRole("button", { name: "New Research Workspace" })[0]
     )
     await user.type(screen.getByLabelText("Workspace name"), "Migration Notes")
+    await user.type(screen.getByLabelText("Description (optional)"), "Field notes from Montréal.")
     await user.click(screen.getByRole("button", { name: "Create Workspace" }))
 
     await waitFor(() => {
       expect(apiMocks.upsertWorkspace).toHaveBeenCalledWith("test-workspace-id", {
         name: "Migration Notes",
+        description: "Field notes from Montréal.",
         study_materials_policy: "workspace",
         workspace_profile: "research"
       })
@@ -364,6 +465,7 @@ describe("WorkspacesManagerPage", () => {
 
     await user.click(screen.getByRole("button", { name: "New Project Workspace" }))
     await user.type(screen.getByLabelText("Workspace name"), "Build Site")
+    expect(screen.getByLabelText("Description (optional)")).toHaveValue("")
     await user.click(screen.getByRole("button", { name: "Create Workspace" }))
 
     await waitFor(() => {
@@ -376,6 +478,45 @@ describe("WorkspacesManagerPage", () => {
         }
       )
     })
+  })
+
+  it("keeps an unacknowledged create description in the editor and retries on the created workspace", async () => {
+    const created = workspace({ id: "test-workspace-id", name: "Survey map", version: 1 })
+    apiMocks.upsertWorkspace.mockResolvedValueOnce(created)
+    apiMocks.patchWorkspace.mockResolvedValueOnce({ ...created, description: "Spring survey", version: 2 })
+    const user = userEvent.setup()
+    renderManager()
+    await user.click(await screen.findByRole("button", { name: "New Project Workspace" }))
+    await user.type(screen.getByLabelText("Workspace name"), "Survey map")
+    await user.type(screen.getByLabelText("Description (optional)"), "Spring survey")
+    await user.click(screen.getByRole("button", { name: "Create Workspace" }))
+
+    const editor = await screen.findByRole("dialog", { name: "Edit Workspace" })
+    expect(within(editor).getByRole("alert")).toHaveTextContent(/server did not save the description/i)
+    expect(within(editor).getByLabelText("Description (optional)")).toHaveValue("Spring survey")
+    const row = screen.getByRole("row", { name: /Survey map/ })
+    expect(within(row).queryByText("Spring survey")).not.toBeInTheDocument()
+    await user.click(within(editor).getByRole("button", { name: "Save metadata" }))
+    expect(await within(row).findByText("Spring survey")).toBeVisible()
+    expect(apiMocks.upsertWorkspace).toHaveBeenCalledTimes(1)
+    expect(apiMocks.patchWorkspace).toHaveBeenCalledWith(created.id, {
+      description: "Spring survey", version: 1
+    })
+  })
+
+  it("reuses the create ID if the server's first reply is lost", async () => {
+    const randomUUID = vi.fn().mockReturnValueOnce("first-workspace").mockReturnValueOnce("second-workspace")
+    vi.stubGlobal("crypto", { randomUUID })
+    apiMocks.upsertWorkspace.mockRejectedValueOnce(new Error("Response interrupted"))
+    const user = userEvent.setup()
+    renderManager()
+    await user.click(await screen.findByRole("button", { name: "New Research Workspace" }))
+    await user.type(screen.getByLabelText("Workspace name"), "After the storm")
+    await user.click(screen.getByRole("button", { name: "Create Workspace" }))
+    expect(await screen.findByText("Response interrupted")).toBeVisible()
+    await user.click(screen.getByRole("button", { name: "Create Workspace" }))
+    expect(await screen.findByRole("row", { name: /After the storm/ })).toBeVisible()
+    expect(apiMocks.upsertWorkspace.mock.calls.map(([id]) => id)).toEqual(["first-workspace", "first-workspace"])
   })
 
   it("uses getRandomValues fallback for workspace creation IDs", async () => {
@@ -477,6 +618,88 @@ describe("WorkspacesManagerPage", () => {
     expect(screen.getByText("No server-backed Workspaces yet")).toBeVisible()
   })
 
+  it("reads, edits and clears a synced description without overwriting the workspace name or other metadata", async () => {
+    let current = workspace({
+      name: "  Climate Review  ",
+      description: "Lakeside observations",
+      banner_title: "Lab team"
+    })
+    apiMocks.listWorkspaces.mockResolvedValueOnce({ items: [current], total: 1 })
+    apiMocks.getWorkspaceContext.mockImplementation(async () => contextFor(current))
+    apiMocks.patchWorkspace.mockImplementation(async (_id, patch) => {
+      current = { ...current, ...patch, version: current.version + 1 }
+      return current
+    })
+    const user = userEvent.setup()
+    renderManager()
+
+    const row = await screen.findByRole("row", { name: /Climate Review/ })
+    expect(within(row).getByText("Lakeside observations")).toBeVisible()
+    await user.click(within(row).getByRole("button", { name: "Edit Climate Review" }))
+    const description = screen.getByLabelText("Description (optional)")
+    expect(description).toHaveValue("Lakeside observations")
+    await user.clear(description)
+    await user.type(description, "Montreal{Enter}Field team")
+    await user.click(screen.getByRole("button", { name: "Save metadata" }))
+    expect(await within(row).findByText("Montreal Field team")).toBeVisible()
+    expect(apiMocks.patchWorkspace).toHaveBeenLastCalledWith("ws-research", {
+      description: "Montreal\nField team", version: 4
+    })
+
+    await user.click(within(row).getByRole("button", { name: "Edit Climate Review" }))
+    await user.clear(screen.getByLabelText("Description (optional)"))
+    await user.click(screen.getByRole("button", { name: "Save metadata" }))
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    expect(within(row).queryByText("Montreal Field team")).not.toBeInTheDocument()
+    expect(apiMocks.patchWorkspace).toHaveBeenLastCalledWith("ws-research", {
+      description: "", version: 5
+    })
+  })
+
+  it.each([{}, { description: "Still stored" }])(
+    "retains an unacknowledged cleared description and retries against the returned revision (%j)",
+    async returned => {
+      const original = workspace({ description: "Original detail" })
+      apiMocks.listWorkspaces.mockResolvedValueOnce({ items: [original], total: 1 })
+      apiMocks.patchWorkspace
+        .mockResolvedValueOnce(workspace({ name: "Survey", version: 5, ...returned }))
+        .mockResolvedValueOnce(workspace({ name: "Survey", version: 6, description: null }))
+      const user = userEvent.setup()
+      renderManager()
+      await user.click(await screen.findByRole("button", { name: "Edit Climate Review" }))
+      await user.clear(screen.getByLabelText("Workspace name"))
+      await user.type(screen.getByLabelText("Workspace name"), "Survey")
+      await user.clear(screen.getByLabelText("Description (optional)"))
+      await user.click(screen.getByRole("button", { name: "Save metadata" }))
+
+      expect(await screen.findByText(/server did not save the description/i)).toBeVisible()
+      const editor = screen.getByRole("dialog", { name: "Edit Workspace" })
+      expect(within(editor).getByLabelText("Description (optional)")).toHaveValue("")
+      expect(within(editor).getByLabelText("Workspace name")).toHaveValue("Survey")
+      await user.click(within(editor).getByRole("button", { name: "Save metadata" }))
+      expect(apiMocks.patchWorkspace).toHaveBeenLastCalledWith(original.id, {
+        description: "", version: 5
+      })
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument())
+    }
+  )
+
+  it("preserves the last known description when the rename response omits it", async () => {
+    const original = workspace({ description: "Keep this account history" })
+    apiMocks.listWorkspaces.mockResolvedValueOnce({ items: [original], total: 1 })
+    apiMocks.getWorkspaceContext.mockResolvedValue(contextFor(original))
+    apiMocks.patchWorkspace.mockResolvedValueOnce(workspace({ name: "Survey", version: 5 }))
+    const user = userEvent.setup()
+    renderManager()
+    await user.click(await screen.findByRole("button", { name: "Edit Climate Review" }))
+    await user.clear(screen.getByLabelText("Workspace name"))
+    await user.type(screen.getByLabelText("Workspace name"), "Survey")
+    await user.click(screen.getByRole("button", { name: "Save metadata" }))
+    const renamed = await screen.findByRole("row", { name: /Survey/ })
+    expect(within(renamed).getByText("Keep this account history")).toBeVisible()
+    expect(apiMocks.patchWorkspace).toHaveBeenCalledWith(original.id, { name: "Survey", version: 4 })
+  })
+
   it("edits metadata, archives, unarchives, and opens without hard-delete controls", async () => {
     const research = workspace()
     const archived = workspace({
@@ -516,7 +739,7 @@ describe("WorkspacesManagerPage", () => {
 
     await user.click(within(row).getByRole("button", { name: "Open Climate Evidence" }))
     expect(routerMocks.navigate).toHaveBeenCalledWith(
-      "/research-workspace?source_workspace_id=ws-research"
+      "/research-workspace?workspace=ws-research"
     )
 
     await user.click(within(row).getByRole("button", { name: "Archive Climate Evidence" }))

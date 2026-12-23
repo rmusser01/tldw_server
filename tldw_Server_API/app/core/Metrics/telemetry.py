@@ -111,24 +111,13 @@ try:
     from opentelemetry import metrics, trace
     from opentelemetry.metrics import Meter
     from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import ConsoleMetricExporter, PeriodicExportingMetricReader
+    from opentelemetry.sdk.resources import SERVICE_NAME, SERVICE_VERSION, Resource
 
     # SDK components
     from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.trace import Status, StatusCode, Tracer
-    # Views for configuring histogram boundaries
-    try:
-        from opentelemetry.sdk.metrics.view import (
-            ExplicitBucketHistogramAggregation,
-            InstrumentSelector,
-            View,
-        )
-    except _TELEMETRY_NONCRITICAL_EXCEPTIONS:  # pragma: no cover - optional depending on OTel version
-        View = None  # type: ignore
-        ExplicitBucketHistogramAggregation = None  # type: ignore
-        InstrumentSelector = None  # type: ignore
-    from opentelemetry.sdk.metrics.export import ConsoleMetricExporter, PeriodicExportingMetricReader
-    from opentelemetry.sdk.resources import SERVICE_NAME, SERVICE_VERSION, Resource
     from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
+    from opentelemetry.trace import Status, StatusCode, Tracer
 
     OTEL_AVAILABLE = True
 except _TELEMETRY_NONCRITICAL_EXCEPTIONS as e:
@@ -391,7 +380,7 @@ class TelemetryConfig:
             if exporter.strip()
         ]
 
-        # Prometheus Configuration
+        # Legacy config attributes. ASGI serves the Prometheus registry on its own listener.
         self.prometheus_port = _env_int("PROMETHEUS_PORT", 9090, minimum=1, maximum=65535)
         self.prometheus_host = os.getenv("PROMETHEUS_HOST", "127.0.0.1")
 
@@ -451,9 +440,6 @@ class TelemetryManager:
             config: TelemetryConfig instance or None to use defaults
         """
         self.config = config or TelemetryConfig()
-        # Hold pending views if provider not yet available
-        self._pending_views = []  # list[tuple[str, list[float]]]
-        self._registered_histogram_views: set[tuple[str, tuple[float, ...]]] = set()
         self._reset_runtime_state()
 
         if getattr(self.config, "sdk_disabled", False):
@@ -627,7 +613,6 @@ class TelemetryManager:
                 readers.append(reader)
 
         if readers:
-            # If Views are supported, apply after provider construction via register_view
             self.meter_provider = MeterProvider(
                 resource=resource,
                 metric_readers=readers,
@@ -637,21 +622,6 @@ class TelemetryManager:
                 self.config.service_name,
                 self.config.service_version
             )
-
-            # Apply any views queued prior to initialization
-            try:
-                if hasattr(self.meter_provider, "register_view") and View and ExplicitBucketHistogramAggregation and InstrumentSelector:
-                    for name, boundaries in list(self._pending_views):
-                        with suppress(_TELEMETRY_NONCRITICAL_EXCEPTIONS):
-                            self.meter_provider.register_view(
-                                View(
-                                    instrument_selector=InstrumentSelector(name=name),
-                                    aggregation=ExplicitBucketHistogramAggregation(boundaries=boundaries),
-                                )
-                            )
-                    self._pending_views.clear()
-            except _TELEMETRY_NONCRITICAL_EXCEPTIONS:
-                pass
 
     def _create_trace_exporter(self, exporter_name: str):
         """Create a trace exporter based on name."""
@@ -718,10 +688,7 @@ class TelemetryManager:
             if not PrometheusMetricReader:
                 logger.warning("Prometheus metric exporter not available")
                 return None
-            return PrometheusMetricReader(
-                host=self.config.prometheus_host,
-                port=self.config.prometheus_port
-            )
+            return PrometheusMetricReader()
 
         elif exporter_name == "otlp":
             if not self.config.otlp_endpoint:
@@ -841,33 +808,6 @@ class TelemetryManager:
             with suppress(_TELEMETRY_NONCRITICAL_EXCEPTIONS):
                 return self.meter_provider.get_meter(name, self.config.service_version)
         return self.meter or DummyMeter()
-
-    def register_histogram_view(self, instrument_name: str, boundaries: list[float]) -> None:
-        """Register a histogram view for custom bucket boundaries.
-
-        If the provider supports dynamic view registration, apply immediately;
-        otherwise, queue it to be applied after initialization.
-        """
-        if not OTEL_AVAILABLE or not instrument_name or not boundaries:
-            return
-        view_key = (instrument_name, tuple(boundaries))
-        if view_key in self._registered_histogram_views:
-            return
-        try:
-            if hasattr(self, "meter_provider") and self.meter_provider and hasattr(self.meter_provider, "register_view") \
-               and View and ExplicitBucketHistogramAggregation and InstrumentSelector:
-                self.meter_provider.register_view(
-                    View(
-                        instrument_selector=InstrumentSelector(name=instrument_name),
-                        aggregation=ExplicitBucketHistogramAggregation(boundaries=boundaries),
-                    )
-                )
-            else:
-                # Queue for later application
-                self._pending_views.append((instrument_name, list(boundaries)))
-            self._registered_histogram_views.add(view_key)
-        except _TELEMETRY_NONCRITICAL_EXCEPTIONS as e:
-            logger.debug(f"Failed to register histogram view for {instrument_name}: {e}")
 
     @contextmanager
     def trace_context(self, operation_name: str, attributes: dict[str, Any] | None = None):

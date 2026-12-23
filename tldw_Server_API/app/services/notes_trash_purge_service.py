@@ -10,7 +10,8 @@ NL-06, decision 28 of #3101 (ADR-142 §5). Settings, read through
 * ``NOTES_TRASH_PURGE_BATCH`` (200): notes per owner per query.
 
 Owners come from AuthNZ (``list_owner_ids_page``) and each owner's database is
-opened the Postgres-aware way. Every note goes through
+opened the Postgres-aware way, through the owner iteration this job shares with
+the Sync v2 outbox drain (``chacha_owner_sweep.py``). Every note goes through
 ``core/Notes/trash_purge.purge_trashed_note``, so Sync v2 devices are told under
 the #3198 rule; a note Sync cannot publish yet waits for a later pass.
 
@@ -19,8 +20,7 @@ ran, in ``Databases/notes_trash_retention.json``, and keeps that date when the
 job is turned off and on again. Nothing is purged until the retention window has
 passed since then, so notes already in Trash at the upgrade get the full window
 from the first run; notes trashed later follow the normal rule. The record is
-server-level because ChaChaNotes has no per-owner settings table to hold it, and
-the AuthNZ ``admin_settings`` table exists only on SQLite; the ``Databases``
+server-level because ChaChaNotes has no per-owner settings table to hold it. The ``Databases``
 directory is persisted in every deployment, like the Admin ``system_ops.json``
 store kept there.
 """
@@ -31,7 +31,7 @@ import asyncio
 import json
 import os
 import tempfile
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -41,12 +41,19 @@ from loguru import logger
 
 from tldw_Server_API.app.core.config_sections.notes import load_notes_trash_purge_config
 from tldw_Server_API.app.core.Notes.trash_purge import NotesTrashPurgeResult, purge_trashed_notes
+from tldw_Server_API.app.services.chacha_owner_sweep import (
+    OWNER_PAGE_SIZE,
+    OpenOwnerDatabase,
+    OwnerPage,
+    iter_owner_ids,
+)
+from tldw_Server_API.app.services.chacha_owner_sweep import authnz_owner_page as _authnz_owner_page
+from tldw_Server_API.app.services.chacha_owner_sweep import open_owner_chacha_database as _open_owner_database
+from tldw_Server_API.app.services.chacha_owner_sweep import wait_for_next_pass as _wait_for_next_pass
 
-OwnerPage = Callable[[int | None, int], Awaitable[list[int]]]
-OpenOwnerDatabase = Callable[[int], Awaitable[Any | None]]
 ResolveSyncService = Callable[[str], Any]
 
-_OWNER_PAGE_SIZE = 100
+_OWNER_PAGE_SIZE = OWNER_PAGE_SIZE
 _RETENTION_MARKER_NAME = "notes_trash_retention.json"
 
 
@@ -241,50 +248,42 @@ async def run_notes_trash_purge_pass(
         )
     cutoff = trash_cutoff(now, retention_days)
     owners = purged = published = failed = failed_notes = deferred = skipped = 0
-    after_id: int | None = None
 
     def stop_requested() -> bool:
         return stop_event is not None and stop_event.is_set()
 
-    while not stop_requested():
-        page = await list_owner_page(after_id, _OWNER_PAGE_SIZE)
-        for owner in page:
-            if stop_requested():
-                break
-            try:
-                db = await open_owner_db(owner)
-            except Exception as exc:  # noqa: BLE001 - one owner's failure must not stop the others
-                owners += 1
-                failed += 1
-                _log_owner_skipped(exc)
-                continue
-            if db is None:
-                continue
+    async for owner in iter_owner_ids(list_owner_page, page_size=_OWNER_PAGE_SIZE, stop_requested=stop_requested):
+        try:
+            db = await open_owner_db(owner)
+        except Exception as exc:  # noqa: BLE001 - one owner's failure must not stop the others
             owners += 1
-            try:
-                sync_service = await asyncio.to_thread(resolve_sync_service, str(owner))
-                result = await asyncio.to_thread(
-                    _purge_and_release,
-                    db,
-                    owner_id=str(owner),
-                    cutoff=cutoff,
-                    overdue_before=trash_cutoff(now, 2 * retention_days),
-                    batch_size=batch_size,
-                    sync_service=sync_service,
-                    stop_requested=stop_requested,
-                )
-            except Exception as exc:  # noqa: BLE001 - one owner's failure must not stop the others
-                failed += 1
-                _log_owner_skipped(exc)
-                continue
-            purged += len(result.purged_ids)
-            published += len(result.published_ids)
-            failed_notes += len(result.failed_ids)
-            deferred += len(result.deferred_ids)
-            skipped += len(result.skipped_ids)
-        if len(page) < _OWNER_PAGE_SIZE:
-            break
-        after_id = page[-1]
+            failed += 1
+            _log_owner_skipped(exc)
+            continue
+        if db is None:
+            continue
+        owners += 1
+        try:
+            sync_service = await asyncio.to_thread(resolve_sync_service, str(owner))
+            result = await asyncio.to_thread(
+                _purge_and_release,
+                db,
+                owner_id=str(owner),
+                cutoff=cutoff,
+                overdue_before=trash_cutoff(now, 2 * retention_days),
+                batch_size=batch_size,
+                sync_service=sync_service,
+                stop_requested=stop_requested,
+            )
+        except Exception as exc:  # noqa: BLE001 - one owner's failure must not stop the others
+            failed += 1
+            _log_owner_skipped(exc)
+            continue
+        purged += len(result.purged_ids)
+        published += len(result.published_ids)
+        failed_notes += len(result.failed_ids)
+        deferred += len(result.deferred_ids)
+        skipped += len(result.skipped_ids)
     return NotesTrashPurgePassResult(
         owners=owners,
         purged=purged,
@@ -360,14 +359,6 @@ async def run_notes_trash_purge_loop(stop_event: asyncio.Event) -> None:
         await _wait_for_next_pass(stop_event, config.interval_sec)
 
 
-async def _wait_for_next_pass(stop_event: asyncio.Event, interval_sec: int) -> None:
-    """Sleep until the next pass, or until the worker is asked to stop."""
-    try:
-        await asyncio.wait_for(stop_event.wait(), timeout=interval_sec)
-    except asyncio.TimeoutError:
-        pass
-
-
 def _purge_and_release(db: Any, **kwargs: Any) -> NotesTrashPurgeResult:
     """Run one owner's purge on this worker thread and release the thread's connection."""
     try:
@@ -379,50 +370,6 @@ def _purge_and_release(db: Any, **kwargs: Any) -> NotesTrashPurgeResult:
                 release()
             except Exception:  # noqa: BLE001 - releasing a pooled connection is best effort
                 logger.debug("notes_trash_purge: connection release skipped")
-
-
-async def _authnz_owner_page() -> OwnerPage:
-    from tldw_Server_API.app.core.AuthNZ.repos.users_repo import AuthnzUsersRepo
-
-    users = await AuthnzUsersRepo.from_pool()
-
-    async def page(after_id: int | None, limit: int) -> list[int]:
-        rows = await users.list_owner_ids_page(after_id=after_id, limit=limit)
-        return [int(row["id"]) for row in rows]
-
-    return page
-
-
-async def _open_owner_database(owner: int) -> Any | None:
-    """Open the owner's ChaChaNotes database, or return ``None`` when the owner has none.
-
-    On SQLite an owner who never used Notes or chats has no ChaChaNotes file, so
-    no note is in their Trash. Opening it through ``get_chacha_db_for_user_id``
-    would create the file, seed the bundled character and take a slot in the
-    instance cache, so such an owner is passed over.
-
-    On PostgreSQL every owner's rows live in one shared database, so the open
-    creates no database. It still seeds the bundled character, as any first open
-    does. A cheaper check would read the owner's rows from outside the owner's
-    session, which the per-owner row-level security policies scope out.
-    """
-    from tldw_Server_API.app.core.Character_Chat.chacha_db_provider import get_chacha_db_for_user_id
-
-    if await asyncio.to_thread(_sqlite_notes_database_missing, int(owner)):
-        return None
-    return await get_chacha_db_for_user_id(int(owner), client_id=str(owner))
-
-
-def _sqlite_notes_database_missing(owner: int) -> bool:
-    """On SQLite, whether the owner's ChaChaNotes file does not exist; never creates a directory."""
-    from tldw_Server_API.app.core.DB_Management import DB_Manager
-    from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
-    from tldw_Server_API.app.core.DB_Management.db_path_utils import DatabasePaths
-
-    if DB_Manager.content_db_settings.backend_type != BackendType.SQLITE:
-        return False
-    owner_dir = DatabasePaths.resolve_user_base_directory(owner)
-    return not (owner_dir / DatabasePaths.CHACHA_DB_NAME).is_file()
 
 
 __all__ = [

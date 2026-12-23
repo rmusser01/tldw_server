@@ -123,6 +123,28 @@ def _positive_int_setting(name: str, default: int) -> int:
     return value
 
 
+def source_limits(max_tokens: int | None, max_chars: int | None) -> tuple[int, int]:
+    """Resolve request overrides and generation defaults for source admission."""
+    return (
+        max_tokens
+        if max_tokens is not None
+        else _positive_int_setting("SLIDES_MAX_SOURCE_TOKENS", DEFAULT_MAX_SOURCE_TOKENS),
+        max_chars
+        if max_chars is not None
+        else _positive_int_setting("SLIDES_MAX_SOURCE_CHARS", DEFAULT_MAX_SOURCE_CHARS),
+    )
+
+
+def chat_read_limit(max_chars: int, *, enable_chunking: bool) -> int:
+    """Budget the raw transcript before generation, including full chunk fanout."""
+    if enable_chunking:
+        chunks = _positive_int_setting("SLIDES_MAX_SOURCE_CHUNKS", MAX_SOURCE_CHUNKS)
+        chars_per_token = _positive_int_setting("TOKEN_CHAR_APPROX_DIVISOR", 4)
+        max_chars = max(max_chars, chunks * MAX_CHUNK_SIZE_TOKENS * chars_per_token)
+    # The projection reserves one overflow character in a PostgreSQL INTEGER.
+    return min(max_chars, 2**31 - 2)
+
+
 def _normalize_provider(provider: str | None) -> str:
     value = (provider or "").strip()
     return value.lower() if value else ""
@@ -221,16 +243,7 @@ class SlidesGenerator:
         source_text = source_text.strip()
         actual_tokens = count_tokens(source_text)
         actual_chars = len(source_text)
-        effective_max_source_tokens = (
-            max_source_tokens
-            if max_source_tokens is not None
-            else _positive_int_setting("SLIDES_MAX_SOURCE_TOKENS", DEFAULT_MAX_SOURCE_TOKENS)
-        )
-        effective_max_source_chars = (
-            max_source_chars
-            if max_source_chars is not None
-            else _positive_int_setting("SLIDES_MAX_SOURCE_CHARS", DEFAULT_MAX_SOURCE_CHARS)
-        )
+        effective_max_source_tokens, effective_max_source_chars = source_limits(max_source_tokens, max_source_chars)
 
         limit_exceeded = False
         if actual_tokens > effective_max_source_tokens:

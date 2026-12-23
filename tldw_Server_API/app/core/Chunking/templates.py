@@ -30,7 +30,7 @@ def _get_linebreak_pattern(max_breaks: int) -> re.Pattern:
 from .chunker import Chunker
 from .exceptions import TemplateError
 from .regex_safety import check_pattern as _rx_check
-from .regex_safety import compile_flags as _rx_flags
+from .regex_safety import safe_finditer, safe_search, safe_sub
 
 _TEMPLATE_NONCRITICAL_EXCEPTIONS: tuple[type[BaseException], ...] = (
     AttributeError,
@@ -153,7 +153,7 @@ class TemplateProcessor:
         final_options = {**template.default_options, **options}
 
         # Initialize data that flows through pipeline
-        data = {"text": text, "chunks": [], "metadata": {}}
+        data: dict[str, Any] = {"text": text, "chunks": [], "metadata": {}}
 
         # Process each stage
         for stage in template.stages:
@@ -164,6 +164,7 @@ class TemplateProcessor:
 
             if stage.name == "preprocess":
                 data = self._run_preprocess_stage(data, stage, final_options)
+                data["source_changed"] = data["text"] != text
             elif stage.name == "chunk":
                 data = self._run_chunk_stage(data, stage, final_options, template.base_method)
             elif stage.name == "postprocess":
@@ -243,6 +244,8 @@ class TemplateProcessor:
         # Additional params may be under "params" or "config"
         extra_params_src = chunk_ops.get("params")
         extra_params = dict(extra_params_src) if isinstance(extra_params_src, dict) else dict(nested_cfg)
+        if method == "propositions" and ("engine" in options or "proposition_engine" in options):
+            extra_params["engine"] = options.get("engine", options.get("proposition_engine"))
         # Determine language override precedence
         language_override = None
         for candidate in (
@@ -294,6 +297,18 @@ class TemplateProcessor:
                 method_options=method_options,
             )
             data["chunks"] = chunks
+        elif method == "rolling_summarize":
+            summaries = chunker.chunk_text_with_metadata(
+                text=text, method=method, max_size=max_size, overlap=overlap, language=language_override,
+                **(extra_params or {}),
+            )
+            data["chunks"] = [
+                {"text": item.text, "metadata": (
+                    {"offsets_valid": False} if data.get("source_changed") else
+                    {"start_index": item.metadata.start_char, "end_index": item.metadata.end_char}
+                )}
+                for item in summaries
+            ]
         else:
             chunks = chunker.chunk_text(
                 text=text,
@@ -324,6 +339,11 @@ class TemplateProcessor:
             return data
 
         chunks = data.get("chunks", [])
+        provenance = [
+            chunk["metadata"] if isinstance(chunk, dict) and isinstance(chunk.get("metadata"), dict) else {}
+            for chunk in chunks
+        ]
+        keep_provenance = any("start_index" in meta or "offsets_valid" in meta for meta in provenance)
         # Normalize to a list of strings for postprocessors which operate on text
         texts: list[str] = []
         for c in (chunks or []):
@@ -339,13 +359,32 @@ class TemplateProcessor:
 
             if op_name in self._operations:
                 logger.debug(f"Running postprocessing: {op_name}")
-                texts = self._operations[op_name](texts, op_options)
+                handler = self._operations[op_name]
+                if keep_provenance and handler == self._merge_small:
+                    merged = self._merge_small_with_origins(texts, op_options)
+                    texts = [text for text, _ in merged]
+                    provenance = [provenance[index] if index is not None else {"offsets_valid": False} for _, index in merged]
+                    continue
+                updated = handler(texts, op_options)
+                if keep_provenance:
+                    if handler == self._filter_empty:
+                        surviving = iter(zip(texts, provenance))
+                        provenance = [next(meta for before, meta in surviving if before == kept) for kept in updated]
+                    elif handler == self._add_overlap:
+                        provenance = [
+                            meta if before == after else {"offsets_valid": False}
+                            for before, after, meta in zip(texts, updated, provenance, strict=True)
+                        ]
+                    elif handler not in (self._format_chunks, self._add_metadata):
+                        provenance = [{"offsets_valid": False} for _ in updated]
+                texts = updated
             else:
                 logger.warning(f"Unknown operation: {op_name}")
 
-        # Keep postprocess output as simple strings; the final normalization in process_template
-        # will wrap them with minimal metadata for consistency.
-        data["chunks"] = texts
+        if keep_provenance:
+            data["chunks"] = [{"text": text, "metadata": meta} for text, meta in zip(texts, provenance, strict=True)]
+        else:
+            data["chunks"] = texts
         return data
 
     # Built-in preprocessing operations
@@ -373,14 +412,11 @@ class TemplateProcessor:
                 # Validate and compile safely
                 err = _rx_check(pattern, max_len=256)
                 if err:
-                    logger.warning(f"Skipping unsafe header pattern: {err}")
+                    logger.warning("Skipping unsafe header pattern")
                     continue
-                flags, ferr = _rx_flags("m")  # multiline by default
-                if ferr is not None:
-                    flags = re.MULTILINE
-                text = re.sub(pattern, '', text, flags=flags)
-            except _TEMPLATE_NONCRITICAL_EXCEPTIONS as e:
-                logger.warning(f"Failed to apply header removal pattern; skipping. Error: {e}")
+                text = safe_sub(re.compile(pattern, re.MULTILINE), "", text)
+            except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
+                logger.warning("Failed to apply header removal pattern, skipping")
         return text
 
     def _extract_sections(self, text: str, options: dict[str, Any]) -> dict[str, Any]:
@@ -392,14 +428,14 @@ class TemplateProcessor:
             if not err:
                 section_pattern = str(raw_pat)
             else:
-                logger.warning(f"Unsafe section pattern provided; using default. Reason: {err}")
+                logger.warning("Unsafe section pattern provided, using default")
         except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
             # Fall back to default
             pass
         sections = []
 
         try:
-            for match in re.finditer(section_pattern, text, re.MULTILINE):
+            for match in safe_finditer(re.compile(section_pattern, re.MULTILINE), text):
                 try:
                     title = match.group(1)
                 except (AttributeError, IndexError):
@@ -409,8 +445,9 @@ class TemplateProcessor:
                     "title": title,
                     "position": match.start()
                 })
-        except _TEMPLATE_NONCRITICAL_EXCEPTIONS as e:
-            logger.warning(f"Section extraction regex failed; returning empty sections. Error: {e}")
+        except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
+            sections.clear()
+            logger.warning("Section extraction failed or timed out, returning empty sections")
 
         return {
             "text": text,
@@ -483,27 +520,28 @@ class TemplateProcessor:
 
     def _merge_small(self, chunks: list[str], options: dict[str, Any]) -> list[str]:
         """Merge small chunks together."""
+        return [text for text, _ in self._merge_small_with_origins(chunks, options)]
+
+    @staticmethod
+    def _merge_small_with_origins(chunks: list[str], options: dict[str, Any]) -> list[tuple[str, int | None]]:
+        """Keep the input index for each unchanged chunk and omit it for a merged group."""
         min_size = options.get("min_size", 100)
         separator = options.get("separator", "\n\n")
-
-        merged_chunks = []
-        current_chunk = ""
-
-        for chunk in chunks:
-            if not current_chunk:
-                current_chunk = chunk
-            elif len(current_chunk) < min_size:
-                # Keep merging if current chunk is still too small
-                current_chunk = current_chunk + separator + chunk
+        merged: list[tuple[str, int | None]] = []
+        current = ""
+        origin = None
+        for index, text in enumerate(chunks):
+            if current and len(current) < min_size:
+                current += separator + text
+                origin = None
             else:
-                # Current chunk is large enough, save it and start new one
-                merged_chunks.append(current_chunk)
-                current_chunk = chunk
-
-        if current_chunk:
-            merged_chunks.append(current_chunk)
-
-        return merged_chunks
+                if current:
+                    merged.append((current, origin))
+                current = text
+                origin = index
+        if current:
+            merged.append((current, origin))
+        return merged
 
     def _add_metadata(self, chunks: list[str], options: dict[str, Any]) -> list[str]:
         """Add metadata to chunks."""
@@ -803,7 +841,7 @@ class TemplateClassifier:
                     # Light guardrails: ignore overlong/unsafe patterns
                     if len(pat) > 128 or _rx_check(pat, max_len=128):
                         continue
-                    if re.search(pat, text, re.IGNORECASE):
+                    if safe_search(re.compile(pat, re.IGNORECASE), text):
                         regex_hits += 1
                 except _TEMPLATE_NONCRITICAL_EXCEPTIONS:
                     pass
@@ -830,5 +868,23 @@ class TemplateLearner:
         patterns.append({"kind": "abstract", "pattern": r"^\s*Abstract\b", "flags": "im"})
         patterns.append({"kind": "references", "pattern": r"^\s*References\b", "flags": "im"})
         patterns.append({"kind": "header_atx", "pattern": r"^\s*#{1,6}\s+.+$", "flags": "m"})
-        # If the text already contains these constructs, keep them; otherwise return minimal ATX detection
-        return {"boundaries": patterns}
+        # Reuse the parser's fence handling. Match our fixed candidates one line at a
+        # time so whitespace in a heading cannot consume text from the next line.
+        from .hierarchical.spans import compute_paragraph_spans
+
+        seen: set[str] = set()
+        matchers = {
+            rule["kind"]: re.compile(rule["pattern"], re.IGNORECASE if "i" in rule["flags"] else 0)
+            for rule in patterns
+        }
+        for start, end, kind in compute_paragraph_spans(example_text):
+            if kind not in {"paragraph", "header_atx"}:
+                continue
+            for line in example_text[start:end].splitlines():
+                for candidate, matcher in matchers.items():
+                    if candidate not in seen and matcher.match(line.rstrip()):
+                        seen.add(candidate)
+                        break
+                if len(seen) == len(patterns):
+                    return {"boundaries": patterns}
+        return {"boundaries": [rule for rule in patterns if rule["kind"] in seen]}

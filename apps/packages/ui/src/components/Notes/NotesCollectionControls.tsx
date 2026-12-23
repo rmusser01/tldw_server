@@ -8,6 +8,8 @@ export interface NotesCollectionControlsProps {
   selectedMoodboardId: number | null
   selectedMoodboard: MoodboardSummary | null
   isMoodboardsFetching: boolean
+  moodboardListError: string | null
+  retryMoodboards: () => void
   /** The note open in the editor, or null when nothing saved is open. */
   openNoteId: string | number | null
   /** True when the open note already shows in this collection. */
@@ -24,7 +26,7 @@ export interface NotesCollectionControlsProps {
   updateMoodboardRules?: (updates: {
     description?: string | null
     smartRule?: Record<string, unknown> | null
-  }) => Promise<void>
+  }) => Promise<boolean>
 }
 
 /**
@@ -36,6 +38,8 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
   selectedMoodboardId,
   selectedMoodboard,
   isMoodboardsFetching,
+  moodboardListError,
+  retryMoodboards,
   openNoteId,
   openNoteInCollection,
   availableKeywords = [],
@@ -48,8 +52,9 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
   removeNoteFromMoodboard,
   updateMoodboardRules
 }) => {
-  const { t } = useTranslation(['option'])
+  const { t } = useTranslation(['option', 'common'])
   const addReasonId = React.useId()
+  const showPicker = moodboards.length > 0 || (!isMoodboardsFetching && !moodboardListError)
   const [rulesOpen, setRulesOpen] = React.useState(false)
   const [savingRules, setSavingRules] = React.useState(false)
   const existingRule = (selectedMoodboard?.smart_rule ?? null) as {
@@ -95,11 +100,11 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
               ...(cleanTags.length > 0 ? { keyword_tokens: cleanTags } : {})
             }
           : null
-      await updateMoodboardRules({
+      const saved = await updateMoodboardRules({
         description: ruleDescription.trim() || null,
         smartRule
       })
-      setRulesOpen(false)
+      if (saved) setRulesOpen(false)
     } finally {
       setSavingRules(false)
     }
@@ -111,40 +116,56 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
       data-testid="notes-moodboard-controls"
     >
       <div className="flex items-center justify-between">
-        <Typography.Text className="text-[11px] uppercase tracking-[0.04em] font-semibold text-text-muted">
+        <Typography.Text className="text-label uppercase font-semibold text-text-muted">
           {t('option:notesSearch.moodboardLabel', {
             defaultValue: 'Collection'
           })}
         </Typography.Text>
         {isMoodboardsFetching && <Spin size="small" />}
       </div>
-      <Select
-        className="w-full"
-        size="small"
-        aria-label={t('option:notesSearch.moodboardSelectAriaLabel', {
-          defaultValue: 'Collection'
-        })}
-        value={selectedMoodboardId == null ? undefined : selectedMoodboardId}
-        onChange={(value) => {
-          if (value == null) {
-            setSelectedMoodboardId(null)
+      {moodboardListError && (
+        <div className="rounded-md border border-error/30 bg-error/5 p-2 text-sm text-text" role="alert" data-testid="notes-collection-list-error">
+          <p>{moodboardListError}</p>
+          <Button
+            size="small"
+            className="mt-2"
+            loading={isMoodboardsFetching}
+            aria-label={t('option:notesSearch.retryCollections', { defaultValue: 'Retry loading collections' })}
+            onClick={retryMoodboards}
+          >
+            {t('common:retry', { defaultValue: 'Retry' })}
+          </Button>
+        </div>
+      )}
+      {showPicker && (
+        <Select
+          className="w-full"
+          size="small"
+          aria-label={t('option:notesSearch.moodboardSelectAriaLabel', {
+            defaultValue: 'Collection'
+          })}
+          value={selectedMoodboardId == null ? undefined : selectedMoodboardId}
+          onChange={(value) => {
+            if (value == null) {
+              setSelectedMoodboardId(null)
+              setPage(1)
+              return
+            }
+            const parsed = Number(value)
+            if (!Number.isFinite(parsed)) return
+            setSelectedMoodboardId(Math.floor(parsed))
             setPage(1)
-            return
-          }
-          const parsed = Number(value)
-          if (!Number.isFinite(parsed)) return
-          setSelectedMoodboardId(Math.floor(parsed))
-          setPage(1)
-        }}
-        placeholder={t('option:notesSearch.moodboardEmptyOption', {
-          defaultValue: 'No collections yet'
-        })}
-        options={moodboards.map((board) => ({
-          value: board.id,
-          label: board.name
-        }))}
-        data-testid="notes-moodboard-select"
-      />
+          }}
+          placeholder={t('option:notesSearch.moodboardEmptyOption', {
+            defaultValue: 'No collections yet'
+          })}
+          options={moodboards.map((board) => ({
+            value: board.id,
+            label: board.name
+          }))}
+          data-testid="notes-moodboard-select"
+        />
+      )}
       <div className="grid grid-cols-3 gap-2">
         <Button
           size="small"
@@ -222,7 +243,7 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
             <Typography.Text
               id={addReasonId}
               type="secondary"
-              className="block text-[11px] text-text-muted"
+              className="block text-caption text-text-muted"
               data-testid="notes-moodboard-add-open-note-reason"
             >
               {addDisabledReason}
@@ -240,10 +261,10 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
               >
                 {rulesOpen
                   ? t('option:notesSearch.moodboardHideSmartRules', {
-                      defaultValue: 'Hide smart rules'
+                      defaultValue: 'Hide automatic matching'
                     })
                   : t('option:notesSearch.moodboardEditSmartRules', {
-                      defaultValue: 'Edit smart rules'
+                      defaultValue: 'Match notes automatically'
                     })}
               </Button>
               {rulesOpen ? (
@@ -270,7 +291,7 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
                       defaultValue: 'Auto-match text query'
                     })}
                     aria-label={t('option:notesSearch.moodboardRuleQueryLabel', {
-                      defaultValue: 'Smart rule query'
+                      defaultValue: 'Match notes containing'
                     })}
                   />
                   <Select
@@ -283,7 +304,7 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
                       defaultValue: 'Auto-match tags'
                     })}
                     aria-label={t('option:notesSearch.moodboardRuleTagsLabel', {
-                      defaultValue: 'Smart rule tags'
+                      defaultValue: 'Match notes tagged'
                     })}
                     options={availableKeywords.map((tag) => ({ label: tag, value: tag }))}
                   />
@@ -314,7 +335,7 @@ const NotesCollectionControls: React.FC<NotesCollectionControlsProps> = ({
         </div>
       )}
       {selectedMoodboard?.description ? (
-        <Typography.Text type="secondary" className="block text-[11px] text-text-muted">
+        <Typography.Text type="secondary" className="block text-caption text-text-muted">
           {String(selectedMoodboard.description)}
         </Typography.Text>
       ) : null}

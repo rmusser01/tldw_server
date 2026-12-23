@@ -1,5 +1,5 @@
-import os
 import asyncio
+import os
 
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Metrics.metrics_manager import get_metrics_registry
@@ -19,15 +19,24 @@ def _env(monkeypatch, tmp_path):
     monkeypatch.setenv("JOBS_METRICS_INTERVAL_SEC", "0.01")
 
 
-async def _run_once():
-    # Run the gauges loop briefly, then stop
+def _latest_p50(reg):
+    vals = reg.values.get("jobs.queue_latency_p50_seconds")
+    return vals[-1] if vals else None
+
+
+async def _run_once(reg, timeout=10.0):
+    # The SLO read runs off the event loop and a stopped poller discards it, so
+    # wait for a fresh publication instead of stopping after a fixed delay.
+    before = _latest_p50(reg)
     stop = asyncio.Event()
-    async def stopper():
-        await asyncio.sleep(0.05)
-        stop.set()
     task = asyncio.create_task(run_jobs_metrics_gauges(stop_event=stop))
-    await stopper()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while _latest_p50(reg) is before and loop.time() < deadline and not task.done():
+        await asyncio.sleep(0.01)
+    stop.set()
     await task
+    return _latest_p50(reg) is not before
 
 
 def test_slo_gauges_sqlite(monkeypatch, tmp_path):
@@ -38,16 +47,15 @@ def test_slo_gauges_sqlite(monkeypatch, tmp_path):
 
     # Create and complete a few jobs for two owners
     for owner in ("o1", "o2"):
-        for i in range(3):
-            j = jm.create_job(domain="chatbooks", queue="default", job_type="export", payload={}, owner_user_id=owner, priority=1)
+        for _ in range(3):
+            jm.create_job(domain="chatbooks", queue="default", job_type="export", payload={}, owner_user_id=owner, priority=1)
             acq = jm.acquire_next_job(domain="chatbooks", queue="default", lease_seconds=1, worker_id="w")
             assert acq
             jm.complete_job(int(acq["id"]))
 
-    # Run one iteration of the metrics loop
-    asyncio.run(_run_once())
-
     reg = get_metrics_registry()
+    # Run the metrics loop until it publishes a fresh sample
+    assert asyncio.run(_run_once(reg)), "Expected a fresh SLO percentile sample"
     # Verify percentile gauges were produced (at least one sample)
     names = [
         "jobs.queue_latency_p50_seconds",

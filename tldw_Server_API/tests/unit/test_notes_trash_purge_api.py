@@ -253,9 +253,11 @@ def test_api_empty_trash_reports_the_notes_it_skipped_and_the_ones_that_failed(t
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert (body["purged_count"], body["skipped_count"], body["failed_count"]) == (1, 1, 1)
+    # Sync is down, so the purged note's tombstone waits in the outbox (decision 35).
     assert body["message"] == (
-        "Permanently deleted 1 note(s) from Trash. 1 note(s) changed while Trash was being emptied "
-        "and were left in Trash. 1 note(s) could not be deleted; try again."
+        "Permanently deleted 1 note(s) from Trash. The deletion of 1 note(s) is queued for Sync: synced "
+        "devices will delete their copies once Sync can publish it. 1 note(s) changed while Trash was being "
+        "emptied and were left in Trash. 1 note(s) could not be deleted; try again."
     )
     assert db.get_note_by_id(purged, include_deleted=True) is None
     assert db.get_note_by_id(changed, include_deleted=True) is not None

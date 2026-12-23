@@ -268,18 +268,8 @@ class BootstrapManager:
             New prompt with bootstrap examples
         """
         try:
-            # Get original prompt
-            conn = self.db.get_connection()
-            cursor = conn.cursor()
-
-            cursor.execute("""
-                SELECT project_id, signature_id, name, system_prompt, user_prompt
-                FROM prompt_studio_prompts
-                WHERE id = ? AND deleted = 0
-            """, (prompt_id,))
-
-            prompt_data = cursor.fetchone()
-            if not prompt_data:
+            prompt = self.db.get_prompt(prompt_id)
+            if not prompt:
                 raise ValueError(f"Prompt {prompt_id} not found")
 
             # Select bootstrap examples
@@ -290,34 +280,24 @@ class BootstrapManager:
             # Format examples for few-shot prompt
             formatted_examples = self._format_examples_for_prompt(examples)
 
-            # Create new bootstrapped prompt
-            cursor.execute("""
-                INSERT INTO prompt_studio_prompts (
-                    uuid, project_id, signature_id, name,
-                    system_prompt, user_prompt, few_shot_examples,
-                    parent_version_id, change_description,
-                    version_number, client_id
-                ) VALUES (
-                    lower(hex(randomblob(16))), ?, ?, ?,
-                    ?, ?, ?, ?, ?,
-                    (SELECT COALESCE(MAX(version_number), 0) + 1
-                     FROM prompt_studio_prompts
-                     WHERE project_id = ? AND name = ?),
-                    ?
+            with self.db.transaction() as conn:
+                next_version = conn.execute(
+                    "SELECT COALESCE(MAX(version_number), 0) + 1 FROM prompt_studio_prompts "
+                    "WHERE project_id = ? AND name IN (?, ?)",
+                    (prompt["project_id"], prompt["name"], f"{prompt['name']} (Bootstrapped)"),
+                ).fetchone()[0]
+                candidate = self.db.create_prompt(
+                    prompt["project_id"],
+                    f"{prompt['name']} (Bootstrapped)",
+                    signature_id=prompt.get("signature_id"),
+                    system_prompt=prompt.get("system_prompt"),
+                    user_prompt=prompt.get("user_prompt"),
+                    few_shot_examples=formatted_examples,
+                    parent_version_id=prompt_id,
+                    change_description=f"Bootstrapped with {len(examples)} examples using {selection_strategy} strategy",
+                    version_number=next_version,
                 )
-            """, (
-                prompt_data[0], prompt_data[1],
-                f"{prompt_data[2]} (Bootstrapped)",
-                prompt_data[3], prompt_data[4],
-                json.dumps(formatted_examples),
-                prompt_id,
-                f"Bootstrapped with {len(examples)} examples using {selection_strategy} strategy",
-                prompt_data[0], prompt_data[2],
-                self.client_id
-            ))
-
-            new_prompt_id = cursor.lastrowid
-            conn.commit()
+                new_prompt_id = candidate["id"]
 
             logger.info(f"Created bootstrapped prompt {new_prompt_id} from {prompt_id}")
 

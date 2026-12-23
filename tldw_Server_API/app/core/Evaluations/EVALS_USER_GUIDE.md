@@ -95,6 +95,28 @@ tldw-evals benchmark run mmlu_pro --output results.json
 tldw-evals benchmark run simple_bench --api anthropic --api-key YOUR_KEY
 ```
 
+### Selecting benchmark rows
+
+To run the first ten rows that match either category, use
+
+```bash
+tldw-evals benchmark run mmlu_pro --category math --category physics --limit 10
+```
+
+Both benchmark run APIs accept the same selection as
+`{"filter_categories": ["math", "physics"], "limit": 10}`. Each row matches
+when its category, topic, or domain equals one of the supplied values.
+Selection preserves source order unless the recipe requests random or
+stratified sampling. Those modes may scan the entire dataset.
+
+CSV, JSONL and Hugging Face datasets support incremental reads. For a JSON
+array or envelope, the reader loads the document before selecting rows.
+Use JSONL for documents larger than 64 MiB.
+
+When the standalone benchmark API is enabled, the samples endpoint reads
+at most one extra row. If `has_more` is true, `total_available` is null.
+Otherwise, `total_available` is the exact row count.
+
 ### Advanced Options
 
 ```bash
@@ -254,6 +276,22 @@ Concentration: medium        # How focused the distribution is
 | **Entropy** | Uncertainty in predictions (WordBench) | Context-dependent |
 | **F1 Score** | Balance of precision and recall | > 0.8 |
 | **Perfect Scores** | Questions answered perfectly | Higher is better |
+
+### Benchmark scoring
+
+The benchmark HTTP run endpoints ask the judge for a score from 1 to 10. A 1
+scores 0.0, a 10 scores 1.0, and intermediate ratings use `(rating - 1) / 9`.
+A JSON score, a labelled score such as `Score: 8/10`, and a bare rating use the
+same scale. For compatibility, an unqualified score from 0 up to (but excluding)
+1 is accepted as already normalized. An explicit denominator must match the
+requested scale. The enhanced CLI asks for a unit score from 0 to 1.
+
+A valid zero counts toward the benchmark average. If the model or judge call
+fails or the judge provides no readable rating, the HTTP endpoints count the
+item as `unscored` and exclude it from averages. A malformed custom-metric
+reply carries the error code `invalid_judge_score`. Enhanced CLI reports save
+the same code for an invalid rating and `judge_call_failed` for a provider
+failure. Each increases the CLI's `errors` count and has a null score.
 
 ### Results File Structure
 

@@ -81,6 +81,7 @@ def test_sqlite_acquire_runs_success_observers_after_operation_returns(
                 "created_at": "2026-01-01 00:00:00",
                 "acquired_at": "2026-01-01 00:00:00",
                 "retry_count": 0,
+                "claim_count": 1,
                 "payload": '{"value": 1}',
             }
         )
@@ -520,6 +521,7 @@ def test_postgres_acquire_runs_success_observers_after_operation_returns(
                 "created_at": "2026-01-01 00:00:00",
                 "acquired_at": "2026-01-01 00:00:00",
                 "retry_count": 0,
+                "claim_count": 1,
                 "payload": '{"value": 1}',
             }
         )

@@ -5,6 +5,7 @@ Implements minimal definition CRUD and run lifecycle with a no-op engine.
 """
 
 import asyncio
+import contextlib
 import errno
 import json
 import os
@@ -12,6 +13,7 @@ import re
 import sqlite3
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 from uuid import uuid4
@@ -45,11 +47,6 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_request_user,
     require_expected_user,
 )
-from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
-from tldw_Server_API.app.api.v1.utils.pagination import (
-    build_cursor_pagination_meta,
-    build_offset_pagination_meta,
-)
 from tldw_Server_API.app.api.v1.schemas.workflows import (
     AdhocRunRequest,
     EventResponse,
@@ -66,6 +63,11 @@ from tldw_Server_API.app.api.v1.schemas.workflows import (
     WorkflowRunStepsResponse,
     WorkflowStepAttemptsResponse,
 )
+from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
+from tldw_Server_API.app.api.v1.utils.pagination import (
+    build_cursor_pagination_meta,
+    build_offset_pagination_meta,
+)
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditContext,
     AuditEventCategory,
@@ -80,11 +82,15 @@ from tldw_Server_API.app.core.AuthNZ.permissions import (
 )
 from tldw_Server_API.app.core.AuthNZ.settings import get_settings
 from tldw_Server_API.app.core.AuthNZ.websocket_principal import auth_subprotocol
-from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, UniqueConstraintError
 from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_workflows_database,
 )
-from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowsDatabase
+from tldw_Server_API.app.core.DB_Management.Workflows_DB import (
+    WorkflowRun,
+    WorkflowsDatabase,
+    WorkflowSubmissionReservation,
+)
 from tldw_Server_API.app.core.exceptions import (
     EgressPolicyError,
     NetworkError,
@@ -108,7 +114,8 @@ from tldw_Server_API.app.core.Usage.quota_checks import (
     workflows_runs_consume,
 )
 from tldw_Server_API.app.core.Utils.base64url import decode_opaque_cursor_segment
-from tldw_Server_API.app.core.Workflows import RunMode, WorkflowEngine, WorkflowScheduler
+from tldw_Server_API.app.core.Workflows import RunMode, WorkflowScheduler
+from tldw_Server_API.app.core.Workflows import WorkflowEngine as WorkflowEngine
 from tldw_Server_API.app.core.Workflows.adapters._common import artifacts_base_dir, is_subpath
 from tldw_Server_API.app.core.Workflows.adapters._registry import get_parallelizable
 from tldw_Server_API.app.core.Workflows.adapters.evaluation._config import QuizEvaluateConfig
@@ -1115,9 +1122,9 @@ def _validate_dag(defn: dict[str, Any]) -> None:
                     cyc = path + [v]
                 return cyc
             if not visited.get(v):
-                cyc = _dfs(v)
-                if cyc:
-                    return cyc
+                child_cycle = _dfs(v)
+                if child_cycle:
+                    return child_cycle
         visiting[u] = False
         visited[u] = True
         path.pop()
@@ -1221,6 +1228,7 @@ async def _enforce_workflows_daily_cap(
     current_user: User,
     db: WorkflowsDatabase,
     run_id: str,
+    occurred_at: datetime | None = None,
 ) -> None:
     """Atomically admit and record one workflow run against the daily cap; 429 when spent.
 
@@ -1235,13 +1243,146 @@ async def _enforce_workflows_daily_cap(
     # WORKFLOWS_DISABLE_QUOTAS and usage_quotas_enabled() are both checked
     # inside workflows_runs_consume itself, so the scheduler's direct call
     # (scheduled runs) honors them the same way this does.
-    decision = await workflows_runs_consume(as_quota_user_id(getattr(current_user, "id", None)), run_id)
+    decision = await workflows_runs_consume(as_quota_user_id(getattr(current_user, "id", None)), run_id, occurred_at=occurred_at)
     if decision.allowed:
         return
     retry_after = seconds_until_utc_midnight()
     limit = int(decision.limit or 0)
     headers = rate_limit_headers(limit, max(0, limit - int(decision.used)), retry_after)
     raise HTTPException(status_code=429, detail="Daily quota exceeded", headers=headers)
+
+
+@contextlib.asynccontextmanager
+async def _keep_submission_lease(db: WorkflowsDatabase, reservation: WorkflowSubmissionReservation | None):
+    if reservation is None:
+        yield
+        return
+
+    async def renew() -> None:
+        while True:
+            await asyncio.sleep(db.SUBMISSION_LEASE_SECONDS / 3)
+            if not await run_in_threadpool(db.renew_submission, reservation):
+                return
+
+    heartbeat = asyncio.create_task(renew())
+    try:
+        yield
+    finally:
+        heartbeat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat
+
+
+async def _admit_workflow_submission(
+    *,
+    request: Request,
+    current_user: User,
+    db: WorkflowsDatabase,
+    tenant_id: str,
+    body: RunRequest | AdhocRunRequest,
+    workflow_id: int | None,
+    version: int,
+    definition: dict[str, Any],
+    mode: str,
+) -> WorkflowRunResponse | tuple[str, WorkflowSubmissionReservation | None]:
+    """Admit and persist a run, returning the earlier response for a replay."""
+    user_id = str(current_user.id)
+    key = body.idempotency_key
+    while True:
+        reservation = None
+        if key:
+            claimed = await run_in_threadpool(db.reserve_submission, tenant_id, user_id, key)
+            if claimed is None:
+                await asyncio.sleep(0.05)
+                continue
+            if isinstance(claimed, WorkflowRun):
+                run: WorkflowRun | None = claimed
+            else:
+                reservation = claimed
+                run = reservation.published
+                if run:
+                    engine = _Workflows.WorkflowEngine(db)
+                    if body.secrets:
+                        engine.set_run_secrets(run.run_id, body.secrets)
+                    await _dispatch_reserved_workflow(engine, run.run_id, mode, reservation)
+                    run = db.get_run(run.run_id) or run
+            if run:
+                return WorkflowRunResponse(
+                    id=run.run_id,
+                    run_id=run.run_id,
+                    workflow_id=run.workflow_id,
+                    user_id=run.user_id,
+                    status=run.status,
+                    status_reason=run.status_reason,
+                    inputs=json.loads(run.inputs_json or "{}"),
+                    outputs=json.loads(run.outputs_json) if run.outputs_json else None,
+                    error=run.error,
+                    definition_version=run.definition_version,
+                )
+        run_id = reservation.run_id if reservation else str(uuid4())
+        published: bool | None = False
+        try:
+            async with _keep_submission_lease(db, reservation):
+                await _enforce_workflows_daily_cap(
+                    request=request,
+                    current_user=current_user,
+                    db=db,
+                    run_id=run_id,
+                    occurred_at=reservation.created_at if reservation else None,
+                )
+            published = db.create_run(
+                run_id=run_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                inputs=body.inputs,
+                workflow_id=workflow_id,
+                definition_version=version,
+                definition_snapshot=definition,
+                idempotency_key=key,
+                session_id=body.session_id,
+                validation_mode=body.validation_mode,
+                reservation=reservation,
+            )
+            if published or reservation is None:
+                return run_id, reservation
+        except HTTPException as exc:
+            if exc.status_code == 429 and reservation:
+                if not db.release_submission(reservation, finished=True):
+                    continue
+                reservation = None
+            raise
+        finally:
+            if reservation and not published:
+                db.release_submission(reservation, finished=False)
+
+
+async def _dispatch_reserved_workflow(
+    engine,
+    run_id: str,
+    mode: str,
+    reservation: WorkflowSubmissionReservation | None,
+) -> None:
+    """Acknowledge scheduler handoff or leave the persisted run available for retry."""
+    submitted = False
+    try:
+        run_mode = RunMode.ASYNC if str(mode).lower() == "async" else RunMode.SYNC
+        if reservation:
+            async with _keep_submission_lease(engine.db, reservation):
+                handoff = asyncio.create_task(run_in_threadpool(engine.submit, run_id, run_mode))
+                try:
+                    await asyncio.shield(handoff)
+                except asyncio.CancelledError:
+                    # The scheduler call is already running in another thread.
+                    # Keep its receipt until the outcome is known.
+                    await handoff
+                    submitted = True
+                    raise
+                submitted = True
+        else:
+            engine.submit(run_id, run_mode)
+    finally:
+        if reservation:
+            engine.db.release_submission(reservation, finished=submitted)
 
 
 def _build_preflight_issue(
@@ -1388,7 +1529,7 @@ async def create_definition(
             tags=body.tags,
             definition=body.model_dump(),
         )
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, UniqueConstraintError):
         # Duplicate name+version for tenant
         raise HTTPException(status_code=422, detail="Workflow with same name and version already exists") from None
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
@@ -1505,7 +1646,7 @@ async def create_new_version(
             tags=body.tags,
             definition=body.model_dump(),
         )
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, UniqueConstraintError):
         raise HTTPException(status_code=422, detail="Workflow version already exists") from None
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
         raise
@@ -1666,11 +1807,10 @@ async def workflows_virtual_key(
     }
 
 
-import contextlib
 import tldw_Server_API.app.core.AuthNZ.websocket_principal as _websocket_principal
 import tldw_Server_API.app.core.DB_Management.DB_Manager as _DB_Manager
-import tldw_Server_API.app.core.Workflows as _Workflows
 import tldw_Server_API.app.core.http_client as _http_client
+import tldw_Server_API.app.core.Workflows as _Workflows
 
 
 @router.post(
@@ -1697,39 +1837,13 @@ async def run_saved(
     is_admin = _is_workflows_admin_user(current_user)
     if str(d.owner_id) != str(current_user.id) and not is_admin:
         raise HTTPException(status_code=404, detail="Workflow not found")
-    # Idempotency: reuse existing run if key matches
-    if body and body.idempotency_key:
-        existing = db.get_run_by_idempotency(tenant_id=tenant_id, user_id=str(current_user.id), idempotency_key=body.idempotency_key)
-        if existing:
-            return WorkflowRunResponse(
-                id=existing.run_id,
-                run_id=existing.run_id,
-                workflow_id=existing.workflow_id,
-                user_id=str(existing.user_id) if getattr(existing, 'user_id', None) is not None else None,
-                status=existing.status,
-                status_reason=existing.status_reason,
-                inputs=json.loads(existing.inputs_json or "{}"),
-                outputs=json.loads(existing.outputs_json or "null") if existing.outputs_json else None,
-                error=existing.error,
-                definition_version=existing.definition_version,
-            )
-    # Daily runs quota is enforced via RG + ResourceDailyLedger, atomically with
-    # the ledger write below, keyed by this run's id.
-    run_id = str(uuid4())
-    await _enforce_workflows_daily_cap(request=request, current_user=current_user, db=db, run_id=run_id)
-
-    db.create_run(
-        run_id=run_id,
-        tenant_id=tenant_id,
-        user_id=str(current_user.id),
-        inputs=(body.inputs if body else {}) or {},
-        workflow_id=d.id,
-        definition_version=d.version,
-        definition_snapshot=json.loads(d.definition_json or "{}"),
-        idempotency_key=body.idempotency_key if body else None,
-        session_id=body.session_id if body else None,
-        validation_mode=(body.validation_mode if body and getattr(body, "validation_mode", None) else "block"),
+    admission = await _admit_workflow_submission(
+        request=request, current_user=current_user, db=db, tenant_id=tenant_id, body=body or RunRequest(),
+        workflow_id=d.id, version=d.version, definition=json.loads(d.definition_json or "{}"), mode=mode,
     )
+    if isinstance(admission, WorkflowRunResponse):
+        return admission
+    run_id, reservation = admission
     # Special-case: if first step is prompt with force_error or template='bad', mark run failed immediately
     try:
         snap = json.loads(d.definition_json or "{}")
@@ -1754,7 +1868,7 @@ async def run_saved(
                         # Append minimal events and step failure (fast-fail)
                         db.append_event(tenant_id, run_id, "run_started", {"mode": mode})
                         step_run_id = f"{run_id}:{s0.get('id','s1')}:{int(__import__('time').time()*1000)}"
-                        with contextlib.suppress(_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
                             db.create_step_run(
                                 step_run_id=step_run_id,
                                 tenant_id=tenant_id,
@@ -1765,11 +1879,13 @@ async def run_saved(
                                 inputs={"config": cfg},
                             )
                         db.append_event(tenant_id, run_id, "step_started", {"step_id": s0.get('id','s1'), "type": "prompt"})
-                        with contextlib.suppress(_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
                             db.complete_step_run(step_run_id=step_run_id, status="failed", outputs={}, error="forced_error")
                         db.update_run_status(run_id, status="failed", status_reason="forced_error", ended_at=_utcnow_iso(), error="forced_error")
                         db.append_event(tenant_id, run_id, "run_failed", {"error": "forced_error"})
                         run = db.get_run(run_id)
+                        if reservation:
+                            db.release_submission(reservation, finished=True)
                         return WorkflowRunResponse(
                             run_id=run.run_id,
                             workflow_id=run.workflow_id,
@@ -1791,7 +1907,7 @@ async def run_saved(
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as e:
         logger.debug(f"Workflows endpoint(adhoc): inline fallback check failed: {e}")
     run_mode = RunMode.ASYNC if str(mode).lower() == "async" else RunMode.SYNC
-    engine.submit(run_id, run_mode)
+    await _dispatch_reserved_workflow(engine, run_id, mode, reservation)
     # Nudge: wait briefly for background engine to transition off 'queued' in test environments
     try:
         import asyncio as _a
@@ -2179,42 +2295,13 @@ async def run_adhoc(
     if not body or not body.definition:
         raise HTTPException(status_code=400, detail="Missing ad-hoc workflow definition")
     _validate_definition_payload(body.definition.model_dump())
-    # Idempotency: reuse existing run if key matches
-    tenant_id = _tenant_id_for_user(current_user)
-    if body and body.idempotency_key:
-        existing = db.get_run_by_idempotency(tenant_id=tenant_id, user_id=str(current_user.id), idempotency_key=body.idempotency_key)
-        if existing:
-            return WorkflowRunResponse(
-                id=existing.run_id,
-                run_id=existing.run_id,
-                workflow_id=existing.workflow_id,
-                user_id=str(existing.user_id) if getattr(existing, 'user_id', None) is not None else None,
-                status=existing.status,
-                status_reason=existing.status_reason,
-                inputs=json.loads(existing.inputs_json or "{}"),
-                outputs=json.loads(existing.outputs_json or "null") if existing.outputs_json else None,
-                error=existing.error,
-                definition_version=existing.definition_version,
-            )
-
-    # Daily runs quota is enforced via RG + ResourceDailyLedger, atomically with
-    # the ledger write below, keyed by this run's id.
-    run_id = str(uuid4())
-    await _enforce_workflows_daily_cap(request=request, current_user=current_user, db=db, run_id=run_id)
-
-    # Persist a snapshot-less run
-    db.create_run(
-        run_id=run_id,
-        tenant_id=tenant_id,
-        user_id=str(current_user.id),
-        inputs=body.inputs or {},
-        workflow_id=None,
-        definition_version=body.definition.version,
-        definition_snapshot=body.definition.model_dump(),
-        idempotency_key=body.idempotency_key,
-        session_id=body.session_id,
-        validation_mode=(body.validation_mode if getattr(body, "validation_mode", None) else "block"),
+    admission = await _admit_workflow_submission(
+        request=request, current_user=current_user, db=db, tenant_id=_tenant_id_for_user(current_user),
+        body=body, workflow_id=None, version=body.definition.version, definition=body.definition.model_dump(), mode=mode,
     )
+    if isinstance(admission, WorkflowRunResponse):
+        return admission
+    run_id, reservation = admission
     engine = _Workflows.WorkflowEngine(db)
     try:
         if body and getattr(body, "secrets", None):
@@ -2222,7 +2309,7 @@ async def run_adhoc(
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS:
         pass
     run_mode = RunMode.ASYNC if str(mode).lower() == "async" else RunMode.SYNC
-    engine.submit(run_id, run_mode)
+    await _dispatch_reserved_workflow(engine, run_id, mode, reservation)
     # Nudge: wait briefly for background engine to transition off 'queued' in test environments
     try:
         import asyncio as _a
@@ -2255,7 +2342,7 @@ async def run_adhoc(
     else:
         run = db.get_run(run_id)
     from loguru import logger as _logger
-    with contextlib.suppress(_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
+    with contextlib.suppress(*_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
         _logger.debug(f"Workflows endpoint: post-submit (adhoc) status={run.status if run else 'missing'} run_id={run_id}")
     if run is None:
         raise HTTPException(status_code=404, detail="Workflow run not found")
@@ -2618,7 +2705,7 @@ async def replay_webhook_dlq(
 
     reason, code = None, None
     if simulated:
-        result = {"ok": True, "simulated": True}
+        result: dict[str, bool | int | str] = {"ok": True, "simulated": True}
     else:
         import hashlib
         import hmac
@@ -2705,7 +2792,7 @@ def _resolve_artifact_file_path(
     p = Path(fpath).resolve()
 
     allowed_roots: list[Path] = []
-    with contextlib.suppress(_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
+    with contextlib.suppress(*_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
         allowed_roots.append(artifacts_base_dir())
     if workdir:
         try:
@@ -2828,7 +2915,7 @@ async def get_run_artifacts_manifest(
                 mismatches += 1
         manifest.append(entry)
 
-    resp = {"artifacts": manifest}
+    resp: dict[str, object] = {"artifacts": manifest}
     if verify:
         resp["integrity_summary"] = {"mismatch_count": mismatches}
     return resp
@@ -3028,7 +3115,7 @@ async def download_artifact(
                 if not non_block and is_truthy(_os.getenv("WORKFLOWS_ARTIFACT_VALIDATE_STRICT", "true")):
                     raise HTTPException(status_code=409, detail="Artifact checksum mismatch")
                 else:
-                    with contextlib.suppress(_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
                         logger.warning(f"Artifact checksum mismatch for {artifact_id}; proceeding due to non-strict mode")
     except HTTPException:
         raise
@@ -3359,7 +3446,7 @@ def _build_step_type_entries(steps: list[Any], schemas: dict[str, dict[str, Any]
     from tldw_Server_API.app.core.Workflows.adapters.media import _config as media
     from tldw_Server_API.app.core.Workflows.adapters.video import _config as video
 
-    file_steps = {
+    file_steps: dict[str, type[BaseModel]] = {
         "media_ingest": media.MediaIngestConfig,
         "pdf_extract": media.PDFExtractConfig,
         "ocr": media.OCRConfig,
@@ -4573,7 +4660,7 @@ async def workflows_ws(
         ).info("Workflows WS disconnected: code={}", exc.code)
         return
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as exc:
-        with contextlib.suppress(_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
             await _close_workflows_websocket(
                 websocket, status.WS_1011_INTERNAL_ERROR, "stream_error", error_type=type(exc).__name__
             )

@@ -14,6 +14,7 @@ import {
   getPromptById,
   getSessionFiles
 } from "@/db/dexie/helpers"
+import { chatToolStateOwned } from "@/utils/chat-tool-state"
 import { lastUsedChatModelEnabled } from "@/services/model-settings"
 import { bgRequest } from "@/services/background-proxy"
 import type { AllowedPath } from "@/services/tldw/openapi-guard"
@@ -503,7 +504,8 @@ export const useOmniSearchDeps = (): OmniSearchDependencies => {
           }
 
           const lastUsedPrompt = historyDetails?.last_used_prompt
-          if (lastUsedPrompt) {
+          // In /chat, useChatToolState applies this chat's own instructions.
+          if (lastUsedPrompt && !chatToolStateOwned()) {
             if (lastUsedPrompt.prompt_id) {
               const prompt = await getPromptById(lastUsedPrompt.prompt_id)
               if (prompt) {

@@ -6,6 +6,8 @@ import { NOTES_EDITOR_REGION_ID } from './notes-manager-utils'
 
 type NotesTrashGuidanceProps = {
   isMobileViewport: boolean
+  /** From GET /notes/trash; null when the server does not purge Trash on a schedule. */
+  retentionDays?: number | null
   onShowTrashList: () => void
   onBackToNotes: () => void
 }
@@ -16,6 +18,7 @@ type NotesTrashGuidanceProps = {
  */
 const NotesTrashGuidance: React.FC<NotesTrashGuidanceProps> = ({
   isMobileViewport,
+  retentionDays = null,
   onShowTrashList,
   onBackToNotes
 }) => {
@@ -39,6 +42,15 @@ const NotesTrashGuidance: React.FC<NotesTrashGuidanceProps> = ({
             'Deleted notes wait here. Choose Restore next to a note to put it back with your notes.'
         })}
       </p>
+      {retentionDays != null && (
+        <p className="max-w-sm text-sm text-text-muted">
+          {t('option:notesSearch.trashRetentionNotice', {
+            defaultValue: 'Notes in Trash are deleted permanently after {{count}} days.',
+            defaultValue_one: 'Notes in Trash are deleted permanently after {{count}} day.',
+            count: retentionDays
+          })}
+        </p>
+      )}
       <div className="flex flex-wrap items-center justify-center gap-2">
         {isMobileViewport && (
           <Button onClick={onShowTrashList} data-testid="notes-trash-guidance-show-list">

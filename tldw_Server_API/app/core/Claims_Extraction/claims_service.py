@@ -37,8 +37,11 @@ from tldw_Server_API.app.core.claims_analytics_export_contract import (
     is_valid_persisted_claims_analytics_export_pagination,
 )
 from tldw_Server_API.app.core.claims_cluster_rebuild_contract import ClusterRebuildSettings, canonical_cluster_settings
-from tldw_Server_API.app.core.Utils.claims_pagination import claim_page_bounds
-from tldw_Server_API.app.core.Claims_Extraction import claims_analytics_exports, claims_jobs
+from tldw_Server_API.app.core.Claims_Extraction import (
+    claim_vector_reconciliation,
+    claims_analytics_exports,
+    claims_jobs,
+)
 from tldw_Server_API.app.core.Claims_Extraction.alignment import align_claim_span
 from tldw_Server_API.app.core.Claims_Extraction.claims_alert_delivery import (
     build_claims_alert_delivery_payload,
@@ -51,14 +54,16 @@ from tldw_Server_API.app.core.Claims_Extraction.claims_alert_delivery import (
     normalize_claims_alert_channels as _normalize_channels,
 )
 from tldw_Server_API.app.core.Claims_Extraction.claims_clustering import rebuild_claim_clusters_embeddings
-from tldw_Server_API.app.core.Claims_Extraction import claim_vector_reconciliation
 from tldw_Server_API.app.core.Claims_Extraction.claims_delivery_receipts import claim_destination
 from tldw_Server_API.app.core.Claims_Extraction.claims_notifications import (
     dispatch_claim_review_notifications,
     record_watchlist_cluster_notifications,
     submit_claims_notification_delivery,
 )
-from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import get_claims_rebuild_service
+from tldw_Server_API.app.core.Claims_Extraction.claims_rebuild_service import (
+    get_claims_monitoring_system_user_id,
+    get_claims_rebuild_service,
+)
 from tldw_Server_API.app.core.Claims_Extraction.monitoring import (
     record_claims_alert_email_delivery,
     record_claims_review_metrics,
@@ -71,11 +76,12 @@ from tldw_Server_API.app.core.Claims_Extraction.runtime_config import (
     resolve_claims_llm_config,
     resolve_claims_prompt_validation_config,
 )
-from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.config import settings
 from tldw_Server_API.app.core.DB_Management.backends.base import BackendType
 from tldw_Server_API.app.core.DB_Management.db_path_utils import get_user_media_db_path
 from tldw_Server_API.app.core.DB_Management.media_db.api import managed_media_database
+from tldw_Server_API.app.core.DB_Management.media_db.claims_rebuild_selection import list_claims_rebuild_media_ids
+from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import visible_cluster_members
 from tldw_Server_API.app.core.DB_Management.media_db.verification_counts import verification_ratios
 from tldw_Server_API.app.core.DB_Management.scope_context import scoped_context
 from tldw_Server_API.app.core.DB_Management.Watchlists_DB import WatchlistsDatabase
@@ -88,8 +94,9 @@ from tldw_Server_API.app.core.exceptions import (
 from tldw_Server_API.app.core.Jobs.resource_contracts import ResourceAdmission, ResourceAdmissionRequest, ResourceScope
 from tldw_Server_API.app.core.Jobs.resource_policy import resource_requirement_for
 from tldw_Server_API.app.core.Jobs.worker_utils import jobs_manager_from_env
-from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.LLM_Calls.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.Setup import setup_manager
+from tldw_Server_API.app.core.Utils.claims_pagination import claim_page_bounds
 
 if TYPE_CHECKING:
     from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -185,75 +192,6 @@ def _normalize_setting_mode(value: Any, *, allowed: frozenset[str]) -> str | Non
     if not normalized or normalized not in allowed:
         return None
     return normalized
-
-
-def _coerce_claims_rebuild_media_ids(rows: list[Any]) -> list[int]:
-    mids: list[int] = []
-    for row in rows:
-        try:
-            mids.append(int(row["id"]))
-            continue
-        except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-            pass
-        try:
-            mids.append(int(row[0]))
-            continue
-        except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-            pass
-        try:
-            if isinstance(row, dict):
-                mids.append(int(next(iter(row.values()))))
-        except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-            continue
-    return mids
-
-
-def list_claims_rebuild_media_ids(
-    query_db: Any,
-    *,
-    policy: str,
-    limit: int | None = None,
-    stale_days: int | None = None,
-    compare_media_last_modified: bool = True,
-) -> list[int]:
-    """Return media IDs targeted by the requested claims rebuild policy."""
-    normalized_policy = str(policy or "missing").lower()
-    params: list[Any] = []
-
-    if normalized_policy == "all":
-        sql = "SELECT id FROM Media WHERE deleted=0 AND is_trash=0"
-    elif normalized_policy == "stale":
-        if compare_media_last_modified:
-            sql = (
-                "SELECT m.id FROM Media m "
-                "LEFT JOIN (SELECT media_id, MAX(last_modified) AS lastc FROM Claims WHERE deleted=0 GROUP BY media_id) c ON c.media_id = m.id "
-                "WHERE m.deleted=0 AND m.is_trash=0 AND (c.lastc IS NULL OR c.lastc < m.last_modified)"
-            )
-        else:
-            sql = (
-                "SELECT m.id FROM Media m "
-                "LEFT JOIN (SELECT media_id, MAX(last_modified) AS lastc FROM Claims WHERE deleted=0 GROUP BY media_id) c ON c.media_id = m.id "
-                "WHERE m.deleted=0 AND m.is_trash=0 AND (c.lastc IS NULL OR julianday('now') - julianday(c.lastc) >= ?)"
-            )
-            params.append(int(stale_days or 7))
-    else:
-        sql = (
-            "SELECT m.id FROM Media m "
-            "WHERE m.deleted = 0 AND m.is_trash = 0 AND NOT EXISTS ("
-            "  SELECT 1 FROM Claims c WHERE c.media_id = m.id AND c.deleted = 0"
-            ")"
-        )
-
-    if limit is not None:
-        sql = f"{sql} LIMIT ?"
-        params.append(int(limit))
-
-    cursor = (
-        query_db.execute_query(sql, tuple(params))
-        if params
-        else query_db.execute_query(sql)
-    )
-    return _coerce_claims_rebuild_media_ids(cursor.fetchall())
 
 
 def _coerce_setting_bool(value: Any) -> bool:
@@ -733,13 +671,6 @@ def _build_alert_channels(
     }
 
 
-def _claims_monitoring_system_user_id() -> int:
-    try:
-        return int(settings.get("CLAIMS_MONITORING_SYSTEM_USER_ID", 0))
-    except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-        return 0
-
-
 def _parse_iso_timestamp(value: str | None) -> float | None:
     if not value:
         return None
@@ -802,7 +733,7 @@ def _build_rebuild_health_summary_from_service(health: dict[str, Any]) -> dict[s
 
 
 def _load_persisted_rebuild_health() -> dict[str, Any]:
-    user_id = _claims_monitoring_system_user_id()
+    user_id = get_claims_monitoring_system_user_id()
     db_path = get_user_media_db_path(user_id)
     with managed_media_database(
         client_id=str(settings.get("SERVER_CLIENT_ID", "SERVER_API_V1")),
@@ -1847,7 +1778,7 @@ def search_claims(
                 cluster_ids.append(int(cluster_id))
         cluster_map = {
             int(c.get("id")): c
-            for c in target_db.get_claim_clusters_by_ids(cluster_ids)
+            for c in target_db.get_claim_clusters_by_ids(cluster_ids, visible_only=True)
             if c.get("id") is not None
         }
         cluster_hits: dict[int, dict[str, Any]] = {}
@@ -2645,7 +2576,7 @@ async def review_claim(
         admin_required=not _principal_has_platform_admin_claims(principal),
         owner_filter=False,
     ) as (target_db, _owner_filter):
-        claim_row = target_db.get_claim_with_media(int(claim_id), include_deleted=True)
+        claim_row = target_db.get_claim_with_media(int(claim_id), include_deleted=True, require_active_source=True)
         if not claim_row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Claim not found")
 
@@ -2825,7 +2756,7 @@ def bulk_review_claims(
         action_ip, action_user_agent = _extract_request_metadata(request)
         desired_status = str(payload.get("status")).lower()
         for cid in payload.get("claim_ids") or []:
-            claim_row = target_db.get_claim_with_media(int(cid), include_deleted=True)
+            claim_row = target_db.get_claim_with_media(int(cid), include_deleted=True, require_active_source=True)
             if not claim_row:
                 missing.append(int(cid))
                 continue
@@ -3946,7 +3877,9 @@ def admit_claim_cluster_rebuild(
             except ValueError:
                 raise HTTPException(status_code=422, detail="Invalid clustering settings") from None
     try:
-        effective = ClusterRebuildSettings(1, cluster_method, min_size, threshold, 1)
+        effective = ClusterRebuildSettings(
+            1, cluster_method, min_size, threshold, ClusterRebuildSettings.current_algorithm(cluster_method)
+        )
         # Validate at the public service boundary, before backend admission.
         ResourceAdmissionRequest(
             ResourceScope("claims", owner, "cluster-rebuild"), canonical_cluster_settings(effective), request_key
@@ -4070,11 +4003,12 @@ def get_claim_cluster(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cluster not found")
     if not _principal_has_platform_admin_claims(principal) and str(cluster.get("user_id")) != str(current_user.id):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
+    members, filters = visible_cluster_members()
     count_row = db.execute_query(
-        "SELECT COUNT(*) AS total FROM claim_cluster_membership WHERE cluster_id = ?",
-        (int(cluster_id),),
+        f"SELECT COUNT(*) AS total FROM ({members}) visible_members WHERE cluster_id = ?",  # nosec B608
+        (*filters, int(cluster_id)),
     ).fetchone()
-    size = int(count_row[0]) if count_row else 0
+    size = int(count_row["total"]) if count_row else 0
     payload = dict(cluster)
     counts = _load_watchlist_cluster_counts(str(cluster.get("user_id") or current_user.id), [int(cluster_id)])
     if counts:
@@ -4261,11 +4195,13 @@ def claim_cluster_timeline(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
     normalized_limit = max(1, int(limit))
     normalized_offset = max(0, int(offset))
+    members, filters = visible_cluster_members()
     rows = db.execute_query(
-        "SELECT DATE(cluster_joined_at) AS day, COUNT(*) AS count "
-        "FROM claim_cluster_membership WHERE cluster_id = ? "
+        "SELECT DATE(cluster_joined_at) AS day, COUNT(*) AS count "  # nosec B608
+        f"FROM ({members}) visible_members WHERE cluster_id = ? "
         "GROUP BY day ORDER BY day ASC LIMIT ? OFFSET ?",
         (
+            *filters,
             int(cluster_id),
             normalized_limit + 1 if envelope else int(limit),
             normalized_offset if envelope else int(offset),
@@ -4369,18 +4305,9 @@ def list_claims_by_media(
         admin_required=True,
         owner_filter=False,
     ) as (target_db, _owner_filter):
-        claims = target_db.get_claims_by_media(media_id, limit=limit, offset=offset)
         if not envelope:
-            return claims
-        try:
-            cur = target_db.execute_query(
-                "SELECT COUNT(*) AS c FROM Claims WHERE media_id = ? AND deleted = 0",
-                (media_id,),
-            )
-            row = cur.fetchone()
-            total = int(row[0]) if row else 0
-        except _CLAIMS_NONCRITICAL_EXCEPTIONS:
-            total = offset + len(claims)
+            return target_db.get_claims_by_media(media_id, limit=limit, offset=offset)
+        claims, total = target_db.get_claims_by_media(media_id, limit=limit, offset=offset, include_total=True)
         pagination = build_offset_pagination_meta(
             limit=int(limit),
             offset=int(offset),
@@ -4448,7 +4375,7 @@ async def update_claim_item(
         admin_required=True,
         owner_filter=False,
     ) as (target_db, _owner_filter):
-        claim_row = target_db.get_claim_with_media(int(claim_id), include_deleted=True)
+        claim_row = target_db.get_claim_with_media(int(claim_id), include_deleted=True, require_active_source=True)
         if not claim_row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Claim not found")
 
@@ -4689,9 +4616,6 @@ async def _verify_claims_with_fva_for(
         budget = ClaimsJobBudget(max_cost_usd=float(max_budget_usd))
     job_context = ClaimsJobContext(user_id=owner_user_id)  # the claims_verify usage rows, by id
 
-    # The user_id picks the vector store (collection user_{id}_media_embeddings).
-    retriever = MultiDatabaseRetriever({}, user_id=str(owner_user_id), media_db=db)
-
     # Build data sources
     data_sources: list[DataSource] = []
     if sources:
@@ -4700,24 +4624,6 @@ async def _verify_claims_with_fva_for(
                 data_sources.append(DataSource(src))
     if not data_sources:
         data_sources = [DataSource.MEDIA_DB]
-
-    # Retrieve base documents
-    retrieval_config = RetrievalConfig(max_results=top_k)  # FTS and vector, merged: the hybrid search
-    base_documents = await retriever.retrieve(
-        query=query,
-        sources=data_sources,
-        config=retrieval_config,
-    )
-
-    # Create claims engine with a sync analyze function that matches ClaimsEngine call contract.
-    claims_engine = ClaimsEngine(analyze_fn=_fva_claims_analyze_call)
-
-    # Create FVA pipeline
-    pipeline = FVAPipeline(
-        claims_engine=claims_engine,
-        retriever=retriever,
-        config=fva_cfg,
-    )
 
     # Convert input claims to Claim objects
     claim_objects: list[Claim] = []
@@ -4742,15 +4648,36 @@ async def _verify_claims_with_fva_for(
             )
         )
 
-    # Process claims through FVA pipeline
-    batch_result = await pipeline.process_batch(
-        claims=claim_objects,
-        query=query,
-        documents=base_documents,
-        user_id=str(owner_user_id),
-        budget=budget,
-        job_context=job_context,
-    )
+    # The request owns the media DB. The retriever closes its own adapters
+    # on success, failure or cancellation after the last counterevidence query.
+    with MultiDatabaseRetriever({}, user_id=str(owner_user_id), media_db=db) as retriever:
+        # Retrieve base documents
+        retrieval_config = RetrievalConfig(max_results=top_k)  # FTS and vector, merged: the hybrid search
+        base_documents = await retriever.retrieve(
+            query=query,
+            sources=data_sources,
+            config=retrieval_config,
+        )
+
+        # Create claims engine with a sync analyze function that matches ClaimsEngine call contract.
+        claims_engine = ClaimsEngine(analyze_fn=_fva_claims_analyze_call)
+
+        # Create FVA pipeline
+        pipeline = FVAPipeline(
+            claims_engine=claims_engine,
+            retriever=retriever,
+            config=fva_cfg,
+        )
+
+        # Process claims through FVA pipeline
+        batch_result = await pipeline.process_batch(
+            claims=claim_objects,
+            query=query,
+            documents=base_documents,
+            user_id=str(owner_user_id),
+            budget=budget,
+            job_context=job_context,
+        )
 
     # Convert results to response format
     results: list[dict[str, Any]] = []

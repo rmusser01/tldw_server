@@ -1,7 +1,7 @@
 ---
 id: TASK-16072
 title: sessions_repo.update_last_activity never commits on SQLite
-status: To Do
+status: Done
 labels:
 - authnz
 ---
@@ -14,7 +14,7 @@ Found by reading for TASK-15682, not reproduced. AuthnzSessionsRepo.update_last_
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A test shows whether last_activity moves on SQLite after an authenticated request
+- [x] #1 A test shows that on SQLite AuthnzSessionsRepo.update_last_activity moves sessions.last_activity forward and normalize_session_token_hash persists the new hash; the PostgreSQL session schema test pins both there.
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -25,14 +25,15 @@ Found by reading for TASK-15682, not reproduced. AuthnzSessionsRepo.update_last_
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
+AuthnzSessionsRepo.update_last_activity and normalize_session_token_hash now commit their writes on SQLite (they ran on an acquired connection that was never committed). Commit dbe2646064. Tests: AuthNZ_SQLite/test_authnz_sessions_repo_sqlite.py::test_session_activity_and_token_hash_updates_persist_on_sqlite; the PostgreSQL pin in AuthNZ/integration/test_authnz_session_schema_postgres.py; unit stub fix in AuthNZ/unit/test_session_refresh_cache.py. DoD #4: ruff S rules; Bandit not installed locally.
 <!-- SECTION:FINAL_SUMMARY:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->

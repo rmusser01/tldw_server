@@ -119,3 +119,9 @@ Completed the Jobs/Scheduler/Watchlists product-state migration tracker. The are
 - [x] #5 Final summary added
 - [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+2026-12-12 closeout ([#1660](https://github.com/rmusser01/tldw_server/issues/1660)): [#4498](https://github.com/rmusser01/tldw_server/pull/4498) and [#4501](https://github.com/rmusser01/tldw_server/pull/4501) removed ten Discovery Chat and Starter Lists blockers without changing baseline rows. Their 104 and 115 focused tests and required checks passed. This reconciles the findings surfaced after the earlier task completion. The closeout verifier confirms zero blocked findings, zero active exceptions, and zero stale rows in this area.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->

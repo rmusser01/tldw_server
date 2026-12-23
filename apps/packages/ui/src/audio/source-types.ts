@@ -11,6 +11,7 @@ export type AudioFeatureGroup =
 
 export type AudioCaptureOwner =
   | AudioFeatureGroup
+  | "audio_studio"
   | "voice_chat"
   | "push_to_talk"
   | "captions"

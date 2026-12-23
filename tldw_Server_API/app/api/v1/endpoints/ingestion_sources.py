@@ -59,7 +59,9 @@ from tldw_Server_API.app.core.Ingestion_Sources.service import (
     validate_source_sink_pair,
 )
 
-router = APIRouter(prefix="/ingestion-sources", tags=["ingestion-sources"])
+from tldw_Server_API.app.api.v1.API_Deps.notes_recovery import NotesPublicationRoute
+
+router = APIRouter(prefix="/ingestion-sources", tags=["ingestion-sources"], route_class=NotesPublicationRoute)
 _ARCHIVE_UPLOAD_CHUNK_SIZE = 1024 * 1024
 _DEFAULT_ARCHIVE_UPLOAD_MAX_BYTES = 250 * 1024 * 1024
 
@@ -390,7 +392,7 @@ async def create_ingestion_source(
     payload: IngestionSourceCreateRequest,
     request: Request,
     current_user: User = Depends(get_request_user),
-) -> IngestionSourceResponse:
+) -> dict[str, Any]:
     """Create a new ingestion source for the authenticated user."""
     if (
         payload.source_type == "local_directory"
@@ -516,7 +518,7 @@ async def patch_ingestion_source(
     payload: IngestionSourcePatchRequest,
     request: Request,
     current_user: User = Depends(get_request_user),
-) -> IngestionSourceResponse:
+) -> dict[str, Any]:
     """Update mutable ingestion source settings while enforcing identity immutability."""
     db_pool = await _database.get_db_pool()
     async with db_pool.transaction() as db:
@@ -804,6 +806,9 @@ async def reattach_ingestion_source_item(
             db_path=str(DatabasePaths.get_chacha_db_path(int(current_user.id))),
             client_id=str(current_user.id),
         )
+        from tldw_Server_API.app.core.DB_Management.notes_deletion_home import require_existing_product_owner
+
+        require_existing_product_owner(notes_db)
         note = notes_db.get_note_by_id(note_id=str(note_id))
         if note is None:
             raise HTTPException(

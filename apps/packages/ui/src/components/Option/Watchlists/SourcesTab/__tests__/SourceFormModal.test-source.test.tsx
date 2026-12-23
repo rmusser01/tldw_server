@@ -5,6 +5,7 @@ import { SourceFormModal } from "../SourceFormModal"
 import { setViewport } from "../../__tests__/test-utils/viewport"
 
 const formApi = {
+  setFields: vi.fn(),
   setFieldsValue: vi.fn(),
   resetFields: vi.fn(),
   validateFields: vi.fn()
@@ -141,6 +142,18 @@ describe("SourceFormModal test-source preflight", () => {
       source_top_n: null,
       discover_method: "auto"
     })
+  })
+
+  it("keeps a rejected draft and displays the server's explanation at the URL", async () => {
+    const detail = "Enter a direct RSS or Atom feed URL, or choose Website for this page."
+    const error = Object.assign(new Error("Request failed"), { status: 422, details: { detail } })
+    render(
+      <SourceFormModal open onClose={vi.fn()} onSubmit={vi.fn().mockRejectedValue(error)} existingTags={[]} />
+    )
+    formApi.resetFields.mockClear()
+    fireEvent.click(screen.getByRole("button", { name: "Create" }))
+    await waitFor(() => expect(formApi.setFields).toHaveBeenCalledWith([{ name: "url", errors: [detail] }]))
+    expect(formApi.resetFields).not.toHaveBeenCalled()
   })
 
   it("tests a saved feed and renders summary", async () => {
@@ -504,9 +517,47 @@ describe("SourceFormModal test-source preflight", () => {
 
     const modal = screen.getByTestId("source-form-modal")
     expect(modal).toHaveAttribute("data-width", "100vw")
-    expect(modal.getAttribute("data-body-max-height")).toContain("calc(100vh")
+    expect(modal.getAttribute("data-body-max-height")).toContain("calc(100dvh")
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Create" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Test Feed" })).toBeInTheDocument()
+  })
+
+  it("maps FastAPI 422 array detail errors onto specific form fields and hides skip_article_fetch for websites", async () => {
+    const error = Object.assign(new Error("Validation failed"), {
+      status: 422,
+      details: {
+        detail: [
+          { loc: ["body", "name"], msg: "Name already exists" },
+          { loc: ["body", "url"], msg: "Unsupported scheme" }
+        ]
+      }
+    })
+    render(
+      <SourceFormModal
+        open
+        onClose={vi.fn()}
+        onSubmit={vi.fn().mockRejectedValue(error)}
+        initialValues={{
+          name: "Company Blog",
+          url: "https://example.com/blog",
+          source_type: "site",
+          tags: []
+        }}
+        existingTags={[]}
+      />
+    )
+
+    expect(screen.queryByTestId("source-form-skip-article-fetch")).not.toBeInTheDocument()
+    expect(screen.getByTestId("source-form-advanced-rules")).toHaveAttribute("open")
+
+    fireEvent.click(screen.getByRole("button", { name: "Create" }))
+
+    await waitFor(() => {
+      expect(formApi.setFields).toHaveBeenCalledWith([
+        { name: "name", errors: ["Name already exists"] },
+        { name: "url", errors: ["Unsupported scheme"] }
+      ])
+    })
   })
 })

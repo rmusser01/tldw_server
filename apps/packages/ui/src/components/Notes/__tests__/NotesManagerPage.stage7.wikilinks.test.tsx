@@ -218,6 +218,8 @@ const renderPage = () => {
 // antd-heavy page: each interaction can take seconds on a loaded runner.
 describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
   beforeEach(() => {
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     vi.clearAllMocks()
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
@@ -470,6 +472,28 @@ describe("NotesManagerPage stage 7 wikilinks", { timeout: 60_000 }, () => {
     await waitFor(() => {
       expect(getEditor()).toHaveValue(`[[id:${WEEKLY_OLD_ID}]]`)
     })
+  })
+
+  it("offers + Create note while typing a link to a title no note has (R2-LNK-02)", async () => {
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: "Plan: [[Brand new idea" } })
+
+    // This file's t() mock does not interpolate {{title}}.
+    expect(await screen.findByRole("button", { name: /\+ Create note/ })).toBeInTheDocument()
+  })
+
+  it("closes the typed link when + Create note starts the new note (R2-LNK-05)", async () => {
+    renderPage()
+
+    fireEvent.change(getEditor(), { target: { value: "Plan: [[Brand new idea" } })
+    fireEvent.click(await screen.findByRole("button", { name: /\+ Create note/ }))
+
+    await waitFor(() => expect(screen.getByPlaceholderText("Title")).toHaveValue("Brand new idea"))
+    const savedSource = mockBgRequest.mock.calls
+      .map(([request]) => request)
+      .find((request) => request?.method === "POST" && request?.path === "/api/v1/notes/")
+    expect(savedSource?.body?.content).toBe("Plan: [[Brand new idea]]")
   })
 
   it("offers to create the note for an unresolved link", async () => {

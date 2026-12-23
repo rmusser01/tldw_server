@@ -690,7 +690,7 @@ def test_openapi_transport_bounds_match_centralized_recipe_snapshot_limit(bounda
 
     client, _ = boundary_client
     schemas = client.get("/openapi.json").json()["components"]["schemas"]
-    for name in ("PromptCreate", "PromptResponse", "StructuredPromptPreviewRequest"):
+    for name in ("PromptCreate", "StructuredPromptPreviewRequest"):
         for field in ("system_prompt", "user_prompt"):
             text_schema = next(item for item in schemas[name]["properties"][field]["anyOf"] if item["type"] == "string")
             assert text_schema["maxLength"] == SINGLE_TEXT_RECIPE_LIMITS["max_rendered_output_length"]

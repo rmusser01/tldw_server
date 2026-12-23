@@ -52,6 +52,12 @@ const renderPopover = (props: Partial<React.ComponentProps<typeof BuddyShellPopo
   )
 
 describe("BuddyShellPopover", () => {
+  it("opens page help from the web avatar without sending a message", () => {
+    const open = vi.fn()
+    renderPopover({ onOpenPageHelp: open })
+    fireEvent.click(screen.getByRole("button", { name: "Help with this page" }))
+    expect(open).toHaveBeenCalledOnce()
+  })
   beforeEach(() => {
     vi.clearAllMocks()
   })

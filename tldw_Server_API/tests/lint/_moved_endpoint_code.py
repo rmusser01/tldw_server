@@ -19,6 +19,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 MOVED_OUT_OF_ENDPOINTS: tuple[str, ...] = (
+    "tldw_Server_API/app/api/v1/API_Deps/prompt_access.py",
+    "tldw_Server_API/app/api/v1/API_Deps/vector_store_deps.py",
+    "tldw_Server_API/app/api/v1/utils/personal_collection_errors.py",
     "tldw_Server_API/app/api/v1/utils/pagination.py",
     "tldw_Server_API/app/api/v1/utils/chatops",
     "tldw_Server_API/app/api/v1/utils/chat_http_errors.py",
@@ -35,8 +38,15 @@ MOVED_OUT_OF_ENDPOINTS: tuple[str, ...] = (
     "tldw_Server_API/app/api/v1/utils/workspace_chat_startup_transport.py",
     "tldw_Server_API/app/api/v1/utils/workspaces_rate_limit_policy.py",
     "tldw_Server_API/app/core/Chat/completion_admission.py",
+    "tldw_Server_API/app/core/Chat/completion_errors.py",
     "tldw_Server_API/app/core/Chat/completion_execution.py",
+    "tldw_Server_API/app/core/Chat/completion_macros.py",
+    "tldw_Server_API/app/core/Chat/completion_persona.py",
     "tldw_Server_API/app/core/Chat/completion_preparation.py",
+    "tldw_Server_API/app/core/Chat/completion_settings.py",
+    "tldw_Server_API/app/core/Chat/completion_stream_response.py",
+    "tldw_Server_API/app/core/Chat/conversation_scope.py",
+    "tldw_Server_API/app/core/Chat/persistence_service.py",
     "tldw_Server_API/app/core/Embeddings/engine_execution.py",
     "tldw_Server_API/app/core/Embeddings/media_embeddings.py",
     "tldw_Server_API/app/core/Embeddings/provider_runtime.py",

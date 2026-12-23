@@ -15,10 +15,9 @@ Metadata: card_id, board_id, list_id, due_date, priority, labels, created_at
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from functools import lru_cache
 
@@ -27,6 +26,10 @@ from loguru import logger
 from tldw_Server_API.app.core.Embeddings import redis_pipeline
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.testing import is_test_mode
+
+if TYPE_CHECKING:
+    from tldw_Server_API.app.core.Embeddings.ChromaDB_Library import ChromaDBManager
+
 
 # ChromaDB components are resolved on first use rather than at import time.
 # Importing ChromaDB_Library here loaded chromadb (~0.25 s) in every process
@@ -345,13 +348,7 @@ class KanbanVectorSearch:
                     require_redis=not redis_pipeline.allow_stub(),
                 )
             except Exception:
-                with contextlib.suppress(Exception):
-                    jm.fail_job(
-                        int(root_job["id"]),
-                        error="Failed to enqueue kanban embeddings job to Redis",
-                        retryable=False,
-                        enforce=False,
-                    )
+                redis_pipeline.fail_dispatch_root(jm, root_job, "Failed to enqueue kanban embeddings job to Redis")
                 raise
 
             logger.debug(f"Queued embeddings for card {card_id} (user {self.user_id})")
@@ -389,6 +386,65 @@ class KanbanVectorSearch:
             logger.warning(f"Failed to remove card {card_id} from index for user {self.user_id}: {e}")
             return False
 
+    @staticmethod
+    def _where(board_id: int | None, priority: str | None, card_ids: list[int] | None = None) -> dict[str, Any] | None:
+        """Build a native Chroma predicate with one top-level operator."""
+        clauses: list[dict[str, Any]] = []
+        if board_id is not None:
+            clauses.append({"board_id": board_id})
+        if priority:
+            clauses.append({"priority": priority})
+        if card_ids is not None:
+            clauses.append({"card_id": {"$in": card_ids}})
+        if len(clauses) > 1:
+            return {"$and": clauses}
+        return clauses[0] if clauses else None
+
+    def _require_manager(self) -> ChromaDBManager:
+        """Keep one manager for a ranked operation or let the caller fall back to FTS."""
+        manager: ChromaDBManager | None = self._manager
+        if manager is None:
+            raise RuntimeError("Kanban vector search is unavailable")
+        return manager
+
+    def embed_query(self, query: str) -> list[float]:
+        """Prepare one query embedding for the entire ranked search."""
+        from tldw_Server_API.app.core.Embeddings.provider_runtime import REQUEST_TIMEOUT
+
+        manager = self._require_manager()
+        return manager.embed_search_query(query, manager.default_embedding_model_id, REQUEST_TIMEOUT)
+
+    def score_card_ids(
+        self,
+        embedding: list[float],
+        card_ids: list[int],
+        board_id: int | None,
+        priority: str | None,
+    ) -> dict[int, float]:
+        """Score the indexed subset of a bounded group of live card IDs."""
+        result = self._require_manager().query_collection_with_precomputed_embeddings(
+            [embedding],
+            n_results=len(card_ids),
+            where_clause=self._where(board_id, priority, card_ids),
+            collection_name=self._collection_name,
+            include_fields=["metadatas", "distances"],
+        )
+        metadatas, distances = result["metadatas"], result["distances"]
+        if metadatas is None or distances is None:
+            raise ValueError("Kanban search requires card metadata and distances")
+        scores: dict[int, float] = {}
+        for metadata, distance in zip(metadatas[0], distances[0], strict=True):
+            card_id = metadata["card_id"]
+            if not isinstance(card_id, int):
+                raise ValueError("Kanban card ID must be an integer")
+            scores[card_id] = 1 / (1 + max(0.0, distance))
+        return scores
+
+    def count_indexed_cards(self, card_ids: list[int], board_id: int | None, priority: str | None) -> int:
+        """Count indexed candidates without calculating distances after the ranking bound is met."""
+        collection = self._require_manager().get_or_create_collection(self._collection_name)
+        return len(collection.get(where=self._where(board_id, priority, card_ids), include=[])["ids"])
+
     def search(
         self,
         query: str,
@@ -422,21 +478,12 @@ class KanbanVectorSearch:
         try:
             from tldw_Server_API.app.core.Embeddings.provider_runtime import REQUEST_TIMEOUT
 
-            # Build where filter
-            where_filter: dict[str, Any] | None = None
-            if board_id or priority:
-                where_filter = {}
-                if board_id:
-                    where_filter["board_id"] = board_id
-                if priority:
-                    where_filter["priority"] = priority
-
             # Use the manager's vector search
             results = manager.vector_search(
                 query=query,
                 collection_name=self._collection_name,
                 k=limit,
-                where_filter=where_filter,
+                where_filter=self._where(board_id, priority),
                 include_fields=["metadatas", "distances"],
                 embedding_timeout=REQUEST_TIMEOUT,  # a search request waits as long as any embeddings request
             )

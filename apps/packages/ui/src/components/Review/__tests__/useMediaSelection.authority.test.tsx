@@ -13,7 +13,9 @@ import type { MediaResultItem } from '@/components/Media/types'
 
 type StorageTestGlobal = typeof globalThis & { browser: { storage: { sync: { set: (values: Record<string, unknown>) => Promise<void> } } } }
 
-const mocks = vi.hoisted(() => ({ undo: vi.fn(), download: vi.fn(), authority: 'verified-a', navigate: vi.fn() }))
+const mocks = vi.hoisted(() => ({ undo: vi.fn(), download: vi.fn(), authority: 'verified-a', navigate: vi.fn(), openCompare: vi.fn() }))
+// The page's Compare handler as of the latest render.
+const compareHandler = { current: mocks.openCompare as () => void }
 vi.mock('@/services/tldw/quick-ingest-authority', () => ({ useQuickIngestAuthority: () => mocks.authority, quickIngestAuthority: { capture: () => { const authorityKey = mocks.authority; return { authorityKey, requestScope: { config: { serverUrl: 'http://fixture.invalid', authMode: 'multi-user' }, userId: 'alice' }, isCurrent: () => mocks.authority === authorityKey } } } }))
 vi.mock('react-router-dom', async original => ({ ...await original<typeof import('react-router-dom')>(), useNavigate: () => mocks.navigate }))
 vi.mock('@/utils/download-blob', () => ({ downloadBlob: mocks.download }))
@@ -32,7 +34,8 @@ const mount = (ownerScope: string | null = 'account-a') => {
     const [inspectorItem, setInspectorItem] = React.useState<MediaResultItem | null>(null)
     const selection = useMediaSelection({
     ownerScope: owner, t: key => key, message: feedback, displayResults: rows, selected: inspectorItem,
-    setSelected: setInspectorItem, setSelectedContent: vi.fn(), setSelectedDetail: vi.fn(), setLastFetchedId: vi.fn(), refetch
+    setSelected: setInspectorItem, setSelectedContent: vi.fn(), setSelectedDetail: vi.fn(), setLastFetchedId: vi.fn(), refetch,
+    openCompareView: compareHandler.current
     })
     return { ...selection, inspectorItem, setInspectorItem }
   }, { wrapper, initialProps: { owner: ownerScope, rows: items } })
@@ -64,6 +67,7 @@ beforeEach(() => {
     }
   } })
   mocks.authority = 'verified-a'
+  compareHandler.current = mocks.openCompare
   localStorage.clear(); vi.clearAllMocks()
   vi.mocked(setSetting).mockReset().mockResolvedValue(undefined)
   Reflect.deleteProperty(tldwClient, "getCurrentUserStorageQuota")
@@ -533,10 +537,37 @@ describe('media selection authority', () => {
             MEDIA_REVIEW_SELECTION_SNAPSHOT_SETTING,
             { version: 1, authorityKey: "verified-a", selectedIds: ids }
           )
-          expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("/media-multi")
+          // Compare opens in place so the Inspector keeps its selection (2026-12-11 review F9).
+          expect(mocks.openCompare).toHaveBeenCalledOnce()
           expect(view.feedback.error).not.toHaveBeenCalled()
         }
       )
+
+      it("opens Compare through the page's handler from after the saves finish", async () => {
+        const { view, open } = await prepare()
+        let finish!: () => void
+        vi.mocked(setSetting).mockImplementation(async (setting) => {
+          if (setting.key === MEDIA_REVIEW_SELECTION_SNAPSHOT_SETTING.key)
+            await new Promise<void>((resolve) => {
+              finish = resolve
+            })
+        })
+        let pending!: Promise<void>
+        act(() => {
+          pending = open()
+        })
+        await waitFor(() => expect(finish).toBeTypeOf("function"))
+        // The page re-renders (say, a filter changed the URL) while the snapshot saves.
+        const latest = vi.fn()
+        compareHandler.current = latest
+        act(() => view.rerender({ owner: "account-a", rows: items }))
+        await act(async () => {
+          finish()
+          await pending
+        })
+        expect(latest).toHaveBeenCalledOnce()
+        expect(mocks.openCompare).not.toHaveBeenCalled()
+      })
 
       it("handles authoritative snapshot failure with retryable current-owner feedback", async () => {
         const { view, open } = await prepare()
@@ -546,7 +577,7 @@ describe('media selection authority', () => {
         await act(async () => {
           await expect(open()).resolves.toBeUndefined()
         })
-        expect(mocks.navigate).not.toHaveBeenCalled()
+        expect(mocks.openCompare).not.toHaveBeenCalled()
         expect(setSetting).toHaveBeenCalledTimes(1)
         expect(view.feedback.error).toHaveBeenCalledWith(
           "review:mediaPage.reviewSelectionSaveFailed"
@@ -580,7 +611,7 @@ describe('media selection authority', () => {
             await pending
           })
           expect(setSetting).toHaveBeenCalledTimes(count)
-          expect(mocks.navigate).not.toHaveBeenCalled()
+          expect(mocks.openCompare).not.toHaveBeenCalled()
           expect(view.feedback.error).not.toHaveBeenCalled()
         }
       )

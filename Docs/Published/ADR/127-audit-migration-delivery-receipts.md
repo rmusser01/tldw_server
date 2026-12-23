@@ -4,7 +4,7 @@
 **Date:** 2026-12-02
 **Backfilled from:** Not backfilled
 **Decision owner:** Audit subsystem maintainers, pending review
-**Related task:** [TASK-15721.1649](../../backlog/tasks/task-15721.1649%20-%20Migrate-late-arriving-audit-events-independently-of-their-event-timestamps.md)
+**Related task:** [TASK-15721.1649](https://github.com/rmusser01/tldw_server/blob/dev/backlog/tasks/task-15721.1649%20-%20Migrate-late-arriving-audit-events-independently-of-their-event-timestamps.md)
 
 ## Decision
 

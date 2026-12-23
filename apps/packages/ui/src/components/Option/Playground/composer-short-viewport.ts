@@ -27,7 +27,7 @@ export const SHORT_VIEWPORT_INLINE_GROUP =
 
 /** PlaygroundForm: the textarea and the toolbar share one wrapping row. */
 export const SHORT_VIEWPORT_COMPOSER_ROW =
-  "[@media(max-height:500px)]:flex-row [@media(max-height:500px)]:flex-wrap [@media(max-height:500px)]:items-end"
+  "[@media(max-height:500px)]:flex-row [@media(max-height:500px)]:flex-wrap [@media(max-height:500px)]:items-center"
 
 /** PlaygroundForm: the textarea fills the row, but never below 6rem. */
 export const SHORT_VIEWPORT_INPUT =

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from .semantic_settings import DEFAULT_SEMANTIC_INDEX_SETTINGS, SemanticIndexSettings
 from .suggestion_content import (
@@ -264,14 +264,15 @@ def build_semantic_chunks(
     return tuple(chunks)
 
 
-def reconstruct_semantic_chunk(
+def _current_source_slice(
     chunk: SemanticChunkInput,
     *,
+    content_fingerprint: str,
     title: str | None,
     content: str | None,
     content_version: int,
 ) -> str | None:
-    """Reconstruct a chunk only when current canonical source identity still matches."""
+    """Return the chunk's source text only when it is current for ``content_version``."""
 
     try:
         fingerprint = semantic_content_fingerprint(
@@ -282,7 +283,7 @@ def reconstruct_semantic_chunk(
         )
     except SemanticContentError:
         return None
-    if fingerprint != chunk.content_fingerprint or content_version != chunk.content_version:
+    if fingerprint != content_fingerprint or content_version != chunk.content_version:
         return None
     canonical = canonicalize_note_content(title, content)
     field_text = canonical.title if chunk.field == "title" else canonical.content
@@ -303,6 +304,70 @@ def reconstruct_semantic_chunk(
     return source_slice if expected == chunk.chunk_fingerprint else None
 
 
+def reconstruct_semantic_chunk(
+    chunk: SemanticChunkInput,
+    *,
+    title: str | None,
+    content: str | None,
+    content_version: int,
+) -> str | None:
+    """Reconstruct a chunk only when current canonical source identity still matches."""
+
+    return _current_source_slice(
+        chunk,
+        content_fingerprint=chunk.content_fingerprint,
+        title=title,
+        content=content,
+        content_version=content_version,
+    )
+
+
+def rebind_semantic_chunk(
+    chunk: Any,
+    *,
+    content_fingerprint: str,
+    title: str | None,
+    content: str | None,
+    content_version: int,
+) -> str | None:
+    """Return a current chunk's fingerprint at a later Note version with the same text.
+
+    ``chunk`` is a stored chunk row (its ``content_version`` is the version it was
+    embedded at) and ``content_fingerprint`` is the semantic record's fingerprint for
+    that version. A version-only change (a tag relink, a metadata edit) keeps the
+    canonical text, so the chunk's vector still embeds exactly this slice and only its
+    version binding has to move. Returns ``None`` when the chunk is not current for its
+    own version, so the caller re-embeds instead.
+    """
+
+    version = _validated_version(content_version)
+    source_slice = _current_source_slice(
+        chunk,
+        content_fingerprint=content_fingerprint,
+        title=title,
+        content=content,
+        content_version=chunk.content_version,
+    )
+    if source_slice is None:
+        return None
+    return _chunk_fingerprint(
+        source_slice=source_slice,
+        content_fingerprint=semantic_content_fingerprint(
+            title,
+            content,
+            version,
+            normalization_version=chunk.normalization_version,
+        ),
+        content_version=version,
+        ordinal=chunk.ordinal,
+        field=chunk.field,
+        start_offset=chunk.start_offset,
+        end_offset=chunk.end_offset,
+        normalization_version=chunk.normalization_version,
+        chunker_version=chunk.chunker_version,
+    )
+
+
 __all__ = [
     "SEMANTIC_CHUNKER_VERSION",
     "SEMANTIC_NORMALIZATION_VERSION",
@@ -310,6 +375,7 @@ __all__ = [
     "SemanticContentError",
     "SemanticProviderInput",
     "build_semantic_chunks",
+    "rebind_semantic_chunk",
     "reconstruct_semantic_chunk",
     "semantic_content_fingerprint",
 ]

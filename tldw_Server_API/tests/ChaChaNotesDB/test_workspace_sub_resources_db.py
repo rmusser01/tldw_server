@@ -345,11 +345,15 @@ class TestWorkspaceSources:
         assert sources[1]["id"] == "src-a"
         assert sources[1]["position"] == 1
 
-    def test_existing_workspace_source_schema_is_backfilled(self, tmp_path):
+    def test_existing_workspace_source_schema_is_backfilled(self, tmp_path, monkeypatch):
         db_path = tmp_path / "pre-review.db"
-        seed = CharactersRAGDB(db_path=str(db_path), client_id="user-1")
-        seed.workspace_store.upsert_workspace("ws-1", "Test WS")
-        seed.close_all_connections()
+        # Seed a predecessor catalog before replacing its legacy source table.
+        # Current catalogs also own revision triggers on this table.
+        with monkeypatch.context() as predecessor:
+            predecessor.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 94)
+            seed = CharactersRAGDB(db_path=str(db_path), client_id="user-1")
+            seed.workspace_store.upsert_workspace("ws-1", "Test WS")
+            seed.close_all_connections()
 
         with sqlite3.connect(str(db_path)) as conn:
             conn.execute("DROP TABLE workspace_sources")

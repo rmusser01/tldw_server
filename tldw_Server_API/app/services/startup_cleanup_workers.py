@@ -85,6 +85,14 @@ def provide_cleanup_worker_specs(
             enabled=_notes_trash_purge_worker_enabled,
             factory=lambda _context, stop_event: _run_notes_trash_purge_loop(stop_event),
         ),
+        WorkerSpec(
+            name="sync_outbox_drain_task",
+            task_name="sync_outbox_drain_task",
+            category="cleanup",
+            phase=ShutdownPhase.BACKGROUND_WORKER_SHUTDOWN,
+            enabled=_sync_outbox_drain_worker_enabled,
+            factory=lambda _context, stop_event: _run_sync_outbox_drain_loop(stop_event),
+        ),
     )
 
 
@@ -97,8 +105,13 @@ def _chatbooks_cleanup_worker_enabled(_context: WorkerLifecycleContext) -> bool:
     return interval_sec > 0
 
 
+def maintenance_worker_default(context: WorkerLifecycleContext) -> bool:
+    """Allow background maintenance by default outside isolated worker lifecycles."""
+    return not context.test_mode
+
+
 def _storage_cleanup_worker_enabled(context: WorkerLifecycleContext) -> bool:
-    storage_cleanup_default = "false" if context.test_mode else "true"
+    storage_cleanup_default = "true" if maintenance_worker_default(context) else "false"
     return os.getenv("STORAGE_CLEANUP_ENABLED", storage_cleanup_default).lower() in _TRUTHY_VALUES
 
 
@@ -106,13 +119,26 @@ def _notes_trash_purge_worker_enabled(context: WorkerLifecycleContext) -> bool:
     """Notes Trash retention (decision 28 of #3101): on by default, off under tests like storage cleanup."""
     from tldw_Server_API.app.core.config_sections.notes import load_notes_trash_purge_config
 
-    return load_notes_trash_purge_config().job_enabled(default=not context.test_mode)
+    return load_notes_trash_purge_config().job_enabled(default=maintenance_worker_default(context))
 
 
 async def _run_notes_trash_purge_loop(stop_event: Any) -> None:
     from tldw_Server_API.app.services import notes_trash_purge_service
 
     return await notes_trash_purge_service.run_notes_trash_purge_loop(stop_event)
+
+
+def _sync_outbox_drain_worker_enabled(context: WorkerLifecycleContext) -> bool:
+    """Sync v2 outbox sweep (#3182): on by default, off under tests like the Notes Trash job."""
+    from tldw_Server_API.app.core.config_sections.sync_outbox import load_sync_outbox_drain_config
+
+    return load_sync_outbox_drain_config().job_enabled(default=maintenance_worker_default(context))
+
+
+async def _run_sync_outbox_drain_loop(stop_event: Any) -> None:
+    from tldw_Server_API.app.services import sync_outbox_drain_service
+
+    return await sync_outbox_drain_service.run_sync_outbox_drain_loop(stop_event)
 
 
 async def _run_storage_cleanup_service(stop_event: Any) -> None:

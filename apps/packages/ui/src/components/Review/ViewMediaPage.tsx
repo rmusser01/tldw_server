@@ -8,6 +8,7 @@ import { FilterPanel } from '@/components/Media/FilterPanel'
 import { Pagination } from '@/components/Media/Pagination'
 import { ResultsList } from '@/components/Media/ResultsList'
 import { SearchBar } from '@/components/Media/SearchBar'
+import { groupTranscriptSegments } from '@/components/Media/transcriptNavigationBlocks'
 import { mediaResultKey } from '@/components/Media/types'
 import type { MediaResultItem } from '@/components/Media/types'
 import {
@@ -19,7 +20,10 @@ import {
   DEFAULT_MEDIA_SEARCH_FIELDS,
   hasDefaultMediaSearchFields,
 } from '@/components/Review/mediaSearchRequest'
-import { createMetadataSearchFilter } from '@/components/Review/mediaMetadataSearchRequest'
+import {
+  createMetadataSearchFilter,
+  normalizeMetadataSearchFilters
+} from '@/components/Review/mediaMetadataSearchRequest'
 import { buildKnowledgeMediaScopePath } from '@/utils/knowledge-scope-handoff'
 import {
   buildKnowledgeQaWorkspacePrefill,
@@ -336,7 +340,11 @@ const ViewMediaPage: React.FC = () => {
 const MediaPageContent: React.FC = () => {
   const ownerScope = useHomeMilestoneScope()
   const isMobile = useMobile()
-  const [mobileTab, setMobileTab] = useState<1 | 2>(1)
+  const location = useLocation()
+  // A permalink opens straight on the item; otherwise phones start on Results.
+  const [mobileTab, setMobileTab] = useState<1 | 2>(() =>
+    getMediaPermalinkIdFromSearch(location.search) ? 2 : 1
+  )
   const [collectionManagerOpen, setCollectionManagerOpen] = useState(false)
   const returnFocus = useRef<HTMLElement | null>(null)
   const backButton = useRef<HTMLButtonElement>(null)
@@ -351,14 +359,21 @@ const MediaPageContent: React.FC = () => {
     setMobileTab(1)
     requestAnimationFrame(() => returnFocus.current?.focus())
   }
-  useEffect(() => setMobileTab(1), [ownerScope])
+  // Return to Results only when one signed-in owner replaces another; the scope
+  // resolves from null after mount and must not undo a permalink's Content tab.
+  const mobileTabOwnerRef = useRef(ownerScope)
+  useEffect(() => {
+    if (ownerScope == null) return
+    const previousOwner = mobileTabOwnerRef.current
+    mobileTabOwnerRef.current = ownerScope
+    if (previousOwner != null && previousOwner !== ownerScope) setMobileTab(1)
+  }, [ownerScope])
   const handoffOwnerRef = useRef(ownerScope)
   handoffOwnerRef.current = ownerScope
   const transferFlashcards = useFlashcardsGenerateTransfer()
   const transferStudyPack = useStudyPackTransfer()
   const { t } = useTranslation(['review', 'common'])
   const navigate = useNavigate()
-  const location = useLocation()
   const mediaCapabilities = useMediaCapabilities()
   const deleteDisabledReason = mediaCapabilities.canDelete ? undefined : mediaCapabilities.loading
     ? 'Checking delete permission…'
@@ -447,7 +462,8 @@ const MediaPageContent: React.FC = () => {
     setSelectedContent: nav.setSelectedContent,
     setSelectedDetail: nav.setSelectedDetail,
     setLastFetchedId: nav.setLastFetchedId,
-    refetch: search.refetch
+    refetch: search.refetch,
+    openCompareView: () => setActiveViewMode('compare')
   })
 
   useEffect(() => {
@@ -600,11 +616,11 @@ const MediaPageContent: React.FC = () => {
     includeGeneratedFallback: viewPrefs.includeGeneratedFallbackValue
   })
   const navigationNodes = useMemo(() => {
-    const nodes = navigationData?.nodes || []
+    const nodes = groupTranscriptSegments(navigationData?.nodes || [])
     const readingContent = stripMediaMetadata(nav.selectedContent)
     if (readingContent === nav.selectedContent) return nodes
     // API character ranges refer to the stored source, including its envelope.
-    const prefixLength = nav.selectedContent.trimEnd().length - readingContent.length
+    const prefixLength = nav.selectedContent.length - readingContent.length
     return nodes
       .filter(node => node.target_type !== 'char_range' || node.target_end == null || node.target_end > prefixLength)
       .map(node => node.target_type === 'char_range' ? {
@@ -1413,7 +1429,9 @@ const MediaPageContent: React.FC = () => {
 
   // When the library is truly empty (no results, no search/filters active, not loading),
   // render a single-column centered onboarding view instead of the two-column split.
+  // A failed load is not an empty library: show the error and Retry instead (review F3).
   const isEmptyLibrary =
+    !search.searchFailed &&
     !selection.bulkSelectionMode &&
     selection.bulkSelectedItems.length === 0 &&
     search.activeTotalCount === 0 &&
@@ -1603,11 +1621,11 @@ const MediaPageContent: React.FC = () => {
           {t('review:mediaPage.contentView', { defaultValue: 'Content' })}
         </button>
       </div>
-      {/* Left Sidebar */}
+      {/* Only the inner rail should scroll. A scrollable outer clip can move the sticky bulk toolbar out of view. */}
       <div
         data-testid="inspector-results-view"
         hidden={isMobile && mobileTab !== 1}
-        className={`relative bg-surface border-r border-border flex flex-1 md:flex-none h-full min-h-0 min-w-0 flex-col transition-[width] duration-300 ease-in-out overflow-hidden ${
+        className={`relative bg-surface border-r border-border flex flex-1 md:flex-none h-full min-h-0 min-w-0 flex-col transition-[width] duration-300 ease-in-out overflow-clip ${
           !isMobile && viewPrefs.sidebarCollapsedValue ? 'w-0' : 'w-full md:w-[22rem] lg:w-[25rem]'
         }`}
         style={{
@@ -1615,7 +1633,7 @@ const MediaPageContent: React.FC = () => {
         }}
       >
         <div
-          className="flex h-full min-h-0 flex-1 flex-col bg-surface overflow-hidden"
+          className="flex h-full min-h-0 flex-1 flex-col bg-surface overflow-y-auto"
           hidden={!isMobile && viewPrefs.sidebarCollapsedValue}
           aria-hidden={!isMobile && viewPrefs.sidebarCollapsedValue}>
           {selection.bulkSelectionMode ? (
@@ -1646,11 +1664,24 @@ const MediaPageContent: React.FC = () => {
           <div className="shrink-0 border-b border-border/80 bg-surface px-4 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h1 className="m-0 text-text text-base font-semibold">
-                {t('review:mediaPage.mediaInspector', { defaultValue: 'Media Library' })}
+                {t('review:mediaPage.mediaInspector', { defaultValue: 'Media Inspector' })}
               </h1>
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-medium tabular-nums text-text-muted">
-                  {displayResults.length} / {search.activeTotalCount}
+                <span
+                  className="text-[11px] font-medium tabular-nums text-text-muted"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  <span aria-hidden="true">
+                    {displayResults.length} / {search.activeTotalCount}
+                  </span>
+                  <span className="sr-only">
+                    {t('review:mediaPage.resultsCountStatus', {
+                      defaultValue: 'Showing {{shown}} of {{total}} items',
+                      shown: displayResults.length,
+                      total: search.activeTotalCount
+                    })}
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -1761,10 +1792,29 @@ const MediaPageContent: React.FC = () => {
                   <SearchBar
                   value={search.query}
                   onChange={search.setQuery}
+                  placeholder={
+                    search.searchMode === 'metadata'
+                      ? t('review:mediaPage.searchPlaceholderMetadata', {
+                          defaultValue: 'Narrow metadata matches by title/content'
+                        })
+                      : undefined
+                  }
                   inputRef={search.searchInputRef}
                   hasActiveFilters={hasActiveFilters}
                   onClearAll={resetAllFilters}
                 />
+                  {/* Metadata search needs a filter; typed text only narrows its
+                      matches (2026-12-11 review F19). */}
+                  {search.searchMode === 'metadata' &&
+                    search.query.trim() &&
+                    normalizeMetadataSearchFilters(search.metadataFilters).length === 0 && (
+                      <p className="m-0 text-xs text-text-muted" data-testid="media-metadata-query-hint">
+                        {t('review:mediaPage.metadataQueryNeedsFilter', {
+                          defaultValue: 'Add a metadata filter to search. “{{query}}” then narrows the matches.',
+                          query: search.query.trim()
+                        })}
+                      </p>
+                    )}
                   <FilterChips
                   mediaTypes={search.mediaTypes}
                   keywords={search.keywordTokens}
@@ -1832,6 +1882,16 @@ const MediaPageContent: React.FC = () => {
                 >
                     {t('review:mediaPage.search', { defaultValue: 'Search' })}
                   </button>
+                  <a
+                    href="#media-results-region"
+                    onClick={(event) => {
+                      event.preventDefault()
+                      document.getElementById('media-results-region')?.focus()
+                    }}
+                    className="sr-only focus:not-sr-only focus:block focus:rounded focus:bg-surface focus:px-3 focus:py-1.5 focus:text-sm focus:text-text focus:shadow-card"
+                  >
+                    {t('review:mediaPage.skipToResults', { defaultValue: 'Skip to results' })}
+                  </a>
                   <FilterPanel
                   searchMode={search.searchMode}
                   onSearchModeChange={(nextMode) => {
@@ -1907,6 +1967,8 @@ const MediaPageContent: React.FC = () => {
                   favoritesCount={selection.favoritesSet.size}
                   activeFilterCount={activeFilterCount}
                   onClearAll={resetAllFilters}
+                  collapsed={viewPrefs.filtersCollapsedValue}
+                  onToggleCollapsed={() => void viewPrefs.setFiltersCollapsed(!viewPrefs.filtersCollapsedValue)}
                 />
                   <div className="space-y-2 rounded-md border border-border/80 bg-surface2/60 px-2.5 py-2">
                     <div className="flex items-center gap-2">
@@ -1958,7 +2020,7 @@ const MediaPageContent: React.FC = () => {
                         data-testid="media-collection-open-multi"
                       >
                           {t('review:mediaPage.collectionOpenMultiReview', {
-                          defaultValue: 'Open in multi-review'
+                          defaultValue: 'Open in Compare'
                         })}
                         </button>
                       </div>
@@ -1981,12 +2043,15 @@ const MediaPageContent: React.FC = () => {
 
           {/* Results + pagination flow (single scroller in left rail) */}
           <div
-            className="flex min-h-0 flex-1 flex-col bg-surface overflow-hidden"
-            data-sidebar-target-min-height={sidebarDimensions.sidebarResultsPanelMinHeightPx}
+            className="flex flex-1 flex-col bg-surface overflow-hidden"
+            style={{ minHeight: sidebarDimensions.sidebarResultsPanelMinHeightPx }}
           >
             <div
-              className="min-h-0 flex-1 overflow-y-auto"
-              data-sidebar-target-list-height={sidebarDimensions.sidebarResultsListMinHeightPx}
+              id="media-results-region"
+              role="region"
+              aria-label={t('review:mediaPage.results', { defaultValue: 'Results' })}
+              tabIndex={-1}
+              className="min-h-0 flex-1 overflow-y-auto focus:outline-none"
             >
               <ResultsList
                 results={displayResults}
@@ -1997,6 +2062,8 @@ const MediaPageContent: React.FC = () => {
                 isLoading={search.isLoading || search.isFetching}
                 showFirstIngestTutorial={isEmptyLibrary}
                 hasActiveFilters={hasActiveFilters}
+                loadError={search.searchFailed}
+                onRetry={() => void search.refetch()}
                 searchQuery={search.query}
                 onClearSearch={() => {
                   search.setQuery('')
@@ -2238,7 +2305,7 @@ const MediaPageContent: React.FC = () => {
               onNext={handleFilteredNext}
               hasPrevious={hasFilteredPrevious}
               hasNext={hasFilteredNext}
-              currentIndex={filteredSelectedIndex >= 0 ? filteredSelectedIndex : 0}
+              currentIndex={filteredSelectedIndex}
               totalResults={displayResults.length}
               isLibraryEmpty={isEmptyLibrary}
               onChatWithMedia={handleChatWithMedia}

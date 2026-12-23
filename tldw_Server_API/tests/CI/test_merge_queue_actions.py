@@ -956,17 +956,48 @@ def test_line_is_read_across_pages_and_the_oldest_armed_pr_leads():
     assert gh.line_cursors == [None, "2"]
 
 
-def test_a_line_longer_than_the_page_cap_fails_instead_of_deciding_on_part_of_it():
-    gh = FakeGh([_node(i, state="DIRTY") for i in range(1, mq.LINE_MAX_PAGES + 2)], line_page_size=1)
+@pytest.mark.parametrize("count", [1024, 2000, 2001, 2027])
+def test_large_draft_backlog_does_not_hide_the_only_armed_pr(count):
+    """An armed candidate can be on the final page behind thousands of drafts."""
+    drafts = [_node(i, draft=True, armed=None) for i in range(1, count)]
+    gh = FakeGh([*drafts, _node(count, state="DIRTY")], line_page_size=mq.LINE_PAGE_SIZE)
+    assert [number for number, _ in _run(gh, "dry")] == [count]
+
+
+@pytest.mark.parametrize("count", [1000, 1001, 1027, 2027])
+def test_the_oldest_armed_pr_on_the_last_page_leads_even_beyond_1000_open_prs(count):
+    nodes = [_node(1, state="DIRTY")]
+    nodes.extend(_node(i, armed=None) for i in range(2, count))
+    nodes.append(_node(count, armed="2026-10-04T09:00:00Z", state="DIRTY"))
+    gh = FakeGh(nodes, line_page_size=mq.LINE_PAGE_SIZE)
+    assert [number for number, _ in _run(gh, "dry")] == [count, 1]
+    assert gh.line_cursors == [None] + [str(i) for i in range(mq.LINE_PAGE_SIZE, count, mq.LINE_PAGE_SIZE)]
+
+
+@pytest.mark.parametrize("invalid_page", [
+    {"pageInfo": {"hasNextPage": True, "endCursor": cursor}} for cursor in (None, "", " ", 3, "2", "1")
+] + [{"pageInfo": {}}, {"pageInfo": {"hasNextPage": None}}, {"nodes": []}])
+def test_invalid_pagination_aborts_before_any_queue_writes(invalid_page):
+    class BrokenCursor(FakeGh):
+        def graphql(self, query, **v):
+            if query == mq.LINE_QUERY and len(self.line_cursors) >= 3:
+                pytest.fail("continued after a broken cursor")
+            result = super().graphql(query, **v)
+            if query == mq.LINE_QUERY and v.get("after") == "2":
+                result["data"]["repository"]["pullRequests"].update(invalid_page)
+            return result
+
+    gh = BrokenCursor([_node(i, state="DIRTY") for i in range(1, 5)], line_page_size=1)
     with pytest.raises(mq.GhError, match="partial line"):
-        _run(gh, "dry")
+        _run(gh)
+    assert gh.line_cursors == [None, "1", "2"]
+    assert gh.calls == []
 
 
-def test_the_line_is_read_in_small_pages_with_room_for_a_thousand_prs():
+def test_the_line_is_read_in_small_pages():
     # 100 a page took 7 s and died on HTTP 502 (2026-11-30, 171 open PRs); 25 took 2 s.
     assert f"first: {mq.LINE_PAGE_SIZE}," in mq.LINE_QUERY
-    assert mq.LINE_PAGE_SIZE <= 25
-    assert mq.LINE_PAGE_SIZE * mq.LINE_MAX_PAGES >= 1000
+    assert 0 < mq.LINE_PAGE_SIZE <= 25
 
 
 class _FlakyLineGh(FakeGh):
@@ -986,6 +1017,25 @@ class _FlakyLineGh(FakeGh):
 
 
 _LINE_502 = "gh api graphql -f failed: gh: HTTP 502"
+
+
+@pytest.mark.parametrize("offset", [1000, 2000])
+def test_an_unreadable_tail_retries_the_same_cursor_and_prevents_writes(offset):
+    attempts = []
+
+    class UnreadableTail(FakeGh):
+        def graphql(self, query, **v):
+            if query == mq.LINE_QUERY and v.get("after") == str(offset):
+                attempts.append(v["after"])
+                raise mq.GhError(_LINE_502)
+            return super().graphql(query, **v)
+
+    drafts = [_node(i, draft=True, armed=None) for i in range(2, offset + 2)]
+    gh = UnreadableTail([_node(1, state="DIRTY"), *drafts], line_page_size=25)
+    with pytest.raises(mq.GhError, match="HTTP 502"):
+        _run(gh)
+    assert attempts == [str(offset)] * mq.LINE_READ_ATTEMPTS
+    assert gh.calls == []
 
 
 def test_a_transient_error_on_a_line_page_is_retried_after_a_wait():
@@ -1582,6 +1632,145 @@ def test_a_failure_after_the_rebase_took_effect_wakes_a_kick_and_fails_the_run()
     assert [c[1] for c in gh.dispatched()] == [LICENSE_GATE, "security-required.yml"]
     assert not any(c[0] in ("disarm", "comment") for c in gh.calls)
 
+
+# --- dev moved by a merge the queue didn't make (#3705) --------------------------------------
+
+
+DEV_TIP = "d" * 40
+HAND_MERGE = "Merge pull request #90 from owner/hand-merged\n\nLanded by hand, outside the queue."
+TRANSIENT = "gh: Server Error (HTTP 502)"
+LOCKED = "gh: Unable to create comment because issue is locked. (HTTP 403)"
+
+
+class DevTipGh(FakeGh):
+    """Also serves dev's tip commit; can fail that read or the outside-move notice's comment.
+
+    The rebase's own comment still goes through: only a body carrying the notice's marker fails.
+    """
+
+    def __init__(self, nodes, *, tip_error=None, notice_error=None, tip_payload=None, **kwargs):
+        super().__init__(nodes, **kwargs)
+        self.tip_error = tip_error
+        self.notice_error = notice_error
+        self.tip_payload = tip_payload
+
+    def rest(self, method, path, fields=None):
+        if method == "GET" and path == f"repos/{mq.REPO}/commits/{mq.BASE}":
+            self.reads += 1
+            if self.tip_error:
+                raise mq.GhError(self.tip_error)
+            if self.tip_payload is not None:
+                return self.tip_payload
+            return {"sha": DEV_TIP, "commit": {"message": HAND_MERGE}}
+        if method == "POST" and path.endswith("/comments") and self.notice_error and "merge-queue:dev-moved:" in fields["body"]:
+            raise mq.GhError(self.notice_error)
+        return super().rest(method, path, fields)
+
+
+def _updated(head=OLD, at="2026-10-04T10:30:00Z", kind="rebased"):
+    """The queue's comment saying it brought `head` up to date with dev while the PR was the front.
+    `_node` arms PRs at 10:00."""
+    return (f"<!-- merge-queue:{kind}:{head} -->\nMerge queue: this PR is next.", at)
+
+
+def _notices(gh):
+    return [c for c in gh.calls if c[0] == "comment" and "merge-queue:dev-moved:" in c[2]]
+
+
+@pytest.mark.parametrize("kind", ["rebased", "merged-dev"])
+def test_dev_moving_under_a_front_the_queue_updated_gets_one_notice_before_the_rebase(kind):
+    """#3705: a PR merged by hand moved dev under the front. The queue lands only its front, so dev moving
+    past a head the queue itself brought up to date, with the PR armed ever since, is not the queue's merge."""
+    gh = DevTipGh([_node(1)], runs={NEW: _held_gates()}, comments={1: [_updated(kind=kind)]})
+    assert _run(gh)[0][1].kind == "rebase"
+    notices = _notices(gh)
+    assert len(notices) == 1 and notices[0][1] == 1
+    body = notices[0][2]
+    assert body.startswith(f"<!-- merge-queue:dev-moved:{DEV_TIP} -->\n")
+    assert "`dev` changed outside the queue" in body and f"`{DEV_TIP[:10]}`" in body
+    assert "`Merge pull request #90 from owner/hand-merged`" in body and "Landed by hand" not in body
+    assert "re-test it against that commit" in body
+    assert gh.calls.index(notices[0]) < gh.calls.index(("rebase", "PR_1", OLD))
+    assert gh.calls[-1][0] == "comment" and f"merge-queue:rebased:{NEW}" in gh.calls[-1][2]
+
+
+def test_a_second_run_does_not_repeat_the_notice():
+    """The hand-merged PR's `closed` event and dev's `push` each start a queue run; one notice in all."""
+    first = DevTipGh([_node(1)], runs={NEW: _held_gates()}, comments={1: [_updated()]})
+    _run(first)
+    posted = (_notices(first)[0][2], "2026-10-04T11:59:00Z")
+    second = DevTipGh([_node(1)], runs={NEW: _held_gates()}, comments={1: [_updated(), posted]})
+    _run(second)
+    assert _notices(second) == []
+    assert ("rebase", "PR_1", OLD) in second.calls
+
+
+@pytest.mark.parametrize(("fake", "kind"), [(FakeGh, "rebased"), (RebaseConflictGh, "merged-dev")],
+                         ids=["rebase", "merge-update"])
+def test_the_notice_follows_the_comment_the_queues_own_update_leaves(fake, kind):
+    """The queue brings the front up to date (a rebase, or a merge update after a conflict); then a hand
+    merge moves dev under the new head. The notice must recognise the comment that update really posts."""
+    update = fake([_node(1)], runs={NEW: _held_gates()})
+    _run(update)
+    left = next(c[2] for c in update.calls if c[0] == "comment" and c[2].startswith(f"<!-- merge-queue:{kind}:{NEW} -->"))
+    gh = DevTipGh([_node(1, head=NEW)], runs={NEW: _held_gates()}, comments={1: [(left, "2026-10-04T12:00:00Z")]})
+    _run(gh)
+    assert [c[2].split("\n", 1)[0] for c in _notices(gh)] == [f"<!-- merge-queue:dev-moved:{DEV_TIP} -->"]
+
+
+def test_a_later_outside_commit_gets_its_own_notice():
+    earlier = (f"<!-- merge-queue:dev-moved:{'c' * 40} -->\nMerge queue: `dev` changed", "2026-10-04T10:45:00Z")
+    gh = DevTipGh([_node(1)], runs={NEW: _held_gates()}, comments={1: [_updated(), earlier]})
+    _run(gh)
+    assert [c[2].split("\n", 1)[0] for c in _notices(gh)] == [f"<!-- merge-queue:dev-moved:{DEV_TIP} -->"]
+
+
+@pytest.mark.parametrize("comments", [
+    [],
+    [_updated(head="e" * 40)],
+    [_updated(at="2026-10-04T09:30:00Z")],
+], ids=["reached-the-front-behind", "pushed-since-the-update", "re-armed-since-the-update"])
+def test_dev_moved_by_the_queues_own_landing_gets_no_notice(comments):
+    """The front is behind because the queue landed the PR ahead of it: the queue never brought this head
+    up to date while it was armed as it is now, so dev moving past it says nothing about outside merges."""
+    gh = DevTipGh([_node(1)], runs={NEW: _held_gates()}, comments={1: comments})
+    assert _run(gh)[0][1].kind == "rebase"
+    assert _notices(gh) == []
+    assert ("rebase", "PR_1", OLD) in gh.calls
+
+
+def test_dry_mode_posts_no_notice():
+    gh = DevTipGh([_node(1)], comments={1: [_updated()]})
+    assert _run(gh, "dry")[0][1].kind == "rebase"
+    assert gh.calls == []
+
+
+@pytest.mark.parametrize(("tip_error", "notice_error"), [
+    (TRANSIENT, None),
+    (None, TRANSIENT),
+    (None, LOCKED),
+], ids=["tip-read-fails", "comment-fails", "conversation-locked"])
+def test_a_failed_notice_never_stops_the_queue(tip_error, notice_error):
+    """The notice is informational: whatever fails, the front is rebased and its gates started as before."""
+    gh = DevTipGh([_node(1), _node(2, armed="2026-10-04T11:00:00Z")], runs={NEW: _held_gates()},
+                  comments={1: [_updated()]}, tip_error=tip_error, notice_error=notice_error)
+    assert [(n, a.kind) for n, a in _run(gh)] == [(1, "rebase")]
+    assert _notices(gh) == []
+    assert ("rebase", "PR_1", OLD) in gh.calls
+    assert sum(c[0] == "approve" for c in gh.calls) == len(GATE_FILES)
+    assert gh.calls[-1][0] == "comment" and f"merge-queue:rebased:{NEW}" in gh.calls[-1][2]
+    assert not any(c[0] == "disarm" for c in gh.calls)
+
+
+
+def test_an_unexpected_notice_error_never_stops_the_queue():
+    """Not only GitHub errors: a malformed tip payload is logged and skipped, and the front is still rebased."""
+    gh = DevTipGh([_node(1), _node(2, armed="2026-10-04T11:00:00Z")], runs={NEW: _held_gates()},
+                  comments={1: [_updated()]}, tip_payload={"sha": DEV_TIP, "commit": "not-an-object"})
+    assert [(n, a.kind) for n, a in _run(gh)] == [(1, "rebase")]
+    assert _notices(gh) == []
+    assert ("rebase", "PR_1", OLD) in gh.calls
+    assert not any(c[0] == "disarm" for c in gh.calls)
 
 def test_decide_approves_held_gate_runs_first_so_they_read_as_running():
     gh = FakeGh([_node(1, state="BLOCKED")], runs={OLD: [_held(35, "e2e-required.yml")]}, **_green({E2E: None}))

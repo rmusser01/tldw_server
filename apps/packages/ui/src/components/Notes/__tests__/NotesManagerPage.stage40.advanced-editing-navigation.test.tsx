@@ -159,6 +159,8 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
     vi.clearAllMocks()
     capabilityState.hasNotes = true
     window.localStorage.clear()
+    // These tests read the Inspector: start with it open, as a user who opened it once (R2-WRI-04).
+    localStorage.setItem("notes-inspector-open", "true")
     mockConfirmDanger.mockResolvedValue(true)
     mockGetSetting.mockResolvedValue(null)
     mockSetSetting.mockResolvedValue(undefined)
@@ -367,11 +369,7 @@ describe("NotesManagerPage stage 40 advanced editing and navigation", () => {
 
     const textarea = await screen.findByPlaceholderText("Write your note here... (Markdown supported)")
     fireEvent.change(textarea, { target: { value: "Some draft content" } })
-    for (const label of ["Formatting", "Assist"]) {
-      const element = screen.getAllByText(label)[0]
-      expect(element, label).toHaveClass("text-[11px]", "text-text-muted")
-      expect(element.className, label).not.toMatch(/ant-typography/)
-    }
+    // The toolbar's "Formatting" and "Assist" labels became an Assist menu (R2-WRI-02).
     // The editor hint under the content field; its wording depends on whether
     // a note is open (NO-04), its styling does not.
     const hint = document.getElementById("notes-editor-content-help")

@@ -81,6 +81,32 @@ class ResearchCheckpointRow:
     created_at: str
     resolved_at: str | None
 
+    def require_active_pending(self, session: ResearchSessionRow) -> None:
+        """Only the current human review can authorize its next phase."""
+        phases = {
+            "plan_review": "awaiting_plan_review",
+            "sources_review": "awaiting_source_review",
+            "outline_review": "awaiting_outline_review",
+        }
+        if self.checkpoint_type not in phases:
+            raise ValueError(f"unsupported checkpoint type: {self.checkpoint_type}")
+        if (
+            session.id != self.session_id
+            or session.latest_checkpoint_id != self.id
+            or self.status != "pending"
+            or session.control_state != "running"
+            or session.status != "waiting_human"
+            or session.phase != phases[self.checkpoint_type]
+        ):
+            raise ResearchCheckpointConflict("checkpoint_approval_not_allowed")
+
+    def require_same_decision(self, resolution: str, patch: dict[str, Any]) -> None:
+        """Preserve JSON types as well as values while ignoring object key order."""
+        if self.resolution != resolution or json.dumps(self.user_patch_payload, sort_keys=True) != json.dumps(
+            patch, sort_keys=True
+        ):
+            raise ResearchCheckpointConflict("checkpoint_decision_conflict")
+
 
 @dataclass(frozen=True)
 class ResearchArtifactRow:
@@ -152,6 +178,10 @@ class ResearchPhaseChangedError(ValueError):
     """A worker's captured phase no longer authorizes canonical publication."""
 
     retryable = False
+
+
+class ResearchCheckpointConflict(ResearchPhaseChangedError):
+    """The current Research state cannot accept this checkpoint decision."""
 
 
 class ResearchWorkspaceLaunchConflict(ValueError):
@@ -863,6 +893,36 @@ class ResearchSessionsDB:
             ).fetchall()
         return [run for row in rows if (run := self._chat_linked_run_from_row(row)) is not None]
 
+    def reserve_chat_handoff(self, handoff: ResearchChatHandoffRow, *, chat_available: bool) -> str:
+        """Pin one channel before a cross-database write, including across worker restarts."""
+        with self._transaction() as conn:
+            row = conn.execute(
+                """
+                UPDATE research_chat_handoffs
+                SET handoff_status = ?, updated_at = ?
+                WHERE session_id = ? AND owner_user_id = ? AND chat_id = ? AND handoff_status = 'pending'
+                RETURNING handoff_status
+                """,
+                (
+                    "pending_chat" if chat_available else "pending_notification",
+                    _utc_now(),
+                    handoff.session_id,
+                    handoff.owner_user_id,
+                    handoff.chat_id,
+                ),
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    """
+                    SELECT handoff_status FROM research_chat_handoffs
+                    WHERE session_id = ? AND owner_user_id = ? AND chat_id = ?
+                    """,
+                    (handoff.session_id, handoff.owner_user_id, handoff.chat_id),
+                ).fetchone()
+            if row is None:
+                raise KeyError(handoff.session_id)
+            return str(row["handoff_status"])
+
     def mark_chat_handoff_chat_inserted(
         self,
         session_id: str,
@@ -876,7 +936,7 @@ class ResearchSessionsDB:
                 UPDATE research_chat_handoffs
                 SET handoff_status = ?, delivered_chat_message_id = ?, last_error = NULL,
                     updated_at = ?, delivered_at = ?
-                WHERE session_id = ?
+                WHERE session_id = ? AND handoff_status = 'pending_chat'
                 """,
                 (
                     "chat_inserted",
@@ -904,7 +964,7 @@ class ResearchSessionsDB:
                 UPDATE research_chat_handoffs
                 SET handoff_status = ?, delivered_notification_id = ?, last_error = NULL,
                     updated_at = ?, delivered_at = ?
-                WHERE session_id = ?
+                WHERE session_id = ? AND handoff_status = 'pending_notification'
                 """,
                 (
                     "notification_only",
@@ -926,7 +986,7 @@ class ResearchSessionsDB:
                 """
                 UPDATE research_chat_handoffs
                 SET handoff_status = ?, last_error = ?, updated_at = ?
-                WHERE session_id = ?
+                WHERE session_id = ? AND handoff_status = 'pending'
                 """,
                 (
                     "failed",
@@ -1266,15 +1326,9 @@ class ResearchSessionsDB:
                     (checkpoint.id,),
                 ).fetchone()
             )
-            if (
-                current_checkpoint != checkpoint
-                or checkpoint.session_id != expected.id
-                or checkpoint.status != "pending"
-                or expected.latest_checkpoint_id != checkpoint.id
-                or expected.status != "waiting_human"
-                or expected.control_state != "running"
-            ):
-                raise ResearchPhaseChangedError("checkpoint_approval_not_allowed")
+            if current_checkpoint != checkpoint:
+                raise ResearchCheckpointConflict("checkpoint_approval_not_allowed")
+            checkpoint.require_active_pending(expected)
             conn.execute(
                 """UPDATE research_checkpoints SET status = 'resolved', resolution = ?,
                    user_patch_payload = ?, resolved_at = ? WHERE id = ? AND status = 'pending'""",
@@ -1747,26 +1801,37 @@ class ResearchSessionsDB:
         resolution: str,
         user_patch_payload: dict[str, Any] | None = None,
     ) -> ResearchCheckpointRow:
-        now = _utc_now()
+        """Record a decision without dispatching work. Never replace a committed decision."""
+        patch = user_patch_payload or {}
         with self._transaction() as conn:
-            conn.execute(
-                """
-                UPDATE research_checkpoints
-                SET status = ?, resolution = ?, user_patch_payload = ?, resolved_at = ?
-                WHERE id = ?
-                """,
-                (
-                    "resolved",
-                    resolution,
-                    json.dumps(user_patch_payload or {}, sort_keys=True),
-                    now,
-                    checkpoint_id,
-                ),
+            conn.execute("BEGIN IMMEDIATE")
+            checkpoint = self._checkpoint_from_row(
+                conn.execute("SELECT * FROM research_checkpoints WHERE id = ?", (checkpoint_id,)).fetchone()
             )
-        checkpoint = self.get_checkpoint(checkpoint_id)
-        if checkpoint is None:
-            raise KeyError(checkpoint_id)
-        return checkpoint
+            if checkpoint is None:
+                raise KeyError(checkpoint_id)
+            if checkpoint.status == "resolved":
+                checkpoint.require_same_decision(resolution, patch)
+                return checkpoint
+            session = self._session_from_row(
+                conn.execute("SELECT * FROM research_sessions WHERE id = ?", (checkpoint.session_id,)).fetchone()
+            )
+            if session is None:
+                raise KeyError(checkpoint.session_id)
+            checkpoint.require_active_pending(session)
+            now = _utc_now()
+            conn.execute(
+                """UPDATE research_checkpoints
+                   SET status = 'resolved', resolution = ?, user_patch_payload = ?, resolved_at = ?
+                   WHERE id = ? AND status = 'pending'""",
+                (resolution, json.dumps(patch, sort_keys=True), now, checkpoint_id),
+            )
+            resolved = self._checkpoint_from_row(
+                conn.execute("SELECT * FROM research_checkpoints WHERE id = ?", (checkpoint_id,)).fetchone()
+            )
+            if resolved is None:
+                raise KeyError(checkpoint_id)
+            return resolved
 
     def record_artifact(
         self,
@@ -2076,13 +2141,27 @@ class ResearchSessionsDB:
             ).fetchone()
         return self._artifact_from_row(row)
 
+    def get_latest_artifact(self, session_id: str, artifact_name: str) -> ResearchArtifactRow | None:
+        """Read one named manifest row, breaking legacy ties by creation time and insertion order."""
+        with self._transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM research_artifacts
+                WHERE session_id = ? AND artifact_name = ?
+                ORDER BY artifact_version DESC, created_at DESC, rowid ASC
+                LIMIT 1
+                """,
+                (session_id, artifact_name),
+            ).fetchone()
+        return self._artifact_from_row(row)
+
     def list_artifacts(self, session_id: str) -> list[ResearchArtifactRow]:
         with self._transaction() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM research_artifacts
                 WHERE session_id = ?
-                ORDER BY artifact_name ASC, artifact_version DESC, created_at DESC
+                ORDER BY artifact_name ASC, artifact_version DESC, created_at DESC, rowid ASC
                 """,
                 (session_id,),
             ).fetchall()

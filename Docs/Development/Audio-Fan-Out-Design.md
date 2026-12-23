@@ -10,6 +10,8 @@ This document outlines the design for refactoring the current synchronous audio 
 - New endpoints: Audio Jobs API (`/api/v1/audio/jobs/...`) for submit/status/admin list/summary.
 - An in-process Audio Jobs worker is wired to app startup behind `AUDIO_JOBS_WORKER_ENABLED` and supports stage chaining:
   `audio_download → audio_convert → audio_transcribe → audio_chunk → audio_analyze → audio_store`.
+- Both audio workers commit each stage completion and its next queued job in one Jobs database transaction. The source UUID, worker and live lease identify the attempt. Cancellation or lease expiry prevents it from scheduling more work. If the commit response is lost while the source row and its accepted lease token are still in the active Jobs ledger, replay retrieves the same active or archived successor and its original CPU or GPU queue. Archiving or purging the source ends this replay window. Purging the child ends lookup without scheduling it again. Work that stopped before commit follows normal Jobs lease recovery.
+- During rollout, drain older audio workers before relying on this guarantee for every attempt. An upgraded worker can adopt an existing successor from the earlier enqueue-first implementation.
 - File-based STT remains available synchronously at `/api/v1/audio/transcriptions`; real-time STT remains via WebSocket (`/api/v1/audio/stream/transcribe`).
 - The Jobs-based pipeline complements, not replaces, the synchronous and WS paths.
 

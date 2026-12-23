@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import React from "react"
+import { ConfigProvider } from "antd"
 import i18next from "i18next"
 import { beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest"
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
@@ -180,7 +181,8 @@ describe("ItemsTab reading layout", () => {
             source_id: 1,
             url: "https://example.com/one",
             title: "BBC title",
-            summary: "Summary one",
+            summary: `Summary one. ${"Additional description text. ".repeat(7)}End of feed description.`,
+            content: `<p>Article opening ${"word ".repeat(497)}limit overflow</p>`,
             tags: ["tech"],
             status: "ingested",
             reviewed: reviewedItemIds.has(101),
@@ -290,8 +292,73 @@ describe("ItemsTab reading layout", () => {
   it("does not scroll the page when an article is opened beside the list", async () => {
     render(<ItemsTab />)
     fireEvent.click(within(await screen.findByTestId("watchlists-item-row-102")).getByRole("button", { name: "Open update: NPR title" }))
-    await screen.findByRole("heading", { name: "NPR title", level: 3 })
+    const reader = await screen.findByTestId("watchlists-item-reader")
+    expect(within(reader).getByRole("heading", { name: "NPR title", level: 2 })).toBeInTheDocument()
     expect(scrolled).not.toContain(screen.getByTestId("watchlists-items-reader-pane"))
+  })
+
+  it("remembers how many description rows the reader wants to see", async () => {
+    const user = userEvent.setup()
+    const view = render(<ItemsTab />)
+    const row = await screen.findByTestId("watchlists-item-row-101")
+    const description = within(row).getByText(/^Summary one/)
+    expect(description.style.getPropertyValue("-webkit-line-clamp")).toBe("2")
+
+    fireEvent.click(screen.getByTestId("watchlists-items-pipeline-filters-toggle"))
+    await user.click(screen.getByRole("combobox", { name: "Description rows" }))
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["2", "3", "4", "5"])
+    await user.click(screen.getByRole("option", { name: "5" }))
+    expect(description.style.getPropertyValue("-webkit-line-clamp")).toBe("5")
+    expect(description).toHaveTextContent("End of feed description.")
+
+    view.unmount()
+    render(<ItemsTab />)
+    const restoredRow = await screen.findByTestId("watchlists-item-row-101")
+    expect(within(restoredRow).getByText(/^Summary one/).style.getPropertyValue("-webkit-line-clamp")).toBe("5")
+  })
+
+  it("does not obstruct the desktop split-pane reader with hover or focus popovers while keeping selection", async () => {
+    const user = userEvent.setup()
+    render(<ConfigProvider theme={{ token: { motion: false } }}><ItemsTab /></ConfigProvider>)
+    const current = await screen.findByRole("button", { name: "Open update: Guardian title" })
+    fireEvent.click(current)
+    const article = await screen.findByRole("button", { name: "Open update: BBC title" })
+    await user.hover(article)
+    fireEvent.focus(article)
+
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument()
+    expect(article).toHaveAttribute("aria-pressed", "false")
+    expect(current).toHaveAttribute("aria-pressed", "true")
+    expect(serviceMocks.updateScrapedItem).not.toHaveBeenCalled()
+  })
+
+  it("supports collapsing bulk actions even while items remain checked", async () => {
+    render(<ItemsTab />)
+    await screen.findByTestId("watchlists-item-row-101")
+    const tools = screen.getByTestId("watchlists-items-tools")
+    expect(tools).not.toHaveAttribute("open")
+
+    fireEvent.click(screen.getByTestId("watchlists-item-select-101"))
+    await waitFor(() => expect(tools).toHaveAttribute("open"))
+
+    fireEvent.click(within(tools).getByText("Bulk actions"))
+    await waitFor(() => expect(tools).not.toHaveAttribute("open"))
+  })
+
+  it("selects a deep-jumped item from the store and resets restrictive filters", async () => {
+    useWatchlistsStore.getState().setItemsSmartFilter("unread")
+    useWatchlistsStore.getState().setItemsStatusFilter("ingested")
+    useWatchlistsStore.getState().jumpToWatchlistItem({ itemId: 102, sourceId: 2, searchQuery: "NPR" })
+
+    expect(useWatchlistsStore.getState().itemsSmartFilter).toBe("all")
+    expect(useWatchlistsStore.getState().itemsStatusFilter).toBe("all")
+    expect(useWatchlistsStore.getState().itemsSelectedItemId).toBe(102)
+
+    render(<ItemsTab />)
+    const reader = await screen.findByTestId("watchlists-item-reader")
+    await waitFor(() => {
+      expect(within(reader).getByRole("heading", { name: "NPR title", level: 2 })).toBeInTheDocument()
+    })
   })
 
   it("keeps views and bulk actions folded until something is selected", async () => {
@@ -353,6 +420,7 @@ describe("ItemsTab reading layout", () => {
     await screen.findByTestId("watchlists-item-row-101")
     expect(serviceMocks.fetchItemStories).not.toHaveBeenCalled()
 
+    fireEvent.click(screen.getByTestId("watchlists-items-pipeline-filters-toggle"))
     fireEvent.click(screen.getByRole("checkbox", { name: "Group by story" }))
 
     expect(await screen.findByText("Same story in 2 feeds")).toBeInTheDocument()
@@ -367,6 +435,7 @@ describe("ItemsTab reading layout", () => {
     view.unmount()
     render(<ItemsTab />)
     expect(await screen.findByText("Same story in 2 feeds")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("watchlists-items-pipeline-filters-toggle"))
     expect(screen.getByRole("checkbox", { name: "Group by story" })).toBeChecked()
   })
 

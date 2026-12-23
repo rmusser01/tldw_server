@@ -348,6 +348,34 @@ _SLIDES_ARCHIVE_INDEXES = {
     ),
 }
 
+# Older databases lack a full claim count. A single known prior claim suffices
+# to keep those jobs out of first-claim latency observations after upgrade.
+SEED_PRIOR_CLAIMS_SQL = """
+UPDATE jobs SET claim_count = 1
+WHERE status = 'processing' OR acquired_at IS NOT NULL OR started_at IS NOT NULL OR retry_count > 0
+   OR CAST({timeline} AS TEXT) NOT IN ('', 'null', '[]')
+   OR no_attempt_recovery_fingerprint IS NOT NULL OR prepared_disposition_fingerprint IS NOT NULL
+   OR EXISTS (
+       SELECT 1 FROM job_events e
+       WHERE e.job_id = jobs.id AND e.event_type = 'job.acquired'
+         AND e.domain = jobs.domain AND e.queue = jobs.queue AND e.job_type = jobs.job_type
+         AND {timestamp}(e.created_at) >= {timestamp}(jobs.created_at)
+   )
+   OR EXISTS (
+       SELECT 1 FROM job_attachments a
+       WHERE a.job_id = jobs.id AND a.kind = 'tag'
+         AND {timestamp}(a.created_at) >= {timestamp}(jobs.created_at)
+         AND a.content_text LIKE 'SLA breach: queue_latency=%'
+   )
+"""
+
+SEED_WORKFLOW_CLAIMS_SQL = """
+UPDATE jobs SET claim_count = 1 WHERE claim_count = 0 AND EXISTS (
+    SELECT 1 FROM job_workflow_roots w
+    WHERE w.job_uuid = jobs.uuid AND w.owner_user_id = jobs.owner_user_id AND w.current_epoch > 0
+)
+"""
+
 JOBS_SQLITE_DDL = """
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY,
@@ -379,6 +407,7 @@ CREATE TABLE IF NOT EXISTS jobs (
       no_attempt_recovery_fingerprint NOT GLOB '*[^0-9a-f]*'
     )
   ),
+  claim_count INTEGER NOT NULL DEFAULT 0,
   retry_count INTEGER DEFAULT 0,
   available_at TEXT,
   started_at TEXT,
@@ -418,6 +447,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_lease ON jobs(leased_until);
 CREATE INDEX IF NOT EXISTS idx_jobs_owner_status ON jobs(owner_user_id, status, created_at);
 -- Cover ready vs scheduled scans
 CREATE INDEX IF NOT EXISTS idx_jobs_status_available_at ON jobs(status, available_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_completed_slo_groups
+  ON jobs(domain, queue, job_type, COALESCE(owner_user_id, ''), completed_at) WHERE status = 'completed';
 
 -- Keep updated_at current
 CREATE TRIGGER IF NOT EXISTS trg_jobs_updated_at
@@ -467,6 +498,8 @@ CREATE TABLE IF NOT EXISTS jobs_archive (
   acquired_at TEXT,
   error_message TEXT,
   error_code TEXT,
+  error_class TEXT,
+  error_stack TEXT,
   last_error TEXT,
   cancel_requested_at TEXT,
   cancelled_at TEXT,
@@ -1467,12 +1500,24 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
                     "(LENGTH(no_attempt_recovery_fingerprint) = 64 AND "
                     "no_attempt_recovery_fingerprint NOT GLOB '*[^0-9a-f]*'))"
                 )
+            if "claim_count" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN claim_count INTEGER NOT NULL DEFAULT 0")
+                timeline = "failure_timeline" if "failure_timeline" in columns else "NULL"
+                conn.execute(SEED_PRIOR_CLAIMS_SQL.format(timestamp="julianday", timeline=timeline))
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_workflow_roots'"
+                ).fetchone():
+                    conn.execute(SEED_WORKFLOW_CLAIMS_SQL)
             archive_columns = {
                 str(row[1])
                 for row in conn.execute(
                     "PRAGMA table_info(jobs_archive)"
                 ).fetchall()
             }
+            for table, known_columns in (("jobs", columns), ("jobs_archive", archive_columns)):
+                for diagnostic in ("error_class", "error_stack"):
+                    if diagnostic not in known_columns:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {diagnostic} TEXT")
             if "expired_lease_policy" not in archive_columns:
                 conn.execute(
                     "ALTER TABLE jobs_archive ADD COLUMN expired_lease_policy TEXT "
@@ -1521,6 +1566,28 @@ def ensure_jobs_tables(db_path: Path | None = None) -> Path:
             from .operations.sqlite.resource import ensure_resource_schema
 
             ensure_resource_schema(conn)
+            from .study_anchors import CANDIDATE_INDEX_SQL, INDEX_SQL
+
+            if "study_anchor_key" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN study_anchor_key TEXT")
+            conn.execute(INDEX_SQL)
+            conn.execute(CANDIDATE_INDEX_SQL)
+            # The anchor is derived metadata. Repairing it must not make an old
+            # failure or pending refresh appear newer than a ready snapshot.
+            activity_columns = ", ".join(
+                '"' + row[1].replace('"', '""') + '"' for row in conn.execute("PRAGMA table_info(jobs)")
+                if row[1] != "study_anchor_key"
+            )
+            trigger = (
+                f"CREATE TRIGGER trg_jobs_updated_at AFTER UPDATE OF {activity_columns} ON jobs "  # nosec B608
+                "FOR EACH ROW BEGIN UPDATE jobs SET updated_at = DATETIME('now') WHERE id = NEW.id; END"
+            )
+            current = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_jobs_updated_at'"
+            ).fetchone()
+            if not current or current[0] != trigger:
+                conn.execute("DROP TRIGGER IF EXISTS trg_jobs_updated_at")
+                conn.execute(trigger)
             _upgrade_legacy_admin_webhook_archives_sqlite(conn)
             _ensure_sqlite_dependency_snapshot_columns(conn)
             try:

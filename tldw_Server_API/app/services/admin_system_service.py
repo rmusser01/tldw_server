@@ -172,7 +172,7 @@ async def get_system_stats(db) -> SystemStatsResponse:
                     COUNT(*) as active_sessions,
                     COUNT(DISTINCT user_id) as unique_users
                 FROM sessions
-                WHERE is_active = TRUE AND expires_at > CURRENT_TIMESTAMP
+                WHERE is_active = TRUE AND expires_at > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
                 """
             )
 

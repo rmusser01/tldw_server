@@ -40,9 +40,6 @@ from tldw_Server_API.app.api.v1.schemas.org_team_schemas import VirtualKeyCreate
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
 from tldw_Server_API.app.core.AuthNZ.repos import api_key_inventory_repo
 from tldw_Server_API.app.services import admin_api_keys_service, admin_scope_service
-from tldw_Server_API.app.services.admin_system_ops_service import (
-    get_api_key_usage as svc_get_api_key_usage,
-)
 
 router = APIRouter()
 
@@ -239,7 +236,7 @@ async def admin_get_api_key_usage(
     )
     if not visible:
         raise HTTPException(status_code=404, detail="API key not found")
-    data = await asyncio.to_thread(svc_get_api_key_usage, key_id)
+    data = await asyncio.to_thread(_admin_system_ops_service.get_api_key_usage, key_id)
     return ApiKeyUsageSummary(**data)
 
 
@@ -248,12 +245,9 @@ async def admin_delete_virtual_key(
     user_id: int,
     key_id: int,
     principal: AuthPrincipal = Depends(get_auth_principal),
-    db: Any = Depends(get_db_transaction),
 ) -> MessageResponse:
     """Delete (revoke) a virtual API key for the given user (admin)."""
-    await admin_api_keys_service.revoke_api_key(
-        principal, user_id, key_id, db=db, is_pg_fn=_get_is_pg_fn()
-    )
+    await admin_api_keys_service.revoke_user_api_key(principal, user_id, key_id)
     return MessageResponse(message=f"Virtual key {key_id} revoked")
 
 

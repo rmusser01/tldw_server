@@ -8,6 +8,7 @@ import io
 import json
 import os
 import stat
+import sys
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -38,6 +39,8 @@ class ConfigProfileInputError(ConfigProfileError):
 
 def _restrict_windows_acl(path: Path, *, directory: bool = False) -> None:
     """Protect a Windows snapshot or its empty staging directory before use."""
+    if sys.platform != "win32":
+        raise ConfigProfileError("Private Windows ACL unavailable")
     import ctypes
     from ctypes import wintypes
 
@@ -193,8 +196,11 @@ def _validate_ini_changes(changes: Sections) -> None:
     for section_name, options in changes.items():
         if not section_name.strip() or any(ch in section_name for ch in "\r\n]"):
             raise ConfigProfileInputError("Invalid INI section or value")
-        for option_name in options:
+        for option_name, value in options.items():
             if not option_name.strip() or any(ch in option_name for ch in "\r\n=:"):
+                raise ConfigProfileInputError("Invalid INI section or value")
+            # Universal newline parsing otherwise treats a bare CR as a new line.
+            if "\r" in value.replace("\r\n", "\n"):
                 raise ConfigProfileInputError("Invalid INI section or value")
     try:
         configparser.ConfigParser().read_dict(changes)

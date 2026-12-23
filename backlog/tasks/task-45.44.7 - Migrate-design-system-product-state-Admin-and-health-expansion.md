@@ -1,7 +1,7 @@
 ---
 id: TASK-45.44.7
 title: 'Migrate design-system product state: Admin and health expansion'
-status: In Progress
+status: Done
 assignee: []
 created_date: 2026-05-14 03:19
 updated_date: 2026-05-30 11:26
@@ -77,36 +77,29 @@ documentation:
   Verifier evidence:\n  - scoped verifier log had no MlxAdminPage findings\n  - full\
   \ verifier remains blocked by unrelated current-dev IntegrationPolicyPanel baseline\
   \ drift/stale rows outside this slice"
-- |-
-  TASK-45.44.7.11 / PR #2162 migrated ApiKeyManagementPage access denied, not-available, new-key-created, and key-load error feedback from AntD Alert to the design-system Alert primitive.
-  Baseline file evidence:
-    - total baseline rows: 174 -> 170
-    - Admin path rows: 16 -> 12
-    - ApiKeyManagementPage target rows: 4 -> 0
-
-  Verifier evidence:
-    - scoped verifier log had no ApiKeyManagementPage findings
-    - full verifier remains blocked by unrelated current-dev findings in IntegrationPolicyPanel, WritingActionBar, Notes, and ResearchWorkspace plus stale IntegrationPolicyPanel baseline entries outside this slice
-- |-
-  TASK-45.44.7.12 / PR #2165 migrated RateLimitingPage access denied, not-available, empty policy, empty coverage, and rate-limits unavailable feedback from AntD Alert to the design-system Alert primitive.
-  Baseline file evidence:
-    - total baseline rows: 170 -> 165
-    - Admin path rows: 12 -> 7
-    - RateLimitingPage target rows: 5 -> 0
-
-  Verifier evidence:
-    - scoped verifier log had no RateLimitingPage findings
-    - full verifier remains blocked by unrelated current-dev findings in IntegrationPolicyPanel, WritingActionBar, Notes, and ResearchWorkspace plus stale IntegrationPolicyPanel baseline entries outside this slice
-- |-
-  TASK-45.44.7.13 / PR #2167 migrated MonitoringDashboardPage access denied, not-available, empty system data, sandbox diagnostics error/empty, host-local sandbox warning, empty alert-rule, and empty activity feedback from AntD Alert to the design-system Alert primitive.
-  Baseline file evidence:
-    - total baseline rows: 125 -> 118
-    - Admin path rows: 7 -> 0
-    - MonitoringDashboardPage target rows: 7 -> 0
-
-  Verifier evidence:
-    - full design-system verifier passed with baseline exceptions 118
-    - product-state guard Vitest passed 54 tests
+- "TASK-45.44.7.11 / PR #2162 migrated ApiKeyManagementPage access denied, not-available,\
+  \ new-key-created, and key-load error feedback from AntD Alert to the design-system\
+  \ Alert primitive.\nBaseline file evidence:\n  - total baseline rows: 174 -> 170\n\
+  \  - Admin path rows: 16 -> 12\n  - ApiKeyManagementPage target rows: 4 -> 0\n\n\
+  Verifier evidence:\n  - scoped verifier log had no ApiKeyManagementPage findings\n\
+  \  - full verifier remains blocked by unrelated current-dev findings in IntegrationPolicyPanel,\
+  \ WritingActionBar, Notes, and ResearchWorkspace plus stale IntegrationPolicyPanel\
+  \ baseline entries outside this slice"
+- "TASK-45.44.7.12 / PR #2165 migrated RateLimitingPage access denied, not-available,\
+  \ empty policy, empty coverage, and rate-limits unavailable feedback from AntD Alert\
+  \ to the design-system Alert primitive.\nBaseline file evidence:\n  - total baseline\
+  \ rows: 170 -> 165\n  - Admin path rows: 12 -> 7\n  - RateLimitingPage target rows:\
+  \ 5 -> 0\n\nVerifier evidence:\n  - scoped verifier log had no RateLimitingPage\
+  \ findings\n  - full verifier remains blocked by unrelated current-dev findings\
+  \ in IntegrationPolicyPanel, WritingActionBar, Notes, and ResearchWorkspace plus\
+  \ stale IntegrationPolicyPanel baseline entries outside this slice"
+- "TASK-45.44.7.13 / PR #2167 migrated MonitoringDashboardPage access denied, not-available,\
+  \ empty system data, sandbox diagnostics error/empty, host-local sandbox warning,\
+  \ empty alert-rule, and empty activity feedback from AntD Alert to the design-system\
+  \ Alert primitive.\nBaseline file evidence:\n  - total baseline rows: 125 -> 118\n\
+  \  - Admin path rows: 7 -> 0\n  - MonitoringDashboardPage target rows: 7 -> 0\n\n\
+  Verifier evidence:\n  - full design-system verifier passed with baseline exceptions\
+  \ 118\n  - product-state guard Vitest passed 54 tests"
 parent_task_id: TASK-45.44
 priority: medium
 ---
@@ -119,17 +112,29 @@ Mirror the linked GitHub product-area migration issue. Closure requires zero cur
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The linked GitHub issue owns current count and public status.
-- [ ] #2 Implementation PR tasks are created under this child when the area is too broad for one PR.
-- [ ] #3 Backlog notes record PR links and before/after count evidence.
+- [x] #1 The linked GitHub issue owns current count and public status.
+- [x] #2 Implementation PR tasks are created under this child when the area is too broad for one PR.
+- [x] #3 Backlog notes record PR links and before/after count evidence.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Acceptance criteria completed
-- [ ] #2 Tests or verification recorded
-- [ ] #3 Documentation updated when relevant
-- [ ] #4 Bandit run for touched code when applicable or document non-code/environment skip
-- [ ] #5 Final summary added
-- [ ] #6 Known skips or blockers documented
+- [x] #1 Acceptance criteria completed
+- [x] #2 Tests or verification recorded
+- [x] #3 Documentation updated when relevant
+- [x] #4 Bandit run for touched code when applicable or document non-code/environment skip
+- [x] #5 Final summary added
+- [x] #6 Known skips or blockers documented
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:IMPLEMENTATION_NOTES:BEGIN -->
+2026-12-12 closeout ([#1664](https://github.com/rmusser01/tldw_server/issues/1664)): The Admin and health expansion began with [#2167](https://github.com/rmusser01/tldw_server/pull/2167). [#4443](https://github.com/rmusser01/tldw_server/pull/4443) removed the final canonical Retry label finding without changing the baseline (1 blocked / 0 active / 0 stale to 0 / 0 / 0). The [rebased frontend check and required aggregate](https://github.com/rmusser01/tldw_server/actions/runs/48859752676) passed.
+<!-- SECTION:IMPLEMENTATION_NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The closeout verifier confirms zero blocked findings, zero active exceptions, and zero stale rows in this area. Closeout verification: `bun run verify:design-system-state` reports no issues, and the 54 guard tests pass. Bandit was skipped for this baseline and tracker-only closeout; no Python source changed.
+<!-- SECTION:FINAL_SUMMARY:END -->

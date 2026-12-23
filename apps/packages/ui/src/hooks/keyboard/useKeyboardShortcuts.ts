@@ -67,16 +67,17 @@ const firesInsideEditable = (shortcut: KeyboardShortcut) =>
   Boolean(shortcut.altKey || shortcut.metaKey) && DIGIT_KEY.test(shortcut.key)
 
 /**
- * True when an Alt/Option chord produced a character other than its own key.
- * macOS layouts type with Option: US Option+5 is "∞", German and Swiss
- * Option+5 is "[", Spanish Option+2 is "@", and Option+W is "∑". In a text
- * field that is typing, so no shortcut may take it; the physical-key fallback
- * in `matchesShortcutKey` applies only outside text fields.
+ * True when an Alt/Option chord types text in a text field, so no shortcut may
+ * take it. macOS layouts type with Option: German and Swiss Option+5 is "[",
+ * Spanish Option+2 is "@", and Option+E starts an accent (a dead key). Option
+ * with a letter only gives symbols such as "∑", which a letter shortcut (Alt+W
+ * for web search) is allowed to take; dead keys stay with typing.
  */
 const typesText = (event: KeyboardEvent, key: string) => {
   if (!event.altKey || event.ctrlKey || event.metaKey) return false
   const typed = typeof event.key === "string" ? event.key : ""
   if (typed === "Dead") return true
+  if (LETTER_KEY.test(key.toLowerCase())) return false
   return [...typed].length === 1 && typed.toLowerCase() !== key.toLowerCase()
 }
 

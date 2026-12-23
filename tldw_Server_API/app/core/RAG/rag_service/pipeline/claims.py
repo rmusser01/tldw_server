@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Build the claims engine and its closures."""
+    if state.claims_engine_type is None:
+        raise RuntimeError("Claims engine is unavailable")
     state.engine = state.claims_engine_type(state._analyze)
 
     async def _mark_claims_used() -> None:
@@ -158,12 +160,13 @@ def prepare_claims_job(rcfg: RagRunConfig, state: "PipelineState") -> None:
 
 async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Extract, verify and report claims."""
-    # Prefer pre-extracted claims if available for current documents
+    # Stored claims describe the source documents, never a supplied answer.
     claims_out = None  # noqa: F841 - dead store moved from unified_pipeline.py
     try:
         pre_claims: list[str] = []
-        if state.media_db_path and (state.result.documents or []):
+        if not rcfg.verification.answer_override and state.media_db_path and state.result.documents:
             from tldw_Server_API.app.core.config import settings as _settings
+            from tldw_Server_API.app.core.DB_Management.media_db.runtime.claims_visibility import claim_visibility
 
             with up.managed_media_database(
                 client_id=str(_settings.get("SERVER_CLIENT_ID", "SERVER_API_V1")),
@@ -189,10 +192,12 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 media_ids = list(dict.fromkeys(media_ids))[:5]
                 if media_ids:
                     # Fetch a small number of claims per media
+                    visible, filters = claim_visibility(up.get_scope())
                     for mid in media_ids:
                         rows = db.execute_query(
-                            "SELECT claim_text FROM Claims WHERE media_id = ? AND deleted = 0 LIMIT ?",
-                            (int(mid), int(rcfg.verification.claims_max)),
+                            "SELECT claim_text FROM Claims c JOIN Media m ON m.id = c.media_id "  # nosec B608
+                            f"WHERE c.media_id = ? AND {visible} LIMIT ?",
+                            (int(mid), *filters, int(rcfg.verification.claims_max)),
                         ).fetchall()
                         pre_claims.extend([r[0] for r in rows])
         if pre_claims:
@@ -278,6 +283,8 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
                 retrieve_fn=state._retrieve_for_claim,
                 nli_model=state.nli_model,
                 claims_concurrency=rcfg.verification.claims_concurrency,
+                doc_only_mode=rcfg.verification.doc_only_verification,
+                numeric_precision_mode=rcfg.verification.numeric_precision_mode,
                 job_budget=state.job_budget,
                 job_context=state.job_context,
             )
@@ -311,6 +318,8 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
             retrieve_fn=state._retrieve_for_claim,
             nli_model=state.nli_model,
             claims_concurrency=rcfg.verification.claims_concurrency,
+            doc_only_mode=rcfg.verification.doc_only_verification,
+            numeric_precision_mode=rcfg.verification.numeric_precision_mode,
             job_budget=state.job_budget,
             job_context=state.job_context,
         )
@@ -343,6 +352,17 @@ async def execute_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
 
 async def run_claims(rcfg: RagRunConfig, state: "PipelineState") -> None:
     """Claims and factuality stage."""
+    override_answer = (
+        rcfg.verification.answer_override.strip()
+        if isinstance(rcfg.verification.answer_override, str)
+        else ""
+    )
+    if (
+        rcfg.verification.enable_claims
+        and not state.result.generated_answer
+        and override_answer
+    ):
+        state.result.generated_answer = override_answer
     if rcfg.verification.enable_claims and state.result.generated_answer and not state.skip_claims_due_to_groundedness:
         try:
             # Import shared analyze function for LLM calls

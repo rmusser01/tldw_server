@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { NotesDockButton } from "../NotesDockButton"
 import { useNotesDockStore } from "@/store/notes-dock"
+import { getHeaderShortcutItems } from "@/components/Layouts/header-shortcut-items"
 
 const responsiveState = vi.hoisted(() => ({
   isMobile: false
@@ -26,17 +27,35 @@ describe("NotesDockButton stage 3 responsive behavior", () => {
     responsiveState.isMobile = true
     render(<NotesDockButton />)
 
-    expect(screen.queryByRole("button", { name: "Open Notes Dock" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Quick note" })).not.toBeInTheDocument()
   })
 
   it("shows dock trigger on desktop and toggles open", () => {
     responsiveState.isMobile = false
     render(<NotesDockButton />)
 
-    const button = screen.getByRole("button", { name: "Open Notes Dock" })
+    const button = screen.getByRole("button", { name: "Quick note" })
     expect(button).toHaveAttribute("aria-keyshortcuts", "Control+Shift+N Meta+Shift+N")
     fireEvent.click(button)
 
     expect(useNotesDockStore.getState().isOpen).toBe(true)
+  })
+
+  it("draws its own icon, not the Notes page's (XP-11)", () => {
+    responsiveState.isMobile = false
+    const notesItem = getHeaderShortcutItems().find((item) => item.id === "notes")
+    expect(notesItem).toBeDefined()
+    const NotesIcon = notesItem!.icon
+    const lucideName = (svg: Element | null) =>
+      [...(svg?.classList ?? [])].filter((name) => name.startsWith("lucide-")).sort()
+
+    const { container: notesNav } = render(<NotesIcon />)
+    render(<NotesDockButton />)
+
+    const dockIcon = lucideName(
+      screen.getByRole("button", { name: "Quick note" }).querySelector("svg")
+    )
+    expect(dockIcon).not.toEqual([])
+    expect(dockIcon).not.toEqual(lucideName(notesNav.querySelector("svg")))
   })
 })

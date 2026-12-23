@@ -15,7 +15,8 @@ export default defineConfig({
       "@plasmohq/storage/hook": require.resolve("@plasmohq/storage/hook"),
       "@plasmohq/storage": require.resolve("@plasmohq/storage"),
       "wxt/browser": require.resolve("wxt/browser"),
-      "pa-tesseract.js": path.resolve(__dirname, "../../tldw-frontend/node_modules/pa-tesseract.js")
+      "pa-tesseract.js": path.resolve(__dirname, "../../tldw-frontend/node_modules/pa-tesseract.js"),
+      "@tanstack/react-virtual": path.resolve(__dirname, "../../tldw-frontend/node_modules/@tanstack/react-virtual")
     }
   },
   test: {

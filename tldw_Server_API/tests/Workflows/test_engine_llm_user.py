@@ -83,8 +83,8 @@ async def test_a_run_with_a_non_numeric_owner_runs_with_no_user(tmp_path, monkey
     assert seen == [None]
 
 
-async def test_a_database_error_on_the_accounting_read_does_not_fail_the_run(tmp_path, monkeypatch) -> None:
-    """A locked database on the owner read costs the run its user, not its execution."""
+async def test_adapter_recovers_the_stored_owner_after_an_accounting_read_error(tmp_path, monkeypatch) -> None:
+    """The engine's authoritative run read restores the owner at adapter dispatch."""
     db = WorkflowsDatabase(str(tmp_path / "wf.db"))
     run_id = _create_run(db, "7")
     seen: list[tuple[int | None, str]] = []
@@ -106,7 +106,7 @@ async def test_a_database_error_on_the_accounting_read_does_not_fail_the_run(tmp
     monkeypatch.setattr(db, "get_run", _flaky_get_run)
     monkeypatch.setattr(engine_mod, "get_adapter", lambda _step_type: _adapter)
     await engine_mod.WorkflowEngine(db).start_run(run_id)
-    assert seen == [(None, "workflow")]
+    assert seen == [(7, "workflow")]
 
 
 async def test_a_resumed_run_sees_the_run_owner(tmp_path, monkeypatch) -> None:

@@ -248,7 +248,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -568,7 +569,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -1229,7 +1231,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -1637,7 +1640,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.4
+            "hybrid_alpha": 0.4,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -1693,7 +1697,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.4
+            "hybrid_alpha": 0.4,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -1749,7 +1754,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.4
+            "hybrid_alpha": 0.4,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -2097,7 +2103,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -2209,7 +2216,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -2265,7 +2273,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -2604,7 +2613,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -3052,7 +3062,7 @@
         "method": "call",
         "args": [],
         "kwargs": {
-          "namespace": "owner:dfdbc9a8acf5230ce32e|authorization:f908b3137593c5478004|workspace:afc9fd43215b48b63010|retrieval:14692c962576f23b046f"
+          "namespace": "owner:dfdbc9a8acf5230ce32e|authorization:f908b3137593c5478004|workspace:afc9fd43215b48b63010|retrieval:7d154e263b6bed4a65f4"
         }
       },
       {
@@ -3122,7 +3132,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -3133,7 +3144,7 @@
         "method": "call",
         "args": [],
         "kwargs": {
-          "namespace": "owner:dfdbc9a8acf5230ce32e|authorization:f908b3137593c5478004|workspace:afc9fd43215b48b63010|retrieval:14692c962576f23b046f"
+          "namespace": "owner:dfdbc9a8acf5230ce32e|authorization:f908b3137593c5478004|workspace:afc9fd43215b48b63010|retrieval:7d154e263b6bed4a65f4"
         }
       },
       {
@@ -3804,7 +3815,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -3874,7 +3886,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -3927,7 +3940,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -4183,7 +4197,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -4619,7 +4634,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -5000,7 +5016,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -5494,7 +5511,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -5987,7 +6005,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -6377,7 +6396,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -6445,7 +6465,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -6498,7 +6519,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -6654,7 +6676,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "source_failures": [],
           "index_namespace": "user_0_media_embeddings",
@@ -6780,7 +6803,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "source_failures": [],
           "index_namespace": "user_0_media_embeddings",
@@ -7304,7 +7328,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -7826,7 +7851,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -7896,6 +7922,8 @@
           "retrieve_fn": "function",
           "nli_model": null,
           "claims_concurrency": 8,
+          "doc_only_mode": false,
+          "numeric_precision_mode": "standard",
           "job_budget": null,
           "job_context": {
             "user_id": null,
@@ -9055,7 +9083,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -9119,7 +9148,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": null,
           "allowed_note_ids": null
@@ -9545,7 +9575,8 @@
             "chunk_overlap": null,
             "chunk_language": null,
             "require_existing_index": false,
-            "hybrid_alpha": 0.7
+            "hybrid_alpha": 0.7,
+            "query_vector": null
           },
           "allowed_media_ids": [
             101,

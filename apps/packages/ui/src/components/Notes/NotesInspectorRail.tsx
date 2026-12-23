@@ -61,7 +61,7 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
   return (
     <aside
       aria-label={t('option:notesSearch.inspectorAria', { defaultValue: 'Note inspector' })}
-      className="mt-4 flex flex-col gap-3 border-t border-border pt-3 xl:mt-0 xl:w-80 xl:shrink-0 xl:border-l xl:border-t-0 xl:pl-4 xl:pt-0"
+      className="flex min-h-0 max-h-[min(14rem,35%)] shrink-0 flex-col gap-3 overflow-auto overscroll-contain border-t border-border pt-3 xl:max-h-none xl:w-80 xl:border-l xl:border-t-0 xl:pl-4 xl:pt-0"
       data-testid="notes-inspector-rail"
     >
       <div className="flex items-center justify-between gap-2">
@@ -94,7 +94,7 @@ export const NotesInspectorRail: React.FC<NotesInspectorRailProps> = ({
               onClick={() => onTabChange(tab.id)}
               className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
                 effectiveTab === tab.id
-                  ? 'bg-primary text-white'
+                  ? 'bg-primary text-primary-foreground'
                   : 'bg-surface2 text-text-muted hover:text-text'
               }`}
               data-testid={`notes-inspector-tab-${tab.id}`}

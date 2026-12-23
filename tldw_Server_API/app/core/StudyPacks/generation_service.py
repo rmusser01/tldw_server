@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -22,6 +22,7 @@ from tldw_Server_API.app.core.LLM_Calls.adapter_utils import (
 )
 from tldw_Server_API.app.core.LLM_Calls.provider_metadata import PROVIDER_CAPABILITIES
 from tldw_Server_API.app.core.LLM_Calls.provider_results import raise_if_content_filtered
+from tldw_Server_API.app.core.StudyPacks.jobs import build_study_pack_job_result
 from tldw_Server_API.app.core.StudyPacks.media_sections import (
     MAX_STUDY_PACK_PASSES,
     bounded_spans,
@@ -364,6 +365,48 @@ class StudyPackGenerationService:
         regenerate_from_pack_id: int | None = None,
         expected_regenerate_version: int | None = None,
     ) -> StudyPackCreationResult:
+        bundle, generated = await self._generate_request(request)
+        return self._persist_generated_cards(
+            bundle=bundle,
+            request=request,
+            generated=generated,
+            regenerate_from_pack_id=regenerate_from_pack_id,
+            expected_regenerate_version=expected_regenerate_version,
+        )
+
+    async def create_job_result(
+        self,
+        request: StudyPackCreateJobRequest,
+        *,
+        owner_id: str,
+        job_key: str,
+        regenerate_from_pack_id: int | None,
+        expected_regenerate_version: int | None,
+    ) -> dict[str, Any]:
+        """Generate outside the write transaction and publish one result per Jobs row."""
+        bundle, generated = await self._generate_request(request)
+
+        def persist() -> dict[str, Any]:
+            created = self._persist_generated_cards(
+                bundle=bundle,
+                request=request,
+                generated=generated,
+                regenerate_from_pack_id=regenerate_from_pack_id,
+                expected_regenerate_version=expected_regenerate_version,
+                inside_job_transaction=True,
+            )
+            return build_study_pack_job_result(
+                pack_id=created.pack_id,
+                deck_id=created.deck_id,
+                deck_name=created.deck_name,
+                regenerated_from_pack_id=created.regenerated_from_pack_id,
+            )
+
+        return self.note_db.flashcard_store.publish_study_pack_job(owner_id, job_key, persist)
+
+    async def _generate_request(
+        self, request: StudyPackCreateJobRequest,
+    ) -> tuple[StudySourceBundle, StudyPackGenerationResult]:
         resolved = await asyncio.to_thread(self.source_resolver.resolve, request.source_items)
         bundle, batches = await asyncio.to_thread(_plan_generation_bundles, resolved)
         pending = list(reversed(batches))
@@ -395,13 +438,7 @@ class StudyPackGenerationService:
             cards=[card for result in results for card in result.cards],
             repair_attempted=any(result.repair_attempted for result in results),
         )
-        return self._persist_generated_cards(
-            bundle=bundle,
-            request=request,
-            generated=generated,
-            regenerate_from_pack_id=regenerate_from_pack_id,
-            expected_regenerate_version=expected_regenerate_version,
-        )
+        return bundle, generated
 
     async def generate_validated_cards(
         self,
@@ -451,6 +488,7 @@ class StudyPackGenerationService:
         generated: StudyPackGenerationResult,
         regenerate_from_pack_id: int | None,
         expected_regenerate_version: int | None,
+        inside_job_transaction: bool = False,
     ) -> StudyPackCreationResult:
         expected_supersede_version = self._expected_supersede_version(
             regenerate_from_pack_id,
@@ -469,12 +507,14 @@ class StudyPackGenerationService:
             for card in generated.cards
         ]
 
-        for _ in range(_MAX_DECK_NAME_ATTEMPTS):
-            deck_name = self._next_destination_deck_name(request.title)
+        # A deck-name collision rolls back one attempt while a job keeps its receipt claim.
+        transaction = self.note_db.savepoint_transaction if inside_job_transaction else self.note_db.transaction
+        for deck_name in self._destination_deck_names(cleaned_base_name):
             try:
-                with self.note_db.transaction():
+                with transaction():
                     deck_id = self.note_db.flashcard_store.add_deck(
                         deck_name,
+                        restore_deleted=False,
                         workspace_id=request.workspace_id,
                         scheduler_type="sm2_plus",
                         scheduler_settings=get_default_scheduler_settings(),
@@ -550,49 +590,15 @@ class StudyPackGenerationService:
         version = original_pack.get("version")
         return int(version) if version is not None else None
 
-    def _next_destination_deck_name(self, base_name: str) -> str:
-        cleaned_base_name = _clean_text(base_name) or "Study Pack"
-        existing_names = None if callable(getattr(getattr(self.note_db, "flashcard_store", None), "get_deck_by_name", None)) else self._existing_deck_names()
-        if not self._deck_name_exists(cleaned_base_name, existing_names=existing_names):
-            return cleaned_base_name
-
-        for suffix in range(2, _MAX_DECK_NAME_ATTEMPTS + 1):
-            candidate_name = f"{cleaned_base_name} ({suffix})"
-            if not self._deck_name_exists(candidate_name, existing_names=existing_names):
-                return candidate_name
-
-        raise CharactersRAGDBError(f"Could not allocate a unique deck name for '{cleaned_base_name}'")  # noqa: TRY003
-
-    def _existing_deck_names(self) -> set[str]:
-        """Fetch deck names once for stores without an exact name lookup API."""
-
-        list_decks = getattr(getattr(self.note_db, "flashcard_store", None), "list_decks", None)
-        if not callable(list_decks):
-            return set()
-        try:
-            decks = list_decks(limit=10_000, include_deleted=True, include_workspace_items=True)
-        except TypeError:
-            decks = list_decks()
-        return {
-            _clean_text(deck.get("name"))
-            for deck in decks
-            if isinstance(deck, Mapping) and _clean_text(deck.get("name"))
-        }
-
-    def _deck_name_exists(self, deck_name: str, *, existing_names: set[str] | None = None) -> bool:
-        """Return whether a deck name already exists, preferring exact DB lookup."""
-
-        if existing_names is not None:
-            return deck_name in existing_names
-
-        get_deck_by_name = getattr(getattr(self.note_db, "flashcard_store", None), "get_deck_by_name", None)
-        if callable(get_deck_by_name):
-            try:
-                return bool(get_deck_by_name(deck_name, include_deleted=True))
-            except TypeError:
-                return bool(get_deck_by_name(deck_name))
-
-        return deck_name in self._existing_deck_names()
+    def _destination_deck_names(self, base_name: str) -> Iterator[str]:
+        """Advance past each conflict without looking up earlier names again."""
+        lookup = getattr(self.note_db.flashcard_store, "get_deck_by_name", None)
+        for suffix in range(1, _MAX_DECK_NAME_ATTEMPTS + 1):
+            candidate = base_name if suffix == 1 else f"{base_name} ({suffix})"
+            if callable(lookup) and lookup(candidate, include_deleted=True):
+                continue
+            # Only the create-only insert can reserve the name, even after a negative read.
+            yield candidate
 
     async def _call_generation_model(self, *, system_prompt: str, user_prompt: str) -> str:
         from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime import (

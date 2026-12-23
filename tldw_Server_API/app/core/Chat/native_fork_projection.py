@@ -13,7 +13,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 
 from tldw_Server_API.app.core.Character_Chat.character_behavior_snapshot import (
     build_behavior_snapshot,
@@ -24,6 +24,7 @@ from tldw_Server_API.app.core.Character_Chat.character_conversation_factory impo
     validate_resumable_behavior_boole,
 )
 from tldw_Server_API.app.core.Character_Chat.chat_settings_validation import validate_chat_settings_storage
+from tldw_Server_API.app.core.Character_Chat.emote_directives import validate_emote_events_for_text
 from tldw_Server_API.app.core.Character_Chat.modules.character_generation_presets import (
     supports_saved_character_extensions,
 )
@@ -40,19 +41,6 @@ from tldw_Server_API.app.core.Chat.generation_metadata import (
     GenerationMetadataError,
     validate_generation_metadata,
 )
-from tldw_Server_API.app.core.Chat.retained_thinking import (
-    CONTINUATION_METADATA_KEYS,
-    PROVIDER_CONTINUATION_KEY,
-    RETAINED_THINKING_KEY,
-    RetainedThinkingError,
-    validate_provider_continuation,
-    validate_retained_thinking,
-)
-from tldw_Server_API.app.core.Chat.video_tombstone import (
-    VIDEO_TOMBSTONE_KEY,
-    VideoTombstoneError,
-    validate_video_tombstone,
-)
 from tldw_Server_API.app.core.Chat.history_selection import (
     HistorySelectionError,
     _freeze_json,
@@ -67,6 +55,19 @@ from tldw_Server_API.app.core.Chat.native_fork_schemas import (
     NativeForkCaptureV1,
     NativeForkRequestV1,
     NativeScopeV1,
+)
+from tldw_Server_API.app.core.Chat.retained_thinking import (
+    CONTINUATION_METADATA_KEYS,
+    PROVIDER_CONTINUATION_KEY,
+    RETAINED_THINKING_KEY,
+    RetainedThinkingError,
+    validate_provider_continuation,
+    validate_retained_thinking,
+)
+from tldw_Server_API.app.core.Chat.video_tombstone import (
+    VIDEO_TOMBSTONE_KEY,
+    VideoTombstoneError,
+    validate_video_tombstone,
 )
 from tldw_Server_API.app.core.DB_Management.chacha.conversation_resume_store import (
     build_materialized_behavior_settings,
@@ -179,7 +180,7 @@ def native_asset_retention_request_digest(request: NativeAssetRetentionRequestV1
     )
 
 
-def _unsupported(reason: str) -> None:
+def _unsupported(reason: str) -> NoReturn:
     raise HistorySelectionError("unsupported_native_fork_" + reason)
 
 
@@ -212,6 +213,8 @@ _UNSUPPORTED_SETTINGS = {
     "deepResearchPinnedAttachment",
 }
 _METADATA_FIELDS = {
+    "emote_events",
+    "mood_label",
     "sender_role",
     "sender_name",
     "tool_name",
@@ -456,7 +459,7 @@ def _validate_tool_replay_message(
             seen_calls.add(call["id"])
     if role == "tool":
         call_id = extra.get("tool_call_id")
-        if call_id not in pending:
+        if not isinstance(call_id, str) or call_id not in pending:
             _unsupported("incomplete_tool_replay")
         pending.remove(call_id)
     elif "tool_call_id" in extra:
@@ -469,7 +472,7 @@ def validate_closed_tool_replay(messages: Sequence[Mapping[str, Any]]) -> None:
     seen_calls: set[str] = set()
     for message in messages:
         role = message.get("role")
-        if role not in {"user", "assistant", "system", "tool"} or message.get("function_call") is not None:
+        if not isinstance(role, str) or role not in {"user", "assistant", "system", "tool"} or message.get("function_call") is not None:
             _unsupported("tool_replay")
         calls = message.get("tool_calls")
         calls = [] if calls is None else calls
@@ -538,6 +541,14 @@ def _project_messages(
             generation = validate_generation_metadata(generation)
         except GenerationMetadataError:
             _unsupported("metadata")
+        events = []
+        if "emote_events" in extra or "mood_label" in extra:
+            try:
+                events = validate_emote_events_for_text(extra.pop("emote_events", None), text)
+            except ValueError:
+                _unsupported("metadata")
+            if not events or extra.get("mood_label") != events[-1].state:
+                _unsupported("metadata")
         if any(
             not isinstance(value, str) for key, value in extra.items() if key not in {"rag_context", "image_details"}
         ):
@@ -563,6 +574,10 @@ def _project_messages(
             role = map_sender_to_role(sender, accepted_names[0] if accepted_names else None)
         if role not in {"user", "assistant", "system", "tool"}:
             _unsupported("role")
+        if events:
+            if role != "assistant":
+                _unsupported("metadata")
+            extra["emote_events"] = [event.model_dump() for event in events]
         if extra.get("status") not in {None, "complete", "completed", "stopped", "failed"}:
             raise HistorySelectionError("unsettled_message")
         images = _wire_json(row.get("images", []))

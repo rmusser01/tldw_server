@@ -305,6 +305,12 @@ Cleanup ephemeral vector store collections. Response `{ "expired_count": 0, "del
 `POST /api/v1/evaluations/embeddings/abtest`
 Create an embeddings A/B test. Request `{ "name": "string", "config": { "arms": [...], "media_ids": [], "chunking": {...}, "retrieval": {...}, "queries": [...] }, "run_immediately": false }`. Response `{ "test_id": "...", "status": "created" }`.
 
+For vector and hybrid retrieval, an arm can specify a positive integer `dimensions`. The service requests that width for documents and queries and checks both responses. Omit it or use `null` for the provider default. Hybrid searches check the query vector against the observed corpus width whenever the vector source is used.
+
+With `reuse_existing` enabled, each arm can reuse a collection from the same owner when the selected media content, available source revisions, chunking and embedding settings match. Selection order does not matter. Unverified legacy collections rebuild. If inputs change during a partial run or its saved scores lack input evidence, start a fresh execution with a new idempotency key. A retry cannot combine measurements from different snapshots.
+
+The SQLite-to-PostgreSQL evaluations migration copies each score run with its input identity. Using `--skip-table` for `embedding_abtests`, `embedding_abtest_score_runs` or `embedding_abtest_score_inputs` keeps the entire destination A/B test family intact. Replacing a parent would otherwise delete its dependent scores or receipts. Other evaluation tables still migrate.
+
 `POST /api/v1/evaluations/embeddings/abtest/{test_id}/run`
 Start execution. Response `{ "test_id": "...", "status": "running", "progress": { } }`.
 
@@ -408,6 +414,12 @@ Evaluates retrieval-augmented generation quality.
   ]
 }
 ```
+
+Numeric judge grades range from 1 to 5. Scores normalize to 0 through 1, with a grade of 1 contributing zero. Embedding similarity uses cosine with negative values reported as zero. The answer relevance and faithfulness aliases each contribute once to the overall score and suggestions.
+
+When both `context_precision` and `context_relevance` are selected, they share one judgment per input context. Each metric's `metadata.individual_scores` follows the input order. An unavailable judgment appears as `null`. The average uses `judged_count` successful observations, and `failed_count` counts unavailable observations. For example, `[0, null, 1]` has a score of 0.5.
+
+If any judgment is unavailable, response `metadata.partial_results` is true. A metric with no valid judgments is omitted from `metrics` and listed in `metadata.failed_metrics`. For context metrics, `metadata.failed_metric_details` retains the counts and ordered observations under the metric name. When every metric is unavailable, `overall_score` is `null`. Model-graded RAG runs record unscored samples as failures. Workflow evaluation steps return a null score and fail their threshold check when the judge supplies no evidence. Pipeline comparisons average the scored samples and omit configurations from the leaderboard when their weighted RAG score has no observations.
 
 ### Response Quality
 `POST /api/v1/evaluations/response-quality`
@@ -544,7 +556,11 @@ curl -X POST "http://localhost:8000/api/v1/evaluations/batch" \
 ### Propositions Evaluation
 `POST /api/v1/evaluations/propositions`
 
-Evaluates proposition extraction quality with precision/recall/F1, density, and length metrics.
+Each nonblank extracted claim takes its highest-scoring unused reference at or above the threshold. Ties go to the earlier reference. Repeated claims can match repeated references one-to-one. Whitespace-only claims do not count. Two empty sets score 1, and just one empty set scores 0.
+
+The default is TF-IDF cosine similarity (`semantic`) at 0.7. If scikit-learn is unavailable or the corpus has no vectorizable words, scoring uses case-insensitive whitespace token sets (`jaccard`) at the same threshold. Zero is a valid threshold. Cosine scores within 1e-12 of 1 count as 1 to absorb floating-point roundoff. The response reports the requested and effective methods in `details`. The numeric `method` field is 1 for semantic scoring and 0 for Jaccard. The legacy `matched_reference_indices` field counts matched references.
+
+A request may include up to 4,096 claims across both lists, 8,192 characters per claim, 250,000 total characters and 1,000,000 comparisons. Comparison count is the product of the two list lengths. For proposition batches, sum these counts across items. The limits include blank claims and apply before scoring. Requests over budget return HTTP 422. A busy tokenization or scoring worker can return HTTP 503 on the single evaluation route.
 
 Request (example):
 ```json
@@ -569,25 +585,24 @@ curl -X POST "http://localhost:8000/api/v1/evaluations/propositions" \
       }'
 ```
 
-Example response:
+Example response for the curl request with scikit-learn available
 ```json
 {
   "precision": 0.50,
-  "recall": 1.00,
-  "f1": 0.67,
+  "recall": 0.50,
+  "f1": 0.50,
   "matched": 1,
   "total_extracted": 2,
   "total_reference": 2,
-  "claim_density_per_100_tokens": 2.3,
-  "avg_prop_len_tokens": 7.8,
+  "claim_density_per_100_tokens": 33.33333333333333,
+  "avg_prop_len_tokens": 3.0,
   "dedup_rate": 0.0,
   "details": {
-    "matches": [
-      {"extracted": "Cells contain nuclei", "reference": "Cells contain nuclei", "score": 1.0}
-    ],
-    "misses": [
-      {"extracted": "Mitochondria produce ATP", "closest": "Mitochondria produce energy", "score": 0.65}
-    ]
+    "matched_reference_indices": 1,
+    "threshold": 0.7,
+    "method": 1.0,
+    "requested_method": "semantic",
+    "effective_method": "semantic"
   },
   "metadata": {"evaluation_id": "eval_01HZZZZ", "evaluation_time": 0.21}
 }
@@ -615,15 +630,17 @@ Each item with thresholds includes `passed`. Its value is `null` when a required
 }
 ```
 
+Each event makes an initial delivery attempt. `retry_count` allows 0–10 additional attempts after a failure and defaults to 3. `timeout_seconds` applies to each request, ranges from 1 to 300, and defaults to 30. Delivery stops on the first successful response.
+
 ### List Webhooks
 `GET /api/v1/evaluations/webhooks`
 
-Returns all registered webhooks for the current user.
+Returns the current user’s registrations, including their delivery settings, last delivery time, and cumulative `failure_count`. A delivery that succeeds after a retry counts as one success.
 
 ### Unregister Webhook
 `DELETE /api/v1/evaluations/webhooks?url=...`
 
-Removes the specified webhook URL.
+Deactivates the specified registration. Repeating the request for an absent registration returns the same removal response.
 
 ### Test Webhook
 `POST /api/v1/evaluations/webhooks/test`

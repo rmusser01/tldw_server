@@ -24,17 +24,16 @@ import { IconButton } from "./IconButton"
 import { PromptAssistMenu } from "./PromptAssist/PromptAssistMenu"
 import { PromptAssistPanel } from "./PromptAssist/PromptAssistPanel"
 import {
+  useAuthorizedRecipeCapabilities,
+  usePromptImproveCapability
+} from "./PromptAssist/usePromptAssistCapabilities"
+import {
   usePromptAssist,
   type PromptTargetAdapter
 } from "./PromptAssist/usePromptAssist"
 import type { PromptImproveModelSelection } from "@/services/prompt-improvement"
-import {
-  fetchPromptCapabilities,
-  recordPromptUseServer,
-  revalidatePromptCapabilities
-} from "@/services/prompts-api"
+import { recordPromptUseServer } from "@/services/prompts-api"
 import { hasUnresolvedTemplateTokens } from "@/utils/template-guards"
-import { useRecipePersistenceOwner } from "@/hooks/useRecipePersistenceOwner"
 import { captureChatDraftSource } from "@/hooks/chat/chat-draft-transition"
 import { useHistorySelectionContext } from "@/hooks/chat/useHistorySelection"
 import { useStoreMessageOption } from "@/store/option"
@@ -81,6 +80,10 @@ type Props = {
   onOpenChange?: (open: boolean) => void
   className?: string
   iconClassName?: string
+  /** "message": every saved prompt only fills the draft; the chat's instructions are never touched. */
+  variant?: "all" | "message"
+  /** No visible trigger: the menu opens only through OPEN_PROMPT_SELECT_EVENT. */
+  hiddenTrigger?: boolean
 }
 
 type ServerPromptSelection = {
@@ -139,9 +142,12 @@ const PromptSelectForOwner: React.FC<Props & {
   onSelectModel,
   onOpenChange,
   className = "text-text-muted",
-  iconClassName = "size-5"
+  iconClassName = "size-5",
+  variant = "all",
+  hiddenTrigger = false
 }) => {
   const { t } = useTranslation("option")
+  const messageOnly = variant === "message"
   const [menuDensity] = useStorage("menuDensity", "comfortable")
   const [searchText, setSearchText] = useState("")
   const historySelection = useHistorySelectionContext()
@@ -166,10 +172,6 @@ const PromptSelectForOwner: React.FC<Props & {
   const [editorTemplateContent, setEditorTemplateContent] = useState("")
   const [editorOverrideActive, setEditorOverrideActive] = useState(false)
   const [recipeMode, setRecipeMode] = useState(false)
-  const { owner: recipeOwner, loading: recipeOwnerLoading } =
-    useRecipePersistenceOwner(recipeMode && editorOpen)
-  const [authorizedRecipeOwner, setAuthorizedRecipeOwner] =
-    React.useState<typeof recipeOwner>(null)
   const [recipeUndo, setRecipeUndo] =
     useState<RecipeSystemPromptUndoSnapshot | null>(null)
   const searchInputRef = useRef<InputRef | null>(null)
@@ -222,69 +224,15 @@ const PromptSelectForOwner: React.FC<Props & {
     setServerPromptSelection(null)
   }, [draftRevision, quickPromptRevision, editorLifecycleKey, normalizedPromptAssistAuthorizationRevision, serverSelectionIsCurrent])
 
-  const { data: promptCapabilities } = useQuery({
-    queryKey: [
-      "promptCapabilities",
+  const { capability: promptAssistCapability, limits: promptAssistLimits } =
+    usePromptImproveCapability(
       normalizedPromptAssistBackendKey,
       normalizedPromptAssistAuthorizationRevision
-    ],
-    queryFn: fetchPromptCapabilities,
-    enabled: Boolean(normalizedPromptAssistBackendKey),
-    retry: false
-  })
-  const promptAssistCapability = !promptCapabilities
-    ? "unknown"
-    : promptCapabilities.availability === "available" &&
-        promptCapabilities.prompt_improvement_v1.supported
-      ? "supported"
-      : "unsupported"
-  const {
-    data: resolvedRecipeCapabilities,
-    isFetching: recipeCapabilitiesFetching,
-    isError: recipeCapabilitiesError,
-    refetch: refetchRecipeCapabilities
-  } = useQuery({
-    queryKey: [
-      "promptCapabilities",
-      recipeOwner?.ownerId ?? null,
-      recipeOwner?.authorizationRevision ?? null
-    ],
-    queryFn: revalidatePromptCapabilities,
-    enabled: false,
-    retry: false
-  })
-  const recipeQueryClient = useQueryClient()
-  React.useEffect(() => {
-    if (!recipeOwner) return
-    let current = true
-    // An earlier open's initial fetch may still be in flight. Do not deduplicate
-    // this open's authorization check onto that older request.
-    void recipeQueryClient
-      .cancelQueries({
-        queryKey: [
-          "promptCapabilities",
-          recipeOwner.ownerId,
-          recipeOwner.authorizationRevision
-        ],
-        exact: true
-      })
-      .then(async () => {
-        if (!current) return
-        const result = await refetchRecipeCapabilities()
-        if (current && result.isSuccess) setAuthorizedRecipeOwner(recipeOwner)
-      })
-    return () => {
-      current = false
-    }
-  }, [recipeOwner, recipeQueryClient, refetchRecipeCapabilities])
-  const recipeCapabilities =
-    recipeOwner &&
-    !recipeOwnerLoading &&
-    authorizedRecipeOwner === recipeOwner &&
-    !recipeCapabilitiesFetching &&
-    !recipeCapabilitiesError
-      ? resolvedRecipeCapabilities
-      : undefined
+    )
+  const { recipeOwner, recipeCapabilities } = useAuthorizedRecipeCapabilities(
+    recipeMode && editorOpen
+  )
+  const queryClient = useQueryClient()
 
   const updateEditorDraft = React.useCallback((nextDraft: string) => {
     editorLookupEpochRef.current += 1
@@ -348,10 +296,7 @@ const PromptSelectForOwner: React.FC<Props & {
     adapter: promptTargetAdapter,
     readActiveRoute: () =>
       modelSelectionRef.current ?? { selected_model: "" },
-    limits:
-      promptCapabilities?.prompt_improvement_v1.supported === true
-        ? promptCapabilities.prompt_improvement_v1.limits
-        : null,
+    limits: promptAssistLimits,
     contextKey: editorLifecycleKey,
     surfaceOpen: editorOpen
   })
@@ -478,16 +423,24 @@ const PromptSelectForOwner: React.FC<Props & {
     if (typeof prompt.serverLibraryId === "number" && prompt.serverLibraryId > 0) {
       void recordPromptUseServer(prompt.serverLibraryId)
     }
+    if (messageOnly) {
+      setSelectedQuickPrompt(
+        prompt.user_prompt?.trim()
+          ? prompt.user_prompt
+          : prompt.system_prompt?.trim() ? prompt.system_prompt : prompt.content
+      )
+      return
+    }
     if (prompt?.is_system) {
       setSelectedSystemPrompt(prompt.id)
       if (prompt.user_prompt?.trim()) {
         setSelectedQuickPrompt(prompt.user_prompt)
       }
     } else {
-      setSelectedSystemPrompt(undefined)
+      // A message prompt only fills the draft; the chat's instructions stay.
       setSelectedQuickPrompt(prompt.content)
     }
-  }, [data, setSelectedSystemPrompt, setSelectedQuickPrompt, t])
+  }, [data, messageOnly, setSelectedSystemPrompt, setSelectedQuickPrompt, t])
 
   const selectedPromptLabel = useMemo(() => {
     if (!selectedSystemPrompt || !data) return null
@@ -576,12 +529,12 @@ const PromptSelectForOwner: React.FC<Props & {
           throw new Error("Server prompt has no prompt text")
         }
         if (!isCurrent()) return
-        if (application.kind === "system") {
+        if (application.kind === "system" && !messageOnly) {
           const localCopy = await upsertServerLibraryPromptCopy(detail, expectedOwnerId)
-          await recipeQueryClient.invalidateQueries({
+          await queryClient.invalidateQueries({
             queryKey: ["getAllPromptsForSelect"]
           })
-          void recipeQueryClient.invalidateQueries({
+          void queryClient.invalidateQueries({
             queryKey: ["fetchAllPrompts"]
           })
           if (!isCurrent()) return
@@ -597,13 +550,15 @@ const PromptSelectForOwner: React.FC<Props & {
             return
           }
         } else {
-          setSelectedSystemPrompt(undefined)
+          const text = application.kind === "system"
+            ? application.userContent ?? application.content
+            : application.content
           if (!source.isQuickPromptCurrent() || serverPromptSelectionRef.current !== attempt) return
           const publicationRevision = useStoreMessageOption.getState().quickPromptRevision
-          setSelectedQuickPrompt(application.content)
+          setSelectedQuickPrompt(text)
           const published = useStoreMessageOption.getState()
           if (!source.isCurrent() || published.quickPromptRevision !== publicationRevision + 1 ||
-            published.selectedQuickPrompt !== application.content) return
+            published.selectedQuickPrompt !== text) return
         }
         if (
           hasUnresolvedTemplateTokens(detail.system_prompt ?? undefined) ||
@@ -642,7 +597,7 @@ const PromptSelectForOwner: React.FC<Props & {
       quickPromptRevision,
       renderedHistoryFence,
       expectedOwnerId,
-      recipeQueryClient,
+      queryClient,
       restorePromptSelectFocus,
       setDropdownOpen,
       setSelectedQuickPrompt,
@@ -804,7 +759,7 @@ const PromptSelectForOwner: React.FC<Props & {
 
   // Group prompts by category: Favorites, System, Quick
   const groupedMenuItems = useMemo<ItemType[]>(() => {
-    const hasCurrentSystemPrompt =
+    const hasCurrentSystemPrompt = !messageOnly &&
       typeof systemPrompt === "string" && systemPrompt.trim().length > 0
     const currentSystemPromptRecoveryItems: ItemType[] = hasCurrentSystemPrompt
       ? [
@@ -992,10 +947,10 @@ const PromptSelectForOwner: React.FC<Props & {
 
     const favorites = filteredData.filter(({ prompt }) => prompt.favorite)
     const systemPrompts = filteredData.filter(
-      ({ prompt }) => !prompt.favorite && prompt.is_system
+      ({ prompt }) => !messageOnly && !prompt.favorite && prompt.is_system
     )
     const quickPrompts = filteredData.filter(
-      ({ prompt }) => !prompt.favorite && !prompt.is_system
+      ({ prompt }) => !prompt.favorite && (messageOnly || !prompt.is_system)
     )
 
     const createPromptItem = ({
@@ -1027,7 +982,7 @@ const PromptSelectForOwner: React.FC<Props & {
         </div>
       ),
       onClick: () => {
-        if (selectedSystemPrompt === prompt.id) {
+        if (!messageOnly && selectedSystemPrompt === prompt.id) {
           setSelectedSystemPrompt(undefined)
         } else {
           handlePromptChange(prompt.id)
@@ -1058,12 +1013,15 @@ const PromptSelectForOwner: React.FC<Props & {
     if (quickPrompts.length > 0) {
       items.push({
         type: 'group',
-        label: t("promptSelect.quick", "Quick prompts"),
+        label: messageOnly
+          ? t("promptSelect.savedPrompts", "Saved prompts")
+          : t("promptSelect.quick", "Quick prompts"),
         children: quickPrompts.map(createPromptItem)
       })
     }
 
     items.push(...serverSectionItems)
+    if (messageOnly) return items
 
     if (items.length > 0) {
       items.push({
@@ -1088,6 +1046,7 @@ const PromptSelectForOwner: React.FC<Props & {
   }, [
     filteredData,
     filteredServerPrompts,
+    messageOnly,
     searchText,
     selectedSystemPrompt,
     systemPrompt,
@@ -1226,7 +1185,7 @@ const PromptSelectForOwner: React.FC<Props & {
             overflowY: "auto"
           },
           className: `no-scrollbar ${menuDensity === 'compact' ? 'menu-density-compact' : 'menu-density-comfortable'}`,
-          activeKey: selectedSystemPrompt
+          activeKey: messageOnly ? undefined : selectedSystemPrompt
         }}
         popupRender={(menu) => (
           <div
@@ -1268,18 +1227,22 @@ const PromptSelectForOwner: React.FC<Props & {
         trigger={["click"]}>
         {/* Hover help sits where the upward menu opens; hide it while the
             menu is open so it never covers a menu item. */}
-        <Tooltip title={triggerAriaLabel} open={dropdownOpen ? false : undefined}>
-          <IconButton
-            ariaLabel={triggerAriaLabel}
-            hasPopup="menu"
-            dataTestId="chat-prompt-select"
-            className={className}>
-            <BookIcon className={iconClassName} />
-            <span className="ml-1 hidden max-w-[120px] truncate text-xs font-medium text-text sm:inline">
-              {triggerLabel}
-            </span>
-          </IconButton>
-        </Tooltip>
+        {hiddenTrigger ? (
+          <span aria-hidden="true" className="pointer-events-none" />
+        ) : (
+          <Tooltip title={triggerAriaLabel} open={dropdownOpen ? false : undefined}>
+            <IconButton
+              ariaLabel={triggerAriaLabel}
+              hasPopup="menu"
+              dataTestId="chat-prompt-select"
+              className={className}>
+              <BookIcon className={iconClassName} />
+              <span className="ml-1 hidden max-w-[120px] truncate text-xs font-medium text-text sm:inline">
+                {triggerLabel}
+              </span>
+            </IconButton>
+          </Tooltip>
+        )}
       </Dropdown>
       <Modal
         open={editorOpen}

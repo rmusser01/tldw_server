@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
 // Size tokens (CC-07 follow-up, #3101), owner decision [3]: composer toolbar
 // controls are 32px on desktop and 44px on touch, through one set of tokens.
-// D9 and D10 were dropped, so this covers sizes only.
 import React from "react"
 import { render, screen } from "@testing-library/react"
 import { ConfigProvider } from "antd"
 import { describe, expect, it, vi } from "vitest"
 
 import { COMPOSER_TOOLBAR_TOKENS } from "@/components/Chat/composer/composer-toolbar-tokens"
+import { fontSize } from "@/styles/tokens/typography"
 import { ChatModelSelectorDropdown } from "../ChatModelSelectorDropdown"
-import { PlaygroundModeLauncher } from "../PlaygroundModeLauncher"
+import { CompareToggle } from "../CompareToggle"
+import { TokenProgressBar } from "../TokenProgressBar"
+import { PromptAssistMenu } from "@/components/Common/PromptAssist/PromptAssistMenu"
 import { PlaygroundAttachmentButton } from "../PlaygroundSendControl"
 import { PlaygroundToolsPopover } from "../PlaygroundToolsPopover"
 
@@ -40,6 +42,15 @@ const expectTokens = (element: HTMLElement, token: string) => {
 }
 
 describe("composer toolbar size tokens", () => {
+  it("uses the shared label and corner styles (N25, #3132)", () => {
+    expect(fontSize).toHaveProperty("control", "text-control")
+    expect(COMPOSER_TOOLBAR_TOKENS.label.split(" ")).toContain("text-control")
+    expect(COMPOSER_TOOLBAR_TOKENS.textControl.split(" ")).toContain("text-control")
+    expect(COMPOSER_TOOLBAR_TOKENS.radius).toBe("rounded-lg")
+    expect(COMPOSER_TOOLBAR_TOKENS.textControl.split(" ")).toContain("rounded-lg")
+    expect(COMPOSER_TOOLBAR_TOKENS.iconButton.split(" ")).toContain("rounded-lg")
+  })
+
   it("defines 44px controls by default and on touch, 32px from the desktop breakpoint", () => {
     expect(COMPOSER_TOOLBAR_TOKENS.textControl.split(" ")).toEqual(
       expect.arrayContaining([
@@ -88,20 +99,42 @@ describe("composer toolbar size tokens", () => {
     )
   })
 
-  it("sizes the Modes and More tools triggers with the tokens", () => {
+  it("sizes Improve beside Send with the icon-button token", () => {
+    render(
+      <PromptAssistMenu draft="Draft" capability="supported" modelSelection={null}
+        onImproveNow={vi.fn()} onReviewChanges={vi.fn()} compact iconButton />
+    )
+    expectTokens(screen.getByRole("button", { name: "Improve prompt" }), COMPOSER_TOOLBAR_TOKENS.iconButton)
+  })
+
+  it("sizes the token meter with the text-control token", () => {
+    render(
+      <TokenProgressBar conversationTokens={1200} draftTokens={80} maxTokens={4096} compact onClick={vi.fn()} />
+    )
+    expectTokens(screen.getByRole("button", { name: "Configure context window size" }), COMPOSER_TOOLBAR_TOKENS.textControl)
+  })
+
+  it("sizes the compact Compare pill with the text-control token", () => {
+    render(
+      <CompareToggle
+        featureEnabled
+        active
+        compact
+        onToggle={vi.fn()}
+        selectedModels={["a", "b"]}
+        availableModels={[{ model: "a" }, { model: "b" }]}
+        maxModels={3}
+        onAddModel={vi.fn()}
+        onRemoveModel={vi.fn()}
+      />
+    )
+    expectTokens(screen.getByTestId("compare-compact-pill"), COMPOSER_TOOLBAR_TOKENS.textControl)
+  })
+
+  // Modes is gone (Compare starts from the model picker); More tools keeps its token.
+  it("sizes the More tools trigger with the tokens", () => {
     render(
       <>
-        <PlaygroundModeLauncher
-          open={false}
-          onOpenChange={vi.fn()}
-          compareModeActive={false}
-          compareFeatureEnabled={false}
-          onToggleCompare={vi.fn()}
-          selectedCharacterName={null}
-          onOpenActorSettings={vi.fn()}
-          onModeAnnouncement={vi.fn()}
-          t={t}
-        />
         <PlaygroundToolsPopover
           toolsPopoverOpen={false}
           onToolsPopoverChange={vi.fn()}
@@ -110,10 +143,6 @@ describe("composer toolbar size tokens", () => {
           useOCR={false}
           onUseOCRChange={vi.fn()}
           hasWebSearch={false}
-          simpleInternetSearch={false}
-          onSimpleInternetSearchChange={vi.fn()}
-          defaultInternetSearchOn={false}
-          onDefaultInternetSearchOnChange={vi.fn()}
           onNavigateWebSearchSettings={vi.fn()}
           advancedToolsExpanded={false}
           onAdvancedToolsExpandedChange={vi.fn()}
@@ -139,10 +168,6 @@ describe("composer toolbar size tokens", () => {
       </>
     )
 
-    expectTokens(
-      screen.getByRole("button", { name: "Modes" }),
-      COMPOSER_TOOLBAR_TOKENS.textControl
-    )
     expectTokens(
       screen.getByTestId("tools-button"),
       COMPOSER_TOOLBAR_TOKENS.iconButton

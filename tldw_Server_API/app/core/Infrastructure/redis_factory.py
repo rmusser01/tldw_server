@@ -8,6 +8,7 @@ import inspect
 import os
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -452,7 +453,7 @@ class _InMemoryRedisCore:
         lower_id = self._stream_id_tuple(lower.removeprefix("("))
         upper_id = self._stream_id_tuple(upper.removeprefix("("), default_seq=2**64 - 1)
         entries = self._streams.get(name, [])
-        result = []
+        result: list[tuple[str, dict[str, str]]] = []
         for entry_id, data in reversed(entries) if reverse else entries:
             if count is not None and len(result) >= count:
                 break
@@ -811,15 +812,21 @@ class InMemoryAsyncRedis:
         with self._lock:
             return self._core.xlen(name)
 
-    async def xadd(self, name: str, fields: dict[str, Any]):
+    def run_atomic(self, operation: Callable[[Any], Any], *, notify_stream: str | None = None) -> Any:
+        """Run a synchronous stub operation under the client lock, notifying readers on append."""
         with self._lock:
-            entry_id = self._core.xadd(name, fields)
-            for event, (loop, streams) in list(self._stream_waiters.items()):
-                if name in streams:
-                    del self._stream_waiters[event]
-                    with contextlib.suppress(RuntimeError):
-                        loop.call_soon_threadsafe(event.set)
-            return entry_id
+            before = self._core.xlen(notify_stream) if notify_stream else 0
+            result = operation(self._core)
+            if notify_stream and self._core.xlen(notify_stream) > before:
+                for event, (loop, streams) in list(self._stream_waiters.items()):
+                    if notify_stream in streams:
+                        del self._stream_waiters[event]
+                        with contextlib.suppress(RuntimeError):
+                            loop.call_soon_threadsafe(event.set)
+            return result
+
+    async def xadd(self, name: str, fields: dict[str, Any]):
+        return self.run_atomic(lambda core: core.xadd(name, fields), notify_stream=name)
 
     async def xrange(self, name: str, *args, **kwargs):
         with self._lock:
@@ -935,6 +942,11 @@ class InMemoryAsyncRedis:
         with self._lock:
             return self._core.get(key)
 
+    async def mget(self, keys: list[str]) -> list[str | None]:
+        """Read a batch in key order, keeping missing positions and repeated keys."""
+        with self._lock:
+            return [self._core.get(key) for key in keys]
+
     async def delete(self, *keys: str) -> int:
         with self._lock:
             return self._core.delete(*keys)
@@ -1039,6 +1051,15 @@ class InMemorySyncRedis:
     def xadd(self, name: str, fields: dict[str, Any]):
         with self._lock:
             return self._core.xadd(name, fields)
+
+    def xadd_once(self, stream: str, fields: dict[str, Any], *, marker: str, ttl: int) -> str | None:
+        """Publish and set a deduplication marker under the same stub lock."""
+        with self._lock:
+            if self._core.get(marker) is not None:
+                return None
+            entry = self._core.xadd(stream, fields)
+            self._core.set(marker, entry, ex=ttl)
+            return entry
 
     def xrange(self, name: str, *args, **kwargs):
         with self._lock:

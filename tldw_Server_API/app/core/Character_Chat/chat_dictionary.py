@@ -562,7 +562,7 @@ def process_dictionary_entries(
                 finally:
                     entry.max_replacements = original_max
                 if count > 0:
-                    over_budget = bool(token_budget) and count_tokens(new_text) > token_budget
+                    over_budget = token_budget is not None and token_budget != 0 and count_tokens(new_text) > token_budget
                     if not (over_budget and reject_over_budget):
                         text = new_text
                         iteration_replacements += count
@@ -1151,8 +1151,8 @@ class ChatDictionaryService:
                 name=name,
                 description=description,
                 category=category,
-                tags=tags,
-                included_dictionary_ids=included_dictionary_ids,
+                tags=[] if tags is None else tags,
+                included_dictionary_ids=[] if included_dictionary_ids is None else included_dictionary_ids,
                 default_token_budget=default_token_budget,
             )
         except ValueError as exc:
@@ -1267,6 +1267,23 @@ class ChatDictionaryService:
         except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Error fetching dictionary: {e}")
             raise CharactersRAGDBError(f"Error fetching dictionary: {e}") from e
+
+    def get_dictionary_with_entry_count(self, dictionary_id: int) -> Optional[dict[str, Any]]:
+        """Read live dictionary metadata and its complete entry count in one snapshot."""
+        try:
+            with self._connection() as conn:
+                row = conn.execute(
+                    """
+                    SELECT d.*, (SELECT COUNT(*) FROM dictionary_entries e
+                                 WHERE e.dictionary_id = d.id) AS entry_count
+                    FROM chat_dictionaries d
+                    WHERE d.id = ? AND d.deleted = ?
+                    """,
+                    (dictionary_id, False),
+                ).fetchone()
+                return self._normalize_dictionary_row(dict(row)) if row else None
+        except _CHAT_DICTIONARY_NONCRITICAL_EXCEPTIONS as e:
+            raise CharactersRAGDBError(f"Error fetching dictionary with entry count: {e}") from e
 
     def list_dictionaries(self, include_inactive: bool = False) -> list[dict[str, Any]]:
         """
@@ -3574,7 +3591,7 @@ class ChatDictionaryService:
                         """
                         SELECT
                             COUNT(*) as total_dictionaries,
-                            SUM(CASE WHEN is_active AND NOT deleted THEN 1 ELSE 0 END) as active_dictionaries
+                            COUNT(CASE WHEN is_active THEN 1 END) as active_dictionaries
                         FROM chat_dictionaries
                         WHERE deleted = ?
                         """,
@@ -3592,11 +3609,14 @@ class ChatDictionaryService:
                         """
                         SELECT
                             COUNT(*) as total_entries,
-                            SUM(CASE WHEN COALESCE(is_regex, FALSE) THEN 1 ELSE 0 END) as regex_entries,
-                            SUM(CASE WHEN NOT COALESCE(is_regex, FALSE) THEN 1 ELSE 0 END) as literal_entries,
-                            SUM(CASE WHEN probability IS NOT NULL AND probability < 1.0 THEN 1 ELSE 0 END) as probabilistic_entries
-                        FROM dictionary_entries
+                            COUNT(CASE WHEN COALESCE(is_regex, FALSE) THEN 1 END) as regex_entries,
+                            COUNT(CASE WHEN NOT COALESCE(is_regex, FALSE) THEN 1 END) as literal_entries,
+                            COUNT(CASE WHEN probability < 1.0 THEN 1 END) as probabilistic_entries
+                        FROM dictionary_entries e
+                        JOIN chat_dictionaries d ON d.id = e.dictionary_id
+                        WHERE d.deleted = ?
                         """,
+                        (False,),
                     ).fetchone()
                     if isinstance(row2, dict):
                         total_entries = int(row2.get("total_entries", 0))
@@ -3624,9 +3644,9 @@ class ChatDictionaryService:
                         """
                         SELECT
                             COUNT(*) AS total_entries,
-                            SUM(CASE WHEN COALESCE(is_regex, FALSE) THEN 1 ELSE 0 END) AS regex_entries,
-                            SUM(CASE WHEN NOT COALESCE(is_regex, FALSE) THEN 1 ELSE 0 END) AS literal_entries,
-                            SUM(CASE WHEN probability IS NOT NULL AND probability < 1.0 THEN 1 ELSE 0 END) AS probabilistic_entries
+                            COUNT(CASE WHEN COALESCE(is_regex, FALSE) THEN 1 END) AS regex_entries,
+                            COUNT(CASE WHEN NOT COALESCE(is_regex, FALSE) THEN 1 END) AS literal_entries,
+                            COUNT(CASE WHEN probability < 1.0 THEN 1 END) AS probabilistic_entries
                         FROM dictionary_entries
                         WHERE dictionary_id = ?
                         """,

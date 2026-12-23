@@ -11,6 +11,8 @@ from typing import Any
 
 from loguru import logger
 
+from tldw_Server_API.app.core.Audio.pipeline_jobs import AUDIO_PIPELINE_JOB_TYPES
+from tldw_Server_API.app.core.DB_Management.jobs_queue_stats_repository import JobsQueueStatsRepository
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.Usage.audio_quota import (
     can_start_job,
@@ -116,66 +118,32 @@ async def hand_off(
     worker_id: str,
     result: dict[str, Any] | None = None,
 ) -> _StageFailure | None:
-    """Queue the next stage, then complete this one with ``result``. Return the failure to record, or None.
-
-    The next stage is queued first, so a failed hand-off fails this stage instead of completing it with nothing
-    after it. The key makes a re-run stage reuse the next stage it already queued, which also makes a repeated
-    enqueue safe. The next stage continues this job, so it is exempt from the per-user fair-share limit and the
-    submit quotas, and it keeps the pipeline's batch_group. If this stage was cancelled while it ran, the stage
-    just queued is cancelled too, so the pipeline stops here.
-
-    Once the next stage is queued, a transient error completing this one is retried in place, and an error
-    checking for a cancel is logged, so neither runs this stage again.
-    """
+    """Publish the next stage and complete this live attempt in one Jobs transaction."""
     next_queue = _next_stage_queue(next_type)
     for delay in (*_ENQUEUE_RETRY_DELAYS, None):
         try:
-            next_job = jm.create_job(
-                domain=DOMAIN,
+            await asyncio.to_thread(
+                jm.complete_audio_stage,
+                job,
+                worker_id=worker_id,
+                next_type=next_type,
                 queue=next_queue,
-                job_type=next_type,
                 payload=payload,
-                owner_user_id=str(job.get("owner_user_id")),
-                batch_group=job.get("batch_group"),
-                priority=5,
-                idempotency_key=f"audio-stage:{job['id']}:{next_type}",
-                fair_share_exempt=True,
-                quota_exempt=True,
+                result=result,
             )
-            break
-        except (TypeError, ValueError) as e:
-            # A refusal (a payload over JOBS_MAX_JSON_BYTES or not JSON, a queue or job type that is not allowed,
-            # a JOBS_SECRET_REJECT match) repeats every time: fail now instead of running the stage again.
-            # The log names only the error type; the job row's error keeps the detail.
-            logger.warning("Audio job {}: could not queue {} ({})", job["id"], next_type, type(e).__name__)
+            return None
+        except (TypeError, ValueError) as exc:
+            logger.warning("Audio job {}: could not queue {} ({})", job["id"], next_type, type(exc).__name__)
             return _StageFailure(
-                f"could not queue {next_type}: {e}", failure_code="next_stage_enqueue_failed", retryable=False
+                f"could not queue {next_type}: {exc}", failure_code="next_stage_enqueue_failed", retryable=False
             )
-        except Exception as e:  # noqa: BLE001 - any other error may pass when the enqueue alone is retried
-            logger.warning("Audio job {}: could not queue {} ({})", job["id"], next_type, type(e).__name__)
+        except Exception as exc:  # noqa: BLE001 - ambiguous commits replay by the accepted attempt
+            logger.warning("Audio job {}: handoff to {} failed ({})", job["id"], next_type, type(exc).__name__)
             if delay is None:
                 return _StageFailure(
-                    f"could not queue {next_type}: {e}", failure_code="next_stage_enqueue_failed", retryable=True
+                    f"could not queue {next_type}: {exc}", failure_code="next_stage_enqueue_failed", retryable=True
                 )
             await asyncio.sleep(delay)
-    lease_id = str(job.get("lease_id"))
-    for delay in (*_ENQUEUE_RETRY_DELAYS, None):
-        try:
-            completed = jm.complete_job(
-                int(job["id"]), result=result, worker_id=worker_id, lease_id=lease_id, completion_token=lease_id
-            )
-            break
-        except Exception as e:  # noqa: BLE001 - the completion token makes a repeated complete safe
-            logger.warning("Audio job {}: could not complete it ({})", job["id"], type(e).__name__)
-            if delay is None:
-                raise
-            await asyncio.sleep(delay)
-    if not completed:
-        try:
-            if (jm.get_job(int(job["id"])) or {}).get("status") == "cancelled":
-                jm.cancel_job(int(next_job["id"]), reason="pipeline_cancelled")
-        except Exception as e:  # noqa: BLE001 - this stage is over; raising would only run it again
-            logger.warning("Audio job {}: could not check for a cancel ({})", job["id"], type(e).__name__)
     return None
 
 
@@ -256,7 +224,7 @@ def _processing_counts_by_owner(jm: JobManager, owners: list[Any]) -> dict[str, 
     try:
         conn_pc = jm._connect()
         if jm.backend == "postgres":
-            with jm._pg_cursor(conn_pc) as cur_pc:  # type: ignore[attr-defined]
+            with jm._pg_cursor(conn_pc) as cur_pc:  # The PostgreSQL jobs backend exposes a managed cursor.
                 ph = ",".join(["%s"] * len(unique_owners))
                 cur_pc.execute(
                     f"SELECT owner_user_id, COUNT(*) AS c FROM jobs WHERE domain=%s AND status='processing' AND owner_user_id IN ({ph}) GROUP BY owner_user_id",  # nosec B608 - placeholders only
@@ -286,26 +254,9 @@ def _processing_counts_by_owner(jm: JobManager, owners: list[Any]) -> dict[str, 
 
 def _queued_owners_with_processing_counts(jm: JobManager) -> tuple[list[Any], dict[str, int]]:
     """Fetch queued audio job owners and their processing counts synchronously for thread offload."""
-    conn = jm._connect()
-    try:
-        if jm.backend == "postgres":
-            with jm._pg_cursor(conn) as cur:  # type: ignore[attr-defined]
-                cur.execute(
-                    "SELECT owner_user_id FROM jobs WHERE domain=%s AND queue=%s AND status='queued' AND owner_user_id IS NOT NULL "
-                    "ORDER BY priority ASC, COALESCE(available_at, created_at) ASC, created_at ASC LIMIT 50",
-                    (DOMAIN, "default"),
-                )
-                rows = cur.fetchall() or []
-                owners = [r["owner_user_id"] for r in rows if r and r.get("owner_user_id")]
-        else:
-            rows = conn.execute(
-                "SELECT owner_user_id FROM jobs WHERE domain=? AND queue=? AND status='queued' AND owner_user_id IS NOT NULL "
-                "ORDER BY priority ASC, COALESCE(available_at, created_at) ASC, created_at ASC LIMIT 50",
-                (DOMAIN, "default"),
-            ).fetchall() or []
-            owners = [r[0] for r in rows if r and r[0] is not None]
-    finally:
-        conn.close()
+    owners = JobsQueueStatsRepository(jm).queued_owners_for_types(
+        domain=DOMAIN, queue="default", job_types=AUDIO_PIPELINE_JOB_TYPES
+    )
     # Per-owner processing counts in ONE aggregate query (was
     # one COUNT on a fresh connection per candidate).
     return owners, _processing_counts_by_owner(jm, owners)
@@ -377,12 +328,18 @@ async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None
                             owner_candidate = cand
                             break
                     if owner_candidate is not None:
-                        job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id, owner_user_id=str(owner_candidate))
+                        job = await asyncio.to_thread(
+                            jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds,
+                            worker_id=worker_id, job_types=AUDIO_PIPELINE_JOB_TYPES, owner_user_id=str(owner_candidate),
+                        )
             except (OSError, RuntimeError, TypeError, ValueError) as e:
                 logger.warning(f"Owner-aware acquisition failed; falling back to default acquisition: {e}")
                 job = None
             if not job:
-                job = await asyncio.to_thread(jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds, worker_id=worker_id)
+                job = await asyncio.to_thread(
+                    jm.acquire_next_job, domain=DOMAIN, queue="default", lease_seconds=lease_seconds,
+                    worker_id=worker_id, job_types=AUDIO_PIPELINE_JOB_TYPES,
+                )
             if not job:
                 await asyncio.sleep(poll_sleep)
                 continue
@@ -519,7 +476,7 @@ async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None
                     from tldw_Server_API.app.core.Ingestion_Media_Processing.Audio.Audio_Transcription_Lib import (
                         convert_to_wav,
                     )
-                    out_path = await asyncio.to_thread(convert_to_wav, path, 0, False)
+                    out_path = await asyncio.to_thread(convert_to_wav, path, offset=0, overwrite=False)
                     updated_payload["wav_path"] = out_path
                     next_type = "audio_transcribe"
                 elif jtype == "audio_transcribe":
@@ -662,11 +619,10 @@ async def run_audio_jobs_worker(stop_event: asyncio.Event | None = None) -> None
 
 async def main() -> None:
     """Load the provider-override store, then take jobs: every LLM call refuses until it is loaded (TASK-15581)."""
+    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
     from tldw_Server_API.app.core.Provider_Credentials.llm_provider_overrides import standalone_llm_provider_overrides
 
-    from tldw_Server_API.app.core.Moderation.gateway_hooks import register_moderation_gateway_hooks
-
-    register_moderation_gateway_hooks()
+    await asyncio.to_thread(register_moderation_gateway_hooks, worker=True)
     async with standalone_llm_provider_overrides():
         await run_audio_jobs_worker()
 

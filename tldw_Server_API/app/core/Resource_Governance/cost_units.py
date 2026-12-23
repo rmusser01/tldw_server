@@ -18,6 +18,7 @@ budgets are only enforced by callers that explicitly consult these helpers.
 import math
 import os
 from datetime import datetime, timezone
+from uuid import uuid4
 
 from loguru import logger
 
@@ -95,17 +96,20 @@ async def record_cost_units_for_entity(
         requests: Requests consumed (generic fallback).
         op_id: Optional idempotency key. When provided, repeated calls with the
             same op_id for the same day/entity/category are ignored by the
-            ledger. When omitted, a best-effort op_id is derived from scope,
-            value, and timestamp.
+            ledger. Omit the key for an independent event. For a retry,
+            supply the original key and occurrence timestamp.
         occurred_at: Optional timestamp; defaults to now() in UTC.
 
     Returns:
-        int: The computed cost units for this operation (0 when no units were
-        recorded or when the ledger could not be initialized).
+        int: Units newly inserted. A duplicate, zero usage, or an unavailable
+        ledger returns zero.
     """
     units = compute_cost_units(tokens=tokens, minutes=minutes, requests=requests)
     if units <= 0:
         return 0
+
+    ts = occurred_at or datetime.now(timezone.utc)
+    oid = op_id or f"cost-units:{uuid4().hex}"
 
     # Lazily initialize the shared ledger via the DAL; failures are logged but
     # never break callers.
@@ -116,9 +120,6 @@ async def record_cost_units_for_entity(
         logger.debug(f"CostUnits: failed to initialize ResourceDailyLedger: {exc}")
         return 0
 
-    ts = occurred_at or datetime.now(timezone.utc)
-    oid = op_id or f"cost-units:{entity_scope}:{entity_value}:{int(ts.timestamp())}"
-
     entry = LedgerEntry(  # type: ignore[call-arg]
         entity_scope=entity_scope,
         entity_value=str(entity_value),
@@ -128,11 +129,11 @@ async def record_cost_units_for_entity(
         occurred_at=ts,
     )
     try:
-        await ledger.add(entry)
+        inserted = await ledger.add(entry)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug(f"CostUnits: ledger.add failed for entity={entity_scope}:{entity_value}: {exc}")
         return 0
-    return units
+    return units if inserted else 0
 
 
 async def remaining_daily_cost_units(

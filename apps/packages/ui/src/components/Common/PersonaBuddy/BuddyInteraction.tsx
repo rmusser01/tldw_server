@@ -53,6 +53,7 @@ export const BuddyInteraction = ({
   onSelectConversation,
   onAttentionChange,
   onVisualStateChange,
+  onBuddyBusyChange,
   draftState,
   conversationPages = 1
 }: {
@@ -64,6 +65,7 @@ export const BuddyInteraction = ({
   onSelectConversation?: (id: string) => void
   onAttentionChange?: (count: number) => void
   onVisualStateChange?: (state: PersonaVisualStateId) => void
+  onBuddyBusyChange?: (busy: boolean) => void
   draftState?: BuddyDraftState
   conversationPages?: number
 }) => {
@@ -453,6 +455,8 @@ export const BuddyInteraction = ({
     (turn) => turn.status === "queued" || turn.status === "running"
   )
   React.useEffect(() => {
+    // Only main chat thinking may defer a cue. A Buddy turn owns the artwork.
+    onBuddyBusyChange?.(sending || pending.length > 0)
     onVisualStateChange?.(
       error || loadError
         ? "error"
@@ -471,6 +475,8 @@ export const BuddyInteraction = ({
     isListening,
     pending.length,
     mainChatThinking,
+    sending,
+    onBuddyBusyChange,
     onVisualStateChange
   ])
   return (

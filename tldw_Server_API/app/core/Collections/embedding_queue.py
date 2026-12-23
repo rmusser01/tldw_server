@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import contextlib
 import os
 from typing import Any
 
 from loguru import logger
 
 from tldw_Server_API.app.core.Embeddings import redis_pipeline
+from tldw_Server_API.app.core.Embeddings.content_payload import collection_item_payload
 from tldw_Server_API.app.core.Jobs.manager import JobManager
 from tldw_Server_API.app.core.testing import is_test_mode
 from tldw_Server_API.app.core.Collections.utils import truncate_text_hard
@@ -89,13 +89,7 @@ async def enqueue_embeddings_job_for_item(
             payload_metadata["content_truncated"] = True
             payload_metadata["content_char_count"] = original_len
             payload_metadata["content_max_chars"] = EMBEDDING_JOB_CONTENT_MAX_CHARS
-        payload = {
-            "item_id": int(item_id),
-            "content": bounded_text,
-            "metadata": payload_metadata,
-            "current_stage": "content",
-            "request_source": "collections",
-        }
+        payload = collection_item_payload(item_id, bounded_text, payload_metadata)
         root_job = jm.create_job(
             domain="embeddings",
             queue=root_queue,
@@ -118,13 +112,7 @@ async def enqueue_embeddings_job_for_item(
                 require_redis=not redis_pipeline.allow_stub(),
             )
         except Exception:
-            with contextlib.suppress(Exception):
-                jm.fail_job(
-                    int(root_job["id"]),
-                    error="Failed to enqueue content embeddings job to Redis",
-                    retryable=False,
-                    enforce=False,
-                )
+            redis_pipeline.fail_dispatch_root(jm, root_job, "Failed to enqueue content embeddings job to Redis")
             raise
     except Exception as exc:
         logger.debug(f"Embedding job enqueue failed for item {item_id}: {exc}")

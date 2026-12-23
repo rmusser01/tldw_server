@@ -146,7 +146,7 @@ def report_execution_failure_background(
     try:
         metadata = FailureMetadata(metadata.operation, metadata.phase, metadata.input_chars)
         if not _claim(error, metadata, scope):
-            return
+            return None
 
         def run() -> None:
             try:
@@ -168,7 +168,7 @@ def report_execution_failure_background(
                     raise
         if busy:
             _reporter_failure()
-            return
+            return None
         return thread
     except Exception:  # noqa: BLE001 - preserve the original execution error.
         _reporter_failure()

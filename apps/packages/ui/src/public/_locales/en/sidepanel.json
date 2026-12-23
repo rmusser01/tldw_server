@@ -203,6 +203,9 @@
   "composer_documentPreflightFailed": {
     "message": "Document preflight failed. Try again or remove the file."
   },
+  "composer_fileReadRetry": {
+    "message": "Choose the file again to retry."
+  },
   "notification_ingestSent": {
     "message": "Sent to tldw server"
   },
@@ -471,19 +474,19 @@
     "message": "Close chat tab"
   },
   "controlRow_toolChoiceLabel": {
-    "message": "Tool choice"
+    "message": "When to use tools"
   },
   "controlRow_toolChoiceAuto": {
     "message": "Auto"
   },
   "controlRow_toolChoiceRequired": {
-    "message": "Required"
+    "message": "Always"
   },
   "controlRow_toolChoiceNone": {
-    "message": "None"
+    "message": "Off"
   },
   "controlRow_mcpToolsLabel": {
-    "message": "MCP tools"
+    "message": "Tools on your server"
   },
   "controlRow_mcpToolsLoading": {
     "message": "Loading tools..."
@@ -1960,7 +1963,7 @@
     "conversation": "Conversation",
     "chooseConversation": "Choose a conversation",
     "moreConversations": "Load more conversations",
-    "noConversations": "Start a conversation in Console, then return here to attach your avatar. Workspace attachments can be selected before conversations exist.",
+    "noConversations": "Start a chat, then return here to attach your avatar. You can choose Workspace to attach it before starting a chat.",
     "conversationPersona": "The conversation keeps its current Persona. Use conversation settings to change its identity or behavior.",
     "chooseWorkspace": "Choose a workspace",
     "defaultPersona": "Default Persona for new conversations",

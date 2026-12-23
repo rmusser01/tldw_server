@@ -115,23 +115,44 @@ def exhaust_parent(case: RecoveryCase) -> dict[str, Any]:
     return failed
 
 
-def test_missing_parent_id_recovers_original_partial_batch(case: RecoveryCase) -> None:
-    """A nonempty stale ID must not finalize a receipt with no live parent."""
-    case.service.repo.update_batch(case.batch_id, {"job_batch_id": "999999"})
+@pytest.mark.parametrize("parent_link", ("missing", "other-owner"))
+def test_unavailable_parent_recovers_original_partial_batch(case: RecoveryCase, parent_link: str) -> None:
+    """Replace an unavailable link with an owned parent and preserve the original fanout."""
+    payload = {"pack_id": case.pack_id, "batch_id": case.batch_id, "user_id": 42}
+    linked_id = 999999
+    foreign_parent = None
+    if parent_link == "other-owner":
+        row = case.jobs.create_job(
+            domain="vn_assets",
+            queue="default",
+            job_type="vn_asset_enqueue_batch",
+            owner_user_id="43",
+            payload=payload,
+            idempotency_key=f"vn_assets:user:42:pack:{case.pack_id}:batch:{case.batch_id}:enqueue",
+        )
+        linked_id = row["id"]
+        foreign_parent = case.jobs.get_job(linked_id, owner_user_id="43")
+        assert foreign_parent is not None
+
+    case.service.repo.update_batch(case.batch_id, {"job_batch_id": str(linked_id)})
     recipes = case.service.repo.list_batch_recipes(case.batch_id)
     recovered = case.replay()
     parent = case.jobs.get_job(int(recovered["job_batch_id"]), owner_user_id="42")
-    assert parent is not None
+    assert parent is not None and parent["id"] != linked_id
     assert parent["status"] == "queued"
-    assert parent["payload"] == {"pack_id": case.pack_id, "batch_id": case.batch_id, "user_id": 42}
+    assert parent["payload"] == payload
     assert recovered["batch_id"] == case.batch_id
     assert recovered["enqueue_error"] is None
+    assert case.replay() == recovered
     assert case.service.repo.list_batch_recipes(case.batch_id) == recipes
+
     worker = VNAssetGenerationWorker(repo=case.service.repo, jobs_manager=case.jobs)
     worker.handle_enqueue_batch(parent["payload"])
     children = case.jobs.list_jobs(domain="vn_assets", job_type="vn_asset_generate_variant")
     assert len(children) == 2
     assert case.child_id in {child["id"] for child in children}
+    if foreign_parent is not None:
+        assert case.jobs.get_job(linked_id, owner_user_id="43") == foreign_parent
 
 
 def test_exhausted_parent_recovers_same_identity_and_original_fanout(case: RecoveryCase) -> None:
@@ -189,16 +210,16 @@ def test_failed_recovery_keeps_receipt_pending(
     assert case.service.repo.get_batch(case.batch_id)["job_batch_id"] == expected_id
 
 
-@pytest.mark.parametrize("mismatch", ("owner", "domain", "queue", "type", "payload", "key"))
+@pytest.mark.parametrize("mismatch", ("domain", "queue", "type", "payload", "key"))
 def test_parent_identity_mismatch_never_admits_recovery(case: RecoveryCase, mismatch: str) -> None:
-    """A linked foreign or misrouted row is never retried as this batch's parent."""
+    """An owned row with mismatched metadata cannot authorize a replay."""
     facts: dict[str, Any] = {
         "domain": "vn_assets", "queue": "default", "job_type": "vn_asset_enqueue_batch",
         "owner_user_id": "42", "payload": {"pack_id": case.pack_id, "batch_id": case.batch_id, "user_id": 42},
         "idempotency_key": f"vn_assets:user:42:pack:{case.pack_id}:batch:{case.batch_id}:enqueue",
     }
     field, value = {
-        "owner": ("owner_user_id", "43"), "domain": ("domain", "other"),
+        "domain": ("domain", "other"),
         "queue": ("queue", "generation"), "type": ("job_type", "vn_asset_generate_variant"),
         "payload": ("payload", {"pack_id": case.pack_id, "batch_id": case.batch_id + 1, "user_id": 42}),
         "key": ("idempotency_key", "unrelated"),

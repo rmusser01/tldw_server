@@ -5,8 +5,11 @@
 #
 #######################################################################################################################
 import asyncio
+import hashlib
+import json
 import time
-from typing import Any, Callable, Optional
+from collections.abc import Awaitable, Callable
+from typing import Any, Optional
 from urllib.parse import urljoin
 
 from loguru import logger
@@ -27,11 +30,13 @@ from tldw_Server_API.app.core.Persona.connections import (
 )
 
 from .intent_parser import IntentParser, get_intent_parser
+from .llm import VoiceProviderError, chat_messages, request_reply
 from .registry import VoiceCommandRegistry, get_voice_command_registry
 from .schemas import (
     ActionResult,
     ActionType,
     ParsedIntent,
+    VoiceCommand,
     VoiceIntent,
     VoiceSessionContext,
     VoiceSessionState,
@@ -39,8 +44,20 @@ from .schemas import (
 from .session import VoiceSessionManager, get_voice_session_manager
 from .workflow_handler import VoiceWorkflowHandler, get_voice_workflow_handler
 
+_ActionHandler = Callable[[VoiceIntent, VoiceSessionContext], Awaitable[ActionResult]]
+
 _PERSONA_CONNECTION_MEMORY_TYPE = "persona_connection"
 _EXTERNAL_ACTION_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"}
+
+
+def _provider_failure(exc: VoiceProviderError) -> ActionResult:
+    """Report only the public code and message."""
+    return ActionResult(
+        success=False,
+        action_type=ActionType.LLM_CHAT,
+        response_text=str(exc),
+        error_message=exc.code,
+    )
 
 
 def _build_external_payload(
@@ -95,14 +112,15 @@ async def _close_response(response: Any) -> None:
 
 
 async def _persist_session(
-    db: Any, session: VoiceSessionContext, event: dict[str, Any] | None = None
+    db: Any, session: VoiceSessionContext, event: dict[str, Any] | None = None,
+    *, expected_activity: str | None = None,
 ) -> bool:
     """Save the session before attempting its optional analytics event."""
     from .db_helpers import record_voice_command_event, save_voice_session
 
     @chacha_operation()
     def write() -> None:
-        save_voice_session(db, snapshot)
+        save_voice_session(db, snapshot, expected_activity=expected_activity)
         if event is not None:
             try:
                 record_voice_command_event(db, **event)
@@ -117,6 +135,22 @@ async def _persist_session(
         logger.error("Failed to save voice session ({})", type(exc).__name__)
         return False
     return True
+
+
+async def _discard_stored_confirmation(db: Any, session: VoiceSessionContext, pending: VoiceIntent) -> None:
+    """Keep a rejected approval from returning on reconnect without saving the whole session."""
+    try:
+        await run_quiescent_operation(
+            asyncio.to_thread(
+                chacha_operation()(db.discard_voice_confirmation),
+                session.session_id,
+                session.user_id,
+                pending.model_dump(mode="json"),
+                list(session.conversation_history),
+            )
+        )
+    except Exception as exc:
+        logger.warning("Could not discard the stored voice confirmation ({})", type(exc).__name__)
 
 
 class VoiceCommandRouter:
@@ -152,7 +186,7 @@ class VoiceCommandRouter:
         self.workflow_handler = workflow_handler or get_voice_workflow_handler()
 
         # Custom action handlers
-        self._custom_handlers: dict[str, Callable] = {}
+        self._custom_handlers: dict[str, _ActionHandler] = {}
         self._register_builtin_handlers()
 
     def _register_builtin_handlers(self) -> None:
@@ -169,7 +203,7 @@ class VoiceCommandRouter:
     def register_custom_handler(
         self,
         action_name: str,
-        handler: Callable,
+        handler: _ActionHandler,
     ) -> None:
         """
         Register a custom action handler.
@@ -208,10 +242,17 @@ class VoiceCommandRouter:
         # Ensure session cleanup loop is running
         await self.session_manager.start()
 
-        # Get or create session
-        session, created = await self.session_manager.get_or_create_session(
-            session_id, user_id, metadata
-        )
+        try:
+            session, created = await self.session_manager.get_or_create_session(
+                session_id, user_id, metadata, db=db
+            )
+        except Exception as exc:
+            logger.warning("Failed to load voice session ({})", type(exc).__name__)
+            return ActionResult(
+                success=False, action_type=ActionType.CUSTOM,
+                response_text="I couldn't load this voice session. The command was not run.",
+                error_message="Voice session unavailable.",
+            ), session_id or ""
 
         if db and created and not await _persist_session(db, session):
             await self.session_manager.end_session(session.session_id)
@@ -223,6 +264,7 @@ class VoiceCommandRouter:
 
         # Refresh registry from DB when available
         if db:
+            pending = session.pending_intent
             try:
                 self.registry.load_defaults()
                 commands = await asyncio.to_thread(
@@ -235,11 +277,37 @@ class VoiceCommandRouter:
                 self.registry.apply_user_commands(user_id, commands, persona_id=persona_id)
             except Exception as e:
                 logger.warning(f"Failed to refresh voice commands from DB: {e}")
+                if pending is not None:
+                    if session.pending_intent is pending:
+                        await self.session_manager.set_pending_intent(session.session_id, None)
+                        await _discard_stored_confirmation(db, session, pending)
+                    return ActionResult(
+                        success=False,
+                        action_type=ActionType.CUSTOM,
+                        response_text="I couldn't verify the pending command. Please ask again.",
+                        error_message="Voice command refresh failed",
+                    ), session.session_id
 
         parsed: Optional[ParsedIntent] = None
+        claimed = False
+        expected_activity = session.last_activity.isoformat()
+
+        async def claim() -> None:
+            """Record ownership inside the drained operation even if the caller is cancelled."""
+            nonlocal claimed
+            claimed = await self.session_manager.claim_turn(session, db, expected_activity)
 
         try:
             previous_state = session.state
+            if db:
+                await run_quiescent_operation(claim())
+            if db and not claimed:
+                return ActionResult(
+                    success=False, action_type=ActionType.CUSTOM,
+                    response_text="This session is busy or changed. The command was not run.",
+                    error_message="Voice session conflict.",
+                ), session.session_id
+
             # Update session state
             await self.session_manager.update_state(
                 session.session_id, VoiceSessionState.PROCESSING
@@ -247,7 +315,7 @@ class VoiceCommandRouter:
 
             # Add user turn to history
             await self.session_manager.add_turn(
-                session.session_id, "user", text
+                session.session_id, "user", text, {"persona_id": persona_id}
             )
 
             # Build context for parser
@@ -257,32 +325,36 @@ class VoiceCommandRouter:
                 "last_action_result": session.last_action_result,
             }
 
-            # Parse intent
-            parsed = await self.parser.parse(
-                text,
-                user_id,
-                context,
-                persona_id=persona_id,
-            )
-            logger.debug(
-                f"Parsed intent: {parsed.intent.action_type} "
-                f"(method={parsed.match_method}, confidence={parsed.intent.confidence:.2f})"
-            )
-
-            # Execute action
-            result = await self._execute_intent(
-                parsed.intent,
-                session,
-                db=db,
-                persona_id=persona_id,
-            )
+            try:
+                parsed = await self.parser.parse(text, user_id, context, persona_id=persona_id)
+            except VoiceProviderError as exc:
+                # Record a failed fallback through the normal session and analytics path.
+                parsed = ParsedIntent(
+                    intent=VoiceIntent(action_type=ActionType.LLM_CHAT, raw_text=text),
+                    match_method="llm",
+                )
+                result = _provider_failure(exc)
+            else:
+                logger.debug(
+                    f"Parsed intent: {parsed.intent.action_type} "
+                    f"(method={parsed.match_method}, confidence={parsed.intent.confidence:.2f})"
+                )
+                result = await self._execute_intent(parsed.intent, session, db=db, persona_id=persona_id)
 
             # Add assistant response to history
             await self.session_manager.add_turn(
                 session.session_id,
                 "assistant",
                 result.response_text,
-                {"action_type": result.action_type.value, "success": result.success},
+                {
+                    "action_type": result.action_type.value,
+                    "success": result.success,
+                    "persona_id": persona_id,
+                    "conversation": (
+                        result.success and parsed.intent.action_type == ActionType.LLM_CHAT
+                        and parsed.intent.command_id is None
+                    ),
+                },
             )
 
             # Store action result
@@ -339,7 +411,7 @@ class VoiceCommandRouter:
                     }
                 except Exception as exc:
                     logger.warning("Failed to prepare voice analytics ({})", type(exc).__name__)
-                if not await _persist_session(db, session, event):
+                if not await _persist_session(db, session, event, expected_activity=expected_activity):
                     result = result.model_copy(update={
                         "success": False,
                         "response_text": f"{result.response_text} I couldn't save this voice session.",
@@ -348,8 +420,24 @@ class VoiceCommandRouter:
 
             return result, session.session_id
 
+        except asyncio.CancelledError:
+            if claimed:
+                try:
+                    await run_quiescent_operation(
+                        self.session_manager.release_cancelled_turn(session, db, expected_activity)
+                    )
+                except Exception as exc:  # noqa: BLE001 - preserve cancellation if storage went offline
+                    logger.warning("Could not release cancelled voice turn ({})", type(exc).__name__)
+            raise
         except Exception as e:
             logger.error(f"Error processing voice command: {e}")
+            if claimed:
+                try:
+                    await run_quiescent_operation(
+                        self.session_manager.release_cancelled_turn(session, db, expected_activity)
+                    )
+                except Exception as exc:  # noqa: BLE001 - preserve error response if storage went offline
+                    logger.warning("Could not release failed voice turn ({})", type(exc).__name__)
             await self.session_manager.update_state(
                 session.session_id, VoiceSessionState.ERROR
             )
@@ -404,8 +492,6 @@ class VoiceCommandRouter:
 
         Returns a list of step dicts, each with keys: name, passed, message, details.
         """
-        from .schemas import ActionType  # already imported at module level, but explicit
-
         steps: list[dict[str, Any]] = []
 
         # ---- Step 1: config_schema -- basic structural checks ----
@@ -661,6 +747,17 @@ class VoiceCommandRouter:
             "details": {"available_handlers": sorted(self._custom_handlers.keys())},
         }
 
+    def _confirmation_key(self, intent: VoiceIntent, user_id: int, persona_id: str | None) -> str | None:
+        """Bind a pending approval to the current scoped command without storing a database handle."""
+        command = (
+            self.registry.get_command(intent.command_id, user_id, persona_id=persona_id) if intent.command_id else None
+        )
+        if intent.command_id and (not command or not command.enabled):
+            return None
+        revision = command.model_dump(mode="json") if command else None
+        context = json.dumps([user_id, persona_id, revision], sort_keys=True)
+        return hashlib.sha256(context.encode()).hexdigest()
+
     async def _execute_intent(
         self,
         intent: VoiceIntent,
@@ -673,7 +770,10 @@ class VoiceCommandRouter:
 
         # Check if confirmation is required
         if intent.requires_confirmation and session.state != VoiceSessionState.AWAITING_CONFIRMATION:
-            await self.session_manager.set_pending_intent(session.session_id, intent)
+            pending = intent.model_copy(
+                update={"confirmation_key": self._confirmation_key(intent, session.user_id, persona_id)}
+            )
+            await self.session_manager.set_pending_intent(session.session_id, pending)
             return ActionResult(
                 success=True,
                 action_type=intent.action_type,
@@ -688,7 +788,7 @@ class VoiceCommandRouter:
         elif intent.action_type == ActionType.WORKFLOW:
             return await self._execute_workflow(intent, session)
         elif intent.action_type == ActionType.LLM_CHAT:
-            return await self._execute_llm_chat(intent, session)
+            return await self._execute_llm_chat(intent, session, persona_id=persona_id)
         else:
             return ActionResult(
                 success=False,
@@ -737,7 +837,11 @@ class VoiceCommandRouter:
         action = intent.action_config.get("action", "")
 
         handler = self._custom_handlers.get(action)
+        if handler == self._handle_confirmation:
+            return await self._handle_confirmation(intent, session, db=db, persona_id=persona_id)
         if handler:
+            if handler == self._handle_help:
+                return await self._handle_help(intent, session, persona_id=persona_id)
             return await handler(intent, session)
 
         return ActionResult(
@@ -1142,30 +1246,23 @@ class VoiceCommandRouter:
         self,
         intent: VoiceIntent,
         session: VoiceSessionContext,
+        *,
+        persona_id: str | None = None,
     ) -> ActionResult:
         """Execute a general LLM chat response."""
         message = intent.action_config.get("message", intent.raw_text)
 
         try:
-            from tldw_Server_API.app.core.LLM_Calls.LLM_API_Calls_Unified import chat_api_call_async
-
-            # Build conversation context
-            session.get_context_messages(max_turns=5)
+            # Registered commands supply their own standalone message.
+            history = session.conversation_history if intent.command_id is None else []
+            messages = chat_messages(history, message, persona_id=persona_id, exchanges=2)
 
             # System prompt for voice assistant
             system_prompt = """You are a helpful voice assistant. Keep your responses concise and natural-sounding for speech.
 Avoid using markdown, code blocks, or special formatting.
 Respond conversationally and get straight to the point."""
 
-            response = await chat_api_call_async(
-                input_data=message,
-                custom_prompt=system_prompt,
-                api_endpoint="openai",
-                api_key=None,
-                temp=0.7,
-                max_tokens=150,
-                llm_surface="voice.assistant",
-            )
+            response = await request_reply(messages, system_prompt, temperature=0.7, max_tokens=150)
 
             if not response:
                 response = "I'm not sure how to respond to that."
@@ -1177,6 +1274,8 @@ Respond conversationally and get straight to the point."""
                 response_text=response,
             )
 
+        except VoiceProviderError as exc:
+            return _provider_failure(exc)
         except ImportError:
             return ActionResult(
                 success=False,
@@ -1185,12 +1284,12 @@ Respond conversationally and get straight to the point."""
                 error_message="LLM API not available",
             )
         except Exception as e:
-            logger.error(f"LLM chat failed: {e}")
+            logger.error("LLM chat failed ({})", type(e).__name__)
             return ActionResult(
                 success=False,
                 action_type=ActionType.LLM_CHAT,
                 response_text="I encountered an error generating a response.",
-                error_message=str(e),
+                error_message="LLM request failed",
             )
 
     # Built-in command handlers
@@ -1235,9 +1334,11 @@ Respond conversationally and get straight to the point."""
         self,
         intent: VoiceIntent,
         session: VoiceSessionContext,
+        *,
+        persona_id: str | None = None,
     ) -> ActionResult:
         """Handle help command."""
-        commands = self.registry.get_all_commands(session.user_id)
+        commands = self.registry.get_visible_commands(session.user_id, persona_id)
         command_names = [cmd.name for cmd in commands[:5]]
 
         response = f"You can say things like: {', '.join(command_names)}. You can also ask me general questions."
@@ -1282,8 +1383,11 @@ Respond conversationally and get straight to the point."""
         self,
         intent: VoiceIntent,
         session: VoiceSessionContext,
+        *,
+        db: Any = None,
+        persona_id: str | None = None,
     ) -> ActionResult:
-        """Handle confirmation response."""
+        """Consume a confirmation once and execute only the same live command."""
         confirmed = intent.action_config.get("confirmed", False)
         pending = session.pending_intent
 
@@ -1298,9 +1402,16 @@ Respond conversationally and get straight to the point."""
             )
 
         if confirmed:
-            # Execute the pending intent
-            pending.requires_confirmation = False  # Prevent loop
-            return await self._execute_intent(pending, session)
+            key = self._confirmation_key(pending, session.user_id, persona_id)
+            if key is None or key != pending.confirmation_key:
+                return ActionResult(
+                    success=False,
+                    action_type=pending.action_type,
+                    response_text="That command has changed or is no longer available. Please ask again.",
+                    error_message="Pending command is no longer current",
+                )
+            approved = pending.model_copy(update={"requires_confirmation": False, "confirmation_key": None})
+            return await self._execute_intent(approved, session, db=db, persona_id=persona_id)
         else:
             return ActionResult(
                 success=True,

@@ -5,7 +5,7 @@
  * FastAPI notes endpoints (tldw_Server_API/app/api/v1/endpoints/notes.py):
  * `GET /api/v1/notes/` honours only `limit` (default 100) / `offset`, ignores
  * unknown query params, returns `pagination.total` (never `total_items`) and
- * only inlines keywords when `include_keywords=true`; `PATCH /api/v1/notes/{id}`
+ * only inlines keywords when `include_keywords=true`; `PUT /api/v1/notes/{id}`
  * replaces the note's keyword set.
  *
  * These began as red-first `it.fails` reproductions. NL-01, NL-02 and NL-03
@@ -332,7 +332,7 @@ const installContractServer = (
       if (note && method === "GET") {
         return toNoteResponse(note, true)
       }
-      if (note && method === "PATCH") {
+      if (note && method === "PUT") {
         // The server replaces the keyword set with exactly what was sent.
         if (Array.isArray(request.body?.keywords)) note.keywords = [...request.body.keywords]
         note.version += 1
@@ -463,7 +463,7 @@ describe("NotesManagerPage UX contract reproductions (#3103)", { timeout: 60_000
     })
   })
 
-  // NL-03 (#3103): NotesManagerPage.tsx:1421-1431 PATCHes only the new tags and the server replaces the set (_sync_note_keywords, endpoints/notes.py:1710-1720).
+  // NL-03 (#3103): NotesManagerPage.tsx:1421-1431 PATCHed only the new tags and the server replaces the set (_sync_note_keywords, endpoints/notes.py:1710-1720).
   it("NL-03 (#3103): bulk Assign tags keeps each note's existing tags", async () => {
     const notes = makeServerNotes(3)
     notes[0].keywords = ["a", "b"]
@@ -478,12 +478,12 @@ describe("NotesManagerPage UX contract reproductions (#3103)", { timeout: 60_000
     await waitFor(() => {
       expect(
         mockBgRequest.mock.calls.some(
-          ([request]) => String(request?.method || "").toUpperCase() === "PATCH"
+          ([request]) => String(request?.method || "").toUpperCase() === "PUT"
         )
       ).toBe(true)
     })
     const patchCall = mockBgRequest.mock.calls.find(
-      ([request]) => String(request?.method || "").toUpperCase() === "PATCH"
+      ([request]) => String(request?.method || "").toUpperCase() === "PUT"
     )
     expect(String(patchCall?.[0]?.path || "")).toContain("/api/v1/notes/note-1")
     expect(patchCall?.[0]?.headers).toMatchObject({

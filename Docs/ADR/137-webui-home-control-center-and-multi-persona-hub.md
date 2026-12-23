@@ -4,7 +4,7 @@
 **Date:** 2026-12-04
 **Backfilled from:** not backfilled
 **Decision owner:** User / WebUI architecture session
-**Related task:** [TASK-16074](../../backlog/tasks/task-16074%20-%20Draft-ADR-137-for-WebUI-Home-Control-Center-Multi-Persona-Roster-and-WebUI-Sidepanel-Divergence.md)
+**Related task:** [TASK-16074](https://github.com/rmusser01/tldw_server/blob/dev/backlog/tasks/task-16074%20-%20Draft-ADR-137-for-WebUI-Home-Control-Center-Multi-Persona-Roster-and-WebUI-Sidepanel-Divergence.md)
 **Related work:** `TASK-16074`, `TASK-16033`..`TASK-16039`
 
 ## Decision

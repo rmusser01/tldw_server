@@ -122,20 +122,20 @@ class ChunkExecutionService:
             )
             cached_result: list[str] | None = self.context._cache.get(cache_key)
             if cached_result is not None:
-                with suppress(_CHUNKER_NONCRITICAL_EXCEPTIONS):  # type: ignore[arg-type]
+                with suppress(*_CHUNKER_NONCRITICAL_EXCEPTIONS):
                     self.hooks.increment_counter(
                         "chunker_cache_get_total", labels={"result": "hit", "reason": cache_reason}
                     )
                 self.hooks.get_logger().debug("Returning cached result")
                 return cached_result
             else:
-                with suppress(_CHUNKER_NONCRITICAL_EXCEPTIONS):  # type: ignore[arg-type]
+                with suppress(*_CHUNKER_NONCRITICAL_EXCEPTIONS):
                     self.hooks.increment_counter(
                         "chunker_cache_get_total", labels={"result": "miss", "reason": cache_reason}
                     )
         else:
             # cache disabled or not allowed by policy
-            with suppress(_CHUNKER_NONCRITICAL_EXCEPTIONS):  # type: ignore[arg-type]
+            with suppress(*_CHUNKER_NONCRITICAL_EXCEPTIONS):
                 self.hooks.increment_counter(
                     "chunker_cache_get_total", labels={"result": "skip", "reason": cache_reason}
                 )
@@ -163,20 +163,20 @@ class ChunkExecutionService:
             if self.context._cache is not None and len(chunks) > 0 and cache_allowed and cache_key is not None:
                 try:
                     self.context._cache.put(cache_key, chunks)
-                    with suppress(_CHUNKER_NONCRITICAL_EXCEPTIONS):  # type: ignore[arg-type]
+                    with suppress(*_CHUNKER_NONCRITICAL_EXCEPTIONS):
                         self.hooks.increment_counter(
                             "chunker_cache_put_total",
                             labels={"result": "stored", "reason": cache_reason or "allowed"},
                         )
                 except _CHUNKER_NONCRITICAL_EXCEPTIONS:
                     # Defensive: never fail chunking due to cache policy
-                    with suppress(_CHUNKER_NONCRITICAL_EXCEPTIONS):  # type: ignore[arg-type]
+                    with suppress(*_CHUNKER_NONCRITICAL_EXCEPTIONS):
                         self.hooks.increment_counter(
                             "chunker_cache_put_total",
                             labels={"result": "error", "reason": cache_reason or "allowed"},
                         )
             elif self.context._cache is not None and len(chunks) > 0:
-                with suppress(_CHUNKER_NONCRITICAL_EXCEPTIONS):  # type: ignore[arg-type]
+                with suppress(*_CHUNKER_NONCRITICAL_EXCEPTIONS):
                     self.hooks.increment_counter(
                         "chunker_cache_put_total", labels={"result": "skipped", "reason": cache_reason}
                     )
@@ -283,6 +283,8 @@ class ChunkExecutionService:
                     start_char = max(0, min(start_char, text_len))
                     end_char = max(start_char, min(end_char, text_len))
                     item.text = text[start_char:end_char]
+                    if method == "rolling_summarize":
+                        metadata.word_count = len(item.text.split())
                 except _CHUNKER_NONCRITICAL_EXCEPTIONS:
                     continue
         if getattr(self.context.config, "verbose_logging", False):

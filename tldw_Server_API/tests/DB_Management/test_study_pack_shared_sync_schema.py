@@ -3,6 +3,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -36,9 +37,9 @@ def test_actual_worker_persists_pack_in_each_content_schema(request, tmp_path, m
         with chacha_operation(independent=True):
             note_id = db.add_note(title="Owned synthetic source", content=EVIDENCE)
 
-        async def acquire(owner):
-            assert owner == "2"
-            return db, media
+        async def get_notes(owner):
+            assert owner == 2
+            return db
 
         async def model(self, *, system_prompt, user_prompt):
             assert EVIDENCE in user_prompt
@@ -56,7 +57,8 @@ def test_actual_worker_persists_pack_in_each_content_schema(request, tmp_path, m
                 }
             )
 
-        monkeypatch.setattr(worker, "_get_databases_for_user", acquire)
+        monkeypatch.setattr(worker, "get_chacha_db_for_user_id", get_notes)
+        monkeypatch.setattr(worker, "get_media_db_for_owner", lambda _: media)
         monkeypatch.setattr(
             generation_service, "_resolve_generation_provider_and_model", lambda *_: ("fixture", "fixture", {})
         )
@@ -324,3 +326,96 @@ def test_upgrade_replaces_existing_v71_trigger_bodies(pg_database_config, tmp_pa
         db.close_all_connections()
         media.close_connection()
         backend.get_pool().close_all()
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "postgresql"])
+@pytest.mark.parametrize("previous_numbered", [False, True], ids=["current", "previous-version"])
+def test_receipt_catalog_repair_preserves_reviewed_study_packs(request, tmp_path, monkeypatch, kind, previous_numbered):
+    backend = request.getfixturevalue("pg_restricted_backend") if kind == "postgresql" else None
+    path = tmp_path / "upgrade.db"
+    with monkeypatch.context() as patch:
+        if previous_numbered:
+            if backend:
+                patch.setattr(CharactersRAGDB, "_POSTGRES_SCHEMA_VERSION", 96)
+            else:
+                patch.setattr(CharactersRAGDB, "_CURRENT_SCHEMA_VERSION", 90)
+        db = CharactersRAGDB(path, client_id="2", backend=backend)
+    try:
+        pack, card = _create_graph(db)
+        reviewed = db.flashcard_store.review_flashcard(card, 3)
+        session_id = reviewed["review_session_id"]
+        session = db.flashcard_store.get_flashcard_review_session(session_id)
+        assert session["cards_reviewed"] == 1
+        if not previous_numbered:
+            # Model the previous release's catalog, keeping its current version and existing rows.
+            with db.transaction() as conn:
+                conn.execute("DROP TABLE study_pack_job_receipts")
+        db.close_connection()
+        db = CharactersRAGDB(path, client_id="2", backend=backend)
+        assert db.flashcard_store.get_flashcard_review_session(session_id) == session
+        assert db.flashcard_store.get_study_pack(pack)["title"] == "Synthetic pack"
+        assert db.flashcard_store.list_flashcard_citations(card)[0]["citation_text"] == "Synthetic"
+
+        result = {"pack_id": pack}
+        assert db.flashcard_store.get_study_pack_job_result("2", "id:1") is None
+        assert db.flashcard_store.publish_study_pack_job("2", "id:1", lambda: result) == result
+        assert db.flashcard_store.get_study_pack_job_result("2", "id:1") == result
+    finally:
+        db.close_all_connections()
+
+
+def test_receipt_upgrade_preserves_existing_runtime_dml_grants(pg_database_config, tmp_path):
+    from tldw_Server_API.app.core.DB_Management.chacha.migrations.study_pack_jobs import (
+        postgres_study_pack_job_receipts_ready,
+    )
+    from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import SchemaError
+
+    backend = DatabaseBackendFactory.create_backend(pg_database_config)
+    db = CharactersRAGDB(tmp_path / "notes.db", client_id="2", backend=backend)
+    role = backend.escape_identifier(f"study_pack_runtime_{uuid4().hex}")
+    try:
+        with backend.transaction() as conn:
+            backend.execute(f"CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS", connection=conn)
+            backend.execute(f"GRANT SELECT, INSERT, UPDATE ON study_packs TO {role}", connection=conn)
+            backend.execute("DROP TABLE study_pack_job_receipts", connection=conn)
+            backend.execute(f"SET LOCAL ROLE {role}", connection=conn)
+            with pytest.raises(SchemaError, match="study_packs owner"):
+                postgres_study_pack_job_receipts_ready(db.ctx, conn, repair=True)
+            backend.execute("RESET ROLE", connection=conn)
+            assert postgres_study_pack_job_receipts_ready(db.ctx, conn, repair=True)
+
+            backend.execute(f"SET LOCAL ROLE {role}", connection=conn)
+            assert postgres_study_pack_job_receipts_ready(db.ctx, conn, repair=True)
+            backend.execute("SELECT set_config('app.current_user_id', '2', true)", connection=conn)
+            backend.execute(
+                "INSERT INTO study_pack_job_receipts (client_id, job_key) VALUES ('2', 'id:1')", connection=conn
+            )
+            backend.execute("UPDATE study_pack_job_receipts SET result_json='{}'", connection=conn)
+            assert backend.execute("SELECT result_json FROM study_pack_job_receipts", connection=conn).scalar == "{}"
+            assert not backend.execute(
+                "SELECT has_table_privilege(current_user, 'study_pack_job_receipts', 'DELETE')", connection=conn
+            ).scalar
+            backend.execute("RESET ROLE", connection=conn)
+            backend.execute(f"DROP OWNED BY {role}", connection=conn)
+            backend.execute(f"DROP ROLE {role}", connection=conn)
+    finally:
+        db.close_all_connections()
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "postgresql"])
+def test_reopen_rejects_malformed_receipt_table_without_unique_job_key(request, tmp_path, kind):
+    backend = request.getfixturevalue("pg_restricted_backend") if kind == "postgresql" else None
+    path = tmp_path / "partial.db"
+    db = CharactersRAGDB(path, client_id="2", backend=backend)
+    try:
+        with db.transaction() as conn:
+            if backend:
+                conn.execute("ALTER TABLE study_pack_job_receipts DROP CONSTRAINT study_pack_job_receipts_pkey")
+            else:
+                conn.execute("DROP TABLE study_pack_job_receipts")
+                conn.execute("CREATE TABLE study_pack_job_receipts(client_id TEXT, job_key TEXT, result_json TEXT)")
+        db.close_connection()
+        with pytest.raises(CharactersRAGDBError, match="study_pack_job_receipts schema"):
+            CharactersRAGDB(path, client_id="2", backend=backend)
+    finally:
+        db.close_all_connections()

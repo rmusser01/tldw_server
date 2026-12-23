@@ -32,6 +32,7 @@ Ingestion_Sources manages persistent sync sources that feed Media DB or Notes fr
 - `service.py`: source lifecycle, snapshot records, artifacts, items, and events.
 - `local_directory.py`: filesystem snapshot builder with allowed-root and suffix checks.
 - `archive_snapshot.py`: ZIP/TAR validation, extraction safety, artifact persistence, and retention.
+- `document_metadata.py` projects PDF and EPUB parser results into raw metadata for local and archived files.
 - `git_repository.py`: local and GitHub repository snapshot builder.
 - `diffing.py`: snapshot comparison and archive root normalization.
 - `jobs.py`: `ingestion_sources` sync job creation.
@@ -68,6 +69,14 @@ Ingestion_Sources manages persistent sync sources that feed Media DB or Notes fr
 - Local directory creation is gated by feature flags and access policy. Directory browsing and snapshot building must continue to respect allowed roots and suffix filtering.
 - Archive handling rejects traversal, symlink, encrypted ZIP, and unsafe member cases; keep extraction failures item-scoped where possible so syncs can degrade instead of losing all progress.
 - GitHub access tokens are resolved inside the worker and passed only to Git snapshot helpers. Avoid persisting provider tokens in source metadata or artifacts.
+
+### Scheduled sync cadence
+
+Set `schedule_enabled` and supply a positive integer `schedule.interval_minutes` on creation or PATCH. Sources with no valid interval use `INGESTION_SOURCES_SCHEDULER_SCAN_SEC` (300 seconds by default, at least 30 seconds). The first enabled scan can run immediately. Later slots advance in UTC seconds from the previous scheduled slot. Missed intervals coalesce into one due job. Manual syncs keep their own Jobs identities and leave the scheduled cadence unchanged.
+
+Scanners serialize against the source catalog before reserving a slot and its queue. Jobs owns admission, including exact replay after a lost response or a move to the archive. A queued or running scheduled job holds the next slot. A disable committed before reservation excludes the source. When a disable races an already reserved slot, the worker rechecks source state before claiming work and publishing. On upgrade, the scanner checks the owner's older permanent key across queues and anchors the cadence to its latest creation. Drain older scheduler processes before enabling upgraded replicas.
+
+An unsubmitted reservation retries in its original queue for at least one day or one source interval, whichever is longer. Jobs keeps its receipt for another 30 days and permits later cleanup after the job is archived. After a longer outage the scanner coalesces an expired unsubmitted reservation into the latest due slot.
 
 ### Extension Checklist
 

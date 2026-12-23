@@ -307,6 +307,10 @@ describe("SourcesBulkImport preflight and commit", () => {
   it("retries only failed import entries and preserves recovery scope", async () => {
     mocks.importOpmlMock
       .mockResolvedValueOnce({
+        total: 2,
+        created: 1,
+        skipped: 0,
+        errors: 1,
         items: [
           { status: "created", url: "https://good.example.com/rss.xml" },
           {
@@ -346,6 +350,7 @@ describe("SourcesBulkImport preflight and commit", () => {
 
     await waitFor(() => {
       expect(mocks.importOpmlMock).toHaveBeenCalledTimes(1)
+      expect(mocks.messageWarningMock).toHaveBeenCalledWith("1 created, 0 skipped, 1 errors")
       expect(screen.getByRole("button", { name: "Retry failed only" })).toBeEnabled()
     })
 
@@ -416,7 +421,7 @@ describe("SourcesBulkImport preflight and commit", () => {
 
     const modal = screen.getByTestId("sources-bulk-import-modal")
     expect(modal).toHaveAttribute("data-width", "100vw")
-    expect(modal.getAttribute("data-body-max-height")).toContain("calc(100vh")
+    expect(modal.getAttribute("data-body-max-height")).toContain("calc(100dvh")
 
     const opml = `<?xml version="1.0"?>
 <opml version="2.0">
@@ -434,5 +439,66 @@ describe("SourcesBulkImport preflight and commit", () => {
       expect(screen.getByRole("button", { name: /Import 1 feed/i })).toBeEnabled()
       expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument()
     })
+  })
+
+  it("preserves OPML folder hierarchy when retrying failed feeds and warns when preview exceeds 200 rows", async () => {
+    const folderOutlines = Array.from(
+      { length: 205 },
+      (_, idx) =>
+        `      <outline text="Feed ${idx + 1}" xmlUrl="https://bulk.example.com/rss-${idx + 1}.xml"/>`
+    ).join("\n")
+    const largeOpml = `<?xml version="1.0"?>
+<opml version="2.0">
+  <body>
+    <outline text="Security">
+${folderOutlines}
+    </outline>
+  </body>
+</opml>`
+    mocks.importOpmlMock
+      .mockResolvedValueOnce({
+        total: 205,
+        created: 204,
+        skipped: 0,
+        errors: 1,
+        items: [
+          {
+            status: "error",
+            name: "Feed 1",
+            url: "https://bulk.example.com/rss-1.xml",
+            error: "timeout while fetching"
+          }
+        ]
+      })
+      .mockResolvedValueOnce({
+        items: [{ status: "created", url: "https://bulk.example.com/rss-1.xml" }]
+      })
+
+    render(
+      <SourcesBulkImport
+        open
+        onClose={vi.fn()}
+        groups={[]}
+        tags={[]}
+        defaultGroupId={null}
+        onImported={vi.fn()}
+      />
+    )
+
+    const file = new File([largeOpml], "large.opml", { type: "text/xml" })
+    fireEvent.change(screen.getByTestId("opml-upload-input"), { target: { files: [file] } })
+
+    expect(await screen.findByTestId("opml-preflight-truncation-notice")).toHaveTextContent(
+      /Showing 200 of 205 feeds in preview/i
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: /Import 205 feeds/i }))
+    fireEvent.click(await screen.findByRole("button", { name: "Retry failed only" }))
+
+    await waitFor(() => expect(mocks.importOpmlMock).toHaveBeenCalledTimes(2))
+    const retryFile = mocks.importOpmlMock.mock.calls[1]?.[0] as File
+    const retryText = await retryFile.text()
+    expect(retryText).toContain('<outline text="Security" title="Security">')
+    expect(retryText).toContain("https://bulk.example.com/rss-1.xml")
   })
 })

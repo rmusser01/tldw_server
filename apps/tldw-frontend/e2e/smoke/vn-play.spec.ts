@@ -11,12 +11,16 @@ const fulfillJson = async (route: Route, status: number, data: unknown) => {
 };
 
 test.describe('VN play smoke', () => {
-  test('creates a story session and submits a mocked choice', async ({ page }) => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('creates a story session and fits the stage at phone width', async ({ page }) => {
     await seedAuth(page);
     await page.addInitScript(() => {
       localStorage.setItem('assistant_setup_dismissed', 'true');
     });
 
+    const lead = { member_key: 'lead', stage_position: 'left', content_url: '/icon/32.png' };
+    const guest = { member_key: 'guest', stage_position: 'right', content_url: '/icon/64.png' };
     const events: Array<Record<string, unknown>> = [];
     let session: Record<string, unknown> | null = null;
 
@@ -108,6 +112,7 @@ test.describe('VN play smoke', () => {
           scene_version: 0,
           scene_state: {
             scene_version: 0,
+            active_sprites: [lead, guest],
             visible_choices: [{ id: 'c1', text: 'Open the door' }],
           },
         };
@@ -143,7 +148,9 @@ test.describe('VN play smoke', () => {
           scene_version: 1,
           scene_state: {
             scene_version: 1,
+            active_sprites: [guest, { ...lead, content_url: '/icon/48.png' }],
             location_key: 'archive',
+            background: { item_id: 13, content_url: '/icon/128.png' },
             visible_choices: [{ id: 'c2', text: 'Step inside' }],
           },
         };
@@ -172,9 +179,24 @@ test.describe('VN play smoke', () => {
     await page.getByRole('button', { name: 'Create session' }).click();
 
     await expect(page.getByText('Selected session: Smoke Story')).toBeVisible();
+    const left = page.locator('[data-stage-position="left"]');
+    const right = page.locator('[data-stage-position="right"]');
+    await expect(right.locator('img[data-scene-asset-loaded]')).toBeVisible();
+    const guestBefore = await right.boundingBox();
     await page.getByRole('button', { name: 'Open the door' }).click();
+    await expect(left.locator('img[data-scene-asset-loaded]')).toHaveAttribute('src', '/icon/48.png');
+    await expect(right.locator('img[data-scene-asset-loaded]')).toHaveAttribute('src', '/icon/64.png');
+    const guestAfter = await right.boundingBox();
+    expect(guestAfter!.x).toBeCloseTo(guestBefore!.x, 1);
+    expect(guestAfter!.x + guestAfter!.width).toBeLessThanOrEqual(390);
+    await expect(page.getByRole('button', { name: 'Step inside' })).toBeEnabled();
 
     await expect(page.getByText('The door opens onto the archive.')).toBeVisible();
+    const background = page.getByAltText('Scene background');
+    await expect(background).toBeVisible();
+    await expect.poll(() => background.evaluate(
+      (image) => image.getBoundingClientRect().right <= document.documentElement.clientWidth,
+    )).toBe(true);
     await expect(page.getByText('Scene version')).toBeVisible();
     await expect(page.getByText('1').first()).toBeVisible();
   });

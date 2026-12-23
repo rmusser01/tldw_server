@@ -19,7 +19,7 @@ from contextlib import suppress
 from datetime import datetime
 from enum import Enum
 from functools import partial
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import HTTPException
 from loguru import logger
@@ -276,6 +276,23 @@ class UnifiedEvaluationService:
 
     # ============= Evaluation Management =============
 
+    @staticmethod
+    def normalize_definition(eval_type: str, eval_spec: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Normalize stored core types and their OpenAI-compatible aliases."""
+        eval_type_value = getattr(eval_type, "value", eval_type)
+        eval_type_value = str(eval_type_value)
+        eval_spec_payload = dict(eval_spec or {})
+        if eval_type_value in {"geval", "rag", "response_quality"}:
+            sub_type_map = {
+                "geval": "summarization",
+                "rag": "rag",
+                "response_quality": "response_quality",
+            }
+            if eval_spec_payload.get("sub_type") is None:
+                eval_spec_payload["sub_type"] = sub_type_map[eval_type_value]
+            eval_type_value = "model_graded"
+        return eval_type_value, eval_spec_payload
+
     async def create_evaluation(
         self,
         name: str,
@@ -306,19 +323,7 @@ class UnifiedEvaluationService:
             Created evaluation object
         """
         try:
-            # Normalize eval type for CRUD-created evals
-            eval_type_value = getattr(eval_type, "value", eval_type)
-            eval_type_value = str(eval_type_value)
-            eval_spec_payload = dict(eval_spec or {})
-            if eval_type_value in {"geval", "rag", "response_quality"}:
-                sub_type_map = {
-                    "geval": "summarization",
-                    "rag": "rag",
-                    "response_quality": "response_quality",
-                }
-                if eval_spec_payload.get("sub_type") is None:
-                    eval_spec_payload["sub_type"] = sub_type_map[eval_type_value]
-                eval_type_value = "model_graded"
+            eval_type_value, eval_spec_payload = self.normalize_definition(eval_type, eval_spec)
 
             # If inline dataset provided, create it first
             if dataset and not dataset_id:
@@ -367,7 +372,8 @@ class UnifiedEvaluationService:
         limit: int = 20,
         after: Optional[str] = None,
         eval_type: Optional[str] = None,
-        created_by: Optional[str] = None
+        created_by: Optional[str] = None,
+        order: Literal["asc", "desc"] = "desc",
     ) -> tuple[list[dict], bool]:
         """
         List evaluations with pagination and filtering.
@@ -377,6 +383,7 @@ class UnifiedEvaluationService:
             after: Cursor for pagination
             eval_type: Filter by evaluation type
             created_by: Filter by creator
+            order: Creation time and ID sort direction
 
         Returns:
             Tuple of (evaluations list, has_more flag)
@@ -386,7 +393,8 @@ class UnifiedEvaluationService:
                 limit=limit,
                 after=after,
                 eval_type=eval_type,
-                created_by=created_by
+                created_by=created_by,
+                order=order,
             )
         except _UNIFIED_EVAL_NONCRITICAL_EXCEPTIONS as e:
             logger.error(f"Failed to list evaluations: {e}")
@@ -451,6 +459,24 @@ class UnifiedEvaluationService:
 
     # ============= Run Management =============
 
+    async def notify_run_started(
+        self, run_id: str, eval_id: str, evaluation: dict[str, Any], target_model: str | None,
+        webhook_url: str | None, webhook_user_id: str | None, created_by: str,
+    ) -> None:
+        """Publish the configured start notification for a committed core run."""
+        if webhook_url and self.enable_webhooks and self.webhook_manager:
+            effective_webhook_user = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(created_by) or created_by
+            await self.webhook_manager.send_webhook(
+                user_id=effective_webhook_user,
+                event=WebhookEvent.EVALUATION_STARTED,
+                evaluation_id=run_id,
+                data={
+                    "eval_id": eval_id,
+                    "target_model": target_model,
+                    "eval_type": evaluation["eval_type"]
+                }
+            )
+
     async def create_run(
         self,
         eval_id: str,
@@ -504,19 +530,7 @@ class UnifiedEvaluationService:
                 run_id=run_id,
             )
 
-            # Send webhook for run started after the durable run row exists
-            if webhook_url and self.enable_webhooks and self.webhook_manager:
-                effective_webhook_user = webhook_user_id_from_value(webhook_user_id) or webhook_user_id_from_value(created_by) or created_by
-                await self.webhook_manager.send_webhook(
-                    user_id=effective_webhook_user,
-                    event=WebhookEvent.EVALUATION_STARTED,
-                    evaluation_id=run_id,
-                    data={
-                        "eval_id": eval_id,
-                        "target_model": target_model,
-                        "eval_type": evaluation["eval_type"]
-                    }
-                )
+            await self.notify_run_started(run_id, eval_id, evaluation, target_model, webhook_url, webhook_user_id, created_by)
 
             # Prepare evaluation config
             eval_config = {
@@ -876,31 +890,24 @@ class UnifiedEvaluationService:
 
             # Run evaluation
             provider_norm = canonical_provider_name(api_name)
-            # LLM credentials are not embedding credentials, even when both
-            # deployments identify as OpenAI. Until embeddings have their own
-            # authoritatively resolved runtime handle, resolved LLM secrets
-            # must use the existing LLM answer-similarity fallback.
-            runtime_credentials = (
-                provider_credentials is not None
-                or credentials_resolved
+            # Keep the original OpenAI defaults only for callers with no judge
+            # deployment or handle. A separate deployment may use the same provider.
+            legacy_openai = (
+                provider_norm == "openai" and app_config is None
+                and not credentials_resolved and provider_credentials is None
             )
-            embedding_kwargs = (
-                {"embedding_provider": None, "embedding_model": None}
-                if runtime_credentials or provider_norm != "openai"
-                else {}
-            )
-            if runtime_credentials:
-                evaluator = RAGEvaluator(
-                    api_key=api_key,
-                    app_config=app_config,
-                    credentials_resolved=True,
-                    provider_credentials=provider_credentials,
-                    **embedding_kwargs,
-                )
-            elif not api_key and provider_norm == "openai":
+            if legacy_openai and not api_key:
                 evaluator = self.get_rag_evaluator()
             else:
-                evaluator = RAGEvaluator(api_key=api_key, **embedding_kwargs)
+                evaluator = RAGEvaluator(
+                    api_key=api_key,
+                    judge_provider=provider_norm,
+                    app_config=app_config,
+                    credentials_resolved=credentials_resolved,
+                    provider_credentials=provider_credentials,
+                    embedding_api_key=api_key if legacy_openai else None,
+                    **({} if legacy_openai else {"embedding_provider": None, "embedding_model": None}),
+                )
             results = await await_owned_worker(
                 evaluator.evaluate(
                     query=query,
@@ -1303,9 +1310,9 @@ class UnifiedEvaluationService:
     ) -> dict[str, Any]:
         """Evaluate proposition extraction against a reference set."""
         try:
-            from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions as eval_props
+            from tldw_Server_API.app.core.Chunking.utils.proposition_eval import evaluate_propositions_async
             start = time.time()
-            result = eval_props(extracted=extracted, reference=reference, method=method, threshold=threshold)
+            result = await evaluate_propositions_async(extracted, reference, method, threshold)
             evaluation_time = time.time() - start
 
             # Structure results as a dict

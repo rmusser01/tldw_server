@@ -1,9 +1,12 @@
+import json
+import sqlite3
 import uuid
 from unittest.mock import Mock
 
 import pytest
 
 from tldw_Server_API.app.core.Claims_Extraction.artifact_verification import ArtifactVerificationResult
+from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, ConstraintViolationError
 from tldw_Server_API.app.core.DB_Management.backends.factory import DatabaseBackendFactory
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB, CharactersRAGDBError
 from tldw_Server_API.app.core.DB_Management.media_db.native_class import MediaDatabase
@@ -602,24 +605,35 @@ async def test_generate_quiz_from_sources_persists_complete_emq_group_in_test_mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("response_format", ["payload", "string", "blocks"])
 async def test_generate_quiz_requests_at_least_two_emq_stems_from_production_llm(
     monkeypatch: pytest.MonkeyPatch,
+    response_format: str,
 ) -> None:
     captured: dict = {}
 
     async def fake_llm(**kwargs):
         captured.update(kwargs)
-        return {"questions": _valid_emq_questions()}
+        payload = {"questions": _valid_emq_questions()}
+        if response_format == "payload":
+            return payload
+        text = json.dumps(payload)
+        content = (
+            text
+            if response_format == "string"
+            else [
+                {"type": "text", "text": text[:5]},
+                {"type": "text", "text": text[5:]},
+            ]
+        )
+        return {"choices": [{"message": {"content": content}}]}
 
     monkeypatch.setattr(
         quiz_generator,
         "resolve_quiz_sources",
-        lambda *_args, **_kwargs: [
-            {"source_type": "note", "source_id": "note-emq", "text": "EMQ evidence."}
-        ],
+        lambda *_args, **_kwargs: [{"source_type": "note", "source_id": "note-emq", "text": "EMQ evidence."}],
     )
     monkeypatch.setattr(quiz_generator, "_call_quiz_generation_llm", fake_llm)
-    monkeypatch.setattr(quiz_generator, "extract_response_content", lambda raw: raw)
     monkeypatch.setattr(
         quiz_generator,
         "_persist_generated_quiz",
@@ -1543,8 +1557,15 @@ def generated_quiz_store(request, tmp_path):
 
 def test_generated_quiz_rolls_back_failed_second_question_and_can_retry(generated_quiz_store):
     db = generated_quiz_store
-    with pytest.raises(CharactersRAGDBError, match="question_text"):
+    with pytest.raises(CharactersRAGDBError, match="Failed to create generated quiz") as rejected:
         _persist_numbered_questions(db, 3, fail_second=True)
+    if db.backend_type == BackendType.POSTGRESQL:
+        # PostgreSQL keeps the constraint class and redacts the driver's detail.
+        assert isinstance(rejected.value.__cause__, ConstraintViolationError)  # nosec B101
+    else:
+        assert isinstance(rejected.value.__cause__, sqlite3.IntegrityError)
+        assert "quiz_questions.question_text" in str(rejected.value.__cause__)  # nosec B101
+
     assert db.list_quizzes()["count"] == 0
     with db.transaction() as conn:
         assert conn.execute("SELECT count(*) AS total FROM quiz_questions").fetchone()["total"] == 0

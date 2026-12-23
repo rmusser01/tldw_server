@@ -9,6 +9,7 @@ from loguru import logger
 from tldw_Server_API.app.core.AuthNZ.account_lock_errors import AccountSecurityLockedError, StaleCredentialError
 from tldw_Server_API.app.core.AuthNZ.database import DatabasePool
 from tldw_Server_API.app.core.AuthNZ.exceptions import DatabaseError
+from tldw_Server_API.app.core.AuthNZ.repos._dual_backend import affected_rows
 from tldw_Server_API.app.core.AuthNZ.repos.datetime_utils import _strip_tzinfo
 from tldw_Server_API.app.core.DB_Management.backends.postgresql_locks import acquire_schema_lock
 
@@ -21,7 +22,7 @@ SESSION_CAP_LOCK_NAMESPACE = "authnz_sessions_cap"
 # without a refresh expiry). Listing, the cap and cleanup all share this predicate.
 LIVE_SESSION_PREDICATE_PG = (
     "is_active = TRUE AND COALESCE(is_revoked, FALSE) = FALSE "
-    "AND COALESCE(refresh_expires_at, expires_at) > CURRENT_TIMESTAMP"
+    "AND COALESCE(refresh_expires_at, expires_at) > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')"
 )
 LIVE_SESSION_PREDICATE_SQLITE = (
     "is_active = 1 AND COALESCE(is_revoked, 0) = 0 "
@@ -753,7 +754,7 @@ class AuthnzSessionsRepo:
                         found = await cursor.fetchone()
                         reason = found[0] if found else None
                     if reason:
-                        return reason
+                        return str(reason)
                 return None
         except Exception as exc:  # pragma: no cover - surfaced via callers
             logger.error(
@@ -977,21 +978,21 @@ class AuthnzSessionsRepo:
 
                 deleted = 0
                 if self._is_postgres_backend():
-                    rows = await conn.fetch(
+                    # Expiries store UTC. PostgreSQL writes revoked_at in the connection's local time.
+                    result = await conn.execute(
                         """
                         DELETE FROM sessions
-                        WHERE COALESCE(refresh_expires_at, expires_at) < CURRENT_TIMESTAMP - INTERVAL '1 day'
+                        WHERE COALESCE(refresh_expires_at, expires_at) < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 day'
                         OR ((is_active = FALSE OR COALESCE(is_revoked, FALSE))
-                            AND expires_at < CURRENT_TIMESTAMP - INTERVAL '1 day'
+                            AND expires_at < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') - INTERVAL '1 day'
                             AND revoke_reason IS DISTINCT FROM $1)
                         OR (is_active = FALSE AND revoked_at < CURRENT_TIMESTAMP - INTERVAL '7 days')
                         OR (revoke_reason = $1 AND revoked_at < CURRENT_TIMESTAMP - $2::interval)
-                        RETURNING id
                         """,
                         SESSION_CAP_REVOKE_REASON,
                         session_cap_retention,
                     )
-                    deleted = len(rows or [])
+                    deleted = affected_rows(result)
                 else:
                     cursor = await conn.execute(
                         """
@@ -1023,20 +1024,13 @@ class AuthnzSessionsRepo:
         Best-effort last-activity update for a session.
         """
         try:
-            async with self.db_pool.acquire() as conn:
-                if self._is_postgres_backend():
-                    await conn.execute(
-                        "UPDATE sessions SET last_activity = CURRENT_TIMESTAMP WHERE id = $1",
-                        session_id,
-                    )
-                else:
-                    await conn.execute(
-                        "UPDATE sessions SET last_activity = datetime('now') WHERE id = ?",
-                        (session_id,),
-                    )
-        except Exception:
+            await self.db_pool.execute(
+                "UPDATE sessions SET last_activity = CURRENT_TIMESTAMP WHERE id = ?",
+                session_id,
+            )
+        except Exception as exc:
             # Do not fail callers on activity update errors
-            return
+            logger.debug("AuthnzSessionsRepo.update_last_activity failed: {}", type(exc).__name__)
 
     async def fetch_session_for_validation_by_id(
         self,
@@ -1067,7 +1061,7 @@ class AuthnzSessionsRepo:
                         JOIN users u ON s.user_id = u.id
                         WHERE s.id = $1
                           AND s.is_active = TRUE
-                          AND s.expires_at > CURRENT_TIMESTAMP
+                          AND s.expires_at > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
                         """,
                         session_id,
                     )
@@ -1143,7 +1137,7 @@ class AuthnzSessionsRepo:
                         JOIN users u ON s.user_id = u.id
                         WHERE s.token_hash = $1
                           AND s.is_active = TRUE
-                          AND s.expires_at > CURRENT_TIMESTAMP
+                          AND s.expires_at > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
                         """,
                         token_hash,
                     )
@@ -1194,27 +1188,27 @@ class AuthnzSessionsRepo:
         self,
         *,
         session_id: int,
+        expected_token_hash: str,
         new_token_hash: str,
-    ) -> None:
-        """
-        Normalize a session's token_hash to the canonical value.
-
-        This is used when a legacy hash candidate matched during validation and
-        we want to store the primary hash going forward.
-        """
+    ) -> bool:
+        """Normalize a legacy hash only if validation still owns the live token."""
         try:
-            async with self.db_pool.acquire() as conn:
+            async with self.db_pool.acquire_statement_autocommit() as conn:
                 if self._is_postgres_backend():
-                    await conn.execute(
-                        "UPDATE sessions SET token_hash = $1 WHERE id = $2",
+                    status = await conn.execute(
+                        "UPDATE sessions SET token_hash = $1 "
+                        "WHERE id = $2 AND token_hash = $3 AND is_active = TRUE",
                         new_token_hash,
                         session_id,
+                        expected_token_hash,
                     )
-                else:
-                    await conn.execute(
-                        "UPDATE sessions SET token_hash = ? WHERE id = ?",
-                        (new_token_hash, session_id),
-                    )
+                    return status == "UPDATE 1"
+                cursor = await conn.execute(
+                    "UPDATE sessions SET token_hash = ? "
+                    "WHERE id = ? AND token_hash = ? AND is_active = 1",
+                    (new_token_hash, session_id, expected_token_hash),
+                )
+                return cursor.rowcount == 1
         except Exception as exc:  # pragma: no cover - surfaced via callers
             logger.error(
                 f"AuthnzSessionsRepo.normalize_session_token_hash failed: {exc}"
@@ -1316,11 +1310,8 @@ class AuthnzSessionsRepo:
                 if not session_row:
                     return None
 
-                if isinstance(session_row, dict):
-                    return session_row.get("user_id")
-                if hasattr(session_row, "get"):
-                    return session_row.get("user_id")
-                return session_row[0]
+                owner: int | None = session_row.get("user_id") if hasattr(session_row, "get") else session_row[0]
+                return owner
         except Exception as exc:  # pragma: no cover - surfaced via callers
             logger.error(
                 f"AuthnzSessionsRepo.update_session_tokens_after_creation failed: {exc}"
@@ -1349,7 +1340,7 @@ class AuthnzSessionsRepo:
                             WHERE refresh_token_hash = $1
                               AND is_active = TRUE
                               AND refresh_expires_at IS NOT NULL
-                              AND refresh_expires_at > CURRENT_TIMESTAMP
+                              AND refresh_expires_at > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
                             """,
                             candidate,
                         )
@@ -1419,12 +1410,8 @@ class AuthnzSessionsRepo:
         try:
             async with self.db_pool.transaction() as conn:
                 if self._is_postgres_backend():
-                    exp = expires_at.replace(tzinfo=None) if getattr(expires_at, "tzinfo", None) else expires_at
-                    ref = (
-                        refresh_expires_at.replace(tzinfo=None)
-                        if refresh_expires_at is not None and getattr(refresh_expires_at, "tzinfo", None)
-                        else refresh_expires_at
-                    )
+                    exp = _strip_tzinfo(expires_at)
+                    ref = self._normalize_datetime_for_postgres(refresh_expires_at)
                     row = await conn.fetchrow(
                         """
                         UPDATE sessions
@@ -1442,7 +1429,7 @@ class AuthnzSessionsRepo:
                           AND refresh_token_hash = $11
                           AND is_active = TRUE
                           AND refresh_expires_at IS NOT NULL
-                          AND refresh_expires_at > CURRENT_TIMESTAMP
+                          AND refresh_expires_at > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
                         RETURNING id
                         """,
                         session_id,
