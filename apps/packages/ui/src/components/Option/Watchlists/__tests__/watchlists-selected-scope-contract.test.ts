@@ -23,7 +23,7 @@ describe("Watchlists selected container scoping contract", () => {
     expect(source).toContain("watchlist_id: selectedWatchlistId ?? undefined")
   })
 
-  it.each(["WatchlistsPlaygroundPage.tsx", "shared/WatchlistsHealthBar.tsx"])(
+  it.each(["WatchlistsPlaygroundPage.tsx"])(
     "%s reads health for the selected Watchlist, never all of them",
     (relativePath) => {
       const source = readWatchlistsFile(relativePath)

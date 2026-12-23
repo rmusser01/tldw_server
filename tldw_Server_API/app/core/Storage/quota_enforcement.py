@@ -13,6 +13,7 @@ from loguru import logger
 
 from tldw_Server_API.app.core.AuthNZ.repos.storage_quotas_repo import (
     AuthnzStorageQuotasRepo,
+    evaluate_storage_allocation,
 )
 
 
@@ -50,13 +51,9 @@ async def check_storage_quota(
             remaining_mb (float | None): Remaining quota in MB, or None if unlimited.
             reason (str): Human-readable explanation.
     """
-    file_size_mb = file_size_bytes / (1024 * 1024)
-
     repo = AuthnzStorageQuotasRepo(db_pool=db_pool)
 
     # Check org-level quota first, then team-level
-    can_alloc = True
-    reason = "No quota limit set"
     status: dict[str, Any] = {
         "quota_mb": None,
         "used_mb": 0.0,
@@ -89,39 +86,11 @@ async def check_storage_quota(
             ),
         }
 
-    if not status.get("has_quota", False):
-        return {
-            "allowed": True,
-            "used_mb": status.get("used_mb", 0.0),
-            "quota_mb": None,
-            "remaining_mb": None,
-            "reason": "No quota limit set",
-        }
-
-    quota_mb = status.get("quota_mb", 0)
-    used_mb = status.get("used_mb", 0.0)
-    remaining_mb = status.get("remaining_mb", 0.0)
-
-    if status.get("at_hard_limit", False):
-        can_alloc = False
-        reason = "Storage quota exceeded (at hard limit)"
-    elif file_size_mb > remaining_mb:
-        can_alloc = False
-        reason = (
-            f"Insufficient storage quota. "
-            f"Need {file_size_mb:.2f} MB, only {remaining_mb:.2f} MB available"
-        )
-    elif status.get("at_soft_limit", False):
-        can_alloc = True
-        reason = "Warning: Approaching storage limit (soft limit reached)"
-    else:
-        can_alloc = True
-        reason = "Quota check passed"
-
+    can_alloc, reason = evaluate_storage_allocation(status, file_size_bytes, hard_limit_first=True)
     return {
         "allowed": can_alloc,
-        "used_mb": used_mb,
-        "quota_mb": quota_mb,
-        "remaining_mb": remaining_mb,
+        "used_mb": status.get("used_mb", 0.0),
+        "quota_mb": status.get("quota_mb", 0) if status.get("has_quota") else None,
+        "remaining_mb": status.get("remaining_mb", 0.0) if status.get("has_quota") else None,
         "reason": reason,
     }

@@ -214,7 +214,7 @@ class TestStreamingResponseHandler:
         assert handler.is_timed_out() is False
 
         # Simulate timeout
-        handler.last_activity = time.time() - 2
+        handler.last_activity = time.monotonic() - 2
         assert handler.is_timed_out() is True
 
     def test_cancel(self):
@@ -271,7 +271,7 @@ class TestStreamingResponseHandler:
         )
 
         # Force timeout
-        handler.last_activity = time.time() - 1
+        handler.last_activity = time.monotonic() - 1
 
         messages = []
         async for message in handler.heartbeat_generator():
@@ -2103,30 +2103,27 @@ class TestCreateStreamingResponseWithTimeout:
         except Exception:
             _ = None
 
-    @pytest.mark.skip(reason="Complex async coordination test - may be flaky")
     async def test_heartbeat_integration(self):
-        """Test heartbeat integration with streaming."""
+        """Wait for a keepalive before releasing the remaining provider output."""
+        release = asyncio.Event()
+
         async def slow_stream():
             yield "Start"
-            await asyncio.sleep(0.2)
+            await release.wait()
             yield "End"
 
         messages = []
-        generator = create_streaming_response_with_timeout(
-            stream=slow_stream(),
-            conversation_id="conv_123",
-            model_name="gpt-4",
-            heartbeat_interval=0.1
-        )
+        async with asyncio.timeout(2):
+            async for message in create_streaming_response_with_timeout(
+                slow_stream(), "conv_123", "gpt-4", heartbeat_interval=0.01, idle_timeout=1
+            ):
+                messages.append(message)
+                if message.startswith(": heartbeat"):
+                    release.set()
 
-        async for message in generator:
-            messages.append(message)
-            if "[DONE]" in message or "stream_end" in message:
-                break
-
-        # Should have heartbeat messages
-        heartbeat_msgs = [m for m in messages if "heartbeat" in m]
-        assert len(heartbeat_msgs) >= 1
+        assert release.is_set()
+        assert any('"content": "End"' in message for message in messages)
+        assert any('"success": true' in message for message in messages)
 
     @pytest.mark.asyncio
     async def test_async_generator_close_no_runtime_error(self):

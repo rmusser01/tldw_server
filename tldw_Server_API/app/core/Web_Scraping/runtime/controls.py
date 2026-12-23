@@ -7,6 +7,7 @@ import contextvars
 import math
 import threading
 from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass
 from threading import Lock
 from typing import Generic, Literal, Protocol, TypeVar
@@ -147,7 +148,7 @@ class PhysicalWork:
         if self._count == 0 and not self.drained.done():
             self.drained.set_result(None)
 
-    def observe(self, future: object) -> None:
+    def observe(self, future: asyncio.Future[T] | Future[T]) -> None:
         """Observe an actual concurrent future or retained cleanup task."""
         release = self.acquire()
         future.add_done_callback(lambda _done: release())
@@ -158,7 +159,7 @@ physical_work: contextvars.ContextVar[PhysicalWork | None] = contextvars.Context
 )
 
 
-def observe_physical(future: object) -> None:
+def observe_physical(future: asyncio.Future[T] | Future[T]) -> None:
     """Attach existing lifecycle work to the current operation, when composed."""
     owner = physical_work.get()
     if owner is not None:
