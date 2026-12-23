@@ -15,6 +15,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from loguru import logger
 from pydantic import BaseModel
 
+import tldw_Server_API.app.core.AuthNZ.repos.users_repo as _users_repo
+import tldw_Server_API.app.services.admin_audit_service as _admin_audit_service
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import get_auth_principal
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditEventCategory,
@@ -24,8 +26,6 @@ from tldw_Server_API.app.core.Audit.unified_audit_service import (
 from tldw_Server_API.app.core.AuthNZ.account_lock import assert_account_not_locked
 from tldw_Server_API.app.core.AuthNZ.jwt_service import get_jwt_service
 from tldw_Server_API.app.core.AuthNZ.principal_model import AuthPrincipal
-import tldw_Server_API.app.core.AuthNZ.repos.users_repo as _users_repo
-import tldw_Server_API.app.services.admin_audit_service as _admin_audit_service
 
 router = APIRouter(prefix="/impersonate", tags=["admin-impersonation"])
 

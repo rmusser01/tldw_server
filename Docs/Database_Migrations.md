@@ -39,6 +39,15 @@ V7 rolls back its changes if a required base column is absent or a named
 index has incompatible keys. Repair the reported schema mismatch before
 retrying the migration. Reopening an upgraded database preserves its history.
 
+## ChaCha Sync message lookup
+
+SQLite v104 and PostgreSQL v110 index the stable message ID in existing
+`message_metadata.extra_json` rows. PostgreSQL also indexes message IDs in
+byte order to find legacy conflict copies across database locales. The first
+upgrade reads the existing rows to build indexes. It leaves the stored JSON,
+attachments and Sync history unchanged. Run the PostgreSQL upgrade with the
+migration role before opening the database with a DML-only runtime role.
+
 ## SQLite migration transactions
 
 The `python -m tldw_Server_API.app.core.DB_Management.migrate_db` CLI defaults
@@ -50,6 +59,10 @@ read-only and check the same schema family and supported version range. A
 newer native schema version blocks migration even when the ledger lists an
 older upgrade. Prompt Studio applies its own ordered schema files through its runtime.
 The per-user path and SQLite content ownership follow [ADR-020](ADR/020-db-management-per-user-paths-and-content-backend.md).
+
+Use `verify` as a deployment check. It exits with status 0 for a clean catalog
+and status 1 after printing all detected checksum mismatches, missing applied
+files and gaps in the migration sequence.
 
 For a database with a custom SQL/JSON catalog, supply `--migrations-dir PATH`
 before `status`, `migrate`, `rollback` or `verify`. Keep the catalog under the
