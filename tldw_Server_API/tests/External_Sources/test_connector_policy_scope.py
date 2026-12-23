@@ -31,7 +31,6 @@ def client_for(db, principal):
     app.include_router(api.router)
     app.dependency_overrides[api.get_login_db_connection] = lambda: db
     app.dependency_overrides[api.get_auth_principal] = lambda: principal
-    app.dependency_overrides[api.get_connectors_job_counter] = lambda: lambda user_id: 1
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
@@ -113,6 +112,13 @@ async def test_active_org_governs_link_source_and_jobs(tmp_path, monkeypatch, me
             super().__init__(tmp_path / "jobs.db")
 
     jobs = LocalJobs()
+    jobs.create_job(
+        domain="connectors",
+        queue="default",
+        job_type="import",
+        owner_user_id="42",
+        payload={"source_id": 0, "user_id": 42},
+    )
     monkeypatch.setattr(manager, "JobManager", LocalJobs)
     async with aiosqlite.connect(tmp_path / "connectors.db") as db, client_for(db, principal) as client:
         db.row_factory = aiosqlite.Row

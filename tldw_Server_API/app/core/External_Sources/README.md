@@ -60,7 +60,7 @@
   - The recurring scheduler scans sources and enqueues `incremental_sync`, `subscription_renewal`, or `repair_rescan`
   - Reference-manager imports write canonical scholarly `safe_metadata`, persist per-item bindings, and record metadata-only rows when no retrievable attachment exists
 - Key Classes/Functions:
-  - Connectors service: `core/External_Sources/connectors_service.py` (DDL ensure, policy upsert/get, accounts/sources CRUD)
+  - Connectors service: `core/External_Sources/connectors_service.py` (policy upsert/get, accounts/sources CRUD)
   - Shared reconciliation: `core/External_Sources/sync_coordinator.py`
   - Worker execution: `app/services/connectors_worker.py`
   - Recurring scheduler: `app/services/connectors_sync_scheduler.py`
@@ -71,7 +71,8 @@
 - Data Models & DB:
   - AuthNZ DB tables: `external_accounts`, `external_sources`, `external_items`, `external_source_sync_state`, `external_item_events`, `org_connector_policy`, `external_oauth_state` (SQLite/PG variants)
   - Reference-manager bindings live in `external_reference_items`, which stores provider item identity, collection identity, dedupe reason, and raw reference metadata
-  - `external_items` is the canonical remote binding row; legacy rows without `media_id` are marked for full rescan during migration
+  - `core/DB_Management/Connectors_DB.py` records each upgrade in `external_connector_migrations` in the same transaction as the schema changes. The first request to an older store needs schema write access. SQLite serializes upgrades with its writer lock and PostgreSQL uses a transaction advisory lock.
+  - Version 1 flags sources with legacy `external_items` rows missing `media_id` for a full rescan. Later reads leave cleared flags alone. A binding upsert checks only the item it changed, preserving any existing media link and marking its source if the item still lacks one.
   - `external_source_sync_state` stores cursor, webhook, retry, and active-job fence state per source
   - File content versions remain in Media DB v2 `DocumentVersions`; connector tables do not duplicate content bodies
 - Configuration:

@@ -4,23 +4,21 @@
 # Tests the complete flow: STT -> Intent Parse -> Execute -> TTS
 #
 #######################################################################################################################
-import base64
 import json
 import time
-from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from tldw_Server_API.app.core.DB_Management.ChaChaNotes_DB import CharactersRAGDB
 from tldw_Server_API.app.core.VoiceAssistant import (
+    IntentParser,
     VoiceCommandRegistry,
     VoiceCommandRouter,
     VoiceSessionManager,
-    IntentParser,
 )
 from tldw_Server_API.app.core.VoiceAssistant.db_helpers import save_voice_command
 from tldw_Server_API.app.core.VoiceAssistant.schemas import (
@@ -30,7 +28,6 @@ from tldw_Server_API.app.core.VoiceAssistant.schemas import (
     VoiceIntent,
     VoiceSessionState,
 )
-
 
 pytestmark = pytest.mark.integration
 
@@ -174,7 +171,7 @@ def command_router(registry, session_manager, intent_parser, monkeypatch):
         )
 
     # Mock LLM chat
-    async def mock_llm_chat(intent, session):
+    async def mock_llm_chat(intent, session, *, persona_id=None):
         return ActionResult(
             success=True,
             action_type=ActionType.LLM_CHAT,
@@ -208,13 +205,11 @@ class TestFullPipelineWithTextInput:
         session = await session_manager.create_session(user_id=1)
 
         # Process a search command
-        start_time = time.time()
         result, session_id = await command_router.process_command(
             text="search for machine learning",
             user_id=1,
             session_id=session.session_id,
         )
-        elapsed_ms = (time.time() - start_time) * 1000
 
         # Verify result
         assert result.success is True
@@ -401,8 +396,12 @@ class TestPipelineExternalConnections:
     """Tests for persona connection-backed external command execution."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "reply", ["direct", "confirm", "decline", "removed", "disabled", "edited", "mismatch", "refresh_error", "replaced"]
+    )
     async def test_connection_backed_custom_command_executes_external_request(
         self,
+        reply,
         command_router,
         session_manager,
         monkeypatch,
@@ -442,6 +441,7 @@ class TestPipelineExternalConnections:
                     persona_id=persona_id,
                     connection_id="conn-search",
                     name="Search External",
+                    requires_confirmation=reply != "direct",
                     phrases=["search external for {topic}"],
                     action_type=ActionType.CUSTOM,
                     action_config={
@@ -455,8 +455,10 @@ class TestPipelineExternalConnections:
             )
 
             captured: dict[str, Any] = {}
+            calls = []
 
             async def fake_afetch(**kwargs):
+                calls.append(kwargs)
                 captured.update(kwargs)
                 return _MockHTTPResponse(json_body={"message": "Queued external search"})
 
@@ -486,6 +488,56 @@ class TestPipelineExternalConnections:
                 persona_id=persona_id,
             )
 
+            if reply != "direct":
+                from tldw_Server_API.app.core.VoiceAssistant.db_helpers import delete_voice_command, get_voice_command
+
+                assert not calls and session.pending_intent is not None
+                if reply in ("refresh_error", "replaced"):
+                    from tldw_Server_API.app.core.VoiceAssistant.db_helpers import get_voice_session, save_voice_session
+
+                    def fail_refresh(*args: Any, **kwargs: Any) -> None:
+                        if reply == "replaced":
+                            newer = session.model_copy(deep=True)
+                            newer.add_turn("user", "search external for birds")
+                            assert newer.pending_intent is not None
+                            newer.pending_intent.raw_text = "search external for birds"
+                            save_voice_session(db, newer)
+                        raise RuntimeError("unavailable")
+
+                    monkeypatch.setattr(command_router.registry, "load_user_commands", fail_refresh)
+                if reply == "removed":
+                    assert delete_voice_command(db, "cmd-search-external", 1)
+                if reply in ("disabled", "edited"):
+                    command = get_voice_command(db, "cmd-search-external", 1)
+                    if reply == "disabled":
+                        command.enabled = False
+                    else:
+                        command.action_config["path"] = "other"
+                    save_voice_command(db, command)
+                result, _ = await command_router.process_command(
+                    text="no" if reply == "decline" else "yes",
+                    user_id=1,
+                    session_id=session.session_id,
+                    db=db,
+                    persona_id="other" if reply == "mismatch" else persona_id,
+                )
+                assert session.pending_intent is None
+                if reply in ("refresh_error", "replaced"):
+                    assert not result.success and not calls
+                    saved = get_voice_session(db, session.session_id)
+                    assert saved is not None
+                    if reply == "replaced":
+                        assert saved.pending_intent is not None
+                        assert saved.pending_intent.raw_text == "search external for birds"
+                        assert saved.state == VoiceSessionState.AWAITING_CONFIRMATION
+                    else:
+                        assert saved.pending_intent is None
+                        assert saved.state == VoiceSessionState.IDLE
+                if reply != "confirm":
+                    assert not calls
+                    return
+
+            assert len(calls) == 1
             assert result.success is True
             assert result.action_type == ActionType.CUSTOM
             assert result.response_text == "Queued external search"

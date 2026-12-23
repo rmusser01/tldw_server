@@ -28,6 +28,7 @@ from .models import (
 _RECURSIVE = {"legacy_recursive", "enhanced_recursive", "enhanced_url_level"}
 _CLEANUP_SECONDS = 2.0
 _T = TypeVar("_T")
+_V = TypeVar("_V")
 
 
 def _checkpoint_operation(
@@ -95,7 +96,7 @@ def _retained(plan: CrawlPlan, values: tuple[dict, ...], entries: tuple[Frontier
     return tuple(item for item in values if item)
 
 
-async def _bounded(operation: Awaitable, context: CrawlControls):
+async def _bounded(operation: Awaitable[_T], context: CrawlControls) -> _T:
     """Bound policy waits and shielded results by the active parent deadline."""
     try:
         return await asyncio.wait_for(operation, context.cap_timeout(None))
@@ -148,18 +149,21 @@ async def _checkpoint_call(
     owned = _checkpoint_operation(context, function, *args, **kwargs)
     handles.append(owned)
 
-    async def wait(future):
+    async def wait(future: asyncio.Future[_V]) -> _V:
         operation = asyncio.shield(future)
         if background:
             return await operation
         if loading or active:
             return await _bounded(operation, context)
+        if cleanup_deadline is None:
+            raise ValueError("checkpoint cleanup deadline required")
         return await _within_cleanup(operation, cleanup_deadline)
 
     try:
         value = await wait(owned.result)
     except asyncio.CancelledError:
-        if owned.result.done() and not asyncio.current_task().cancelling():
+        current = asyncio.current_task()
+        if owned.result.done() and current is not None and not current.cancelling():
             # Port cancellation is a checkpoint error, not parent authority.
             raise ValueError("checkpoint_failed") from None
         raise
@@ -206,7 +210,7 @@ async def _release_crawl(
     handles: list[WorkHandle[Any]],
     checkpoint: CheckpointPort | None,
     continuation: Callable[[], CheckpointState] | None,
-    owned: tuple[object, ...],
+    owned: tuple[object, ...] | None,
 ) -> None:
     """Retain the private graph and writer until every actual operation exits."""
     await asyncio.gather(*(asyncio.shield(item.drained) for item in handles if not item.drained.done()))
@@ -250,7 +254,9 @@ async def _finalize_crawl(
     snapshot = frontier.snapshot()
     deferred_save = pending_io and not loading
 
-    def continuation():
+    def continuation() -> CheckpointState:
+        if checkpoint is None:
+            raise ValueError("checkpoint_failed")
         budget = context.snapshot()
         return CheckpointState(
             checkpoint.scope,
@@ -335,7 +341,9 @@ async def run_crawl(
     frontier = Frontier(plan)
     handles: list[WorkHandle[PageData]] = []
     checkpoint_handles: list[WorkHandle[Any]] = []
-    reason, diagnostics = "frontier_exhausted", []
+    reason = "frontier_exhausted"
+    diagnostics: list[str] = []
+    handle: WorkHandle[PageData] | None = None
     cancellation = None
     count = sequence = 0
     recursive = plan.profile in _RECURSIVE
@@ -345,7 +353,7 @@ async def run_crawl(
     loading = checkpoint is not None
     source = iter((plan.request.base_url,) if seeds is None else seeds)
     input_done = False
-    restored_sequences = frozenset()
+    restored_sequences: frozenset[int] = frozenset()
     sitemap_total = sitemap_processed = 0
 
     async def evaluate(entry, phase):
@@ -463,9 +471,9 @@ async def run_crawl(
             # Preserve enhanced traversal's ten-item selection window; newly
             # discovered descendants cannot jump ahead of selected siblings.
             window = min(10, maximum - count) if recursive and not legacy and maximum is not None else 1
-            batch = []
-            while len(batch) < window and (entry := frontier.take()) is not None:
-                batch.append(entry)
+            batch: list[FrontierEntry] = []
+            while len(batch) < window and (candidate := frontier.take()) is not None:
+                batch.append(candidate)
             if not batch:
                 if input_done:
                     break
@@ -514,7 +522,8 @@ async def run_crawl(
                 expands = collection_root or plan.profile == "legacy_url_level" or (recursive and (legacy or success))
                 expands &= depth_limit is None or entry.depth < depth_limit
                 expands &= maximum is None or next_count < maximum
-                children, identities = [], set()
+                children: list[FrontierEntry] = []
+                identities: set[str] = set()
                 if expands:
                     remaining = maximum - next_count if maximum is not None and not legacy else None
                     for link in page.discovery.links:
@@ -593,11 +602,11 @@ async def run_crawl(
             owned=(hooks, policy, acquire),
         )
     if cancellation is not None:
-        acquire = policy = hooks = seeds = handle = source = None
+        del acquire, policy, hooks, seeds, handle, source
         handles.clear()
         checkpoint_handles.clear()
         cancellation.__traceback__ = None
-        cancellation.report = report
+        report.attach_to_cancellation(cancellation)
         raise cancellation
     if report.outcome.state == "completed":
         if legacy and hooks and hooks.progress_callback:
