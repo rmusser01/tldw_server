@@ -1,4 +1,5 @@
 import configparser
+import json
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -403,7 +404,7 @@ def test_bedrock_count_only_adapter_calls_runtime_count_tokens(monkeypatch):
             return self._payload
 
     def _fake_post(*, url: str, payload, headers, timeout):  # noqa: ANN001, ARG001
-        calls.append((url, dict(headers), dict(payload)))
+        calls.append((url, dict(headers), json.loads(payload)))
         return _FakeResponse(200, {"inputTokens": 9})
 
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAEXAMPLE123")
@@ -470,7 +471,7 @@ def test_bedrock_count_only_adapter_local_proxy_uses_bearer_without_sigv4(monkey
             return self._payload
 
     def _fake_post(*, url: str, payload, headers, timeout):  # noqa: ANN001, ARG001
-        calls.append((url, dict(headers), dict(payload)))
+        calls.append((url, dict(headers), json.loads(payload)))
         return _FakeResponse(200, {"inputTokens": 4})
 
     monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
