@@ -158,27 +158,51 @@ async def test_local_relationship_endpoints_resolve_aliases_only_without_sync(ke
 
 def test_mcp_tagged_workspace_update_uses_authorized_version(keywords, monkeypatch):
     from types import SimpleNamespace
-    from unittest.mock import Mock
 
     from tldw_Server_API.app.core.MCP_unified.modules.implementations.flashcards_module import FlashcardsModule
 
     db = keywords.db
+    store = db.flashcard_store
+    db.workspace_store.upsert_workspace("A", "Workspace A")
+    deck = store.add_deck("Workspace deck", workspace_id="A")
+    card = store.add_flashcard({"deck_id": deck, "front": "Original", "back": "Answer"})
     module = object.__new__(FlashcardsModule)
     monkeypatch.setattr(module, "_open_db", lambda _: db)
     monkeypatch.setattr(db, "close_all_connections", lambda: None)
-    store = db.flashcard_store
-    read = Mock(return_value={"workspace_id": "A", "version": 7})
-    write = Mock(return_value=True)
-    monkeypatch.setattr(store, "get_flashcard", read)
-    monkeypatch.setattr(store, "update_flashcard", write)
-    context = SimpleNamespace(metadata={"workspace_id": "A"})
-    args = {"card_uuid": "card", "updates": {"front": "Question"}, "tags": ["tag"]}
-    assert module._update_card_sync(context, args)["success"]
-    assert write.call_args.kwargs["expected_version"] == 7
-    read.return_value = {"workspace_id": "B", "version": 8}
+
+    def update(workspace_id, front):
+        context = SimpleNamespace(metadata={"workspace_id": workspace_id})
+        return module._update_card_sync(context, {"card_uuid": card, "updates": {"front": front}, "tags": ["tag"]})
+
+    def observe():
+        with chacha_operation(independent=True):
+            row = store.get_flashcard(card)
+            return row["front"], row["version"], [tag["keyword"] for tag in store.get_keywords_for_flashcard(card)]
+
+    _, version, _ = observe()
+    assert update("A", "Question")["success"]
+    saved = observe()
+    assert saved == ("Question", version + 1, ["tag"])
     with pytest.raises(PermissionError):
-        module._update_card_sync(context, args)
-    assert write.call_count == 1
+        update("B", "Foreign")
+    assert observe() == saved
+    read = store.get_flashcard
+    raced = False
+
+    def edit_after_authorization(card_uuid):
+        nonlocal raced
+        authorized = read(card_uuid)
+        if not raced:
+            raced = True
+            store.update_flashcard(card_uuid, {"front": "Rival"}, tags=["rival"])
+        return authorized
+
+    # The rival edit makes the authorized version stale before the update runs.
+    monkeypatch.setattr(store, "get_flashcard", edit_after_authorization)
+    with pytest.raises(ValueError, match="[Vv]ersion"):
+        update("A", "Stale")
+    assert raced
+    assert observe() == saved
 
 
 def _race_writers(fixture, first, contender, commit):

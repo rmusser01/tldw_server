@@ -379,7 +379,7 @@ def test_convert_quiz_remediation_questions_translates_unique_violation_to_confl
             ],
         ),
     )
-    monkeypatch.setattr(quizzes_db.flashcard_store, "get_deck", lambda deck_id: {"id": deck_id, "name": "Target Deck", "deleted": False})
+    target_deck_id = quizzes_db.flashcard_store.add_deck("Target Deck")
     monkeypatch.setattr(quizzes_db.flashcard_store, "add_flashcards_bulk", lambda payloads: ["fc-race-1"])
     monkeypatch.setattr(quizzes_db, "_keyword_publication", lambda: _FakeTransaction())
 
@@ -387,7 +387,7 @@ def test_convert_quiz_remediation_questions_translates_unique_violation_to_confl
         quizzes_db.convert_quiz_remediation_questions(
             attempt_id=101,
             question_ids=[12],
-            target_deck_id=7,
+            target_deck_id=target_deck_id,
             replace_active=False,
         )
 

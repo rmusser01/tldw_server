@@ -112,6 +112,7 @@ def test_sqlite_public_sql_refused_during_owner_transition(publication_db, opera
         _assert_native_rollback_released_writer(db, before)
     finally:
         raw.set_authorizer(None)
+    assert _workspace_snapshot(db) == before
 
 
 def test_sqlite_owner_start_uses_pinned_connection_without_probe(publication_db):

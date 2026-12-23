@@ -743,6 +743,7 @@ def test_pg_result_callback_cannot_reenter_native_dispatch(publication_db):
         _observe(db, before)
     finally:
         raw.row_factory = dict_row
+    assert _baseline(db) == before
 
 
 def test_pg_process_control_after_native_commit_preserves_object_and_unknown_outcome(publication_db, monkeypatch):

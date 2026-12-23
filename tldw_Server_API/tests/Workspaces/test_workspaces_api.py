@@ -2437,8 +2437,10 @@ def test_workspace_deletion_missing_or_deleted_is_404(deletion_client, db, state
     if state == "deleted":
         db.workspace_store.upsert_workspace("ws-delete", "Private")
         db.workspace_store.delete_workspace("ws-delete", 1)
+    before = db.workspace_store.get_workspace("ws-delete", include_deleted=True)
     response = deletion_client.delete("/api/v1/workspaces/ws-delete" + query)
     assert response.status_code == 404, response.text
+    assert db.workspace_store.get_workspace("ws-delete", include_deleted=True) == before
 
 
 @pytest.mark.parametrize("version", ["0", "-1", "invalid", "2147483647", "2147483648", "9" * 100])
@@ -2551,9 +2553,6 @@ def test_workspace_deletion_worker_releases_connection(deletion_client, db, monk
             raise CharactersRAGDBError("read failed")
         return result
 
-    def fail_cascade(*args, **kwargs):
-        raise CharactersRAGDBError("cascade failed")
-
     def close():
         closed_threads.append(threading.get_ident())
         original_close()
@@ -2571,7 +2570,11 @@ def test_workspace_deletion_worker_releases_connection(deletion_client, db, monk
     monkeypatch.setattr(db, "close_connection", close)
     monkeypatch.setattr(workspaces_endpoint, "run_in_threadpool", pool)
     if failure == "cascade":
-        monkeypatch.setattr(db.workspace_store, "delete_workspace", fail_cascade)
+        db.execute_query(
+            "CREATE TRIGGER fail_cascade BEFORE UPDATE ON workspaces "
+            "BEGIN SELECT RAISE(ABORT, 'cascade failed'); END",
+            commit=True,
+        )
     suffix = "?expected_version=1" if method == "delete" else "/deletion-status"
     response = getattr(deletion_client, method)("/api/v1/workspaces/ws-delete" + suffix)
     assert response.status_code == (500 if failure else 204 if method == "delete" else 200)

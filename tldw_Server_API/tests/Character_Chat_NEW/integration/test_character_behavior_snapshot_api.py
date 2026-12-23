@@ -309,7 +309,8 @@ def test_chat_settings_identity_loss_returns_404_over_http(
 
     def change_after_preflight(*args, **kwargs):
         conversation = get_conversation(*args, **kwargs)
-        monkeypatch.setattr(character_db, "get_conversation_by_id", get_conversation)
+        if after_change:
+            return conversation
         if identity_loss == "trashed":
             assert character_db.soft_delete_conversation(conversation_id, conversation["version"])
         else:
