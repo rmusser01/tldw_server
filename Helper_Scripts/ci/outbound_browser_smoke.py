@@ -150,7 +150,10 @@ def check_attempts(
                 family_match = _FAMILY.search(line)
                 if family_match is None:
                     # sendto with a null sockaddr uses an already-connected socket.
-                    if not (line.startswith("sendto(") and ", NULL, 0)" in line):
+                    # strace omits the closing parenthesis when a kill lands during the call.
+                    if not (
+                        line.startswith("sendto(") and (", NULL, 0)" in line or line.endswith(", NULL, 0 <unfinished ...>\n"))
+                    ):
                         errors.add("trace_unclassified")
                     continue
                 family = family_match.group(1)

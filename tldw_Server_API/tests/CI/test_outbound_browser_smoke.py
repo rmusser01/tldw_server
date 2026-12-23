@@ -39,6 +39,26 @@ def test_check_attempts_does_not_infer_coverage_for_unfinished_or_malformed_trac
     }
 
 
+@pytest.mark.parametrize(
+    ("line", "reasons"),
+    [
+        ('sendto(27<UNIX-STREAM:[71->72]>, ""..., 52, MSG_NOSIGNAL, NULL, 0 <unfinished ...>', set()),
+        ("sendto(27<UNIX-STREAM:[71->72]>, <unfinished ...>", {"trace_unclassified"}),
+        ("connect(27<TCP:[71]>, <unfinished ...>", {"trace_unclassified"}),
+        (
+            'sendto(27<UDP:[71]>, ""..., 52, 0, {sa_family=AF_INET, sin_port=htons(53), '
+            'sin_addr=inet_addr("192.0.2.1")}, 16 <unfinished ...>',
+            {"unapproved_socket"},
+        ),
+    ],
+    ids=["connected-send", "undecoded-send", "undecoded-connect", "addressed-send"],
+)
+def test_check_attempts_classifies_calls_cut_short_by_a_kill(tmp_path: Path, line: str, reasons: set[str]):
+    """strace leaves the closing parenthesis off when SIGKILL lands during a call."""
+    (tmp_path / "browser.12").write_text(f"{line}\n+++ killed by SIGKILL +++\n", encoding="utf-8")
+    assert check_attempts(tmp_path / "browser", {18082}) == reasons
+
+
 def test_check_attempts_reports_missing_trace_files(tmp_path: Path):
     assert check_attempts(tmp_path / "browser", {18082}, required_port=18082) == {"trace_missing"}
 
