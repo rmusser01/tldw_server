@@ -170,6 +170,7 @@ def test_zero_quota_also_refuses_retrieval_without_generation(meter, route):
     else:
         response = meter.client.get("/api/v1/rag/advanced", params=payload)
     assert response.status_code == 402
+    assert response.json()["detail"]["category"] == "rag_queries_day"
     meter.pipeline.assert_not_awaited()
     meter.ledger.add.assert_not_awaited()
 
