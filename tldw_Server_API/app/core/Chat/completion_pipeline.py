@@ -16,7 +16,6 @@ import loguru as _loguru
 import tldw_Server_API.app.core.Audit.unified_audit_service as _unified_audit_service
 import tldw_Server_API.app.core.Chat.bounded_daemon as _bounded_daemon
 import tldw_Server_API.app.core.Chat.chat_exceptions as _chat_exceptions
-import tldw_Server_API.app.core.Chat.prompt_cost_guardrails as _prompt_cost_guardrails
 import tldw_Server_API.app.core.Chat.request_queue as _request_queue
 import tldw_Server_API.app.core.Chat.streaming_utils as _streaming_utils
 import tldw_Server_API.app.core.exceptions as _exceptions
@@ -33,7 +32,7 @@ if TYPE_CHECKING:
 __all__ = ["run_non_stream_call"]
 
 
-async def _record_provider_use(cst: "NonStreamCall", provider_name: str) -> bool:
+async def _record_provider_use(cst: NonStreamCall, provider_name: str) -> bool:
     """Best-effort, once-only accounting immediately after provider success."""
 
     from tldw_Server_API.app.core.Chat.chat_service import _CHAT_NONCRITICAL_EXCEPTIONS
@@ -54,7 +53,7 @@ async def _record_provider_use(cst: "NonStreamCall", provider_name: str) -> bool
 
 
 async def _record_dict_response_usage(
-    cst: "NonStreamCall",
+    cst: NonStreamCall,
     *,
     response: dict[str, Any],
     messages: list[dict[str, Any]],
@@ -62,8 +61,8 @@ async def _record_dict_response_usage(
     provider_name: str,
     model_name: str,
     started_at: float,
-) -> None:
-    """Record token and durable usage for one validated dict response."""
+) -> int:
+    """Record usage once and return the same token count for settlement."""
 
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,
@@ -71,8 +70,10 @@ async def _record_dict_response_usage(
         _extract_text_from_content,
     )
 
+    total = 0
     choices = response.get("choices")
     usage = _llm_usage_normalizer.usage_with_service_tier(response)  # OpenAI reports service_tier beside usage
+    normalized_usage = None
     if usage:
         try:
             normalized_usage = _llm_usage_normalizer.normalize_llm_usage(
@@ -80,8 +81,18 @@ async def _record_dict_response_usage(
                 usage=usage if isinstance(usage, dict) else None,
                 choices=choices if isinstance(choices, list) else None,
             )
+        except _CHAT_NONCRITICAL_EXCEPTIONS:
+            return total
+
+    # A zero-only usage block cannot account for a completed durable turn.
+    # Choose the estimate before emitting metrics or recording usage.
+    if normalized_usage is not None and (
+        normalized_usage.total_tokens > 0 or not cst.selected_durable_text_only
+    ):
+        try:
             prompt_tokens = normalized_usage.input_tokens
             completion_tokens = normalized_usage.output_tokens
+            total = normalized_usage.total_tokens
             cst.metrics.track_tokens(
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
@@ -112,7 +123,7 @@ async def _record_dict_response_usage(
                 latency_ms=int((_time.time() - started_at) * 1000),
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
-                total_tokens=normalized_usage.total_tokens,
+                total_tokens=total,
                 request_id=(
                     cst.request.headers.get("X-Request-ID") if cst.request else None
                 )
@@ -130,7 +141,7 @@ async def _record_dict_response_usage(
             )
         except _CHAT_NONCRITICAL_EXCEPTIONS:
             pass
-        return
+        return total
 
     try:
         try:
@@ -143,6 +154,7 @@ async def _record_dict_response_usage(
             if response_choices
             else max(0, len(_extract_text_from_content(content)) // 4)
         )
+        total = int(prompt_tokens + completion_tokens)
         cst.metrics.track_tokens(
             prompt_tokens=int(prompt_tokens),
             completion_tokens=int(completion_tokens),
@@ -173,7 +185,7 @@ async def _record_dict_response_usage(
             latency_ms=int((_time.time() - started_at) * 1000),
             prompt_tokens=int(prompt_tokens),
             completion_tokens=int(completion_tokens),
-            total_tokens=int(prompt_tokens + completion_tokens),
+            total_tokens=total,
             request_id=(cst.request.headers.get("X-Request-ID") if cst.request else None)
             or (_chat_exceptions.get_request_id() or None),
             conversation_id=(
@@ -187,9 +199,10 @@ async def _record_dict_response_usage(
         )
     except _CHAT_NONCRITICAL_EXCEPTIONS:
         pass
+    return total
 
 
-async def _record_provider_use_after_cancel(cst: "NonStreamCall", result: Any) -> None:
+async def _record_provider_use_after_cancel(cst: NonStreamCall, result: Any) -> None:
     """Record only usable late output before cancellation closes its runtime."""
 
     from tldw_Server_API.app.core.Chat.chat_service import _nonstream_provider_result_is_usable
@@ -198,7 +211,7 @@ async def _record_provider_use_after_cancel(cst: "NonStreamCall", result: Any) -
         await _record_provider_use(cst, cst.selected_provider)
 
 
-def _queued_processor(cst: "NonStreamCall"):
+def _queued_processor(cst: NonStreamCall):
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,
         _bound_provider_invocation_exception,
@@ -214,7 +227,7 @@ def _queued_processor(cst: "NonStreamCall"):
         if cst.provider_manager:
             cst.provider_manager.record_success(cst.selected_provider, latency)
         if cst.selected_provider != cst.provider:
-            with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                 cst.metrics.track_provider_fallback_success(
                     requested_provider=cst.provider,
                     selected_provider=cst.selected_provider,
@@ -243,7 +256,7 @@ def _queued_processor(cst: "NonStreamCall"):
         _exceptions.raise_detached_error(bounded_error)
 
 
-def _invoke_non_stream_provider(cst: "NonStreamCall") -> Any:
+def _invoke_non_stream_provider(cst: NonStreamCall) -> Any:
     try:
         return cst.llm_call_func()
     except asyncio.CancelledError as provider_cancel:
@@ -252,14 +265,14 @@ def _invoke_non_stream_provider(cst: "NonStreamCall") -> Any:
         )
 
 
-async def _record_fallback_use_after_cancel(cst: "NonStreamCall", result: Any) -> None:
+async def _record_fallback_use_after_cancel(cst: NonStreamCall, result: Any) -> None:
     from tldw_Server_API.app.core.Chat.chat_service import _nonstream_provider_result_is_usable
 
-    if _nonstream_provider_result_is_usable(result):
+    if cst.fallback_provider and _nonstream_provider_result_is_usable(result):
         await _record_provider_use(cst, cst.fallback_provider)
 
 
-async def call_non_stream_provider(cst: "NonStreamCall") -> None:
+async def call_non_stream_provider(cst: NonStreamCall) -> None:
     """Call the provider through the request queue or a bounded worker."""
     from tldw_Server_API.app.core.Chat.chat_service import (
         _CHAT_NONCRITICAL_EXCEPTIONS,
@@ -269,7 +282,7 @@ async def call_non_stream_provider(cst: "NonStreamCall") -> None:
         _require_usable_nonstream_provider_result,
     )
 
-    if cst.queue_enabled:
+    if cst.queue_enabled and cst.queue_for_exec is not None:
         est_tokens_for_queue = _queue_token_estimate(cst.request_json, cst.estimated_request_tokens)
         try:
             fut = await cst.queue_for_exec.enqueue(
@@ -285,7 +298,7 @@ async def call_non_stream_provider(cst: "NonStreamCall") -> None:
                 stream_channel=None,
             )
         except (ValueError, TimeoutError) as admission_error:
-            with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                 cst.metrics.track_rate_limit(str(cst.client_id))
             detail = str(admission_error) or "Service busy. Please retry."
             status_code = (
@@ -333,7 +346,7 @@ async def call_non_stream_provider(cst: "NonStreamCall") -> None:
             _exceptions.raise_detached_error(cst.bounded_error)
 
 
-async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
+async def run_non_stream_call(cst: NonStreamCall) -> dict[str, Any]:
     """Run one non-streaming chat completion: queue, failover, moderation and persistence."""
 
     from tldw_Server_API.app.core.Chat.chat_service import (
@@ -354,7 +367,7 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
     )
 
     cst.llm_start_time = _time.time()
-    cst.structured_metadata: dict[str, Any] | None = None
+    cst.structured_metadata = None
     cst.normalized_continuation_metadata = (
         dict(cst.continuation_metadata)
         if isinstance(cst.continuation_metadata, dict) and cst.continuation_metadata
@@ -373,10 +386,10 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
     cst.queue_enabled = False
     cst.provider_use_recorded = False
     cst.provider_use_lock = asyncio.Lock()
-    cst.provider_failure_type: str | None = None
-    cst.pending_assistant_payload: dict[str, Any] | None = None
-    cst.pending_tool_messages: list[dict[str, Any]] = []
-    cst.prompt_guardrail_decision: _prompt_cost_guardrails.PromptCostGuardrailDecision | None = None
+    cst.provider_failure_type = None
+    cst.pending_assistant_payload = None
+    cst.pending_tool_messages = []
+    cst.prompt_guardrail_decision = None
 
     try:
         cst.prompt_guardrail_decision = _prepare_chat_request(cst, streaming=False)
@@ -398,7 +411,7 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
             if cst.provider_manager:
                 cst.provider_manager.record_success(cst.selected_provider, llm_latency)
             if cst.selected_provider != cst.provider:
-                with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+                with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                     cst.metrics.track_provider_fallback_success(
                         requested_provider=cst.provider,
                         selected_provider=cst.selected_provider,
@@ -443,7 +456,7 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
         try:
             refreshed = cst.refresh_provider_params(cst.fallback_provider)
             if hasattr(refreshed, "__await__"):
-                refreshed_args, refreshed_model = await refreshed  # type: ignore[misc]
+                refreshed_args, refreshed_model = await refreshed
             else:
                 refreshed_args, refreshed_model = refreshed
             _prepare_chat_fallback_request(cst, cst.fallback_provider, refreshed_args)
@@ -498,7 +511,7 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
                 streaming=False,
             )
             cst.metrics_recorded = True
-            with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+            with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
                 cst.metrics.track_provider_fallback_success(
                     requested_provider=cst.provider,
                     selected_provider=cst.fallback_provider,
@@ -551,7 +564,7 @@ async def run_non_stream_call(cst: "NonStreamCall") -> dict[str, Any]:
 
     # Audit success
     if cst.audit_service and cst.audit_context:
-        with contextlib.suppress(_CHAT_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_CHAT_NONCRITICAL_EXCEPTIONS):
             await cst.audit_service.log_event(
                 event_type=_unified_audit_service.AuditEventType.API_RESPONSE,
                 context=cst.audit_context,

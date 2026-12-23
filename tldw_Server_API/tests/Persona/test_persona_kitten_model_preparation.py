@@ -202,14 +202,14 @@ def kitten_health(
         async def get_capabilities(self) -> dict[str, Any]:
             return {}
 
-    async def list_capabilities(**kwargs: Any) -> list[dict[str, Any]]:
+    async def snapshot_capabilities(**kwargs: Any) -> list[dict[str, Any]]:
         # Limit health discovery to the provider under test; no other models load.
         return [{"provider": "kitten_tts", "availability": "enabled", "capabilities": None}]
 
     async def factory() -> SimpleNamespace:
         return SimpleNamespace(registry=kitten_preparation)
 
-    monkeypatch.setattr(kitten_preparation, "list_capabilities", list_capabilities)
+    monkeypatch.setattr(kitten_preparation, "snapshot_capabilities", snapshot_capabilities)
     monkeypatch.setattr(adapter_registry, "get_tts_factory", factory)
 
     async def health() -> dict[str, Any]:

@@ -648,6 +648,15 @@ class AgenticToolbox:
                         )
                         cached = _INTRA_DOC_VEC_CACHE.get(key) if cache_allowed else None
                         if cached is not None:
+                            from tldw_Server_API.app.core.Embeddings.provider_runtime import (
+                                _refuse_admin_denied_provider,
+                            )
+
+                            # Cached vectors still require the same current model policy as a fresh batch.
+                            provider, model, _, _ = embedding_call_target(
+                                self.embedding_app_config, self.cfg.agentic_provider_embedding_model_id
+                            )
+                            _refuse_admin_denied_provider(provider, model)
                             cached_query, query_vector, paragraphs_vectors = cached
                             if cached_query == self.query:
                                 self._goal_vectors[self.query] = query_vector
@@ -879,7 +888,9 @@ async def _tool_worker(operation: Callable[[], Any], *, on_cancel_result=None) -
     scope = get_scope()
 
     def run():
-        with scoped_context(**asdict(scope)) if scope is not None else contextlib.nullcontext():
+        if scope is None:
+            return operation()
+        with scoped_context(**asdict(scope)):
             return operation()
 
     return await await_bounded_sync_call(
@@ -898,7 +909,7 @@ async def _run_tool_loop(
     stage_metadata: dict[str, Any],
     stopped: threading.Event,
     deadline: float | None,
-):
+) -> tuple[tuple[str, list[dict[str, Any]], list[dict[str, Any]]], dict[str, Any]]:
     embedding_call_kwargs: dict[str, Any] = {}
     embedding_app_config: dict[str, Any] = {"embedding_config": {}}
     embedding_provider: str | None = None

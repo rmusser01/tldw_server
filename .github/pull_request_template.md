@@ -1,13 +1,24 @@
-## Summary
+## Change summary
+
+<!-- Required for AI-assisted PRs (Docs/superpowers/AI_GENERATED_PR_CHANGE_SUMMARY_POLICY_2026_04_17.md).
+     Must be written by the human requester in their own words: what changed, why these implementation choices were made, and key constraints/tradeoffs. -->
 
 - What changed:
-- Why:
+- Why this approach:
+- Backlog task & ADR check: (`TASK-XXXX`, `ADR required: yes/no`)
 
-## Validation
+## Runtime Verification Evidence
 
-- [ ] Tests added/updated for behavior changes
-- [ ] Relevant unit/integration tests pass locally
+<!-- Concrete proof that the changed surface actually works (command + outcome, live TestClient/curl response for API changes, or Playwright assertion/screenshot for UI changes). -->
+
+- [ ] Local gates passed (`python Helper_Scripts/ci/run_local_ci.py --fast` / `node scripts/check-shared-hooks.mjs` / `tsc`)
+- [ ] Relevant unit/integration tests added/updated and passing locally (paste command + counts below)
+- [ ] Runtime proof attached or summarized below (API response, UI check, or Bandit output)
 - [ ] Docs updated (if behavior, routes, or config changed)
+
+```text
+<paste exact verification commands and summary output>
+```
 
 ## UX Audit Checklist (v2 Stage 5)
 

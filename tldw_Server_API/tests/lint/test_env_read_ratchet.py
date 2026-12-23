@@ -199,7 +199,7 @@ def _literal_names(node: ast.AST | None) -> tuple[str, ...] | None:
         return (node.value,)
     if isinstance(node, (ast.Tuple, ast.List)) and node.elts:
         if all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts):
-            return tuple(e.value for e in node.elts)  # type: ignore[attr-defined]
+            return tuple(e.value for e in node.elts)  # type: ignore[attr-defined]  # The preceding all() checks for string constants.
     return None
 
 
@@ -342,7 +342,7 @@ def module_reads(tree: ast.Module, module: str, helpers: Mapping[tuple[str, str]
             helper = _helper_of(scope.target(node.func), helpers)
             names = _literal_names(_key_arg(node, helper)) if helper else None
             if names:
-                kind = "resolver" if helper[2] == "resolver" else "helper"  # type: ignore[index]
+                kind = "resolver" if helper[2] == "resolver" else "helper"  # type: ignore[index]  # Only a resolved helper can produce names.
                 reads.append(Read(node.lineno, names, kind, id(node) in at_import))
     return reads
 

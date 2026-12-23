@@ -47,11 +47,6 @@ from tldw_Server_API.app.api.v1.API_Deps.auth_deps import (
     get_request_user,
     require_expected_user,
 )
-from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
-from tldw_Server_API.app.api.v1.utils.pagination import (
-    build_cursor_pagination_meta,
-    build_offset_pagination_meta,
-)
 from tldw_Server_API.app.api.v1.schemas.workflows import (
     AdhocRunRequest,
     EventResponse,
@@ -67,6 +62,11 @@ from tldw_Server_API.app.api.v1.schemas.workflows import (
     WorkflowRunResponse,
     WorkflowRunStepsResponse,
     WorkflowStepAttemptsResponse,
+)
+from tldw_Server_API.app.api.v1.utils.download_headers import content_disposition
+from tldw_Server_API.app.api.v1.utils.pagination import (
+    build_cursor_pagination_meta,
+    build_offset_pagination_meta,
 )
 from tldw_Server_API.app.core.Audit.unified_audit_service import (
     AuditContext,
@@ -86,7 +86,11 @@ from tldw_Server_API.app.core.DB_Management.backends.base import BackendType, Un
 from tldw_Server_API.app.core.DB_Management.DB_Manager import (
     create_workflows_database,
 )
-from tldw_Server_API.app.core.DB_Management.Workflows_DB import WorkflowRun, WorkflowsDatabase, WorkflowSubmissionReservation
+from tldw_Server_API.app.core.DB_Management.Workflows_DB import (
+    WorkflowRun,
+    WorkflowsDatabase,
+    WorkflowSubmissionReservation,
+)
 from tldw_Server_API.app.core.exceptions import (
     EgressPolicyError,
     NetworkError,
@@ -110,7 +114,8 @@ from tldw_Server_API.app.core.Usage.quota_checks import (
     workflows_runs_consume,
 )
 from tldw_Server_API.app.core.Utils.base64url import decode_opaque_cursor_segment
-from tldw_Server_API.app.core.Workflows import RunMode, WorkflowEngine, WorkflowScheduler
+from tldw_Server_API.app.core.Workflows import RunMode, WorkflowScheduler
+from tldw_Server_API.app.core.Workflows import WorkflowEngine as WorkflowEngine
 from tldw_Server_API.app.core.Workflows.adapters._common import artifacts_base_dir, is_subpath
 from tldw_Server_API.app.core.Workflows.adapters._registry import get_parallelizable
 from tldw_Server_API.app.core.Workflows.adapters.evaluation._config import QuizEvaluateConfig
@@ -1117,9 +1122,9 @@ def _validate_dag(defn: dict[str, Any]) -> None:
                     cyc = path + [v]
                 return cyc
             if not visited.get(v):
-                cyc = _dfs(v)
-                if cyc:
-                    return cyc
+                child_cycle = _dfs(v)
+                if child_cycle:
+                    return child_cycle
         visiting[u] = False
         visited[u] = True
         path.pop()
@@ -1286,13 +1291,14 @@ async def _admit_workflow_submission(
     while True:
         reservation = None
         if key:
-            reservation = await run_in_threadpool(db.reserve_submission, tenant_id, user_id, key)
-            if reservation is None:
+            claimed = await run_in_threadpool(db.reserve_submission, tenant_id, user_id, key)
+            if claimed is None:
                 await asyncio.sleep(0.05)
                 continue
-            if isinstance(reservation, WorkflowRun):
-                run = reservation
+            if isinstance(claimed, WorkflowRun):
+                run: WorkflowRun | None = claimed
             else:
+                reservation = claimed
                 run = reservation.published
                 if run:
                     engine = _Workflows.WorkflowEngine(db)
@@ -1314,7 +1320,7 @@ async def _admit_workflow_submission(
                     definition_version=run.definition_version,
                 )
         run_id = reservation.run_id if reservation else str(uuid4())
-        published = False
+        published: bool | None = False
         try:
             async with _keep_submission_lease(db, reservation):
                 await _enforce_workflows_daily_cap(
@@ -1862,7 +1868,7 @@ async def run_saved(
                         # Append minimal events and step failure (fast-fail)
                         db.append_event(tenant_id, run_id, "run_started", {"mode": mode})
                         step_run_id = f"{run_id}:{s0.get('id','s1')}:{int(__import__('time').time()*1000)}"
-                        with contextlib.suppress(_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
                             db.create_step_run(
                                 step_run_id=step_run_id,
                                 tenant_id=tenant_id,
@@ -1873,7 +1879,7 @@ async def run_saved(
                                 inputs={"config": cfg},
                             )
                         db.append_event(tenant_id, run_id, "step_started", {"step_id": s0.get('id','s1'), "type": "prompt"})
-                        with contextlib.suppress(_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
+                        with contextlib.suppress(*_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
                             db.complete_step_run(step_run_id=step_run_id, status="failed", outputs={}, error="forced_error")
                         db.update_run_status(run_id, status="failed", status_reason="forced_error", ended_at=_utcnow_iso(), error="forced_error")
                         db.append_event(tenant_id, run_id, "run_failed", {"error": "forced_error"})
@@ -2336,7 +2342,7 @@ async def run_adhoc(
     else:
         run = db.get_run(run_id)
     from loguru import logger as _logger
-    with contextlib.suppress(_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
+    with contextlib.suppress(*_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
         _logger.debug(f"Workflows endpoint: post-submit (adhoc) status={run.status if run else 'missing'} run_id={run_id}")
     if run is None:
         raise HTTPException(status_code=404, detail="Workflow run not found")
@@ -2699,7 +2705,7 @@ async def replay_webhook_dlq(
 
     reason, code = None, None
     if simulated:
-        result = {"ok": True, "simulated": True}
+        result: dict[str, bool | int | str] = {"ok": True, "simulated": True}
     else:
         import hashlib
         import hmac
@@ -2786,7 +2792,7 @@ def _resolve_artifact_file_path(
     p = Path(fpath).resolve()
 
     allowed_roots: list[Path] = []
-    with contextlib.suppress(_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
+    with contextlib.suppress(*_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
         allowed_roots.append(artifacts_base_dir())
     if workdir:
         try:
@@ -2909,7 +2915,7 @@ async def get_run_artifacts_manifest(
                 mismatches += 1
         manifest.append(entry)
 
-    resp = {"artifacts": manifest}
+    resp: dict[str, object] = {"artifacts": manifest}
     if verify:
         resp["integrity_summary"] = {"mismatch_count": mismatches}
     return resp
@@ -3109,7 +3115,7 @@ async def download_artifact(
                 if not non_block and is_truthy(_os.getenv("WORKFLOWS_ARTIFACT_VALIDATE_STRICT", "true")):
                     raise HTTPException(status_code=409, detail="Artifact checksum mismatch")
                 else:
-                    with contextlib.suppress(_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
+                    with contextlib.suppress(*_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
                         logger.warning(f"Artifact checksum mismatch for {artifact_id}; proceeding due to non-strict mode")
     except HTTPException:
         raise
@@ -3440,7 +3446,7 @@ def _build_step_type_entries(steps: list[Any], schemas: dict[str, dict[str, Any]
     from tldw_Server_API.app.core.Workflows.adapters.media import _config as media
     from tldw_Server_API.app.core.Workflows.adapters.video import _config as video
 
-    file_steps = {
+    file_steps: dict[str, type[BaseModel]] = {
         "media_ingest": media.MediaIngestConfig,
         "pdf_extract": media.PDFExtractConfig,
         "ocr": media.OCRConfig,
@@ -4654,7 +4660,7 @@ async def workflows_ws(
         ).info("Workflows WS disconnected: code={}", exc.code)
         return
     except _WORKFLOWS_NONCRITICAL_EXCEPTIONS as exc:
-        with contextlib.suppress(_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
+        with contextlib.suppress(*_WORKFLOWS_NONCRITICAL_EXCEPTIONS):
             await _close_workflows_websocket(
                 websocket, status.WS_1011_INTERNAL_ERROR, "stream_error", error_type=type(exc).__name__
             )

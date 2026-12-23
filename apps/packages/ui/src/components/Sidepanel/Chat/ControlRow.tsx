@@ -441,6 +441,10 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
     requestAnimationFrame(() => moreBtnRef.current?.focus())
   }
 
+  const toolChoiceLabel = t(
+    "sidepanel:controlRow.toolChoiceLabel",
+    "When to use tools"
+  )
   const moreMenuContent = (
     <div
       className="flex flex-col gap-2 p-2 min-w-[200px]"
@@ -478,7 +482,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         {t("playground:composer.responseAndTools", "Response & tools")}
       </div>
       <div className="text-xs text-text-muted">
-        {t("sidepanel:controlRow.toolChoiceLabel", "Tool choice")}
+        {toolChoiceLabel}
       </div>
       <Tooltip
         title={
@@ -490,15 +494,10 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
                 ? t("sidepanel:controlRow.mcpToolsLoading", "Loading tools...")
                 : chatMcpToolCount === 0
                   ? t("sidepanel:controlRow.mcpToolsEmpty", "No MCP tools available")
-                  : ""
-        }
-        open={
-          !hasMcp ||
-          mcpHealthState === "unhealthy" ||
-          mcpToolsLoading ||
-          chatMcpToolCount === 0
-            ? undefined
-            : false
+                  : t(
+                      "playground:composer.mcpToolsHelp",
+                      "Uses MCP tools configured on your server"
+                    )
         }
       >
         <Radio.Group
@@ -506,7 +505,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
           value={toolChoice}
           onChange={(e) => setToolChoice(e.target.value as ToolChoice)}
           className="flex flex-wrap gap-2"
-          aria-label={t("sidepanel:controlRow.toolChoiceLabel", "Tool choice")}
+          aria-label={toolChoiceLabel}
           disabled={
             !hasMcp ||
             mcpHealthState === "unhealthy" ||
@@ -518,10 +517,10 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
             {t("sidepanel:controlRow.toolChoiceAuto", "Auto")}
           </Radio.Button>
           <Radio.Button value="required">
-            {t("sidepanel:controlRow.toolChoiceRequired", "Required")}
+            {t("sidepanel:controlRow.toolChoiceRequired", "Always")}
           </Radio.Button>
           <Radio.Button value="none">
-            {t("sidepanel:controlRow.toolChoiceNone", "None")}
+            {t("sidepanel:controlRow.toolChoiceNone", "Off")}
           </Radio.Button>
         </Radio.Group>
       </Tooltip>
@@ -529,7 +528,7 @@ const ControlRowBase: React.FC<ControlRowProps> = ({
         {t("sidepanel:controlRow.toolRunStatus", "Tool run")}: {toolRunStatusLabel}
       </div>
       <div className="text-caption text-text-muted font-medium">
-        {t("sidepanel:controlRow.mcpToolsLabel", "MCP tools")}
+        {t("sidepanel:controlRow.mcpToolsLabel", "Tools on your server")}
       </div>
       <McpToolSelector
         discoveredTools={discoveredMcpTools}
