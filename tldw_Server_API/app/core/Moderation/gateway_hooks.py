@@ -26,7 +26,7 @@ import inspect
 import json
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
 
@@ -90,7 +90,7 @@ def _stream_buffer_chars() -> int:
         from tldw_Server_API.app.core.config_sections.moderation import load_moderation_surface_config
 
         return load_moderation_surface_config(load_comprehensive_config()).stream_buffer_chars
-    except Exception as exc:  # a bad value must not stop moderation; the service logs the rest
+    except Exception as exc:  # noqa: BLE001 - keep moderation active with default buffering on config failure.
         logger.warning("Invalid [Moderation] stream_buffer_chars ({}); using {}", type(exc).__name__, _DEFAULT_BUFFER_CHARS)
         return _DEFAULT_BUFFER_CHARS
 
@@ -130,7 +130,7 @@ def _guardian_engine(user_id: int) -> Any | None:
         with _GUARDIAN_LOCK:
             _GUARDIAN_MISSING[user_id] = time.monotonic()
         return None
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - retain base enforcement if the optional overlay is unavailable.
         logger.debug("Guardian overlay unavailable: {}", type(exc).__name__)
         return None
     with _GUARDIAN_LOCK:
@@ -146,7 +146,7 @@ def _with_guardian(policy: Any, user_id: int | None) -> Any:
         return policy
     try:
         return engine.build_moderation_policy_overlay(str(user_id), policy, chat_type="regular")
-    except Exception as exc:  # an engine failure keeps the base policy
+    except Exception as exc:  # noqa: BLE001 - retain base enforcement if the optional engine fails.
         logger.debug("Guardian policy overlay skipped: {}", type(exc).__name__)
         return policy
 
@@ -352,7 +352,7 @@ async def moderate_input_messages_for_surface_async(
     """Moderate a raw async transport's request without waiting on the event loop."""
     with _input_check_refusal(surface, None, user_id):
         policy = resolve_policy(surface, user_id) if policy is None else policy
-        if not _has_rules(policy) or not policy.input_enabled:
+        if policy is None or not _has_rules(policy) or not policy.input_enabled:
             return messages
         check = functools.partial(
             _moderate_input, messages, policy, surface, None, user_id, include_system=include_system
@@ -367,7 +367,7 @@ def _moderate_output(
         return text, "pass"
     try:
         new, action = _moderate_text(text, policy, "output")
-    except Exception as exc:  # fail closed: an evaluator failure must not release unchecked text
+    except Exception as exc:  # noqa: BLE001 - evaluator errors must not release unchecked text.
         logger.warning("moderation output evaluator failed ({}); blocking surface={}", type(exc).__name__, surface)
         new, action = text, "block"
     _log_action("output", action, surface, provider, user_id)
@@ -421,7 +421,7 @@ class StreamModerator:
         full = self._held + text
         try:
             full, action = _moderate_text(full, self._policy, "output") if self._policy.output_enabled else (full, "pass")
-        except Exception as exc:  # fail closed
+        except Exception as exc:  # noqa: BLE001 - block the stream on any evaluation failure.
             logger.warning("moderation output evaluator failed ({}); blocking stream", type(exc).__name__)
             action = "block"
         if action != "pass" and action not in self._seen:
@@ -538,12 +538,15 @@ class _StreamState:
             index = _stream_index(choice)
             delta = choice.get("delta")
             text = _openai_delta_text(delta)
-            moderator = self._moderator(index) if text else self._moderators.get(index)
             emit = text
-            if text:
+            moderator: StreamModerator | None
+            if text is not None:
+                moderator = self._moderator(index)
                 emit, blocked = moderator.feed(text)
                 if blocked:
                     return self._block(index)
+            else:
+                moderator = self._moderators.get(index)
             if choice.get("finish_reason") and moderator is not None:
                 held = moderator.flush()
                 if text:
@@ -553,7 +556,7 @@ class _StreamState:
             # provider_response can carry every part of the same event (a Google event: text next to a tool call),
             # so any chunk that has one is rebuilt without it, whatever its own delta holds
             has_raw = "provider_response" in chunk
-            if text is None:
+            if text is None or moderator is None or not isinstance(delta, dict):
                 new_choices.append(choice)
                 changed = changed or has_raw
                 continue
@@ -606,7 +609,7 @@ class _SyncStream:
     """The sync wrapper. A generator's ``finally`` never runs if it is closed before its first ``next()``,
     so ``close()`` closes the source itself."""
 
-    def __init__(self, source: Any, state: _StreamState) -> None:
+    def __init__(self, source: Any, state: _StreamState | _AnthropicStreamState | _RefusedState) -> None:
         self._source = source
         self._gen = _sync_stream(source, state)
 
@@ -621,7 +624,7 @@ class _SyncStream:
         _close(self._source)
 
 
-def _sync_stream(source: Any, state: _StreamState) -> Iterator[Any]:
+def _sync_stream(source: Any, state: _StreamState | _AnthropicStreamState | _RefusedState) -> Generator[Any, None, None]:
     try:
         for item in source:
             yield from state.process(item, None if state.stopped else _parse_stream_item(item))
@@ -632,7 +635,7 @@ def _sync_stream(source: Any, state: _StreamState) -> Iterator[Any]:
         _close(source)
 
 
-async def _async_stream(source: Any, state: _StreamState | _AnthropicStreamState | _RefusedState) -> AsyncIterator[Any]:
+async def _async_stream(source: Any, state: _StreamState | _AnthropicStreamState | _RefusedState) -> AsyncGenerator[Any, None]:
     refusal_frames: list[str] = []
     try:
         async for item in source:
@@ -715,7 +718,7 @@ async def moderate_anthropic_request_async(payload: dict, *, surface: str | None
     """Moderate a native request with the async execution budget."""
     with _input_check_refusal(surface, None, user_id):
         policy = resolve_policy(surface, user_id)
-        if not _has_rules(policy) or not policy.input_enabled:
+        if policy is None or not _has_rules(policy) or not policy.input_enabled:
             return payload
         return await _check_async(
             functools.partial(_moderate_anthropic_request, payload, policy, surface, user_id), "input"
@@ -762,7 +765,7 @@ def moderate_anthropic_response(resp: dict, *, surface: str | None, user_id: int
     Usage is the provider's. Never raises: a failure is a block."""
     try:
         policy = resolve_policy(surface, user_id)
-    except Exception as exc:  # fail closed: moderation is on for all we know, and nothing was checked
+    except Exception as exc:  # noqa: BLE001 - refuse unchecked replies on any policy failure.
         logger.warning("moderation policy resolution failed ({}) surface={}", type(exc).__name__, surface)
         return _refused_message(resp)
     return _moderate_anthropic_response(resp, policy, surface, user_id)
@@ -775,7 +778,7 @@ async def moderate_anthropic_response_async(resp: dict, *, surface: str | None, 
     except Exception as exc:  # noqa: BLE001 - policy resolution failures must not release unchecked output.
         logger.warning("moderation policy resolution failed ({}) surface={}", type(exc).__name__, surface)
         return _refused_message(resp)
-    if not _has_rules(policy) or not policy.output_enabled:
+    if policy is None or not _has_rules(policy) or not policy.output_enabled:
         return resp
     return await _check_output_async(
         functools.partial(_moderate_anthropic_response, resp, policy, surface, user_id),
@@ -957,7 +960,7 @@ class _AnthropicStreamState:
                 self._chars += len(text)
                 try:  # one-shot: this text has no later chunk, so nothing is held
                     new, action = _moderate_text(text, self._policy, "output") if self._policy.output_enabled else (text, "pass")
-                except Exception as exc:  # fail closed
+                except Exception as exc:  # noqa: BLE001 - block the stream on any evaluation failure.
                     logger.warning("moderation output evaluator failed ({}); blocking stream", type(exc).__name__)
                     action = "block"
                 if action == "block":
@@ -1005,7 +1008,7 @@ class _AnthropicAsyncStream:
     """The async wrapper. It keeps the source's ``defer_usage_until_terminal`` flag, which the
     accounting wrappers read from the stream they are given."""
 
-    def __init__(self, source: Any, state: _AnthropicStreamState) -> None:
+    def __init__(self, source: Any, state: _AnthropicStreamState | _RefusedState) -> None:
         self.defer_usage_until_terminal = getattr(source, "defer_usage_until_terminal", False)
         self._source = source
         self._gen = _async_stream(source, state)
@@ -1031,18 +1034,18 @@ def wrap_anthropic_stream(iterator: Any, *, surface: str | None, user_id: int | 
     for every open block, ``message_delta`` (``stop_reason: "refusal"``) and ``message_stop``."""
     try:
         policy = resolve_policy(surface, user_id)
-    except Exception as exc:  # fail closed: nothing was checked, so the source is closed and only the refusal is sent
+    except Exception as exc:  # noqa: BLE001 - close the source and send only a refusal on any policy failure.
         logger.warning("moderation policy resolution failed ({}) surface={}", type(exc).__name__, surface)
         refusal = _AnthropicStreamState(None, surface, user_id).block()
         return _AnthropicAsyncStream(iterator, _RefusedState(refusal)) if hasattr(iterator, "__aiter__") else _SyncStream(
-            iterator, _RefusedState(refusal)  # type: ignore[arg-type]
+            iterator, _RefusedState(refusal)
         )
     if policy is None or not policy.output_enabled:
         return iterator
     state = _AnthropicStreamState(policy, surface, user_id)
     if hasattr(iterator, "__aiter__"):
         return _AnthropicAsyncStream(iterator, state)
-    return _SyncStream(iterator, state)  # type: ignore[arg-type]  # same process/finish/blocked shape
+    return _SyncStream(iterator, state)
 
 
 # --------------------------------------------------------------------------- hooks
@@ -1061,7 +1064,7 @@ def pre_call(call: GatewayCall) -> Awaitable[None] | None:
     with _input_check_refusal(call.surface, call.provider, call.user_id):
         policy = _policy_of(call)
         messages = call.request.get("messages")
-        if not _has_rules(policy) or not policy.input_enabled or not isinstance(messages, list):
+        if policy is None or not _has_rules(policy) or not policy.input_enabled or not isinstance(messages, list):
             return None
         check = functools.partial(_moderate_input, messages, policy, call.surface, call.provider, call.user_id)
         if call.is_async:
@@ -1088,7 +1091,7 @@ def _moderate_result(call: GatewayCall, result: dict, policy: Any) -> dict:
     for choice in choices:
         message = choice.get("message") if isinstance(choice, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str):
+        if not isinstance(message, dict) or not isinstance(content, str):
             out.append(choice)
             continue
         new, action = _moderate_output(content, policy, call.surface, call.provider, call.user_id)
@@ -1139,7 +1142,7 @@ def post_call(call: GatewayCall, result: Any) -> Any:
     """Moderate the provider's answer: a dict (non-stream) or a sync/async stream iterator. Never raises."""
     try:
         policy = _policy_of(call)
-    except Exception as exc:  # fail closed: moderation is on for all we know, and nothing was checked
+    except Exception as exc:  # noqa: BLE001 - refuse unchecked replies on any policy failure.
         logger.warning("moderation policy resolution failed ({}) surface={}", type(exc).__name__, call.surface)
         return _refused(result)
     try:
@@ -1158,7 +1161,7 @@ def post_call(call: GatewayCall, result: Any) -> Any:
             return _async_stream(result, state)
         if hasattr(result, "__iter__") and not isinstance(result, (str, bytes)):
             return _SyncStream(result, state)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - preserve the non-raising post-hook contract for provider objects.
         logger.warning("moderation post hook failed ({}) surface={}", type(exc).__name__, call.surface)
     return result
 
@@ -1252,24 +1255,29 @@ class _Registration:
     unregister: Callable[[], None]
 
 
-_REGISTRATION: _Registration | None = None
-_REGISTRATION_LOCK = threading.Lock()
+class _GatewayRegistration:
+    """Own the policy hook registration shared by worker and API lifetimes."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.current: _Registration | None = None
+
+
+_registration = _GatewayRegistration()
 
 
 def _unregister(expected: Callable[[], None] | None = None) -> None:
-    global _REGISTRATION
-    with _REGISTRATION_LOCK:
-        if _REGISTRATION is not None and (expected is None or expected is _REGISTRATION.unregister):
-            _REGISTRATION.remove()
-            _REGISTRATION = None
+    with _registration.lock:
+        if _registration.current is not None and (expected is None or expected is _registration.current.unregister):
+            _registration.current.remove()
+            _registration.current = None
 
 
 def register_moderation_gateway_hooks(*, worker: bool = False) -> Callable[[], None]:
     """Share one remover per lifetime. API mode supersedes worker mode until removal."""
-    global _REGISTRATION
     created = None
-    with _REGISTRATION_LOCK:
-        if _REGISTRATION is None:
+    with _registration.lock:
+        if _registration.current is None:
             def unregister() -> None:
                 _unregister(unregister)
 
@@ -1277,14 +1285,14 @@ def register_moderation_gateway_hooks(*, worker: bool = False) -> Callable[[], N
             remove = gateway.add_policy_hooks(
                 pre_call=created.pre if created else pre_call, post_call=created.post if created else post_call,
             )
-            _REGISTRATION = _Registration(created, remove, unregister)
-        elif not worker and _REGISTRATION.worker is not None:
-            previous = _REGISTRATION.worker
-            _REGISTRATION.remove = gateway.replace_policy_hooks(
+            _registration.current = _Registration(created, remove, unregister)
+        elif not worker and _registration.current.worker is not None:
+            previous = _registration.current.worker
+            _registration.current.remove = gateway.replace_policy_hooks(
                 (previous.pre, previous.post), pre_call=pre_call, post_call=post_call,
             )
-            _REGISTRATION.worker = None
-        remover = _REGISTRATION.unregister
+            _registration.current.worker = None
+        remover = _registration.current.unregister
     if created is not None:
         created.cache.prepare()
     return remover

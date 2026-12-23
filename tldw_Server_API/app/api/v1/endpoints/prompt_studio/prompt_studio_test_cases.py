@@ -24,6 +24,13 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import Response
 from loguru import logger
 
+import tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps as _prompt_studio_deps
+import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
+import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_generator as _test_case_generator
+import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_io as _test_case_io
+import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager as _test_case_manager
+import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
+import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 from tldw_Server_API.app.api.v1.API_Deps.auth_deps import require_expected_user
 from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     PromptStudioDatabase,
@@ -33,11 +40,6 @@ from tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps import (
     get_prompt_studio_user,
     get_security_config,
     require_project_access,
-)
-from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
-from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
-    authoritative_prompt_project,
-    require_test_cases_in_project,
 )
 
 # Local imports
@@ -60,6 +62,11 @@ from tldw_Server_API.app.api.v1.schemas.prompt_studio_test import (
     TestRunHistoryResponse,
 )
 from tldw_Server_API.app.api.v1.utils.http_errors import map_db_error_to_http
+from tldw_Server_API.app.api.v1.utils.pagination import build_page_pagination_meta
+from tldw_Server_API.app.api.v1.utils.prompt_studio_resource_binding import (
+    authoritative_prompt_project,
+    require_test_cases_in_project,
+)
 from tldw_Server_API.app.core.Chat.bounded_daemon import await_owned_worker
 from tldw_Server_API.app.core.DB_Management.PromptStudioDatabase import ConflictError, DatabaseError, InputError
 from tldw_Server_API.app.core.exceptions import raise_detached_error
@@ -77,13 +84,6 @@ from tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime i
     mark_provider_credential_used,
 )
 from tldw_Server_API.app.core.Utils.pydantic_compat import model_dump_compat
-import tldw_Server_API.app.api.v1.API_Deps.prompt_studio_deps as _prompt_studio_deps
-import tldw_Server_API.app.core.LLM_Calls.provider_metadata as _provider_metadata
-import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_generator as _test_case_generator
-import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_io as _test_case_io
-import tldw_Server_API.app.core.Prompt_Management.prompt_studio.test_case_manager as _test_case_manager
-import tldw_Server_API.app.core.Provider_Credentials.byok_helpers as _byok_helpers
-import tldw_Server_API.app.core.Provider_Credentials.provider_credential_runtime as _provider_credential_runtime
 
 PROMPT_STUDIO_TEST_CASE_EXCEPTIONS = (
     DatabaseError,
@@ -539,7 +539,7 @@ async def list_test_cases(
         # Get test cases
         family_filter = {}
         if family_prompt_id is not None:
-            source, _ = authoritative_prompt_project(db, family_prompt_id, compatibility_project_id=project_id)
+            source, _project_id = authoritative_prompt_project(db, family_prompt_id, compatibility_project_id=project_id)
             if not source.get("family_uuid"):
                 raise HTTPException(status_code=409, detail="The selected prompt family is unavailable")
             family_filter["family_uuid"] = source["family_uuid"]

@@ -67,7 +67,7 @@ class _AnyEnv(dict):
             raise KeyError(key)
         return value
 
-    def get(self, key: str, default: Any = None) -> Any:  # type: ignore[override]
+    def get(self, key: str, default: Any = None) -> Any:
         value = self._ask(key)
         return default if value is None else value
 
@@ -291,7 +291,7 @@ def outcome(subject: Callable[[Mapping[str, str], Any], object], env_value: str 
         except Exception as exc:  # noqa: BLE001 - the exception type is the pinned behaviour
             value: object = {"raises": type(exc).__name__}
         else:
-            value = dataclasses.asdict(result) if dataclasses.is_dataclass(result) else result  # type: ignore[arg-type]
+            value = dataclasses.asdict(result) if dataclasses.is_dataclass(result) else result
     return {"value": _plain(value), "env": env.asked, "config": parser.asked}
 
 

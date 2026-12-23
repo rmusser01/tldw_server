@@ -145,7 +145,7 @@ _MCP_PROTOCOL_NONCRITICAL_EXCEPTIONS = (
 _MCP_TOOL_EXECUTION_ERROR = "tool_execution_error"
 _TRUTHY_VALUES = {"1", "true", "yes", "y", "on"}
 _ACTIVE_BATCHED_RBAC_CHECK: contextvars.ContextVar[
-    Optional[tuple[Any, Any, Callable[..., Any]]]
+    Optional[tuple[Any, Any, Callable[..., Awaitable[bool]]]]
 ] = contextvars.ContextVar("_active_batched_rbac_check", default=None)
 
 
@@ -752,7 +752,7 @@ class MCPProtocol:
             tool_authorization_names=self._tool_authorization_names,
         )
 
-    def _make_batched_rbac_check(self) -> Optional[Callable[..., Any]]:
+    def _make_batched_rbac_check(self) -> Optional[Callable[..., Awaitable[bool]]]:
         """Build an rbac_check callback that resolves the permission context once per user.
 
         The returned callback lazily resolves each caller's PermissionContext on
@@ -2405,6 +2405,19 @@ class MCPProtocol:
         if metadata.get("mcp_transport") != "websocket":
             return True
         return is_guarded_slides_websocket_metadata(metadata)
+
+    async def validate_tool_call(
+        self, tool_name: str, arguments: dict[str, Any], context: RequestContext
+    ) -> None:
+        """Validate a named REST tool without invoking approval, hooks or dispatch."""
+        if not self._tool_listing_allowed(context):
+            raise PermissionError("Tool unavailable")
+        self._sync_tool_execution_dependencies()
+        checked = await self._tool_execution_security.check_tool_call(
+            {"name": tool_name, "arguments": arguments}, context, dry_run=True
+        )
+        if not checked.within_policy or checked.force_approval:
+            raise PermissionError("Tool unavailable")
 
     async def prepare_tool_call(
         self,
